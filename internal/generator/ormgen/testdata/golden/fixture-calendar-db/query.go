@@ -474,6 +474,8 @@ type BookingFields struct {
 	Desk bool
 	// DeskNested selects fields for the related Desk
 	DeskNested DeskFields
+	// DeskIncludeDeleted includes soft-deleted Desk rows when hydrating desk (#664)
+	DeskIncludeDeleted bool
 }
 
 // ToStringSlice converts BookingFields to []string for internal use.
@@ -577,10 +579,13 @@ const (
 	BookingOrderByVersion         BookingOrderByField = "_version"
 )
 
-// BookingOrderBy specifies ordering for Booking queries
+// BookingOrderBy specifies ordering for Booking queries.
+// Set Field to order by a column of Booking, or set a to-one relation
+// field to order through that relation (#664).
 type BookingOrderBy struct {
 	Field BookingOrderByField
 	Desc  bool
+	Desk  *DeskOrderBy
 }
 
 // BookingGetOptions contains options for Booking GetOne operations
@@ -789,7 +794,9 @@ const (
 	DeskOrderByVersion DeskOrderByField = "_version"
 )
 
-// DeskOrderBy specifies ordering for Desk queries
+// DeskOrderBy specifies ordering for Desk queries.
+// Set Field to order by a column of Desk, or set a to-one relation
+// field to order through that relation (#664).
 type DeskOrderBy struct {
 	Field DeskOrderByField
 	Desc  bool

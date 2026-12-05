@@ -156,10 +156,16 @@ const (
 	// event to route, a delivery to send, a timeout, an escalation, a
 	// digest or a subscription's brief, each due when its message is.
 	NotifierDispatch = "dispatch"
+	// NotifierPushDevices is the mobile and browser push devices a wake
+	// channel (deliveryMode "wake", #932) signals: one row per device a
+	// principal registered, its push token sealed at rest when the
+	// database encrypts fields (D85), revoked on sign-out or when its push
+	// service reports the token dead.
+	NotifierPushDevices = "pushDevices"
 )
 
 // NotifierParts are the parts of the notifier, in order.
-var NotifierParts = []string{NotifierInbox, NotifierDeliveries, NotifierRoutes, NotifierPreferences, NotifierSubscriptions, NotifierChannelTrust, NotifierReplies, NotifierDispatch}
+var NotifierParts = []string{NotifierInbox, NotifierDeliveries, NotifierRoutes, NotifierPreferences, NotifierSubscriptions, NotifierChannelTrust, NotifierReplies, NotifierDispatch, NotifierPushDevices}
 
 // NotifierRequiredParts are the parts a schema that uses the notifier
 // declares: what routing and sending an event write.
@@ -211,6 +217,83 @@ const (
 	// login email (#815); changing the login revokes it without affecting
 	// addresses added separately.
 	ChannelIdentityLoginOwnedField = "loginOwned"
+)
+
+// The fields of a @notifier("pushDevices") table, which the loader adds
+// (#932). The device's token is the only value a wake adapter's
+// deviceHandle carries; no field of a notice ever reaches a push service.
+const (
+	// PushDevicePrincipalField is the user the device wakes for.
+	PushDevicePrincipalField = "principal"
+	// PushDevicePlatformField is the push service: one of PushPlatforms.
+	PushDevicePlatformField = "platform"
+	// PushDeviceTokenField is the device's push token, or the opaque
+	// handle a blind push gateway issued for it: Encrypted<string> when
+	// the database's outputs.sql.encryption is set (D85).
+	PushDeviceTokenField = "deviceToken"
+	// PushDeviceTokenHashField is the token's SHA-256 in hex, which finds
+	// a token registered again without opening a ciphertext.
+	PushDeviceTokenHashField = "deviceTokenHash"
+	// PushDeviceWakeCapabilityHashField is the SHA-256 in hex of the
+	// opaque wake capability the registration answered once, which a
+	// later registration presents to rotate the device's token in place.
+	PushDeviceWakeCapabilityHashField = "wakeCapabilityHash"
+	// PushDeviceKeyAttestationField is what the client attested of its
+	// device key (App Attest, Android key attestation), as it sent it.
+	PushDeviceKeyAttestationField = "keyAttestation"
+	// PushDeviceSessionField is the session the device registered under:
+	// signing that session out revokes the device.
+	PushDeviceSessionField = "session"
+	// PushDeviceLastSeenAtField is when the client last registered the
+	// device; the oldest is evicted past the per-principal cap.
+	PushDeviceLastSeenAtField = "lastSeenAt"
+	// PushDeviceFailedDeliveriesField counts consecutive wakes that
+	// failed; PushDeviceFailureCap of them revoke the device.
+	PushDeviceFailedDeliveriesField = "failedDeliveries"
+	// PushDeviceRevokedAtField and PushDeviceRevokedReasonField are when
+	// the device stopped taking wakes and why: one of the
+	// PushDeviceRevoked reasons.
+	PushDeviceRevokedAtField     = "revokedAt"
+	PushDeviceRevokedReasonField = "revokedReason"
+	// PushDeviceCreatedAtField is when the device was registered.
+	PushDeviceCreatedAtField = "createdAt"
+)
+
+// The push services a device registers with (#932).
+const (
+	PushPlatformAPNs    = "apns"
+	PushPlatformFCM     = "fcm"
+	PushPlatformWebPush = "webpush"
+)
+
+// PushPlatforms are the push services, in order.
+var PushPlatforms = []string{PushPlatformAPNs, PushPlatformFCM, PushPlatformWebPush}
+
+// Why a push device was revoked (#932).
+const (
+	PushDeviceRevokedSignOut      = "signout"
+	PushDeviceRevokedTokenInvalid = "tokenInvalid"
+	PushDeviceRevokedFailures     = "failures"
+	PushDeviceRevokedEvicted      = "evicted"
+	PushDeviceRevokedReassigned   = "reassigned"
+	PushDeviceRevokedUser         = "user"
+)
+
+// PushDeviceCap is how many active devices a principal holds by default;
+// a registration past it evicts the device seen longest ago, so one
+// notice fans out to a bounded number of wakes (#932).
+const PushDeviceCap = 20
+
+// PushDeviceFailureCap is how many consecutive failed wakes revoke a
+// device (#932).
+const PushDeviceFailureCap = 5
+
+// The delivery modes of a channel adapter (D159, #932): a content channel
+// carries the notice's words; a wake channel carries an opaque signal
+// alone, and the woken client reads the notice over authenticated HTTP.
+const (
+	DeliveryModeContent = "content"
+	DeliveryModeWake    = "wake"
 )
 
 // The kinds of address a channel identity holds.

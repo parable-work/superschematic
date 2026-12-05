@@ -157,9 +157,9 @@ pub use service::{
     Capabilities, ChangePasswordInput, Clock, ConfirmEmailInput, CreateApiKeyInput,
     CreateUserInput, CreatedApiKey, CurrentUser, EmailConfirmation, EmailVerifier, IdentityApiKey,
     IdentityPrincipal, IdentityRole, IdentityRoleProposal, IdentitySession, IdentityUser, Input,
-    IssuedSession, LoginInput, LoginResult, Permits, RegisterInput, RegisterResult, Registered,
-    Registration, RoleInput, RoleRef, RoleReview, Service, SessionUser, SetPasswordInput,
-    API_KEY_MAX_PERMISSIONS, API_KEY_NAME_MAX_LENGTH, DEFAULT_PERMISSION_PREFIX,
+    IssuedSession, LoginInput, LoginResult, Permits, PushDeviceRevoker, RegisterInput,
+    RegisterResult, Registered, Registration, RoleInput, RoleRef, RoleReview, Service, SessionUser,
+    SetPasswordInput, API_KEY_MAX_PERMISSIONS, API_KEY_NAME_MAX_LENGTH, DEFAULT_PERMISSION_PREFIX,
     PERMISSION_ROLES_READ, PERMISSION_ROLES_WRITE, PERMISSION_USERS_READ, PERMISSION_USERS_WRITE,
 };
 #[cfg(all(feature = "identity-postgres", feature = "postgres"))]

@@ -163,18 +163,18 @@ func (p postgresDialect) render(c *change) (rendered, error) {
 		return one(stepFor(c, c.role.Update)), nil
 	case opSeedRow:
 		return one(stepFor(c, c.row.Insert)), nil
-	case opCreateView:
+	case opCreateView, opCreateMaterializedView:
 		return one(stepFor(c, createViewSQL(c.view)...)), nil
-	case opReplaceView:
-		return one(stepFor(c, append([]string{"DROP VIEW " + qualifiedView(c.oldView)}, createViewSQL(c.view)...)...)), nil
+	case opReplaceView, opReplaceMaterializedView:
+		return one(stepFor(c, append([]string{dropViewSQL(c.oldView)}, createViewSQL(c.view)...)...)), nil
 	case opCommentOnTable:
 		return one(stepFor(c, "COMMENT ON TABLE "+q(c.table)+" IS "+literal(c.tableDef.Comment))), nil
 	case opGraphContent, opEnumContract:
 		return noSQL(c), nil
 	case opSetNotNull:
 		return p.setNotNull(c), nil
-	case opDropView:
-		return one(stepFor(c, "DROP VIEW "+qualifiedView(c.oldView))), nil
+	case opDropView, opDropMaterializedView:
+		return one(stepFor(c, dropViewSQL(c.oldView))), nil
 	case opDropTrigger:
 		return one(stepFor(c, "DROP TRIGGER "+q(c.oldTrigger.Name)+" ON "+q(c.table))), nil
 	case opDropFunction:
@@ -275,7 +275,7 @@ func (postgresDialect) alter(c *change) *Step {
 		statements = append(statements, p.Down...)
 	}
 	for _, v := range a.dropViews {
-		statements = append(statements, "DROP VIEW "+qualifiedView(v))
+		statements = append(statements, dropViewSQL(v))
 	}
 	var tables []string
 	actions := map[string][]string{}
@@ -573,6 +573,14 @@ func qualifiedView(v *View) string {
 		return q(v.Name)
 	}
 	return q(v.Schema) + "." + q(v.Name)
+}
+
+// dropViewSQL renders DROP VIEW or DROP MATERIALIZED VIEW for v (#664).
+func dropViewSQL(v *View) string {
+	if v.Materialized {
+		return "DROP MATERIALIZED VIEW " + qualifiedView(v)
+	}
+	return "DROP VIEW " + qualifiedView(v)
 }
 
 // createViewSQL creates a view and its comments, as its owner when it has

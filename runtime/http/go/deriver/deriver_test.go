@@ -642,7 +642,7 @@ func TestDeriveDoesNotPruneSkipBackoffOnMidPageError(t *testing.T) {
 	_, err := derive(context.Background(), func(context.Context, string, Item) (Answer, error) {
 		t.Fatal("Answer must not be called for backed-off items")
 		return Answer{}, nil
-	}, tab, 1, 1, backedOff, time.Second, 30*time.Second, nil)
+	}, nil, time.Now, tab, 1, 1, backedOff, time.Second, 30*time.Second, nil)
 	if err == nil {
 		t.Fatal("expected page 2 error")
 	}

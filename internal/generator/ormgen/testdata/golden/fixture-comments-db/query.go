@@ -514,7 +514,9 @@ const (
 	ReviewOrderByVersion ReviewOrderByField = "_version"
 )
 
-// ReviewOrderBy specifies ordering for Review queries
+// ReviewOrderBy specifies ordering for Review queries.
+// Set Field to order by a column of Review, or set a to-one relation
+// field to order through that relation (#664).
 type ReviewOrderBy struct {
 	Field ReviewOrderByField
 	Desc  bool
@@ -721,7 +723,9 @@ const (
 	TicketOrderByVersion TicketOrderByField = "_version"
 )
 
-// TicketOrderBy specifies ordering for Ticket queries
+// TicketOrderBy specifies ordering for Ticket queries.
+// Set Field to order by a column of Ticket, or set a to-one relation
+// field to order through that relation (#664).
 type TicketOrderBy struct {
 	Field TicketOrderByField
 	Desc  bool

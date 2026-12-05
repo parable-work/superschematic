@@ -52,6 +52,12 @@ type DepsWiring struct {
 	// database that hosts no notifier.
 	Notifier string
 
+	// PushDevices reports whether the database declares @notifier("pushDevices")
+	// alongside the notifier (#932): Routes mounts the push device registration
+	// and wake-pull endpoints, and SDKs emit registerPushDevice, revokePushDevice,
+	// and pullInboxSince.
+	PushDevices bool
+
 	// Agents is the database's @agents("requests") queue, which Deps holds
 	// the dispatcher of (Database.Orchestration()); empty for none.
 	Agents string
@@ -120,6 +126,7 @@ func WiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 	if db.UsesNotifications() {
 		if dispatch := db.NotifierTable(ir.NotifierDispatch); dispatch != nil {
 			w.Notifier = dispatch.Name
+			w.PushDevices = db.NotifierTable(ir.NotifierPushDevices) != nil
 		}
 	}
 	if w.Notifier != "" {

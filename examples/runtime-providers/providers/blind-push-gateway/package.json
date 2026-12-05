@@ -1,0 +1,26 @@
+{
+  "name": "@example-providers/blind-push-gateway",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Blind mobile push wake HTTP client adapter forwarding opaque wakes to POST /v1/wake with a capability token (D159, #932).",
+  "type": "module",
+  "main": "./src/index.ts",
+  "license": "Apache-2.0",
+  "superschematic": {
+    "provider": {
+      "name": "blind-push-gateway",
+      "implements": "channel",
+      "channelKind": "push",
+      "operations": ["sendWake", "health"],
+      "config": {
+        "URL": {
+          "description": "Base URL of the stateless blind push gateway (for example, a shared APNs/FCM distributor)."
+        },
+        "TOKEN": {
+          "secret": true,
+          "description": "Capability bearer token authenticating POST /v1/wake requests to the gateway."
+        }
+      }
+    }
+  }
+}

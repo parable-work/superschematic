@@ -95,7 +95,7 @@ pub const RUNTIME_CONTRACTS: [RuntimeContract; 7] = [
         interface: RuntimeInterface::Channel,
         title: "channel adapter",
         required: &["send", "health"],
-        optional: &["status", "inbound"],
+        optional: &["status", "inbound", "sendWake"],
     },
     RuntimeContract {
         interface: RuntimeInterface::Sandbox,

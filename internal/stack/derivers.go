@@ -16,8 +16,10 @@ import (
 // as it treats a worker wherever a deployable runs code
 // (ir.DeployableKind.RunsCode). What is its own is decided here: the
 // tables whose Derived fields it fills, which must be tables of the
-// database its API connects to that implement Derived (D146), and whether
-// its one instance runs. It claims from no queue.
+// database its API connects to that implement Derived (D146), whether its
+// one instance runs, and the provider's model of each model label of its
+// tables and the cap on what its answers cost in a day (#651). It claims
+// from no queue.
 
 // Derivers returns the derivers of in.Stack, which no environment
 // changes: a deriver per `@deriver` of every API service the stack
@@ -131,7 +133,8 @@ func (r *resolver) resolveDeriverRef(where string, ref ir.DeployableRef) (*deplo
 }
 
 // applyDeriverSettings merges a deriver's settings of one element, from
-// environment env: instances, zero or one, concurrency and enabled. It
+// environment env: instances, zero or one, concurrency, enabled, models,
+// label by label, and dailyCostCapMicros (#651). It
 // reports whether d is a deriver, whose element it was; a schedule, a time
 // zone, onDeploy or maxInstances on one is refused.
 func (r *resolver) applyDeriverSettings(where, env string, d *deployable, entry *ir.DeployableSettings) bool {
@@ -171,6 +174,24 @@ func (r *resolver) applyDeriverSettings(where, env string, d *deployable, entry 
 	if entry.Enabled != nil {
 		enabled := *entry.Enabled
 		s.enabled, s.workerFrom["enabled"] = &enabled, env
+	}
+	for _, label := range slices.Sorted(maps.Keys(entry.Models)) {
+		model := entry.Models[label]
+		if label == "" || model == "" || len([]rune(model)) > ir.MaxDeriverModelLength {
+			r.fail(CodeInvalidSettings, "%s models.%s is %q; a model label maps to a provider's model, a string of 1 to %d characters", where, label, model, ir.MaxDeriverModelLength)
+			continue
+		}
+		if s.models == nil {
+			s.models, s.modelsFrom = map[string]string{}, map[string]string{}
+		}
+		s.models[label], s.modelsFrom[label] = model, env
+	}
+	if entry.DailyCostCapMicros != nil {
+		if *entry.DailyCostCapMicros < 1 {
+			r.fail(CodeInvalidSettings, "%s dailyCostCapMicros is %d; it is one or more", where, *entry.DailyCostCapMicros)
+		}
+		capMicros := *entry.DailyCostCapMicros
+		s.dailyCostCap, s.workerFrom["dailyCostCapMicros"] = &capMicros, env
 	}
 	return true
 }
@@ -239,7 +260,92 @@ func (r *resolver) runDerivers() {
 		if s.enabled != nil && !*s.enabled {
 			run.Instances = 0
 		}
+		r.deriverModels(d, run)
 	}
+}
+
+// deriverModels decides the provider's model of each model label of
+// deriver d and the cap on what its answers cost in the environment
+// (#651). The labels are the `model` of each field of the Derived configs
+// of its tables. A label the settings map is one of them. Once any
+// environment of the stack maps a label of the deriver, the environment,
+// when it runs the deriver, maps every label: so an environment the
+// mapping was forgotten in fails the build, rather than hand the methods
+// a label where they expect a model. A deriver no environment maps a label
+// of hands its methods the labels alone, which the project maps itself.
+func (r *resolver) deriverModels(d *deployable, run *ir.ResolvedDeriver) {
+	s := d.settings
+	if s.dailyCostCap != nil {
+		run.DailyCostCapMicros = *s.dailyCostCap
+	}
+	var labels []string
+	for _, schema := range run.Schemas {
+		for _, label := range r.services[run.Database].DerivedModels[schema] {
+			if !slices.Contains(labels, label) {
+				labels = append(labels, label)
+			}
+		}
+	}
+	slices.Sort(labels)
+	declared := "none"
+	if len(labels) > 0 {
+		declared = strings.Join(labels, ", ")
+	}
+	unknown := false
+	for _, label := range slices.Sorted(maps.Keys(s.models)) {
+		if !slices.Contains(labels, label) {
+			r.fail(CodeInvalidSettings, "environment %s maps model label %s for deriver %s, which no Derived field of its tables (%s) names (its labels: %s)", s.modelsFrom[label], label, run.Name+" of "+run.API, strings.Join(run.Schemas, ", "), declared)
+			unknown = true
+		}
+	}
+	if unknown {
+		return
+	}
+	if len(s.models) > 0 {
+		run.Models = maps.Clone(s.models)
+	}
+	if run.Instances == 0 || len(r.env.chain) == 0 {
+		return
+	}
+	mappedIn := r.env.chain[len(r.env.chain)-1].Name
+	if len(s.models) == 0 {
+		mappedIn = r.mapsDeriverModels(run)
+		if mappedIn == "" {
+			return
+		}
+	}
+	var missing []string
+	for _, label := range labels {
+		if _, ok := s.models[label]; !ok {
+			missing = append(missing, label)
+		}
+	}
+	if len(missing) == 0 {
+		return
+	}
+	var example []string
+	for _, label := range missing {
+		example = append(example, label+`: "<model>"`)
+	}
+	env := r.env.chain[len(r.env.chain)-1].Name
+	r.fail(CodeInvalidSettings, "environment %s runs deriver %s of %s and maps no provider's model for its model label %s; once an environment maps a deriver's labels (%s does), each environment that runs it maps every one: add `models: { %s }` to its settings element, or turn it off", env, run.Name, run.API, strings.Join(missing, ", "), mappedIn, strings.Join(example, ", "))
+}
+
+// mapsDeriverModels names the first environment of the stack, in
+// declaration order, whose settings map a model label of run's deriver,
+// or "" when none does.
+func (r *resolver) mapsDeriverModels(run *ir.ResolvedDeriver) string {
+	for _, env := range r.stack.Environments {
+		if env == nil {
+			continue
+		}
+		for _, entry := range env.Settings {
+			if entry != nil && len(entry.Models) > 0 && entry.Of.Deriver == run.Name && entry.Of.Service != nil && entry.Of.Service.Name == run.API {
+				return env.Name
+			}
+		}
+	}
+	return ""
 }
 
 // connectsQuietly is databaseOf without its failure, which the server of

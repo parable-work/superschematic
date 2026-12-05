@@ -117,14 +117,37 @@ export function checkProviderInstance(definition: ProviderDefinition, instance: 
   const where = `${contract.title} ${definition.name}`;
   if (typeof instance !== 'object' || instance === null) throw new ProviderContractError(`${where}: create made no object`);
   const has = (op: string) => typeof (instance as Record<string, unknown>)[op] === 'function';
+  if (definition.implements === 'channel') {
+    const adapter = instance as { kind?: unknown; deliveryMode?: unknown };
+    if (adapter.deliveryMode !== undefined && adapter.deliveryMode !== 'content' && adapter.deliveryMode !== 'wake') {
+      throw new ProviderContractError(`${where}: deliveryMode must be "content" or "wake", got ${JSON.stringify(adapter.deliveryMode)}`);
+    }
+    const isWake = adapter.deliveryMode === 'wake' || (has('sendWake') && !has('send'));
+    if (isWake && !has('sendWake')) {
+      throw new ProviderContractError(`${where}: declares deliveryMode "wake" and implements no sendWake (#932)`);
+    }
+    if ((isWake || has('sendWake')) && has('inbound')) {
+      throw new ProviderContractError(`${where}: a wake channel takes no replies and cannot implement inbound (#932)`);
+    }
+    if (!has('health')) {
+      throw new ProviderContractError(`${where}: implements no health, which every ${contract.title} implements`);
+    }
+    if (!isWake && !has('send')) {
+      throw new ProviderContractError(`${where}: implements no send, which every content ${contract.title} implements`);
+    }
+    if (definition.channelKind !== undefined && adapter.kind !== definition.channelKind) {
+      throw new ProviderContractError(`${where}: declares channelKind ${JSON.stringify(definition.channelKind)}, and the provider has kind ${JSON.stringify(adapter.kind)}`);
+    }
+    const ops: string[] = [];
+    if (has('send')) ops.push('send');
+    ops.push('health');
+    for (const op of contract.optional ?? []) {
+      if (has(op)) ops.push(op);
+    }
+    return ops;
+  }
   const missing = contract.required.filter(op => !has(op));
   if (missing.length > 0) throw new ProviderContractError(`${where}: implements no ${missing.join(', ')}, which every ${contract.title} implements`);
-  if (definition.implements === 'channel' && definition.channelKind !== undefined) {
-    const kind = (instance as { kind?: unknown }).kind;
-    if (kind !== definition.channelKind) {
-      throw new ProviderContractError(`${where}: declares channelKind ${JSON.stringify(definition.channelKind)}, and the provider has kind ${JSON.stringify(kind)}`);
-    }
-  }
   return [...contract.required, ...(contract.optional ?? []).filter(has)];
 }
 

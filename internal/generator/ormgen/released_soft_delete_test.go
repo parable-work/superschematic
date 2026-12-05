@@ -83,11 +83,11 @@ func TestReleasedRowsOfASoftDeletedRootAreLeftOut(t *testing.T) {
 		t.Fatalf("write orm: %v", err)
 	}
 	file := generatedFile(t, outDir, "repository_part_released.go")
-	// GetOne and GetManyByIDs append it; FindOne, FindMany and findRelated
-	// write it as the whole WHERE or after the filter's; FindPage adds it
-	// as a condition.
-	if got := strings.Count(file, releasedLiveRoot); got != 9 {
-		t.Errorf("repository_part_released.go holds the live condition %d times, want 9, in each of its reads", got)
+	// GetOne and GetManyByIDs append it; FindOne, FindMany, findRelated and
+	// findRelatedPerParent pass LiveWhere, Live and LiveCondition to
+	// appendLiveWhere; FindPage adds it as a condition.
+	if got := strings.Count(file, releasedLiveRoot); got != 15 {
+		t.Errorf("repository_part_released.go holds the live condition %d times, want 15, in each of its reads", got)
 	}
 	if doc := strings.Join(strings.Fields(strings.ReplaceAll(file, "\n// ", " ")), " "); !strings.Contains(doc, "Its reads leave out the rows of a soft-deleted root, unless IncludeDeleted asks for them, and a restore of the root sees them again") {
 		t.Error("PartReleasedRepository's doc comment does not say it leaves out a soft-deleted root's rows")

@@ -550,7 +550,9 @@ const (
 	ShelfOrderByVersion   ShelfOrderByField = "_version"
 )
 
-// ShelfOrderBy specifies ordering for Shelf queries
+// ShelfOrderBy specifies ordering for Shelf queries.
+// Set Field to order by a column of Shelf, or set a to-one relation
+// field to order through that relation (#664).
 type ShelfOrderBy struct {
 	Field ShelfOrderByField
 	Desc  bool
@@ -704,6 +706,8 @@ type StockFields struct {
 	Shelf bool
 	// ShelfNested selects fields for the related Shelf
 	ShelfNested ShelfFields
+	// ShelfIncludeDeleted includes soft-deleted Shelf rows when hydrating shelf (#664)
+	ShelfIncludeDeleted bool
 }
 
 // ToStringSlice converts StockFields to []string for internal use.
@@ -777,10 +781,13 @@ const (
 	StockOrderByVersion    StockOrderByField = "_version"
 )
 
-// StockOrderBy specifies ordering for Stock queries
+// StockOrderBy specifies ordering for Stock queries.
+// Set Field to order by a column of Stock, or set a to-one relation
+// field to order through that relation (#664).
 type StockOrderBy struct {
 	Field StockOrderByField
 	Desc  bool
+	Shelf *ShelfOrderBy
 }
 
 // StockGetOptions contains options for Stock GetOne operations

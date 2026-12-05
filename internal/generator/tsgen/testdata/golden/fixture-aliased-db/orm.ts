@@ -207,6 +207,9 @@ export const companyTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM company WHERE id = $1",
     deleteMany: "DELETE FROM company%s",
+    version: "SELECT _version FROM company WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM company WHERE id = $1 AND _version = $2",
   },
   merge: {
     lock: "SELECT (id = $1) FROM company WHERE id IN ($1, $2) ORDER BY id FOR UPDATE",
@@ -501,6 +504,9 @@ export const tagTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM tag WHERE id = $1",
     deleteMany: "DELETE FROM tag%s",
+    version: "SELECT _version FROM tag WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM tag WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = tag.id", rows: "SELECT \"id\", \"label\", \"_version\" FROM tag WHERE (id) IN (%s)" },

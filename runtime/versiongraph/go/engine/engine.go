@@ -51,6 +51,12 @@ type Options struct {
 	// SchemaEpoch is the graph's schema epoch: every commit records it, and
 	// Materialize refuses a commit from a newer one.
 	SchemaEpoch int64
+	// Epochs are the graph's epoch steps, the core's upgrade steps: a JSON
+	// array of {"epoch", "kinds"}, each epoch at most SchemaEpoch, that say
+	// how a row written before each epoch reads at it. A tree of a commit
+	// from an older epoch is read through every step above its epoch. Nil
+	// is none: every older commit reads as it was written.
+	Epochs json.RawMessage
 	// WalkCeiling bounds a commit walk; 0 is DefaultWalkCeiling.
 	WalkCeiling int
 	// SnapshotEvery is the graph's snapshot interval
@@ -65,6 +71,8 @@ type Engine struct {
 	byName        map[string]*kindRoles
 	storage       storage.Storage
 	schemaEpoch   int64
+	epochs        json.RawMessage
+	steps         []int64
 	walkCeiling   int
 	snapshotEvery int
 }
@@ -84,12 +92,18 @@ func New(descriptor json.RawMessage, s storage.Storage, opts Options) (*Engine, 
 	if err := json.Unmarshal(descriptor, &d); err != nil {
 		return nil, fmt.Errorf("engine: read the descriptor: %w", err)
 	}
+	epochs, steps, err := checkEpochs(descriptor, opts)
+	if err != nil {
+		return nil, err
+	}
 	e := &Engine{
 		descriptor:    append(json.RawMessage(nil), descriptor...),
 		kinds:         d.Kinds,
 		byName:        make(map[string]*kindRoles, len(d.Kinds)),
 		storage:       s,
 		schemaEpoch:   opts.SchemaEpoch,
+		epochs:        epochs,
+		steps:         steps,
 		walkCeiling:   opts.WalkCeiling,
 		snapshotEvery: opts.SnapshotEvery,
 	}
@@ -103,6 +117,41 @@ func New(descriptor json.RawMessage, s storage.Storage, opts Options) (*Engine, 
 		e.snapshotEvery = DefaultSnapshotEvery
 	}
 	return e, nil
+}
+
+// checkEpochs has the core check the graph's epoch steps against the
+// descriptor and the engine's epoch, and returns them with each step's epoch.
+func checkEpochs(descriptor json.RawMessage, opts Options) (json.RawMessage, []int64, error) {
+	if len(opts.Epochs) == 0 {
+		return json.RawMessage(`[]`), nil, nil
+	}
+	epochs := append(json.RawMessage(nil), opts.Epochs...)
+	request := versiongraph.UpgradeRequest{Descriptor: descriptor, Epochs: epochs, From: opts.SchemaEpoch, To: opts.SchemaEpoch, Tree: json.RawMessage(`{}`)}
+	if _, err := versiongraph.Upgrade(request); err != nil {
+		return nil, nil, err
+	}
+	var steps []struct {
+		Epoch int64 `json:"epoch"`
+	}
+	if err := json.Unmarshal(epochs, &steps); err != nil {
+		return nil, nil, fmt.Errorf("engine: read the epoch steps: %w", err)
+	}
+	out := make([]int64, len(steps))
+	for i, step := range steps {
+		out[i] = step.Epoch
+	}
+	return epochs, out, nil
+}
+
+// transformsBetween reports whether an epoch step lies above from and at
+// most to: whether a row written at from reads differently at to.
+func (e *Engine) transformsBetween(from, to int64) bool {
+	for _, step := range e.steps {
+		if step > from && step <= to {
+			return true
+		}
+	}
+	return false
 }
 
 // WithStorage returns a copy of e over s.
@@ -604,7 +653,11 @@ func (e *Engine) Rebase(ctx context.Context, actor, draft string, version int64,
 			return err
 		}
 		var written *storage.Commit
-		commit, err := e.commit(ctx, tx, moved, CommitOptions{}, actor)
+		ownSince := d.Head
+		if ownSince == "" {
+			ownSince = d.Base
+		}
+		commit, err := e.commit(ctx, tx, moved, CommitOptions{}, actor, ownSince)
 		switch {
 		case err == nil:
 			written = &commit
@@ -1088,50 +1141,66 @@ type entity struct{ kind, key string }
 // pinSet is a commit's tree as the row versions it holds, by entity.
 type pinSet map[entity]storage.SnapshotEntry
 
+// resolved is a commit's tree as its pin set (see resolve).
+type resolved struct {
+	pins pinSet
+	// distance is the commit's distance from the nearest snapshot on its
+	// chain: 0 for a snapshotted commit, else how many commits separate
+	// them, the snapshot excluded, counting a chain with no snapshot from
+	// before its first commit.
+	distance int
+	// epoch is the commit's schema epoch, which its tree's rows are read
+	// at; oldest is the oldest epoch of a commit that pinned one of them.
+	// Both are the engine's epoch for the empty commit.
+	epoch, oldest int64
+}
+
 // resolve reads the pin set of a commit's tree: it walks the commit's
 // parents to the nearest snapshot, takes that snapshot's pins, and lays
 // each nearer commit's patches over them, the nearest winning and a DELETE
-// removing the entity. It also returns the commit's distance from the
-// nearest snapshot on its chain: 0 for a snapshotted commit, else how many
-// commits separate them, the snapshot excluded, counting a chain with no
-// snapshot from before its first commit. An empty commit is the empty set
-// at distance 0.
-func (e *Engine) resolve(ctx context.Context, tx storage.Tx, commit string) (pinSet, int, error) {
-	pins := pinSet{}
+// removing the entity. An empty commit is the empty set at distance 0.
+func (e *Engine) resolve(ctx context.Context, tx storage.Tx, commit string) (resolved, error) {
+	r := resolved{pins: pinSet{}, epoch: e.schemaEpoch, oldest: e.schemaEpoch}
 	if commit == "" {
-		return pins, 0, nil
+		return r, nil
 	}
 	chain, err := tx.Walk(ctx, commit, e.walkCeiling)
 	if err != nil {
-		return nil, 0, err
+		return r, err
 	}
 	if len(chain) == 0 {
-		return nil, 0, ErrNotFound
+		return r, ErrNotFound
 	}
+	epochs := make(map[string]int64, len(chain))
 	for _, c := range chain {
 		if c.SchemaEpoch > e.schemaEpoch {
-			return nil, 0, fmt.Errorf("%w: commit %s has epoch %d, this graph %d", ErrSchemaEpoch, c.ID, c.SchemaEpoch, e.schemaEpoch)
+			return r, fmt.Errorf("%w: commit %s has epoch %d, this graph %d", ErrSchemaEpoch, c.ID, c.SchemaEpoch, e.schemaEpoch)
 		}
+		epochs[c.ID] = c.SchemaEpoch
 	}
+	r.epoch, r.oldest = chain[0].SchemaEpoch, chain[0].SchemaEpoch
 	last := chain[len(chain)-1]
-	distance := len(chain)
+	r.distance = len(chain)
 	patched := chain
 	switch {
 	case last.Snapshot:
 		entries, err := tx.Snapshot(ctx, last.ID)
 		if err != nil {
-			return nil, 0, err
+			return r, err
 		}
 		for _, entry := range entries {
-			pins[entity{entry.Kind, entry.EntityKey}] = entry
+			r.pins[entity{entry.Kind, entry.EntityKey}] = entry
 		}
-		distance = len(chain) - 1
+		if len(entries) > 0 {
+			r.oldest = min(r.oldest, last.SchemaEpoch)
+		}
+		r.distance = len(chain) - 1
 		patched = chain[:len(chain)-1]
 	case last.Parent != "":
-		return nil, 0, fmt.Errorf("%w: %d commits", ErrWalkCeiling, e.walkCeiling)
+		return r, fmt.Errorf("%w: %d commits", ErrWalkCeiling, e.walkCeiling)
 	}
 	if len(patched) == 0 {
-		return pins, distance, nil
+		return r, nil
 	}
 	depth := make(map[string]int, len(patched))
 	patchedIDs := make([]string, len(patched))
@@ -1141,7 +1210,7 @@ func (e *Engine) resolve(ctx context.Context, tx storage.Tx, commit string) (pin
 	}
 	patches, err := tx.Patches(ctx, patchedIDs)
 	if err != nil {
-		return nil, 0, err
+		return r, err
 	}
 	nearest := map[entity]storage.Patch{}
 	for _, p := range patches {
@@ -1150,8 +1219,13 @@ func (e *Engine) resolve(ctx context.Context, tx storage.Tx, commit string) (pin
 			nearest[at] = p
 		}
 	}
-	pins.apply(nearest)
-	return pins, distance, nil
+	for _, p := range nearest {
+		if p.Operation != "DELETE" {
+			r.oldest = min(r.oldest, epochs[p.Commit])
+		}
+	}
+	r.pins.apply(nearest)
+	return r, nil
 }
 
 // apply lays patches over the pin set: a DELETE removes its entity, and
@@ -1209,24 +1283,69 @@ func (e *Engine) images(ctx context.Context, tx storage.Tx, pins pinSet) (Tree, 
 }
 
 // materialize reads a commit's tree: the row versions its pin set holds,
-// read from history. An empty commit is the empty tree.
+// read from history, as the engine's epoch reads them. An empty commit is
+// the empty tree.
 func (e *Engine) materialize(ctx context.Context, tx storage.Tx, commit string) (Tree, error) {
-	tree, _, _, err := e.materializePins(ctx, tx, commit)
+	tree, _, err := e.materializePins(ctx, tx, commit)
 	return tree, err
 }
 
-// materializePins is materialize, with the commit's pin set and its
-// distance from the nearest snapshot (see resolve).
-func (e *Engine) materializePins(ctx context.Context, tx storage.Tx, commit string) (Tree, pinSet, int, error) {
-	pins, distance, err := e.resolve(ctx, tx, commit)
+// materializePins is materialize, with the commit's pin set (see resolve).
+// A tree is read at its commit's epoch, so every row version it pins must
+// have been pinned by a commit no epoch step separates from it; a commit
+// written past a step without an epoch boundary is ErrSchemaEpoch. The
+// tree is then read through every step above its commit's epoch.
+func (e *Engine) materializePins(ctx context.Context, tx storage.Tx, commit string) (Tree, resolved, error) {
+	r, err := e.resolve(ctx, tx, commit)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, r, err
 	}
-	tree, err := e.images(ctx, tx, pins)
+	if e.transformsBetween(r.oldest, r.epoch) {
+		return nil, r, fmt.Errorf("%w: commit %s, of epoch %d, holds rows a commit of epoch %d pinned, with an epoch step between them", ErrSchemaEpoch, commit, r.epoch, r.oldest)
+	}
+	tree, err := e.images(ctx, tx, r.pins)
 	if err != nil {
-		return nil, nil, 0, err
+		return nil, r, err
 	}
-	return tree, pins, distance, nil
+	if tree, err = e.upgrade(tree, r.epoch); err != nil {
+		return nil, r, err
+	}
+	return tree, r, nil
+}
+
+// upgrade reads a tree of rows written at epoch from as the engine's epoch
+// reads them, through every epoch step between.
+func (e *Engine) upgrade(tree Tree, from int64) (Tree, error) {
+	if !e.transformsBetween(from, e.schemaEpoch) {
+		return tree, nil
+	}
+	treeJSON, err := tree.json()
+	if err != nil {
+		return nil, err
+	}
+	result, err := versiongraph.Upgrade(versiongraph.UpgradeRequest{Descriptor: e.descriptor, Epochs: e.epochs, From: from, To: e.schemaEpoch, Tree: treeJSON})
+	if err != nil {
+		return nil, err
+	}
+	return decodeTree(result.Tree)
+}
+
+// stale reports whether rows a commit pinned, or a ref's own rows written
+// since it, may read differently at the engine's epoch: the commit is from
+// an older epoch with an epoch step between, or there is no commit (""),
+// which bounds nothing, and the graph has an epoch step.
+func (e *Engine) stale(ctx context.Context, tx storage.Tx, commit string) (bool, error) {
+	if len(e.steps) == 0 {
+		return false, nil
+	}
+	if commit == "" {
+		return true, nil
+	}
+	c, err := tx.ReadCommit(ctx, commit)
+	if err != nil {
+		return false, err
+	}
+	return e.transformsBetween(c.SchemaEpoch, e.schemaEpoch), nil
 }
 
 // ensureSnapshot snapshots a commit that has no snapshot yet. It reports
@@ -1236,14 +1355,14 @@ func (e *Engine) ensureSnapshot(ctx context.Context, tx storage.Tx, commit stora
 	if commit.Snapshot {
 		return false, nil
 	}
-	pins, _, err := e.resolve(ctx, tx, commit.ID)
+	r, err := e.resolve(ctx, tx, commit.ID)
 	if err != nil {
 		return false, err
 	}
-	if len(pins) == 0 {
+	if len(r.pins) == 0 {
 		return false, nil
 	}
-	return true, tx.InsertSnapshot(ctx, commit.ID, pins.entries())
+	return true, tx.InsertSnapshot(ctx, commit.ID, r.pins.entries())
 }
 
 // compose is core.compose(materialize(ref.base) or empty, the ref's own
@@ -1371,7 +1490,12 @@ func (e *Engine) deleteEntity(ctx context.Context, tx storage.Tx, ref storage.Re
 // commit composes the ref, diffs it against its last commit (or its base)
 // and writes a commit with a patch per changed entity. It returns the new
 // commit, or ErrNothingToCommit. The caller moves the ref's head.
-func (e *Engine) commit(ctx context.Context, tx storage.Tx, ref storage.Ref, opts CommitOptions, actor string) (storage.Commit, error) {
+//
+// Every row version a commit pins was written at its epoch, so its tree
+// reads at its epoch (see boundary). ownSince is the commit the ref's own
+// rows were written since: its head, else its base, as they were before
+// the operation that commits.
+func (e *Engine) commit(ctx context.Context, tx storage.Tx, ref storage.Ref, opts CommitOptions, actor, ownSince string) (storage.Commit, error) {
 	composed, _, own, err := e.compose(ctx, tx, ref)
 	if err != nil {
 		return storage.Commit{}, err
@@ -1391,10 +1515,11 @@ func (e *Engine) commit(ctx context.Context, tx storage.Tx, ref storage.Ref, opt
 	if parent == "" {
 		parent = ref.Base
 	}
-	previous, pins, distance, err := e.materializePins(ctx, tx, parent)
+	previous, prior, err := e.materializePins(ctx, tx, parent)
 	if err != nil {
 		return storage.Commit{}, err
 	}
+	pins := prior.pins
 	changes, err := e.diff(previous, composed)
 	if err != nil {
 		return storage.Commit{}, err
@@ -1403,6 +1528,10 @@ func (e *Engine) commit(ctx context.Context, tx storage.Tx, ref storage.Ref, opt
 		return storage.Commit{}, ErrNothingToCommit
 	}
 	ownByKey, err := e.index(own)
+	if err != nil {
+		return storage.Commit{}, err
+	}
+	b, err := e.boundary(ctx, tx, ref, composed, parent, ownSince, actor)
 	if err != nil {
 		return storage.Commit{}, err
 	}
@@ -1417,10 +1546,23 @@ func (e *Engine) commit(ctx context.Context, tx storage.Tx, ref storage.Ref, opt
 		if err != nil {
 			return storage.Commit{}, err
 		}
-		// An ADD or UPDATE pins the winning row. A DELETE pins the ref's
-		// tombstone, or the entity's last committed row when a removed
-		// parent took it with it.
+		// An ADD or UPDATE pins the winning row, as written again at the
+		// engine's epoch when the boundary wrote it. A DELETE pins the
+		// ref's tombstone, or the entity's last committed row when a
+		// removed parent took it with it.
 		pinned := change.Row
+		if row, ok := b.written[entity{change.Kind, change.EntityKey}]; ok {
+			pinned = row
+		} else if change.Operation != "DELETE" && b.baseStale {
+			// A row the ref does not hold reads through from the base, of
+			// an older epoch: it is written onto the ref. (A row the ref
+			// holds as a tombstone leaves the entity out of its tree.)
+			if _, ok := ownByKey[change.Kind][change.EntityKey]; !ok {
+				if pinned, err = e.writeRow(ctx, tx, change.Kind, ref, change.Row, false, actor); err != nil {
+					return storage.Commit{}, err
+				}
+			}
+		}
 		if change.Operation == "DELETE" {
 			pinned = previousByKey[change.Kind][change.EntityKey]
 			if raw, ok := ownByKey[change.Kind][change.EntityKey]; ok {
@@ -1461,9 +1603,17 @@ func (e *Engine) commit(ctx context.Context, tx storage.Tx, ref storage.Ref, opt
 	}
 	// A tagged commit is snapshotted, and so is one snapshotEvery commits
 	// past the nearest snapshot on its chain: its parent's pins with its
-	// own patches laid over them.
-	if opts.Tag || distance+1 >= e.snapshotEvery {
-		pins.apply(nearest)
+	// own patches laid over them. An epoch boundary is snapshotted with
+	// the rows it wrote, so no later read walks past it.
+	if b.full {
+		if pins, err = e.pinsOf(b.written); err != nil {
+			return storage.Commit{}, err
+		}
+	}
+	if opts.Tag || b.full || prior.distance+1 >= e.snapshotEvery {
+		if !b.full {
+			pins.apply(nearest)
+		}
 		if len(pins) > 0 {
 			if err := tx.InsertSnapshot(ctx, written.ID, pins.entries()); err != nil {
 				return storage.Commit{}, err
@@ -1474,12 +1624,95 @@ func (e *Engine) commit(ctx context.Context, tx storage.Tx, ref storage.Ref, opt
 	return written, nil
 }
 
+// epochBoundary is what a commit writes so that every row version it pins
+// was written at the engine's epoch.
+//
+// A commit's tree is read at its commit's epoch, so a commit pins only
+// rows written at its epoch. The rows a commit pins are the ref's own rows
+// and rows its tree reads through from its base or its last commit. When
+// the ref's last commit (or its base, with none), or the commit its own
+// rows were written since, is from an older epoch with an epoch step
+// between, or there is none and the graph has a step, the commit is a full
+// boundary: it writes every live entity of the ref's tree again onto the
+// ref, as the engine's epoch reads it, pins those rows, and is
+// snapshotted with them, so no read of it or a later commit walks past it
+// to an older epoch. Otherwise, when only the ref's base is from such an
+// epoch, each row the commit pins that reads through from the base is
+// written onto the ref first.
+type epochBoundary struct {
+	// full is set when the commit writes every live entity again.
+	full bool
+	// baseStale is set when rows the ref reads through from its base are
+	// from an older epoch.
+	baseStale bool
+	// written holds the rows a full boundary wrote, as stored.
+	written map[entity]json.RawMessage
+}
+
+func (e *Engine) boundary(ctx context.Context, tx storage.Tx, ref storage.Ref, composed Tree, parent, ownSince, actor string) (epochBoundary, error) {
+	var b epochBoundary
+	if len(e.steps) == 0 {
+		return b, nil
+	}
+	var err error
+	if b.full, err = e.stale(ctx, tx, parent); err != nil {
+		return b, err
+	}
+	if !b.full && ownSince != parent {
+		if b.full, err = e.stale(ctx, tx, ownSince); err != nil {
+			return b, err
+		}
+	}
+	if !b.full {
+		if ref.Base != "" {
+			b.baseStale, err = e.stale(ctx, tx, ref.Base)
+		}
+		return b, err
+	}
+	// Each live entity's row, with every content column the descriptor
+	// declares, as diff gives an added row.
+	rows, err := e.diff(Tree{}, composed)
+	if err != nil {
+		return b, err
+	}
+	b.written = make(map[entity]json.RawMessage, len(rows))
+	for _, change := range rows {
+		stored, err := e.writeRow(ctx, tx, change.Kind, ref, change.Row, false, actor)
+		if err != nil {
+			return b, err
+		}
+		b.written[entity{change.Kind, change.EntityKey}] = stored
+	}
+	return b, nil
+}
+
+// pinsOf is the pin set of rows as stored, by entity.
+func (e *Engine) pinsOf(rows map[entity]json.RawMessage) (pinSet, error) {
+	pins := make(pinSet, len(rows))
+	for at, raw := range rows {
+		kind, err := e.kind(at.kind)
+		if err != nil {
+			return nil, err
+		}
+		r, err := e.readRow(kind, raw)
+		if err != nil {
+			return nil, err
+		}
+		pins[at] = storage.SnapshotEntry{Kind: at.kind, EntityKey: at.key, EntityID: r.id, EntityVersion: r.version}
+	}
+	return pins, nil
+}
+
 // commitAndMove commits the ref and moves its head, sealing it when asked.
 // Nothing to commit is not an error when allowEmpty is set: the ref's
 // version still moves and the returned commit is nil.
 func (e *Engine) commitAndMove(ctx context.Context, tx storage.Tx, ref storage.Ref, opts CommitOptions, allowEmpty, seal bool, actor string) (storage.Ref, *storage.Commit, error) {
 	var written *storage.Commit
-	commit, err := e.commit(ctx, tx, ref, opts, actor)
+	ownSince := ref.Head
+	if ownSince == "" {
+		ownSince = ref.Base
+	}
+	commit, err := e.commit(ctx, tx, ref, opts, actor, ownSince)
 	switch {
 	case err == nil:
 		written = &commit

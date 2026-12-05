@@ -105,6 +105,12 @@ func applyProjection(td *ir.TypeDef, args []any) error {
 				return ArgErrorf(1, "@projection replica must be a boolean literal")
 			}
 			def.Replica = &b
+		case "materialized":
+			b, ok := value.(bool)
+			if !ok {
+				return ArgErrorf(1, "@projection materialized must be a boolean literal")
+			}
+			def.Materialized = b
 		default:
 			return ArgErrorf(1, "@projection options has unknown key %q", key)
 		}

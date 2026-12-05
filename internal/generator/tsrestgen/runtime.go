@@ -151,6 +151,8 @@ func (p *DepsProviders) ChannelSlots() []string {
 type DepsNotifier struct {
 	// Dispatch is the database's dispatch queue class.
 	Dispatch string
+	// PushDevices reports whether the database declares @notifier("pushDevices") (#932).
+	PushDevices bool
 }
 
 // DispatchConst is the name the database's types export the dispatch

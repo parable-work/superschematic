@@ -207,16 +207,28 @@ hand, it builds each family that lacks a prerelease on the four release
 runners, writes its `manifest.json`, which lists each tarball's SHA-256,
 and attaches them to the prerelease `prebuilt-<family>-<key>`.
 `prebuilt.pin` pins each family's key and the digest of its manifest, and
-a fetch refuses a manifest or a tarball that differs. So after the
-workflow publishes a new key, a maintainer pins it and opens a pull
-request with the file:
+a fetch refuses a manifest or a tarball that differs. So once every
+family of the commit's keys has its prerelease, the workflow's pin job
+writes the file and opens a pull request with it from the `prebuilt-pin`
+branch, or updates the one open there:
 
 ```
 scripts/prebuilt_deps.py pin superscalar versiongraph rules
 ```
 
-Until it merges, a checkout without Rust is refused with that
-instruction. `SUPERSCHEMATIC_PREBUILT_URL` points the scripts at another
+The github-actions bot opens that pull request, and its pushes start no
+workflow, so close and reopen it to run CI; the repository must allow
+GitHub Actions to create pull requests. Run the command yourself to pin
+by hand. Until the pin merges, a checkout without Rust is refused with
+that instruction. A generated TypeScript server whose tables compose
+behaviors reads the pin too: when the checkout its `[paths]
+rules_typescript` lies in pins a `rules` prerelease whose key its engine
+sources give, its Dockerfile's `rules` stage downloads the behaviors'
+core's wasm32 module from that prerelease, checking the manifest against
+the pinned digest and the tarball against the manifest, instead of
+building it with Rust; with no such pin, an empty one, or one the sources
+have moved past, it builds the module from the checkout as before.
+Regenerate after the pin moves. `SUPERSCHEMATIC_PREBUILT_URL` points the scripts at another
 copy of the releases, a URL or a directory of `<tag>/<file>`, and
 `SUPERSCHEMATIC_PREBUILT_<FAMILY>_MANIFEST_SHA256` trusts a manifest the
 pin does not name yet, as when you test one you packed yourself

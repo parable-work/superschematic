@@ -45,7 +45,7 @@ func TestContractsAreTheOnesTheBuildChecks(t *testing.T) {
 	}
 	interfaces := map[Interface][]reflect.Type{
 		Credentials:    {reflect.TypeFor[CredentialProvider](), reflect.TypeFor[CredentialWriter]()},
-		Channel:        {reflect.TypeFor[ChannelAdapter](), reflect.TypeFor[ChannelStatusReader](), reflect.TypeFor[ChannelInboundReader]()},
+		Channel:        {reflect.TypeFor[ChannelAdapter](), reflect.TypeFor[ChannelStatusReader](), reflect.TypeFor[ChannelInboundReader](), reflect.TypeFor[ChannelWakeSender]()},
 		Sandbox:        {reflect.TypeFor[SandboxProvider]()},
 		Model:          {reflect.TypeFor[ModelProvider]()},
 		Files:          {reflect.TypeFor[FileProcessor]()},

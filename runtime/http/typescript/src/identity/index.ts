@@ -153,6 +153,7 @@ export type {
   CreatedApiKey,
   CurrentUser,
   EmailVerifier,
+  PushDeviceRevoker,
   IdentityApiKey,
   IdentityPrincipal,
   IdentityRequest,

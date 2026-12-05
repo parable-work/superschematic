@@ -490,12 +490,13 @@ export abstract class IdleAsANumber {}
 
 // A deriver's element names its API's handle and the deriver's class; it
 // turns the deriver on or off, runs one instance or none, sets how many
-// answers it runs at a time, and takes an env of its API's config (D74).
+// answers it runs at a time, and takes an env of its API's config (D74),
+// its models and its daily cost cap (#651).
 @environment({
   target: "fake",
   fake: { project: "acme-staging", region: "us-east1" },
   settings: [
-    { of: ShopSupport, deriver: "TriageTickets", instances: 1, concurrency: 8, env: { LOG_LEVEL: "warn" } },
+    { of: ShopSupport, deriver: "TriageTickets", instances: 1, concurrency: 8, env: { LOG_LEVEL: "warn" }, models: { standard: "claude-haiku-4-5" }, dailyCostCapMicros: 5_000_000 },
     { of: ShopOrders, deriver: "Anything", enabled: false },
   ],
 })
@@ -521,6 +522,20 @@ export abstract class TwoDerivers {}
   settings: [{ of: ShopSupport, deriver: "TriageTickets", schedule: "0 * * * *" }],
 })
 export abstract class ScheduleOnDeriver {}
+
+@environment({
+  target: "fake",
+  // @ts-expect-error a model label maps to a provider's model, a string
+  settings: [{ of: ShopSupport, deriver: "TriageTickets", models: { standard: 4 } }],
+})
+export abstract class ModelOfNoString {}
+
+@environment({
+  target: "fake",
+  // @ts-expect-error a cost cap is a number of micros
+  settings: [{ of: ShopSupport, deriver: "TriageTickets", dailyCostCapMicros: "5" }],
+})
+export abstract class CapOfNoNumber {}
 
 @environment({
   target: "fake",

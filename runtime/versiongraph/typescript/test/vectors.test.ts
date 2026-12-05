@@ -35,19 +35,25 @@ import {
   type Descriptor,
   type DiffInput,
   type DiffOutput,
+  type DropTransform,
   type EntityOutcome,
+  type EpochStep,
+  type EpochTransform,
   type ErrorCode,
   type ErrorDocument,
+  type FillTransform,
   type Finding,
   type FindingCode,
   type KindDescriptor,
   type KindHistory,
+  type MapTransform,
   type MergeInput,
   type MergeOutput,
   type OperationName,
   type OrderKeysInput,
   type OrderKeysOutput,
   type ParentEdge,
+  type RenameTransform,
   type Resolution,
   type RootTable,
   type Side,
@@ -56,6 +62,8 @@ import {
   type Tree,
   type TreeInput,
   type Unit,
+  type UpgradeInput,
+  type UpgradeOutput,
   type ValidateOutput,
   type ValueClass,
   type ValueResolution,
@@ -184,6 +192,7 @@ const errorCode = literal<ErrorCode>("ErrorCode", {
   no_order_key: true,
   order_not_a_key: true,
   invalid_arrangement: true,
+  invalid_transform: true,
   internal: true,
 });
 
@@ -353,6 +362,36 @@ const arrangeInput = decoder<ArrangeInput>("ArrangeInput", {
 });
 const arrangeOutput = decoder<ArrangeOutput>("ArrangeOutput", { rows: req(list(row)) });
 
+const renameTransform = decoder<RenameTransform>("RenameTransform", {
+  rename: req(decoder<RenameTransform["rename"]>("RenameTransform.rename", { from: req(same), to: req(same) })),
+});
+const dropTransform = decoder<DropTransform>("DropTransform", {
+  drop: req(decoder<DropTransform["drop"]>("DropTransform.drop", { column: req(same) })),
+});
+const fillTransform = decoder<FillTransform>("FillTransform", {
+  fill: req(decoder<FillTransform["fill"]>("FillTransform.fill", { column: req(same), value: req(same) })),
+});
+const mapTransform = decoder<MapTransform>("MapTransform", {
+  map: req(decoder<MapTransform["map"]>("MapTransform.map", { column: req(same), values: req(same) })),
+});
+const epochTransform = (value: EpochTransform): EpochTransform =>
+  "rename" in value
+    ? renameTransform(value)
+    : "drop" in value
+      ? dropTransform(value)
+      : "fill" in value
+        ? fillTransform(value)
+        : mapTransform(value);
+const epochStep = decoder<EpochStep>("EpochStep", { epoch: req(same), kinds: req(record(list(epochTransform))) });
+const upgradeInput = decoder<UpgradeInput>("UpgradeInput", {
+  descriptor: req(descriptor),
+  epochs: req(list(epochStep)),
+  from: req(same),
+  to: req(same),
+  tree: req(tree),
+});
+const upgradeOutput = decoder<UpgradeOutput>("UpgradeOutput", { tree: req(tree) });
+
 const errorBody = decoder<ErrorDocument["error"]>("ErrorDocument.error", {
   code: req(errorCode),
   message: req(same),
@@ -400,6 +439,7 @@ const operations: Record<OperationName, Operation> = {
   validate: operation(treeInput, (g, i) => g.validate(i), validateOutput),
   order_keys: operation(orderKeysInput, (g, i) => g.orderKeys(i), orderKeysOutput),
   arrange: operation(arrangeInput, (g, i) => g.arrange(i), arrangeOutput),
+  upgrade: operation(upgradeInput, (g, i) => g.upgrade(i), upgradeOutput),
 };
 
 const vectorsDir = join(import.meta.dir, "../../testdata/vectors");

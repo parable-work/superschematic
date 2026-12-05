@@ -26,6 +26,7 @@ person who sent it.
 | a reply no keyword reads, interpreted by an agent run that acts for its sender (TypeScript, [below](#a-reply-an-agent-reads)) | the same in Go and Rust |
 | verifying an address by a code, and password reset by email; the dispatch queue drained on Workers over D1 | |
 | a login that is an email address written as a `loginOwned` email identity, the routes that confirm it, and atomic login updates (`changeLogin` / `ChangeLogin` / `change_login`) that revoke the old login-owned identity, in TypeScript, Go and Rust ([below](#a-logins-email-address)) | |
+| blind mobile push wake delivery (`deliveryMode: "wake"`, `@notifier("pushDevices")`, `sendWake(OutboundWake)`, `/api/notifications/devices` and `/api/notifications/inbox/since`, session-revocation hooks, and SDK methods) in TypeScript, Go and Rust (#932) | bundled APNs/FCM push gateway sidecar |
 
 [D153](https://github.com/parable-work/superschematic/issues/602)
 records the design and what is left. `examples/notifications` is the
@@ -76,6 +77,7 @@ build fills, one empty class per part, and the channel identities:
 @notifier("subscriptions") export abstract class Subscription {}
 @notifier("channelTrust") export abstract class ChannelTrust {}
 @notifier("replies") export abstract class Reply {}
+@notifier("pushDevices") export abstract class PushDevice {}
 @queue() @notifier("dispatch") export abstract class NoticeWork {}
 @channelIdentities() export abstract class ChannelIdentity {}
 ```
@@ -653,3 +655,53 @@ has no slots and no next due time (D145). The wall time of digests is
 read from Go's zone database there, which the runtime
 carries. The generated server does not wire it over a database that lists
 `sqlite` first yet (#717): the implementation builds it over `Deps.DB`.
+
+## Blind mobile push wake delivery
+
+Mobile and browser push relays (APNs, FCM, Web Push) inspect or log push
+payloads and can queue notifications on lock screens after a recipient's
+access has been revoked. `@notifier` supports a **blind wake delivery mode**
+(`deliveryMode: "wake"`, #932) so zero plaintext titles, bodies, table names,
+event kinds, or encrypted fields ever leave the server over push:
+
+1. Declare `@notifier("pushDevices")` on an empty table class in the database
+   schema. The build fills `principal`, `platform` (`"apns" | "fcm" | "webpush"`),
+   `deviceToken` (marked `Encrypted<string>` when `outputs.sql.encryption` is
+   enabled), `deviceTokenHash`, `wakeCapabilityHash`, `keyAttestation`,
+   `session`, `lastSeenAt`, `failedDeliveries`, `revokedAt`, `revokedReason`,
+   and `createdAt`.
+2. Implement a `channel` provider whose manifest lists `operations: ["sendWake", "health"]`
+   and whose adapter sets `deliveryMode: "wake"` and `sendWake(wake: OutboundWake)`
+   (or `ChannelWakeAdapter` in Go / `ChannelDeliveryMode::Wake` in Rust).
+   `OutboundWake` structurally carries only `{ deviceHandle, platform, wakeId, priority, badge?, idempotencyKey? }`.
+   Wake channels are one-way signals: they cannot implement `inbound` and are
+   refused if listed as reply-capable channels in `ChannelTrust`.
+3. When delivering to a wake channel:
+   - Quiet hours hold `normal` wakes until the quiet window ends while
+     `urgent` wakes deliver immediately.
+   - If `sendWake` returns `tokenInvalid: true` (APNs `410 Unregistered` or
+     FCM `UNREGISTERED`), the notifier durably revokes that `PushDevice` row
+     (`revokedReason = "tokenInvalid"`). Consecutive failures past the cap
+     (default 5) auto-revoke the device (`revokedReason = "failures"`).
+   - If zero devices succeed, the delivery fails and automatically falls
+     through to the recipient's next preference channel (such as SMS or email).
+   - A wake delivery never counts as acknowledged: urgent escalations keep
+     firing until the authenticated client explicitly acknowledges the notice.
+4. Generated servers and SDKs (TypeScript, Go, Python, Rust) expose three
+   authenticated endpoints when `@notifier("pushDevices")` is declared:
+   - `POST /api/notifications/devices` (`registerPushDevice`): registers or
+     rotates a device token (capped at 20 active devices per principal with
+     LRU eviction; shared-device reassignment revokes the prior owner).
+   - `DELETE /api/notifications/devices/{id}` (`revokePushDevice`): revokes a
+     device on sign-out.
+   - `GET /api/notifications/inbox/since` (`pullInboxSince`): cursor-paginated
+     pull invoked by the woken client, re-checking `@audience`, `@team`, and
+     `@accessGrants` visibility at read time so revoked access returns zero
+     restricted notices.
+5. `@userSessions` identity services automatically revoke bound `PushDevice`
+   rows on logout, session revocation, password change/reset, and user disable.
+
+Reference implementations live in `examples/runtime-providers`:
+`push-wake-stub` (local in-memory wake sink) and `blind-push-gateway`
+(`POST /v1/wake` HTTP client authenticated by a capability bearer token for
+stateless APNs/FCM distributor gateways).

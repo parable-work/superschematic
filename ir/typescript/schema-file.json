@@ -4752,6 +4752,9 @@
         "concurrency": {
           "type": "integer"
         },
+        "dailyCostCapMicros": {
+          "type": "integer"
+        },
         "enabled": {
           "type": "boolean"
         },
@@ -4775,6 +4778,13 @@
         "mode": {
           "default": "",
           "type": "string"
+        },
+        "models": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
         },
         "of": {
           "$ref": "#/$defs/DeployableRef"
@@ -5537,6 +5547,10 @@
         "autonomy": {
           "$ref": "#/$defs/OperationAutonomy"
         },
+        "blindIndex": {
+          "default": false,
+          "type": "boolean"
+        },
         "comment": {
           "default": "",
           "type": "string"
@@ -6149,6 +6163,23 @@
         "refreshTokenTtlSeconds": {
           "default": 0,
           "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "IdentityTableNaming": {
+      "additionalProperties": false,
+      "properties": {
+        "columns": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "table": {
+          "default": "",
+          "type": "string"
         }
       },
       "type": "object"
@@ -7154,6 +7185,10 @@
             "$ref": "#/$defs/ProjectionJoin"
           },
           "type": "array"
+        },
+        "materialized": {
+          "default": false,
+          "type": "boolean"
         },
         "migration": {
           "type": "string"
@@ -8243,6 +8278,13 @@
           "default": "",
           "type": "string"
         },
+        "include": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TableOperationInclude"
+          },
+          "type": "array"
+        },
         "input": {
           "default": "",
           "type": "string"
@@ -8294,6 +8336,37 @@
           "type": "string"
         }
       },
+      "type": "object"
+    },
+    "TableOperationInclude": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "type": "string"
+        },
+        "include": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TableOperationInclude"
+          },
+          "type": "array"
+        },
+        "many": {
+          "default": false,
+          "type": "boolean"
+        },
+        "type": {
+          "type": "string"
+        },
+        "view": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "field",
+        "type",
+        "view"
+      ],
       "type": "object"
     },
     "TableOperationParent": {
@@ -9264,6 +9337,9 @@
     "UserRoleTrait": {
       "additionalProperties": false,
       "properties": {
+        "grant": {
+          "$ref": "#/$defs/IdentityTableNaming"
+        },
         "review": {
           "$ref": "#/$defs/RoleReviewConfig"
         }
@@ -9316,12 +9392,18 @@
     "UserTrait": {
       "additionalProperties": false,
       "properties": {
+        "credential": {
+          "$ref": "#/$defs/IdentityTableNaming"
+        },
         "login": {
           "type": "string"
         },
         "name": {
           "default": "",
           "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/IdentityTableNaming"
         }
       },
       "required": [

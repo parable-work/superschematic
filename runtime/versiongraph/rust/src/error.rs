@@ -40,6 +40,11 @@ impl Error {
     pub(crate) fn resolution(message: impl Into<String>) -> Self {
         Self::new("invalid_resolution", message)
     }
+
+    /// An epoch step or one of its transforms is malformed.
+    pub(crate) fn transform(message: impl Into<String>) -> Self {
+        Self::new("invalid_transform", message)
+    }
 }
 
 impl std::fmt::Display for Error {

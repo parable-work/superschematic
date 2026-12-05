@@ -33,6 +33,19 @@ func searchEnvironmentIndex(cfg *schemaconfig.SchemaConfig) bool {
 	return searchOption(cfg, "environmentIndex")
 }
 
+// sqlEncryption reports whether a DB service's outputs.sql.encryption
+// names a key (D85), which the notifications expansion seals a push
+// device's token under (#932).
+func sqlEncryption(cfg *schemaconfig.SchemaConfig) bool {
+	if cfg == nil || cfg.Kind != ir.SchemaKindDB {
+		return false
+	}
+	sql, _ := cfg.Outputs["sql"].(map[string]any)
+	encryption, _ := sql["encryption"].(map[string]any)
+	key, _ := encryption["key"].(string)
+	return key != ""
+}
+
 // searchOption is the boolean outputs.sql.search.<name> of a DB service.
 func searchOption(cfg *schemaconfig.SchemaConfig, name string) bool {
 	if cfg == nil || cfg.Kind != ir.SchemaKindDB {

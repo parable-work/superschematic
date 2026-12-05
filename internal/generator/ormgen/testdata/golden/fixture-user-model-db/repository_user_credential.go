@@ -65,19 +65,15 @@ var userCredentialSortColumns = map[UserCredentialSortField]struct {
 	UserCredentialSortByPendingAt:         {`user_credential.pending_at`, `page_key.pending_at`, true},
 }
 
-// buildUserCredentialOrderByClause builds an ORDER BY clause for UserCredential.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildUserCredentialOrderByClause(orderBy []UserCredentialOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveUserCredentialOrderBy resolves a single UserCredentialOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveUserCredentialOrderBy(order UserCredentialOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -85,14 +81,44 @@ func buildUserCredentialOrderByClause(orderBy []UserCredentialOrderBy, quotedTab
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.User != nil {
+		nextPath := "user"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `user_id`, `"user"`, `id`, ``)
+		return resolveUserOrderBy(*order.User, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildUserCredentialOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for UserCredential (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildUserCredentialOrderByPlan(orderBy []UserCredentialOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveUserCredentialOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildUserCredentialOrderByClause builds an ORDER BY clause for UserCredential.
+func buildUserCredentialOrderByClause(orderBy []UserCredentialOrderBy, quotedTable string) string {
+	_, clause := buildUserCredentialOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func userCredentialUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -361,8 +387,9 @@ func (r *UserCredentialRepository) GetOne(ctx context.Context, id types.Identity
 			}
 
 			relMap, err := r.batchUserByIDs(ctx, []types.IdentityUUID{*tempRelUser}, &UserFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.UserIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch user: %w", err)
@@ -542,11 +569,14 @@ func (r *UserCredentialRepository) FindOne(ctx context.Context, filter *UserCred
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildUserCredentialOrderByClause(opts.OrderBy, `user_credential`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildUserCredentialOrderByPlan(opts.OrderBy, `user_credential`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"user_credential"."id", "user_credential"."user_id", "user_credential"."password_hash", "user_credential"."password_changed_at", "user_credential"."disabled_at", "user_credential"."pending_at"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM user_credential%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM user_credential%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -670,8 +700,9 @@ func (r *UserCredentialRepository) FindOne(ctx context.Context, filter *UserCred
 			}
 
 			relMap, err := r.batchUserByIDs(ctx, []types.IdentityUUID{*tempRelUser}, &UserFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.UserIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch user: %w", err)
@@ -716,14 +747,14 @@ func (r *UserCredentialRepository) FindMany(ctx context.Context, filter *UserCre
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildUserCredentialOrderByClause(opts.OrderBy, `user_credential`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildUserCredentialOrderByPlan(opts.OrderBy, `user_credential`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM user_credential%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM user_credential%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -766,9 +797,47 @@ func (r *UserCredentialRepository) findRelated(ctx context.Context, filter *User
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildUserCredentialOrderByClause(opts.OrderBy, `user_credential`)
+	orderJoins, orderByClause := buildUserCredentialOrderByPlan(opts.OrderBy, `user_credential`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM user_credential%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM user_credential%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *UserCredentialRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *UserCredentialFilter, opts *UserCredentialFindOptions) ([]*types.UserCredential, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for UserCredential must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.UserCredential{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := userCredentialFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, UserCredentialAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "user_credential")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildUserCredentialOrderByPlan(opts.OrderBy, `user_credential`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `user_credential.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM user_credential%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -911,8 +980,9 @@ func (r *UserCredentialRepository) findRows(ctx context.Context, method, query s
 		}
 
 		userMap, err := r.batchUserByIDs(ctx, userIDs, &UserFindOptions{
-			Fields: childFields,
-			Limit:  len(userIDs),
+			Fields:         childFields,
+			Limit:          len(userIDs),
+			IncludeDeleted: fields.UserIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch user: %w", err)
@@ -1626,7 +1696,7 @@ func (r *UserCredentialRepository) UpsertMany(ctx context.Context, inputs []*typ
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.UserCredential]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (UserCredentialFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.UserCredential], error) {

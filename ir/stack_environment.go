@@ -599,8 +599,15 @@ type ResolvedWorker struct {
 
 	// MaxInstances is the most instances its settings let a target run as
 	// the queue's depth grows, Instances the fewest; zero when they set
-	// none, a fixed count (D53, amended). No target scales a worker yet.
+	// none, a fixed count (D53, amended). Scales reports a range; gcp's
+	// worker pools scale with their queues' depth, and every other target
+	// refuses a range or runs Instances.
 	MaxInstances int `json:"maxInstances,omitempty"`
+
+	// Tables are the tables of the worker's queues, AllQueues' each,
+	// unquoted, whose messages a scaler counts: set when the worker
+	// Scales, and empty otherwise.
+	Tables []string `json:"tables,omitempty"`
 
 	// GraceSeconds is how long a stopping instance lets its running
 	// handlers finish before it gives their messages back.
@@ -621,6 +628,13 @@ type ResolvedWorker struct {
 // Drains reports whether the worker runs in drain mode (D145).
 func (w *ResolvedWorker) Drains() bool {
 	return w != nil && w.Mode == WorkerModeDrain
+}
+
+// Scales reports whether the worker's settings give it a range of
+// instances, MaxInstances over Instances, which a scaler moves its count
+// within with its queues' depth (D53, amended).
+func (w *ResolvedWorker) Scales() bool {
+	return w != nil && w.MaxInstances > w.Instances
 }
 
 // AllQueues returns every queue the worker claims from: a behavior
@@ -694,6 +708,19 @@ type ResolvedDeriver struct {
 	Instances   int `json:"instances"`
 	Concurrency int `json:"concurrency"`
 	BatchSize   int `json:"batchSize"`
+
+	// Models maps each model label its tables' Derived configs name to the
+	// provider's model the environment's settings give it (#651), or is
+	// empty when no setting of the environment maps one, and the project
+	// maps the labels itself. It reaches the deriver's process as
+	// DeriverModelsVariable.
+	Models map[string]string `json:"models,omitempty"`
+
+	// DailyCostCapMicros is the most the deriver's answers may cost in a
+	// UTC day, in millionths of the unit their usage's costMicros counts,
+	// or zero for no cap (#651). It reaches the deriver's process as
+	// DeriverDailyCostCapVariable.
+	DailyCostCapMicros int64 `json:"dailyCostCapMicros,omitempty"`
 }
 
 // DisabledDeployable is a deployable an environment's settings turn off,

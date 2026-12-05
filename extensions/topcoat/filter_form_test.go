@@ -44,25 +44,43 @@ func TestAFilteredListsFormHoldsItsFilter(t *testing.T) {
 			"    /// What `name` is filtered by (D106), the query's `filter[name][contains]`:\n    /// text it holds, in any case.\n    pub filter_name: Option<String>,\n",
 			"    /// What `quantity` is filtered by (D106), the query's `filter[quantity]`:\n    /// the value it equals.\n    pub filter_quantity: Option<String>,\n",
 			"            filter_kind: filter_choices(posted.get(\"filter\").get(\"kind\")),\n",
+			"            filter_kind_not_in: filter_not_choices(posted.get(\"filter\").get(\"kind\")),\n",
 			"            filter_name: posted.get(\"filter\").get(\"name\").get(\"contains\").first(),\n",
+			"            filter_name_ne: posted.get(\"filter\").get(\"name\").get(\"ne\").first(),\n",
 			"            filter_quantity: filter_equal(posted.get(\"filter\").get(\"quantity\")),\n",
+			"            filter_quantity_gte: posted.get(\"filter\").get(\"quantity\").get(\"gte\").first(),\n",
+			"            filter_quantity_lte: posted.get(\"filter\").get(\"quantity\").get(\"lte\").first(),\n",
+			"            filter_retired_on_is_null: posted.get(\"filter\").get(\"retiredOn\").get(\"isNull\").first(),\n",
 			"        let filter_kind = list::<Option<Vec<crate::api::types::PartKind>>>(&mut errors, \"filter[kind]\", &self.filter_kind, text);\n",
+			"        let filter_kind_not_in = list::<Option<Vec<crate::api::types::PartKind>>>(&mut errors, \"filter[kind]\", &self.filter_kind_not_in, text);\n",
 			"        let filter_quantity = single::<Option<crate::api::types::GenericInt64>>(&mut errors, \"filter[quantity]\", integer(self.filter_quantity.as_deref()));\n",
+			"        let filter_quantity_gte = single::<Option<crate::api::types::GenericInt64>>(&mut errors, \"filter[quantity]\", integer(self.filter_quantity_gte.as_deref()));\n",
+			"        let filter_quantity_lte = single::<Option<crate::api::types::GenericInt64>>(&mut errors, \"filter[quantity]\", integer(self.filter_quantity_lte.as_deref()));\n",
+			"        let filter_retired_on_is_null = single::<Option<bool>>(&mut errors, \"filter[retiredOn]\", yes_no(self.filter_retired_on_is_null.as_deref()));\n",
 			"        let filter_discontinued = single::<Option<bool>>(&mut errors, \"filter[discontinued]\", yes_no(self.filter_discontinued.as_deref()));\n",
 			"            filter: crate::api::CatalogListPartsFilter {\n",
-			"                name: self.filter_name.clone().map(|contains| crate::api::runtime::filter::Text { contains: Some(contains), ..Default::default() }),\n",
-			"                kind: filter_kind.map(|in_| crate::api::runtime::filter::Equals { in_, ..Default::default() }),\n",
-			"                retired_on: filter_retired_on.map(|eq| crate::api::runtime::filter::Ordered { eq: Some(eq), ..Default::default() }),\n",
+			"                name: if self.filter_name.is_some() || filter_name_ne.is_some() { Some(crate::api::runtime::filter::Text { contains: self.filter_name.clone(), ne: filter_name_ne, ..Default::default() }) } else { None },\n",
+			"                kind: if filter_kind.is_some() || filter_kind_not_in.is_some() { Some(crate::api::runtime::filter::Equals { in_: filter_kind.unwrap_or_default(), not_in: filter_kind_not_in.unwrap_or_default(), ..Default::default() }) } else { None },\n",
+			"                retired_on: if filter_retired_on.is_some() || filter_retired_on_gte.is_some() || filter_retired_on_lte.is_some() || filter_retired_on_ne.is_some() || filter_retired_on_is_null.is_some() { Some(crate::api::runtime::filter::Ordered { eq: filter_retired_on, gte: filter_retired_on_gte, lte: filter_retired_on_lte, ne: filter_retired_on_ne, is_null: filter_retired_on_is_null, ..Default::default() }) } else { None },\n",
 			"            pairs.push((\"filter[kind][in]\".to_owned(), self.filter_kind.join(\",\")));\n",
+			"            pairs.push((\"filter[kind][notIn]\".to_owned(), self.filter_kind_not_in.join(\",\")));\n",
 			"            pairs.push((\"filter[name][contains]\".to_owned(), value.clone()));\n",
+			"            pairs.push((\"filter[quantity][gte]\".to_owned(), value.clone()));\n",
+			"            pairs.push((\"filter[quantity][lte]\".to_owned(), value.clone()));\n",
+			"            pairs.push((\"filter[retiredOn][isNull]\".to_owned(), value.clone()));\n",
 			"                \"filter\" => matches!(rest, [Segment::Key(field), ..] if matches!(field.as_str(), \"id\" | \"name\" | \"kind\" | \"quantity\" | \"weight\" | \"price\" | \"discontinued\" | \"madeAt\" | \"retiredOn\" | \"supplierId\")),\n",
 			"fn filter_choices(field: &Posted) -> Vec<String> {\n",
+			"fn filter_not_choices(field: &Posted) -> Vec<String> {\n",
 			"fn filter_equal(field: &Posted) -> Option<String> {\n",
 			"                Err(_) if !digits.is_empty() && !digits.contains(['.', '[']) => Segment::Key(digits.to_owned()),\n",
 			`<label class="ss-choice"><input type="checkbox" name="filter[kind][in]" value="nut" checked=(checked(&form.filter_kind, "nut"))>"Nut"</label>`,
+			`<label class="ss-choice"><input type="checkbox" name="filter[kind][notIn]" value="nut" checked=(checked(&form.filter_kind_not_in, "nut"))>"Nut"</label>`,
 			"            for message in errors.under(\"filter[kind]\") {\n",
 			`<input id="catalog-list-parts-filter-name" name="filter[name][contains]" type="text" value=(form.filter_name.clone()) aria-invalid=(errors.invalid("filter[name]"))>`,
 			`<input id="catalog-list-parts-filter-retired-on" name="filter[retiredOn]" type="date" value=(form.filter_retired_on.clone()) aria-invalid=(errors.invalid("filter[retiredOn]"))>`,
+			`<input id="catalog-list-parts-filter-retired-on-gte" name="filter[retiredOn][gte]" type="date" value=(form.filter_retired_on_gte.clone()) aria-invalid=(errors.invalid("filter[retiredOn]"))>`,
+			`<input id="catalog-list-parts-filter-retired-on-lte" name="filter[retiredOn][lte]" type="date" value=(form.filter_retired_on_lte.clone()) aria-invalid=(errors.invalid("filter[retiredOn]"))>`,
+			`<select id="catalog-list-parts-filter-retired-on-is-null" name="filter[retiredOn][isNull]" aria-invalid=(errors.invalid("filter[retiredOn]"))>`,
 		},
 		// A call without a form sends no filter.
 		"procedures.rs": {
@@ -85,7 +103,7 @@ func TestAFilteredListsFormHoldsItsFilter(t *testing.T) {
 
 	// A crate without a filtered list reads no bracket's key.
 	console, _ := readCrate(t, registry.DefaultNaming(), consoleService, livePagesOutputs())
-	for _, unwanted := range []string{"fn filter_choices", "fn filter_equal", "Segment::Key(digits.to_owned())"} {
+	for _, unwanted := range []string{"fn filter_choices", "fn filter_not_choices", "fn filter_equal", "Segment::Key(digits.to_owned())"} {
 		if strings.Contains(console["forms.rs"], unwanted) {
 			t.Errorf("fixture-console-api's forms.rs, which filters no list, contains %q", unwanted)
 		}
@@ -118,16 +136,43 @@ const SUPPLIER: &str = "00000000-0000-4000-8000-0000000000a1";
 
 // What one member of a filter holds: each operator the form writes that is
 // set, its values as the wire writes them, and "more" for any other.
-fn member(field: &str, eq: Value, in_: Value, contains: Option<&str>, more: bool) -> String {
+#[allow(clippy::too_many_arguments)]
+fn member(
+    field: &str,
+    eq: Value,
+    ne: Value,
+    in_: Value,
+    not_in: Value,
+    contains: Option<&str>,
+    gte: Value,
+    lte: Value,
+    is_null: Option<bool>,
+    more: bool,
+) -> String {
     let mut said = field.to_owned();
     if !eq.is_null() {
         said += &format!(" eq={eq}");
     }
+    if !ne.is_null() {
+        said += &format!(" ne={ne}");
+    }
     if in_.as_array().is_some_and(|values| !values.is_empty()) {
         said += &format!(" in={in_}");
     }
+    if not_in.as_array().is_some_and(|values| !values.is_empty()) {
+        said += &format!(" notIn={not_in}");
+    }
     if let Some(text) = contains {
         said += &format!(" contains={text}");
+    }
+    if !gte.is_null() {
+        said += &format!(" gte={gte}");
+    }
+    if !lte.is_null() {
+        said += &format!(" lte={lte}");
+    }
+    if let Some(flag) = is_null {
+        said += &format!(" isNull={flag}");
     }
     if more {
         said += " more";
@@ -140,39 +185,39 @@ fn member(field: &str, eq: Value, in_: Value, contains: Option<&str>, more: bool
 fn said(filter: &CatalogListPartsFilter) -> String {
     let mut members = Vec::new();
     if let Some(by) = &filter.id {
-        members.push(member("id", json!(by.eq), json!(by.in_), None, by.is_null.is_some()));
+        members.push(member("id", json!(by.eq), json!(by.ne), json!(by.in_), json!(by.not_in), None, Value::Null, Value::Null, by.is_null, false));
     }
     if let Some(by) = &filter.name {
-        members.push(member("name", json!(by.eq), json!(by.in_), by.contains.as_deref(), by.is_null.is_some()));
+        members.push(member("name", json!(by.eq), json!(by.ne), json!(by.in_), json!(by.not_in), by.contains.as_deref(), Value::Null, Value::Null, by.is_null, false));
     }
     if let Some(by) = &filter.kind {
-        members.push(member("kind", json!(by.eq), json!(by.in_), None, by.is_null.is_some()));
+        members.push(member("kind", json!(by.eq), json!(by.ne), json!(by.in_), json!(by.not_in), None, Value::Null, Value::Null, by.is_null, false));
     }
     if let Some(by) = &filter.quantity {
-        let more = by.gt.is_some() || by.gte.is_some() || by.lt.is_some() || by.lte.is_some() || by.is_null.is_some();
-        members.push(member("quantity", json!(by.eq), json!(by.in_), None, more));
+        let more = by.gt.is_some() || by.lt.is_some();
+        members.push(member("quantity", json!(by.eq), json!(by.ne), json!(by.in_), json!(by.not_in), None, json!(by.gte), json!(by.lte), by.is_null, more));
     }
     if let Some(by) = &filter.weight {
-        let more = by.gt.is_some() || by.gte.is_some() || by.lt.is_some() || by.lte.is_some() || by.is_null.is_some();
-        members.push(member("weight", json!(by.eq), json!(by.in_), None, more));
+        let more = by.gt.is_some() || by.lt.is_some();
+        members.push(member("weight", json!(by.eq), json!(by.ne), json!(by.in_), json!(by.not_in), None, json!(by.gte), json!(by.lte), by.is_null, more));
     }
     if let Some(by) = &filter.price {
-        let more = by.gt.is_some() || by.gte.is_some() || by.lt.is_some() || by.lte.is_some() || by.is_null.is_some();
-        members.push(member("price", json!(by.eq), json!(by.in_), None, more));
+        let more = by.gt.is_some() || by.lt.is_some();
+        members.push(member("price", json!(by.eq), json!(by.ne), json!(by.in_), json!(by.not_in), None, json!(by.gte), json!(by.lte), by.is_null, more));
     }
     if let Some(by) = &filter.discontinued {
-        members.push(member("discontinued", json!(by.eq), json!(by.in_), None, by.is_null.is_some()));
+        members.push(member("discontinued", json!(by.eq), json!(by.ne), json!(by.in_), json!(by.not_in), None, Value::Null, Value::Null, by.is_null, false));
     }
     if let Some(by) = &filter.made_at {
-        let more = by.gt.is_some() || by.gte.is_some() || by.lt.is_some() || by.lte.is_some() || by.is_null.is_some();
-        members.push(member("madeAt", json!(by.eq), json!(by.in_), None, more));
+        let more = by.gt.is_some() || by.lt.is_some();
+        members.push(member("madeAt", json!(by.eq), json!(by.ne), json!(by.in_), json!(by.not_in), None, json!(by.gte), json!(by.lte), by.is_null, more));
     }
     if let Some(by) = &filter.retired_on {
-        let more = by.gt.is_some() || by.gte.is_some() || by.lt.is_some() || by.lte.is_some() || by.is_null.is_some();
-        members.push(member("retiredOn", json!(by.eq), json!(by.in_), None, more));
+        let more = by.gt.is_some() || by.lt.is_some();
+        members.push(member("retiredOn", json!(by.eq), json!(by.ne), json!(by.in_), json!(by.not_in), None, json!(by.gte), json!(by.lte), by.is_null, more));
     }
     if let Some(by) = &filter.supplier_id {
-        members.push(member("supplierId", json!(by.eq), json!(by.in_), None, by.is_null.is_some()));
+        members.push(member("supplierId", json!(by.eq), json!(by.ne), json!(by.in_), json!(by.not_in), None, Value::Null, Value::Null, by.is_null, false));
     }
     if members.is_empty() {
         return "no filter".to_owned();
@@ -265,13 +310,21 @@ async fn a_filtered_lists_form_has_a_control_per_field() {
         r#"<label for="catalog-list-parts-filter-made-at">Made at (UTC)</label><input id="catalog-list-parts-filter-made-at" name="filter[madeAt]" type="datetime-local" step="any">"#,
         r#"<input id="catalog-list-parts-filter-retired-on" name="filter[retiredOn]" type="date">"#,
         r#"<label for="catalog-list-parts-filter-supplier-id">Supplier id</label><input id="catalog-list-parts-filter-supplier-id" name="filter[supplierId]" type="text""#,
+        // Range bounds (gte/lte), negation (ne/notIn), and isNull controls (#679).
+        r#"<input id="catalog-list-parts-filter-quantity-gte" name="filter[quantity][gte]" type="number" step="1""#,
+        r#"<input id="catalog-list-parts-filter-quantity-lte" name="filter[quantity][lte]" type="number" step="1""#,
+        r#"<input id="catalog-list-parts-filter-quantity-ne" name="filter[quantity][ne]" type="number" step="1""#,
+        r#"<label class="ss-choice"><input type="checkbox" name="filter[kind][notIn]" value="bolt">Bolt</label>"#,
+        r#"<input id="catalog-list-parts-filter-name-ne" name="filter[name][ne]" type="text">"#,
+        r#"<select id="catalog-list-parts-filter-retired-on-is-null" name="filter[retiredOn][isNull]"><option value="" selected=""></option><option value="true">Is empty</option><option value="false">Has value</option></select>"#,
+        r#"<select id="catalog-list-parts-filter-supplier-id-is-null" name="filter[supplierId][isNull]"><option value="" selected=""></option><option value="true">Is empty</option><option value="false">Has value</option></select>"#,
         // The list is asked with no filter.
         "no filter",
     ] {
         assert!(html.contains(want), "missing {want} in {html}");
     }
-    // No control writes a range or an isNull.
-    for operator in ["[gt]", "[gte]", "[lt]", "[lte]", "[isNull]"] {
+    // Non-nullable fields emit no isNull control, and strict gt/lt stay absent.
+    for operator in ["[gt]", "[lt]", "filter[quantity][isNull]", "filter[name][isNull]"] {
         assert!(!html.contains(operator), "{operator} in {html}");
     }
 }
@@ -336,7 +389,12 @@ async fn the_form_reads_an_in_and_an_equality_however_they_were_sent() {
         // A blank control filters by nothing, and so do a field the form
         // has no control for and an operator none of its controls writes.
         ("filter[name][contains]=&filter[discontinued]=&filter[quantity]=&filter[kind][in]=", "no filter"),
-        ("filter[color]=red&filter[quantity][gte]=5&filter[retiredOn][isNull]=true&filter[name]=Hex", "no filter"),
+        ("filter[color]=red&filter[quantity][gt]=5&filter[name]=Hex", "no filter"),
+        // Range (gte/lte), isNull, and negation (ne/notIn) controls (#679).
+        ("filter[quantity][gte]=5&filter[quantity][lte]=20", "quantity gte=5 lte=20"),
+        ("filter[retiredOn][isNull]=true&filter[supplierId][isNull]=false", "retiredOn isNull=true; supplierId isNull=false"),
+        ("filter[kind][notIn]=washer,nut&filter[name][ne]=legacy", r#"name ne="legacy"; kind notIn=["washer","nut"]"#),
+        ("filter[kind][ne]=washer", r#"kind notIn=["washer"]"#),
     ] {
         let (status, html) = get(&format!("/console/parts?{query}")).await;
         assert_eq!(status, StatusCode::OK, "{query}: {html}");
@@ -379,6 +437,22 @@ async fn a_refused_filter_lands_on_its_fields_control() {
     );
     assert!(html.contains(r#"value="nut" checked="">Nut</label>"#), "{html}");
     assert!(!html.contains("form-error"), "{html}");
+
+    // Errors on range, isNull, and negation controls land at filter[field] (#679).
+    let (status, html) = get("/console/parts?filter[quantity][gte]=many").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{html}");
+    assert!(html.contains(r#"name="filter[quantity][gte]" type="number""#) && html.contains(r#"value="many" aria-invalid="true""#), "{html}");
+    assert!(!html.contains("form-error"), "{html}");
+
+    let (status, html) = get("/console/parts?filter[retiredOn][isNull]=maybe").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{html}");
+    assert!(html.contains(r#"name="filter[retiredOn][isNull]" aria-invalid="true""#), "{html}");
+    assert!(!html.contains("form-error"), "{html}");
+
+    let (status, html) = get("/console/parts?filter[kind][notIn]=gear").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{html}");
+    assert!(html.contains(r#"<fieldset class="ss-choices" data-field="filter[kind]"><legend>Kind</legend><p class="field-error">does not match the declared type</p>"#), "{html}");
+    assert!(!html.contains("form-error"), "{html}");
 }
 
 #[test]
@@ -387,21 +461,34 @@ fn the_form_writes_each_filter_as_one_pair_of_the_bracket_form() {
         ("filter[kind][in]", "bolt"),
         ("filter[kind][in]", "nut"),
         ("filter[kind]", "washer"),
+        ("filter[kind][notIn]", "bolt"),
         ("filter[name][contains]", "hex nut"),
+        ("filter[name][ne]", "broken"),
         ("filter[discontinued]", "false"),
         ("filter[quantity][eq]", "10"),
         ("filter[weight][gte]", "2"),
+        ("filter[weight][lte]", "8"),
+        ("filter[retiredOn][isNull]", "true"),
         ("sort", "-quantity"),
         ("limit", "5"),
     ]);
     assert_eq!(sent.filter_kind, ["bolt", "nut", "washer"]);
+    assert_eq!(sent.filter_kind_not_in, ["bolt"]);
     assert_eq!(sent.filter_name.as_deref(), Some("hex nut"));
+    assert_eq!(sent.filter_name_ne.as_deref(), Some("broken"));
     assert_eq!((sent.filter_quantity.as_deref(), sent.filter_weight.as_deref()), (Some("10"), None));
+    assert_eq!((sent.filter_weight_gte.as_deref(), sent.filter_weight_lte.as_deref()), (Some("2"), Some("8")));
+    assert_eq!(sent.filter_retired_on_is_null.as_deref(), Some("true"));
     let pairs: Vec<(String, String)> = [
         ("filter[name][contains]", "hex nut"),
+        ("filter[name][ne]", "broken"),
         ("filter[kind][in]", "bolt,nut,washer"),
+        ("filter[kind][notIn]", "bolt"),
         ("filter[quantity]", "10"),
+        ("filter[weight][gte]", "2"),
+        ("filter[weight][lte]", "8"),
         ("filter[discontinued]", "false"),
+        ("filter[retiredOn][isNull]", "true"),
         ("sort", "-quantity"),
         ("limit", "5"),
     ]
@@ -412,7 +499,10 @@ fn the_form_writes_each_filter_as_one_pair_of_the_bracket_form() {
     assert_eq!(CatalogListPartsArgsForm::from_pairs(pairs), sent);
 
     let args = sent.parse().unwrap();
-    assert_eq!(said(&args.filter), r#"name contains=hex nut; kind in=["bolt","nut","washer"]; quantity eq=10; discontinued eq=false"#);
+    assert_eq!(
+        said(&args.filter),
+        r#"name ne="broken" contains=hex nut; kind in=["bolt","nut","washer"] notIn=["bolt"]; quantity eq=10; weight gte=2.0 lte=8.0; discontinued eq=false; retiredOn isNull=true"#
+    );
     assert_eq!(args.page.sort.map(|sort| sort.to_string()).as_deref(), Some("-quantity"));
 
     // A new form filters by nothing.

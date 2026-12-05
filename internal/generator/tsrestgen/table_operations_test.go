@@ -17,6 +17,7 @@ import (
 	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/pgtest"
 	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -309,8 +310,8 @@ func TestTableOperationsTheLoaderDidNotFill(t *testing.T) {
 			`tsrestgen: Issues.getIssue is a @tableOperation (D106) whose kind, table and database are not all set (kind "", type "", database "")`,
 		},
 		"a kind no handler has": {
-			func(schema *ir.Schema) { operation(schema, "getIssue").TableOperation.Kind = "upsert" },
-			`tsrestgen: Issues.getIssue is a @tableOperation (D106) whose kind, table and database are not all set (kind "upsert", type "Issue", database "fixture-tracker-db")`,
+			func(schema *ir.Schema) { operation(schema, "getIssue").TableOperation.Kind = "replace" },
+			`tsrestgen: Issues.getIssue is a @tableOperation (D106) whose kind, table and database are not all set (kind "replace", type "Issue", database "fixture-tracker-db")`,
 		},
 		"a read without its key": {
 			func(schema *ir.Schema) { operation(schema, "getIssue").TableOperation.Key = "" },
@@ -538,6 +539,77 @@ var tableCases = []string{
 	"a merge of a row into itself is a conflict",
 	"an operation written by hand reaches the implementation",
 	"an add and a remove update a list member atomically, preserve updatedAt on no-op, enforce max, and keep concurrent adds",
+	"a projection reads and lists rows through its view",
+}
+
+// withIssueSummaryProjection adds a keyed @projection IssueSummary over Issue
+// on fixture-tracker-db and read/list @tableOperations on fixture-tracker-api
+// so TestGeneratedTableOperationsEndToEnd exercises projection table operations
+// against Postgres (#679).
+func withIssueSummaryProjection(api, db *ir.Schema) {
+	uuid := ir.TypeRef{Name: "Identity.UUID"}
+	db.Types["IssueSummary"] = &ir.TypeDef{
+		Name: "IssueSummary",
+		Role: ir.RoleProjection,
+		Projection: &ir.ProjectionDef{
+			Name:   "issue_summary",
+			Source: "Issue",
+		},
+		Fields: []*ir.FieldDef{
+			{Name: "id", Key: true, Required: true, TypeRef: uuid},
+			{Name: "title", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+			{Name: "status", Required: true, TypeRef: ir.TypeRef{Name: "IssueStatus"}},
+		},
+	}
+	api.Types["IssueSummaryView"] = &ir.TypeDef{
+		Name:   "IssueSummaryView",
+		Role:   ir.RoleAPIView,
+		Source: &ir.SourceRef{Target: "fixture-tracker-db.IssueSummary"},
+		Fields: []*ir.FieldDef{
+			{Name: "id", Required: true, TypeRef: uuid},
+			{Name: "title", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+			{Name: "status", Required: true, TypeRef: ir.TypeRef{Name: "IssueStatus"}},
+		},
+	}
+	for _, set := range api.OperationSets {
+		if set.Name == "Issues" {
+			set.Operations = append(set.Operations,
+				&ir.FieldDef{
+					Name:        "getIssueSummary",
+					HTTPMethod:  "GET",
+					RestPath:    "issue-summaries/{id}",
+					Auth:        true,
+					Permissions: []string{"issues.read"},
+					Required:    true,
+					Arguments:   []*ir.ArgumentDef{{Name: "id", Required: true, TypeRef: uuid}},
+					TypeRef:     ir.TypeRef{Name: "IssueSummaryView"},
+					TableOperation: &ir.TableOperation{
+						Kind:       ir.TableOperationRead,
+						Database:   trackerDB,
+						Type:       "IssueSummary",
+						Projection: true,
+						Key:        "id",
+					},
+				},
+				&ir.FieldDef{
+					Name:        "listIssueSummaries",
+					HTTPMethod:  "GET",
+					RestPath:    "issue-summaries",
+					Auth:        true,
+					Permissions: []string{"issues.read"},
+					Required:    true,
+					TypeRef:     ir.TypeRef{Name: "IssueSummaryView", IsArray: true},
+					Page:        &ir.OperationPage{DefaultLimit: 20, MaxLimit: 100},
+					TableOperation: &ir.TableOperation{
+						Kind:       ir.TableOperationList,
+						Database:   trackerDB,
+						Type:       "IssueSummary",
+						Projection: true,
+					},
+				},
+			)
+		}
+	}
 }
 
 // TestGeneratedTableOperationsEndToEnd serves fixture-tracker-api's
@@ -553,7 +625,28 @@ func TestGeneratedTableOperationsEndToEnd(t *testing.T) {
 	if dsn == "" {
 		t.Skip("set SUPERSCHEMATIC_RULES_TEST_DATABASE_URL to run the generated TypeScript server's table operations against Postgres")
 	}
-	fixture := trackerFixture(t, nil)
+	reg := registry.New(naming.Default())
+	db, err := loader.LoadService(filepath.Join(fixturesDir, trackerDB), loader.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("load %s: %v", trackerDB, err)
+	}
+	schema, err := loader.LoadService(filepath.Join(fixturesDir, trackerAPI), loader.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("load %s: %v", trackerAPI, err)
+	}
+	withIssueSummaryProjection(schema, db)
+	deps := map[string]*ir.Schema{trackerDB: db}
+	endpoints, err := apigen.Generate(schema, apigen.Options{
+		Provider:       sessionauth.Provider{},
+		SchemaName:     trackerAPI,
+		Dependencies:   deps,
+		Clock:          fixedClock,
+		ToolInvocation: reg.ToolInvocationPolicy(),
+	})
+	if err != nil {
+		t.Fatalf("apigen.Generate: %v", err)
+	}
+	fixture := apiFixture{name: trackerAPI, schema: schema, deps: deps, endpoints: endpoints, registry: reg, depsInfo: trackerDeps}
 	tree := materializeAPI(t, fixture)
 	tree.typeCheck(t)
 
@@ -641,7 +734,35 @@ func TestTableRouteLiteralHoldsItsRuleAndItsStarts(t *testing.T) {
 // implementation by name (tsrestgen serves all of them). Adding a new
 // TableOperationKind without wiring it into tsrestgen fails this test.
 func TestTableOperationKindsCompleteness(t *testing.T) {
-	output := generateTrackerFixture(t)
+	f := trackerFixture(t, func(api *ir.Schema) {
+		for _, set := range api.OperationSets {
+			if set.Name == "Teams" {
+				set.Operations = append(set.Operations, &ir.FieldDef{
+					Name:       "putTeam",
+					HTTPMethod: "PUT",
+					RestPath:   "teams/{id}",
+					Auth:       true,
+					Required:   true,
+					Arguments: []*ir.ArgumentDef{
+						{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}},
+						{Name: "input", Required: true, TypeRef: ir.TypeRef{Name: "CreateTeamInput"}},
+					},
+					TypeRef: ir.TypeRef{Name: "TeamView"},
+					TableOperation: &ir.TableOperation{
+						Kind:     ir.TableOperationUpsert,
+						Database: "fixture-tracker-db",
+						Type:     "Team",
+						Key:      "id",
+						Input:    "CreateTeamInput",
+					},
+				})
+			}
+		}
+	})
+	output := generateTracker(t, f)
+	if err := output.SetDeps(trackerDeps); err != nil {
+		t.Fatalf("SetDeps: %v", err)
+	}
 	served := map[string]*TableRoute{}
 	for _, route := range output.TableRoutes() {
 		served[route.Kind] = route
@@ -754,5 +875,97 @@ func TestProjectionRowRulesAreServed(t *testing.T) {
 		if !strings.Contains(route.Literal(), "by: ['owner', 'sharedWith']") {
 			t.Errorf("%s literal missing by: %s", name, route.Literal())
 		}
+	}
+}
+
+// TestGeneratedEncryptedTableOperationsEndToEnd builds fixture-tracker-db and
+// fixture-tracker-api with Comment.body marked Encrypted<string> and
+// CommentView.body marked @decrypted, then runs the generated TypeScript Hono
+// router against SQLite (always outside -short) and Postgres (when
+// SUPERSCHEMATIC_RULES_TEST_DATABASE_URL is set) (#679).
+func TestGeneratedEncryptedTableOperationsEndToEnd(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping generated TypeScript encrypted table operations in -short mode")
+	}
+	for _, dialect := range []string{"sqlite", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			dsn := os.Getenv("SUPERSCHEMATIC_RULES_TEST_DATABASE_URL")
+			if dialect == "postgres" && dsn == "" {
+				t.Skip("set SUPERSCHEMATIC_RULES_TEST_DATABASE_URL to run encrypted TypeScript table operations against Postgres")
+			}
+			reg := registry.New(naming.Default())
+			db, err := loader.LoadService(filepath.Join(fixturesDir, trackerDB), loader.WithRegistry(reg))
+			if err != nil {
+				t.Fatalf("load %s: %v", trackerDB, err)
+			}
+			schema, err := loader.LoadService(filepath.Join(fixturesDir, trackerAPI), loader.WithRegistry(reg))
+			if err != nil {
+				t.Fatalf("load %s: %v", trackerAPI, err)
+			}
+			for _, f := range db.Types["Comment"].Fields {
+				if f != nil && f.Name == "body" {
+					f.EncryptedAtRest, f.Secret = true, true
+				}
+			}
+			for _, f := range schema.Types["CommentView"].Fields {
+				if f != nil && f.Name == "body" {
+					f.Decrypted = true
+				}
+			}
+			deps := map[string]*ir.Schema{trackerDB: db}
+			endpoints, err := apigen.Generate(schema, apigen.Options{
+				Provider:       sessionauth.Provider{},
+				SchemaName:     trackerAPI,
+				Dependencies:   deps,
+				Clock:          fixedClock,
+				ToolInvocation: reg.ToolInvocationPolicy(),
+			})
+			if err != nil {
+				t.Fatalf("apigen.Generate: %v", err)
+			}
+			depsInfo := trackerDeps
+			depsInfo.Dialect = dialect
+			fixture := apiFixture{name: trackerAPI, schema: schema, deps: deps, endpoints: endpoints, registry: reg, depsInfo: depsInfo, sqlite: dialect == "sqlite"}
+			tree := materializeAPI(t, fixture)
+			tree.typeCheck(t)
+
+			ddlDir := filepath.Join(tree.root, "sql", trackerDB)
+			var createSQL string
+			if dialect == "sqlite" {
+				model, err := sqlmigrate.BuildModel(db, sqlgen.Options{SchemaName: trackerDB}, sqlmigrate.SQLite)
+				if err != nil {
+					t.Fatalf("sqlmigrate.BuildModel: %v", err)
+				}
+				script, err := sqlmigrate.CreateSQL(model)
+				if err != nil {
+					t.Fatalf("sqlmigrate.CreateSQL: %v", err)
+				}
+				createSQL = filepath.Join(ddlDir, "sqlite", "create.sql")
+				if err := os.MkdirAll(filepath.Dir(createSQL), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(createSQL, []byte(script), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				ddl, err := sqlgen.Generate(db, sqlgen.Options{SchemaName: trackerDB})
+				if err != nil {
+					t.Fatalf("sqlgen.Generate: %v", err)
+				}
+				if err := sqlgen.WriteDDL(ddl, ddlDir); err != nil {
+					t.Fatalf("sqlgen.WriteDDL: %v", err)
+				}
+				createSQL = filepath.Join(ddlDir, "test-create.sql")
+				pgtest.WriteCreateSQL(t, filepath.Join(ddlDir, "create.sql"), createSQL)
+			}
+
+			testFile := tree.stage(t, "table_operations_encrypted.test.ts")
+			run := exec.Command(tree.bun, "test", testFile, "--timeout=120000")
+			run.Dir = tree.apiDir
+			run.Env = append(os.Environ(), "API_DIR="+tree.apiDir, "CREATE_SQL="+createSQL, "DIALECT="+dialect, "SUPERSCHEMATIC_RULES_TEST_DATABASE_URL="+dsn)
+			if out, err := run.CombinedOutput(); err != nil {
+				t.Fatalf("table_operations_encrypted.test.ts (%s) failed: %v\n%s", dialect, err, out)
+			}
+		})
 	}
 }

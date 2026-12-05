@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 )
 
 // Deriver is a deriver an API service declares with `@deriver` on a class
@@ -57,6 +58,42 @@ const (
 	DefaultDeriverInstances = 1
 )
 
+// The variables a deriver platform sets on a deriver's process (#651),
+// which its entrypoint reads through the HTTP runtime's deriver loop.
+const (
+	// DeriverModelsVariable holds ResolvedDeriver.Models as a JSON object,
+	// each model label to its provider's model. Unset, the deriver hands
+	// each method the label alone.
+	DeriverModelsVariable = "DERIVER_MODELS"
+
+	// DeriverDailyCostCapVariable holds ResolvedDeriver.DailyCostCapMicros
+	// as a whole number. Unset, the deriver's answers cost what they cost.
+	DeriverDailyCostCapVariable = "DERIVER_DAILY_COST_CAP_MICROS"
+
+	// MaxDeriverModelLength is the longest provider's model a deriver's
+	// settings map a label to: the longest model id a settle's usage keeps.
+	MaxDeriverModelLength = 200
+)
+
+// Variables are the variables a deriver platform sets on the deriver's
+// process for its models and its cost cap, by name: none for a run that
+// maps no model and caps nothing.
+func (d *ResolvedDeriver) Variables() map[string]string {
+	out := map[string]string{}
+	if d == nil {
+		return out
+	}
+	if len(d.Models) > 0 {
+		// A map of strings always marshals.
+		models, _ := json.Marshal(d.Models)
+		out[DeriverModelsVariable] = string(models)
+	}
+	if d.DailyCostCapMicros > 0 {
+		out[DeriverDailyCostCapVariable] = strconv.FormatInt(d.DailyCostCapMicros, 10)
+	}
+	return out
+}
+
 // DerivedBehavior is the name of the core behavior whose fields a deriver
 // fills (D73).
 const DerivedBehavior = "Derived"
@@ -102,6 +139,21 @@ type DerivedField struct {
 	// Instruction and Model are the config's instruction and model label.
 	Instruction string
 	Model       string
+}
+
+// Models are the model labels of c's fields, each once, sorted.
+func (c *DerivedConfig) Models() []string {
+	if c == nil {
+		return nil
+	}
+	var labels []string
+	for _, f := range c.Fields {
+		if f.Model != "" && !slices.Contains(labels, f.Model) {
+			labels = append(labels, f.Model)
+		}
+	}
+	slices.Sort(labels)
+	return labels
 }
 
 // ComposesDerived reports whether td composes the Derived behavior.

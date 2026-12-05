@@ -499,9 +499,10 @@ type DeployableSettings struct {
 
 	// MaxInstances is the most instances of a worker a target may run as
 	// its queue's depth grows, Instances then the fewest: a range a
-	// scaler would move the instance count within (D53, amended). No
-	// target scales a worker yet: gcp refuses a range, and local runs one
-	// process. Only an element whose `of` names a worker sets it.
+	// scaler moves the instance count within (D53, amended). gcp's worker
+	// pools scale, a Cloud Scheduler job running the migration job's
+	// scale command every minute; local runs one process, and cloudflare
+	// refuses a range. Only an element whose `of` names a worker sets it.
 	MaxInstances *int `json:"maxInstances,omitempty" yaml:"maxInstances,omitempty"`
 
 	// Mode is how a worker runs (D145): WorkerModePool, the default, keeps
@@ -518,6 +519,22 @@ type DeployableSettings struct {
 	Mode string `json:"mode,omitempty" yaml:"mode,omitempty"`
 	Idle string `json:"idle,omitempty" yaml:"idle,omitempty"`
 	Tick string `json:"tick,omitempty" yaml:"tick,omitempty"`
+
+	// Models maps a deriver's model labels, the `model` of each field of
+	// its tables' Derived configs, to the provider's model each stands for
+	// in the environment (#651): `{ standard: "claude-haiku-4-5" }`. An
+	// environment's map merges over its parent's, label by label. Once any
+	// environment of the stack maps a label of a deriver, every
+	// environment that runs it maps each of its labels. Only an element
+	// whose `of` names a deriver sets it.
+	Models map[string]string `json:"models,omitempty" yaml:"models,omitempty"`
+
+	// DailyCostCapMicros caps what a deriver's answers cost in a UTC day,
+	// in millionths of the unit their usage's costMicros counts (#651):
+	// once they reach it, the deriver calls no method until the next day.
+	// It is one or more. Only an element whose `of` names a deriver sets
+	// it.
+	DailyCostCapMicros *int64 `json:"dailyCostCapMicros,omitempty" yaml:"dailyCostCapMicros,omitempty"`
 }
 
 // EnvValue is the value an environment gives one config field: a literal,

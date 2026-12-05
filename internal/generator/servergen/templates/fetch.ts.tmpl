@@ -272,7 +272,7 @@ async function build(): Promise<Handle> {
   // The identity runtime authenticates its callers and serves its user
   // model's routes, with the config its identity config field holds.
   const {{ .Identity }} = await construct({{ tsQuote .Service }}, 'identity', () =>
-    {{ .Module }}.identityService({ store: {{ .Database.Store }}, config: identityConfig({{ tsQuote .IdentityField }}, values){{ if .IdentityVerifier }}, verifier: {{ .Deps }}.notifier{{ end }} })
+    {{ .Module }}.identityService({ store: {{ .Database.Store }}, config: identityConfig({{ tsQuote .IdentityField }}, values){{ if .IdentityVerifier }}, verifier: {{ .Deps }}.notifier{{ end }}{{ if .IdentityPushDevices }}, pushDevices: {{ .Deps }}.notifier{{ end }} })
   );
 {{- if .WrapAuthenticate }}
 {{- if .Grants }}

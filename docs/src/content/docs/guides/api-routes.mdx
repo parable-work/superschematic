@@ -1469,6 +1469,7 @@ The HTTP method and the shape say what the handler does:
 | `GET`, a list of views, no key in the path | list | reads one page of the live rows | the page, `{ items, next }` |
 | `POST`, one body argument, no key | create | creates a row from the body's members | the view of the row as the write left it |
 | `PATCH`, the key, one body argument | update | sets the members the body sets | the view of the row as the write left it |
+| `PUT`, the key, one body argument (no `member`) | upsert | creates or replaces the row the key names | the view of the row as the write left it |
 | `DELETE`, the key | delete | deletes the row | the view of the row as it was before |
 | `PUT`, the key, `{ member }` (with `{member}` in the path or `of: "caller"`), no body | add | appends the id to the row's id-list column, bounded by `max` (default `500`) (#814) | the view of the row as the write left it |
 | `DELETE`, the key, `{ member }` (with `{member}` in the path or `of: "caller"`), no body | remove | removes the id from the row's id-list column (#814) | the view of the row as the write left it |
@@ -1501,12 +1502,14 @@ says what it found:
 Issues.getIssue: a GET whose result is one view reads a row of Issue, and its path holds no {id}, the table's key; a GET that lists rows answers IssueView[]
 ```
 
-A `PUT` without `member` is refused: it would replace the row, or upsert
-it by a key the caller names, and neither is built (a `PUT` with `member`
-is an `add` operation, [below](#adding-and-removing-list-members)). So is
-a `Nullable` result, since a key that holds no live row is a 404, a
-`@webhook`, and an argument a kind reads nothing from, such as a
-`QueryParam` on a read.
+A `PUT` without `member` is an `upsert`: its path holds the table's key,
+its body is a create/upsert view whose members set the row's columns
+(leaving out an optional nullable member clears it on replace), and it is
+refused on read-only projections and released tables. A `PUT` with
+`member` is an `add` operation, [below](#adding-and-removing-list-members).
+A `Nullable` result is refused (since a key that holds no live row is a
+404), as are a `@webhook` and an argument a kind reads nothing from, such
+as a `QueryParam` on a read.
 
 ### The path
 
@@ -1533,10 +1536,12 @@ load, since nothing says what it compares.
 
 Nothing is served that a view does not list. A result view's field reads
 the row's column of the same name, a relation's key (`assigneeId`) the
-relation's foreign key, and a field marked `@decrypted` the opened value
-of its `Encrypted<T>` column. A result view with a `@virtual` field fails
-the load, since no implementation fills it: leave the field out, or write
-that operation by hand.
+relation's foreign key, a field marked `@decrypted` the opened value of
+its `Encrypted<T>` column, or a nested `@source` view matching a to-one
+or one-to-many relation of the table (loaded through `include` with
+cycle checks and recursive reveal/access-log propagation). A result view
+with a `@virtual` field fails the load, since no implementation fills
+it: leave the field out, or write that operation by hand.
 
 A create's body is a `@source` view of the columns a caller may set. The
 loader refuses, in it and in an update's body:
@@ -1600,8 +1605,7 @@ changes state through the Workflow's operations
 loader says so. The OpenAPI document leaves the member writable in the
 create's body, where every other view of the field is `readOnly`.
 
-The TypeScript and Rust servers serve it. A Go server leaves such a
-create to the implementation, with the build's warning.
+The TypeScript, Go and Rust servers serve it.
 
 ### An update's members
 
@@ -1614,6 +1618,12 @@ refuses a required one. The request's own JSON says what to write:
 | sends the member as null, and the column may be null | is set to null |
 | sends the member as null, and the column may not be null | is not written: a 400 at that member |
 | sets no member at all, `{}` | nothing is written, and neither `updatedAt` nor `updatedBy` moves; the answer is the row |
+
+On a table with `_version`, the TypeScript server fences updates and
+deletes when the request sends an expected version (such as via
+`If-Match`): the repository runs `updateOneIfVersion` or
+`deleteOneIfVersion`, returning 409 on a stale version and 404 when the
+row does not exist.
 
 A delete is the repository's: a soft delete of a table with `deletedAt`
 and `deletedBy`, stamped with the caller, and a hard delete of any other.
@@ -2050,16 +2060,14 @@ runs them through the database's repositories, which it takes as
 
 A Go server runs them through the Go ORM, in `tables.go` of the API's
 package: one typed function per view and one per operation, mounted with
-the database the routes take as `Config.DB`. It serves a view whose
-fields each hold one value, a scalar, text, a number, a boolean or an
-enum, of a table. A read or a list of a projection, and a view that
-holds a list, a map, a JSON value or an embedded object, it leaves to
-the implementation: the method stays in the namespace's interface and
-its scaffold, and the build warns of each, with why:
-
-```
-warning: tracker-api: the Go server writes no handler for Issues.getIssue, a @tableOperation (D106): its view IssueView holds labels, string[], and the Go server writes handlers for a view of single values so far, each a scalar, text, a number, a boolean or an enum; it stays a method of the implementation's interface, to be written by hand, with the same route and types
-```
+the database the routes take as `Config.DB`. It serves tables and keyed
+projections (`read` and `list`), nested `@source` views loaded through
+the ORM's `Fields`, `PUT` upserts, non-UUID parent keys, Date/DateTime/
+Decimal keys, and views holding scalars, enums, lists, maps, JSON values
+and embedded objects. Any operation the Go server cannot serve yet (such
+as `@computed` view fields or a row rule that names text or a path)
+stays in the namespace's interface and its scaffold, and the build warns
+of each, with why.
 
 The API's other table operations are still served. A Go type holds an
 optional number or text without a pointer, so a Go response leaves such
@@ -2111,12 +2119,10 @@ Each of these has something that stands in until it is:
 | Not built | Until then |
 | --- | --- |
 | a row rule that names a behavior's seat | a [row rule](#row-rules) names members of the row, or a path to one; an operation that needs more is written by hand |
-| a view of a relation's rows nested in a result, `lines: OrderLineView[]` | such a field is `@virtual`, so its operation is written by hand |
-| a write fenced by the row's `_version` | a generated update is the last write's |
-| an upsert by `PUT` | a `PUT` without `member` is refused; write the operation by hand |
+| a write fenced by the row's `_version` on the Go and Rust servers | the TypeScript server fences updates and deletes on `_version` (409 on stale version); Go and Rust updates are last-write |
 | one declaration that serves a whole table | each operation and each view is declared |
 | the Rust server's handlers over a projection, and for a row rule that names a path | a Rust API implements those operations by hand; the TypeScript server serves them |
-| the Go server's handlers over a projection, over a view that holds a list, a map, a JSON value or an embedded object, for a row rule that names text or a path, and for a create that names the state its row starts in | a Go API implements those operations by hand; the TypeScript server serves them |
+| the Go server's handlers for `@computed` view fields and for a row rule that names text or a path | a Go API implements those operations by hand; the TypeScript server serves them |
 
 ## Per-record access
 

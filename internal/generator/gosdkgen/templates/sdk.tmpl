@@ -1,7 +1,15 @@
 package {{.PackageName}}
 
 import (
+{{- if .HasPushDevices}}
+	"context"
+{{- end}}
 	"fmt"
+{{- if .HasPushDevices}}
+	"net/http"
+	"net/url"
+	"strconv"
+{{- end}}
 	"{{.ModulePath}}/namespaces"
 )
 
@@ -81,6 +89,58 @@ func (s *{{.SDKStructName}}) ClearToken() {
 func (s *{{.SDKStructName}}) SetPublicEncryptionKey(key *PublicEncryptionKey) {
 	s.client.SetPublicEncryptionKey(key)
 }
+{{- if .HasPushDevices}}
+
+// RegisterPushDeviceInput registers or rotates a push device for blind wake delivery (#932).
+type RegisterPushDeviceInput struct {
+	Platform       string         `json:"platform"`
+	DeviceToken    string         `json:"deviceToken"`
+	WakeCapability string         `json:"wakeCapability,omitempty"`
+	KeyAttestation map[string]any `json:"keyAttestation,omitempty"`
+}
+
+// PushDeviceRegistration is the response of RegisterPushDevice (#932).
+type PushDeviceRegistration struct {
+	ID             string `json:"id"`
+	Platform       string `json:"platform"`
+	WakeCapability string `json:"wakeCapability,omitempty"`
+	LastSeenAt     string `json:"lastSeenAt"`
+	CreatedAt      string `json:"createdAt"`
+}
+
+// PullInboxSinceResult is the response of PullInboxSince (#932).
+type PullInboxSinceResult struct {
+	Notices []map[string]any `json:"notices"`
+	Cursor  string           `json:"cursor"`
+	HasMore bool             `json:"hasMore"`
+}
+
+// RegisterPushDevice registers or rotates a push device for the caller (#932).
+func (s *{{.SDKStructName}}) RegisterPushDevice(ctx context.Context, input RegisterPushDeviceInput) (PushDeviceRegistration, error) {
+	var out PushDeviceRegistration
+	err := s.client.DoJSON(ctx, http.MethodPost, "/api/notifications/devices", nil, input, &out)
+	return out, err
+}
+
+// RevokePushDevice revokes a registered push device for the caller (#932).
+func (s *{{.SDKStructName}}) RevokePushDevice(ctx context.Context, id string) error {
+	return s.client.DoJSON(ctx, http.MethodDelete, "/api/notifications/devices/"+url.PathEscape(id), nil, nil, nil)
+}
+
+// PullInboxSince pulls inbox notices strictly after cursor under caller authentication (#932).
+func (s *{{.SDKStructName}}) PullInboxSince(ctx context.Context, cursor string, limit int) (PullInboxSinceResult, error) {
+	query := url.Values{}
+	if cursor != "" {
+		query.Set("cursor", cursor)
+	}
+	if limit > 0 {
+		query.Set("limit", strconv.Itoa(limit))
+	}
+	var out PullInboxSinceResult
+	err := s.client.DoJSON(ctx, http.MethodGet, "/api/notifications/inbox/since", query, nil, &out)
+	return out, err
+}
+{{- end}}
 {{- if .MultiplexWebSocketPath}}
 
 // Subscriptions creates a shared single-socket multiplexed WebSocket client

@@ -53,6 +53,10 @@ pub struct Engine {
     pub(crate) kinds: Arc<Vec<KindRoles>>,
     pub(crate) storage: Arc<dyn Storage>,
     pub(crate) schema_epoch: i64,
+    /// The graph's epoch steps ([`Engine::with_epochs`]), and each step's
+    /// epoch.
+    pub(crate) epochs: Arc<Value>,
+    pub(crate) steps: Arc<Vec<i64>>,
     pub(crate) walk_ceiling: usize,
     pub(crate) snapshot_every: usize,
 }
@@ -61,6 +65,7 @@ impl std::fmt::Debug for Engine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Engine")
             .field("schema_epoch", &self.schema_epoch)
+            .field("steps", &self.steps)
             .field("walk_ceiling", &self.walk_ceiling)
             .field("snapshot_every", &self.snapshot_every)
             .finish_non_exhaustive()
@@ -243,6 +248,35 @@ type Entity = (String, String);
 /// entity key order.
 type PinSet = BTreeMap<Entity, SnapshotEntry>;
 
+/// A commit's tree as its pin set (see `resolve`).
+pub(crate) struct Resolved {
+    pub(crate) pins: PinSet,
+    /// The commit's distance from the nearest snapshot on its chain: 0 for a
+    /// snapshotted commit, else how many commits separate them, the snapshot
+    /// excluded, counting a chain with no snapshot from before its first
+    /// commit.
+    pub(crate) distance: usize,
+    /// The commit's schema epoch, which its tree's rows are read at; the
+    /// engine's for no commit.
+    pub(crate) epoch: i64,
+    /// The oldest epoch of a commit that pinned a row version the tree
+    /// holds; the engine's for no commit.
+    pub(crate) oldest: i64,
+}
+
+/// What a commit writes so that every row version it pins was written at
+/// the engine's epoch (see `Engine::boundary`).
+#[derive(Default)]
+struct EpochBoundary {
+    /// Whether the commit writes every live entity again.
+    full: bool,
+    /// Whether rows the ref reads through from its base are from an older
+    /// epoch.
+    base_stale: bool,
+    /// The rows a full boundary wrote, as stored, by entity.
+    written: HashMap<Entity, Value>,
+}
+
 /// Each kind's rows by entity key.
 type Index = HashMap<String, HashMap<String, Value>>;
 
@@ -302,6 +336,8 @@ impl Engine {
             kinds: Arc::new(kinds.kinds),
             storage,
             schema_epoch: options.schema_epoch,
+            epochs: Arc::new(Value::Array(Vec::new())),
+            steps: Arc::new(Vec::new()),
             walk_ceiling: if options.walk_ceiling == 0 {
                 DEFAULT_WALK_CEILING
             } else {
@@ -313,6 +349,35 @@ impl Engine {
                 options.snapshot_every
             },
         })
+    }
+
+    /// The engine with the graph's epoch steps, the core's `upgrade` steps,
+    /// as JSON text: an array of `{"epoch", "kinds"}`, each epoch at most
+    /// the engine's, that say how a row written before each epoch reads at
+    /// it. A tree of a commit from an older epoch is read through every
+    /// step above its epoch, and a commit pins only rows written at the
+    /// engine's epoch (see `boundary`). Without steps every older commit
+    /// reads as it was written. The core checks the steps.
+    pub fn with_epochs(mut self, epochs: &str) -> Result<Self, Error> {
+        let epochs: Value = serde_json::from_str(epochs)
+            .map_err(|e| Error::Invalid(format!("read the epoch steps: {e}")))?;
+        self.core
+            .upgrade(&epochs, self.schema_epoch, self.schema_epoch, &Tree::new())?;
+        #[derive(Deserialize)]
+        struct Step {
+            epoch: i64,
+        }
+        let steps: Vec<Step> = serde_json::from_value(epochs.clone())
+            .map_err(|e| Error::Invalid(format!("read the epoch steps: {e}")))?;
+        self.steps = Arc::new(steps.into_iter().map(|step| step.epoch).collect());
+        self.epochs = Arc::new(epochs);
+        Ok(self)
+    }
+
+    /// Whether an epoch step lies above `from` and at most `to`: whether a
+    /// row written at `from` reads differently at `to`.
+    fn transforms_between(&self, from: i64, to: i64) -> bool {
+        self.steps.iter().any(|&step| step > from && step <= to)
     }
 
     /// The engine of the graph `descriptor` describes, as [`Engine::new`]
@@ -630,8 +695,9 @@ impl Engine {
         moved.base = parent.head.clone();
         self.overlay(tx, &moved, &theirs, &merged.merged, &ours, &own, actor)
             .await?;
+        let own_since = d.head.as_deref().or(d.base.as_deref());
         let written = match self
-            .write_commit(tx, &moved, &CommitOptions::default(), actor)
+            .write_commit(tx, &moved, &CommitOptions::default(), actor, own_since)
             .await
         {
             Ok(commit) => Some(commit),
@@ -917,24 +983,26 @@ impl Engine {
     /// Reads the pin set of a commit's tree: it walks the commit's parents to
     /// the nearest snapshot, takes that snapshot's pins, and lays each nearer
     /// commit's patches over them, the nearest winning and a `DELETE`
-    /// removing the entity. It also returns the commit's distance from the
-    /// nearest snapshot on its chain: 0 for a snapshotted commit, else how
-    /// many commits separate them, the snapshot excluded, counting a chain
-    /// with no snapshot from before its first commit. No commit is the empty
-    /// set at distance 0.
+    /// removing the entity. No commit is the empty set at distance 0.
     pub(crate) async fn resolve(
         &self,
         tx: &mut dyn Tx,
         commit: Option<&str>,
-    ) -> Result<(PinSet, usize), Error> {
-        let mut pins = PinSet::new();
+    ) -> Result<Resolved, Error> {
+        let mut r = Resolved {
+            pins: PinSet::new(),
+            distance: 0,
+            epoch: self.schema_epoch,
+            oldest: self.schema_epoch,
+        };
         let Some(commit) = commit else {
-            return Ok((pins, 0));
+            return Ok(r);
         };
         let chain = tx.walk(commit, self.walk_ceiling).await?;
         let Some(last) = chain.last() else {
             return Err(Error::NotFound);
         };
+        let mut epochs: HashMap<&str, i64> = HashMap::with_capacity(chain.len());
         for c in &chain {
             if c.schema_epoch > self.schema_epoch {
                 return Err(Error::SchemaEpoch(format!(
@@ -942,20 +1010,28 @@ impl Engine {
                     c.id, c.schema_epoch, self.schema_epoch
                 )));
             }
+            epochs.insert(&c.id, c.schema_epoch);
         }
-        let mut distance = chain.len();
+        r.epoch = chain[0].schema_epoch;
+        r.oldest = r.epoch;
+        r.distance = chain.len();
         let mut patched = &chain[..];
         if last.snapshot {
-            for entry in tx.snapshot(&last.id).await? {
-                pins.insert((entry.kind.clone(), entry.entity_key.clone()), entry);
+            let entries = tx.snapshot(&last.id).await?;
+            if !entries.is_empty() {
+                r.oldest = r.oldest.min(last.schema_epoch);
             }
-            distance = chain.len() - 1;
+            for entry in entries {
+                r.pins
+                    .insert((entry.kind.clone(), entry.entity_key.clone()), entry);
+            }
+            r.distance = chain.len() - 1;
             patched = &chain[..chain.len() - 1];
         } else if last.parent.is_some() {
             return Err(Error::WalkCeiling(format!("{} commits", self.walk_ceiling)));
         }
         if patched.is_empty() {
-            return Ok((pins, distance));
+            return Ok(r);
         }
         let depth: HashMap<&str, usize> = patched
             .iter()
@@ -974,8 +1050,15 @@ impl Engine {
                 nearest.insert(at, p);
             }
         }
-        apply(&mut pins, nearest.into_values());
-        Ok((pins, distance))
+        for p in nearest.values() {
+            if p.operation != "DELETE" {
+                if let Some(&epoch) = epochs.get(p.commit.as_str()) {
+                    r.oldest = r.oldest.min(epoch);
+                }
+            }
+        }
+        apply(&mut r.pins, nearest.into_values());
+        Ok(r)
     }
 
     /// Reads the history image of every row version a pin set holds.
@@ -1009,22 +1092,55 @@ impl Engine {
     }
 
     /// Reads a commit's tree: the row versions its pin set holds, read from
-    /// history. No commit is the empty tree.
+    /// history, as the engine's epoch reads them. No commit is the empty
+    /// tree.
     async fn materialize_tree(&self, tx: &mut dyn Tx, commit: Option<&str>) -> Result<Tree, Error> {
-        let (tree, _, _) = self.materialize_pins(tx, commit).await?;
+        let (tree, _) = self.materialize_pins(tx, commit).await?;
         Ok(tree)
     }
 
-    /// `materialize_tree`, with the commit's pin set and its distance from
-    /// the nearest snapshot (see `resolve`).
+    /// `materialize_tree`, with the commit's pin set (see `resolve`). A tree
+    /// is read at its commit's epoch, so every row version it pins must have
+    /// been pinned by a commit no epoch step separates from it; a commit
+    /// written past a step without an epoch boundary is
+    /// [`Error::SchemaEpoch`]. The tree is then read through every step
+    /// above its commit's epoch.
     async fn materialize_pins(
         &self,
         tx: &mut dyn Tx,
         commit: Option<&str>,
-    ) -> Result<(Tree, PinSet, usize), Error> {
-        let (pins, distance) = self.resolve(tx, commit).await?;
-        let tree = self.images(tx, &pins).await?;
-        Ok((tree, pins, distance))
+    ) -> Result<(Tree, Resolved), Error> {
+        let r = self.resolve(tx, commit).await?;
+        if self.transforms_between(r.oldest, r.epoch) {
+            return Err(Error::SchemaEpoch(format!(
+                "commit {}, of epoch {}, holds rows a commit of epoch {} pinned, with an epoch step between them",
+                commit.unwrap_or_default(),
+                r.epoch,
+                r.oldest
+            )));
+        }
+        let mut tree = self.images(tx, &r.pins).await?;
+        if self.transforms_between(r.epoch, self.schema_epoch) {
+            tree = self
+                .core
+                .upgrade(&self.epochs, r.epoch, self.schema_epoch, &tree)?;
+        }
+        Ok((tree, r))
+    }
+
+    /// Whether rows a commit pinned, or a ref's own rows written since it,
+    /// may read differently at the engine's epoch: the commit is from an
+    /// older epoch with an epoch step between, or there is no commit, which
+    /// bounds nothing, and the graph has an epoch step.
+    async fn stale(&self, tx: &mut dyn Tx, commit: Option<&str>) -> Result<bool, Error> {
+        if self.steps.is_empty() {
+            return Ok(false);
+        }
+        let Some(commit) = commit else {
+            return Ok(true);
+        };
+        let c = tx.read_commit(commit).await?;
+        Ok(self.transforms_between(c.schema_epoch, self.schema_epoch))
     }
 
     /// Snapshots a commit that has no snapshot yet. It reports whether it
@@ -1038,7 +1154,7 @@ impl Engine {
         if has_snapshot {
             return Ok(false);
         }
-        let (pins, _) = self.resolve(tx, Some(commit)).await?;
+        let pins = self.resolve(tx, Some(commit)).await?.pins;
         if pins.is_empty() {
             return Ok(false);
         }
@@ -1142,12 +1258,18 @@ impl Engine {
     /// Composes the ref, diffs it against its last commit (or its base) and
     /// writes a commit with a patch per changed entity. It returns the new
     /// commit, or [`Error::NothingToCommit`]. The caller moves the ref's head.
+    ///
+    /// Every row version a commit pins was written at its epoch, so its
+    /// tree reads at its epoch (see `boundary`). `own_since` is the commit
+    /// the ref's own rows were written since: its head, else its base, as
+    /// they were before the operation that commits.
     async fn write_commit(
         &self,
         tx: &mut dyn Tx,
         r: &Ref,
         options: &CommitOptions,
         actor: &str,
+        own_since: Option<&str>,
     ) -> Result<Commit, Error> {
         let (composed, _, own) = self.compose_ref(tx, r).await?;
         let findings = self.core.validate(&composed)?;
@@ -1155,20 +1277,49 @@ impl Engine {
             return Err(Error::InvalidTree(findings));
         }
         let parent = r.head.clone().or_else(|| r.base.clone());
-        let (previous, mut pins, distance) = self.materialize_pins(tx, parent.as_deref()).await?;
+        let (previous, prior) = self.materialize_pins(tx, parent.as_deref()).await?;
         let changes = self.core.diff(&previous, &composed)?;
         if changes.is_empty() {
             return Err(Error::NothingToCommit);
         }
         let own_by_key = self.index(&own)?;
+        let boundary = self
+            .boundary(tx, r, &composed, parent.as_deref(), own_since, actor)
+            .await?;
         let previous_by_key = self.index(&previous)?;
         let mut patches = Vec::with_capacity(changes.len());
         for change in &changes {
             let kind = self.kind(&change.kind)?;
-            // An ADD or UPDATE pins the winning row. A DELETE pins the ref's
-            // tombstone, or the entity's last committed row when a removed
-            // parent took it with it.
+            // An ADD or UPDATE pins the winning row, as written again at the
+            // engine's epoch when the boundary wrote it. A DELETE pins the
+            // ref's tombstone, or the entity's last committed row when a
+            // removed parent took it with it.
             let mut pinned = change.row.as_ref();
+            let at = (change.kind.clone(), change.entity_key.clone());
+            let rewritten;
+            if let Some(row) = boundary.written.get(&at) {
+                pinned = Some(row);
+            } else if change.operation != "DELETE"
+                && boundary.base_stale
+                && !own_by_key
+                    .get(&change.kind)
+                    .is_some_and(|rows| rows.contains_key(&change.entity_key))
+            {
+                // A row the ref does not hold reads through from the base,
+                // of an older epoch: it is written onto the ref. (A row the
+                // ref holds as a tombstone leaves the entity out of its
+                // tree.)
+                let row = change.row.clone().ok_or_else(|| {
+                    Error::Invalid(format!(
+                        "no {} row to pin for {}",
+                        change.kind, change.entity_key
+                    ))
+                })?;
+                rewritten = self
+                    .write_row(tx, &change.kind, r, row, false, actor)
+                    .await?;
+                pinned = Some(&rewritten);
+            }
             if change.operation == "DELETE" {
                 pinned = previous_by_key
                     .get(&change.kind)
@@ -1219,9 +1370,16 @@ impl Engine {
         tx.insert_patches(&written.id, &patches).await?;
         // A tagged commit is snapshotted, and so is one snapshot_every
         // commits past the nearest snapshot on its chain: its parent's pins
-        // with its own patches laid over them.
-        if options.tag || distance + 1 >= self.snapshot_every {
-            apply(&mut pins, patches.into_iter());
+        // with its own patches laid over them. An epoch boundary is
+        // snapshotted with the rows it wrote, so no later read walks past
+        // it.
+        if options.tag || boundary.full || prior.distance + 1 >= self.snapshot_every {
+            let mut pins = prior.pins;
+            if boundary.full {
+                pins = self.pins_of(&boundary.written)?;
+            } else {
+                apply(&mut pins, patches.into_iter());
+            }
             if !pins.is_empty() {
                 let entries: Vec<SnapshotEntry> = pins.into_values().collect();
                 tx.insert_snapshot(&written.id, &entries).await?;
@@ -1229,6 +1387,81 @@ impl Engine {
             }
         }
         Ok(written)
+    }
+
+    /// What a commit writes so that every row version it pins was written at
+    /// the engine's epoch.
+    ///
+    /// A commit's tree is read at its commit's epoch, so a commit pins only
+    /// rows written at its epoch. The rows a commit pins are the ref's own
+    /// rows and rows its tree reads through from its base or its last
+    /// commit. When the ref's last commit (or its base, with none), or the
+    /// commit its own rows were written since, is from an older epoch with
+    /// an epoch step between, or there is none and the graph has a step,
+    /// the commit is a full boundary: it writes every live entity of the
+    /// ref's tree again onto the ref, as the engine's epoch reads it, pins
+    /// those rows, and is snapshotted with them, so no read of it or a later
+    /// commit walks past it to an older epoch. Otherwise, when only the
+    /// ref's base is from such an epoch, each row the commit pins that reads
+    /// through from the base is written onto the ref first.
+    async fn boundary(
+        &self,
+        tx: &mut dyn Tx,
+        r: &Ref,
+        composed: &Tree,
+        parent: Option<&str>,
+        own_since: Option<&str>,
+        actor: &str,
+    ) -> Result<EpochBoundary, Error> {
+        let mut boundary = EpochBoundary::default();
+        if self.steps.is_empty() {
+            return Ok(boundary);
+        }
+        boundary.full = self.stale(tx, parent).await?;
+        if !boundary.full && own_since != parent {
+            boundary.full = self.stale(tx, own_since).await?;
+        }
+        if !boundary.full {
+            if r.base.is_some() {
+                boundary.base_stale = self.stale(tx, r.base.as_deref()).await?;
+            }
+            return Ok(boundary);
+        }
+        // Each live entity's row, with every content column the descriptor
+        // declares, as diff gives an added row.
+        for change in self.core.diff(&Tree::new(), composed)? {
+            let row = change.row.ok_or_else(|| {
+                Error::Invalid(format!(
+                    "no {} row to write for {}",
+                    change.kind, change.entity_key
+                ))
+            })?;
+            let stored = self
+                .write_row(tx, &change.kind, r, row, false, actor)
+                .await?;
+            boundary
+                .written
+                .insert((change.kind, change.entity_key), stored);
+        }
+        Ok(boundary)
+    }
+
+    /// The pin set of rows as stored, by entity.
+    fn pins_of(&self, rows: &HashMap<Entity, Value>) -> Result<PinSet, Error> {
+        let mut pins = PinSet::new();
+        for ((kind, key), row) in rows {
+            let r = self.read_row(self.kind(kind)?, row)?;
+            pins.insert(
+                (kind.clone(), key.clone()),
+                SnapshotEntry {
+                    kind: kind.clone(),
+                    entity_key: key.clone(),
+                    entity_id: r.id,
+                    entity_version: r.version,
+                },
+            );
+        }
+        Ok(pins)
     }
 
     /// Commits the ref and moves its head, sealing it when asked. Nothing to
@@ -1243,7 +1476,8 @@ impl Engine {
         seal: bool,
         actor: &str,
     ) -> Result<(Ref, Option<Commit>), Error> {
-        let written = match self.write_commit(tx, r, options, actor).await {
+        let own_since = r.head.as_deref().or(r.base.as_deref());
+        let written = match self.write_commit(tx, r, options, actor, own_since).await {
             Ok(commit) => Some(commit),
             Err(Error::NothingToCommit) if allow_empty => None,
             Err(error) => return Err(error),

@@ -929,7 +929,13 @@ a headers variable without `=`, and shares its hooks with Bun's through
   refuses, so the entry posts the OTLP/HTTP protobuf body itself, built by
   `@opentelemetry/otlp-transformer`'s serializer, to the traces endpoint or
   the base endpoint's `v1/traces`, with the headers and timeout the
-  variables give.
+  variables give. A headers variable may be a Secrets Store secret
+  binding, as the cloudflare target binds a collector's headers from the
+  environment's `telemetry.headersSecret` (#644): the first flush awaits
+  its `get()`, once per isolate and again after a read that failed, and a
+  read that fails or a value with a member without `=` drops that flush's
+  spans with a warning naming the variable, never the value
+  (`src/workers-telemetry.test.ts`).
 
 The `WorkersTelemetry` it returns holds `middleware()`, `traced(fetch)`,
 which wraps a client's transport (a service binding's `fetch`, or the

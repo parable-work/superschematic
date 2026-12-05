@@ -402,6 +402,9 @@ export const issueTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM issue WHERE id = ?1",
     deleteMany: "DELETE FROM issue%s",
+    version: "SELECT _version FROM issue WHERE id = ?1",
+    versionFence: " AND _version = ?%d",
+    deleteIfVersion: "DELETE FROM issue WHERE id = ?1 AND _version = ?2",
   },
   audience: { effective: "issue.effective_audience", agents: "issue.effective_agents", contains: "EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))", placeholder: "?%d" },
   events: [

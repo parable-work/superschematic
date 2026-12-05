@@ -36,6 +36,10 @@ const (
 	// TableOperationUpdate is a PATCH with the key and one body argument:
 	// the members the body sets.
 	TableOperationUpdate = "update"
+	// TableOperationUpsert is a PUT (without member) with the key and one
+	// body argument: inserts a new row with the key or replaces the existing
+	// row's members through upsertOne (D106, #679).
+	TableOperationUpsert = "upsert"
 	// TableOperationDelete is a DELETE with the key: the row, soft-deleted
 	// on a table with deletedAt.
 	TableOperationDelete = "delete"
@@ -56,7 +60,7 @@ const (
 
 // TableOperationKinds are the kinds of a table operation.
 var TableOperationKinds = []string{
-	TableOperationRead, TableOperationList, TableOperationCreate, TableOperationUpdate, TableOperationDelete, TableOperationMerge, TableOperationAdd, TableOperationRemove,
+	TableOperationRead, TableOperationList, TableOperationCreate, TableOperationUpdate, TableOperationUpsert, TableOperationDelete, TableOperationMerge, TableOperationAdd, TableOperationRemove,
 }
 
 // TableOperationInto is the path parameter of a merge that names the row
@@ -159,9 +163,35 @@ type TableOperation struct {
 	// uses DefaultTableOperationMax; refused on remove.
 	Max int `json:"max,omitempty" yaml:"max,omitempty"`
 
+	// Include are the nested views the result view loads through the table's
+	// relations (D90, D106, #679), in the result view's field order. The
+	// loader fills them from result view fields whose type is a @source view
+	// of a to-one or one-to-many relation's target table.
+	Include []TableOperationInclude `json:"include,omitempty" yaml:"include,omitempty"`
+
 	// Tombstone configures tombstone masking on a read or list whose @source
 	// table implements Moderation (#931).
 	Tombstone *ModerationTombstone `json:"tombstone,omitempty" yaml:"tombstone,omitempty" jsonschema:"-"`
+}
+
+// TableOperationInclude is one relation a table operation's result view loads
+// nested rows through (D90, D106, #679).
+type TableOperationInclude struct {
+	// Field is the result view's field name and the relation's name on the
+	// table (a to-one field or a one-to-many relation name).
+	Field string `json:"field" yaml:"field"`
+
+	// Type is the target table's name in the database.
+	Type string `json:"type" yaml:"type"`
+
+	// View is the nested @source view's type name in the API schema.
+	View string `json:"view" yaml:"view"`
+
+	// Many is true for a one-to-many relation (a list of views).
+	Many bool `json:"many,omitempty" yaml:"many,omitempty"`
+
+	// Include are nested relations loaded inside View, recursively.
+	Include []TableOperationInclude `json:"include,omitempty" yaml:"include,omitempty"`
 }
 
 // EffectiveMax returns the maximum list length enforced by an add operation:
@@ -185,13 +215,13 @@ type TableOperationParent struct {
 }
 
 // Writes reports whether the operation changes the table: a create, an
-// update, a delete, a merge, an add or a remove.
+// update, an upsert, a delete, a merge, an add or a remove.
 func (t *TableOperation) Writes() bool {
 	if t == nil {
 		return false
 	}
 	switch t.Kind {
-	case TableOperationCreate, TableOperationUpdate, TableOperationDelete, TableOperationMerge, TableOperationAdd, TableOperationRemove:
+	case TableOperationCreate, TableOperationUpdate, TableOperationUpsert, TableOperationDelete, TableOperationMerge, TableOperationAdd, TableOperationRemove:
 		return true
 	}
 	return false

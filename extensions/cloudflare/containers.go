@@ -220,6 +220,7 @@ func lowerContainerServer(ctx registry.PlatformContext) (registry.Lowered, error
 	if d.Exposed && env.Domain != "" {
 		out.Resources = append(out.Resources, customDomain(d, v, env))
 	}
+	out.Secrets = telemetrySecrets(env, d)
 	return out, nil
 }
 
@@ -255,6 +256,7 @@ func lowerContainerWorker(ctx registry.PlatformContext) (registry.Lowered, error
 	out := registry.Lowered{Resources: workerNodes(d, v, false, settingBool(d.Settings, "logs", true), version)}
 	out.Resources[0].DependsOn = bindingDependencies(d)
 	waitForWakes(out.Resources, waits)
+	out.Secrets = telemetrySecrets(env, d)
 	return out, nil
 }
 
@@ -292,6 +294,7 @@ func lowerContainerApp(ctx registry.PlatformContext) (registry.Lowered, error) {
 	if d.Exposed && env.Domain != "" {
 		out.Resources = append(out.Resources, customDomain(d, v, env))
 	}
+	out.Secrets = telemetrySecrets(env, d)
 	return out, nil
 }
 
@@ -315,6 +318,15 @@ func containerVersion(ctx registry.PlatformContext, v accountValues, mode string
 	bindings, err := configBindings(ctx, v)
 	if err != nil {
 		return nil, err
+	}
+	// The trace export's bindings, when it exports, reach the container's
+	// process as its config's do, a headers secret among them (#644).
+	telemetry, err := telemetryBindings(env, v, d)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range telemetry {
+		bindings = append(bindings, b)
 	}
 
 	// Track which binding names must be forwarded as container process env vars.
@@ -431,9 +443,6 @@ func containerVersion(ctx registry.PlatformContext, v accountValues, mode string
 			"newTag":           "v1",
 		},
 		"bindings": bindings,
-	}
-	if err := addTelemetry(env, v, d, version); err != nil {
-		return nil, err
 	}
 	return version, nil
 }

@@ -480,6 +480,7 @@ declare module "@superschematic/stack" {
         telemetry?: {
           endpoint?: string;
           sampleRatio?: number;
+          headersSecret?: string;
         };
       };
       server: {
@@ -576,7 +577,7 @@ TypeScript twin.
 | `<target>` | the target's values, under the target's name: `gcp: { project, projectNumber, region, production, telemetry }`, `cloudflare: { accountId, workersSubdomain, secretsStoreId, telemetry }`, `embedded: { port }`, or `local: { postgresImage, postgresPort, storageImage, storagePort, storageCorsHeaders, memoryStoreImage, memoryStorePort }` |
 | `domain` | where exposed servers are reached; each gets the host `<server>.<domain>` |
 | `dns` | the DNS platform that holds the domain's records and its values, as its one key: `{ "gcp.clouddns": {...} }` or `{ cloudflare: {...} }`. Without it, the target's default |
-| `settings` | per deployable: `of` a handle, a Bucket's or a MemoryStore's among them, or an `@server` or `@database` class, platform settings as the other keys, `env`, and optionally `platform` to place it on another platform than the target's. A job's element names the job beside its API's handle, `{ of: ShopOrders, job: "ShipOrders" }`, and takes `schedule`, `timeZone` and `enabled` too ([Jobs](#jobs)); a worker's names the worker, `{ of: ShopOrders, worker: "FulfilOrders" }`, and takes `instances`, `concurrency`, `enabled`, `mode` and `idle` ([Queues and workers](#queues-and-workers)); a deriver's names it beside its API's handle, `{ of: ShopCart, deriver: "TriageTickets" }`, and takes `enabled`, `instances` and `concurrency` ([Derivers](#derivers)); an app's names it beside its API's handle, `{ of: ShopStock, app: "Backoffice" }`, and takes `enabled` ([Apps](#apps)); a memory store's takes `enabled`, and `enabled: false` runs the environment without it ([Memory stores](/superschematic/guides/memory-stores/#run-it-locally)). `runner: true` beside a DB's handle, which named an engine's runner, is refused: a table's deadlines and changes are its API's `@behaviorWorker`'s, which an element names as it names a worker (D103) |
+| `settings` | per deployable: `of` a handle, a Bucket's or a MemoryStore's among them, or an `@server` or `@database` class, platform settings as the other keys, `env`, and optionally `platform` to place it on another platform than the target's. A job's element names the job beside its API's handle, `{ of: ShopOrders, job: "ShipOrders" }`, and takes `schedule`, `timeZone` and `enabled` too ([Jobs](#jobs)); a worker's names the worker, `{ of: ShopOrders, worker: "FulfilOrders" }`, and takes `instances`, `concurrency`, `enabled`, `mode` and `idle` ([Queues and workers](#queues-and-workers)); a deriver's names it beside its API's handle, `{ of: ShopCart, deriver: "TriageTickets" }`, and takes `enabled`, `instances`, `concurrency`, `models` and `dailyCostCapMicros` ([Derivers](#derivers)); an app's names it beside its API's handle, `{ of: ShopStock, app: "Backoffice" }`, and takes `enabled` ([Apps](#apps)); a memory store's takes `enabled`, and `enabled: false` runs the environment without it ([Memory stores](/superschematic/guides/memory-stores/#run-it-locally)). `runner: true` beside a DB's handle, which named an engine's runner, is refused: a table's deadlines and changes are its API's `@behaviorWorker`'s, which an element names as it names a worker (D103) |
 | `parameters` | makes the environment a family, one member per value |
 
 `env` binds the server's `@envVars` fields, each to a literal or to
@@ -1028,6 +1029,48 @@ An element sets `enabled`, `instances` (0 or 1) and `concurrency`:
 ```ts
 settings: [{ of: ShopCart, deriver: "TriageTickets", concurrency: 8 }]
 ```
+
+### Models and a cost cap
+
+Each derived field's config names a model label, `model: "standard"`,
+not a provider's model. An element maps the labels of the deriver's
+tables to the models they stand for in the environment, and caps what
+its answers cost in a UTC day:
+
+```ts
+settings: [
+  {
+    of: ShopCart,
+    deriver: "TriageTickets",
+    models: { standard: "claude-haiku-4-5", simple: "claude-haiku-4-5" },
+    dailyCostCapMicros: 5_000_000,
+  },
+]
+```
+
+A method gets the label as `model` and the provider's model as
+`providerModel` (`ProviderModel` in Go, `provider_model` in Rust, none
+where the environment maps none). An environment's `models` merges over
+its parent's, label by label. A label no Derived field of the deriver's
+tables names is refused, and once any environment of the stack maps a
+label of a deriver, each environment that runs it maps every one, or the
+build refuses it, naming the labels it lacks. A deriver no environment
+maps a label of hands its methods the labels alone, for your code to
+map.
+
+The cap counts the `usage.costMicros` your answers report, in
+millionths of whatever unit you report them in (a dollar, say), from UTC
+midnight. An answer that reports no cost costs nothing. Once the day's
+answers reach the cap, the deriver calls no method until the next UTC
+day: the fields it does not answer stay stale, count no attempt, and are
+answered the next day, and it logs, as an error, once a day, that it
+stopped, with what was spent and when it resumes. The answers running
+when the sum reaches it finish, so the day can pass the cap by up to
+`concurrency` answers. The sum is the process's, so a deriver that
+restarts counts the day from zero.
+
+The platform passes both to the process as `DERIVER_MODELS`, a JSON
+object, and `DERIVER_DAILY_COST_CAP_MICROS`.
 
 On `local` it is a process with no port, and on gcp a Cloud Run worker
 pool of one instance; cloudflare refuses it. acme-shop's shop-cart runs
@@ -2046,7 +2089,8 @@ superschematic stack unlock Staging
   failing stops the deploy before the `contract` phase with the job's
   error from Cloud Logging. The deploy
   records a manifest in the state bucket after every step, and refuses a
-  migration hazard no `--allow` acknowledges. It holds the run's deploy
+  migration hazard no `--allow` acknowledges, nor a pull request
+  ([Migration acknowledgments](#migration-acknowledgments)). It holds the run's deploy
   lock throughout, an object of the state bucket, from before it reads
   the manifest until it ends, whether it succeeds or fails: a second
   deploy or a destroy of the run meanwhile fails at once and says who
@@ -2328,7 +2372,11 @@ digest as `service.version`, and the sampler, as plain text bindings.
 `fetch.ts` makes each request a server span and each call a client span
 that carries `traceparent`, and sends the spans a request ended after its
 response, through `waitUntil`: an isolate runs no I/O between requests.
-A collector that needs a header from a secret is not built yet.
+A collector that takes a key in a header takes it from a secret:
+`telemetry.headersSecret` names a stack secret, `<Type>.<FIELD>`, whose
+value is the headers (`x-api-key=<key>`), which `stack secrets set` asks
+for and each Worker binds from the Secrets Store as
+`OTEL_EXPORTER_OTLP_HEADERS` ([Traces](/superschematic/guides/traces/#a-collectors-headers-from-a-secret)).
 
 `examples/acme-shop`'s `storefront-stack` runs the storefront this way:
 
@@ -3032,6 +3080,53 @@ binary that generated it names. A binary built from a checkout names no release:
 workflow's install step fails and says to generate the workflow again
 with a released binary. Every action is pinned by commit, and
 nothing in the file depends on when it was generated.
+
+### Migration acknowledgments
+
+A deploy refuses a migration hazard of a `--fail-on` class, every class
+by default, that nothing acknowledges. In CI, a pull request acknowledges
+a hazard by committing it beside the Stack service, in
+`<stack>/acknowledgments/<environment>.json`, one file per environment.
+The `plan`, `preview` and `deploy` jobs pass that directory to `stack plan`
+and `stack deploy` with `--acknowledgments`, so the pull request's plan job
+reads the acknowledgments it proposes, and the deploy on the push reads
+the ones the review merged. A missing file acknowledges nothing.
+
+```json
+{
+  "acknowledgments": [
+    {
+      "service": "shop-db",
+      "hazard": "destructive:table/order/column/total",
+      "to": "4f1c…",
+      "reason": "total moved to amount in #812; nothing reads it since #815"
+    }
+  ]
+}
+```
+
+Each acknowledgment names the DB service, the hazard's id, the hash of the
+model the plan moves the service to, and why the hazard is safe, which
+the review reads. When the plan job refuses a hazard, it prints the
+acknowledgment to add, with `to` filled in and the reason left to you.
+An acknowledgment holds for that move only, so it cannot let a later
+hazard with the same id through unread. The gate refuses:
+
+- an acknowledgment whose `to` is not the model the plan moves the
+  service to. The schema changed after the review: acknowledge what the
+  new plan shows, or remove it;
+- one whose hazard the plan does not have, while the plan has steps;
+- one of a DB service the environment does not migrate;
+- a file in the directory that is not `<environment>.json` for an
+  environment of the stack, so a misspelt name fails instead of
+  acknowledging nothing.
+
+Once a deploy has applied the move, the plan has no step and the
+acknowledgment is spent. It acknowledges nothing and stays harmless until
+the service's schema changes again. The pull request that changes it then
+removes the acknowledgment, since the plan job refuses it. A file per
+environment lets `CODEOWNERS` require a reviewer for production's
+acknowledgments alone.
 
 ## DNS
 

@@ -334,6 +334,7 @@ type SDKOutput struct {
 	HasSubscribableEndpoints bool            // Whether any endpoint is @subscribable (gates SubscribeOptions and HttpClient.subscribe, #696)
 	MultiplexWebSocketPath   string          // Configured outputs.api.subscriptions.multiplexWebSocket path (#927), empty when disabled
 	HasSortedEndpoints       bool            // Whether a paged endpoint takes a sort (SortBy, D60 amended), which the README's paged lists then name
+	HasPushDevices           bool            // Whether the API's database declares @notifier("pushDevices") (#932)
 	Timestamp                string          // Generation timestamp
 	Version                  string          // Package version
 
@@ -385,15 +386,16 @@ func Generate(apiOutput *apigen.APIOutput, parseableTypes map[string]bool, clock
 	hasAuth := apiOutput.HasAuth
 
 	output := &SDKOutput{
-		SchemaName:   apiOutput.SchemaName,
-		SDKClassName: toSDKClassName(apiOutput.SchemaName),
-		PackageName:  apiOutput.Naming.OrDefault().NpmSDKPackage(apiOutput.SchemaName),
-		TypesPackage: apiOutput.Naming.OrDefault().NpmTypesPackage(apiOutput.SchemaName),
-		Author:       apiOutput.Naming.OrDefault().PackageAuthor,
-		Namespaces:   []NamespaceInfo{},
-		HasAuth:      hasAuth,
-		Timestamp:    clock.RFC3339(),
-		Version:      "1.0.0",
+		SchemaName:     apiOutput.SchemaName,
+		SDKClassName:   toSDKClassName(apiOutput.SchemaName),
+		PackageName:    apiOutput.Naming.OrDefault().NpmSDKPackage(apiOutput.SchemaName),
+		TypesPackage:   apiOutput.Naming.OrDefault().NpmTypesPackage(apiOutput.SchemaName),
+		Author:         apiOutput.Naming.OrDefault().PackageAuthor,
+		Namespaces:     []NamespaceInfo{},
+		HasAuth:        hasAuth,
+		HasPushDevices: apiOutput.Deps.Wiring != nil && apiOutput.Deps.Wiring.PushDevices,
+		Timestamp:      clock.RFC3339(),
+		Version:        "1.0.0",
 
 		OperationPermissions: apiOutput.Naming.OrDefault().TypeScript.WritesSDKOperationPermissions(),
 		DecodesInPlace:       apiOutput.Naming.OrDefault().TypeScript.DecodesSDKResponsesInPlace(),

@@ -152,6 +152,8 @@ func tableOperationSentence(to *ir.TableOperation) string {
 		return "Creates a " + to.Type + "."
 	case ir.TableOperationUpdate:
 		return "Updates the " + to.Type + " its key names: a member left out stays as it is."
+	case ir.TableOperationUpsert:
+		return "Creates or replaces the " + to.Type + " its key names."
 	case ir.TableOperationAdd:
 		if to.Of == ir.TableOperationOfCaller {
 			return "Adds the caller to " + to.Member + " on the " + to.Type + " its key names."

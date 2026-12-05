@@ -252,6 +252,27 @@ func TestRenameInView(t *testing.T) {
 	}
 }
 
+func TestRenameInMaterializedView(t *testing.T) {
+	r := newRenames()
+	r.addTable("purchase", "order", "")
+	r.addColumn("purchase", "total", "order", "amount", "")
+	statement := "CREATE MATERIALIZED VIEW report.v AS\n" +
+		"-- Projection column order is the published Arrow contract.\n" +
+		"SELECT -- noqa: ST06\n" +
+		"  base.id,\n" +
+		"  base.total\n" +
+		"FROM purchase AS base"
+	want := "CREATE MATERIALIZED VIEW report.v AS\n" +
+		"-- Projection column order is the published Arrow contract.\n" +
+		"SELECT -- noqa: ST06\n" +
+		"  base.id,\n" +
+		"  base.amount AS total\n" +
+		"FROM \"order\" AS base"
+	if got := renameInView(statement, r); got != want {
+		t.Errorf("renameInView (materialized):\n%s\nwant:\n%s", got, want)
+	}
+}
+
 // TestDialectSeam plans through a dialect whose ALTER TABLE cannot change
 // a column's type or drop a column, as SQLite's cannot change a type: the
 // planner hands those changes, by table and phase, to rebuild, with the

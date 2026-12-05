@@ -8,5 +8,5 @@
 SET lock_timeout = '5s';
 SET statement_timeout = '5min';
 
-DROP VIEW IF EXISTS {{ .QualifiedView }};
+DROP {{ if .Materialized }}MATERIALIZED {{ end }}VIEW IF EXISTS {{ .QualifiedView }};
 {{- end }}

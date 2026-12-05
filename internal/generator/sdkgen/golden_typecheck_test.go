@@ -109,6 +109,7 @@ var goldenSDKs = map[string]func(t *testing.T) goldenSDK{
 	},
 	workflowAPI:    workflowAPIGolden,
 	timersAPI:      timersAPIGolden,
+	commentsAPI:    commentsAPIGolden,
 	approvalsAPI:   approvalsAPIGolden,
 	agentsAPI:      agentsAPIGolden,
 	seatsAPI:       seatsAPIGolden,

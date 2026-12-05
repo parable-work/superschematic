@@ -191,6 +191,7 @@ OPERATIONS: Dict[str, Tuple[Any, Any, str]] = {
     "validate": (contract.TreeInput, contract.ValidateOutput, "validate"),
     "order_keys": (contract.OrderKeysInput, contract.OrderKeysOutput, "order_keys"),
     "arrange": (contract.ArrangeInput, contract.ArrangeOutput, "arrange"),
+    "upgrade": (contract.UpgradeInput, contract.UpgradeOutput, "upgrade"),
 }
 
 EXACT = vg.VersionGraph(loads=exact_loads, dumps=exact_dumps)
@@ -316,6 +317,8 @@ def missing(message: str, member: str) -> bool:
         or f'missing member "{member}"' in message
         # A resolution is a take or a value by the one of them it holds.
         or (member in ("take", "value") and "give exactly one of take and value" in message)
+        # A transform is one of rename, drop, fill and map by the one member it holds.
+        or (member in ("rename", "drop", "fill", "map") and "a transform is a JSON object of one member" in message)
     )
 
 

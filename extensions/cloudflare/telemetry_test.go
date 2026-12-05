@@ -1,11 +1,13 @@
 package cloudflare_test
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/stack"
+	"github.com/parable-work/superschematic/stack/stacktest"
 
 	"github.com/parable-work/superschematic/extensions/cloudflare"
 )
@@ -153,5 +155,142 @@ func TestTelemetryValues(t *testing.T) {
 	}
 	if got := cloudflare.WorkersCompatibilityFlags; !slices.Equal(got, []string{"nodejs_als"}) {
 		t.Errorf("WorkersCompatibilityFlags = %v", got)
+	}
+}
+
+// headersStack is the telemetry fixture whose Staging, and so Preview's
+// members, take the collector's headers from the stack secret
+// Telemetry.OTLP_HEADERS (#644), with the Secrets Store bootstrap records.
+func headersStack() *ir.Stack {
+	s := telemetryStack()
+	s.Name = "telemetry-stack"
+	values := s.Environments[0].Values
+	values["secretsStoreId"] = storeID
+	values["telemetry"].(map[string]any)["headersSecret"] = "Telemetry.OTLP_HEADERS"
+	return s
+}
+
+// TestTelemetryHeadersFromASecret (#644): an environment's headersSecret
+// gives the server's and the job's versions OTEL_EXPORTER_OTLP_HEADERS as a
+// secrets_store_secret binding naming the environment's secret in its
+// Secrets Store, as a Secret<T> field's binding is, with no text of its
+// own; a preview member names its environment's. The secret is one of the
+// environment's, read by each deployable that exports, which `stack secrets
+// set` asks for; a deployable whose export is off reads none of it.
+func TestTelemetryHeadersFromASecret(t *testing.T) {
+	reg := assemble(t)
+	for env, secretName := range map[string]string{
+		"Staging": "telemetry-stack-Staging-Telemetry-OTLP_HEADERS",
+		"Preview": "telemetry-stack-Preview-Telemetry-OTLP_HEADERS",
+	} {
+		resolved, errs := resolveOver(t, reg, headersStack(), webServices(), env)
+		if errs != nil {
+			t.Fatal(errs)
+		}
+		for _, d := range []string{"shop-storefront", sweepCartsJob} {
+			want := `{"name":"OTEL_EXPORTER_OTLP_HEADERS","secretName":"` + secretName + `","storeId":"` + storeID + `","type":"secrets_store_secret"}`
+			if got := bindingsOf(t, node(t, resolved, d+".version"))["OTEL_EXPORTER_OTLP_HEADERS"]; got != want {
+				t.Errorf("%s: %s's headers binding is\n%s, want\n%s", env, d, got, want)
+			}
+		}
+		if len(resolved.Secrets) != 1 || resolved.Secrets[0].ID != "Telemetry.OTLP_HEADERS" || !slices.Equal(resolved.Secrets[0].Readers, []string{"shop-storefront", sweepCartsJob}) {
+			t.Errorf("%s: the environment's secrets are %+v", env, resolved.Secrets)
+		}
+	}
+
+	s := headersStack()
+	s.Environments[0].Settings[0].Values = map[string]any{"telemetry": false}
+	resolved, errs := resolveOver(t, reg, s, webServices(), "Staging")
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	if _, ok := bindingsOf(t, node(t, resolved, sweepCartsJob+".version"))["OTEL_EXPORTER_OTLP_HEADERS"]; ok {
+		t.Error("the job whose telemetry is off binds the headers")
+	}
+	if len(resolved.Secrets) != 1 || !slices.Equal(resolved.Secrets[0].Readers, []string{"shop-storefront"}) {
+		t.Errorf("the secrets are %+v, want the headers read by shop-storefront alone", resolved.Secrets)
+	}
+}
+
+// TestTelemetryHeadersRefusals (#644): a headers secret that is no
+// <Type>.<FIELD> is refused with the values, and one in an environment
+// with no Secrets Store says to bootstrap.
+func TestTelemetryHeadersRefusals(t *testing.T) {
+	reg := assemble(t)
+	s := headersStack()
+	s.Environments[0].Values["telemetry"].(map[string]any)["headersSecret"] = "x-api-key=k1"
+	if _, errs := resolveOver(t, reg, s, webServices(), "Staging"); errs == nil || len(errs.Of(stack.CodeInvalidValues)) == 0 {
+		t.Errorf("a headers secret that is no identity resolved: %v", errs)
+	}
+
+	s = headersStack()
+	delete(s.Environments[0].Values, "secretsStoreId")
+	_, errs := resolveOver(t, reg, s, webServices(), "Staging")
+	refusedWith(t, errs, stack.CodeLowering, "reads its telemetry's headers secret Telemetry.OTLP_HEADERS from the account's Secrets Store, and environment Staging records no secretsStoreId")
+}
+
+// TestTelemetryInAContainer (#644): a Cloudflare Container's version gets
+// the OTEL_ bindings, the headers from the secret among them, and lists
+// each in CONTAINER_ENV_KEYS, so its proxy hands them, the secret awaited,
+// to the container's process, whose runtime reads them as OpenTelemetry's
+// own.
+func TestTelemetryInAContainer(t *testing.T) {
+	_, reg := newContainerFixture(t, nil)
+	s := &ir.Stack{
+		Name:   "container-stack",
+		Deploy: []ir.ServiceRef{shopPricing},
+		Environments: []*ir.Environment{{
+			Name:   "Staging",
+			Target: cloudflare.Target,
+			Values: map[string]any{"accountId": accountID, "workersSubdomain": "acme", "secretsStoreId": storeID, "telemetry": map[string]any{
+				"endpoint": "https://otel.acme.dev", "headersSecret": "Telemetry.OTLP_HEADERS",
+			}},
+			Settings: []*ir.DeployableSettings{{Of: stacktest.Of(shopPricing), Platform: cloudflare.Container}},
+		}},
+	}
+	env, err := stack.Resolve(reg, stack.Input{Stack: s, Environment: "Staging", Services: workersServices()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := node(t, env, "shop-pricing.version")
+	bindings := bindingsOf(t, version)
+	if got, want := bindings["OTEL_EXPORTER_OTLP_HEADERS"], `{"name":"OTEL_EXPORTER_OTLP_HEADERS","secretName":"container-stack-Staging-Telemetry-OTLP_HEADERS","storeId":"`+storeID+`","type":"secrets_store_secret"}`; got != want {
+		t.Errorf("the container's headers binding is\n%s, want\n%s", got, want)
+	}
+	keys := siteBinding(version, cloudflare.ContainerEnvKeysBinding)
+	var names []string
+	if keys == nil || json.Unmarshal([]byte(keys["text"].(string)), &names) != nil {
+		t.Fatalf("the container's env keys are %v", keys)
+	}
+	for _, name := range []string{"OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_HEADERS", "OTEL_RESOURCE_ATTRIBUTES", "OTEL_SERVICE_NAME"} {
+		if !slices.Contains(names, name) {
+			t.Errorf("the container's env keys %v leave out %s", names, name)
+		}
+	}
+	var bound []string
+	for _, b := range version.Properties["bindings"].([]any) {
+		bound = append(bound, b.(map[string]any)["name"].(string))
+	}
+	if !slices.IsSorted(bound) {
+		t.Errorf("the container's bindings are not sorted: %v", bound)
+	}
+	if len(env.Secrets) != 1 || env.Secrets[0].ID != "Telemetry.OTLP_HEADERS" || !slices.Equal(env.Secrets[0].Readers, []string{"shop-pricing"}) {
+		t.Errorf("the environment's secrets are %+v", env.Secrets)
+	}
+}
+
+// TestTelemetryHeadersGolden resolves headersStack in Staging and Preview
+// and checks each environment.json against its golden file: the headers
+// binding names the secret, and no value is in it (#644).
+func TestTelemetryHeadersGolden(t *testing.T) {
+	reg := assemble(t)
+	for _, name := range []string{"Staging", "Preview"} {
+		t.Run(name, func(t *testing.T) {
+			env, errs := resolveOver(t, reg, headersStack(), webServices(), name)
+			if errs != nil {
+				t.Fatal(errs)
+			}
+			checkEnvironmentGolden(t, reg, env)
+		})
 	}
 }

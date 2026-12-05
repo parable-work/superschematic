@@ -11,6 +11,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/pgtest"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
@@ -1605,5 +1606,413 @@ func maps(query url.Values) url.Values {
 		out[name] = slices.Clone(values)
 	}
 	return out
+}
+`
+
+// TestTableOperationsGoServerSealsAnEncryptedColumn builds fixture-tracker-db
+// and fixture-tracker-api with Comment.body marked Encrypted<string> and
+// CommentView.body marked @decrypted (D85, D106, #679). Outside -short it
+// always runs `go mod tidy` and `go vet` on the generated Go API module, and
+// runs the HTTP encryption round-trip against Postgres when
+// SUPERSCHEMATIC_RULES_TEST_DATABASE_URL is set.
+func TestTableOperationsGoServerSealsAnEncryptedColumn(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping the generated Go server's encrypted column in -short mode")
+	}
+	const keyType, keyField = "TrackerKeys", "TRACKER_FIELD_KEYS"
+	paths := testpaths.Local(t)
+	outputRoot := t.TempDir()
+	clock := codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	load := func(service string) (*ir.Schema, *schemaconfig.SchemaConfig) {
+		t.Helper()
+		schema, cfg, err := loader.LoadServiceWithConfig(filepath.Join(tsFixtures, service))
+		if err != nil {
+			t.Fatalf("load %s: %v", service, err)
+		}
+		switch service {
+		case "fixture-tracker-db":
+			for _, f := range schema.Types["Comment"].Fields {
+				if f != nil && f.Name == "body" {
+					f.EncryptedAtRest, f.Secret = true, true
+				}
+			}
+			sql, _ := cfg.Outputs["sql"].(map[string]any)
+			if sql == nil {
+				sql = map[string]any{"enabled": true}
+				cfg.Outputs["sql"] = sql
+			}
+			sql["encryption"] = map[string]any{"key": keyType + "." + keyField}
+		case "fixture-tracker-api":
+			for _, f := range schema.Types["CommentView"].Fields {
+				if f != nil && f.Name == "body" {
+					f.Decrypted = true
+				}
+			}
+			schema.Types[keyType] = &ir.TypeDef{
+				Name:    keyType,
+				Role:    ir.RoleEmbeddedStruct,
+				EnvVars: true,
+				Fields: []*ir.FieldDef{{
+					Name:     keyField,
+					TypeRef:  ir.TypeRef{Name: "string"},
+					Required: true,
+					Secret:   true,
+				}},
+			}
+		}
+		return schema, cfg
+	}
+	for _, service := range []string{"fixture-tracker-db", "fixture-tracker-api"} {
+		schema, cfg := load(service)
+		if _, err := Run(schema, cfg, Options{
+			OutputRoot: outputRoot,
+			Paths:      paths,
+			Naming:     naming.Default(),
+			Clock:      clock,
+			LoadDependency: func(name string) (*ir.Schema, error) {
+				s, _ := load(name)
+				return s, nil
+			},
+			DependencyConfig: func(name string) (*schemaconfig.SchemaConfig, bool) {
+				_, c := load(name)
+				return c, true
+			},
+		}); err != nil {
+			t.Fatalf("run %s: %v", service, err)
+		}
+	}
+
+	apiDir := APIDir(outputRoot, "fixture-tracker-api")
+	if err := os.MkdirAll(filepath.Join(apiDir, "testdata"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pgtest.WriteCreateSQL(t, filepath.Join(SQLDir(outputRoot, "fixture-tracker-db"), "create.sql"), filepath.Join(apiDir, "testdata", "create.sql"))
+	if err := os.WriteFile(filepath.Join(apiDir, "encrypted_table_ops_test.go"), []byte(goEncryptedTableOpsTest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env := []string{"CGO_LDFLAGS=" + archiveLDFlags(t)}
+	steps := [][]string{{"mod", "tidy"}, {"vet", "./..."}}
+	if os.Getenv(behaviorServerDatabaseEnv) != "" {
+		steps = append(steps, []string{"test", "-count=1", "-v", "-run", "TestEncryptedTableOperations", "./..."})
+	}
+	for _, args := range steps {
+		cmd := exec.Command("go", args...)
+		cmd.Dir = apiDir
+		cmd.Env = append(cmd.Environ(), env...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("go %s in encrypted Go API module: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+}
+
+const goEncryptedTableOpsTest = `package fixturetrackerapi_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"go.uber.org/zap"
+
+	api "example.com/schemas/api/fixture-tracker-api"
+	orm "example.com/schemas/orm/fixture-tracker-db"
+	types "example.com/schemas/types/go/fixture-tracker-api"
+)
+
+type encLabelsImpl struct{}
+
+func (encLabelsImpl) MergeLabel(context.Context, types.IdentityUUID, types.IdentityUUID) (*types.LabelView, error) {
+	return nil, api.NotImplementedError("Labels.MergeLabel")
+}
+
+type encTeamsImpl struct{}
+
+func (encTeamsImpl) SummarizeTeam(context.Context, types.IdentityUUID) (*types.TeamSummary, error) {
+	return &types.TeamSummary{}, nil
+}
+
+func TestEncryptedTableOperations(t *testing.T) {
+	dsn := os.Getenv("SUPERSCHEMATIC_RULES_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set SUPERSCHEMATIC_RULES_TEST_DATABASE_URL to run against Postgres")
+	}
+	ctx := context.Background()
+	schema := fmt.Sprintf("go_enc_table_ops_%d", os.Getpid())
+	admin, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	if _, err := admin.Exec(ctx, fmt.Sprintf("DROP SCHEMA IF EXISTS %q CASCADE; CREATE SCHEMA %q", schema, schema)); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = admin.Exec(ctx, fmt.Sprintf("DROP SCHEMA IF EXISTS %q CASCADE", schema)) }()
+	ddl, err := os.ReadFile("testdata/create.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(ctx, string(ddl)); err != nil {
+		t.Fatal(err)
+	}
+
+	rawKey := bytes.Repeat([]byte{0x22}, 32)
+	db, err := orm.ConnectWithPool(pool, orm.WithFieldKeys(base64.StdEncoding.EncodeToString(rawKey)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			ctx := session.ContextWithPrincipalID(req.Context(), "00000000-0000-4000-8000-0000000000a1")
+			ctx = session.ContextWithRoles(ctx, []session.Role{{
+				Name:        "admin",
+				Permissions: []string{"teams.write", "members.write", "labels.write", "issues.read", "issues.write"},
+			}})
+			next.ServeHTTP(w, req.WithContext(ctx))
+		})
+	})
+	if err := api.RegisterRoutes(r, api.Config{
+		Logger:          zap.NewNop(),
+		DB:              db,
+		Implementations: api.Implementations{Labels: encLabelsImpl{}, Teams: encTeamsImpl{}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	call := func(method, path string, body any) map[string]any {
+		t.Helper()
+		var buf bytes.Buffer
+		if body != nil {
+			_ = json.NewEncoder(&buf).Encode(body)
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s %s = %d: %s", method, path, rec.Code, rec.Body.String())
+		}
+		var resp struct {
+			Data map[string]any ` + "`json:\"data\"`" + `
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp.Data
+	}
+
+	team := call("POST", "/api/teams", map[string]any{"key": "enc", "name": "Encrypted"})
+	issue := call("POST", fmt.Sprintf("/api/teams/%s/issues", team["id"]), map[string]any{"title": "Secret"})
+	plaintext := "top-secret go comment"
+	comment := call("POST", fmt.Sprintf("/api/issues/%s/comments", issue["id"]), map[string]any{"body": plaintext})
+	if comment["body"] != plaintext {
+		t.Fatalf("created comment body = %v, want %q", comment["body"], plaintext)
+	}
+	var stored string
+	if err := pool.QueryRow(ctx, "SELECT body FROM comment LIMIT 1").Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(stored, "v1:") || strings.Contains(stored, plaintext) {
+		t.Fatalf("stored body = %q, want v1: ciphertext envelope without plaintext", stored)
+	}
+}
+`
+
+// TestTableOperationsGoServerWritesABehaviorTable builds fixture-workflow-db
+// and fixture-workflow-view-api (a table composing Workflow with start-state
+// @tableOperation create, exercising orm.WithBehaviorCaller in tables.tmpl,
+// #679). Outside -short it always verifies codegen, `go mod tidy`, and `go vet`,
+// and runs HTTP tests against Postgres when SUPERSCHEMATIC_RULES_TEST_DATABASE_URL
+// is set.
+func TestTableOperationsGoServerWritesABehaviorTable(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping the generated Go server's behavior table in -short mode")
+	}
+	paths := testpaths.Local(t)
+	outputRoot := t.TempDir()
+	clock := codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	loadDependency := func(name string) (*ir.Schema, error) {
+		return loader.LoadService(filepath.Join(tsFixtures, name))
+	}
+	for _, service := range []string{"fixture-workflow-db", "fixture-workflow-view-api"} {
+		schema, cfg, err := loader.LoadServiceWithConfig(filepath.Join(tsFixtures, service))
+		if err != nil {
+			t.Fatalf("load %s: %v", service, err)
+		}
+		types, _ := cfg.Outputs["types"].(map[string]any)
+		if types == nil {
+			types = map[string]any{}
+			cfg.Outputs["types"] = types
+		}
+		types["go"] = map[string]any{"enabled": true}
+		if service != "fixture-workflow-db" {
+			cfg.Outputs["api"] = map[string]any{"enabled": true, "language": APILanguageGo}
+		}
+		if _, err := Run(schema, cfg, Options{
+			OutputRoot:     outputRoot,
+			Paths:          paths,
+			Naming:         naming.Default(),
+			Clock:          clock,
+			LoadDependency: loadDependency,
+		}); err != nil {
+			t.Fatalf("run %s: %v", service, err)
+		}
+	}
+
+	apiDir := APIDir(outputRoot, "fixture-workflow-view-api")
+	tablesBytes, err := os.ReadFile(filepath.Join(apiDir, "tables.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables := string(tablesBytes)
+	for _, want := range []string{
+		"orm.WithBehaviorCaller(callerContext(ctx), behaviorCaller(ctx))",
+		"repo.Status().Transition(",
+	} {
+		if !strings.Contains(tables, want) {
+			t.Errorf("fixture-workflow-view-api tables.go missing %q", want)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(apiDir, "testdata"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	pgtest.WriteCreateSQL(t, filepath.Join(SQLDir(outputRoot, "fixture-workflow-db"), "create.sql"), filepath.Join(apiDir, "testdata", "create.sql"))
+	if err := os.WriteFile(filepath.Join(apiDir, "behavior_table_ops_test.go"), []byte(goBehaviorTableOpsTest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	env := []string{"CGO_LDFLAGS=" + archiveLDFlags(t)}
+	steps := [][]string{{"mod", "tidy"}, {"vet", "./..."}}
+	if os.Getenv(behaviorServerDatabaseEnv) != "" {
+		steps = append(steps, []string{"test", "-count=1", "-v", "-run", "TestBehaviorTableOperations", "./..."})
+	}
+	for _, args := range steps {
+		cmd := exec.Command("go", args...)
+		cmd.Dir = apiDir
+		cmd.Env = append(cmd.Environ(), env...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("go %s in behavior Go API module: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+}
+
+const goBehaviorTableOpsTest = `package fixtureworkflowviewapi_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"go.uber.org/zap"
+
+	api "example.com/schemas/api/fixture-workflow-view-api"
+	orm "example.com/schemas/orm/fixture-workflow-db"
+)
+
+func TestBehaviorTableOperations(t *testing.T) {
+	dsn := os.Getenv("SUPERSCHEMATIC_RULES_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set SUPERSCHEMATIC_RULES_TEST_DATABASE_URL to run against Postgres")
+	}
+	ctx := context.Background()
+	schema := fmt.Sprintf("go_beh_table_ops_%d", os.Getpid())
+	admin, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer admin.Close()
+	if _, err := admin.Exec(ctx, fmt.Sprintf("DROP SCHEMA IF EXISTS %q CASCADE; CREATE SCHEMA %q", schema, schema)); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = admin.Exec(ctx, fmt.Sprintf("DROP SCHEMA IF EXISTS %q CASCADE", schema)) }()
+	ddl, err := os.ReadFile("testdata/create.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if _, err := pool.Exec(ctx, string(ddl)); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := orm.ConnectWithPool(pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			ctx := session.ContextWithPrincipalID(req.Context(), "00000000-0000-4000-8000-0000000000a1")
+			ctx = session.ContextWithRoles(ctx, []session.Role{{
+				Name:        "operator",
+				Permissions: []string{"orders.create", "orders.submit", "orders.read"},
+			}})
+			next.ServeHTTP(w, req.WithContext(ctx))
+		})
+	})
+	if err := api.RegisterRoutes(r, api.Config{
+		Logger: zap.NewNop(),
+		DB:     db,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	body := bytes.NewBufferString(` + "`" + `{"reference":"ORD-1","status":"submitted"}` + "`" + `)
+	req := httptest.NewRequest("POST", "/api/orders", body)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/orders = %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Data map[string]any ` + "`json:\"data\"`" + `
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Data["status"] != "submitted" {
+		t.Fatalf("placed order status = %v, want submitted", resp.Data["status"])
+	}
 }
 `

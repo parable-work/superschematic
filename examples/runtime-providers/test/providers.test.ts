@@ -32,9 +32,11 @@ import {
 } from '@superschematic/http-runtime/providers';
 
 import { notesProviders, receiveReplies, sendNotice } from '../src/app.ts';
+import { blindPushGateway } from '../providers/blind-push-gateway/src/index.ts';
 import { chatBridge, pollNetwork, runBridge, type RelayedMessage } from '../providers/chat-bridge/src/index.ts';
 import { localSandbox, settled } from '../providers/local-sandbox/src/index.ts';
 import { mailRelay } from '../providers/mail-relay/src/index.ts';
+import { pushWakeStub } from '../providers/push-wake-stub/src/index.ts';
 import { smsRelayA } from '../providers/sms-relay-a/src/index.ts';
 import { smsRelayB } from '../providers/sms-relay-b/src/index.ts';
 import { stubModel } from '../providers/stub-model/src/index.ts';
@@ -146,6 +148,23 @@ test('each provider package declares in its package.json what its definition and
     log: capturedLog().log,
   });
   checkProviderPackage(bridgePkg, chatBridge(), await bridge.channel('CHAT'));
+  // Blind mobile push wake adapters (#932).
+  const stubWakePkg = JSON.parse(readFileSync(here('../providers/push-wake-stub/package.json'), 'utf8')) as unknown;
+  const stubWake = providersFrom({
+    slots: { PUSH: 'channel' },
+    config: { PUSH: 'push-wake-stub' },
+    definitions: [pushWakeStub()],
+    log: capturedLog().log,
+  });
+  checkProviderPackage(stubWakePkg, pushWakeStub(), await stubWake.channel('PUSH'));
+  const gatewayPkg = JSON.parse(readFileSync(here('../providers/blind-push-gateway/package.json'), 'utf8')) as unknown;
+  const gateway = providersFrom({
+    slots: { PUSH: 'channel' },
+    config: { PUSH: 'blind-push-gateway', PUSH_URL: 'http://push-gw.test', PUSH_TOKEN: new SecretValue('cap') },
+    definitions: [blindPushGateway()],
+    log: capturedLog().log,
+  });
+  checkProviderPackage(gatewayPkg, blindPushGateway(), await gateway.channel('PUSH'));
 });
 
 test('one notice goes out through either SMS relay, and only the config differs', async () => {
@@ -328,7 +347,7 @@ test('a messaging bridge connects outward and relays with a key that relays mess
     log,
   });
   const adapter = await providers.channel('CHAT');
-  assert.deepEqual(await adapter.send({ to: '@dee', body: 'Can you look at the gate?' }), { providerMessageId: 'chat-out-1', state: 'sent' });
+  assert.deepEqual(await adapter.send!({ to: '@dee', body: 'Can you look at the gate?' }), { providerMessageId: 'chat-out-1', state: 'sent' });
   assert.deepEqual(sent, [{ to: '@dee', text: 'Can you look at the gate?' }]);
 
   // The app's inbound route, as a generated server mounts it: the request
@@ -362,4 +381,67 @@ test('a messaging bridge connects outward and relays with a key that relays mess
   assert.equal(await authenticate({ bearerToken: 'not-the-key' } as never), null);
   const printed = lines.join('\n');
   assert.ok(!printed.includes(RELAY_KEY) && !printed.includes(CHAT_TOKEN), 'the log holds no key');
+});
+
+test('blind push wake adapters transmit only opaque wake fields and map 410 Gone to tokenInvalid (#932)', async () => {
+  const { log, lines } = capturedLog();
+  const wakes: unknown[] = [];
+  const stubProviders = providersFrom({
+    slots: { PUSH: 'channel' },
+    config: { PUSH: 'push-wake-stub', PUSH_INVALID_TOKENS: 'dead-apns-token' },
+    definitions: [pushWakeStub({ wakes: wakes as never })],
+    log,
+  });
+  const stub = await stubProviders.channel('PUSH');
+  assert.equal(stub.deliveryMode, 'wake');
+  assert.deepEqual(
+    await stub.sendWake!({ deviceHandle: 'live-apns-token', platform: 'apns', wakeId: 'wake-1', priority: 'normal', badge: 2 }),
+    { providerMessageId: 'stub-wake-1', state: 'sent' },
+  );
+  assert.deepEqual(
+    await stub.sendWake!({ deviceHandle: 'dead-apns-token', platform: 'fcm', wakeId: 'wake-2', priority: 'urgent' }),
+    { providerMessageId: '', state: 'failed', tokenInvalid: true },
+  );
+  assert.equal(wakes.length, 2);
+
+  const GW_TOKEN = 'blind-gateway-cap-token-9b2f';
+  const gatewayCalls: { path: string; auth: string | null; body: string }[] = [];
+  const gwFetch = (async (input: string | URL | Request, init: RequestInit = {}) => {
+    const url = new URL(String(input));
+    const auth = new Headers(init.headers).get('authorization');
+    const body = typeof init.body === 'string' ? init.body : '';
+    gatewayCalls.push({ path: url.pathname, auth, body });
+    if (auth !== `Bearer ${GW_TOKEN}`) return new Response('unauthorized', { status: 401 });
+    if (url.pathname === '/v1/health') return Response.json({ ok: true });
+    if (url.pathname === '/v1/wake') {
+      const parsed = JSON.parse(body) as { deviceHandle: string };
+      if (parsed.deviceHandle === 'gone-token') return new Response('', { status: 410 });
+      return Response.json({ id: 'gw-wake-1' });
+    }
+    return new Response('not found', { status: 404 });
+  }) as typeof fetch;
+
+  const gwProviders = providersFrom({
+    slots: { PUSH: 'channel' },
+    config: { PUSH: 'blind-push-gateway', PUSH_URL: 'https://push-gw.test', PUSH_TOKEN: new SecretValue(GW_TOKEN) },
+    definitions: [blindPushGateway({ fetch: gwFetch })],
+    log,
+  });
+  const gw = await gwProviders.channel('PUSH');
+  assert.equal(gw.deliveryMode, 'wake');
+  assert.deepEqual(await gw.health(), { ok: true });
+  assert.deepEqual(
+    await gw.sendWake!({ deviceHandle: 'live-token', platform: 'webpush', wakeId: 'wake-3', priority: 'urgent', idempotencyKey: 'idem-3' }),
+    { providerMessageId: 'gw-wake-1', state: 'sent' },
+  );
+  assert.deepEqual(
+    await gw.sendWake!({ deviceHandle: 'gone-token', platform: 'apns', wakeId: 'wake-4', priority: 'normal' }),
+    { providerMessageId: '', state: 'failed', tokenInvalid: true },
+  );
+  const wakeCall = gatewayCalls.find(call => call.path === '/v1/wake');
+  assert.ok(wakeCall);
+  assert.equal(wakeCall.auth, `Bearer ${GW_TOKEN}`);
+  const parsed = JSON.parse(wakeCall.body) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(parsed).sort(), ['deviceHandle', 'idempotencyKey', 'platform', 'priority', 'wakeId']);
+  assert.ok(!lines.join('\n').includes(GW_TOKEN), 'the log holds no gateway token');
 });

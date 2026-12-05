@@ -601,11 +601,12 @@ type API struct {
 	// it the API package's WithEmailConfirmation, over Deps.Notifier when
 	// the API's database has a notifier (NotifierVerifier) and nil
 	// otherwise.
-	EmailConfirmation bool
-	NotifierVerifier  bool
-	ManualRoutes      bool
-	Behaviors         bool
-	Tables            bool
+	EmailConfirmation   bool
+	NotifierVerifier    bool
+	NotifierPushDevices bool
+	ManualRoutes        bool
+	Behaviors           bool
+	Tables              bool
 	// Graphs is true when the API serves a version graph's operations,
 	// which read through the ORM of its database and run through each
 	// graph's facade, GraphsOf its ORM (D138).
@@ -1154,6 +1155,7 @@ func Plan(in Input) (*Server, error) {
 			apis[i].Identity = o.Auth.Identity
 			apis[i].EmailConfirmation = o.Auth.Identity && o.EmailConfirmation != ""
 			apis[i].NotifierVerifier = apis[i].EmailConfirmation && o.Deps.Wiring != nil && o.Deps.Wiring.Notifier != ""
+			apis[i].NotifierPushDevices = o.Auth.Identity && o.Deps.Wiring != nil && o.Deps.Wiring.PushDevices
 			if s.App == nil {
 				apis[i].CustomAuth = o.ScaffoldsAuthMiddleware()
 				apis[i].Encrypted = o.HasEncryptedEndpoints

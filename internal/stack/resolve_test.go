@@ -1234,6 +1234,43 @@ func TestLoweringErrors(t *testing.T) {
 	}
 }
 
+// TestPlatformReadsASecret (#644): a secret a platform says a deployable
+// reads beyond its config's fields, as a target's telemetry headers, is
+// one of the environment's secrets with the deployable among its readers,
+// and one of the same identity as a field's is that secret, read once by
+// each reader; an ID that is no <Type>.<FIELD> is a lowering failure.
+func TestPlatformReadsASecret(t *testing.T) {
+	s, services := brokenStack()
+	reg := assemble(t, &broken{lower: func(registry.PlatformContext) (registry.Lowered, error) {
+		return registry.Lowered{Secrets: []string{"Telemetry.OTLP_HEADERS", "PaymentsSecrets.STRIPE_KEY"}}, nil
+	}})
+	env, errs := resolve(t, reg, s, services, "Parent")
+	if errs != nil {
+		t.Fatal(errs)
+	}
+	got := map[string]ir.StackSecret{}
+	var ids []string
+	for _, secret := range env.Secrets {
+		got[secret.ID] = *secret
+		ids = append(ids, secret.ID)
+	}
+	if !slices.IsSorted(ids) {
+		t.Errorf("the secrets are not sorted: %v", ids)
+	}
+	if h := got["Telemetry.OTLP_HEADERS"]; h.Type != "Telemetry" || h.Field != "OTLP_HEADERS" || !slices.Equal(h.Readers, []string{"shop-api"}) {
+		t.Errorf("the platform's secret is %+v", h)
+	}
+	if p := got["PaymentsSecrets.STRIPE_KEY"]; p.Type != "PaymentsSecrets" || !slices.Equal(p.Readers, []string{"shop-api"}) {
+		t.Errorf("the field's secret, which the platform names too, is %+v", p)
+	}
+
+	reg = assemble(t, &broken{lower: func(registry.PlatformContext) (registry.Lowered, error) {
+		return registry.Lowered{Secrets: []string{"OTLP_HEADERS"}}, nil
+	}})
+	_, errs = resolve(t, reg, s, services, "Parent")
+	mustFail(t, errs, stack.CodeLowering, `platform broken.run says shop-api reads secret "OTLP_HEADERS", which is no <Type>.<FIELD>`)
+}
+
 // TestDerivedValueContract: a connector's value that is no database
 // connection is a lowering failure that names the member at fault, and
 // the free-form values connectors returned before the contract are

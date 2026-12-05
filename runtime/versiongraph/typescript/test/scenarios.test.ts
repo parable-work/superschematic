@@ -102,6 +102,7 @@ const members = {
     "resolutions",
     "walkCeiling",
     "schemaEpoch",
+    "epochs",
     "snapshotEvery",
     "sweep",
     "kind",
@@ -806,15 +807,17 @@ class Runner {
     }
   }
 
-  /** The scenario's engine, at the step's walk ceiling, schema epoch and snapshot interval when it names them. */
+  /** The scenario's engine, at the step's walk ceiling, schema epoch, epoch steps and snapshot interval when it names them. */
   engineFor(step: JsonObject): AnyEngine {
     let engine = this.backend.engine;
     const schemaEpoch = num(step.get("schemaEpoch"));
     const snapshotEvery = num(step.get("snapshotEvery")) ?? 0;
-    if (schemaEpoch !== undefined || snapshotEvery !== 0) {
+    const epochs = step.get("epochs");
+    if (schemaEpoch !== undefined || snapshotEvery !== 0 || epochs !== undefined) {
       engine = this.backend.engineAt({
         schemaEpoch: schemaEpoch ?? fixtureSchemaEpoch,
         snapshotEvery: snapshotEvery !== 0 ? snapshotEvery : fixtureSnapshotEvery,
+        ...(epochs !== undefined ? { epochs: stringifyJson(epochs) } : {}),
       });
     }
     const walkCeiling = num(step.get("walkCeiling")) ?? 0;

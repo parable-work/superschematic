@@ -61,6 +61,7 @@ func (r *resolver) lower(out *ir.ResolvedEnvironment) {
 			phase = ir.PhaseRollout
 		}
 		r.produce(name, phase, lowered.Resources)
+		r.readSecrets(out, name, d.platform.Name, lowered.Secrets)
 		if lowered.Host != nil {
 			h := *lowered.Host
 			d.res.Host = &h

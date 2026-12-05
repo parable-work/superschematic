@@ -365,3 +365,32 @@ func TestAProviderThatCallsTheAppNeedsItsCallerKey(t *testing.T) {
 		})
 	}
 }
+
+func TestWakeChannelRefusedInChannelTrust(t *testing.T) {
+	build := func(trustKinds []string) (*ir.Stack, []stack.Service) {
+		s, services := providerShop(false, map[string]map[string]ir.EnvValue{
+			"Staging": {"PUSH": literal("push-wake-stub")},
+		})
+		api := service(services, "shop-api")
+		api.ProviderSlots["PUSH"] = ir.RuntimeChannel
+		api.Config.Fields = append(api.Config.Fields, stack.ConfigField{Name: "PUSH"})
+		api.Providers = append(api.Providers, &ir.RuntimeProvider{
+			Name:        "push-wake-stub",
+			Implements:  ir.RuntimeChannel,
+			Package:     "@example/push-wake-stub",
+			ChannelKind: "push",
+			Operations:  []string{ir.ChannelOpSendWake, "health"},
+		})
+		service(services, "shop-db").ChannelTrustKinds = trustKinds
+		return s, services
+	}
+
+	// Refused when push is listed in ChannelTrust.
+	s, services := build([]string{"sms", "push"})
+	_, errs := resolve(t, assemble(t), s, services, "Staging")
+	mustFail(t, errs, stack.CodeProvider, `declares sendWake and cannot be listed as a reply-capable channel in ChannelTrust`)
+
+	// Allowed when ChannelTrust only lists content channels.
+	s2, services2 := build([]string{"sms", "email"})
+	_ = mustResolve(t, assemble(t), s2, services2, "Staging")
+}

@@ -535,7 +535,9 @@ const (
 	AccountOrderByName AccountOrderByField = "name"
 )
 
-// AccountOrderBy specifies ordering for Account queries
+// AccountOrderBy specifies ordering for Account queries.
+// Set Field to order by a column of Account, or set a to-one relation
+// field to order through that relation (#664).
 type AccountOrderBy struct {
 	Field AccountOrderByField
 	Desc  bool
@@ -687,6 +689,8 @@ type CategoryFields struct {
 	Parent bool
 	// ParentNested selects fields for the related Category
 	ParentNested *CategoryFields
+	// ParentIncludeDeleted includes soft-deleted Category rows when hydrating parent (#664)
+	ParentIncludeDeleted bool
 }
 
 // ToStringSlice converts CategoryFields to []string for internal use.
@@ -761,10 +765,13 @@ const (
 	CategoryOrderByBudgetSince CategoryOrderByField = "budget_since"
 )
 
-// CategoryOrderBy specifies ordering for Category queries
+// CategoryOrderBy specifies ordering for Category queries.
+// Set Field to order by a column of Category, or set a to-one relation
+// field to order through that relation (#664).
 type CategoryOrderBy struct {
-	Field CategoryOrderByField
-	Desc  bool
+	Field  CategoryOrderByField
+	Desc   bool
+	Parent *CategoryOrderBy
 }
 
 // CategoryGetOptions contains options for Category GetOne operations
@@ -915,14 +922,20 @@ type LineItemFields struct {
 	Account bool
 	// AccountNested selects fields for the related Account
 	AccountNested AccountFields
+	// AccountIncludeDeleted includes soft-deleted Account rows when hydrating account (#664)
+	AccountIncludeDeleted bool
 	// Category selects the category_id foreign key field
 	Category bool
 	// CategoryNested selects fields for the related Category
 	CategoryNested CategoryFields
+	// CategoryIncludeDeleted includes soft-deleted Category rows when hydrating category (#664)
+	CategoryIncludeDeleted bool
 	// TransferGroup selects the transfer_group_id foreign key field
 	TransferGroup bool
 	// TransferGroupNested selects fields for the related TransferGroup
 	TransferGroupNested TransferGroupFields
+	// TransferGroupIncludeDeleted includes soft-deleted TransferGroup rows when hydrating transferGroup (#664)
+	TransferGroupIncludeDeleted bool
 }
 
 // ToStringSlice converts LineItemFields to []string for internal use.
@@ -1011,10 +1024,15 @@ const (
 	LineItemOrderByAmount LineItemOrderByField = "amount"
 )
 
-// LineItemOrderBy specifies ordering for LineItem queries
+// LineItemOrderBy specifies ordering for LineItem queries.
+// Set Field to order by a column of LineItem, or set a to-one relation
+// field to order through that relation (#664).
 type LineItemOrderBy struct {
-	Field LineItemOrderByField
-	Desc  bool
+	Field         LineItemOrderByField
+	Desc          bool
+	Account       *AccountOrderBy
+	Category      *CategoryOrderBy
+	TransferGroup *TransferGroupOrderBy
 }
 
 // LineItemGetOptions contains options for LineItem GetOne operations
@@ -1213,7 +1231,9 @@ const (
 	TransferGroupOrderByNote TransferGroupOrderByField = "note"
 )
 
-// TransferGroupOrderBy specifies ordering for TransferGroup queries
+// TransferGroupOrderBy specifies ordering for TransferGroup queries.
+// Set Field to order by a column of TransferGroup, or set a to-one relation
+// field to order through that relation (#664).
 type TransferGroupOrderBy struct {
 	Field TransferGroupOrderByField
 	Desc  bool

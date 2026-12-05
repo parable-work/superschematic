@@ -495,19 +495,15 @@ var stepSortColumns = map[StepSortField]struct {
 	StepSortByStatusEnteredAt: {`step.status_entered_at`, `page_key.status_entered_at`, true},
 }
 
-// buildStepOrderByClause builds an ORDER BY clause for Step.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildStepOrderByClause(orderBy []StepOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveStepOrderBy resolves a single StepOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveStepOrderBy(order StepOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -515,14 +511,44 @@ func buildStepOrderByClause(orderBy []StepOrderBy, quotedTable string) string {
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.Batch != nil {
+		nextPath := "batch"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `batch_id`, `batch`, `id`, ``)
+		return resolveBatchOrderBy(*order.Batch, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildStepOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for Step (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildStepOrderByPlan(orderBy []StepOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveStepOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildStepOrderByClause builds an ORDER BY clause for Step.
+func buildStepOrderByClause(orderBy []StepOrderBy, quotedTable string) string {
+	_, clause := buildStepOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func stepUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -798,8 +824,9 @@ func (r *StepRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts
 			}
 
 			relMap, err := r.batchBatchByIDs(ctx, []types.IdentityUUID{*tempRelBatch}, &BatchFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.BatchIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch batch: %w", err)
@@ -984,11 +1011,14 @@ func (r *StepRepository) FindOne(ctx context.Context, filter *StepFilter, opts *
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildStepOrderByClause(opts.OrderBy, `step`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildStepOrderByPlan(opts.OrderBy, `step`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"step"."id", "step"."title", "step"."estimate", "step"."batch_id", "step"."status", "step"."status_entered_at", "step"."_version"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM step%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM step%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -1116,8 +1146,9 @@ func (r *StepRepository) FindOne(ctx context.Context, filter *StepFilter, opts *
 			}
 
 			relMap, err := r.batchBatchByIDs(ctx, []types.IdentityUUID{*tempRelBatch}, &BatchFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.BatchIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch batch: %w", err)
@@ -1162,14 +1193,14 @@ func (r *StepRepository) FindMany(ctx context.Context, filter *StepFilter, opts 
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildStepOrderByClause(opts.OrderBy, `step`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildStepOrderByPlan(opts.OrderBy, `step`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM step%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM step%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -1212,9 +1243,47 @@ func (r *StepRepository) findRelated(ctx context.Context, filter *StepFilter, op
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildStepOrderByClause(opts.OrderBy, `step`)
+	orderJoins, orderByClause := buildStepOrderByPlan(opts.OrderBy, `step`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM step%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM step%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *StepRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *StepFilter, opts *StepFindOptions) ([]*types.Step, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for Step must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.Step{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := stepFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, StepAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "step")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildStepOrderByPlan(opts.OrderBy, `step`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `step.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM step%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -1362,8 +1431,9 @@ func (r *StepRepository) findRows(ctx context.Context, method, query string, arg
 		}
 
 		batchMap, err := r.batchBatchByIDs(ctx, batchIDs, &BatchFindOptions{
-			Fields: childFields,
-			Limit:  len(batchIDs),
+			Fields:         childFields,
+			Limit:          len(batchIDs),
+			IncludeDeleted: fields.BatchIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch batch: %w", err)

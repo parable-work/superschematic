@@ -104,6 +104,7 @@ pub struct Service {
     access_log: Option<Arc<dyn AccessLog>>,
     email_confirmation: Option<EmailConfirmation>,
     verifier: Option<Arc<dyn EmailVerifier>>,
+    push_devices: Option<Arc<dyn PushDeviceRevoker>>,
 }
 
 /// Reviewed role-edits policy (#625): when configured on a [`Service`],
@@ -355,6 +356,22 @@ pub trait EmailVerifier: Send + Sync + 'static {
         identity: &str,
         code: &str,
     ) -> Result<bool, Box<dyn std::error::Error + Send + Sync>>;
+}
+
+/// Revokes push devices bound to a session or principal on sign-out, session
+/// revocation, password change/reset, or user disable (#932). Implemented by
+/// the ORM's `Notifier`.
+#[async_trait::async_trait]
+pub trait PushDeviceRevoker: Send + Sync + 'static {
+    async fn revoke_session_push_devices(
+        &self,
+        session_id: &str,
+    ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>>;
+    async fn revoke_principal_push_devices(
+        &self,
+        principal_id: &str,
+        keep_session_id: Option<&str>,
+    ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>>;
 }
 
 /// `confirmEmail`'s input (#815).
@@ -894,6 +911,7 @@ impl Service {
             access_log: None,
             email_confirmation: None,
             verifier: None,
+            push_devices: None,
         })
     }
 
@@ -1021,6 +1039,14 @@ impl Service {
     #[must_use]
     pub fn with_verifier(mut self, verifier: Arc<dyn EmailVerifier>) -> Service {
         self.verifier = Some(verifier);
+        self
+    }
+
+    /// Wires a [`PushDeviceRevoker`] so sign-out, session revocation, password
+    /// changes/resets, and user disable revoke bound push devices (#932).
+    #[must_use]
+    pub fn with_push_device_revoker(mut self, revoker: Arc<dyn PushDeviceRevoker>) -> Service {
+        self.push_devices = Some(revoker);
         self
     }
 
@@ -1760,7 +1786,13 @@ impl Service {
         self.store
             .revoke_session(&caller.session_id, self.now())
             .await
-            .map_err(store_failure)
+            .map_err(store_failure)?;
+        if let Some(revoker) = &self.push_devices {
+            let _ = revoker
+                .revoke_session_push_devices(&caller.session_id)
+                .await;
+        }
+        Ok(())
     }
 
     /// Lists the caller's active sessions, newest first (#656): non-revoked,
@@ -1817,7 +1849,11 @@ impl Service {
         self.store
             .revoke_user_session(&caller.id, session_id, self.now())
             .await
-            .map_err(|err| store_error(err, "Session"))
+            .map_err(|err| store_error(err, "Session"))?;
+        if let Some(revoker) = &self.push_devices {
+            let _ = revoker.revoke_session_push_devices(session_id).await;
+        }
+        Ok(())
     }
 
     /// The caller's user, roles and permissions.
@@ -1875,7 +1911,13 @@ impl Service {
         self.store
             .set_password(&caller.id, &hash, self.now(), Some(&caller.session_id))
             .await
-            .map_err(store_failure)
+            .map_err(store_failure)?;
+        if let Some(revoker) = &self.push_devices {
+            let _ = revoker
+                .revoke_principal_push_devices(&caller.id, Some(&caller.session_id))
+                .await;
+        }
+        Ok(())
     }
 
     /// Sets a user's password with no session and no current password:
@@ -1890,7 +1932,11 @@ impl Service {
         self.store
             .set_password(user_id, &hash, self.now(), None)
             .await
-            .map_err(store_failure)
+            .map_err(store_failure)?;
+        if let Some(revoker) = &self.push_devices {
+            let _ = revoker.revoke_principal_push_devices(user_id, None).await;
+        }
+        Ok(())
     }
 
     /// Refuses a caller the rule does not give the administration
@@ -2016,6 +2062,11 @@ impl Service {
             .set_disabled(id, disabled, self.now())
             .await
             .map_err(|err| store_error(err, "User"))?;
+        if disabled {
+            if let Some(revoker) = &self.push_devices {
+                let _ = revoker.revoke_principal_push_devices(id, None).await;
+            }
+        }
         self.user(id).await
     }
 
@@ -2037,7 +2088,11 @@ impl Service {
         self.store
             .set_password(id, &hash, self.now(), None)
             .await
-            .map_err(|err| store_error(err, "User"))
+            .map_err(|err| store_error(err, "User"))?;
+        if let Some(revoker) = &self.push_devices {
+            let _ = revoker.revoke_principal_push_devices(id, None).await;
+        }
+        Ok(())
     }
 
     /// Refuses a write to the user with `id` unless the caller's

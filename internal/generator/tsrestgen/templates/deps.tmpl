@@ -381,7 +381,7 @@ export interface RuntimeOptions {
   /** The notifier's (D153) beside its ORM and its dispatch queue: its reply actions by event kind, its default channels, its renderer. */
   readonly notifier?: Partial<Omit<NotifierOptions, 'orm' | 'dispatch'>>;
   /** Where the relays' callbacks and the inbox are (notifierRoutes): /webhooks and /api/inbox unless set. */
-  readonly notifierRoutes?: Pick<NotifierRoutesOptions, 'webhooks' | 'inbox'>;
+  readonly notifierRoutes?: Pick<NotifierRoutesOptions, 'webhooks' | 'inbox'{{ if and .Deps.Notifier .Deps.Notifier.PushDevices }} | 'notifications'{{ end }}>;
 {{- end }}
 {{- if .HasInbound }}
   /** The inbound path's (D157) beside its ORM, the notifier and its queue: the bucket a message's files go to, the inbound address, the approval policy of a send. */
@@ -532,14 +532,16 @@ export type WorkersConstructor = (deps: Deps) => Workers | Promise<Workers>;
 /**
  * A stale derived field, as a deriver's method gets it (D74): the instance's
  * id, which attempt this is, from 1, the model label and the instruction of
- * the field's Derived config, the inputs that hold a value, by field
- * name, and the field's JSON Schema, which a model is held to. I is the
- * inputs' type.
+ * the field's Derived config, the provider's model the environment maps the
+ * label to, none when it maps none (#651), the inputs that hold a value, by
+ * field name, and the field's JSON Schema, which a model is held to. I is
+ * the inputs' type.
  */
 export interface DerivedItem<I> {
   readonly id: string;
   readonly attempt: number;
   readonly model: string;
+  readonly providerModel?: string | undefined;
   readonly instruction: string;
   readonly inputs: I;
   readonly output: unknown;

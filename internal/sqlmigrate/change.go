@@ -11,51 +11,54 @@ import (
 type op string
 
 const (
-	opCreateExtension  op = "createExtension"
-	opCreateSchema     op = "createSchema"
-	opRenameTable      op = "renameTable"
-	opRenameColumn     op = "renameColumn"
-	opRenameConstraint op = "renameConstraint"
-	opRenameIndex      op = "renameIndex"
-	opRenameFunction   op = "renameFunction"
-	opRenameTrigger    op = "renameTrigger"
-	opCreateTable      op = "createTable"
-	opAddColumn        op = "addColumn"
-	opDropNotNull      op = "dropNotNull"
-	opSetDefault       op = "setDefault"
-	opAlterColumnType  op = "alterColumnType"
-	opRegenerateColumn op = "regenerateColumn"
-	opDropUnmodeled    op = "dropUnmodeled"
-	opCreateIndex      op = "createIndex"
-	opReplaceIndex     op = "replaceIndex"
-	opAddUnique        op = "addUnique"
-	opAddForeignKey    op = "addForeignKey"
-	opReplaceFK        op = "replaceForeignKey"
-	opAddCheck         op = "addCheck"
-	opReplaceCheck     op = "replaceCheck"
-	opRunRawSQL        op = "runRawSQL"
-	opCreateFunction   op = "createFunction"
-	opReplaceFunction  op = "replaceFunction"
-	opCreateTrigger    op = "createTrigger"
-	opReplaceTrigger   op = "replaceTrigger"
-	opSeedHistory      op = "seedHistory"
-	opCreateView       op = "createView"
-	opReplaceView      op = "replaceView"
-	opCommentOnTable   op = "commentOnTable"
-	opGraphContent     op = "changeGraphContent"
-	opEnumContract     op = "changeEnumContract"
-	opSetNotNull       op = "setNotNull"
-	opDropDefault      op = "dropDefault"
-	opDropCheck        op = "dropCheck"
-	opUndoRawSQL       op = "undoRawSQL"
-	opDropView         op = "dropView"
-	opDropTrigger      op = "dropTrigger"
-	opDropFunction     op = "dropFunction"
-	opDropForeignKey   op = "dropForeignKey"
-	opDropUnique       op = "dropUnique"
-	opDropIndex        op = "dropIndex"
-	opDropColumn       op = "dropColumn"
-	opDropTable        op = "dropTable"
+	opCreateExtension         op = "createExtension"
+	opCreateSchema            op = "createSchema"
+	opRenameTable             op = "renameTable"
+	opRenameColumn            op = "renameColumn"
+	opRenameConstraint        op = "renameConstraint"
+	opRenameIndex             op = "renameIndex"
+	opRenameFunction          op = "renameFunction"
+	opRenameTrigger           op = "renameTrigger"
+	opCreateTable             op = "createTable"
+	opAddColumn               op = "addColumn"
+	opDropNotNull             op = "dropNotNull"
+	opSetDefault              op = "setDefault"
+	opAlterColumnType         op = "alterColumnType"
+	opRegenerateColumn        op = "regenerateColumn"
+	opDropUnmodeled           op = "dropUnmodeled"
+	opCreateIndex             op = "createIndex"
+	opReplaceIndex            op = "replaceIndex"
+	opAddUnique               op = "addUnique"
+	opAddForeignKey           op = "addForeignKey"
+	opReplaceFK               op = "replaceForeignKey"
+	opAddCheck                op = "addCheck"
+	opReplaceCheck            op = "replaceCheck"
+	opRunRawSQL               op = "runRawSQL"
+	opCreateFunction          op = "createFunction"
+	opReplaceFunction         op = "replaceFunction"
+	opCreateTrigger           op = "createTrigger"
+	opReplaceTrigger          op = "replaceTrigger"
+	opSeedHistory             op = "seedHistory"
+	opCreateView              op = "createView"
+	opReplaceView             op = "replaceView"
+	opCreateMaterializedView  op = "createMaterializedView"
+	opReplaceMaterializedView op = "replaceMaterializedView"
+	opCommentOnTable          op = "commentOnTable"
+	opGraphContent            op = "changeGraphContent"
+	opEnumContract            op = "changeEnumContract"
+	opSetNotNull              op = "setNotNull"
+	opDropDefault             op = "dropDefault"
+	opDropCheck               op = "dropCheck"
+	opUndoRawSQL              op = "undoRawSQL"
+	opDropView                op = "dropView"
+	opDropMaterializedView    op = "dropMaterializedView"
+	opDropTrigger             op = "dropTrigger"
+	opDropFunction            op = "dropFunction"
+	opDropForeignKey          op = "dropForeignKey"
+	opDropUnique              op = "dropUnique"
+	opDropIndex               op = "dropIndex"
+	opDropColumn              op = "dropColumn"
+	opDropTable               op = "dropTable"
 
 	// Row-Level Security and policies on tenant-scoped tables (#923).
 	opCreatePolicy  op = "createPolicy"
@@ -79,57 +82,60 @@ const (
 // in reverse dependency order (D27). rankOf places the raw SQL between them
 // (D83).
 var rank = map[op]int{
-	opCreateExtension:  0,
-	opCreateSchema:     1,
-	opRenameTable:      2,
-	opRenameColumn:     3,
-	opRenameConstraint: 4,
-	opRenameIndex:      4,
-	opRenameFunction:   5,
-	opRenameTrigger:    6,
-	opCreateTable:      7,
-	opAddColumn:        8,
-	opDropNotNull:      9,
-	opSetDefault:       9,
-	opDropCheck:        9,
-	opAlterColumnType:  10,
-	opRegenerateColumn: 10,
-	opDropUnmodeled:    10,
-	opCreateIndex:      11,
-	opReplaceIndex:     11,
-	opAddUnique:        12,
-	opAddCheck:         12,
-	opReplaceCheck:     12,
-	opAddForeignKey:    13,
-	opReplaceFK:        13,
-	opCreateFunction:   14,
-	opReplaceFunction:  14,
-	opCreateTrigger:    15,
-	opReplaceTrigger:   15,
-	opSeedHistory:      15,
-	opCreatePolicy:     16,
-	opReplacePolicy:    16,
-	opEnableRLS:        17,
-	opCreateView:       18,
-	opReplaceView:      18,
-	opCommentOnTable:   19,
-	opRunRawSQL:        19,
-	opGraphContent:     20,
-	opEnumContract:     21,
+	opCreateExtension:         0,
+	opCreateSchema:            1,
+	opRenameTable:             2,
+	opRenameColumn:            3,
+	opRenameConstraint:        4,
+	opRenameIndex:             4,
+	opRenameFunction:          5,
+	opRenameTrigger:           6,
+	opCreateTable:             7,
+	opAddColumn:               8,
+	opDropNotNull:             9,
+	opSetDefault:              9,
+	opDropCheck:               9,
+	opAlterColumnType:         10,
+	opRegenerateColumn:        10,
+	opDropUnmodeled:           10,
+	opCreateIndex:             11,
+	opReplaceIndex:            11,
+	opAddUnique:               12,
+	opAddCheck:                12,
+	opReplaceCheck:            12,
+	opAddForeignKey:           13,
+	opReplaceFK:               13,
+	opCreateFunction:          14,
+	opReplaceFunction:         14,
+	opCreateTrigger:           15,
+	opReplaceTrigger:          15,
+	opSeedHistory:             15,
+	opCreatePolicy:            16,
+	opReplacePolicy:           16,
+	opEnableRLS:               17,
+	opCreateView:              18,
+	opReplaceView:             18,
+	opCreateMaterializedView:  18,
+	opReplaceMaterializedView: 18,
+	opCommentOnTable:          19,
+	opRunRawSQL:               19,
+	opGraphContent:            20,
+	opEnumContract:            21,
 
-	opSetNotNull:     25,
-	opDropDefault:    25,
-	opUndoRawSQL:     25,
-	opDisableRLS:     28,
-	opDropPolicy:     29,
-	opDropView:       30,
-	opDropTrigger:    31,
-	opDropFunction:   32,
-	opDropForeignKey: 33,
-	opDropUnique:     34,
-	opDropIndex:      35,
-	opDropColumn:     36,
-	opDropTable:      37,
+	opSetNotNull:           25,
+	opDropDefault:          25,
+	opUndoRawSQL:           25,
+	opDisableRLS:           28,
+	opDropPolicy:           29,
+	opDropView:             30,
+	opDropMaterializedView: 30,
+	opDropTrigger:          31,
+	opDropFunction:         32,
+	opDropForeignKey:       33,
+	opDropUnique:           34,
+	opDropIndex:            35,
+	opDropColumn:           36,
+	opDropTable:            37,
 
 	// A role is seeded, or updated, once its table and the unique name
 	// its insert's conflict reads exist; in contract, before any drop.

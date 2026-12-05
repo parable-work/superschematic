@@ -70,8 +70,12 @@ func run(logger *zap.Logger) error {
 	if err != nil {
 		return fmt.Errorf("identity config of {{ $api.Service }}: %w", err)
 	}
-{{- if $api.EmailConfirmation }}
+{{- if and $api.EmailConfirmation $api.NotifierPushDevices }}
+	{{ $api.Var }}Identity, err := {{ $api.Package }}.NewIdentity({{ $api.ConfigDB.Var }}IdentityStore, {{ $api.Var }}IdentityConfig, {{ $api.Package }}.WithEmailConfirmation({{ if $api.NotifierVerifier }}{{ $api.Var }}Deps.Notifier{{ else }}nil{{ end }}), {{ $api.Package }}.WithPushDeviceRevoker({{ $api.Var }}Deps.Notifier))
+{{- else if $api.EmailConfirmation }}
 	{{ $api.Var }}Identity, err := {{ $api.Package }}.NewIdentity({{ $api.ConfigDB.Var }}IdentityStore, {{ $api.Var }}IdentityConfig, {{ $api.Package }}.WithEmailConfirmation({{ if $api.NotifierVerifier }}{{ $api.Var }}Deps.Notifier{{ else }}nil{{ end }}))
+{{- else if $api.NotifierPushDevices }}
+	{{ $api.Var }}Identity, err := {{ $api.Package }}.NewIdentity({{ $api.ConfigDB.Var }}IdentityStore, {{ $api.Var }}IdentityConfig, {{ $api.Package }}.WithPushDeviceRevoker({{ $api.Var }}Deps.Notifier))
 {{- else }}
 	{{ $api.Var }}Identity, err := {{ $api.Package }}.NewIdentity({{ $api.ConfigDB.Var }}IdentityStore, {{ $api.Var }}IdentityConfig)
 {{- end }}

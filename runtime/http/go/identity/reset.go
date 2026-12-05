@@ -37,5 +37,11 @@ func (s *Service) ResetPassword(ctx context.Context, userID, password string) er
 	if err != nil {
 		return err
 	}
-	return storeError(s.store.SetPassword(ctx, userID, hash, s.now(), ""), "User")
+	if err := storeError(s.store.SetPassword(ctx, userID, hash, s.now(), ""), "User"); err != nil {
+		return err
+	}
+	if s.pushDevices != nil {
+		_, _ = s.pushDevices.RevokePrincipalPushDevices(ctx, userID, "")
+	}
+	return nil
 }

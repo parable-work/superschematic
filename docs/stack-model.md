@@ -100,7 +100,13 @@ A declared deployable only groups. It declares no needs: a server's edges
 are the union of its APIs' edges, so grouping APIs never restates one.
 
 Each `@deriver` of an API service is one deriver, named `<api>-<deriver>`
-as a worker is (D74). Each `@app` of an API service is one app too, named
+as a worker is (D74). An environment's settings element of a deriver
+maps the model labels of its tables' Derived configs to provider's
+models (`models`) and caps what its answers cost in a UTC day
+(`dailyCostCapMicros`), which its platform passes the process as
+`DERIVER_MODELS` and `DERIVER_DAILY_COST_CAP_MICROS`; once any
+environment maps a label of a deriver, resolution refuses an environment
+that runs it and leaves one of its labels unmapped (#651). Each `@app` of an API service is one app too, named
 `<api>-<app>` as a job is (D78). An app is never declared in the stack:
 the API declares it, and the stack exposes it or turns it off.
 
@@ -1550,10 +1556,12 @@ bucket (D57).
   lives in the environment's project unless `project` names another;
 - `telemetry`, which is optional and turns trace export on for every
   server, job and worker (section 8.11, D67, amended): `{}` exports to
-  Cloud Trace, `endpoint` names an OTLP/HTTP collector instead, and
+  Cloud Trace, `endpoint` names an OTLP/HTTP collector instead,
   `sampleRatio` samples that share of the traces that start in a
-  deployable. A server's, job's or worker's `telemetry: false` or `true`
-  turns its own export off or on;
+  deployable, and `headersSecret`, beside an `endpoint`, names a stack
+  secret (`<Type>.<FIELD>`) whose value is the collector's headers
+  (section 8.11, #644). A server's, job's or worker's `telemetry: false`
+  or `true` turns its own export off or on;
 - secret values, through `stack secrets set`.
 
 Bootstrap reads the GitHub repository from the git remote.
@@ -1719,13 +1727,30 @@ again: each step creates what is missing and leaves the rest.
      more parameters has no CI job and admits nothing. A pull request's
      run can so act as `deployer` only in a project a preview deploys to,
      and bootstrap refuses a `production` environment in such a project.
+     A pull request's run is admitted through `stack_pull_request`, which
+     the provider maps only for a `pull_request` run of the stack's
+     workflow, `<install>/<Stack>.yml` (`.github/workflows` unless
+     `outputs.ci.github.install` says otherwise), at the pull request's
+     own ref, for a pull request into the CI branch: another workflow's
+     pull request runs, whose steps may ask GitHub for a token too, and
+     pull requests into other branches sign in to nothing (#646). Each
+     pull request's run signs in as a principal of its own,
+     `pull_request:refs/pull/<n>/merge:run:<run id>`, which Cloud Audit
+     Logs name beside the account it acts as; GitHub's subject is the
+     same for every pull request of the repository. There is one
+     `planner` per project and not one per pull request: every pull
+     request's plan reads the same resources, so an account each would
+     hold the same roles, and no run that bootstrap or a pull request
+     starts could create one that a pull request does not control.
      A repository whose OIDC subject template GitHub was told to change
      gives `deploy_environment` another value, and its deploys sign in to
      nothing until it is the default again. Without a GitHub remote it is
      left out, `--repository` names one, and `--repository ""` leaves it
      out. A project bootstrapped before D69 lets any run of the
      repository act as either account: run bootstrap again, for any
-     environment in the project, to replace those bindings.
+     environment in the project, to replace those bindings. One
+     bootstrapped before #646 admits every pull request run of the
+     repository through `event_name` until bootstrap runs again.
 4. It creates the secret of each platform credential the environment
    needs (a DNS platform's API token, section 6.9) in Secret Manager,
    where only `deployer` and `planner` can read it, and asks for each
@@ -2258,7 +2283,13 @@ them: `superschematic migrate plan` and the `superschematic-migrate` runner
   SQL without a database;
 - hazards on each step: destructive, rewriting or locking, or incompatible
   with the server version that is running. The deploy gate refuses a
-  hazard the pull request has not acknowledged;
+  hazard the pull request has not acknowledged. A pull request commits
+  its acknowledgments in the Stack service's
+  `acknowledgments/<environment>.json`, each bound to the DB service, the
+  hazard's id and the hash of the model the plan moves the service to,
+  with why it is safe; the generated CI's plan and deploy jobs read it
+  with `--acknowledgments`, and an acknowledgment of another move, or of a
+  hazard the plan lacks, is refused (#636);
 - an apply step a job can run: a Cloud Run job on GCP, the container
   locally;
 - a check that a plan does not drop or retype a column that an `@source`
@@ -3424,9 +3455,13 @@ export abstract class FulfilOrders {}
   the platform's settings. `instances` is how many run, one unless set;
   `concurrency` replaces the decorator's; and `enabled: false` runs none,
   and its queue's messages wait. `maxInstances` is the most a target may
-  run as the queue's depth grows, `instances` then the fewest (D53,
-  amended); no target scales a worker yet, so gcp refuses a range, and
-  local runs one process whatever it says. A member of a parameterized environment
+  run as the queue's depth grows, `instances` then the fewest, zero
+  among them (D53, amended): gcp scales a worker pool within it (the
+  worker scaler, below), Cloudflare refuses it, since a drainer's
+  `instances` are already claim loops that exit on an empty queue, and
+  local runs one process whatever it says. Resolution gives a worker with
+  a range its queues' tables (`ir.ResolvedWorker.Tables`), whose messages
+  a scaler counts. A member of a parameterized environment
   runs one instance unless its settings say otherwise. Resolution records
   what runs on the deployable (`ir.ResolvedWorker`): its API and class,
   its queue and the database that holds it, the instances, the
@@ -3610,10 +3645,9 @@ export abstract class FulfilOrders {}
   of its own (section 7.2).
   It scales manually to the worker's instances, and to zero when the
   environment turns the worker off, which keeps the pool and its pinned
-  image. A worker pool has no autoscaling of its own: a range of
-  instances, `maxInstances` over `instances`, is refused, since the scaler
-  that would read the queue's depth and set the pool's count is designed
-  and not built (D53, amended). Its account connects as a server's does, and the migration job
+  image. A worker pool has no autoscaling of its own, so a range of
+  instances, `maxInstances` over `instances`, is moved by the worker
+  scaler (below). Its account connects as a server's does, and the migration job
   grants its IAM database user read and write privileges, since the
   deploy's migration plan lists every deployable with a sql edge to the
   DB service. A grace of ten seconds or more is refused, since Cloud Run
@@ -3649,6 +3683,75 @@ export abstract class FulfilOrders {}
   grant. `deployer`'s `roles/run.admin` and
   `roles/cloudscheduler.admin` manage all of it, as they manage a
   scheduled job's.
+- **The worker scaler (gcp; D53, amended; #688).** Cloud Run's worker
+  pools document a manual instance count alone, so a worker whose
+  settings give it a range is scaled by superschematic:
+  - *Where it runs.* A Cloud Scheduler job per scaled worker,
+    `<worker>.scale`, named as its pool with `-scale`, runs an execution
+    of the stack's migration job every minute, as the `migrator`, with
+    `superschematic-migrate scale --worker-pool
+    projects/<project>/locations/<region>/workerPools/<pool>` (an
+    override of the job's arguments, which `scaler.run`,
+    `roles/run.jobsExecutorWithOverrides` for the migrator on that job
+    alone, allows; one node every scaled worker of the environment
+    shares). The migration job already reaches every database as the
+    migrator, needs no new image, and works for a pool at zero
+    instances, which nothing inside the pool could wake.
+  - *What it reads.* The pool's annotation `superschematic.dev/scale`
+    holds its scale document, which the deploy writes: the range, the
+    worker's concurrency, the Cloud SQL instance and database by their
+    nodes' outputs, the migrator's IAM database user, and the queues'
+    tables. The scheduler's body is literal (Cloud Scheduler takes it
+    base64-encoded), so it names only the pool, and a range in a
+    parameterized environment, whose pool's name holds a parameter, is
+    refused as unrealizable.
+  - *What it decides.* Depth is the worker's queues' ready and due
+    messages plus their claimed ones; desired is ⌈depth ÷ concurrency⌉,
+    clamped to [`instances`, `maxInstances`]. It scales up at once, and
+    down one instance at a time, each step after desired has stayed below
+    the pool's count for five minutes (`migrate.ScaleDownAfter`), so a
+    burst does not flap the pool. A count outside the range, after a
+    deploy moved it, goes to its bound at once. Each run takes the pool's
+    row of `superschematic_scaler`, a table the runner keeps beside its
+    state tables in the queue's database, `FOR UPDATE`, so overlapping
+    runs decide one after the other, and records the depth, the desired
+    and set counts, when desired went below and when it last changed
+    the count. No server is given privileges on it, and drift ignores
+    it. It sets the count with `updateMask=scaling.manualInstanceCount`,
+    which makes no revision.
+  - *IAM: the migrator, narrowly.* The migrator holds the stack's
+    worker pool scaler role, a custom role bootstrap creates
+    (`<stack>_worker_pool_scaler`: `run.workerPools.get` and
+    `run.workerPools.update` and nothing else), on each scaled pool
+    alone (`<worker>.scaler`, a `WorkerPoolIamMember`). `update` is the
+    narrowest permission that sets a count. It would let its holder
+    change the pool's image or environment only with
+    `iam.serviceAccounts.actAs` on the worker's account too, which a
+    revision running as that account needs and the migrator does not
+    hold; and the migrator's credentials are held only by the migration
+    job's executions, the release's runner, and by whoever may act as
+    the migrator, the deployer, who may already redeploy the worker. A
+    scaler account of its own would hold the same grant, reached by the
+    same runner and the same deployer, and would need an IAM database
+    user and grants of its own on every database to read a depth: it
+    narrows nothing the migrator's grant does not, so the design takes
+    the migrator. A stack bootstrapped before the role existed is
+    bootstrapped again before its first range.
+  - *Deploys.* A scaled pool's node ignores its instance count once it
+    exists (`ir.Resource.IgnoreChanges`, Pulumi's `ignoreChanges:
+    [scaling.manualInstanceCount]`): a deploy creates it at `instances`
+    and leaves the scaler's count after. Removing the range removes the
+    ignore, so the next deploy writes `instances` again.
+  - *Cost.* Each run is a job execution of a few seconds of one CPU, a
+    minute apart: about 43,200 a month per scaled worker, a few dollars
+    beside the always-allocated instance a range lets the pool give
+    back, plus Cloud Scheduler's job. Only a worker with a range has a
+    scheduler, so a stack whose workers run a fixed count pays nothing,
+    and a parameterized environment's members, which would each pay it,
+    cannot set one.
+  - *Bounds.* `maxInstances` is the hard ceiling; a run is bounded at 50
+    seconds; a run that fails (the database or the API down) changes
+    nothing, and the next minute's tries again.
 - **Dead messages.** A dead message stays in the table, with its last
   error, for an operator: `superschematic stack queue dead|retry|drop
   <environment> <db>.<Queue>` (section 11.1) lists the dead messages,
@@ -4157,7 +4260,28 @@ container:
   `cloud.provider` and `cloud.region`; and `service.version`, the image,
   which the deploy pins to its digest as it pins the container's;
 - with `telemetry.sampleRatio`, `OTEL_TRACES_SAMPLER=parentbased_traceidratio`
-  and the ratio as its argument.
+  and the ratio as its argument;
+- with `telemetry.headersSecret`, `OTEL_EXPORTER_OTLP_HEADERS` from that
+  secret (#644).
+
+A collector that takes a credential, such as a vendor's API key, takes it
+in a header, and the header's value is a secret: `telemetry.headersSecret`
+names a stack secret, `<Type>.<FIELD>` as a `Secret<T>` field's identity
+is (section 4.2), whose value is the headers in
+`OTEL_EXPORTER_OTLP_HEADERS`' own form, `key=value` pairs joined with
+commas, each part percent-encoded. It needs an `endpoint`, since the
+headers are a collector's. The secret is one of the environment's like
+any other: a deployable that exports reads it, so `stack secrets set`
+asks for it, `stack plan` names it while it has no value, and the deploy
+needs its value before the rollout; a `Secret<T>` field of the same
+identity is that secret. On gcp the variable references the secret's
+latest version in Secret Manager, as a field's does, with an accessor
+grant for each account that exports; the Go, TypeScript and Rust runtimes
+read it as OpenTelemetry's own variable, so none changes. A headers
+secret that names an `authorization` header keeps a runtime from sending
+the account's token, as any headers variable does. No value reaches the
+graph, `environment.json`, the program or a log: a header without `=` is
+refused naming the variable alone.
 
 Cloud Trace's endpoint takes an OAuth access token, which expires within
 the hour, so no fixed `OTEL_EXPORTER_OTLP_HEADERS` carries it. Each
@@ -4176,12 +4300,22 @@ trace role, so code that calls Cloud Trace itself turns its deployable's
 Metrics and logs are not exported.
 
 On cloudflare an environment's `telemetry` value, `{ endpoint,
-sampleRatio? }`, turns export on for each server and job, to that
-collector, and a server's or a job's `telemetry` setting turns its own off
-or on; the target sets the same variables as `plain_text` bindings, with
-`cloud.provider=cloudflare`, `cloud.platform=cloudflare_workers`,
-`cloud.account.id` and the bundle's digest as `service.version`, and the
-runtime's `./workers-telemetry` reads them (section 18.5, D64, amended).
+sampleRatio?, headersSecret? }`, turns export on for each server and job,
+to that collector, and a server's or a job's `telemetry` setting turns its
+own off or on; the target sets the same variables as `plain_text`
+bindings, with `cloud.provider=cloudflare`,
+`cloud.platform=cloudflare_workers`, `cloud.account.id` and the bundle's
+digest as `service.version`, and the runtime's `./workers-telemetry` reads
+them (section 18.5, D64, amended). A headers secret is a
+`secrets_store_secret` binding, `OTEL_EXPORTER_OTLP_HEADERS`, naming the
+environment's secret in its Secrets Store as a `Secret<T>` field's binding
+does (section 18.4): `./workers-telemetry` awaits it at the first flush,
+once per isolate, since a Worker runs no I/O at module scope, and drops
+that flush's spans with a warning when the read fails or the value holds a
+member without `=`; a Cloudflare Container's proxy awaits it with the
+container's other variables, which now include the `OTEL_` bindings, for
+the Go or Rust process (#644). A collector the target runs is not built
+on either target.
 
 ### 8.12 Memory stores
 
@@ -5214,7 +5348,8 @@ pull request's plan and the hazard gate review what it deploys.
 2. plans each database's migration from the model the manifest records
    (D27), with the readers of the schemas root as the readers after the
    rollout, refuses a hazard of a `--fail-on` class (every class by
-   default) that no `--allow` acknowledges, and with `--expect` refuses
+   default) that no `--allow` nor `--acknowledgments` file (section 8.4)
+   acknowledges, and with `--expect` refuses
    plans other than the ones `stack plan --out` wrote; when a migration
    phase is to run, the target's migration runner then readies what the
    phases need, on gcp the runner's image (section 8.4), or refuses the
@@ -5513,7 +5648,7 @@ request as the `deployer` of the preview's project. `plan` and `preview`
 jobs run in no GitHub environment. A pull request that edits the workflow
 to name a GitHub environment or another account still runs as a pull
 request, which only the planners and the deployer of a preview's project
-admit. The provider's name holds the project's number, `projectNumber`
+admit, and only from the stack's workflow (#646). The provider's name holds the project's number, `projectNumber`
 (section 7.1), which bootstrap records.
 An environment without it has no cloud jobs, and the workflow names the
 bootstrap to run. `google-github-actions/auth` signs in, and its
@@ -5761,7 +5896,9 @@ export abstract class Staging {}
   each server and job, to that OTLP/HTTP collector, with `sampleRatio`
   the share of traces sampled (section 18.5). The endpoint is an `https`
   URL with no userinfo, query or fragment, or `http` to loopback, since
-  the bindings are plain text.
+  the bindings are plain text. `headersSecret` names a stack secret,
+  `<Type>.<FIELD>`, whose value is the collector's headers, bound from
+  the Secrets Store (section 8.11, #644).
 - **`domain`** is optional. With a domain, `dns` must be `cloudflare`, the
   target's default DNS platform, and its zone must be in the same account.
 - **Secrets** come through `stack secrets set`.
@@ -5781,7 +5918,7 @@ account when no gcp one is added. Every line is built:
 declare module "@superschematic/stack" {
   interface Targets {
     cloudflare: {
-      values: { accountId: string; workersSubdomain?: string; secretsStoreId?: string; telemetry?: { endpoint: string; sampleRatio?: number }; drainerTick?: string };
+      values: { accountId: string; workersSubdomain?: string; secretsStoreId?: string; telemetry?: { endpoint: string; sampleRatio?: number; headersSecret?: string }; drainerTick?: string };
       server: { logs?: boolean; compatibilityDate?: string; cpuMs?: number; placement?: "smart"; telemetry?: boolean };
       database: { locationHint?: "wnam" | "enam" | "weur" | "eeur" | "apac" | "oc"; jurisdiction?: "eu" | "fedramp" | "us" } | { hyperdrive?: string; caching?: boolean };
       job: { cpuMs?: number; logs?: boolean; telemetry?: boolean };
@@ -6240,8 +6377,13 @@ sets (section 18.1); off, every hook only calls through. On:
 
 The bindings follow OpenTelemetry's variables as on Bun, with the same
 refusals, and a member of `OTEL_RESOURCE_ATTRIBUTES` or of a headers
-variable without `=` is refused too. A collector that needs a header from
-a secret is not built, as on gcp.
+variable without `=` is refused too, naming the variable but not a
+headers variable's member. A headers variable may be a Secrets Store
+secret binding, as the environment's `telemetry.headersSecret` binds
+`OTEL_EXPORTER_OTLP_HEADERS` (section 8.11, #644): it is read at the
+first flush, once per isolate and again after a read that failed, and a
+read that fails, or a value with a member without `=`, drops that flush's
+spans with a warning.
 There is no drain: Cloudflare finishes requests in flight on a new
 deployment.
 
@@ -6723,8 +6865,10 @@ nothing for a while, so a quiet queue keeps one claim loop for the window,
 not each. Claims that overlap are what a wake's run and a firing already
 make, and a claim takes a message once. The platform refuses more than 25
 instances (`MaxDrainerInstances`: each holds up to four connections through
-Hyperdrive), an instance range (`maxInstances` over `instances`, which no
-target scales yet), and a window and grace over the firing's CPU time;
+Hyperdrive), an instance range (`maxInstances` over `instances`: its
+claim loops already exit on an empty queue, so `instances` is the most it
+runs, and only gcp's worker pools scale with a queue's depth, #688), and a
+window and grace over the firing's CPU time;
 `instances: 0` leaves the Worker with no trigger. A Go or Rust worker is
 refused.
 

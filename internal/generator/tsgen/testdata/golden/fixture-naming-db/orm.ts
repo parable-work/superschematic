@@ -434,6 +434,9 @@ export const noteTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM \"ledgerNote\" USING history_actor WHERE id = $2",
     deleteMany: "DELETE FROM \"ledgerNote\" USING history_actor%s",
+    version: "SELECT _version FROM \"ledgerNote\" WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM \"ledgerNote\" USING history_actor WHERE id = $2 AND _version = $3",
   },
   historyActor: true,
   uniqueKeys: {

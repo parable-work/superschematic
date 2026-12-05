@@ -571,7 +571,9 @@ const (
 	AccountOrderByVersion          AccountOrderByField = "_version"
 )
 
-// AccountOrderBy specifies ordering for Account queries
+// AccountOrderBy specifies ordering for Account queries.
+// Set Field to order by a column of Account, or set a to-one relation
+// field to order through that relation (#664).
 type AccountOrderBy struct {
 	Field AccountOrderByField
 	Desc  bool

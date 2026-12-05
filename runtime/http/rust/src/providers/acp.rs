@@ -1162,10 +1162,12 @@ done
             if let Ok(gpid) = raw.trim().parse::<i32>() {
                 // The kill takes effect asynchronously, and a zombie awaiting
                 // its reaper (state Z in /proc, where there is one) runs
-                // nothing, so poll until the grandchild is gone.
+                // nothing, so poll until the grandchild is gone. Read /proc
+                // before signalling: a zombie reaped between the two checks
+                // then reads as gone, not as a live process whose stat
+                // vanished. Assert on the poll's own answer rather than a
+                // fresh check, which could race the reaper the same way.
                 let running = |pid: i32| {
-                    // SAFETY: signal 0 checks process liveness without delivering a signal.
-                    let exists = unsafe { libc::kill(pid, 0) } == 0;
                     let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat"))
                         .ok()
                         .and_then(|stat| {
@@ -1173,16 +1175,20 @@ done
                             stat[at..].chars().nth(2)
                         })
                         == Some('Z');
-                    exists && !zombie
+                    // SAFETY: signal 0 checks process liveness without delivering a signal.
+                    !zombie && unsafe { libc::kill(pid, 0) } == 0
                 };
                 let deadline = Instant::now() + Duration::from_secs(3);
-                while running(gpid) && Instant::now() < deadline {
+                let gone = loop {
+                    if !running(gpid) {
+                        break true;
+                    }
+                    if Instant::now() >= deadline {
+                        break false;
+                    }
                     thread::sleep(Duration::from_millis(25));
-                }
-                assert!(
-                    !running(gpid),
-                    "grandchild pid {gpid} survived process-group kill"
-                );
+                };
+                assert!(gone, "grandchild pid {gpid} survived process-group kill");
             }
         }
         let _ = std::fs::remove_file(&pid_path);

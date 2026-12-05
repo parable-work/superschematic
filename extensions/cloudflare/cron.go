@@ -181,6 +181,7 @@ func lowerJob(ctx registry.PlatformContext) (registry.Lowered, error) {
 			},
 		})
 	}
+	out.Secrets = telemetrySecrets(env, d)
 	return out, nil
 }
 

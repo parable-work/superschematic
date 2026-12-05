@@ -310,6 +310,9 @@ export const accountTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM account WHERE id = $1",
     deleteMany: "DELETE FROM account%s",
+    version: "SELECT _version FROM account WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM account WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = account.id", rows: "SELECT \"id\", \"name\", \"workspace_id\", \"status\", \"status_entered_at\", \"_version\" FROM account WHERE (id) IN (%s)" },
@@ -587,6 +590,9 @@ export const jobTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM job WHERE id = $1",
     deleteMany: "DELETE FROM job%s",
+    version: "SELECT _version FROM job WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM job WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = job.id", rows: "SELECT \"id\", \"title\", \"revision\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"_version\" FROM job WHERE (id) IN (%s)" },
@@ -761,6 +767,9 @@ export const sessionTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM \"session\" WHERE id = $1",
     deleteMany: "DELETE FROM \"session\"%s",
+    version: "SELECT _version FROM \"session\" WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM \"session\" WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = \"session\".id", rows: "SELECT \"id\", \"device\", \"agent\", \"presence_deadline\", \"presence_last_beat_at\", \"presence_missed\", \"presence_released\", \"status\", \"status_entered_at\", \"_version\" FROM \"session\" WHERE (id) IN (%s)" },
@@ -990,6 +999,9 @@ export const workspaceTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM workspace WHERE id = $1",
     deleteMany: "DELETE FROM workspace%s",
+    version: "SELECT _version FROM workspace WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM workspace WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = workspace.id", rows: "SELECT \"id\", \"name\", \"_version\" FROM workspace WHERE (id) IN (%s)" },

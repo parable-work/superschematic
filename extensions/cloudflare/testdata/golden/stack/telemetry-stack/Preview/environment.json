@@ -1,0 +1,745 @@
+{
+  "version": 1,
+  "stack": "telemetry-stack",
+  "environment": "Preview",
+  "extends": "Staging",
+  "target": "cloudflare",
+  "provisioner": "pulumi",
+  "values": {
+    "accountId": "0123456789abcdef0123456789abcdef",
+    "secretsStoreId": "5ec0000000000000000000000000000a",
+    "telemetry": {
+      "endpoint": "https://otel.acme.dev",
+      "headersSecret": "Telemetry.OTLP_HEADERS",
+      "sampleRatio": 0.25
+    },
+    "workersSubdomain": "acme"
+  },
+  "parameters": [
+    "pr"
+  ],
+  "deployables": [
+    {
+      "name": "shop-storefront",
+      "kind": "server",
+      "platform": "cloudflare.workers",
+      "services": [
+        {
+          "name": "shop-storefront",
+          "kind": "API"
+        }
+      ],
+      "language": "TYPESCRIPT",
+      "artifact": "bundle",
+      "exposed": true,
+      "resourceName": {
+        "$concat": [
+          "telemetry-stack-preview-shop-storefront-pr",
+          {
+            "$parameter": "pr"
+          }
+        ]
+      },
+      "address": {
+        "$concat": [
+          "https://telemetry-stack-preview-shop-storefront-pr",
+          {
+            "$parameter": "pr"
+          }
+        ]
+      },
+      "publicAddress": {
+        "$concat": [
+          "https://telemetry-stack-preview-shop-storefront-pr",
+          {
+            "$parameter": "pr"
+          },
+          ".acme.workers.dev"
+        ]
+      },
+      "bindings": [
+        {
+          "field": "CART_TTL_DAYS",
+          "source": "literal",
+          "value": "30",
+          "default": true
+        },
+        {
+          "field": "SHOP_STOREFRONT_CORS",
+          "source": "derived",
+          "value": {
+            "origins": [
+              {
+                "$concat": [
+                  "https://telemetry-stack-preview-storefront-web-pr",
+                  {
+                    "$parameter": "pr"
+                  },
+                  ".acme.workers.dev"
+                ]
+              }
+            ]
+          },
+          "corsOf": "shop-storefront",
+          "edges": [
+            "site:storefront-web->shop-storefront"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "shop-storefront-sweep-carts",
+      "kind": "job",
+      "platform": "cloudflare.cron",
+      "services": [
+        {
+          "name": "shop-storefront",
+          "kind": "API"
+        }
+      ],
+      "language": "TYPESCRIPT",
+      "artifact": "bundle",
+      "job": {
+        "api": "shop-storefront",
+        "name": "SweepCarts",
+        "timeZone": "UTC",
+        "timeoutSeconds": 240,
+        "retries": 2
+      },
+      "settings": {
+        "cpuMs": 30000
+      },
+      "resourceName": {
+        "$concat": [
+          "telemetry-stack-preview-shop-storefront-sweep-carts-pr",
+          {
+            "$parameter": "pr"
+          }
+        ]
+      },
+      "bindings": [
+        {
+          "field": "CART_TTL_DAYS",
+          "source": "literal",
+          "value": "30",
+          "default": true
+        }
+      ]
+    },
+    {
+      "name": "storefront-web",
+      "kind": "site",
+      "platform": "cloudflare.sites",
+      "services": [
+        {
+          "name": "storefront-web",
+          "kind": "Site"
+        }
+      ],
+      "calls": [
+        {
+          "name": "shop-storefront",
+          "kind": "API"
+        }
+      ],
+      "site": {
+        "dir": "web/storefront-web",
+        "build": "build",
+        "output": "dist",
+        "fallback": "index.html"
+      },
+      "exposed": true,
+      "resourceName": {
+        "$concat": [
+          "telemetry-stack-preview-storefront-web-pr",
+          {
+            "$parameter": "pr"
+          }
+        ]
+      },
+      "address": {
+        "$concat": [
+          "https://telemetry-stack-preview-storefront-web-pr",
+          {
+            "$parameter": "pr"
+          },
+          ".acme.workers.dev"
+        ]
+      },
+      "publicAddress": {
+        "$concat": [
+          "https://telemetry-stack-preview-storefront-web-pr",
+          {
+            "$parameter": "pr"
+          },
+          ".acme.workers.dev"
+        ]
+      },
+      "bindings": [
+        {
+          "field": "shop-storefront",
+          "source": "derived",
+          "value": {
+            "url": {
+              "$concat": [
+                "https://telemetry-stack-preview-shop-storefront-pr",
+                {
+                  "$parameter": "pr"
+                },
+                ".acme.workers.dev"
+              ]
+            }
+          },
+          "edge": "site:storefront-web->shop-storefront"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "site:storefront-web->shop-storefront",
+      "kind": "site",
+      "from": "storefront-web",
+      "to": "shop-storefront",
+      "service": {
+        "name": "shop-storefront",
+        "kind": "API"
+      },
+      "connector": "cloudflare.site-workers",
+      "field": "shop-storefront"
+    }
+  ],
+  "secrets": [
+    {
+      "id": "Telemetry.OTLP_HEADERS",
+      "type": "Telemetry",
+      "field": "OTLP_HEADERS",
+      "readers": [
+        "shop-storefront",
+        "shop-storefront-sweep-carts"
+      ]
+    }
+  ],
+  "resources": {
+    "parameters": [
+      "pr"
+    ],
+    "resources": [
+      {
+        "id": "shop-storefront-sweep-carts.deployment",
+        "type": "cloudflare:index/workersDeployment:WorkersDeployment",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "scriptName": {
+            "$output": {
+              "resource": "shop-storefront-sweep-carts.worker",
+              "name": "name"
+            }
+          },
+          "strategy": "percentage",
+          "versions": [
+            {
+              "percentage": 100,
+              "versionId": {
+                "$output": {
+                  "resource": "shop-storefront-sweep-carts.version",
+                  "name": "id"
+                }
+              }
+            }
+          ]
+        },
+        "dependsOn": [
+          "shop-storefront-sweep-carts.version",
+          "shop-storefront-sweep-carts.worker"
+        ],
+        "phase": "rollout",
+        "owners": [
+          "shop-storefront-sweep-carts"
+        ]
+      },
+      {
+        "id": "shop-storefront-sweep-carts.version",
+        "type": "cloudflare:index/workerVersion:WorkerVersion",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "bindings": [
+            {
+              "name": "CART_TTL_DAYS",
+              "text": "30",
+              "type": "plain_text"
+            },
+            {
+              "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+              "text": "https://otel.acme.dev",
+              "type": "plain_text"
+            },
+            {
+              "name": "OTEL_EXPORTER_OTLP_HEADERS",
+              "secretName": "telemetry-stack-Preview-Telemetry-OTLP_HEADERS",
+              "storeId": "5ec0000000000000000000000000000a",
+              "type": "secrets_store_secret"
+            },
+            {
+              "name": "OTEL_RESOURCE_ATTRIBUTES",
+              "text": {
+                "$concat": [
+                  "deployment.environment.name=Preview-pr",
+                  {
+                    "$parameter": "pr"
+                  },
+                  ",cloud.provider=cloudflare,cloud.platform=cloudflare_workers,cloud.account.id=0123456789abcdef0123456789abcdef,service.version=sha256:{bundle-digest}"
+                ]
+              },
+              "type": "plain_text"
+            },
+            {
+              "name": "OTEL_SERVICE_NAME",
+              "text": "shop-storefront-sweep-carts",
+              "type": "plain_text"
+            },
+            {
+              "name": "OTEL_TRACES_SAMPLER",
+              "text": "parentbased_traceidratio",
+              "type": "plain_text"
+            },
+            {
+              "name": "OTEL_TRACES_SAMPLER_ARG",
+              "text": "0.25",
+              "type": "plain_text"
+            },
+            {
+              "name": "SUPERSCHEMATIC_BUNDLE",
+              "text": "{bundle-digest}",
+              "type": "plain_text"
+            }
+          ],
+          "compatibilityDate": "2026-09-15",
+          "compatibilityFlags": [
+            "nodejs_als"
+          ],
+          "limits": {
+            "cpuMs": 30000
+          },
+          "mainModule": "main.js",
+          "modules": [
+            {
+              "contentFile": "artifacts/shop-storefront-sweep-carts/{bundle-digest}/main.js",
+              "contentType": "application/javascript+module",
+              "name": "main.js"
+            },
+            {
+              "contentFile": "artifacts/shop-storefront-sweep-carts/{bundle-digest}/main.js.map",
+              "contentType": "application/source-map",
+              "name": "main.js.map"
+            },
+            {
+              "contentFile": "artifacts/shop-storefront-sweep-carts/{bundle-digest}/superscalar_wasm_bg.wasm",
+              "contentType": "application/wasm",
+              "name": "superscalar_wasm_bg.wasm"
+            }
+          ],
+          "workerId": {
+            "$output": {
+              "resource": "shop-storefront-sweep-carts.worker",
+              "name": "id"
+            }
+          }
+        },
+        "dependsOn": [
+          "shop-storefront-sweep-carts.worker"
+        ],
+        "phase": "rollout",
+        "owners": [
+          "shop-storefront-sweep-carts"
+        ]
+      },
+      {
+        "id": "shop-storefront-sweep-carts.worker",
+        "type": "cloudflare:index/worker:Worker",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "name": {
+            "$concat": [
+              "telemetry-stack-preview-shop-storefront-sweep-carts-pr",
+              {
+                "$parameter": "pr"
+              }
+            ]
+          },
+          "observability": {
+            "enabled": true,
+            "logs": {
+              "enabled": true,
+              "invocationLogs": true
+            }
+          },
+          "subdomain": {
+            "enabled": false,
+            "previewsEnabled": false
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "shop-storefront-sweep-carts"
+        ]
+      },
+      {
+        "id": "shop-storefront-sweep-carts.workflow",
+        "type": "cloudflare:index/workflow:Workflow",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "className": "JobRun",
+          "scriptName": {
+            "$output": {
+              "resource": "shop-storefront-sweep-carts.worker",
+              "name": "name"
+            }
+          },
+          "workflowName": {
+            "$concat": [
+              "telemetry-stack-preview-shop-storefront-sweep-carts-pr",
+              {
+                "$parameter": "pr"
+              }
+            ]
+          }
+        },
+        "dependsOn": [
+          "shop-storefront-sweep-carts.deployment",
+          "shop-storefront-sweep-carts.worker"
+        ],
+        "phase": "rollout",
+        "owners": [
+          "shop-storefront-sweep-carts"
+        ]
+      },
+      {
+        "id": "shop-storefront.deployment",
+        "type": "cloudflare:index/workersDeployment:WorkersDeployment",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "scriptName": {
+            "$output": {
+              "resource": "shop-storefront.worker",
+              "name": "name"
+            }
+          },
+          "strategy": "percentage",
+          "versions": [
+            {
+              "percentage": 100,
+              "versionId": {
+                "$output": {
+                  "resource": "shop-storefront.version",
+                  "name": "id"
+                }
+              }
+            }
+          ]
+        },
+        "dependsOn": [
+          "shop-storefront.version",
+          "shop-storefront.worker"
+        ],
+        "phase": "rollout",
+        "owners": [
+          "shop-storefront"
+        ]
+      },
+      {
+        "id": "shop-storefront.version",
+        "type": "cloudflare:index/workerVersion:WorkerVersion",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "bindings": [
+            {
+              "name": "CART_TTL_DAYS",
+              "text": "30",
+              "type": "plain_text"
+            },
+            {
+              "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+              "text": "https://otel.acme.dev",
+              "type": "plain_text"
+            },
+            {
+              "name": "OTEL_EXPORTER_OTLP_HEADERS",
+              "secretName": "telemetry-stack-Preview-Telemetry-OTLP_HEADERS",
+              "storeId": "5ec0000000000000000000000000000a",
+              "type": "secrets_store_secret"
+            },
+            {
+              "name": "OTEL_RESOURCE_ATTRIBUTES",
+              "text": {
+                "$concat": [
+                  "deployment.environment.name=Preview-pr",
+                  {
+                    "$parameter": "pr"
+                  },
+                  ",cloud.provider=cloudflare,cloud.platform=cloudflare_workers,cloud.account.id=0123456789abcdef0123456789abcdef,service.version=sha256:{bundle-digest}"
+                ]
+              },
+              "type": "plain_text"
+            },
+            {
+              "name": "OTEL_SERVICE_NAME",
+              "text": "shop-storefront",
+              "type": "plain_text"
+            },
+            {
+              "name": "OTEL_TRACES_SAMPLER",
+              "text": "parentbased_traceidratio",
+              "type": "plain_text"
+            },
+            {
+              "name": "OTEL_TRACES_SAMPLER_ARG",
+              "text": "0.25",
+              "type": "plain_text"
+            },
+            {
+              "name": "SHOP_STOREFRONT_CORS_ORIGINS",
+              "text": {
+                "$concat": [
+                  "https://telemetry-stack-preview-storefront-web-pr",
+                  {
+                    "$parameter": "pr"
+                  },
+                  ".acme.workers.dev"
+                ]
+              },
+              "type": "plain_text"
+            }
+          ],
+          "compatibilityDate": "2026-09-15",
+          "compatibilityFlags": [
+            "nodejs_als"
+          ],
+          "mainModule": "main.js",
+          "modules": [
+            {
+              "contentFile": "artifacts/shop-storefront/{bundle-digest}/main.js",
+              "contentType": "application/javascript+module",
+              "name": "main.js"
+            },
+            {
+              "contentFile": "artifacts/shop-storefront/{bundle-digest}/main.js.map",
+              "contentType": "application/source-map",
+              "name": "main.js.map"
+            },
+            {
+              "contentFile": "artifacts/shop-storefront/{bundle-digest}/superscalar_wasm_bg.wasm",
+              "contentType": "application/wasm",
+              "name": "superscalar_wasm_bg.wasm"
+            }
+          ],
+          "workerId": {
+            "$output": {
+              "resource": "shop-storefront.worker",
+              "name": "id"
+            }
+          }
+        },
+        "dependsOn": [
+          "shop-storefront.worker"
+        ],
+        "phase": "rollout",
+        "owners": [
+          "shop-storefront"
+        ]
+      },
+      {
+        "id": "shop-storefront.worker",
+        "type": "cloudflare:index/worker:Worker",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "name": {
+            "$concat": [
+              "telemetry-stack-preview-shop-storefront-pr",
+              {
+                "$parameter": "pr"
+              }
+            ]
+          },
+          "observability": {
+            "enabled": true,
+            "logs": {
+              "enabled": true,
+              "invocationLogs": true
+            }
+          },
+          "subdomain": {
+            "enabled": true,
+            "previewsEnabled": false
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "shop-storefront"
+        ]
+      },
+      {
+        "id": "storefront-web.deployment",
+        "type": "cloudflare:index/workersDeployment:WorkersDeployment",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "scriptName": {
+            "$output": {
+              "resource": "storefront-web.worker",
+              "name": "name"
+            }
+          },
+          "strategy": "percentage",
+          "versions": [
+            {
+              "percentage": 100,
+              "versionId": {
+                "$output": {
+                  "resource": "storefront-web.version",
+                  "name": "id"
+                }
+              }
+            }
+          ]
+        },
+        "dependsOn": [
+          "storefront-web.version",
+          "storefront-web.worker"
+        ],
+        "phase": "rollout",
+        "owners": [
+          "storefront-web"
+        ]
+      },
+      {
+        "id": "storefront-web.version",
+        "type": "cloudflare:index/workerVersion:WorkerVersion",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "assets": {
+            "config": {
+              "htmlHandling": "none",
+              "notFoundHandling": "none",
+              "runWorkerFirst": [
+                "/__superschematic/*"
+              ]
+            },
+            "directory": "artifacts/storefront-web/{site-digest}"
+          },
+          "bindings": [
+            {
+              "name": "ASSETS",
+              "type": "assets"
+            },
+            {
+              "name": "SITE_CONFIG",
+              "text": {
+                "$concat": [
+                  "{\"apis\":{\"shop-storefront\":{\"url\":\"https://telemetry-stack-preview-shop-storefront-pr",
+                  {
+                    "$parameter": "pr"
+                  },
+                  ".acme.workers.dev\"}}}"
+                ]
+              },
+              "type": "plain_text"
+            },
+            {
+              "name": "SITE_FALLBACK",
+              "text": "index.html",
+              "type": "plain_text"
+            }
+          ],
+          "compatibilityDate": "2026-09-15",
+          "mainModule": "site.js",
+          "modules": [
+            {
+              "contentBase64": "Ly8gVGhlIHNjcmlwdCBvZiBhIHN0YXRpYyBzaXRlJ3MgV29ya2VyIG9uIENsb3VkZmxhcmUgKGRvY3Mvc3RhY2stbW9kZWwubWQsCi8vIHNlY3Rpb24gMTguOCwgRDY0KS4gVGhlIGNsb3VkZmxhcmUgZXh0ZW5zaW9uIGVtYmVkcyBpdCwgc28gZXZlcnkgc2l0ZSdzCi8vIFdvcmtlciBydW5zIHRoZXNlIGJ5dGVzLCBpbiBldmVyeSByZWxlYXNlLiBDbG91ZGZsYXJlIHNlcnZlcyBhIGZpbGUgb2YgdGhlCi8vIHNpdGUncyBidWlsZCBhcyBhIHN0YXRpYyBhc3NldCB3aXRob3V0IHJ1bm5pbmcgaXQ7IGl0IHJ1bnMgZm9yIGEgcGF0aAovLyB0aGF0IG5hbWVzIG5vIGZpbGUsIGFuZCBmaXJzdCBmb3IgZXZlcnkgcGF0aCB1bmRlciAvX19zdXBlcnNjaGVtYXRpYy8KLy8gYW5kIHVuZGVyIGVhY2ggQVBJIG9mIHRoZSBzaXRlJ3Mgb3JpZ2luLgovLwovLyBJdCBhbnN3ZXJzIGEgR0VUIG9yIGEgSEVBRCBvZjoKLy8gICAtIC9fX3N1cGVyc2NoZW1hdGljL2NvbmZpZy5qc29uIHdpdGggU0lURV9DT05GSUcsIHRoZSBzaXRlJ3MgY29uZmlnIGZvcgovLyAgICAgaXRzIGVudmlyb25tZW50LCB3aGljaCBuYW1lcyBlYWNoIEFQSSBpdCBjYWxscyB3aXRoIGl0cyBwdWJsaWMKLy8gICAgIGFkZHJlc3MsIG5ldmVyIGNhY2hlZDsKLy8gICAtIGEgZGlyZWN0b3J5IG9mIHRoZSBidWlsZCB3aXRoIGl0cyBpbmRleC5odG1sLCBhcyBzdGFjayBkZXYncyBmaWxlCi8vICAgICBzZXJ2ZXIgZG9lcywgc2luY2UgdGhlIGFzc2V0cyBtYXRjaCBhIHBhdGggdG8gYSBmaWxlIGV4YWN0bHkKLy8gICAgIChodG1sSGFuZGxpbmc6IG5vbmUpOwovLyAgIC0gYW55IG90aGVyIHBhdGggd2l0aCBTSVRFX0ZBTExCQUNLLCB0aGUgYnVpbGQncyBzaW5nbGUtcGFnZSBmYWxsYmFjaywKLy8gICAgIGF0IDIwMCwgb3IgNDA0IHdoZW4gdGhlIHNpdGUgaGFzIG5vbmUuCi8vIEFueSBvdGhlciBtZXRob2QgZ2V0cyA0MDUuCi8vCi8vIEEgc2l0ZSB3aXRoIGFuIG9yaWdpbiAoRDkxKSBuYW1lcyBlYWNoIEFQSSBvZiBpdCBpbiBTSVRFX09SSUdJTiwgYSBKU09OCi8vIGxpc3Qgb2Yge3BhdGgsIGJpbmRpbmd9IG9yIHtwYXRoLCB1cmx9LiBBIHJlcXVlc3QgZm9yIGFuIEFQSSdzIHBhdGgsIG9yCi8vIGFueSBwYXRoIHVuZGVyIGl0LCB3aXRoIGFueSBtZXRob2QsIGdvZXMgdG8gdGhlIEFQSSdzIFdvcmtlciB0aHJvdWdoIHRoZQovLyBzZXJ2aWNlIGJpbmRpbmcsIG9yIHRvIHRoZSBBUEkncyBwdWJsaWMgYWRkcmVzcywgd2l0aCB0aGUgcGF0aCB0YWtlbgovLyBvZmYsIHRoZSBxdWVyeSBrZXB0LCB0aGUgYnJvd3NlcidzIEhvc3Qgb24gdGhlIFVSTCBhIGJpbmRpbmcgY2FycmllcywKLy8gYW5kIFgtRm9yd2FyZGVkLUhvc3QsIC1Qcm90bywgLVByZWZpeCBhbmQgLUZvciBzZXQsIGFzIHN0YWNrIGRldidzIHByb3h5Ci8vIGZvcndhcmRzIGl0IChEODIpOyBhIHJlZGlyZWN0IHdpdGhpbiB0aGUgQVBJJ3Mgcm91dGVzIGdldHMgdGhlIHBhdGggYmFjay4KLy8gUm9vdCBPQXV0aCBhbmQgT3BlbklEIENvbm5lY3QgZGlzY292ZXJ5IHBhdGhzICgvLndlbGwta25vd24vb2F1dGgtKiBhbmQKLy8gLy53ZWxsLWtub3duL29wZW5pZC1jb25maWd1cmF0aW9uKiwgIzY5NSkgZ28gdG8gdGhlIG9yaWdpbiBBUEkgdGhleSBuYW1lCi8vIChvciB0aGUgb3JpZ2luIEFQSSB0aGF0IGFuc3dlcnMgdGhlbSBmb3IgYmFyZSBkaXNjb3ZlcnkgcGF0aHMpIHdpdGggdGhlCi8vIHdlbGwta25vd24gcGF0aCBwcmVzZXJ2ZWQgYW5kIFgtRm9yd2FyZGVkLVByZWZpeCBzZXQgdG8gdGhhdCBBUEkncyBwYXRoLgoKY29uc3QgQ09ORklHX1BBVEggPSAnL19fc3VwZXJzY2hlbWF0aWMvY29uZmlnLmpzb24nOwpjb25zdCBXRUxMX0tOT1dOX1BSRUZJWCA9ICcvLndlbGwta25vd24vJzsKY29uc3QgV0VMTF9LTk9XTl9PQVVUSF9QUkVGSVggPSAnLy53ZWxsLWtub3duL29hdXRoLSc7CmNvbnN0IFdFTExfS05PV05fT0lEQ19QQVRIID0gJy8ud2VsbC1rbm93bi9vcGVuaWQtY29uZmlndXJhdGlvbic7CgovKiogVGhlIEFQSXMgb2YgdGhlIHNpdGUncyBvcmlnaW4sIHJlYWQgZnJvbSBTSVRFX09SSUdJTiBvbmNlIHBlciBpc29sYXRlLiAqLwpsZXQgb3JpZ2luOwoKZXhwb3J0IGRlZmF1bHQgewogIGFzeW5jIGZldGNoKHJlcXVlc3QsIGVudikgewogICAgY29uc3QgdXJsID0gbmV3IFVSTChyZXF1ZXN0LnVybCk7CiAgICBjb25zdCBhcGlzID0gb3JpZ2luQVBJcyhlbnYpOwogICAgY29uc3QgYXBpID0gbWF0Y2hBUEkoYXBpcywgdXJsLnBhdGhuYW1lKTsKICAgIGlmIChhcGkpIHJldHVybiBmb3J3YXJkKHJlcXVlc3QsIGVudiwgdXJsLCBhcGksIHRydWUpOwogICAgaWYgKGFwaXMubGVuZ3RoID4gMCAmJiBpc1dlbGxLbm93bk9BdXRoKHVybC5wYXRobmFtZSkpIHsKICAgICAgcmV0dXJuIGZvcndhcmRXZWxsS25vd24ocmVxdWVzdCwgZW52LCB1cmwsIGFwaXMpOwogICAgfQogICAgaWYgKHJlcXVlc3QubWV0aG9kICE9PSAnR0VUJyAmJiByZXF1ZXN0Lm1ldGhvZCAhPT0gJ0hFQUQnKSB7CiAgICAgIHJldHVybiB0ZXh0KDQwNSwgJ21ldGhvZCBub3QgYWxsb3dlZCcsIHsgYWxsb3c6ICdHRVQsIEhFQUQnIH0pOwogICAgfQogICAgaWYgKHVybC5wYXRobmFtZSA9PT0gQ09ORklHX1BBVEgpIHsKICAgICAgcmV0dXJuIG5ldyBSZXNwb25zZShyZXF1ZXN0Lm1ldGhvZCA9PT0gJ0hFQUQnID8gbnVsbCA6IGVudi5TSVRFX0NPTkZJRywgewogICAgICAgIGhlYWRlcnM6IHsgJ2NvbnRlbnQtdHlwZSc6ICdhcHBsaWNhdGlvbi9qc29uJywgJ2NhY2hlLWNvbnRyb2wnOiAnbm8tc3RvcmUnIH0sCiAgICAgIH0pOwogICAgfQogICAgY29uc3QgaW5kZXggPSBhd2FpdCBhc3NldChlbnYsIHJlcXVlc3QsIHVybC5wYXRobmFtZS5yZXBsYWNlKC9cLz8kL3UsICcvaW5kZXguaHRtbCcpKTsKICAgIGlmIChpbmRleCkgcmV0dXJuIGluZGV4OwogICAgaWYgKGVudi5TSVRFX0ZBTExCQUNLKSB7CiAgICAgIGNvbnN0IGZhbGxiYWNrID0gYXdhaXQgYXNzZXQoZW52LCByZXF1ZXN0LCBgLyR7ZW52LlNJVEVfRkFMTEJBQ0t9YCk7CiAgICAgIGlmIChmYWxsYmFjaykgcmV0dXJuIGZhbGxiYWNrOwogICAgfQogICAgcmV0dXJuIHRleHQoNDA0LCAnbm90IGZvdW5kJyk7CiAgfSwKfTsKCi8qKiBUaGUgQVBJcyBvZiB0aGUgc2l0ZSdzIG9yaWdpbiwgb3IgYW4gZW1wdHkgbGlzdCB3aGVuIFNJVEVfT1JJR0lOIGlzIHVuc2V0LiAqLwpmdW5jdGlvbiBvcmlnaW5BUElzKGVudikgewogIGlmICghZW52LlNJVEVfT1JJR0lOKSByZXR1cm4gW107CiAgb3JpZ2luID8/PSBKU09OLnBhcnNlKGVudi5TSVRFX09SSUdJTik7CiAgcmV0dXJuIG9yaWdpbjsKfQoKLyoqIFRoZSBBUEkgb2YgYXBpcyB3aG9zZSBwYXRoIGhvbGRzIHBhdGhuYW1lLCBvciB1bmRlZmluZWQuICovCmZ1bmN0aW9uIG1hdGNoQVBJKGFwaXMsIHBhdGhuYW1lKSB7CiAgcmV0dXJuIGFwaXMuZmluZCgoYXBpKSA9PiBwYXRobmFtZSA9PT0gYXBpLnBhdGggfHwgcGF0aG5hbWUuc3RhcnRzV2l0aChgJHthcGkucGF0aH0vYCkpOwp9CgovKiogV2hldGhlciBwYXRobmFtZSBpcyBhbiBPQXV0aCBvciBPcGVuSUQgQ29ubmVjdCBkaXNjb3ZlcnkgcGF0aCBhdCB0aGUgb3JpZ2luIHJvb3QgKCM2OTUpLiAqLwpmdW5jdGlvbiBpc1dlbGxLbm93bk9BdXRoKHBhdGhuYW1lKSB7CiAgcmV0dXJuICgKICAgIHBhdGhuYW1lLnN0YXJ0c1dpdGgoV0VMTF9LTk9XTl9PQVVUSF9QUkVGSVgpIHx8CiAgICBwYXRobmFtZSA9PT0gV0VMTF9LTk9XTl9PSURDX1BBVEggfHwKICAgIHBhdGhuYW1lLnN0YXJ0c1dpdGgoYCR7V0VMTF9LTk9XTl9PSURDX1BBVEh9L2ApCiAgKTsKfQoKLyoqIFRoZSBwYXRoIGluc2VydGVkIGFmdGVyIC8ud2VsbC1rbm93bi88ZG9jdW1lbnQ+LCBvciAnJyBmb3IgYSBiYXJlIGRpc2NvdmVyeSBwYXRoLiAqLwpmdW5jdGlvbiB3ZWxsS25vd25TdWZmaXgocGF0aG5hbWUpIHsKICBjb25zdCBzbGFzaCA9IHBhdGhuYW1lLmluZGV4T2YoJy8nLCBXRUxMX0tOT1dOX1BSRUZJWC5sZW5ndGgpOwogIHJldHVybiBzbGFzaCA8IDAgPyAnJyA6IHBhdGhuYW1lLnNsaWNlKHNsYXNoKTsKfQoKLyoqIEZvcndhcmRzIGEgcm9vdCBPQXV0aC9PSURDIGRpc2NvdmVyeSByZXF1ZXN0IHRvIHRoZSBvcmlnaW4gQVBJIHRoYXQgc2VydmVzIGl0LCBrZWVwaW5nIHRoZSBwYXRoIGludGFjdC4gKi8KYXN5bmMgZnVuY3Rpb24gZm9yd2FyZFdlbGxLbm93bihyZXF1ZXN0LCBlbnYsIHVybCwgYXBpcykgewogIGNvbnN0IHN1ZmZpeCA9IHdlbGxLbm93blN1ZmZpeCh1cmwucGF0aG5hbWUpOwogIGlmIChzdWZmaXggIT09ICcnKSB7CiAgICBjb25zdCBhcGkgPSBtYXRjaEFQSShhcGlzLCBzdWZmaXgpOwogICAgcmV0dXJuIGFwaSA/IGZvcndhcmQocmVxdWVzdCwgZW52LCB1cmwsIGFwaSwgZmFsc2UpIDogdGV4dCg0MDQsICdub3QgZm91bmQnKTsKICB9CiAgaWYgKGFwaXMubGVuZ3RoID09PSAxIHx8IChyZXF1ZXN0Lm1ldGhvZCAhPT0gJ0dFVCcgJiYgcmVxdWVzdC5tZXRob2QgIT09ICdIRUFEJyAmJiByZXF1ZXN0Lm1ldGhvZCAhPT0gJ09QVElPTlMnKSkgewogICAgcmV0dXJuIGZvcndhcmQocmVxdWVzdCwgZW52LCB1cmwsIGFwaXNbMF0sIGZhbHNlKTsKICB9CiAgbGV0IGxhc3Q7CiAgZm9yIChjb25zdCBhcGkgb2YgYXBpcykgewogICAgY29uc3QgcmVzcG9uc2UgPSBhd2FpdCBmb3J3YXJkKHJlcXVlc3QsIGVudiwgdXJsLCBhcGksIGZhbHNlKTsKICAgIGlmIChyZXNwb25zZS5zdGF0dXMgIT09IDQwNCkgcmV0dXJuIHJlc3BvbnNlOwogICAgbGFzdCA9IHJlc3BvbnNlOwogIH0KICByZXR1cm4gbGFzdCA/PyB0ZXh0KDQwNCwgJ25vdCBmb3VuZCcpOwp9CgovKiogVGhlIHJlcXVlc3QgZm9yd2FyZGVkIHRvIHRoZSBBUEkncyBzZXJ2ZXIsIHdpdGggdGhlIEFQSSdzIHBhdGggdGFrZW4gb2ZmIHdoZW4gc3RyaXAgaXMgdHJ1ZS4gKi8KYXN5bmMgZnVuY3Rpb24gZm9yd2FyZChyZXF1ZXN0LCBlbnYsIHVybCwgYXBpLCBzdHJpcCA9IHRydWUpIHsKICBjb25zdCByZXN0ID0gc3RyaXAgPyB1cmwucGF0aG5hbWUuc2xpY2UoYXBpLnBhdGgubGVuZ3RoKSB8fCAnLycgOiB1cmwucGF0aG5hbWU7CiAgY29uc3QgdGFyZ2V0ID0gbmV3IFVSTChhcGkuYmluZGluZyA/IHVybC5vcmlnaW4gOiBhcGkudXJsLnJlcGxhY2UoL1wvJC91LCAnJykgKyByZXN0KTsKICBpZiAoYXBpLmJpbmRpbmcpIHRhcmdldC5wYXRobmFtZSA9IHJlc3Q7CiAgdGFyZ2V0LnNlYXJjaCA9IHVybC5zZWFyY2g7CiAgY29uc3QgaGVhZGVycyA9IG5ldyBIZWFkZXJzKHJlcXVlc3QuaGVhZGVycyk7CiAgaWYgKCFhcGkuYmluZGluZykgaGVhZGVycy5kZWxldGUoJ2hvc3QnKTsKICBoZWFkZXJzLnNldCgneC1mb3J3YXJkZWQtaG9zdCcsIHVybC5ob3N0KTsKICBoZWFkZXJzLnNldCgneC1mb3J3YXJkZWQtcHJvdG8nLCB1cmwucHJvdG9jb2wuc2xpY2UoMCwgLTEpKTsKICBoZWFkZXJzLnNldCgneC1mb3J3YXJkZWQtcHJlZml4JywgYXBpLnBhdGgpOwogIGNvbnN0IGNsaWVudCA9IHJlcXVlc3QuaGVhZGVycy5nZXQoJ2NmLWNvbm5lY3RpbmctaXAnKTsKICBpZiAoY2xpZW50KSBoZWFkZXJzLnNldCgneC1mb3J3YXJkZWQtZm9yJywgY2xpZW50KTsKICBjb25zdCBpbml0ID0geyBtZXRob2Q6IHJlcXVlc3QubWV0aG9kLCBoZWFkZXJzLCByZWRpcmVjdDogJ21hbnVhbCcgfTsKICBpZiAocmVxdWVzdC5tZXRob2QgIT09ICdHRVQnICYmIHJlcXVlc3QubWV0aG9kICE9PSAnSEVBRCcpIGluaXQuYm9keSA9IHJlcXVlc3QuYm9keTsKICBjb25zdCByZXNwb25zZSA9IGFwaS5iaW5kaW5nID8gYXdhaXQgZW52W2FwaS5iaW5kaW5nXS5mZXRjaCh0YXJnZXQsIGluaXQpIDogYXdhaXQgZmV0Y2godGFyZ2V0LCBpbml0KTsKICBjb25zdCBsb2NhdGlvbiA9IHJlc3BvbnNlLmhlYWRlcnMuZ2V0KCdsb2NhdGlvbicpOwogIGlmIChsb2NhdGlvbiA9PT0gbnVsbCkgcmV0dXJuIHJlc3BvbnNlOwogIGNvbnN0IGFuc3dlciA9IG5ldyBSZXNwb25zZShyZXNwb25zZS5ib2R5LCByZXNwb25zZSk7CiAgYW5zd2VyLmhlYWRlcnMuc2V0KCdsb2NhdGlvbicsIHByZWZpeGVkKGxvY2F0aW9uLCBhcGkucGF0aCwgdXJsLCB0YXJnZXQpKTsKICByZXR1cm4gYW5zd2VyOwp9CgovKioKICogQSByZWRpcmVjdCdzIGxvY2F0aW9uIHdpdGggdGhlIEFQSSdzIHBhdGggcHV0IGJhY2ssIHdoZW4gaXQgcG9pbnRzCiAqIHdpdGhpbiB0aGUgQVBJJ3Mgcm91dGVzIHdpdGhvdXQgYWxyZWFkeSBjYXJyeWluZyBwcmVmaXg6IGEgcGF0aC1hYnNvbHV0ZQogKiBsb2NhdGlvbiwgb3Igb25lIG9uIHRoZSB1cHN0cmVhbSBzZXJ2ZXIncyBob3N0IHdoZW4gdGhhdCBkaWZmZXJzIGZyb20gdGhlCiAqIHNpdGUncy4gQSBsb2NhdGlvbiBhbHJlYWR5IHVuZGVyIHByZWZpeCwgb3IgYW4gYWJzb2x1dGUgVVJMIG9uIHRoZSBzaXRlJ3MKICogb3duIGhvc3Qgb3IgYW55IG90aGVyIGhvc3QsIGlzIGxlZnQgYXMgaXQgaXMuCiAqLwpmdW5jdGlvbiBwcmVmaXhlZChsb2NhdGlvbiwgcHJlZml4LCBzaXRlLCB0YXJnZXQpIHsKICBsZXQgdTsKICB0cnkgewogICAgdSA9IG5ldyBVUkwobG9jYXRpb24sIHRhcmdldCk7CiAgfSBjYXRjaCB7CiAgICByZXR1cm4gbG9jYXRpb247CiAgfQogIGNvbnN0IGhhc1ByZWZpeCA9IChwKSA9PiBwID09PSBwcmVmaXggfHwgcC5zdGFydHNXaXRoKGAke3ByZWZpeH0vYCk7CiAgY29uc3QgcGF0aEFic29sdXRlID0gbG9jYXRpb24uc3RhcnRzV2l0aCgnLycpICYmICFsb2NhdGlvbi5zdGFydHNXaXRoKCcvLycpOwogIGlmIChwYXRoQWJzb2x1dGUpIHsKICAgIGlmIChoYXNQcmVmaXgodS5wYXRobmFtZSkpIHJldHVybiBsb2NhdGlvbjsKICAgIHJldHVybiBwcmVmaXggKyB1LnBhdGhuYW1lICsgdS5zZWFyY2ggKyB1Lmhhc2g7CiAgfQogIGNvbnN0IGhhc09yaWdpbiA9IC9eW0EtWmEtel1bQS1aYS16MC05Ky4tXSo6L3UudGVzdChsb2NhdGlvbikgfHwgbG9jYXRpb24uc3RhcnRzV2l0aCgnLy8nKTsKICBpZiAoIWhhc09yaWdpbiB8fCB1Lmhvc3QgPT09IHNpdGUuaG9zdCB8fCB1Lmhvc3QgIT09IHRhcmdldC5ob3N0KSByZXR1cm4gbG9jYXRpb247CiAgaWYgKGhhc1ByZWZpeCh1LnBhdGhuYW1lKSkgcmV0dXJuIHUucGF0aG5hbWUgKyB1LnNlYXJjaCArIHUuaGFzaDsKICByZXR1cm4gcHJlZml4ICsgdS5wYXRobmFtZSArIHUuc2VhcmNoICsgdS5oYXNoOwp9CgovKiogVGhlIHNpdGUncyBmaWxlIGF0IHBhdGgsIGFzIHRoZSBhc3NldHMgc2VydmUgaXQsIG9yIHVuZGVmaW5lZCB3aGVuIHRoZXJlIGlzIG5vbmUuICovCmFzeW5jIGZ1bmN0aW9uIGFzc2V0KGVudiwgcmVxdWVzdCwgcGF0aCkgewogIGNvbnN0IHVybCA9IG5ldyBVUkwocmVxdWVzdC51cmwpOwogIHVybC5wYXRobmFtZSA9IHBhdGg7CiAgdXJsLnNlYXJjaCA9ICcnOwogIGNvbnN0IHJlc3BvbnNlID0gYXdhaXQgZW52LkFTU0VUUy5mZXRjaChuZXcgUmVxdWVzdCh1cmwsIHsgbWV0aG9kOiByZXF1ZXN0Lm1ldGhvZCwgaGVhZGVyczogcmVxdWVzdC5oZWFkZXJzIH0pKTsKICByZXR1cm4gcmVzcG9uc2Uuc3RhdHVzID09PSA0MDQgPyB1bmRlZmluZWQgOiByZXNwb25zZTsKfQoKLyoqIEEgcGxhaW4tdGV4dCBhbnN3ZXIuICovCmZ1bmN0aW9uIHRleHQoc3RhdHVzLCBib2R5LCBoZWFkZXJzID0ge30pIHsKICByZXR1cm4gbmV3IFJlc3BvbnNlKGAke2JvZHl9XG5gLCB7IHN0YXR1cywgaGVhZGVyczogeyAnY29udGVudC10eXBlJzogJ3RleHQvcGxhaW47IGNoYXJzZXQ9dXRmLTgnLCAuLi5oZWFkZXJzIH0gfSk7Cn0K",
+              "contentType": "application/javascript+module",
+              "name": "site.js"
+            }
+          ],
+          "workerId": {
+            "$output": {
+              "resource": "storefront-web.worker",
+              "name": "id"
+            }
+          }
+        },
+        "dependsOn": [
+          "storefront-web.worker"
+        ],
+        "phase": "rollout",
+        "owners": [
+          "storefront-web"
+        ]
+      },
+      {
+        "id": "storefront-web.worker",
+        "type": "cloudflare:index/worker:Worker",
+        "properties": {
+          "accountId": "0123456789abcdef0123456789abcdef",
+          "name": {
+            "$concat": [
+              "telemetry-stack-preview-storefront-web-pr",
+              {
+                "$parameter": "pr"
+              }
+            ]
+          },
+          "observability": {
+            "enabled": true,
+            "logs": {
+              "enabled": true,
+              "invocationLogs": true
+            }
+          },
+          "subdomain": {
+            "enabled": true,
+            "previewsEnabled": false
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "storefront-web"
+        ]
+      }
+    ]
+  },
+  "deployOrder": [
+    {
+      "step": "infrastructure",
+      "resources": [
+        "shop-storefront-sweep-carts.worker",
+        "shop-storefront.worker",
+        "storefront-web.worker"
+      ]
+    },
+    {
+      "step": "rollout",
+      "wave": 1,
+      "deployables": [
+        "shop-storefront",
+        "shop-storefront-sweep-carts"
+      ],
+      "resources": [
+        "shop-storefront-sweep-carts.deployment",
+        "shop-storefront-sweep-carts.version",
+        "shop-storefront-sweep-carts.workflow",
+        "shop-storefront.deployment",
+        "shop-storefront.version"
+      ]
+    },
+    {
+      "step": "rollout",
+      "wave": 2,
+      "deployables": [
+        "storefront-web"
+      ],
+      "resources": [
+        "storefront-web.deployment",
+        "storefront-web.version"
+      ]
+    }
+  ]
+}

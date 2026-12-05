@@ -533,30 +533,31 @@ async fn sign_up(cx: &Cx, Form(form): Form<SignupInputForm>) -> topcoat::Result<
   as the query parameter it writes, the route's bracket form, so the
   page's address is a filter the JSON API reads too:
 
-  | The field | Its control | The member | What it writes |
-  |-----------|-------------|------------|----------------|
-  | an enum | a group of its members' checkboxes | `Vec<String>` | `filter[status][in]=placed,shipped` |
-  | text | a text box | `Option<String>` | `filter[name][contains]=anvil` |
-  | a boolean | a `<select>` of Yes and No after a blank option | `Option<String>` | `filter[paid]=true` |
-  | a number, a decimal, a date, a time, an id | its type's control | `Option<String>` | `filter[total]=20` |
+  | The field | Its control | The member(s) | What it writes |
+  |-----------|-------------|---------------|----------------|
+  | an enum | a group of its members' checkboxes (plus an "Exclude" group) | `Vec<String>`, `filter_<field>_not: Vec<String>` | `filter[status][in]=placed,shipped`, `filter[status][notIn]=cancelled` |
+  | text | a text box (plus an "Is not" text box) | `Option<String>`, `filter_<field>_ne: Option<String>` | `filter[name][contains]=anvil`, `filter[name][ne]=bolt` |
+  | a boolean | a `<select>` of Yes and No after a blank option (plus "Is not") | `Option<String>`, `filter_<field>_ne: Option<String>` | `filter[paid]=true`, `filter[paid][ne]=false` |
+  | a number, a decimal, a date, a time | its type's control, plus `From`/`To` range controls and "Is not" | `Option<String>`, `_gte`, `_lte`, `_ne` | `filter[total]=20`, `filter[total][gte]=10`, `filter[total][lte]=50`, `filter[total][ne]=0` |
+  | an id | a text box (plus "Is not") | `Option<String>`, `filter_<field>_ne: Option<String>` | `filter[teamId]=...`, `filter[teamId][ne]=...` |
+  | any nullable field | an additional `<select>` of Any / Empty (`true`) / Set (`false`) | `filter_<field>_is_null: Option<String>` | `filter[dueAt][isNull]=true` |
 
-  The form reads itself back from the query: an `in` sent once with
-  commas, as its links write it, or once per checked member, as a browser
-  sends a group, and an equality (`filter[status]=placed` or
-  `filter[status][eq]=placed`) as one choice, so a link an app writes by
-  hand checks its box. `parse()` builds the operation's typed filter,
-  `<Ns><Op>Filter`, each control's operator set on its field's member and
-  a blank control none, which `Args::check` holds to the route's rules;
-  `query_pairs()` writes each filter as one pair, so a pager's and a
-  header's links keep it; and an error at the route's parameter of a
-  field, `filter[status]`, the parse's or the route's own, renders at
-  that field's control. The form has no control for a range (`gt`, `gte`,
-  `lt`, `lte`) or for `isNull`, takes no choices from the app, and reads
-  nothing of the query's filters but what its controls write: a page that
-  needs those builds the `Args` itself, its `filter` member by member,
-  and calls `operations::<ns>_<op>`, or renders a form of its own beside
-  this one. A procedure, a reference's picker and a page that calls a
-  filtered list without its form send no filter.
+  The form reads itself back from the query: an `in` or `notIn` sent once
+  with commas, as its links write it, or once per checked member, as a
+  browser sends a group, an equality (`filter[status]=placed` or
+  `filter[status][eq]=placed`) as one choice, and any `gte`, `lte`, `ne`,
+  or `isNull` bound into its matching field. `parse()` builds the
+  operation's typed filter, `<Ns><Op>Filter`, each control's operator set
+  on its field's member and a blank control none, which `Args::check`
+  holds to the route's rules; `query_pairs()` writes each active operator
+  pair, so a pager's and a header's links keep every active filter; and an
+  error at the route's parameter of a field, `filter[status]`, the parse's
+  or the route's own, renders at that field's control. The form takes no
+  choices from the app and leaves strict `gt`/`lt` bounds to custom
+  `Args`: a page that needs those builds the `Args` itself, its `filter`
+  member by member, and calls `operations::<ns>_<op>`, or renders a form
+  of its own beside this one. A procedure, a reference's picker and a page
+  that calls a filtered list without its form send no filter.
 - Any other form's boolean is a **checkbox**, as an input's is: checked is
   true and unchecked false, whatever the argument's default, which only
   checks a new form's box when it is true.

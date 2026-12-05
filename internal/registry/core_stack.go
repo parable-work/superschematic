@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"path"
 	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -136,8 +138,9 @@ var (
 	// every deploy (D52, amended). worker names a worker of the API of;
 	// enabled, instances and concurrency change how it runs (D53). deriver
 	// names a deriver of the API of; enabled, instances and concurrency
-	// change how it runs (D74). app names an app of the API of; enabled turns
-	// it on or off (D78). enabled beside a MemoryStore
+	// change how it runs (D74), and models and dailyCostCapMicros map its
+	// model labels and cap its cost (#651). app names an app of the API of;
+	// enabled turns it on or off (D78). enabled beside a MemoryStore
 	// handle turns the store off, which no platform then places (D75).
 	environmentArgs = json.RawMessage(`{
 		"type": "object",
@@ -496,8 +499,9 @@ var errRunnerSettings = errors.New("runner names the engine's runner of a DB ser
 
 // deployableSettings reads one settings element: of, job, worker, deriver,
 // app, platform, env, a job's schedule, timeZone, enabled and onDeploy, a
-// worker's and a deriver's enabled, instances and concurrency, an app's
-// enabled, and the platform settings in every other key.
+// worker's and a deriver's enabled, instances and concurrency, a
+// deriver's models and dailyCostCapMicros (#651), an app's enabled, and
+// the platform settings in every other key.
 func deployableSettings(element map[string]any) (*ir.DeployableSettings, error) {
 	settings := &ir.DeployableSettings{}
 	var job, worker, deriver, app string
@@ -507,6 +511,12 @@ func deployableSettings(element map[string]any) (*ir.DeployableSettings, error) 
 	isWorker := false
 	if name, _ := element["worker"].(string); name != "" {
 		isWorker = true
+	}
+	// A deriver's element takes models and dailyCostCapMicros as its own
+	// (#651), as a worker's takes maxInstances.
+	isDeriver := false
+	if name, _ := element["deriver"].(string); name != "" {
+		isDeriver = true
 	}
 	for _, key := range slices.Sorted(maps.Keys(element)) {
 		value := element[key]
@@ -576,6 +586,25 @@ func deployableSettings(element map[string]any) (*ir.DeployableSettings, error) 
 				settings.Env[field] = ir.EnvValue{Value: v}
 			}
 		default:
+			if isDeriver {
+				switch key {
+				case "models":
+					models, err := deriverModels(value)
+					if err != nil {
+						return nil, err
+					}
+					settings.Models = models
+					continue
+				case "dailyCostCapMicros":
+					n, ok := value.(float64)
+					if !ok || n != math.Trunc(n) || n < 1 || n > math.MaxInt64/2 {
+						return nil, fmt.Errorf("dailyCostCapMicros is %v; it is a whole number of micros, one or more", value)
+					}
+					capMicros := int64(n)
+					settings.DailyCostCapMicros = &capMicros
+					continue
+				}
+			}
 			if isWorker {
 				switch key {
 				case "maxInstances":
@@ -640,6 +669,25 @@ func deployableSettings(element map[string]any) (*ir.DeployableSettings, error) 
 		settings.Of.App = app
 	}
 	return settings, nil
+}
+
+// deriverModels reads a deriver's models setting (#651): an object of
+// model labels, each to a provider's model, a string of 1 to
+// ir.MaxDeriverModelLength characters.
+func deriverModels(value any) (map[string]string, error) {
+	obj, ok := value.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("models is %v; it maps each model label to a provider's model, `models: { standard: \"<model>\" }`", value)
+	}
+	models := map[string]string{}
+	for _, label := range slices.Sorted(maps.Keys(obj)) {
+		model, ok := obj[label].(string)
+		if !ok || model == "" || utf8.RuneCountInString(model) > ir.MaxDeriverModelLength {
+			return nil, fmt.Errorf("models.%s is %#v; it is a provider's model, a string of 1 to %d characters", label, obj[label], ir.MaxDeriverModelLength)
+		}
+		models[label] = model
+	}
+	return models, nil
 }
 
 // exposedRef reads an `expose` entry: an app beside its API's handle,
@@ -950,7 +998,18 @@ func checkWorkerSettings(where, owner string, settings *ir.DeployableSettings, r
 		if settings.Concurrency != nil && *settings.Concurrency < 1 {
 			r.Errorf(owner, "%s concurrency is %d; it is one or more", where, *settings.Concurrency)
 		}
+		for _, label := range slices.Sorted(maps.Keys(settings.Models)) {
+			if model := settings.Models[label]; label == "" || model == "" || utf8.RuneCountInString(model) > ir.MaxDeriverModelLength {
+				r.Errorf(owner, "%s models.%s is %q; a model label maps to a provider's model, a string of 1 to %d characters", where, label, model, ir.MaxDeriverModelLength)
+			}
+		}
+		if settings.DailyCostCapMicros != nil && *settings.DailyCostCapMicros < 1 {
+			r.Errorf(owner, "%s dailyCostCapMicros is %d; it is one or more", where, *settings.DailyCostCapMicros)
+		}
 		return
+	}
+	if settings.Models != nil || settings.DailyCostCapMicros != nil {
+		r.Errorf(owner, "%s sets models or dailyCostCapMicros, which only a deriver takes; name the deriver beside its API's handle, `of: <API handle>, deriver: \"<deriver class>\"`", where)
 	}
 	if settings.Of.Worker == "" {
 		var keys []string

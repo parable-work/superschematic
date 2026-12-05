@@ -90,19 +90,15 @@ var oAuthCodeSortColumns = map[OAuthCodeSortField]struct {
 	OAuthCodeSortByUsedAt:        {`oauth_code.used_at`, `page_key.used_at`, true},
 }
 
-// buildOAuthCodeOrderByClause builds an ORDER BY clause for OAuthCode.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildOAuthCodeOrderByClause(orderBy []OAuthCodeOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveOAuthCodeOrderBy resolves a single OAuthCodeOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveOAuthCodeOrderBy(order OAuthCodeOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -110,14 +106,60 @@ func buildOAuthCodeOrderByClause(orderBy []OAuthCodeOrderBy, quotedTable string)
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.Client != nil {
+		nextPath := "client"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `client_id`, `oauth_client`, `id`, ``)
+		return resolveOAuthClientOrderBy(*order.Client, alias, nextPath, desc, state)
+	}
+	if order.User != nil {
+		nextPath := "user"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `user_id`, `"user"`, `id`, ``)
+		return resolveUserOrderBy(*order.User, alias, nextPath, desc, state)
+	}
+	if order.Grant != nil {
+		nextPath := "grant"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `grant_id`, `oauth_grant`, `id`, ``)
+		return resolveOAuthGrantOrderBy(*order.Grant, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildOAuthCodeOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for OAuthCode (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildOAuthCodeOrderByPlan(orderBy []OAuthCodeOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveOAuthCodeOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildOAuthCodeOrderByClause builds an ORDER BY clause for OAuthCode.
+func buildOAuthCodeOrderByClause(orderBy []OAuthCodeOrderBy, quotedTable string) string {
+	_, clause := buildOAuthCodeOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func oAuthCodeUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -644,8 +686,9 @@ func (r *OAuthCodeRepository) GetOne(ctx context.Context, id types.IdentityUUID,
 			}
 
 			relMap, err := r.batchClientByIDs(ctx, []types.IdentityUUID{*tempRelClient}, &OAuthClientFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.ClientIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch client: %w", err)
@@ -672,8 +715,9 @@ func (r *OAuthCodeRepository) GetOne(ctx context.Context, id types.IdentityUUID,
 			}
 
 			relMap, err := r.batchUserByIDs(ctx, []types.IdentityUUID{*tempRelUser}, &UserFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.UserIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch user: %w", err)
@@ -701,8 +745,9 @@ func (r *OAuthCodeRepository) GetOne(ctx context.Context, id types.IdentityUUID,
 			}
 
 			relMap, err := r.batchGrantByIDs(ctx, []types.IdentityUUID{*tempRelGrant}, &OAuthGrantFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.GrantIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch grant: %w", err)
@@ -941,11 +986,14 @@ func (r *OAuthCodeRepository) FindOne(ctx context.Context, filter *OAuthCodeFilt
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildOAuthCodeOrderByClause(opts.OrderBy, `oauth_code`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildOAuthCodeOrderByPlan(opts.OrderBy, `oauth_code`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"oauth_code"."id", "oauth_code"."client_id", "oauth_code"."user_id", "oauth_code"."grant_id", "oauth_code"."redirect_uri", "oauth_code"."code_challenge", "oauth_code"."state", "oauth_code"."scope", "oauth_code"."resource", "oauth_code"."nonce", "oauth_code"."code_hash", "oauth_code"."created_at", "oauth_code"."expires_at", "oauth_code"."used_at"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM oauth_code%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM oauth_code%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -1139,8 +1187,9 @@ func (r *OAuthCodeRepository) FindOne(ctx context.Context, filter *OAuthCodeFilt
 			}
 
 			relMap, err := r.batchClientByIDs(ctx, []types.IdentityUUID{*tempRelClient}, &OAuthClientFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.ClientIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch client: %w", err)
@@ -1167,8 +1216,9 @@ func (r *OAuthCodeRepository) FindOne(ctx context.Context, filter *OAuthCodeFilt
 			}
 
 			relMap, err := r.batchUserByIDs(ctx, []types.IdentityUUID{*tempRelUser}, &UserFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.UserIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch user: %w", err)
@@ -1196,8 +1246,9 @@ func (r *OAuthCodeRepository) FindOne(ctx context.Context, filter *OAuthCodeFilt
 			}
 
 			relMap, err := r.batchGrantByIDs(ctx, []types.IdentityUUID{*tempRelGrant}, &OAuthGrantFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.GrantIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch grant: %w", err)
@@ -1243,14 +1294,14 @@ func (r *OAuthCodeRepository) FindMany(ctx context.Context, filter *OAuthCodeFil
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildOAuthCodeOrderByClause(opts.OrderBy, `oauth_code`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildOAuthCodeOrderByPlan(opts.OrderBy, `oauth_code`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM oauth_code%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM oauth_code%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -1293,9 +1344,47 @@ func (r *OAuthCodeRepository) findRelated(ctx context.Context, filter *OAuthCode
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildOAuthCodeOrderByClause(opts.OrderBy, `oauth_code`)
+	orderJoins, orderByClause := buildOAuthCodeOrderByPlan(opts.OrderBy, `oauth_code`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM oauth_code%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM oauth_code%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *OAuthCodeRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *OAuthCodeFilter, opts *OAuthCodeFindOptions) ([]*types.OAuthCode, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for OAuthCode must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.OAuthCode{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := oAuthCodeFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, OAuthCodeAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "oauth_code")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildOAuthCodeOrderByPlan(opts.OrderBy, `oauth_code`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `oauth_code.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM oauth_code%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -1504,8 +1593,9 @@ func (r *OAuthCodeRepository) findRows(ctx context.Context, method, query string
 		}
 
 		clientMap, err := r.batchClientByIDs(ctx, clientIDs, &OAuthClientFindOptions{
-			Fields: childFields,
-			Limit:  len(clientIDs),
+			Fields:         childFields,
+			Limit:          len(clientIDs),
+			IncludeDeleted: fields.ClientIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch client: %w", err)
@@ -1546,8 +1636,9 @@ func (r *OAuthCodeRepository) findRows(ctx context.Context, method, query string
 		}
 
 		userMap, err := r.batchUserByIDs(ctx, userIDs, &UserFindOptions{
-			Fields: childFields,
-			Limit:  len(userIDs),
+			Fields:         childFields,
+			Limit:          len(userIDs),
+			IncludeDeleted: fields.UserIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch user: %w", err)
@@ -1591,8 +1682,9 @@ func (r *OAuthCodeRepository) findRows(ctx context.Context, method, query string
 		}
 
 		grantMap, err := r.batchGrantByIDs(ctx, grantIDs, &OAuthGrantFindOptions{
-			Fields: childFields,
-			Limit:  len(grantIDs),
+			Fields:         childFields,
+			Limit:          len(grantIDs),
+			IncludeDeleted: fields.GrantIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch grant: %w", err)
@@ -2575,7 +2667,7 @@ func (r *OAuthCodeRepository) UpsertMany(ctx context.Context, inputs []*types.OA
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.OAuthCode]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (OAuthCodeFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.OAuthCode], error) {

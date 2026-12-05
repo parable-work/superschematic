@@ -121,7 +121,7 @@ export abstract class Account implements User<AccountConfig> ` + table,
 			name:   "an unknown key",
 			kind:   "DB",
 			source: imports + `export abstract class Account implements User<{ login: "email"; display: "email" }> ` + table,
-			want:   []string{`a.schema.ts:3:65: Account: the User trait's config has unknown key "display"; it takes login and name`},
+			want:   []string{`a.schema.ts:3:65: Account: the User trait's config has unknown key "display"; it takes login, name, session and credential`},
 		},
 		{
 			name:   "an optional member",
@@ -147,7 +147,7 @@ export abstract class Account implements User<{ name: "email" }> ` + table,
 			kind: "DB",
 			source: imports + `// @ts-expect-error login is not a UserRoleConfig key
 export abstract class Role implements UserRole<{ login: "email" }> ` + table,
-			want: []string{`a.schema.ts:4:50: Role: the UserRole trait's config has unknown key "login"; it takes review`},
+			want: []string{`a.schema.ts:4:50: Role: the UserRole trait's config has unknown key "login"; it takes review and grant`},
 		},
 		{
 			name: "missing review permission on UserRole",

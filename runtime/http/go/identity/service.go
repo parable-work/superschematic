@@ -63,6 +63,10 @@ type Service struct {
 	// EmailConfirmationCode, EmailConfirmationTrusted, or empty for none.
 	emailConfirmation string
 	verifier          Verifier
+
+	// pushDevices revokes push devices bound to revoked sessions or disabled
+	// users (#932).
+	pushDevices PushDeviceRevoker
 }
 
 // The modes of @userSessions({ emailConfirmation }) (#815), as
@@ -94,6 +98,21 @@ type Verifier interface {
 // user's identity, when the store keeps them, whether or not this is set.
 func WithEmailConfirmation(mode string, verifier Verifier) Option {
 	return func(s *Service) { s.emailConfirmation, s.verifier = mode, verifier }
+}
+
+// PushDeviceRevoker revokes push devices bound to a session or principal on
+// sign-out, session revocation, password change/reset, or user disable (#932).
+// *notify.Notifier implements this interface.
+type PushDeviceRevoker interface {
+	RevokeSessionPushDevices(ctx context.Context, sessionID string) (int, error)
+	RevokePrincipalPushDevices(ctx context.Context, principalID, keepSessionID string) (int, error)
+}
+
+// WithPushDeviceRevoker wires a PushDeviceRevoker into the identity service so
+// sign-out, session revocation, password resets, and user disable revoke bound
+// push devices (#932).
+func WithPushDeviceRevoker(revoker PushDeviceRevoker) Option {
+	return func(s *Service) { s.pushDevices = revoker }
 }
 
 // EmailConfirmation reports whether the session set's email confirmation
@@ -1069,7 +1088,13 @@ func (s *Service) Logout(ctx context.Context, p Principal) error {
 	if p.SessionID == "" {
 		return unauthenticated(errors.New("the caller has no session"))
 	}
-	return s.store.RevokeSession(ctx, p.SessionID, s.now())
+	if err := s.store.RevokeSession(ctx, p.SessionID, s.now()); err != nil {
+		return err
+	}
+	if s.pushDevices != nil {
+		_, _ = s.pushDevices.RevokeSessionPushDevices(ctx, p.SessionID)
+	}
+	return nil
 }
 
 // Me answers the caller's user, roles and permissions.
@@ -1124,7 +1149,13 @@ func (s *Service) ChangePassword(ctx context.Context, p Principal, in ChangePass
 	if err != nil {
 		return err
 	}
-	return s.store.SetPassword(ctx, p.ID, hash, s.now(), p.SessionID)
+	if err := s.store.SetPassword(ctx, p.ID, hash, s.now(), p.SessionID); err != nil {
+		return err
+	}
+	if s.pushDevices != nil {
+		_, _ = s.pushDevices.RevokePrincipalPushDevices(ctx, p.ID, p.SessionID)
+	}
+	return nil
 }
 
 // ListSessions lists the caller's active sessions, newest first (#656):
@@ -1183,7 +1214,13 @@ func (s *Service) RevokeSession(ctx context.Context, p Principal, sessionID stri
 	if p.SessionID == "" {
 		return unauthenticated(errors.New("the caller has no session"))
 	}
-	return storeError(s.store.RevokeUserSession(ctx, p.ID, sessionID, s.now()), "Session")
+	if err := storeError(s.store.RevokeUserSession(ctx, p.ID, sessionID, s.now()), "Session"); err != nil {
+		return err
+	}
+	if s.pushDevices != nil {
+		_, _ = s.pushDevices.RevokeSessionPushDevices(ctx, sessionID)
+	}
+	return nil
 }
 
 // ConfirmEmailInput is confirmEmail's input (#815).
@@ -1405,6 +1442,9 @@ func (s *Service) setDisabled(ctx context.Context, p Principal, id string, disab
 	if err := s.store.SetDisabled(ctx, id, disabled, s.now()); err != nil {
 		return IdentityUser{}, storeError(err, "User")
 	}
+	if disabled && s.pushDevices != nil {
+		_, _ = s.pushDevices.RevokePrincipalPushDevices(ctx, id, "")
+	}
 	return s.getUser(ctx, id)
 }
 
@@ -1447,7 +1487,13 @@ func (s *Service) SetUserPassword(ctx context.Context, p Principal, id string, i
 	if err != nil {
 		return err
 	}
-	return storeError(s.store.SetPassword(ctx, id, hash, s.now(), ""), "User")
+	if err := storeError(s.store.SetPassword(ctx, id, hash, s.now(), ""), "User"); err != nil {
+		return err
+	}
+	if s.pushDevices != nil {
+		_, _ = s.pushDevices.RevokePrincipalPushDevices(ctx, id, "")
+	}
+	return nil
 }
 
 // covers refuses a write to the user with id unless the caller's

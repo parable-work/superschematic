@@ -95,7 +95,7 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
 {{- end }}
 {{- if $api.Identity }}
   const {{ $api.Identity }} = await construct({{ tsQuote $api.Service }}, 'identity', () =>
-    {{ $api.Module }}.identityService({ store: {{ $api.Database.Store }}, config: identityConfig({{ tsQuote $api.IdentityField }}){{ if $api.IdentityVerifier }}, verifier: {{ $api.Deps }}.notifier{{ end }} })
+    {{ $api.Module }}.identityService({ store: {{ $api.Database.Store }}, config: identityConfig({{ tsQuote $api.IdentityField }}){{ if $api.IdentityVerifier }}, verifier: {{ $api.Deps }}.notifier{{ end }}{{ if $api.IdentityPushDevices }}, pushDevices: {{ $api.Deps }}.notifier{{ end }} })
   );
 {{- if $api.WrapAuthenticate }}
   const {{ $api.WrapAuthenticate }} = (inner: Authenticator): Authenticator => {{ $api.WrapIdentityExpr }};

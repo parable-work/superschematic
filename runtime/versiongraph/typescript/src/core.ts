@@ -19,6 +19,8 @@ import type {
   OrderKeysInput,
   OrderKeysOutput,
   TreeInput,
+  UpgradeInput,
+  UpgradeOutput,
   ValidateOutput,
 } from "./contract.js";
 
@@ -80,6 +82,8 @@ export interface VersionGraph {
   orderKeys(input: OrderKeysInput): OrderKeysOutput;
   /** The rows of one parent that need a new order key to read in the order wanted. */
   arrange(input: ArrangeInput): ArrangeOutput;
+  /** A tree written at an older schema epoch, as a newer epoch reads it. */
+  upgrade(input: UpgradeInput): UpgradeOutput;
   /**
    * Runs one operation on a JSON document and returns the output document
    * as text, untouched by `parse`. Throws VersionGraphError for a refused
@@ -102,6 +106,7 @@ interface Exports {
   vg_validate: Export;
   vg_order_keys: Export;
   vg_arrange: Export;
+  vg_upgrade: Export;
 }
 
 const EXPORTS = [
@@ -116,6 +121,7 @@ const EXPORTS = [
   "vg_validate",
   "vg_order_keys",
   "vg_arrange",
+  "vg_upgrade",
 ] as const;
 
 // The return codes of the C ABI (runtime/versiongraph/rust/src/ffi.rs).
@@ -185,6 +191,7 @@ class Core implements VersionGraph {
       validate: exports.vg_validate,
       order_keys: exports.vg_order_keys,
       arrange: exports.vg_arrange,
+      upgrade: exports.vg_upgrade,
     };
     this.#parse = options.parse ?? JSON.parse;
     this.#stringify = options.stringify ?? JSON.stringify;
@@ -216,6 +223,10 @@ class Core implements VersionGraph {
 
   arrange(input: ArrangeInput): ArrangeOutput {
     return this.#typed("arrange", input) as ArrangeOutput;
+  }
+
+  upgrade(input: UpgradeInput): UpgradeOutput {
+    return this.#typed("upgrade", input) as UpgradeOutput;
   }
 
   run(operation: OperationName, input: string): string {

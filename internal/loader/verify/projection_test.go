@@ -409,3 +409,53 @@ func TestLiteralPredicateValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestMaterializedProjectionValidation(t *testing.T) {
+	t.Run("valid with key and literal predicate", func(t *testing.T) {
+		schema := projectionSchema(func(_ *ir.Schema, td *ir.TypeDef) {
+			td.Projection.Materialized = true
+			td.Projection.Predicates = []*ir.ProjectionPredicate{
+				{Column: "base.archivedAt", IsNull: true},
+			}
+		})
+		if errs := projectionErrors(t, schema); len(errs) != 0 {
+			t.Fatalf("unexpected errors: %v", errs)
+		}
+	})
+
+	t.Run("refuses setting binding", func(t *testing.T) {
+		schema := projectionSchema(func(_ *ir.Schema, td *ir.TypeDef) {
+			td.Projection.Materialized = true
+		})
+		errs := projectionErrors(t, schema)
+		if !containsMessage(errs, "cannot bind Postgres settings") {
+			t.Fatalf("want setting binding error, got %v", errs)
+		}
+	})
+
+	t.Run("refuses missing key column", func(t *testing.T) {
+		schema := projectionSchema(func(_ *ir.Schema, td *ir.TypeDef) {
+			td.Projection.Materialized = true
+			td.Projection.Predicates = nil
+			td.Projection.Collapse = nil
+			td.Fields = td.Fields[1:] // drop id
+		})
+		errs := projectionErrors(t, schema)
+		if !containsMessage(errs, "requires a key column") {
+			t.Fatalf("want missing key column error, got %v", errs)
+		}
+	})
+
+	t.Run("refuses nullable key column", func(t *testing.T) {
+		schema := projectionSchema(func(_ *ir.Schema, td *ir.TypeDef) {
+			td.Projection.Materialized = true
+			td.Projection.Predicates = nil
+			td.Projection.Collapse = nil
+			td.Fields[0].Required = false
+		})
+		errs := projectionErrors(t, schema)
+		if !containsMessage(errs, "must be required (non-nullable)") {
+			t.Fatalf("want nullable key error, got %v", errs)
+		}
+	})
+}

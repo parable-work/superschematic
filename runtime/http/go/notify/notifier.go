@@ -203,6 +203,14 @@ type Options struct {
 	// set.
 	DeliveryTimeout       time.Duration
 	DeliveryRetentionDays int
+	// PushDeviceCap is the maximum active push devices per principal before
+	// LRU eviction (DefaultPushDeviceCap when <= 0, #932).
+	PushDeviceCap int
+	// PushDeviceFailureCap is consecutive failed wakes before a push device
+	// is auto-revoked (DefaultPushDeviceFailureCap when <= 0, #932).
+	PushDeviceFailureCap int
+	// ZeroMetadataWake omits unread badge counts from OutboundWake payloads (#932).
+	ZeroMetadataWake bool
 	// Now is the clock; time.Now unless set, for a test.
 	Now func() time.Time
 	// Logger logs what the notifier skips and what failed; a no-op unless
@@ -222,7 +230,7 @@ type Notifier struct {
 
 	inbox, deliveries, routes                table
 	preferences, subscriptions, trust, reply *table
-	identities                               *table
+	identities, pushDevices                  *table
 
 	channelsOnce sync.Once
 	channelList  []channel
@@ -281,6 +289,7 @@ func New(host notifications.Host, opts Options) (*Notifier, error) {
 	n.inbox, n.deliveries, n.routes = *part("inbox"), *part("deliveries"), *part("routes")
 	n.preferences, n.subscriptions, n.trust, n.reply = part("preferences"), part("subscriptions"), part("channelTrust"), part("replies")
 	n.identities = part("channelIdentities")
+	n.pushDevices = part("pushDevices")
 	n.agents = opts.Agents
 	return n, nil
 }
@@ -360,7 +369,12 @@ func (n *Notifier) channels(ctx context.Context) ([]channel, error) {
 				n.channelErr = err
 				return
 			}
-			n.channelList = append(n.channelList, channel{slot: configured.Slot, kind: adapter.Kind(), adapter: adapter})
+			c := channel{slot: configured.Slot, kind: adapter.Kind(), adapter: adapter}
+			if err := n.validateWakeChannelTrust(context.WithoutCancel(ctx), c); err != nil {
+				n.channelErr = err
+				return
+			}
+			n.channelList = append(n.channelList, c)
 		}
 	})
 	return n.channelList, n.channelErr
@@ -594,21 +608,30 @@ func (n *Notifier) readerOf(ctx context.Context, h notifications.Host, recipient
 	return access.Principal{Subject: recipient.ID, Kind: kind, Grants: grants}, nil
 }
 
-// reads reports whether recipient reads the record table and key name,
-// through its table's repository as the recipient.
-func (n *Notifier) reads(ctx context.Context, h notifications.Host, recipient RecipientRef, typeName, key string) bool {
+// readsAs reports whether principal reads the record table and key name,
+// through its table's repository.
+func (n *Notifier) readsAs(ctx context.Context, h notifications.Host, principal access.Principal, typeName, key string) bool {
 	if typeName == "" || key == "" {
 		return true
 	}
 	if _, ok := n.defs.Tables[typeName]; !ok {
 		return false
 	}
+	_, found, err := h.Record(h.As(ctx, principal), typeName, key)
+	return err == nil && found
+}
+
+// reads reports whether recipient reads the record table and key name,
+// through its table's repository as the recipient.
+func (n *Notifier) reads(ctx context.Context, h notifications.Host, recipient RecipientRef, typeName, key string) bool {
+	if typeName == "" || key == "" {
+		return true
+	}
 	reader, err := n.readerOf(ctx, h, recipient)
 	if err != nil {
 		return false
 	}
-	_, found, err := h.Record(h.As(ctx, reader), typeName, key)
-	return err == nil && found
+	return n.readsAs(ctx, h, reader, typeName, key)
 }
 
 // followPath is the principals a path of the record names: each middle
@@ -1428,6 +1451,15 @@ func (n *Notifier) deliver(ctx context.Context, id string) error {
 	if notice != nil {
 		recipient = notice.recipient()
 	}
+	// A notice's recipient is held to its record again at send time: one
+	// who lost the record since the event reaches nothing.
+	if notice != nil && notice.SubjectTable != "" && notice.SubjectKey != "" && !n.reads(ctx, n.host, recipient, notice.SubjectTable, notice.SubjectKey) {
+		at := n.now()
+		return n.update(ctx, n.host, n.deliveries, id, map[string]any{"state": "failed", "detail": "withheld", "failedAt": at, "endedAt": at})
+	}
+	if isWakeChannel(c.adapter) {
+		return n.deliverWake(ctx, id, delivery, notice, recipient, c)
+	}
 	address := delivery.str("address")
 	if address == "" && notice != nil {
 		if address, err = n.addressOf(ctx, n.host, recipient, kind); err != nil {
@@ -1436,12 +1468,6 @@ func (n *Notifier) deliver(ctx context.Context, id string) error {
 	}
 	if address == "" {
 		return n.fallThroughAlone(ctx, delivery, fmt.Sprintf("the recipient has no verified %s address", n.addressKindOf(kind)))
-	}
-	// A notice's recipient is held to its record again at send time: one
-	// who lost the record since the event reaches nothing.
-	if notice != nil && notice.SubjectTable != "" && notice.SubjectKey != "" && !n.reads(ctx, n.host, recipient, notice.SubjectTable, notice.SubjectKey) {
-		at := n.now()
-		return n.update(ctx, n.host, n.deliveries, id, map[string]any{"state": "failed", "detail": "withheld", "failedAt": at, "endedAt": at})
 	}
 	text := Rendered{Subject: delivery.str("detail"), Body: delivery.str("detail")}
 	message := providers.OutboundMessage{To: address, IdempotencyKey: id}
@@ -1723,6 +1749,9 @@ func (n *Notifier) deliverAny(ctx context.Context, id string) error {
 		}
 		return n.update(ctx, n.host, n.deliveries, id, map[string]any{"state": "failed", "detail": detail, "failedAt": at, "endedAt": at})
 	}
+	if isWakeChannel(c.adapter) {
+		return n.update(ctx, n.host, n.deliveries, id, map[string]any{"state": "failed", "slot": c.slot, "detail": fmt.Sprintf("wake channel %s cannot carry plaintext content (#932)", kind), "failedAt": at, "endedAt": at})
+	}
 	text := delivery.str("detail")
 	subject, rest, split := strings.Cut(text, "\n")
 	body := text
@@ -1978,6 +2007,11 @@ func (n *Notifier) SendDirect(ctx context.Context, input SendDirectInput) (strin
 			return "", err
 		}
 		return "", refused("no %s channel is up", input.Channel)
+	}
+	if isWakeChannel(c.adapter) {
+		detail := fmt.Sprintf("wake channel %s cannot carry plaintext content (#932)", input.Channel)
+		_ = n.update(ctx, n.host, n.deliveries, id, map[string]any{"state": "failed", "slot": c.slot, "detail": detail, "failedAt": at, "endedAt": at})
+		return "", refused("%s", detail)
 	}
 	sent, err := c.adapter.Send(ctx, providers.OutboundMessage{To: input.To, Subject: input.Subject, Body: input.Body, IdempotencyKey: id})
 	if err != nil {

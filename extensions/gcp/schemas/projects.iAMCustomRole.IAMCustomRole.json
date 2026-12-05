@@ -1,0 +1,40 @@
+{
+  "token": "gcp:projects/iAMCustomRole:IAMCustomRole",
+  "terraform": {
+    "type": "google_project_iam_custom_role",
+    "renames": {
+      "deletionPolicy": "deletion_policy",
+      "roleId": "role_id"
+    }
+  },
+  "inputProperties": {
+    "deletionPolicy": {
+      "type": "string"
+    },
+    "description": {
+      "type": "string"
+    },
+    "permissions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "project": {
+      "type": "string"
+    },
+    "roleId": {
+      "type": "string"
+    },
+    "stage": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "requiredInputs": [
+    "permissions",
+    "title"
+  ]
+}

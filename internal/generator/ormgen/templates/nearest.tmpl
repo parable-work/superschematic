@@ -432,7 +432,15 @@ func (r *{{ .Name }}) Nearest(ctx context.Context, field {{ .TypeName }}VectorFi
 		return nil, err
 	}
 	{{- end }}
+	{{- if $.HasBlindIndexFields }}
+	filterKeyErr := opts.Filter.bindFieldKeys(dbFieldKeys(r.db, r.txDB))
+	{{- end }}
 	conditions := {{ if $.HeldByAccess }}r.accessConditions(ctx, opts.Filter, &args, 0, false){{ else }}opts.Filter.conditions(&args, 0){{ end }}
+	{{- if $.HasBlindIndexFields }}
+	if filterKeyErr != nil && *filterKeyErr != nil {
+		return nil, *filterKeyErr
+	}
+	{{- end }}
 	{{- if .TenantScoped }}
 	if hasTenant {
 		args = append(args, tenantID)
