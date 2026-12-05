@@ -101,6 +101,10 @@
     "./tenancy": {
       "types": "./dist/tenancy.d.ts",
       "import": "./dist/tenancy.js"
+    },
+    "./audit": {
+      "types": "./dist/audit.d.ts",
+      "import": "./dist/audit.js"
     }
   },
   "files": [

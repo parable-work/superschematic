@@ -1,0 +1,189 @@
+{
+  "canonicalJson": [
+    {
+      "expected": "{\"a\":{\"b\":null,\"c\":\"hello\\n\u003cworld\u003e\u0026\\\"\\\\\",\"d\":true},\"m\":[3,2,1],\"z\":1}",
+      "input": {
+        "z": 1,
+        "a": {
+          "d": true,
+          "b": null,
+          "c": "hello\n\u003cworld\u003e\u0026\"\\"
+        },
+        "m": [
+          3,
+          2,
+          1
+        ]
+      }
+    },
+    {
+      "expected": "{\"arr\":[],\"empty\":{},\"float\":3.14159,\"neg\":-42,\"whole\":10,\"zero\":0}",
+      "input": {
+        "empty": {},
+        "arr": [],
+        "neg": -42,
+        "zero": 0,
+        "float": 3.14159,
+        "whole": 10.0
+      }
+    },
+    {
+      "expected": "{\"ctrl\":\"\\t\\r\\n\",\"unicode\":\"cafeé\"}",
+      "input": {
+        "unicode": "cafe\u00e9",
+        "ctrl": "\t\r\n"
+      }
+    }
+  ],
+  "entryHashes": [
+    {
+      "canonicalPayload": "{\"action\":\"create\",\"actorId\":\"user-1\",\"payload\":{\"amount\":12500,\"title\":\"Q4 Audit\"},\"targetId\":\"doc-1\",\"targetType\":\"Document\"}",
+      "createdAtMicros": 1735689600123456,
+      "entryHash": "8cc9f5649b8c0f6f2f27e5866e3a3f841960bbc3b4ac0ca3fa3fb779ca2774ec",
+      "payload": {
+        "action": "create",
+        "actorId": "user-1",
+        "targetId": "doc-1",
+        "targetType": "Document",
+        "payload": {
+          "title": "Q4 Audit",
+          "amount": 12500
+        }
+      },
+      "prevHash": "0000000000000000000000000000000000000000000000000000000000000000",
+      "scopeId": "01945000-0000-7000-8000-000000000001",
+      "seq": 1
+    },
+    {
+      "canonicalPayload": "{\"actingForId\":\"user-1\",\"action\":\"approve\",\"actorId\":\"user-2\",\"payload\":{\"decision\":\"accepted\",\"tags\":[\"sox\",\"finance\"]},\"targetId\":\"doc-1\",\"targetType\":\"Document\"}",
+      "createdAtMicros": 1735689605654321,
+      "entryHash": "d9dd7ca3ff5863cd43db07bd3a91ead52e41e324ff47c1f3322e2890f4565522",
+      "payload": {
+        "action": "approve",
+        "actorId": "user-2",
+        "actingForId": "user-1",
+        "targetId": "doc-1",
+        "targetType": "Document",
+        "payload": {
+          "decision": "accepted",
+          "tags": [
+            "sox",
+            "finance"
+          ]
+        }
+      },
+      "prevHash": "8cc9f5649b8c0f6f2f27e5866e3a3f841960bbc3b4ac0ca3fa3fb779ca2774ec",
+      "scopeId": "01945000-0000-7000-8000-000000000001",
+      "seq": 2
+    }
+  ],
+  "exportBundle": {
+    "kind": "auditChainExport",
+    "version": 2,
+    "table": "governance_audit",
+    "scopeId": "01945000-0000-7000-8000-000000000001",
+    "entries": [
+      {
+        "scopeId": "01945000-0000-7000-8000-000000000001",
+        "seq": 1,
+        "prevHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "entryHash": "8cc9f5649b8c0f6f2f27e5866e3a3f841960bbc3b4ac0ca3fa3fb779ca2774ec",
+        "createdAtMicros": 1735689600123456,
+        "payload": {
+          "action": "create",
+          "actorId": "user-1",
+          "targetId": "doc-1",
+          "targetType": "Document",
+          "payload": {
+            "title": "Q4 Audit",
+            "amount": 12500
+          }
+        }
+      },
+      {
+        "scopeId": "01945000-0000-7000-8000-000000000001",
+        "seq": 2,
+        "prevHash": "8cc9f5649b8c0f6f2f27e5866e3a3f841960bbc3b4ac0ca3fa3fb779ca2774ec",
+        "entryHash": "d9dd7ca3ff5863cd43db07bd3a91ead52e41e324ff47c1f3322e2890f4565522",
+        "createdAtMicros": 1735689605654321,
+        "payload": {
+          "action": "approve",
+          "actorId": "user-2",
+          "actingForId": "user-1",
+          "targetId": "doc-1",
+          "targetType": "Document",
+          "payload": {
+            "decision": "accepted",
+            "tags": [
+              "sox",
+              "finance"
+            ]
+          }
+        }
+      }
+    ],
+    "checkpoint": {
+      "table": "governance_audit",
+      "scopeId": "01945000-0000-7000-8000-000000000001",
+      "headSeq": 2,
+      "headHash": "d9dd7ca3ff5863cd43db07bd3a91ead52e41e324ff47c1f3322e2890f4565522",
+      "entryCount": 2,
+      "exportedAtMicros": 1735689700000000,
+      "checkpointDigest": "15ff1762e686fa087b9bd04341d3dcbeda6520a508fbcefaaef17221e6f32efd",
+      "signature": "0VCLPoUPGIPtv3_tWGaCuEnvNF_NxF4R9864W29uN6b21wUEtPx5Xffge-u5FMwsytqAJrCHBkLRgN9UpPRNDg",
+      "keyId": "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"
+    }
+  },
+  "receipt": {
+    "kind": "decisionReceipt",
+    "id": "01945000-0000-7000-8000-000000000099",
+    "scopeId": "01945000-0000-7000-8000-000000000001",
+    "targetType": "Release",
+    "targetId": "01945000-0000-7000-8000-000000000042",
+    "operation": "status.transition:landed",
+    "outcome": "accepted",
+    "ruleSnapshot": {
+      "floor": [
+        {
+          "name": "org-security",
+          "count": 1,
+          "permission": "org.approve"
+        }
+      ],
+      "requirements": [
+        {
+          "name": "project-lead",
+          "count": 1,
+          "permission": "release.approve"
+        }
+      ],
+      "pinned": {
+        "commitHash": "abc123def",
+        "targetBranch": "main"
+      }
+    },
+    "evidenceSnapshot": {
+      "signOffs": [
+        {
+          "subject": "approver-1",
+          "at": 1735689600000
+        },
+        {
+          "subject": "approver-2",
+          "at": 1735689602000
+        }
+      ]
+    },
+    "actorId": "agent-run-7",
+    "actingForId": "person-principal-1",
+    "createdAtMicros": 1735689650000000,
+    "receiptDigest": "9925b9fef08d76b53ea6448992ade7465c30c85ec974c5bb17980cadbfc5d4b9",
+    "signature": "jLjH7CkbPWKOFJvn1wmws_6HTpuo-uUd3OAL_TIi_APrEvHZQ_f3GEREwtUv7J6D2N7bMhO8T62QkF_PPlbZBA",
+    "keyId": "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"
+  },
+  "signing": {
+    "keyId": "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k",
+    "publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=\n-----END PUBLIC KEY-----\n",
+    "seedHex": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+  }
+}
