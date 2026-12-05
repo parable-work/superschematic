@@ -9879,6 +9879,26 @@ pub mod postgres {
         ) -> Result<RowPage<PartReleasedRow>, orm::Error> {
             self.0.find_page(filter, options).await
         }
+
+        /// Reads the live target rows of a one-to-many or `@manyToMany`
+        /// relation for each key in `keys` (D107).
+        pub async fn read_many<Target: serde::de::DeserializeOwned>(
+            &self,
+            relation: &str,
+            keys: &[IdentityUUID],
+        ) -> Result<std::collections::BTreeMap<String, Vec<Target>>, orm::Error> {
+            self.0.read_many(relation, keys).await
+        }
+
+        /// Reads the live target rows of a one-to-many or `@manyToMany`
+        /// relation for a single owner `key` (D107).
+        pub async fn read_many_of<Target: serde::de::DeserializeOwned>(
+            &self,
+            relation: &str,
+            key: &IdentityUUID,
+        ) -> Result<Vec<Target>, orm::Error> {
+            self.0.read_many_of(relation, key).await
+        }
     }
 
     /// The repository of `Recipe` on a Postgres client.

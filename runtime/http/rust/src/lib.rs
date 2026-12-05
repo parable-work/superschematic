@@ -129,10 +129,16 @@ pub mod search;
 mod service_auth;
 // The cancellation a stack's job and worker stop on (D65).
 mod shutdown;
+// Singleflight auth/team coalescing cache (#927).
+#[cfg(feature = "server")]
+pub mod singleflight;
 // The readers of the config fields an API's edges derive in a stack (D57).
 pub mod stackconfig;
-// SSE subscriptions for @subscribable GET read operations (#696).
+// SSE subscriptions for @subscribable GET read operations (#696, #927).
 pub mod subscribe;
+// Multiplexed WebSocket subscriptions (#927).
+#[cfg(feature = "server")]
+pub mod subscribe_ws;
 // A stack deployable's trace export over OTLP (D67), with the `otel`
 // feature.
 #[cfg(feature = "otel")]

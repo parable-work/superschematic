@@ -9,6 +9,8 @@ package idempotency
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -67,7 +69,8 @@ func FieldNames() []string {
 // declared empty. A table it already expanded is left as it is.
 func Expand(schema *ir.Schema) ([]string, error) {
 	var scalars []string
-	for _, td := range schema.Types {
+	for _, name := range slices.Sorted(maps.Keys(schema.Types)) {
+		td := schema.Types[name]
 		if td == nil || td.IdempotencyKeys == nil || td.Role != ir.RoleDBTable {
 			continue
 		}

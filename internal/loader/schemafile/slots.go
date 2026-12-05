@@ -28,8 +28,8 @@ func checkSlotNames(payload map[string]any, f form, reg *registry.Registry) erro
 			return err
 		}
 		if types, ok := payload["types"].(map[string]any); ok {
-			for name, raw := range types {
-				td, ok := raw.(map[string]any)
+			for _, name := range slices.Sorted(maps.Keys(types)) {
+				td, ok := types[name].(map[string]any)
 				if !ok {
 					continue
 				}

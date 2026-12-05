@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -27,6 +28,8 @@ import (
 	"sync"
 	"time"
 	"unicode/utf16"
+
+	"github.com/google/uuid"
 
 	"github.com/parable-work/superschematic/runtime/http/go/apperror"
 	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
@@ -49,12 +52,16 @@ const (
 	DefaultMaxLifetime = 300 * time.Second
 )
 
-// Notice is one database change notice emitted by a @notifyChanges trigger or
-// in-process SQLite commit hook.
+// Notice is one database change notice emitted by a @notifyChanges trigger,
+// in-process SQLite commit hook, or MemoryStore bridge (#696, #927).
 type Notice struct {
-	Table string             `json:"table"`
-	Key   string             `json:"key"`
-	By    map[string]*string `json:"by,omitempty"`
+	Table   string             `json:"table"`
+	Key     string             `json:"key"`
+	By      map[string]*string `json:"by,omitempty"`
+	Seq     int64              `json:"seq,omitempty"`
+	Origin  string             `json:"origin,omitempty"`
+	ScopeID string             `json:"scopeId,omitempty"`
+	EventID string             `json:"eventId,omitempty"`
 }
 
 // WatchFilter narrows a subscription watch by a path parameter (Param != "") or
@@ -71,11 +78,16 @@ type Watch struct {
 	Key                string
 	By                 []WatchFilter
 	OverridePermission string
+	AudienceScoped     bool
 }
 
-// Config configures one @subscribable route's watches and limits.
+// Config configures one @subscribable route's watches, delivery mode, and limits.
 type Config struct {
 	Watches             []Watch
+	Mode                string
+	CursorField         string
+	MaxBackfillRows     int
+	RetentionWindow     time.Duration
 	MaxStreamsPerCaller int
 	MinInterval         time.Duration
 	MaxLifetime         time.Duration
@@ -118,24 +130,61 @@ type Hub interface {
 	Close()
 }
 
-// InProcessHub is the default thread-safe in-process Hub implementation used for
-// SQLite, embedded servers, tests, and as the local fan-out hub fed by Postgres LISTEN.
+// InProcessHub is the default thread-safe in-process Hub / SubscriptionRegistry
+// implementation used for SQLite, embedded servers, tests, and as the local
+// fan-out registry fed by Postgres LISTEN and/or MemoryStore pub/sub (#696, #927).
 type InProcessHub struct {
-	mu             sync.Mutex
-	nextID         uint64
-	listeners      map[uint64]func(*Notice)
-	closeListeners map[uint64]func()
-	slots          map[string]int
-	closed         bool
+	replicaID        string
+	dedupRingSize    int
+	mu               sync.Mutex
+	nextID           uint64
+	listeners        map[uint64]func(*Notice)
+	indexedListeners map[string]map[uint64]func(*Notice)
+	allRegistered    map[uint64]func(*Notice)
+	publishListeners map[uint64]func(Notice)
+	closeListeners   map[uint64]func()
+	slots            map[string]int
+	seenEvents       map[string]struct{}
+	seenRing         []string
+	closed           bool
+}
+
+// HubOption configures NewHubWithOptions.
+type HubOption func(*InProcessHub)
+
+// WithReplicaID sets a fixed replica ID used for local-echo deduplication (#927).
+func WithReplicaID(id string) HubOption {
+	return func(h *InProcessHub) {
+		if id != "" {
+			h.replicaID = id
+		}
+	}
 }
 
 // NewHub creates a new InProcessHub.
 func NewHub() *InProcessHub {
-	return &InProcessHub{
-		listeners:      make(map[uint64]func(*Notice)),
-		closeListeners: make(map[uint64]func()),
-		slots:          make(map[string]int),
+	return NewHubWithOptions()
+}
+
+// NewHubWithOptions creates a new InProcessHub with optional settings (#927).
+func NewHubWithOptions(opts ...HubOption) *InProcessHub {
+	h := &InProcessHub{
+		replicaID:        uuid.NewString(),
+		dedupRingSize:    4096,
+		listeners:        make(map[uint64]func(*Notice)),
+		indexedListeners: make(map[string]map[uint64]func(*Notice)),
+		allRegistered:    make(map[uint64]func(*Notice)),
+		publishListeners: make(map[uint64]func(Notice)),
+		closeListeners:   make(map[uint64]func()),
+		slots:            make(map[string]int),
+		seenEvents:       make(map[string]struct{}),
 	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(h)
+		}
+	}
+	return h
 }
 
 // NewInProcessHub is an alias for NewHub.
@@ -143,22 +192,176 @@ func NewInProcessHub() *InProcessHub {
 	return NewHub()
 }
 
-// Notify dispatches notice to all registered stream listeners.
+// ReplicaID returns the unique replica identifier used for local-echo dedup (#927).
+func (h *InProcessHub) ReplicaID() string {
+	return h.replicaID
+}
+
+func tableIndexKey(scopeID, table string) string {
+	return scopeID + "\x00" + table
+}
+
+func (h *InProcessHub) rememberEventLocked(eventID string) bool {
+	if eventID == "" {
+		return true
+	}
+	if _, exists := h.seenEvents[eventID]; exists {
+		return false
+	}
+	h.seenEvents[eventID] = struct{}{}
+	h.seenRing = append(h.seenRing, eventID)
+	if len(h.seenRing) > h.dedupRingSize {
+		oldest := h.seenRing[0]
+		h.seenRing = h.seenRing[1:]
+		delete(h.seenEvents, oldest)
+	}
+	return true
+}
+
+func (h *InProcessHub) collectTargetsLocked(notice Notice) []func(*Notice) {
+	seen := make(map[uint64]struct{}, len(h.listeners)+8)
+	var snapshot []func(*Notice)
+	add := func(id uint64, fn func(*Notice)) {
+		if _, ok := seen[id]; ok {
+			return
+		}
+		seen[id] = struct{}{}
+		snapshot = append(snapshot, fn)
+	}
+	for id, fn := range h.listeners {
+		add(id, fn)
+	}
+	if bucket, ok := h.indexedListeners[tableIndexKey(notice.ScopeID, notice.Table)]; ok {
+		for id, fn := range bucket {
+			add(id, fn)
+		}
+	}
+	if notice.ScopeID != "" {
+		if bucket, ok := h.indexedListeners[tableIndexKey("", notice.Table)]; ok {
+			for id, fn := range bucket {
+				add(id, fn)
+			}
+		}
+	}
+	return snapshot
+}
+
+// Notify dispatches notice to matching registered stream listeners, dropping
+// local echoes whose Origin matches this hub's ReplicaID (#927).
 func (h *InProcessHub) Notify(notice Notice) {
+	if notice.Origin != "" && notice.Origin == h.replicaID {
+		return
+	}
 	h.mu.Lock()
-	if h.closed {
+	if h.closed || !h.rememberEventLocked(notice.EventID) {
 		h.mu.Unlock()
 		return
 	}
-	snapshot := make([]func(*Notice), 0, len(h.listeners))
-	for _, fn := range h.listeners {
-		snapshot = append(snapshot, fn)
+	snapshot := h.collectTargetsLocked(notice)
+	h.mu.Unlock()
+
+	n := notice
+	for _, fn := range snapshot {
+		fn(&n)
+	}
+}
+
+// NotifyLocal dispatches a locally committed notice to matching local listeners
+// and invokes attached publishers (e.g., MemoryStore bridge) tagged with
+// Origin = h.ReplicaID() (#927).
+func (h *InProcessHub) NotifyLocal(notice Notice) {
+	notice.Origin = h.replicaID
+	h.mu.Lock()
+	if h.closed || !h.rememberEventLocked(notice.EventID) {
+		h.mu.Unlock()
+		return
+	}
+	snapshot := h.collectTargetsLocked(notice)
+	pubs := make([]func(Notice), 0, len(h.publishListeners))
+	for _, fn := range h.publishListeners {
+		pubs = append(pubs, fn)
 	}
 	h.mu.Unlock()
 
 	n := notice
 	for _, fn := range snapshot {
 		fn(&n)
+	}
+	for _, pub := range pubs {
+		pub(n)
+	}
+}
+
+// OnPublish registers a hook called whenever NotifyLocal runs.
+func (h *InProcessHub) OnPublish(listener func(Notice)) func() {
+	if listener == nil {
+		return func() {}
+	}
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return func() {}
+	}
+	h.nextID++
+	id := h.nextID
+	h.publishListeners[id] = listener
+	h.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			h.mu.Lock()
+			delete(h.publishListeners, id)
+			h.mu.Unlock()
+		})
+	}
+}
+
+// Register indexes listener by (scopeID, table) for O(matching subscribers)
+// fan-out (#927). Empty tables registers as a wildcard listener.
+func (h *InProcessHub) Register(tables []string, scopeID string, listener func(notice *Notice)) func() {
+	if listener == nil {
+		return func() {}
+	}
+	if len(tables) == 0 {
+		return h.Subscribe(listener)
+	}
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return func() {}
+	}
+	h.nextID++
+	id := h.nextID
+	h.allRegistered[id] = listener
+	keys := make([]string, 0, len(tables))
+	for _, table := range tables {
+		k := tableIndexKey(scopeID, table)
+		keys = append(keys, k)
+		bucket := h.indexedListeners[k]
+		if bucket == nil {
+			bucket = make(map[uint64]func(*Notice))
+			h.indexedListeners[k] = bucket
+		}
+		bucket[id] = listener
+	}
+	h.mu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			h.mu.Lock()
+			delete(h.allRegistered, id)
+			for _, k := range keys {
+				if bucket := h.indexedListeners[k]; bucket != nil {
+					delete(bucket, id)
+					if len(bucket) == 0 {
+						delete(h.indexedListeners, k)
+					}
+				}
+			}
+			h.mu.Unlock()
+		})
 	}
 }
 
@@ -180,8 +383,11 @@ func (h *InProcessHub) NotifyAll() {
 		h.mu.Unlock()
 		return
 	}
-	snapshot := make([]func(*Notice), 0, len(h.listeners))
+	snapshot := make([]func(*Notice), 0, len(h.listeners)+len(h.allRegistered))
 	for _, fn := range h.listeners {
+		snapshot = append(snapshot, fn)
+	}
+	for _, fn := range h.allRegistered {
 		snapshot = append(snapshot, fn)
 	}
 	h.mu.Unlock()
@@ -284,8 +490,10 @@ func (h *InProcessHub) OpenStreamCount(callerKey string) int {
 	return total
 }
 
-// Close closes the hub, notifying all registered OnClose listeners once.
-func (h *InProcessHub) Close() {
+// Drain closes the hub while spreading close callbacks uniformly over
+// [0, jitter] so fleets do not reconnect in lockstep on SIGTERM (#927).
+// When jitter <= 0, Drain closes immediately.
+func (h *InProcessHub) Drain(ctx context.Context, jitter time.Duration) {
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
@@ -298,11 +506,43 @@ func (h *InProcessHub) Close() {
 	}
 	clear(h.closeListeners)
 	clear(h.listeners)
+	clear(h.indexedListeners)
+	clear(h.allRegistered)
 	h.mu.Unlock()
 
-	for _, fn := range snapshot {
-		fn()
+	if len(snapshot) == 0 {
+		return
 	}
+	if jitter <= 0 {
+		for _, fn := range snapshot {
+			fn()
+		}
+		return
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(len(snapshot))
+	for _, fn := range snapshot {
+		delay := time.Duration(rand.Int64N(int64(jitter) + 1))
+		go func(cb func(), d time.Duration) {
+			defer wg.Done()
+			if d > 0 {
+				timer := time.NewTimer(d)
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
+				}
+			}
+			cb()
+		}(fn, delay)
+	}
+	wg.Wait()
+}
+
+// Close closes the hub immediately, notifying all registered OnClose listeners once.
+func (h *InProcessHub) Close() {
+	h.Drain(context.Background(), 0)
 }
 
 // AcceptsEventStream reports whether h's Accept header requests text/event-stream
@@ -402,7 +642,24 @@ func ParseNotice(payload string) (Notice, bool) {
 	} else if exists && rawBy == nil {
 		return Notice{}, false
 	}
-	return Notice{Table: table, Key: key, By: by}, true
+	var seq int64
+	if rawSeq, ok := obj["seq"].(json.Number); ok {
+		if parsed, err := rawSeq.Int64(); err == nil {
+			seq = parsed
+		}
+	}
+	origin, _ := obj["origin"].(string)
+	scopeID, _ := obj["scopeId"].(string)
+	eventID, _ := obj["eventId"].(string)
+	return Notice{
+		Table:   table,
+		Key:     key,
+		By:      by,
+		Seq:     seq,
+		Origin:  origin,
+		ScopeID: scopeID,
+		EventID: eventID,
+	}, true
 }
 
 // MatchesWatch reports whether notice can affect watch for a subscriber with
@@ -451,6 +708,12 @@ func MatchesWatch(
 				}
 			}
 		}
+	}
+
+	// @audience tables must never skip wakeups via caller-only filters because
+	// removing a caller from audienceNamed must still trigger a `gone` frame (#927).
+	if watch.AudienceScoped {
+		return true
 	}
 
 	// Caller row-rule filters are ORed, and bypassed when the caller holds OverridePermission.
@@ -746,19 +1009,31 @@ type ServeParams struct {
 	PermissionMatcher func(granted, required []string) bool
 	// RecheckAuth re-runs authentication and permission checks on every tick
 	// after the initial execution. Returning a non-nil *ErrorEvent emits
-	// `event: error` and closes the stream.
+	// `event: error` (snapshot) or `event: closed` (delta) and closes the stream.
 	RecheckAuth func(r *http.Request) (*http.Request, *ErrorEvent)
 	// Run executes the underlying read handler and returns the view value to
-	// serialize into the SSE `data` frame.
+	// serialize into the SSE frame.
 	Run func(ctx context.Context, r *http.Request) (any, error)
 	// MapError converts errors returned by Run into ErrorEvent. Defaults to
 	// ErrorEventFromError when nil.
 	MapError func(err error) ErrorEvent
 	// Now overrides the clock for tests; defaults to time.Now.
 	Now func() time.Time
+	// SubID identifies the subscription in delta wire frames (#927).
+	SubID string
+	// Cursor overrides Last-Event-ID / ?cursor= for delta resume (#927).
+	Cursor string
+	// ScopeID indexes this subscription in InProcessHub when non-empty (#927).
+	ScopeID string
+	// MaxQueueFrames caps outbound queued frames before slow_consumer close (#927).
+	MaxQueueFrames int
+	// MaxQueueBytes caps outbound queued bytes before slow_consumer close (#927).
+	MaxQueueBytes int
+	// IsCursorExpired overrides timestamp-based retention window checks (#927).
+	IsCursorExpired func(cursor string) bool
 }
 
-// Serve serves one @subscribable GET request as a Server-Sent Events stream.
+// Serve serves one @subscribable GET request as a Server-Sent Events stream (#696, #927).
 // If the caller exceeds Config.MaxStreamsPerCaller, Serve writes a 429 Too Many
 // Requests RFC 9457 JSON problem response instead of starting a stream.
 func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
@@ -774,6 +1049,19 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 	maxLifetime := cfg.MaxLifetime
 	if maxLifetime <= 0 {
 		maxLifetime = DefaultMaxLifetime
+	}
+	isDelta := cfg.Mode == ModeDelta
+	cursorField := cfg.CursorField
+	if cursorField == "" {
+		cursorField = "updatedAt"
+	}
+	maxBackfillRows := cfg.MaxBackfillRows
+	if maxBackfillRows <= 0 {
+		maxBackfillRows = DefaultMaxBackfillRows
+	}
+	subID := params.SubID
+	if subID == "" {
+		subID = "sub-1"
 	}
 	hub := params.Hub
 	if hub == nil {
@@ -808,7 +1096,15 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 	}
 	defer releaseSlot()
 
-	seq, lastHash := ParseLastEventID(r.Header.Get("Last-Event-ID"))
+	resumeCursor := params.Cursor
+	if resumeCursor == "" {
+		resumeCursor = r.Header.Get("Last-Event-ID")
+	}
+	if resumeCursor == "" && r.URL != nil {
+		resumeCursor = r.URL.Query().Get("cursor")
+	}
+	seq, lastHash := ParseLastEventID(resumeCursor)
+	currentCursor := resumeCursor
 
 	rc := http.NewResponseController(w)
 	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
@@ -840,21 +1136,57 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 	currentCaller := caller
 	var callerMu sync.RWMutex
 
-	unsubscribe := hub.Subscribe(func(notice *Notice) {
-		if notice == nil {
-			signalWake()
-			return
-		}
-		callerMu.RLock()
-		c := currentCaller
-		callerMu.RUnlock()
-		for _, watch := range cfg.Watches {
-			if MatchesWatch(*notice, watch, params.PathParams, c, permMatcher) {
-				signalWake()
+	// Step 2: Register in Hub/Registry in buffering phase BEFORE executing backfill (#927).
+	var (
+		bufMu           sync.Mutex
+		buffering       = true
+		bufferedPending = false
+	)
+
+	handleNotice := func(notice *Notice) {
+		if notice != nil {
+			callerMu.RLock()
+			c := currentCaller
+			callerMu.RUnlock()
+			matched := false
+			for _, watch := range cfg.Watches {
+				if MatchesWatch(*notice, watch, params.PathParams, c, permMatcher) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
 				return
 			}
 		}
-	})
+		bufMu.Lock()
+		if buffering {
+			bufferedPending = true
+			bufMu.Unlock()
+			return
+		}
+		bufMu.Unlock()
+		signalWake()
+	}
+
+	var unsubscribe func()
+	if reg, ok := hub.(*InProcessHub); ok && len(cfg.Watches) > 0 {
+		tableSet := make(map[string]struct{}, len(cfg.Watches)*2)
+		tables := make([]string, 0, len(cfg.Watches)*2)
+		for _, w := range cfg.Watches {
+			for _, name := range []string{w.SQLTable, w.Table} {
+				if name != "" {
+					if _, seen := tableSet[name]; !seen {
+						tableSet[name] = struct{}{}
+						tables = append(tables, name)
+					}
+				}
+			}
+		}
+		unsubscribe = reg.Register(tables, params.ScopeID, handleNotice)
+	} else {
+		unsubscribe = hub.Subscribe(handleNotice)
+	}
 	defer unsubscribe()
 
 	unregisterClose := hub.OnClose(func() {
@@ -872,7 +1204,214 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 	activeReq := r
 	var lastRunAt time.Time
 
-	execute := func(isInitial bool) bool {
+	visibleRows := make(map[string]string)
+	visibleOrder := make([]string, 0, 64)
+	maxTracked := max(DefaultMaxTrackedVisibleIDs, maxBackfillRows*4)
+
+	recordVisible := func(id, hash string) {
+		if _, exists := visibleRows[id]; !exists {
+			if len(visibleRows) >= maxTracked && len(visibleOrder) > 0 {
+				oldest := visibleOrder[0]
+				visibleOrder = visibleOrder[1:]
+				delete(visibleRows, oldest)
+			}
+			visibleOrder = append(visibleOrder, id)
+		}
+		visibleRows[id] = hash
+	}
+
+	nextDeltaCursor := func(candidate string) string {
+		seq++
+		if candidate != "" && candidate > currentCursor {
+			currentCursor = candidate
+			return currentCursor
+		}
+		if currentCursor == "" {
+			currentCursor = fmt.Sprintf("%d|%d", now().UnixMilli(), seq)
+		} else if candidate != "" {
+			currentCursor = candidate
+		}
+		return currentCursor
+	}
+
+	executeDelta := func(isBackfill bool) bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		if !isBackfill && params.RecheckAuth != nil {
+			refreshed, errEv := params.RecheckAuth(activeReq)
+			if ctx.Err() != nil {
+				return false
+			}
+			if errEv != nil {
+				payload, _ := json.Marshal(Frame{
+					Type:    "closed",
+					SubID:   subID,
+					Code:    errEv.Code,
+					Status:  errEv.Status,
+					Message: errEv.Message,
+				})
+				writeFrame("closed", string(payload), "")
+				return false
+			}
+			if refreshed != nil {
+				activeReq = refreshed
+				callerMu.Lock()
+				currentCaller = CallerFromRequest(refreshed)
+				callerMu.Unlock()
+			}
+		}
+
+		resumeFrom := ""
+		if isBackfill {
+			resumeFrom = currentCursor
+		}
+		if isBackfill && resumeFrom != "" {
+			expired := false
+			if params.IsCursorExpired != nil {
+				expired = params.IsCursorExpired(resumeFrom)
+			} else if cfg.RetentionWindow > 0 {
+				expired = IsDeltaCursorExpired(resumeFrom, cfg.RetentionWindow, now())
+			}
+			if expired {
+				payload, _ := json.Marshal(Frame{
+					Type:   "reset",
+					SubID:  subID,
+					Reason: "cursor_expired",
+				})
+				if !writeFrame("reset", string(payload), "") {
+					return false
+				}
+				clear(visibleRows)
+				visibleOrder = visibleOrder[:0]
+				currentCursor = ""
+				resumeFrom = ""
+			}
+		}
+
+		res, err := params.Run(activeReq.Context(), activeReq)
+		if ctx.Err() != nil {
+			return false
+		}
+		if err != nil {
+			ev := mapErr(err)
+			// Single-row delta read returning 404 after being visible emits gone (#927).
+			if !isBackfill && ev.Status == http.StatusNotFound && len(visibleRows) > 0 {
+				for prevID := range visibleRows {
+					delete(visibleRows, prevID)
+					goneCursor := nextDeltaCursor("")
+					payload, _ := json.Marshal(map[string]string{
+						"subId":  subID,
+						"cursor": goneCursor,
+						"id":     prevID,
+					})
+					if !writeFrame("gone", string(payload), goneCursor) {
+						return false
+					}
+				}
+				visibleOrder = visibleOrder[:0]
+				lastRunAt = now()
+				return true
+			}
+			payload, _ := json.Marshal(Frame{
+				Type:    "closed",
+				SubID:   subID,
+				Code:    ev.Code,
+				Status:  ev.Status,
+				Message: ev.Message,
+			})
+			writeFrame("closed", string(payload), "")
+			return false
+		}
+
+		limit := 0
+		if isBackfill {
+			limit = maxBackfillRows
+		}
+		items, err := ExtractDeltaItems(res, cursorField, limit)
+		if err != nil {
+			payload, _ := json.Marshal(Frame{
+				Type:    "closed",
+				SubID:   subID,
+				Code:    "internal_error",
+				Status:  http.StatusInternalServerError,
+				Message: "An unexpected error occurred",
+			})
+			writeFrame("closed", string(payload), "")
+			return false
+		}
+
+		presentIDs := make(map[string]struct{}, len(items))
+		watermark := currentCursor
+		for _, item := range items {
+			presentIDs[item.ID] = struct{}{}
+			if item.Cursor > watermark {
+				watermark = item.Cursor
+			}
+			prevHash, existed := visibleRows[item.ID]
+			recordVisible(item.ID, item.Hash)
+			if isBackfill {
+				if resumeFrom != "" && CompareDeltaCursors(item.Cursor, resumeFrom) <= 0 {
+					continue
+				}
+				payload, _ := json.Marshal(map[string]any{
+					"subId":  subID,
+					"cursor": item.Cursor,
+					"data":   item.Data,
+				})
+				if !writeFrame("item", string(payload), item.Cursor) {
+					return false
+				}
+			} else if !existed || prevHash != item.Hash {
+				payload, _ := json.Marshal(map[string]any{
+					"subId":  subID,
+					"cursor": item.Cursor,
+					"data":   item.Data,
+				})
+				if !writeFrame("item", string(payload), item.Cursor) {
+					return false
+				}
+			}
+		}
+
+		if !isBackfill {
+			// Emit minimal `gone` frames with ZERO row fields for disappeared/revoked IDs (#927).
+			for prevID := range visibleRows {
+				if _, stillVisible := presentIDs[prevID]; !stillVisible {
+					delete(visibleRows, prevID)
+					goneCursor := nextDeltaCursor(watermark)
+					payload, _ := json.Marshal(map[string]string{
+						"subId":  subID,
+						"cursor": goneCursor,
+						"id":     prevID,
+					})
+					if !writeFrame("gone", string(payload), goneCursor) {
+						return false
+					}
+				}
+			}
+		}
+
+		if watermark != "" {
+			currentCursor = watermark
+		}
+		if isBackfill {
+			if currentCursor == "" {
+				currentCursor = fmt.Sprintf("%d|0", now().UnixMilli())
+			}
+			payload, _ := json.Marshal(map[string]string{
+				"subId":  subID,
+				"cursor": currentCursor,
+			})
+			if !writeFrame("eose", string(payload), currentCursor) {
+				return false
+			}
+		}
+		lastRunAt = now()
+		return true
+	}
+
+	executeSnapshot := func(isInitial bool) bool {
 		if ctx.Err() != nil {
 			return false
 		}
@@ -928,8 +1467,28 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 		return true
 	}
 
+	execute := func(isInitial bool) bool {
+		if isDelta {
+			return executeDelta(isInitial)
+		}
+		return executeSnapshot(isInitial)
+	}
+
+	// Step 3: Execute backfill AFTER listener registration (#927).
 	if !execute(true) {
 		return
+	}
+
+	// Step 4: Drain notices buffered during backfill before entering live loop (#927).
+	bufMu.Lock()
+	hadBuffered := bufferedPending
+	bufferedPending = false
+	buffering = false
+	bufMu.Unlock()
+	if hadBuffered {
+		if !execute(false) {
+			return
+		}
 	}
 
 	var debounceTimer *time.Timer
@@ -948,15 +1507,27 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 	}
 	defer stopDebounce()
 
+	writeCloseFrame := func(code string) {
+		if isDelta {
+			payload, _ := json.Marshal(map[string]string{
+				"subId": subID,
+				"code":  code,
+			})
+			writeFrame("closed", string(payload), "")
+			return
+		}
+		writeFrame("reconnect", "{}", "")
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-closeCh:
-			writeFrame("reconnect", "{}", "")
+			writeCloseFrame("server_draining")
 			return
 		case <-lifetimeTimer.C:
-			writeFrame("reconnect", "{}", "")
+			writeCloseFrame("max_lifetime")
 			return
 		case <-wakeCh:
 			if minInterval == 0 {
@@ -966,7 +1537,9 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 				continue
 			}
 			elapsed := now().Sub(lastRunAt)
-			if elapsed >= minInterval {
+			remaining := minInterval - elapsed
+			// Guard against zero-delay / clock-skew edge cases (#927).
+			if remaining <= 0 {
 				stopDebounce()
 				if !execute(false) {
 					return
@@ -974,7 +1547,7 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 				continue
 			}
 			if debounceTimer == nil {
-				debounceTimer = time.NewTimer(minInterval - elapsed)
+				debounceTimer = time.NewTimer(remaining)
 				debounceCh = debounceTimer.C
 			}
 		case <-debounceCh:

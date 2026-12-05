@@ -52,6 +52,7 @@ func importsTypes(schema *ir.Schema, imp ir.Import, dep *ir.Schema) bool {
 		for name := range dep.Types {
 			symbols = append(symbols, name)
 		}
+		sort.Strings(symbols)
 	}
 	for _, symbol := range symbols {
 		if schema.Enums[symbol] != nil || schema.Unions[symbol] != nil || schema.Types[symbol] != nil {
@@ -97,7 +98,7 @@ func LocalSchemaSymbols(schema *ir.Schema) map[string]struct{} {
 }
 
 // ImportSymbols returns the symbols a schema imports from a dependency, in
-// no particular order: a DB dependency contributes the symbols the import
+// sorted order: a DB dependency contributes the symbols the import
 // names, any other kind those and its whole catalog.
 func ImportSymbols(imp ir.Import, depSchema *ir.Schema) []string {
 	if depSchema.Kind == ir.SchemaKindDB {
@@ -120,5 +121,6 @@ func ImportSymbols(imp ir.Import, depSchema *ir.Schema) []string {
 	for symbol := range symbolSet {
 		symbols = append(symbols, symbol)
 	}
+	sort.Strings(symbols)
 	return symbols
 }

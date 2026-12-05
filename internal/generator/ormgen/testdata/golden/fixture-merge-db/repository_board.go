@@ -120,6 +120,14 @@ func (r *BoardRepository) GetOne(ctx context.Context, id types.IdentityUUID, opt
 		if opts.Fields.Title {
 			fieldStrings = append(fieldStrings, "title")
 		}
+		// hasMany hydration needs the parent primary key for child mapping.
+		hasManyRequested := false
+		if opts.Fields.LabelsNested != nil {
+			hasManyRequested = true
+		}
+		if hasManyRequested && !containsString(fieldStrings, "id") {
+			fieldStrings = append(fieldStrings, "id")
+		}
 		// Validate fields
 		if err := validateFields(fieldStrings, BoardAllowedFields); err != nil {
 			return nil, err
@@ -195,6 +203,11 @@ func (r *BoardRepository) GetOne(ctx context.Context, id types.IdentityUUID, opt
 	}
 
 	// Hydrate relationship foreign keys into nested objects from typed field selections.
+	if opts != nil {
+		if err := r.hydrateHasMany(ctx, []*types.Board{result}, opts.Fields); err != nil {
+			return nil, err
+		}
+	}
 
 	return result, nil
 }
@@ -308,6 +321,14 @@ func (r *BoardRepository) FindOne(ctx context.Context, filter *BoardFilter, opts
 		if opts.Fields.Title {
 			fieldStrings = append(fieldStrings, "title")
 		}
+		// hasMany hydration needs the parent primary key for child mapping.
+		hasManyRequested := false
+		if opts.Fields.LabelsNested != nil {
+			hasManyRequested = true
+		}
+		if hasManyRequested && !containsString(fieldStrings, "id") {
+			fieldStrings = append(fieldStrings, "id")
+		}
 		// Validate fields
 		if err := validateFields(fieldStrings, BoardAllowedFields); err != nil {
 			return nil, err
@@ -396,6 +417,9 @@ func (r *BoardRepository) FindOne(ctx context.Context, filter *BoardFilter, opts
 	}
 
 	// Hydrate relationship foreign keys into nested objects from typed field selections.
+	if err := r.hydrateHasMany(ctx, []*types.Board{result}, opts.Fields); err != nil {
+		return nil, err
+	}
 
 	return result, nil
 }
@@ -492,6 +516,14 @@ func boardFieldStrings(fields BoardFields) []string {
 	if fields.Title {
 		fieldStrings = append(fieldStrings, "title")
 	}
+	// hasMany hydration needs the parent primary key for child mapping.
+	hasManyRequested := false
+	if fields.LabelsNested != nil {
+		hasManyRequested = true
+	}
+	if hasManyRequested && !containsString(fieldStrings, "id") {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	return fieldStrings
 }
 
@@ -556,8 +588,143 @@ func (r *BoardRepository) findRows(ctx context.Context, method, query string, ar
 	}
 
 	// Batch hydrate relationships (outside the row loop for efficiency)
+	if err := r.hydrateHasMany(ctx, results, fields); err != nil {
+		return nil, err
+	}
 
 	return results, nil
+}
+
+// hydrateHasMany loads the @hasMany and @manyToMany relations fields selects
+// into results: for @hasMany, one read of the target's rows whose relation back
+// to this table, the one sqlutil.ToMany names (D90), points at any of results,
+// grouped by that relation's key; for @manyToMany (D107), one read of the join
+// table's pairs (bounded by sqlutil.ManyLimit, filtering out soft-deleted
+// targets) followed by one read of the target rows, grouped by owner key. A
+// result with no related rows gets an empty list, as the TypeScript
+// repositories' include gives it. GetOne, FindOne and findRows load the
+// relations through it.
+func (r *BoardRepository) hydrateHasMany(ctx context.Context, results []*types.Board, fields BoardFields) error {
+	if fields.LabelsNested != nil {
+		childFields := *fields.LabelsNested
+		if childFields.IsZero() {
+			childFields = LabelFields{Id: true}
+		}
+		// The target key indexes the fetched rows for pair mapping.
+		childFields.Id = true
+
+		parentIDSet := make(map[types.IdentityUUID]bool, len(results))
+		parentIDs := make([]types.IdentityUUID, 0, len(results))
+		for _, result := range results {
+			if result == nil {
+				continue
+			}
+			if resultID, ok := boardUUIDValue(result.Id); ok && !parentIDSet[resultID] {
+				parentIDSet[resultID] = true
+				parentIDs = append(parentIDs, resultID)
+			}
+		}
+		childrenByParentID := make(map[types.IdentityUUID][]types.Label, len(parentIDs))
+		if len(parentIDs) > 0 {
+			var repo *LabelRepository
+			if r.tx != nil {
+				txDB := r.txDB
+				if txDB == nil {
+					txDB = r.db
+				}
+				repo = &LabelRepository{tx: r.tx, txDB: txDB}
+			} else if r.db != nil {
+				repo = r.db.Label
+			} else if r.txDB != nil {
+				repo = r.txDB.Label
+			} else {
+				return fmt.Errorf("no database connection available for labels hydration")
+			}
+
+			if hydrationCtx, allowed := enterRelationHydration(ctx, "Board", "labels", "Label", false); allowed {
+				placeholders := make([]string, len(parentIDs))
+				joinArgs := make([]any, 0, len(parentIDs)+1)
+				for idx, pid := range parentIDs {
+					joinArgs = append(joinArgs, pid.ToUUID())
+					placeholders[idx] = fmt.Sprintf("$%d", len(joinArgs))
+				}
+				extra := ""
+				pairsQuery := fmt.Sprintf(`SELECT board_label.board_id, board_label.label_id FROM board_label INNER JOIN label ON label.id = board_label.label_id WHERE board_label.board_id IN (%s) AND label.deleted_at IS NULL%s ORDER BY board_label.board_id, board_label.label_id LIMIT 1000000`, strings.Join(placeholders, ", "), extra)
+				var pairRows pgx.Rows
+				var err error
+				if r.tx != nil {
+					pairRows, err = r.tx.Query(hydrationCtx, pairsQuery, joinArgs...)
+				} else if r.db != nil {
+					pairRows, err = r.db.pool.Query(hydrationCtx, pairsQuery, joinArgs...)
+				} else if r.txDB != nil {
+					pairRows, err = r.txDB.pool.Query(hydrationCtx, pairsQuery, joinArgs...)
+				}
+				if err != nil {
+					return fmt.Errorf("failed to fetch labels join rows: %w", err)
+				}
+				type joinPair struct {
+					ownerID  types.IdentityUUID
+					targetID types.IdentityUUID
+				}
+				var pairs []joinPair
+				targetIDSet := make(map[types.IdentityUUID]bool)
+				var targetIDs []types.IdentityUUID
+				for pairRows.Next() {
+					var p joinPair
+					if err := pairRows.Scan(&p.ownerID, &p.targetID); err != nil {
+						pairRows.Close()
+						return fmt.Errorf("failed to scan labels join row: %w", err)
+					}
+					pairs = append(pairs, p)
+					if !targetIDSet[p.targetID] {
+						targetIDSet[p.targetID] = true
+						targetIDs = append(targetIDs, p.targetID)
+					}
+				}
+				pairErr := pairRows.Err()
+				pairRows.Close()
+				if pairErr != nil {
+					return fmt.Errorf("failed to iterate labels join rows: %w", pairErr)
+				}
+				if len(targetIDs) > 0 {
+					children, err := repo.findRelated(hydrationCtx, &LabelFilter{Id: &UUIDFilter{In: targetIDs}}, &LabelFindOptions{
+						Fields: childFields,
+						Limit:  len(targetIDs),
+					})
+					if err != nil {
+						return fmt.Errorf("failed to fetch labels: %w", err)
+					}
+					childByID := make(map[types.IdentityUUID]*types.Label, len(children))
+					for _, child := range children {
+						if child == nil {
+							continue
+						}
+						if childID, ok := labelUUIDValue(child.Id); ok {
+							childByID[childID] = child
+						}
+					}
+					for _, p := range pairs {
+						if child, ok := childByID[p.targetID]; ok {
+							childrenByParentID[p.ownerID] = append(childrenByParentID[p.ownerID], *child)
+						}
+					}
+				}
+			}
+		}
+		for _, result := range results {
+			if result == nil {
+				continue
+			}
+			if resultID, ok := boardUUIDValue(result.Id); ok {
+				related := childrenByParentID[resultID]
+				if related == nil {
+					related = []types.Label{}
+				}
+				result.Labels = related
+			}
+		}
+	}
+	return nil
 }
 
 // FindPage reads a page of the Board rows filter finds (D60, amended), in

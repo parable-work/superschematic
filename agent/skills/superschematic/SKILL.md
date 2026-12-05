@@ -307,6 +307,20 @@ path for when the store is unavailable.
   `@accessLog` records each reveal (D156). These hold on TypeScript
   servers and Postgres only, for now (docs:
   `guides/api-routes/#per-record-access`).
+- **Live feeds are declared on the `GET` route and its DB tables.** Add
+  `@notifyChanges` on watched DB tables and `@subscribable({ mode?,
+  cursorField?, maxBackfillRows?, retentionWindowSeconds? })` on any `GET`
+  operation (#696, #927). Default `mode: "snapshot"` streams deduplicated
+  views; `mode: "delta"` requires a monotonic `cursorField` and runs an
+  overlap-safe 4-step Buffering -> Backfill + `eose` -> Drain (`item`/`gone`
+  with zero row fields on `@audience`/grant revocation) -> Live sequence. Set
+  `outputs.api.subscriptions` in `schema.config.ts` (`sse`,
+  `multiplexWebSocket`, `maxSubsPerConnection`, `drainJitterMs`,
+  `singleflightAuthCacheMs`) to enable single-socket WebSocket multiplexing,
+  jittered `SIGTERM` drain closes, and singleflight auth coalescing. All four
+  SDKs generate cursor-resuming `subscribe*` iterators with full-jitter
+  backoff and a `SubscriptionClient` when `multiplexWebSocket` is configured
+  (docs: `guides/subscriptions/`).
 - **Retries, per-caller budgets and old clients are declared.** A write a
   client may send twice takes `@idempotent({ ttl? })` and a table
   `IdempotencyKey implements IdempotencyKeys` in its database (D140; Go,

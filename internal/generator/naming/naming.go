@@ -22,6 +22,7 @@ package naming
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -364,19 +365,26 @@ var taskSectionNameRE = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 // check refuses a section whose name is no section name, that gives
 // neither schema, or whose schema is no path under the schemas root.
 func (c TasksConfig) check() error {
-	for name, section := range c.Sections {
+	for _, name := range slices.Sorted(maps.Keys(c.Sections)) {
+		section := c.Sections[name]
 		if !taskSectionNameRE.MatchString(name) {
 			return fmt.Errorf("[tasks.sections.%s]: a section's name is lowercase words joined by hyphens", name)
 		}
 		if section.File == "" && section.Task == "" {
 			return fmt.Errorf("[tasks.sections.%s] names neither file nor task, the JSON Schemas of its two parts, so the section holds nothing", name)
 		}
-		for key, rel := range map[string]string{"file": section.File, "task": section.Task} {
-			if rel == "" {
+		for _, part := range []struct {
+			key string
+			rel string
+		}{
+			{"file", section.File},
+			{"task", section.Task},
+		} {
+			if part.rel == "" {
 				continue
 			}
-			if isAbsPath(rel) || strings.Contains(rel, `\`) || filepath.ToSlash(filepath.Clean(rel)) != rel || rel == ".." || strings.HasPrefix(rel, "../") {
-				return fmt.Errorf("[tasks.sections.%s] %s is %q: it is a JSON Schema file's path under the schemas root, slash-separated", name, key, rel)
+			if isAbsPath(part.rel) || strings.Contains(part.rel, `\`) || filepath.ToSlash(filepath.Clean(part.rel)) != part.rel || part.rel == ".." || strings.HasPrefix(part.rel, "../") {
+				return fmt.Errorf("[tasks.sections.%s] %s is %q: it is a JSON Schema file's path under the schemas root, slash-separated", name, part.key, part.rel)
 			}
 		}
 	}
@@ -385,16 +393,23 @@ func (c TasksConfig) check() error {
 
 // load reads each section's schema files from dir, the schemas root.
 func (c *TasksConfig) load(dir string) error {
-	for name, section := range c.Sections {
-		for key, rel := range map[string]string{"file": section.File, "task": section.Task} {
-			if rel == "" {
+	for _, name := range slices.Sorted(maps.Keys(c.Sections)) {
+		section := c.Sections[name]
+		for _, part := range []struct {
+			key string
+			rel string
+		}{
+			{"file", section.File},
+			{"task", section.Task},
+		} {
+			if part.rel == "" {
 				continue
 			}
-			data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(rel)))
+			data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(part.rel)))
 			if err != nil {
-				return fmt.Errorf("[tasks.sections.%s] %s: %w", name, key, err)
+				return fmt.Errorf("[tasks.sections.%s] %s: %w", name, part.key, err)
 			}
-			if key == "file" {
+			if part.key == "file" {
 				section.fileSchema = data
 			} else {
 				section.taskSchema = data

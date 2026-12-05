@@ -173,6 +173,15 @@ export function applyTaskChangeDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a TaskChange with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeTaskChangeScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a TaskChange from JSON wire format into runtime types
  */
 

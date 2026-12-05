@@ -175,7 +175,7 @@ func (db *SQLiteDatabase) withinCommitting(ctx context.Context, commit *txCommit
 	}()
 	if err := fn(tx); err != nil {
 		if rbErr := tx.Rollback(); rbErr != nil {
-			return fmt.Errorf("failed to rollback transaction: %w (original error: %v)", rbErr, err)
+			return rollbackErrorWithContextCause(rbErr, err)
 		}
 		return err
 	}

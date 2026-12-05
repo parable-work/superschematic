@@ -225,6 +225,68 @@ func TestReactionsChecks(t *testing.T) {
 		{"a then.transition the target has not", func(_, _, task map[string]any) {
 			reactionsRules(task, []any{rule(changes("title"), linkTo("project", "archived"))})
 		}, `type Task: behavior Reactions config: rule 1: then.transition "archived" is not a state of Project's Workflow (active, done)`},
+		{"when.enters names no state of Workflow", func(_, _, task map[string]any) {
+			reactionsRules(task, []any{rule(enters("archived"), moveTo("done"))})
+		}, `type Task: behavior Reactions config: rule 1: when.enters "archived" is not a state of the type's Workflow (todo, done)`},
+		{"when.changes.to on Workflow names no state", func(_, _, task map[string]any) {
+			reactionsRules(task, []any{rule(map[string]any{"changes": map[string]any{"field": "status", "to": "archived"}}, moveTo("done"))})
+		}, `type Task: behavior Reactions config: rule 1: when.changes.to "archived" is not a state of the type's Workflow (todo, done)`},
+		{"when.changes.to on Workflow holds a non-string", func(_, _, task map[string]any) {
+			reactionsRules(task, []any{rule(map[string]any{"changes": map[string]any{"field": "status", "to": 42}}, moveTo("done"))})
+		}, `type Task: behavior Reactions config: rule 1: when.changes.to 42 is not a state of the type's Workflow (todo, done)`},
+		{"when.changes.to on Workflow holds null", func(_, _, task map[string]any) {
+			reactionsRules(task, []any{rule(map[string]any{"changes": map[string]any{"field": "status", "to": nil}}, moveTo("done"))})
+		}, `type Task: behavior Reactions config: rule 1: when.changes.to null is not a state of the type's Workflow (todo, done)`},
+		{"when.changes.from on Workflow names no state", func(_, _, task map[string]any) {
+			reactionsRules(task, []any{rule(map[string]any{"changes": map[string]any{"field": "status", "from": "archived"}}, moveTo("done"))})
+		}, `type Task: behavior Reactions config: rule 1: when.changes.from "archived" is not a state of the type's Workflow (todo, done)`},
+		{"when.changes.from on Workflow holds a non-string", func(_, _, task map[string]any) {
+			reactionsRules(task, []any{rule(map[string]any{"changes": map[string]any{"field": "status", "from": true}}, moveTo("done"))})
+		}, `type Task: behavior Reactions config: rule 1: when.changes.from true is not a state of the type's Workflow (todo, done)`},
+		{"when.changes.to on a second Workflow names no state", func(_, _, task map[string]any) {
+			secondWorkflow(task)
+			reactionsRules(task, []any{rule(map[string]any{"changes": map[string]any{"field": "phase", "to": "c"}}, moveTo("done"))}, "status", "status")
+		}, `type Task: behavior Reactions config: rule 1: when.changes.to "c" is not a state of the type's Workflow (a, b)`},
+		{"then.transition on own Workflow names no state", func(_, _, task map[string]any) {
+			reactionsRules(task, []any{rule(changes("title"), moveTo("archived"))})
+		}, `type Task: behavior Reactions config: rule 1: then.transition "archived" is not a state of the type's Workflow (todo, done)`},
+		{"when.enters has no transition to then.transition", func(_, _, task map[string]any) {
+			reactionsRules(task, []any{rule(enters("done"), moveTo("todo"))})
+		}, "type Task: behavior Reactions config: rule 1: no transition of the type's Workflow leads from done to todo, so the rule could never move the instance"},
+		{"when.changes with to on own Workflow has no transition", func(_, _, task map[string]any) {
+			reactionsRules(task, []any{rule(map[string]any{"changes": map[string]any{"field": "status", "to": "done"}}, moveTo("todo"))})
+		}, "type Task: behavior Reactions config: rule 1: no transition of the type's Workflow leads from done to todo, so the rule could never move the instance"},
+		{"no transition leads to then.transition", func(_, _, task map[string]any) {
+			reactionsRules(task, []any{rule(changes("title"), moveTo("todo"))})
+		}, "type Task: behavior Reactions config: rule 1: no transition of the type's Workflow leads to todo, so the rule could never move the instance"},
+		{"cycle through when.enters", func(_, _, task map[string]any) {
+			task["behaviors"].([]any)[1].(map[string]any)["config"] = map[string]any{
+				"states": []any{"a", "b", "c"},
+				"transitions": []any{
+					map[string]any{"from": "a", "to": "b"},
+					map[string]any{"from": "b", "to": "c"},
+					map[string]any{"from": "c", "to": "a"},
+				},
+			}
+			reactionsRules(task, []any{
+				rule(enters("a"), moveTo("b")),
+				rule(enters("b"), moveTo("c")),
+				rule(enters("c"), moveTo("a")),
+			})
+		}, "type Task: behavior Reactions config: its rules on the instance itself move it round the states a, b, c, a for ever"},
+		{"cycle through when.changes without to on own Workflow", func(_, _, task map[string]any) {
+			task["behaviors"].([]any)[1].(map[string]any)["config"] = map[string]any{
+				"states": []any{"open", "review"},
+				"transitions": []any{
+					map[string]any{"from": "open", "to": "review"},
+					map[string]any{"from": "review", "to": "open"},
+				},
+			}
+			reactionsRules(task, []any{
+				rule(changes("status"), moveTo("review")),
+				rule(enters("review"), moveTo("open")),
+			})
+		}, "type Task: behavior Reactions config: its rules on the instance itself move it round the states open, review, open for ever"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := loadProjects(t, tc.edit)
@@ -232,5 +294,25 @@ func TestReactionsChecks(t *testing.T) {
 				t.Fatalf("LoadService = %v, want an error holding %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestReactionsValidSelfRules(t *testing.T) {
+	_, err := loadProjects(t, func(_, _, task map[string]any) {
+		task["behaviors"].([]any)[1].(map[string]any)["config"] = map[string]any{
+			"states": []any{"draft", "queued", "done"},
+			"transitions": []any{
+				map[string]any{"from": "draft", "to": "queued"},
+				map[string]any{"from": "queued", "to": "done"},
+			},
+			"outcomes": map[string]any{"done": "success"},
+		}
+		reactionsRules(task, []any{
+			rule(map[string]any{"changes": map[string]any{"field": "status", "from": "draft", "to": "queued"}}, map[string]any{"transition": "done"}),
+			rule(map[string]any{"changes": map[string]any{"field": "priority", "to": 1}}, map[string]any{"transition": "queued"}),
+		})
+	})
+	if err != nil {
+		t.Fatalf("valid self-rules rejected: %v", err)
 	}
 }

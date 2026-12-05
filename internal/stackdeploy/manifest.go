@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/parable-work/superschematic/internal/registry"
@@ -148,8 +149,10 @@ func UnmarshalManifest(data []byte) (*Manifest, error) {
 	}
 	// Marshal indents the models and plan documents it embeds; read them
 	// back in their canonical form, which their hashes are over.
-	for _, database := range m.Databases {
-		for _, applied := range database {
+	for _, dbName := range slices.Sorted(maps.Keys(m.Databases)) {
+		database := m.Databases[dbName]
+		for _, appliedName := range slices.Sorted(maps.Keys(database)) {
+			applied := database[appliedName]
 			if err := canonicalize(&applied.Model); err != nil {
 				return nil, fmt.Errorf("deploy manifest: %w", err)
 			}

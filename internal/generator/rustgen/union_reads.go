@@ -179,7 +179,14 @@ pub fn pick_union_member(name: &str, value: &Value) -> Option<usize> {
 // in validators::scalars; a scalar without one is held to its JSON kind.
 // denyUnknown marks object types that carry @denyUnknownFields, which Rust
 // emits with #[serde(deny_unknown_fields)] just like @strictJSON.
-func renderRustReads(model *codegen.ReadModel, scalarFns map[string]string, denyUnknown map[string]bool) string {
+func renderRustReads(model *codegen.ReadModel, scalarFns map[string]string, normScalars map[string]bool, denyUnknown map[string]bool) string {
+	hasNormalizers := false
+	for _, name := range model.ScalarNames() {
+		if normScalars[name] && scalarFns[name] != "" {
+			hasNormalizers = true
+			break
+		}
+	}
 	var b strings.Builder
 	b.WriteString("\n/// The object types the unions reach, as the structural predicate reads them.\n")
 	b.WriteString("static READ_TYPES: &[ReadType] = &[\n")
@@ -188,7 +195,7 @@ func renderRustReads(model *codegen.ReadModel, scalarFns map[string]string, deny
 		b.WriteString("    ReadType {\n        name: " + strconv.Quote(t.Name) + ",\n        strict: " + strconv.FormatBool(strict) + ",\n        fields: &[\n")
 		for _, f := range t.Fields {
 			b.WriteString("            ReadField { name: " + strconv.Quote(f.Name) + ", required: " + strconv.FormatBool(f.Required) +
-				", depth: " + strconv.Itoa(f.Depth) + ", is_map: " + strconv.FormatBool(f.Map) + ", kind: " + rustReadKind(f, scalarFns) + " },\n")
+				", depth: " + strconv.Itoa(f.Depth) + ", is_map: " + strconv.FormatBool(f.Map) + ", kind: " + rustReadKind(f, scalarFns, normScalars, hasNormalizers) + " },\n")
 		}
 		b.WriteString("        ],\n    },\n")
 	}
@@ -210,12 +217,27 @@ func renderRustReads(model *codegen.ReadModel, scalarFns map[string]string, deny
 		b.WriteString("        ],\n    },\n")
 	}
 	b.WriteString("];\n")
-	b.WriteString(rustReadInterpreter)
+	interpreter := rustReadInterpreter
+	if hasNormalizers {
+		interpreter = strings.Replace(
+			interpreter,
+			"Scalar(&'static str, Option<fn(Option<&Value>) -> rt::ScalarResult>),",
+			"Scalar(&'static str, Option<fn(Option<&Value>) -> rt::ScalarResult>, Option<&'static str>),",
+			1,
+		)
+		interpreter = strings.Replace(
+			interpreter,
+			"        ReadKind::Scalar(json, check) => match check {\n            Some(check) => check(Some(value)).is_ok(),\n            None => reads_json(json, value),\n        },",
+			"        ReadKind::Scalar(json, check, normalize) => match check {\n            Some(check) => match normalize {\n                Some(canonical) if value.is_string() => {\n                    let mut normalized = value.clone();\n                    scalars::core_normalize(canonical, &mut normalized);\n                    check(Some(&normalized)).is_ok()\n                }\n                _ => check(Some(value)).is_ok(),\n            },\n            None => reads_json(json, value),\n        },",
+			1,
+		)
+	}
+	b.WriteString(interpreter)
 	return b.String()
 }
 
 // rustReadKind writes a field's ReadKind.
-func rustReadKind(f codegen.ReadField, scalarFns map[string]string) string {
+func rustReadKind(f codegen.ReadField, scalarFns map[string]string, normScalars map[string]bool, hasNormalizers bool) string {
 	switch f.Kind {
 	case codegen.ReadString:
 		return "ReadKind::String"
@@ -229,6 +251,13 @@ func rustReadKind(f codegen.ReadField, scalarFns map[string]string) string {
 		check := "None"
 		if fn := scalarFns[f.Scalar]; fn != "" {
 			check = "Some(" + fn + ")"
+		}
+		if hasNormalizers {
+			norm := "None"
+			if normScalars[f.Scalar] && scalarFns[f.Scalar] != "" {
+				norm = "Some(" + strconv.Quote(f.Scalar) + ")"
+			}
+			return "ReadKind::Scalar(" + strconv.Quote(f.ScalarJSON) + ", " + check + ", " + norm + ")"
 		}
 		return "ReadKind::Scalar(" + strconv.Quote(f.ScalarJSON) + ", " + check + ")"
 	case codegen.ReadObject:

@@ -632,6 +632,20 @@ func mapFromYAMLValue(data []byte) (map[string]any, error) {
 	return result, nil
 }
 
+// normalizeScalarValue rewrites a decoded string-backed scalar value to its
+// canonical form via the scalar library, leaving the input unchanged when
+// normalization fails so Validate reports the error.
+func normalizeScalarValue[T ~string](canonical string, value T) T {
+	if value == "" {
+		return value
+	}
+	normalized, err := scalars.Normalize(canonical, string(value))
+	if err != nil {
+		return value
+	}
+	return T(normalized)
+}
+
 // durationDecode is what a type's UnmarshalJSON found in the text of its
 // duration fields (Temporal.Duration) that their Go values cannot show, by
 // JSON key: a text the scalar's rules refuse keeps the value Go's own
@@ -1472,6 +1486,11 @@ func (t *CustomParseScalars) UnmarshalJSON(data []byte) error {
 	if err := decodeDurationField(&t.durations, "temporalDuration", aux.TemporalDuration, &t.TemporalDuration, checkTemporalDurationText); err != nil {
 		return err
 	}
+
+	// Normalize decoded string-backed scalars with a custom normalize step.
+	t.FileMediaType = normalizeScalarValue("File.MediaType", t.FileMediaType)
+	t.TemporalLocalDateTime = normalizeScalarValue("Temporal.LocalDateTime", t.TemporalLocalDateTime)
+	t.TemporalPeriod = normalizeScalarValue("Temporal.Period", t.TemporalPeriod)
 
 	// Check each JSON-object scalar value's own JSON with superscalar, which
 	// sees what encoding/json drops, and note a required struct value the

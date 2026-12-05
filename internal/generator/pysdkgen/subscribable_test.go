@@ -248,3 +248,46 @@ finally:
     server.shutdown()
     server.server_close()
 `
+
+func TestPythonSDKMultiplexAndDeltaGeneration(t *testing.T) {
+	schema := subscribablePyOrderSchema()
+	apiOutput, err := apigen.Generate(schema, apigen.Options{
+		Provider:   sessionauth.Provider{},
+		SchemaName: "shop-api",
+		Clock:      nestedArraysClock,
+		Subscriptions: &apigen.SubscriptionsConfig{
+			SSE:                  true,
+			MultiplexWebSocket:   "/api/subscriptions",
+			MaxSubsPerConnection: 20,
+		},
+	})
+	if err != nil {
+		t.Fatalf("apigen.Generate: %v", err)
+	}
+	sdkOutput, err := Generate(apiOutput, "", "", nestedArraysClock)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	dir := filepath.Join(t.TempDir(), "sdk")
+	if err := WriteSDK(sdkOutput, dir); err != nil {
+		t.Fatalf("WriteSDK: %v", err)
+	}
+	clientBytes, err := os.ReadFile(filepath.Join(dir, sdkOutput.PackageName, "client.py"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(clientBytes)
+	for _, want := range []string{
+		"class SubscriptionClient:",
+		"class SubscriptionGoneEvent:",
+		"class SubscriptionEoseEvent:",
+		"class SubscriptionResetEvent:",
+		"class SubscriptionClosedEvent:",
+		"max_consecutive_failures",
+		`path: str = "/api/subscriptions"`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Errorf("client.py missing %q", want)
+		}
+	}
+}

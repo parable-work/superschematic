@@ -731,6 +731,42 @@ impl HttpClient {
         *user_refreshed = true;
         self.refresh_token().await
     }
+{{- if .MultiplexWebSocketPath}}
+
+    pub(crate) async fn websocket_endpoint(
+        &self,
+        path: &str,
+    ) -> Result<(reqwest::Url, Vec<(String, String)>), SDKError> {
+        let mut url = self.base_url.clone();
+        let base_path = self.base_url.path().trim_end_matches('/');
+        let endpoint_path = path.strip_prefix('/').unwrap_or(path);
+        url.set_path(&format!("{base_path}/{endpoint_path}"));
+        let mut headers = Vec::new();
+        if let Some(client_version) = &self.client_version {
+            if let Ok(v) = client_version.to_str() {
+                headers.push(("X-Client-Version".to_string(), v.to_string()));
+            }
+        }
+        if let Some(token) = self.resolve_auth_token().await? {
+            if self.auth.auth_header == AUTHORIZATION {
+                headers.push(("Authorization".to_string(), format!("Bearer {token}")));
+            } else {
+                headers.push((self.auth.auth_header.as_str().to_string(), token));
+            }
+        }
+        if let Some(service) = &self.service {
+            let token = (service.token)(false)
+                .await
+                .map_err(|err| SDKError::request(format!("service credential: {err}")))?;
+            if !token.trim().is_empty() {
+                for name in &service.headers {
+                    headers.push((name.as_str().to_string(), format!("Bearer {token}")));
+                }
+            }
+        }
+        Ok((url, headers))
+    }
+{{- end}}
 {{- end}}
 
     pub async fn request_multipart<T>(

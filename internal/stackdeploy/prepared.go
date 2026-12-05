@@ -265,17 +265,20 @@ func ReadPrepared(dir string) (*Prepared, error) {
 		}
 		return nil
 	}
-	for name, c := range p.Contexts {
+	for _, name := range slices.Sorted(maps.Keys(p.Contexts)) {
+		c := p.Contexts[name]
 		if err := check("build context", name, c.Archive, c.Digest); err != nil {
 			return nil, err
 		}
 	}
-	for name, a := range p.Sites {
+	for _, name := range slices.Sorted(maps.Keys(p.Sites)) {
+		a := p.Sites[name]
 		if err := check("files", name, a.Archive, a.Digest); err != nil {
 			return nil, err
 		}
 	}
-	for name, a := range p.Bundles {
+	for _, name := range slices.Sorted(maps.Keys(p.Bundles)) {
+		a := p.Bundles[name]
 		if err := check("bundle", name, a.Archive, a.Digest); err != nil {
 			return nil, err
 		}

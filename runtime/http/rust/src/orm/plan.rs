@@ -471,6 +471,38 @@ impl<'a> Plan<'a> {
         })
     }
 
+    /// Plans a `@manyToMany` join-table pair read for `owner_keys`, appending
+    /// a `tenant_id` predicate when the join table is tenant-scoped (D107).
+    pub(crate) fn join_pairs(
+        &self,
+        join: &super::ManyJoin,
+        target: &Table,
+        owner_keys: &[Value],
+    ) -> Result<Statement, Error> {
+        let mut args = Vec::with_capacity(owner_keys.len() + 1);
+        let mut placeholders = Vec::with_capacity(owner_keys.len());
+        for key in owner_keys {
+            args.push(self.key(key)?);
+            placeholders.push(self.placeholder(args.len())?);
+        }
+        let mut extra = String::new();
+        if join.tenant_scoped {
+            let scoped_table = if self.table.tenant_scoped {
+                self.table
+            } else {
+                target
+            };
+            if let Some(tid) = self.require_tenant_id(scoped_table, false)? {
+                args.push(self.tenant_bound(scoped_table, tid));
+                let ph = self.placeholder(args.len())?;
+                extra = format!(" AND {}.\"tenant_id\" = {ph}", join.table);
+            }
+        }
+        let in_list = placeholders.join(", ");
+        let sql = fill(&join.pairs, &[&in_list, &extra])?;
+        Ok(Statement { sql, args })
+    }
+
     /// One of a merge's statements with its arguments (D147): the key of
     /// the row merged away, the key of the row that stays, and, for one
     /// that takes it, the acting user in the form its column holds, null
@@ -816,19 +848,23 @@ impl<'a> Plan<'a> {
                 continue;
             };
             let source = self.definition.table(&many.target)?;
-            let foreign = source.column(&many.column).ok_or_else(|| {
-                Error::Definition(format!(
-                    "{}'s relation {} reads {}, which {} has no column of",
-                    table.name, many.name, many.column, source.name
-                ))
-            })?;
             let where_ = inner_of(source, through, args)?;
-            conditions.push(format!(
-                "{} IN (SELECT {} FROM {}{where_})",
-                table.key_column().qualified,
-                foreign.qualified,
-                source.table,
-            ));
+            if let Some(join) = &many.join {
+                conditions.push(fill(&join.probe, &[&where_])?);
+            } else {
+                let foreign = source.column(&many.column).ok_or_else(|| {
+                    Error::Definition(format!(
+                        "{}'s relation {} reads {}, which {} has no column of",
+                        table.name, many.name, many.column, source.name
+                    ))
+                })?;
+                conditions.push(format!(
+                    "{} IN (SELECT {} FROM {}{where_})",
+                    table.key_column().qualified,
+                    foreign.qualified,
+                    source.table,
+                ));
+            }
         }
         Ok(conditions)
     }

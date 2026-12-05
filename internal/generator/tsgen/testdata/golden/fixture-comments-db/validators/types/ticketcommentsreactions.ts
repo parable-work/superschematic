@@ -196,6 +196,15 @@ export function applyTicketCommentsReactionsDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a TicketCommentsReactions with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeTicketCommentsReactionsScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a TicketCommentsReactions from JSON wire format into runtime types
  */
 

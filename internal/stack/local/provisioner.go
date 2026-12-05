@@ -1487,7 +1487,8 @@ func (p *Provisioner) runOutputs(req registry.ProvisionRequest, prog *Program) (
 	if err != nil {
 		return nil, err
 	}
-	for id, key := range keys {
+	for _, id := range slices.Sorted(maps.Keys(keys)) {
+		key := keys[id]
 		private, err := json.Marshal(key)
 		if err != nil {
 			return nil, err

@@ -151,9 +151,14 @@ pub fn validate_courier_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_courier)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_courier(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Courier`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_courier` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_courier` decodes.
 pub fn prepare_courier(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -333,9 +338,14 @@ pub fn validate_delivery_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_delivery)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_delivery(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Delivery`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_delivery` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_delivery` decodes.
 pub fn prepare_delivery(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -589,9 +599,14 @@ pub fn validate_depot_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_depot)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_depot(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Depot`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_depot` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_depot` decodes.
 pub fn prepare_depot(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -792,9 +807,14 @@ pub fn validate_parcel_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_parcel)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_parcel(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Parcel`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_parcel` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_parcel` decodes.
 pub fn prepare_parcel(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);

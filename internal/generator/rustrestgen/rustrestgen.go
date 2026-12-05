@@ -748,6 +748,9 @@ type APIOutput struct {
 	// serves them at POST /api/mcp.
 	MCP *MCPInfo
 
+	// Subscriptions carries outputs.api.subscriptions (#927), nil when unset.
+	Subscriptions *apigen.SubscriptionsConfig
+
 	// ScalarParse is how the router reads a filter's dates and decimals by
 	// the scalar core (D106): nil unless a filter has a field of either
 	// kind. The crate then depends on the scalar crate, as one with the
@@ -1074,6 +1077,8 @@ type Options struct {
 	MCPInstructions string
 	// ConformanceTrace is outputs.api.conformanceTrace (#928).
 	ConformanceTrace bool
+	// Subscriptions carries outputs.api.subscriptions (#927), nil when unset.
+	Subscriptions *apigen.SubscriptionsConfig
 }
 
 // Generate produces Rust REST API metadata for a schema. Each mounted
@@ -1412,6 +1417,11 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 	}
 	output.Apps = appsOf(schema)
 	output.ConformanceTrace = opts.ConformanceTrace
+	if opts.Subscriptions != nil {
+		output.Subscriptions = opts.Subscriptions
+	} else {
+		output.Subscriptions = api.Subscriptions
+	}
 	if opts.MCP {
 		if output.MCP, err = mcpInfo(output, api, opts.Clock); err != nil {
 			return nil, err

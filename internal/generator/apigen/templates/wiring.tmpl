@@ -323,7 +323,11 @@ func ProcessPendingFiles(ctx context.Context, deps Deps, wiring Wiring) (filepro
 func Authenticator(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring, inner func(http.Handler) http.Handler) func(http.Handler) http.Handler {
 	mw := authenticator(deps, db, wiring, inner)
 {{- if $w.Teams }}
+{{- if gt $.SubscriptionsSingleflightAuthCacheMs 0 }}
+	mw = session.TeamAuthenticatorWithTTL(db, mw, {{ $.SubscriptionsSingleflightAuthCacheMs }}*time.Millisecond)
+{{- else }}
 	mw = session.TeamAuthenticator(db, mw)
+{{- end }}
 {{- end }}
 {{- if $w.ModerationRestrictionsTable }}
 	mw = moderation.Authenticator(moderation.NewORMRestrictions(db, {{ printf "%q" $w.ModerationRestrictionsTable }}), mw, moderation.AuthenticatorOptions{})

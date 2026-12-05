@@ -2,6 +2,8 @@ package registry
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
@@ -40,7 +42,8 @@ func calendarSourceOf(typeName string, args []any) (ir.CalendarSourceDef, error)
 	if !ok {
 		return source, ArgErrorf(0, "@calendarSource on %s takes an options object: %s", typeName, shape)
 	}
-	for key, raw := range obj {
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
+		raw := obj[key]
 		if key == "occurrences" {
 			flag, ok := raw.(bool)
 			if !ok {

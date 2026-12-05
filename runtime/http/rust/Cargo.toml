@@ -223,6 +223,10 @@ name = "shutdown"
 required-features = ["server"]
 
 [[test]]
+name = "subscribe_overlap"
+required-features = ["server"]
+
+[[test]]
 name = "webhook_jwt"
 required-features = ["server"]
 

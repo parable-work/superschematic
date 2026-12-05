@@ -2,9 +2,11 @@ package envgen
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"text/template"
@@ -532,10 +534,7 @@ func rustEnvConfigOf(output *ConfigOutput) *rustEnvConfig {
 		if len(use.items) == 0 {
 			continue
 		}
-		items := make([]string, 0, len(use.items))
-		for item := range use.items {
-			items = append(items, item)
-		}
+		items := slices.Sorted(maps.Keys(use.items))
 		env.Imports = append(env.Imports, rustutil.UseLine(use.path, items))
 	}
 

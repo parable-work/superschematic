@@ -2,7 +2,9 @@ package tsreader
 
 import (
 	"fmt"
+	"maps"
 	"path"
+	"slices"
 	"strings"
 )
 
@@ -53,11 +55,11 @@ func NewDeclarationProgram(in DeclarationInput) (*DeclarationProgram, error) {
 		return nil, fmt.Errorf("declaration program: no roots")
 	}
 	files := make(map[string]string, len(in.Files)+1)
-	for name, content := range in.Files {
+	for _, name := range slices.Sorted(maps.Keys(in.Files)) {
 		if err := checkDeclarationPath(name); err != nil {
 			return nil, err
 		}
-		files[declarationRoot+"/"+name] = content
+		files[declarationRoot+"/"+name] = in.Files[name]
 	}
 	roots := make([]string, 0, len(in.Roots))
 	for _, root := range in.Roots {

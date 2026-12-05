@@ -26,7 +26,7 @@ const releasedFixture = "fixture-version-graph-db"
 // behavior's operations, and untyped, the repository over JSON objects,
 // which has them all.
 var (
-	repositoryReads  = []string{"find_many", "find_one", "find_page", "get_one"}
+	repositoryReads  = []string{"find_many", "find_one", "find_page", "get_one", "read_many", "read_many_of"}
 	repositoryWrites = []string{
 		"create_many", "create_one", "create_one_with", "delete_one", "hard_delete_one", "merge_into", "operation",
 		"reencrypt", "run_deadline", "table_operation", "untyped", "update_many", "update_one", "upsert_many", "upsert_one", "view",

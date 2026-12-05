@@ -2,8 +2,10 @@ package ir
 
 import (
 	"fmt"
+	"maps"
 	"mime"
 	"net/textproto"
+	"slices"
 	"strings"
 )
 
@@ -13,7 +15,8 @@ func ValidateOperationTransportMetadata(schema *Schema) error {
 		return nil
 	}
 
-	for typeName, def := range schema.Types {
+	for _, typeName := range slices.Sorted(maps.Keys(schema.Types)) {
+		def := schema.Types[typeName]
 		if def == nil {
 			continue
 		}

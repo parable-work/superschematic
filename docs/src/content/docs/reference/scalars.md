@@ -21,12 +21,12 @@ Go / TypeScript / Python / Rust.
 *Normalizes* means the scalar has a canonical form, which superscalar's
 normalize rewrites a value to (trimmed, lowercased, canonicalized):
 `normalize<Scalar>Strict` in a TypeScript types package and
-`Normalize<Scalar>` in Go. The generated Go, TypeScript and Rust
-decoders do not normalize: each checks a value as it was sent against
-the checks in the table, so a scalar whose pattern is its canonical
-form's takes that form alone, as `Design.Color` takes `#FF5733FF` and
-refuses `#FF5733`. The Python models normalize a value before they
-check it. Normalize a value a person typed before sending it.
+`Normalize<Scalar>` in Go. The generated Go, TypeScript, Python and Rust
+decoders normalize string-backed scalars before checking them, leaving
+an unnormalizable value unchanged for validation to report, so
+`Design.Color` takes `#ff8800` and stores `#FF8800FF`. Standalone
+validators (`validate<Type>`, `validate_<type>`) check a value as passed
+without mutating it.
 
 `Generic.Text`, `Generic.Float64` and `Generic.Boolean` name a plain
 text, number and yes-or-no field. A TypeScript schema writes them

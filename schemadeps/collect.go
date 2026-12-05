@@ -3,9 +3,11 @@ package schemadeps
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -54,7 +56,8 @@ func CollectFromDist(distRoot string, producers map[string]string, extra ...Pack
 	ensureSDKTypesEdges(index)
 
 	var orphans []string
-	for _, p := range index {
+	for _, key := range slices.Sorted(maps.Keys(index)) {
+		p := index[key]
 		if producers != nil {
 			service, ok := producers[p.Path]
 			if !ok {
@@ -223,6 +226,7 @@ func tsSchemaDeps(deps map[string]string) []string {
 			out = append(out, m[1])
 		}
 	}
+	sort.Strings(out)
 	return out
 }
 

@@ -123,4 +123,9 @@ type MultipartBody = runtime.MultipartBody
 {{- if .HasSubscribableEndpoints}}
 
 type SubscribeOptions = runtime.SubscribeOptions
+type SubscriptionGoneEvent = runtime.SubscriptionGoneEvent
+type SubscriptionEoseEvent = runtime.SubscriptionEoseEvent
+type SubscriptionResetEvent = runtime.SubscriptionResetEvent
+type SubscriptionClosedEvent = runtime.SubscriptionClosedEvent
+type SubscriptionEvent = runtime.SubscriptionEvent
 {{- end}}

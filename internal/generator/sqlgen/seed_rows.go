@@ -3,6 +3,8 @@ package sqlgen
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -96,7 +98,7 @@ func buildSeedRows(tableTypes []*ir.TypeDef, tables []Table) ([]SeedRow, error) 
 			return nil, fmt.Errorf("@seedRows on %s: no fields identify a seeded row", td.Name)
 		}
 		for i, row := range td.SeedRows.Rows {
-			for field := range row {
+			for _, field := range slices.Sorted(maps.Keys(row)) {
 				if column(field) == nil {
 					return nil, fmt.Errorf("@seedRows on %s: row %d names %s, which has no column of its own", td.Name, i, field)
 				}

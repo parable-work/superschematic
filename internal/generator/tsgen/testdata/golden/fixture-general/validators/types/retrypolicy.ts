@@ -138,6 +138,15 @@ export function applyRetryPolicyDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a RetryPolicy with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeRetryPolicyScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a RetryPolicy from JSON wire format into runtime types
  */
 

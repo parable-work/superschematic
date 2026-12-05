@@ -254,6 +254,89 @@ func TestSubscribeGetOrderLiveSSE(t *testing.T) {
 		t.Fatalf("seenAuths = %v, want refreshed token on 2nd call", seenAuths)
 	}
 }
+
+func TestSubscribeDeltaFramesAndPersistent401(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path == "/api/orders/persistent-401" {
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(` + "`" + `{"status":401,"code":"unauthorized","detail":"revoked"}` + "`" + `))
+			return
+		}
+		if r.URL.Query().Get("cursor") == "" {
+			w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+			w.WriteHeader(http.StatusOK)
+			_, _ = fmt.Fprint(w, "id: c1\nevent: item\ndata: {\"subId\":\"s1\",\"cursor\":\"c1\",\"data\":{\"id\":\"ord-1\",\"status\":\"open\"}}\n\n")
+			_, _ = fmt.Fprint(w, "id: c1\nevent: eose\ndata: {\"subId\":\"s1\",\"cursor\":\"c1\"}\n\n")
+			_, _ = fmt.Fprint(w, "id: c2\nevent: gone\ndata: {\"subId\":\"s1\",\"cursor\":\"c2\",\"id\":\"ord-2\"}\n\n")
+			_, _ = fmt.Fprint(w, "event: closed\ndata: {\"subId\":\"s1\",\"code\":\"server_draining\"}\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, "event: reset\ndata: {\"subId\":\"s1\",\"reason\":\"cursor_expired\"}\n\n")
+	}))
+	defer srv.Close()
+
+	refreshCount := 0
+	client, err := New(SDKConfig{
+		BaseURL: srv.URL,
+		Auth: &AuthConfig{
+			Token: "tok",
+			RefreshToken: func(context.Context) (string, error) {
+				refreshCount++
+				return "still-bad", nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// Persistent 401 must terminate after at most 1 refresh (never infinite loop).
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var authErr *AuthenticationError
+	for _, err := range client.OrdersNamespace.SubscribeGetOrder(ctx, "persistent-401", &SubscribeOptions{RetryDelay: 10 * time.Millisecond}) {
+		if err != nil {
+			errors.As(err, &authErr)
+			break
+		}
+	}
+	if authErr == nil {
+		t.Fatal("expected terminal AuthenticationError on persistent 401")
+	}
+	if refreshCount != 1 {
+		t.Fatalf("refreshCount = %d, want 1", refreshCount)
+	}
+
+	// Delta framing: item, eose, gone, closed(server_draining), reset.
+	ctx2, cancel2 := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel2()
+	var sawEose, sawGone, sawReset, sawClosed bool
+	var got []string
+	for order, err := range client.OrdersNamespace.SubscribeGetOrder(ctx2, "ord-1", &SubscribeOptions{
+		RetryDelay:    10 * time.Millisecond,
+		MaxRetryDelay: 25 * time.Millisecond,
+		OnEose:        func(ev SubscriptionEoseEvent) { sawEose = ev.Cursor == "c1" },
+		OnGone:        func(ev SubscriptionGoneEvent) { sawGone = ev.ID == "ord-2" && ev.Cursor == "c2" },
+		OnClosed:      func(ev SubscriptionClosedEvent) { sawClosed = ev.Code == "server_draining" },
+		OnReset: func(ev SubscriptionResetEvent) {
+			sawReset = ev.Reason == "cursor_expired"
+			cancel2()
+		},
+	}) {
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		got = append(got, order.Status)
+	}
+	if len(got) != 1 || got[0] != "open" || !sawEose || !sawGone || !sawClosed || !sawReset {
+		t.Fatalf("delta frames mismatch: got=%v eose=%v gone=%v closed=%v reset=%v", got, sawEose, sawGone, sawClosed, sawReset)
+	}
+}
 `
 	if err := os.WriteFile(filepath.Join(sdkDir, "subscribe_live_test.go"), []byte(liveTest), 0o600); err != nil {
 		t.Fatal(err)

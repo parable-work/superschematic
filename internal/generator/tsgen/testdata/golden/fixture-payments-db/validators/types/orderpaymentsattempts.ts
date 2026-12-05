@@ -247,6 +247,15 @@ export function applyOrderPaymentsAttemptsDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a OrderPaymentsAttempts with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeOrderPaymentsAttemptsScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a OrderPaymentsAttempts from JSON wire format into runtime types
  */
 

@@ -2,7 +2,9 @@ package sqlmigrate
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -67,7 +69,8 @@ func (d *differ) diffFunctions() {
 // either (D85), when the previous model has it.
 func (d *differ) prevFunction(tf *Function, from map[string]*Function, to map[string]bool) string {
 	names := []string{tf.Name}
-	for prev, name := range d.renames.tableTo {
+	for _, prev := range slices.Sorted(maps.Keys(d.renames.tableTo)) {
+		name := d.renames.tableTo[prev]
 		tt := d.toTables[name]
 		if tt == nil || tt.Origin != tf.Origin || !strings.HasPrefix(tf.Name, name+"_") {
 			continue

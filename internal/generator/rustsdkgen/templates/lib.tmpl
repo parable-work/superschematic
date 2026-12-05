@@ -36,6 +36,12 @@ pub use runtime::{Page, Pager};
 pub use runtime::FileDownload;
 {{- end}}
 {{- if .HasSubscribableEndpoints}}
-pub use subscribe::{SubscribeOptions, SubscriptionStream};
+pub use subscribe::{
+    SubscribeOptions, SubscriptionClosedEvent, SubscriptionEoseEvent, SubscriptionEvent,
+    SubscriptionGoneEvent, SubscriptionResetEvent, SubscriptionStream,
+{{- if .MultiplexWebSocketPath}}
+    MultiplexSubscription, SubscriptionClient, SubscriptionClientOptions,
+{{- end}}
+};
 {{- end}}
 pub use sdk::{{.SDKStructName}};

@@ -82,6 +82,7 @@ export type {
   RowFeatureOperationsOptions,
   ServiceCallersConfig,
   ServiceHandleRef,
+  SubscribableMode,
   SubscribableOptions,
   TableOperationRule,
   TimeoutConfig,

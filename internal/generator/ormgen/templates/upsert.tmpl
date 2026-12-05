@@ -292,7 +292,7 @@ func inHookedTransaction[T any](ctx context.Context, db *Database, tx pgx.Tx, co
 	out, err := fn(own, ownCommit)
 	if err != nil {
 		if rbErr := own.Rollback(ctx); rbErr != nil {
-			return zero, fmt.Errorf("failed to rollback transaction: %w (original error: %v)", rbErr, err)
+			return zero, rollbackErrorWithContextCause(rbErr, err)
 		}
 		return zero, err
 	}

@@ -292,8 +292,14 @@ func resolveSubscribableWatches(schema, db *ir.Schema, queryTablesLock map[strin
 			continue
 		}
 		watch := ir.SubscriptionWatch{
-			Table:    tableName,
-			SQLTable: model.Name,
+			Table:          tableName,
+			SQLTable:       model.Name,
+			AudienceScoped: td.Audience != nil,
+		}
+		if td.Audience != nil && !op.Auth {
+			r.errorf("", "%s: @subscribable watches @audience table %s, which requires per-subscriber visibility filtering and cannot skip authentication", owner, tableName)
+			allValid = false
+			continue
 		}
 		if primaryTableOp != nil && primaryTableOp.Type == tableName {
 			narrowTableOpWatch(&watch, primaryTableOp, td, model)
@@ -302,6 +308,28 @@ func resolveSubscribableWatches(schema, db *ir.Schema, queryTablesLock map[strin
 	}
 	if !allValid || len(watches) == 0 {
 		return nil, false
+	}
+	if cfg.IsDelta() {
+		// Validate that mode: "delta" declares a monotonic cursor field present on
+		// the primary watched table (#927).
+		primaryTable := watches[0].Table
+		if primaryTableOp != nil && primaryTableOp.Type != "" {
+			primaryTable = primaryTableOp.Type
+		}
+		primaryModel := dbTables[primaryTable]
+		col := resolveNotifyByColumn(primaryModel, cfg.CursorField)
+		if col == nil {
+			r.errorf("", "%s: @subscribable mode %q cursorField %q is not a column of watched table %s", owner, ir.SubscribableModeDelta, cfg.CursorField, primaryTable)
+			return nil, false
+		}
+		if col.Secret || col.Encrypted {
+			r.errorf("", "%s: @subscribable mode %q cursorField %q cannot be a secret or encrypted column", owner, ir.SubscribableModeDelta, cfg.CursorField)
+			return nil, false
+		}
+		if col.Class.JSON || col.Class.List || col.IsIDList() || col.Class.BoolLike {
+			r.errorf("", "%s: @subscribable mode %q cursorField %q must be a monotonic orderable scalar column on %s", owner, ir.SubscribableModeDelta, cfg.CursorField, primaryTable)
+			return nil, false
+		}
 	}
 	return watches, true
 }
@@ -332,6 +360,12 @@ func narrowTableOpWatch(watch *ir.SubscriptionWatch, top *ir.TableOperation, td 
 				Param:  parent.Param,
 			})
 		}
+	}
+	// @audience tables must never narrow notices by caller-only `by` columns
+	// because revoking a caller from audienceNamed / effectiveAudience would
+	// otherwise suppress the wakeup needed to emit a `gone` redaction frame (#927).
+	if td != nil && td.Audience != nil {
+		return
 	}
 	// Caller row-rule members are ORed: only narrow by caller when every `by`
 	// member is a direct column present in the notice's `by` object.

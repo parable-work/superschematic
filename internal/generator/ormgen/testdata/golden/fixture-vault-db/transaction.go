@@ -94,7 +94,7 @@ func (db *Database) TransactionWith(ctx context.Context, opts TxOptions, fn func
 	commit := &txCommit{}
 	if err := fn(db.txOf(tx, 0, commit)); err != nil {
 		if rbErr := tx.Rollback(ctx); rbErr != nil {
-			return fmt.Errorf("failed to rollback transaction: %w (original error: %v)", rbErr, err)
+			return rollbackErrorWithContextCause(rbErr, err)
 		}
 		return err
 	}

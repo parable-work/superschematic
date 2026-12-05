@@ -2,6 +2,7 @@ package naming
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -225,7 +226,8 @@ func (c GoAPIConfig) check() error {
 	if c.FileUploadType != "" && !goIdentifierRE.MatchString(c.FileUploadType) {
 		return fmt.Errorf("go_api.file_upload_type %q is not an exported Go identifier", c.FileUploadType)
 	}
-	for from, to := range c.ValidatorNames {
+	for _, from := range slices.Sorted(maps.Keys(c.ValidatorNames)) {
+		to := c.ValidatorNames[from]
 		if !slices.Contains(RouteValidators, from) {
 			return fmt.Errorf("go_api.validator_names renames %q, which no route check names: rename one of %s", from, strings.Join(RouteValidators, ", "))
 		}

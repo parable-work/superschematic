@@ -1,6 +1,8 @@
 package yamlreader
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -99,17 +101,17 @@ func applyComments(root, mapping *yaml.Node, doc *schemafile.Document, documentF
 // singleDefinitionComment returns the definition-level Comment target of a
 // single-definition file.
 func singleDefinitionComment(doc *schemafile.Document) *string {
-	for _, def := range doc.Types {
-		return &def.Comment
+	for _, name := range slices.Sorted(maps.Keys(doc.Types)) {
+		return &doc.Types[name].Comment
 	}
-	for _, def := range doc.Enums {
-		return &def.Comment
+	for _, name := range slices.Sorted(maps.Keys(doc.Enums)) {
+		return &doc.Enums[name].Comment
 	}
-	for _, def := range doc.Unions {
-		return &def.Comment
+	for _, name := range slices.Sorted(maps.Keys(doc.Unions)) {
+		return &doc.Unions[name].Comment
 	}
-	for _, def := range doc.Scalars {
-		return &def.Comment
+	for _, name := range slices.Sorted(maps.Keys(doc.Scalars)) {
+		return &doc.Scalars[name].Comment
 	}
 	if len(doc.OperationSets) == 1 {
 		return &doc.OperationSets[0].Comment

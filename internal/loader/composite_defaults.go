@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -384,7 +386,7 @@ func validateCompositeObject(schema *ir.Schema, externalEnums map[string]*ir.Enu
 			return err
 		}
 	}
-	for name := range fields {
+	for _, name := range slices.Sorted(maps.Keys(fields)) {
 		if _, exists := known[name]; !exists {
 			return fmt.Errorf("%s.%s is not declared by %s", path, name, object.Name)
 		}

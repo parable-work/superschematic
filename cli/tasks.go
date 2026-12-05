@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -438,7 +440,8 @@ type planMatrixEntry struct {
 // family in file, sorted by family name, with members sorted by unit name.
 func writePlanMatrix(w io.Writer, plan *tasks.Plan, file *tasks.File) error {
 	byFamily := make(map[string][]planMatrixEntry, len(file.Families))
-	for name, pt := range plan.Tasks {
+	for _, name := range slices.Sorted(maps.Keys(plan.Tasks)) {
+		pt := plan.Tasks[name]
 		if pt.Family == "" {
 			continue
 		}
@@ -968,7 +971,8 @@ func (r schemaReads) outside(set inttasks.SchemaSet, root inttasks.SchemaRoot) [
 		tracked[p] = true
 	}
 	var out []string
-	for service, how := range r.services {
+	for _, service := range slices.Sorted(maps.Keys(r.services)) {
+		how := r.services[service]
 		if !inSet[service] {
 			out = append(out, fmt.Sprintf("service %s is outside the set (%s)", service, how))
 		}
@@ -977,7 +981,8 @@ func (r schemaReads) outside(set inttasks.SchemaSet, root inttasks.SchemaRoot) [
 	if parent == "." {
 		parent = ""
 	}
-	for rel, how := range r.files {
+	for _, rel := range slices.Sorted(maps.Keys(r.files)) {
+		how := r.files[rel]
 		file := path.Join(parent, filepath.ToSlash(rel))
 		if tracked[file] {
 			continue

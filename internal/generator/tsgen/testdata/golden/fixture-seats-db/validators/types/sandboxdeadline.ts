@@ -172,6 +172,15 @@ export function applySandboxDeadlineDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a SandboxDeadline with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeSandboxDeadlineScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a SandboxDeadline from JSON wire format into runtime types
  */
 

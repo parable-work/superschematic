@@ -274,6 +274,7 @@ type ormDefinition struct {
 	// Postgres, whose JSONB column compares its values itself.
 	JSONClauses  orderedStrings `json:"jsonClauses,omitempty"`
 	DefaultLimit int            `json:"defaultLimit"`
+	ManyLimit    int            `json:"manyLimit,omitempty"`
 	// MaxParameters is the most parameters one statement binds in the
 	// dialect, by which an upsert of many rows batches them (D89):
 	// sqlutil.MaxParameters on Postgres, SQLiteMaxParameters on SQLite.
@@ -447,13 +448,25 @@ func ormMergeOf(plan *sqlutil.MergePlan, tables []sqlutil.TableModel) *ormMerge 
 // ormFence is a fence of a table, a @fenced field (D119), the runtime's
 // orm::Fence: sqlutil's FenceModel, whose bump an update, an update_many
 // and an upsert's update add to their assignments.
-// ormMany is a one-to-many relation as the runtime's orm::Many reads it:
-// the relation's member, the other table's type and its member that holds
-// the foreign key (D156).
+// ormManyJoin describes the join table backing a @manyToMany relation
+// (orm::ManyJoin, D107).
+type ormManyJoin struct {
+	Table        string `json:"table"`
+	OwnerColumn  string `json:"ownerColumn"`
+	TargetColumn string `json:"targetColumn"`
+	TenantScoped bool   `json:"tenantScoped,omitempty"`
+	Pairs        string `json:"pairs"`
+	Probe        string `json:"probe"`
+}
+
+// ormMany is a one-to-many or many-to-many relation as the runtime's
+// orm::Many reads it: the relation's member, the other table's type, and its
+// FK member (one-to-many) or join-table metadata (@manyToMany) (D107, D156).
 type ormMany struct {
-	Name   string `json:"name"`
-	Target string `json:"target"`
-	Column string `json:"column"`
+	Name   string       `json:"name"`
+	Target string       `json:"target"`
+	Column string       `json:"column,omitempty"`
+	Join   *ormManyJoin `json:"join,omitempty"`
 }
 
 // ormAudience is an @audience table's resolved columns as the runtime's
@@ -874,7 +887,29 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 			if owned[many.Source] {
 				continue
 			}
-			table.Many = append(table.Many, ormMany{Name: many.Name, Target: many.Source, Column: many.Field + "Id"})
+			entry := ormMany{Name: many.Name, Target: many.Source}
+			if many.Join != nil {
+				entry.Join = &ormManyJoin{
+					Table:        many.Join.QuotedTable,
+					OwnerColumn:  many.Join.OwnerColumn,
+					TargetColumn: many.Join.TargetColumn,
+					TenantScoped: many.Join.TenantScoped,
+					Pairs:        many.Join.Pairs,
+					Probe:        many.Join.Probe,
+				}
+				typed.Filter = append(typed.Filter, ORMMember{
+					Name:     toRustFieldName(many.Name),
+					Rename:   renameOf(many.Name),
+					Type:     "Box<" + many.Source + "Filter>",
+					Doc:      fmt.Sprintf("The rows linked through %s to any live %s row the filter finds (D107).", many.Join.QuotedTable, many.Source),
+					Optional: true,
+				})
+				postgres.ManyLimit = sqlutil.ManyLimit
+				sqlite.ManyLimit = sqlutil.ManyLimit
+			} else {
+				entry.Column = many.Field + "Id"
+			}
+			table.Many = append(table.Many, entry)
 		}
 		for _, ref := range t.ReferencedBy {
 			if owned[ref.Source] {

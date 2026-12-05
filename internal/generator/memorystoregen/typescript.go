@@ -71,8 +71,8 @@ func GenerateTypeScript(in Input) error {
 	}
 	files[TypeScriptPackageFile] = pkg
 	files[TypeScriptTSConfigFile] = []byte(tsConfig)
-	for name, data := range files {
-		if err := os.WriteFile(filepath.Join(in.Dir, name), data, 0o644); err != nil {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if err := os.WriteFile(filepath.Join(in.Dir, name), files[name], 0o644); err != nil {
 			return fmt.Errorf("memory store %s: %w", in.Store, err)
 		}
 	}

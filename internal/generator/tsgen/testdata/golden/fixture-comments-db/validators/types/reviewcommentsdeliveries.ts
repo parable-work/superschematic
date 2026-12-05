@@ -232,6 +232,15 @@ export function applyReviewCommentsDeliveriesDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a ReviewCommentsDeliveries with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeReviewCommentsDeliveriesScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a ReviewCommentsDeliveries from JSON wire format into runtime types
  */
 

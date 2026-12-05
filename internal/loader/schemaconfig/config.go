@@ -19,7 +19,9 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 
@@ -389,12 +391,12 @@ func validateMemoryStores(cfg *SchemaConfig) error {
 		case cfg.Public:
 			return fmt.Errorf("schema config for %s sets public; a %s service is reached only by the workloads of the APIs that list it", cfg.Name, ir.SchemaKindMemoryStore)
 		}
-		for key, value := range cfg.Outputs {
+		for _, key := range slices.Sorted(maps.Keys(cfg.Outputs)) {
 			if key != "types" {
 				return fmt.Errorf("schema config for %s sets outputs.%s; a %s service's outputs are its definitions, outputs.types, in go, typescript or rust", cfg.Name, key, ir.SchemaKindMemoryStore)
 			}
-			langs, _ := value.(map[string]any)
-			for lang := range langs {
+			langs, _ := cfg.Outputs[key].(map[string]any)
+			for _, lang := range slices.Sorted(maps.Keys(langs)) {
 				switch lang {
 				case "go", "typescript", "rust":
 				default:

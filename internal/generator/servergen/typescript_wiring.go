@@ -122,7 +122,11 @@ func (a *TypeScriptAPI) WrapIdentityExpr() string {
 		inner = "grantAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + ", runTokens: 'inner' })"
 	}
 	if a.Teams {
-		inner = "teamAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + " })"
+		if a.SingleflightAuthCacheMs > 0 {
+			inner = fmt.Sprintf("teamAuthenticator({ orm: %s.orm, inner: %s, singleflightCacheMs: %d })", a.Deps, inner, a.SingleflightAuthCacheMs)
+		} else {
+			inner = "teamAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + " })"
+		}
 	}
 	if a.Moderation {
 		inner = "moderationAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + " })"
@@ -146,7 +150,11 @@ func (a *TypeScriptAPI) AuthenticatorFactory() string {
 		inner = "grantAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + ", runTokens: 'inner' })"
 	}
 	if a.Teams {
-		inner = "teamAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + " })"
+		if a.SingleflightAuthCacheMs > 0 {
+			inner = fmt.Sprintf("teamAuthenticator({ orm: %s.orm, inner: %s, singleflightCacheMs: %d })", a.Deps, inner, a.SingleflightAuthCacheMs)
+		} else {
+			inner = "teamAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + " })"
+		}
 	}
 	if a.Moderation {
 		inner = "moderationAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + " })"

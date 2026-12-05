@@ -27,6 +27,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -119,7 +121,8 @@ func readPackages(fsys fs.FS) (map[string][]export, error) {
 		return nil, fmt.Errorf("no authoring package sources to read declarations from")
 	}
 	decls := map[string][]export{}
-	for pkg, dir := range packageDirs {
+	for _, pkg := range packageOrder {
+		dir := packageDirs[pkg]
 		exports, err := readPackage(fsys, dir)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", pkg, err)
@@ -176,12 +179,12 @@ func ScalarBody(reg *registry.Registry) string {
 	b.WriteString("*Normalizes* means the scalar has a canonical form, which superscalar's\n")
 	b.WriteString("normalize rewrites a value to (trimmed, lowercased, canonicalized):\n")
 	b.WriteString("`normalize<Scalar>Strict` in a TypeScript types package and\n")
-	b.WriteString("`Normalize<Scalar>` in Go. The generated Go, TypeScript and Rust\n")
-	b.WriteString("decoders do not normalize: each checks a value as it was sent against\n")
-	b.WriteString("the checks in the table, so a scalar whose pattern is its canonical\n")
-	b.WriteString("form's takes that form alone, as `Design.Color` takes `#FF5733FF` and\n")
-	b.WriteString("refuses `#FF5733`. The Python models normalize a value before they\n")
-	b.WriteString("check it. Normalize a value a person typed before sending it.\n\n")
+	b.WriteString("`Normalize<Scalar>` in Go. The generated Go, TypeScript, Python and Rust\n")
+	b.WriteString("decoders normalize string-backed scalars before checking them, leaving\n")
+	b.WriteString("an unnormalizable value unchanged for validation to report, so\n")
+	b.WriteString("`Design.Color` takes `#ff8800` and stores `#FF8800FF`. Standalone\n")
+	b.WriteString("validators (`validate<Type>`, `validate_<type>`) check a value as passed\n")
+	b.WriteString("without mutating it.\n\n")
 	b.WriteString("`Generic.Text`, `Generic.Float64` and `Generic.Boolean` name a plain\n")
 	b.WriteString("text, number and yes-or-no field. A TypeScript schema writes them\n")
 	b.WriteString("`string`, `number` and `boolean`: superscalar's `Generic` namespace has\n")
@@ -475,10 +478,7 @@ func declarationsOf(decls map[string][]export, packages []string, name string) [
 // refs names, and those their declarations name in turn, in file order,
 // leaving out those printed holds.
 func namedTypes(exports []export, refs, printed map[string]bool) []export {
-	roots := make([]string, 0, len(refs))
-	for name := range refs {
-		roots = append(roots, name)
-	}
+	roots := slices.Sorted(maps.Keys(refs))
 	include := closure(exports, roots)
 	var out []export
 	for _, d := range typeDecls(exports) {

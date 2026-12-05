@@ -1110,12 +1110,15 @@ func (r *TenantRepository) findRows(ctx context.Context, method, query string, a
 	return results, nil
 }
 
-// hydrateHasMany loads the @hasMany relations fields selects into results:
-// for each, one read of the target's rows whose relation back to this
-// table, the one sqlutil.ToMany names (D90), points at any of results,
-// grouped by that relation's key. A result whose key no row points at gets
-// an empty list, as the TypeScript repositories' include gives it. GetOne,
-// FindOne and findRows load the relations through it.
+// hydrateHasMany loads the @hasMany and @manyToMany relations fields selects
+// into results: for @hasMany, one read of the target's rows whose relation back
+// to this table, the one sqlutil.ToMany names (D90), points at any of results,
+// grouped by that relation's key; for @manyToMany (D107), one read of the join
+// table's pairs (bounded by sqlutil.ManyLimit, filtering out soft-deleted
+// targets) followed by one read of the target rows, grouped by owner key. A
+// result with no related rows gets an empty list, as the TypeScript
+// repositories' include gives it. GetOne, FindOne and findRows load the
+// relations through it.
 func (r *TenantRepository) hydrateHasMany(ctx context.Context, results []*types.Tenant, fields TenantFields) error {
 	if fields.UsersNested != nil {
 		childFields := *fields.UsersNested

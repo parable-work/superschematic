@@ -329,16 +329,110 @@ export interface EncryptedRequestOptions extends RequestOptions {
 {{- if .HasSubscribableEndpoints}}
 
 /**
- * Options for a @subscribable SSE async iterator (#696).
+ * Redaction marker emitted when a previously visible row leaves the caller's
+ * @audience, grant reach, or filter predicate, or is deleted (#927).
+ * Carries zero row fields.
+ */
+export interface SubscriptionGoneEvent {
+  readonly type: 'gone';
+  readonly subId: string;
+  readonly cursor: string;
+  readonly id: string;
+}
+
+/** End-of-stored-events watermark marking the backfill-to-live transition (#927). */
+export interface SubscriptionEoseEvent {
+  readonly type: 'eose';
+  readonly subId: string;
+  readonly cursor: string;
+}
+
+/** Resync instruction emitted when a client's cursor predates retention (#927). */
+export interface SubscriptionResetEvent {
+  readonly type: 'reset';
+  readonly subId: string;
+  readonly reason: string;
+}
+
+/** Terminal or drain close marker for a subscription (#927). */
+export interface SubscriptionClosedEvent {
+  readonly type: 'closed';
+  readonly subId: string;
+  readonly code: string;
+  readonly status?: number;
+  readonly message?: string;
+}
+
+/** Typed frame yielded by multiplexed subscriptions (#927). */
+export type SubscriptionEvent<T> =
+  | { readonly type: 'item'; readonly subId: string; readonly cursor: string; readonly data: T }
+  | { readonly type: 'snapshot'; readonly subId: string; readonly cursor: string; readonly data: T }
+  | SubscriptionGoneEvent
+  | SubscriptionEoseEvent
+  | SubscriptionResetEvent
+  | SubscriptionClosedEvent;
+
+/**
+ * Options for a @subscribable SSE async iterator (#696, #927).
  */
 export interface SubscribeOptions extends RequestOptions {
   /** Initial Last-Event-ID header sent on the first connection to skip unchanged state. */
   lastEventId?: string;
+  /** Initial catch-up cursor for delta subscriptions (#927). */
+  cursor?: string;
   /** Initial reconnect backoff delay in milliseconds after a transient drop (default: 250). */
   retryDelayMs?: number;
   /** Maximum reconnect backoff delay in milliseconds (default: 10000). */
   maxRetryDelayMs?: number;
+  /**
+   * Optional cap on consecutive transient/network/5xx failures before throwing
+   * a terminal error (#927). Persistent 401/403 always terminate immediately.
+   */
+  maxConsecutiveFailures?: number;
+  /** Invoked when a row exits caller visibility and a `gone` redaction frame arrives (#927). */
+  onGone?: (event: SubscriptionGoneEvent) => void;
+  /** Invoked when historical backfill finishes and live streaming begins (#927). */
+  onEose?: (event: SubscriptionEoseEvent) => void;
+  /** Invoked when the server emits `reset` (e.g., `cursor_expired`) before resyncing (#927). */
+  onReset?: (event: SubscriptionResetEvent) => void;
+  /** Invoked when the server emits a `closed` frame (#927). */
+  onClosed?: (event: SubscriptionClosedEvent) => void;
 }
+{{- if .MultiplexWebSocketPath}}
+
+/** Minimal WebSocket interface accepted by SubscriptionClient (#927). */
+export interface SubscriptionWebSocketLike {
+  readonly readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: string, listener: (event: any) => void): void;
+  removeEventListener?(type: string, listener: (event: any) => void): void;
+}
+
+/** Configuration for the single-socket multiplexed SubscriptionClient (#927). */
+export interface SubscriptionClientOptions {
+  /** Override the multiplex WebSocket path (defaults to {{.MultiplexWebSocketPath}}). */
+  path?: string;
+  /** Base reconnect backoff delay in milliseconds (default: 250). */
+  retryDelayMs?: number;
+  /** Maximum reconnect backoff delay in milliseconds (default: 10000). */
+  maxRetryDelayMs?: number;
+  /** Cap on consecutive connection failures before failing active subscriptions (default: 0 = unlimited). */
+  maxConsecutiveFailures?: number;
+  /** Optional custom WebSocket factory (e.g., to attach Authorization headers in Node/Bun/tests). */
+  webSocketFactory?: (url: string, headers: Record<string, string>) => SubscriptionWebSocketLike;
+}
+
+/** Per-subscription options on SubscriptionClient.subscribe (#927). */
+export interface MultiplexSubscribeOptions<T = unknown> {
+  /** Initial catch-up cursor. */
+  cursor?: string;
+  /** Optional caller AbortSignal to unsubscribe cleanly. */
+  signal?: AbortSignal;
+  /** Optional value decoder for `item` and `snapshot` frames. */
+  decode?: (raw: any) => T;
+}
+{{- end}}
 {{- end}}
 
 /**

@@ -211,6 +211,15 @@ export function applyCustomerDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a Customer with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeCustomerScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a Customer from JSON wire format into runtime types
  */
 

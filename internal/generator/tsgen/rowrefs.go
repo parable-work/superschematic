@@ -168,8 +168,15 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, members map[s
 			return "", "", err
 		}
 		source := ormCommentsSource{ormRowTable: rt}
-		for field, into := range map[string]*string{"blocks": &source.Blocks, "state": &source.State, "message": &source.ID} {
-			if *into, err = column(name, field); err != nil {
+		for _, col := range []struct {
+			field string
+			into  *string
+		}{
+			{"blocks", &source.Blocks},
+			{"state", &source.State},
+			{"message", &source.ID},
+		} {
+			if *col.into, err = column(name, col.field); err != nil {
 				return "", "", err
 			}
 		}

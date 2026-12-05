@@ -3,6 +3,8 @@ package registry
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,7 +65,7 @@ func queueOf(td *ir.TypeDef, args []any) (*ir.QueueDef, error) {
 	if !ok {
 		return nil, ArgErrorf(0, "@queue takes an options object: { retries, backoff, maxBackoff, lease, retain, key, onDuplicate, serialize }")
 	}
-	for key := range obj {
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
 		switch key {
 		case "retries", "backoff", "maxBackoff", "lease", "retain", "key", "onDuplicate", "serialize":
 		default:
@@ -317,7 +319,8 @@ func workerOf(td *ir.TypeDef, args []any) (*ir.Worker, error) {
 		return nil, ArgErrorf(0, "@worker takes an options object: { queue, concurrency, grace }")
 	}
 	worker := &ir.Worker{Name: td.Name, Comment: td.Comment}
-	for key, value := range obj {
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
+		value := obj[key]
 		switch key {
 		case "queue":
 			class, err := DecodeClassRef(value)

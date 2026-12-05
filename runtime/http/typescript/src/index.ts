@@ -645,33 +645,66 @@ export { SECRET_MASK, SecretValue, revealed } from './secret.js';
 export type { Revealable } from './secret.js';
 export type { LogFields, LogLevel, Logger, LoggerOptions } from './logger.js';
 export {
+  DEFAULT_MAX_BACKFILL_ROWS,
   DEFAULT_MAX_LIFETIME_SECONDS,
+  DEFAULT_MAX_QUEUE_BYTES,
+  DEFAULT_MAX_QUEUE_FRAMES,
   DEFAULT_MAX_STREAMS_PER_CALLER,
+  DEFAULT_MAX_SUBS_PER_CONNECTION,
+  DEFAULT_MAX_TRACKED_VISIBLE_IDS,
   DEFAULT_MIN_INTERVAL_MS,
   SUBSCRIPTION_NOTIFY_CHANNEL,
   acceptsEventStream,
+  attachMemoryStoreSubscriptions,
   attachSqliteSubscriptions,
   canonicalJson,
+  compareDeltaCursors,
   createSubscriptionHub,
+  createSubscriptionRegistry,
+  extractDeltaItems,
   formatSseEvent,
   hashResult,
+  isDeltaCursorExpired,
   matchesWatch,
   parseLastEventIdHash,
   parseLastEventIdSeq,
   parseSubscriptionNotice,
   serveSubscription,
+  toSubscriptionErrorEvent,
 } from './subscribe.js';
 export type {
+  DeltaItemRecord,
   OperationSubscribable,
   ServeSubscriptionParams,
   SqliteCommitObservable,
+  SubscribableMode,
+  SubscriptionCloseListener,
   SubscriptionErrorEvent,
+  SubscriptionFrame,
   SubscriptionHub,
+  SubscriptionHubOptions,
   SubscriptionNotice,
   SubscriptionNoticeListener,
+  SubscriptionPhase,
+  SubscriptionRegistry,
   SubscriptionWatchFilter,
   SubscriptionWatchSpec,
 } from './subscribe.js';
+export { MultiplexSubscriptionSession } from './multiplex.js';
+export type {
+  MultiplexOperationEntry,
+  MultiplexSessionOptions,
+  MultiplexSocket,
+} from './multiplex.js';
+export {
+  DEFAULT_SINGLEFLIGHT_LEADER_TIMEOUT_MS,
+  DEFAULT_SINGLEFLIGHT_MAX_ENTRIES,
+  SingleflightCache,
+} from './singleflight.js';
+export type {
+  SingleflightCacheOptions,
+  SingleflightLoadContext,
+} from './singleflight.js';
 export {
   DEFAULT_DURABLE_STREAM_HEARTBEAT_MS,
   DEFAULT_DURABLE_STREAM_MAX_EVENTS,

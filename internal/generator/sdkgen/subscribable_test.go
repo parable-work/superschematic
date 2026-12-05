@@ -167,3 +167,59 @@ func TestSubscribableSDKLiveLoopback(t *testing.T) {
 	}
 	t.Logf("test_subscribable.js:\n%s", out)
 }
+
+func TestSubscribableSDKMultiplexGeneration(t *testing.T) {
+	schema := subscribableSDKSchema()
+	apiOutput, err := apigen.Generate(schema, apigen.Options{
+		Provider:   sessionauth.Provider{},
+		SchemaName: schema.Name,
+		Clock:      nestedArraysClock,
+		Subscriptions: &apigen.SubscriptionsConfig{
+			SSE:                  true,
+			MultiplexWebSocket:   "/api/subscriptions",
+			MaxSubsPerConnection: 25,
+			DrainJitterMs:        2000,
+		},
+	})
+	if err != nil {
+		t.Fatalf("apigen.Generate: %v", err)
+	}
+	tsOutput, err := tsgen.Generate(schema, tsgen.Options{SchemaName: schema.Name, Clock: nestedArraysClock})
+	if err != nil {
+		t.Fatalf("tsgen.Generate: %v", err)
+	}
+
+	sdkDir := t.TempDir()
+	writePagedSDK(t, apiOutput, tsgen.ParseableTypeNames(tsOutput), sdkDir)
+
+	clientBytes, err := os.ReadFile(filepath.Join(sdkDir, "client.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"export class SubscriptionClient",
+		"path ?? '/api/subscriptions'",
+		"maxConsecutiveFailures",
+		"eventType === 'gone'",
+		"eventType === 'eose'",
+		"eventType === 'reset'",
+		"eventType === 'closed'",
+	} {
+		if !strings.Contains(string(clientBytes), want) {
+			t.Fatalf("client.ts missing %q", want)
+		}
+	}
+
+	sdkBytes, err := os.ReadFile(filepath.Join(sdkDir, "index.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"export { SubscriptionClient };",
+		"public subscriptions(options?: SubscriptionClientOptions): SubscriptionClient",
+	} {
+		if !strings.Contains(string(sdkBytes), want) {
+			t.Fatalf("index.ts missing %q", want)
+		}
+	}
+}

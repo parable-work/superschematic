@@ -2,6 +2,8 @@ package registry
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -47,7 +49,8 @@ func roleSeedsOf(args []any) ([]*ir.RoleSeed, error) {
 		}
 		seed := &ir.RoleSeed{}
 		var hasPermissions bool
-		for key, value := range obj {
+		for _, key := range slices.Sorted(maps.Keys(obj)) {
+			value := obj[key]
 			switch key {
 			case "name":
 				s, ok := value.(string)

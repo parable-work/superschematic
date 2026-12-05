@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -405,17 +406,17 @@ func ProgramOf(env *ir.ResolvedEnvironment) (*Program, error) {
 			}
 		}
 	}
-	for id := range sites {
+	for _, id := range slices.Sorted(maps.Keys(sites)) {
 		if !slices.ContainsFunc(prog.Sites, func(s *Site) bool { return s.ID == id }) {
 			return nil, fmt.Errorf("local: site %s is in no rollout step", id)
 		}
 	}
-	for id := range servers {
+	for _, id := range slices.Sorted(maps.Keys(servers)) {
 		if !slices.ContainsFunc(prog.Servers, func(s *Server) bool { return s.ID == id }) {
 			return nil, fmt.Errorf("local: process %s is in no rollout step", id)
 		}
 	}
-	for id := range jobs {
+	for _, id := range slices.Sorted(maps.Keys(jobs)) {
 		if !slices.ContainsFunc(prog.Jobs, func(j *Job) bool { return j.ID == id }) {
 			return nil, fmt.Errorf("local: job %s is in no rollout step", id)
 		}
@@ -586,8 +587,8 @@ func containerOf(res *ir.Resource) (*Container, error) {
 	}
 	if labels, ok := res.Properties["labels"].(map[string]any); ok && len(labels) > 0 {
 		c.Labels = map[string]string{}
-		for key, value := range labels {
-			s, ok := value.(string)
+		for _, key := range slices.Sorted(maps.Keys(labels)) {
+			s, ok := labels[key].(string)
 			if !ok {
 				return nil, fmt.Errorf("label %s is not a string", key)
 			}

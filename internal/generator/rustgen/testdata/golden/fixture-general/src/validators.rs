@@ -201,9 +201,14 @@ pub fn validate_fixture_config_required(value: Option<&Value>) -> rt::ScalarResu
     rt::require_object(value, validate_fixture_config)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_fixture_config(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `FixtureConfig`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_fixture_config` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_fixture_config` decodes.
 pub fn prepare_fixture_config(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -443,9 +448,14 @@ pub fn validate_fixture_filter_required(value: Option<&Value>) -> rt::ScalarResu
     rt::require_object(value, validate_fixture_filter)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_fixture_filter(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `FixtureFilter`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_fixture_filter` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_fixture_filter` decodes.
 pub fn prepare_fixture_filter(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -654,9 +664,14 @@ pub fn validate_retry_policy_required(value: Option<&Value>) -> rt::ScalarResult
     rt::require_object(value, validate_retry_policy)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_retry_policy(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `RetryPolicy`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_retry_policy` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_retry_policy` decodes.
 pub fn prepare_retry_policy(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);

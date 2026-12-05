@@ -212,8 +212,8 @@ func (m *RustMirror) manifest(source []byte) ([]byte, mirrorSelection, error) {
 	delete(pkg, "workspace")
 	named := m.namedOutputRoot(doc)
 	for _, deps := range dependencyTables(doc) {
-		for name, spec := range deps {
-			s, ok := spec.(map[string]any)
+		for _, name := range slices.Sorted(maps.Keys(deps)) {
+			s, ok := deps[name].(map[string]any)
 			if !ok {
 				continue
 			}

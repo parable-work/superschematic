@@ -636,6 +636,12 @@ func (r *{{ .Name }}) read(ctx context.Context, query string, args []interface{}
 			}
 			conditions = append(conditions, fmt.Sprintf({{ goRawString .SQL }}, strings.Join(placeholders, ", ")))
 		}
+{{- else if eq .Op "uuidArray" }}
+		if len({{ .Field }}.{{ .Member }}) > 0 {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf({{ goRawString .SQL }}, paramNum))
+			*args = append(*args, {{ .Value }})
+		}
 {{- else if eq .Op "between" }}
 		if {{ .Field }}.Between != nil {
 			paramNum++

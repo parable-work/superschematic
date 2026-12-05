@@ -2,6 +2,8 @@ package tsreader
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -302,7 +304,8 @@ func (w *walker) finishIdentityTraits() {
 		return
 	}
 	extenders := make(map[string][]string)
-	for _, td := range w.schema.Types {
+	for _, name := range slices.Sorted(maps.Keys(w.schema.Types)) {
+		td := w.schema.Types[name]
 		if td.Extends != "" {
 			extenders[td.Extends] = append(extenders[td.Extends], td.Name)
 		}

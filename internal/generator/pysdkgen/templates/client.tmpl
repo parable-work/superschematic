@@ -9,7 +9,15 @@ import logging
 import os
 import re
 {{- if .HasSubscribableEndpoints}}
+import random
 import threading
+{{- if .MultiplexWebSocketPath}}
+import hashlib
+import queue
+import socket
+import ssl
+import struct
+{{- end}}
 {{- end}}
 import time
 import uuid
@@ -142,13 +150,69 @@ class BinaryStream:
 
 
 @dataclass(slots=True)
+class SubscriptionGoneEvent:
+    """Redaction marker when a row exits caller visibility or is deleted (#927)."""
+
+    sub_id: str
+    cursor: str
+    id: str
+
+
+@dataclass(slots=True)
+class SubscriptionEoseEvent:
+    """End-of-stored-events watermark marking backfill-to-live transition (#927)."""
+
+    sub_id: str
+    cursor: str
+
+
+@dataclass(slots=True)
+class SubscriptionResetEvent:
+    """Resync instruction when a client cursor predates retention (#927)."""
+
+    sub_id: str
+    reason: str
+
+
+@dataclass(slots=True)
+class SubscriptionClosedEvent:
+    """Terminal or drain close frame (#927)."""
+
+    sub_id: str
+    code: str
+    status: int | None = None
+    message: str | None = None
+
+
+@dataclass(slots=True)
+class SubscriptionEvent:
+    """One frame yielded by a multiplexed WebSocket subscription (#927)."""
+
+    type: str
+    sub_id: str = ""
+    cursor: str = ""
+    id: str = ""
+    data: Any = None
+    reason: str = ""
+    code: str = ""
+    status: int | None = None
+    message: str | None = None
+
+
+@dataclass(slots=True)
 class SubscribeOptions:
-    """Configuration for a @subscribable SSE stream (#696)."""
+    """Configuration for a @subscribable SSE stream (#696, #927)."""
 
     last_event_id: str | None = None
+    cursor: str | None = None
     retry_delay_seconds: float = 0.25
     max_retry_delay_seconds: float = 10.0
+    max_consecutive_failures: int = 0
     stop_event: threading.Event | None = None
+    on_gone: Callable[[SubscriptionGoneEvent], None] | None = None
+    on_eose: Callable[[SubscriptionEoseEvent], None] | None = None
+    on_reset: Callable[[SubscriptionResetEvent], None] | None = None
+    on_closed: Callable[[SubscriptionClosedEvent], None] | None = None
 {{- end}}
 
 
@@ -1262,18 +1326,26 @@ class SyncHTTPClient:
         extra_headers: Mapping[str, str] | None = None,
         options: SubscribeOptions | None = None,
     ) -> Iterator[Any]:
-        """Open an SSE stream for a @subscribable GET operation (#696).
+        """Open an SSE stream for a @subscribable GET operation (#696, #927).
 
-        Yields decoded JSON payloads on every changed `data` event, reconnecting
-        automatically with Last-Event-ID on `event: reconnect` and transient
-        5xx/network errors. Raises typed SDK exceptions on 4xx or `event: error`.
+        Yields decoded JSON payloads on every `data`/`item`/`snapshot` event,
+        tracks cursor / Last-Event-ID, invokes hooks for `eose`/`gone`/`reset`/`closed`,
+        applies full-jitter exponential backoff on transient failures, and enters
+        a terminal error state on persistent 401/403 or max_consecutive_failures.
         """
         last_event_id = options.last_event_id if options is not None else None
+        cursor = options.cursor if options is not None else None
+        if not last_event_id:
+            last_event_id = cursor
+        if not cursor:
+            cursor = last_event_id
         retry_delay = max(0.001, options.retry_delay_seconds if options is not None else 0.25)
         max_retry_delay = max(retry_delay, options.max_retry_delay_seconds if options is not None else 10.0)
+        max_consecutive_failures = max(0, options.max_consecutive_failures if options is not None else 0)
         stop_event = options.stop_event if options is not None else None
 
-        backoff = retry_delay
+        failure_attempt = 0
+        consecutive_failures = 0
         already_retried_auth = False
         service_retried = False
         fresh_service_token = False
@@ -1281,10 +1353,15 @@ class SyncHTTPClient:
         def _stopped() -> bool:
             return stop_event is not None and stop_event.is_set()
 
+        def _jitter_delay(attempt: int) -> float:
+            cap = min(max_retry_delay, retry_delay * (2.0 ** min(attempt, 20)))
+            return max(0.001, random.uniform(0.001, max(0.001, cap)))
+
         def _sleep(delay: float) -> bool:
+            wait = max(0.001, delay)
             if stop_event is not None:
-                return not stop_event.wait(delay)
-            time.sleep(delay)
+                return not stop_event.wait(wait)
+            time.sleep(wait)
             return True
 
         while not _stopped():
@@ -1301,13 +1378,17 @@ class SyncHTTPClient:
             )
             fresh_service_token = False
 
+            merged_query = dict(query_params or {})
+            if cursor and "cursor" not in merged_query:
+                merged_query["cursor"] = cursor
+
             request_context = self._apply_request_interceptor(
                 RequestContext(
                     method="GET",
                     path=path,
                     headers=headers,
                     body=None,
-                    query_params=dict(query_params or {}),
+                    query_params=merged_query,
                 ),
             )
             url = self._build_url(request_context.path, request_context.query_params)
@@ -1353,17 +1434,25 @@ class SyncHTTPClient:
                         request_id=request_id,
                     ) from err
                 if err.code >= 500:
-                    if not _sleep(backoff):
+                    consecutive_failures += 1
+                    if max_consecutive_failures > 0 and consecutive_failures >= max_consecutive_failures:
+                        raise APIError(message, err.code, payload, code=code, request_id=request_id) from err
+                    if not _sleep(_jitter_delay(failure_attempt)):
                         return
-                    backoff = min(backoff * 2.0, max_retry_delay)
+                    failure_attempt += 1
                     continue
                 raise APIError(message, err.code, payload, code=code, request_id=request_id) from err
-            except (error.URLError, http.client.RemoteDisconnected, OSError):
+            except (error.URLError, http.client.RemoteDisconnected, OSError) as net_err:
                 if _stopped():
                     return
-                if not _sleep(backoff):
+                consecutive_failures += 1
+                if max_consecutive_failures > 0 and consecutive_failures >= max_consecutive_failures:
+                    raise NetworkError(
+                        f"Subscription failed after {consecutive_failures} consecutive attempts: {net_err}"
+                    ) from net_err
+                if not _sleep(_jitter_delay(failure_attempt)):
                     return
-                backoff = min(backoff * 2.0, max_retry_delay)
+                failure_attempt += 1
                 continue
 
             if response.headers.get_content_type() != "text/event-stream":
@@ -1376,6 +1465,7 @@ class SyncHTTPClient:
             already_retried_auth = False
             service_retried = False
             reconnect_immediately = False
+            reconnect_draining = False
 
             try:
                 frame_id: str | None = None
@@ -1402,10 +1492,117 @@ class SyncHTTPClient:
                         if ev_id:
                             last_event_id = ev_id
                         if ev in ("data", "message"):
-                            backoff = retry_delay
+                            failure_attempt = 0
+                            consecutive_failures = 0
                             yield json.loads(data) if data else None
+                        elif ev in ("item", "snapshot"):
+                            failure_attempt = 0
+                            consecutive_failures = 0
+                            parsed = json.loads(data) if data else None
+                            if isinstance(parsed, dict) and "data" in parsed:
+                                frame_cur = parsed.get("cursor")
+                                if isinstance(frame_cur, str) and frame_cur:
+                                    cursor = frame_cur
+                                    last_event_id = frame_cur
+                                yield parsed["data"]
+                            else:
+                                yield parsed
+                        elif ev == "gone":
+                            failure_attempt = 0
+                            consecutive_failures = 0
+                            parsed_gone = json.loads(data) if data else {}
+                            if not isinstance(parsed_gone, dict):
+                                parsed_gone = {}
+                            gone_cur = parsed_gone.get("cursor") if isinstance(parsed_gone.get("cursor"), str) else (ev_id or "")
+                            if gone_cur:
+                                cursor = gone_cur
+                                last_event_id = gone_cur
+                            if options is not None and options.on_gone is not None:
+                                options.on_gone(
+                                    SubscriptionGoneEvent(
+                                        sub_id=str(parsed_gone.get("subId") or ""),
+                                        cursor=gone_cur,
+                                        id=str(parsed_gone.get("id") or ""),
+                                    )
+                                )
+                        elif ev == "eose":
+                            failure_attempt = 0
+                            consecutive_failures = 0
+                            parsed_eose = json.loads(data) if data else {}
+                            if not isinstance(parsed_eose, dict):
+                                parsed_eose = {}
+                            eose_cur = parsed_eose.get("cursor") if isinstance(parsed_eose.get("cursor"), str) else (ev_id or "")
+                            if eose_cur:
+                                cursor = eose_cur
+                                last_event_id = eose_cur
+                            if options is not None and options.on_eose is not None:
+                                options.on_eose(
+                                    SubscriptionEoseEvent(
+                                        sub_id=str(parsed_eose.get("subId") or ""),
+                                        cursor=eose_cur,
+                                    )
+                                )
+                        elif ev == "reset":
+                            failure_attempt = 0
+                            consecutive_failures = 0
+                            cursor = None
+                            last_event_id = None
+                            parsed_reset = json.loads(data) if data else {}
+                            reason = "cursor_expired"
+                            sub_id = ""
+                            if isinstance(parsed_reset, dict):
+                                if isinstance(parsed_reset.get("reason"), str) and parsed_reset["reason"]:
+                                    reason = parsed_reset["reason"]
+                                sub_id = str(parsed_reset.get("subId") or "")
+                            if options is not None and options.on_reset is not None:
+                                options.on_reset(SubscriptionResetEvent(sub_id=sub_id, reason=reason))
+                            reconnect_immediately = True
+                            break
+                        elif ev == "closed":
+                            parsed_closed = json.loads(data) if data else {}
+                            if not isinstance(parsed_closed, dict):
+                                parsed_closed = {"code": data}
+                            c_code = str(parsed_closed.get("code") or "closed")
+                            c_status = parsed_closed.get("status") if isinstance(parsed_closed.get("status"), int) else None
+                            c_msg = parsed_closed.get("message") if isinstance(parsed_closed.get("message"), str) else None
+                            if options is not None and options.on_closed is not None:
+                                options.on_closed(
+                                    SubscriptionClosedEvent(
+                                        sub_id=str(parsed_closed.get("subId") or ""),
+                                        code=c_code,
+                                        status=c_status,
+                                        message=c_msg,
+                                    )
+                                )
+                            if c_code == "max_lifetime":
+                                failure_attempt = 0
+                                consecutive_failures = 0
+                                reconnect_immediately = True
+                                break
+                            if c_code == "server_draining":
+                                failure_attempt = 0
+                                consecutive_failures = 0
+                                reconnect_draining = True
+                                break
+                            err_status = c_status if (c_status is not None and c_status > 0) else (
+                                401 if c_code == "unauthorized" else (403 if c_code == "forbidden" else 500)
+                            )
+                            err_msg = c_msg or c_code
+                            if err_status == 401:
+                                if not already_retried_auth and self._auth_token_refresher is not None:
+                                    self._refresh_auth_token()
+                                    already_retried_auth = True
+                                    reconnect_immediately = True
+                                    break
+                                raise AuthenticationError(err_msg, err_status, parsed_closed, code=c_code)
+                            if err_status == 403:
+                                raise AuthorizationError(err_msg, err_status, parsed_closed, code=c_code)
+                            if err_status == 429:
+                                raise RateLimitError(err_msg, payload=parsed_closed, code=c_code)
+                            raise APIError(err_msg, err_status, parsed_closed, code=c_code)
                         elif ev == "reconnect":
-                            backoff = retry_delay
+                            failure_attempt = 0
+                            consecutive_failures = 0
                             reconnect_immediately = True
                             break
                         elif ev == "error":
@@ -1428,6 +1625,11 @@ class SyncHTTPClient:
                                 if isinstance(raw_msg, str) and raw_msg:
                                     err_message = raw_msg
                             if status_code == 401:
+                                if not already_retried_auth and self._auth_token_refresher is not None:
+                                    self._refresh_auth_token()
+                                    already_retried_auth = True
+                                    reconnect_immediately = True
+                                    break
                                 raise AuthenticationError(err_message, status_code, err_payload, code=err_code)
                             if status_code == 403:
                                 raise AuthorizationError(err_message, status_code, err_payload, code=err_code)
@@ -1465,7 +1667,376 @@ class SyncHTTPClient:
                 return
             if reconnect_immediately:
                 continue
-            if not _sleep(backoff):
+            if reconnect_draining:
+                if not _sleep(_jitter_delay(0)):
+                    return
+                continue
+            if not _sleep(_jitter_delay(failure_attempt)):
                 return
-            backoff = min(backoff * 2.0, max_retry_delay)
+            failure_attempt += 1
+{{- if .MultiplexWebSocketPath}}
+
+
+class SubscriptionClient:
+    """Shared single-socket multiplexed WebSocket client (#927).
+
+    Pools multiple @subscribable streams over one RFC 6455 WebSocket connection
+    using stdlib sockets, tracking independent cursors per subscription and
+    reconnecting with full-jitter exponential backoff.
+    """
+
+    def __init__(
+        self,
+        client: SyncHTTPClient,
+        *,
+        path: str = "{{.MultiplexWebSocketPath}}",
+        retry_delay_seconds: float = 0.25,
+        max_retry_delay_seconds: float = 10.0,
+        max_consecutive_failures: int = 0,
+    ) -> None:
+        self._client = client
+        self._path = path
+        self._retry_delay = max(0.001, retry_delay_seconds)
+        self._max_retry_delay = max(self._retry_delay, max_retry_delay_seconds)
+        self._max_consecutive_failures = max(0, max_consecutive_failures)
+        self._lock = threading.Lock()
+        self._subs: dict[str, dict[str, Any]] = {}
+        self._sock: socket.socket | None = None
+        self._write_lock = threading.Lock()
+        self._closed = False
+        self._running = False
+        self._seq = 0
+
+    def subscribe(
+        self,
+        op: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        cursor: str = "",
+        stop_event: threading.Event | None = None,
+    ) -> Iterator[SubscriptionEvent]:
+        with self._lock:
+            if self._closed:
+                raise NetworkError("SubscriptionClient is closed")
+            self._seq += 1
+            sub_id = f"sub-{self._seq}"
+            sub_q: queue.Queue[tuple[SubscriptionEvent | None, Exception | None]] = queue.Queue()
+            sub = {
+                "sub_id": sub_id,
+                "op": op,
+                "params": dict(params or {}),
+                "cursor": cursor,
+                "queue": sub_q,
+                "closed": False,
+            }
+            self._subs[sub_id] = sub
+            sock = self._sock
+            if not self._running:
+                self._running = True
+                threading.Thread(target=self._run_loop, daemon=True).start()
+
+        if sock is not None:
+            self._send_sub(sock, sub)
+
+        try:
+            while True:
+                if stop_event is not None and stop_event.is_set():
+                    return
+                try:
+                    ev, err = sub_q.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if err is not None:
+                    raise err
+                if ev is None:
+                    return
+                yield ev
+        finally:
+            self._unsubscribe(sub_id)
+
+    def close(self) -> None:
+        with self._lock:
+            self._closed = True
+            sock = self._sock
+            self._sock = None
+            subs = list(self._subs.values())
+            self._subs.clear()
+        for sub in subs:
+            self._finish_sub(sub, None)
+        if sock is not None:
+            try:
+                sock.close()
+            except OSError:
+                pass
+
+    def _unsubscribe(self, sub_id: str) -> None:
+        with self._lock:
+            sub = self._subs.pop(sub_id, None)
+            sock = self._sock
+        if sub is None:
+            return
+        if sock is not None:
+            try:
+                self._write_ws_text(sock, json.dumps(["UNSUB", sub_id]))
+            except OSError:
+                pass
+        self._finish_sub(sub, None)
+
+    def _finish_sub(self, sub: dict[str, Any], err: Exception | None) -> None:
+        if sub.get("closed"):
+            return
+        sub["closed"] = True
+        sub["queue"].put((None, err))
+
+    def _send_sub(self, sock: socket.socket, sub: dict[str, Any]) -> None:
+        frame: list[Any] = ["SUB", sub["sub_id"], sub["op"], sub["params"]]
+        if sub["cursor"]:
+            frame.append(sub["cursor"])
+        try:
+            self._write_ws_text(sock, json.dumps(frame))
+        except OSError:
+            pass
+
+    def _run_loop(self) -> None:
+        attempt = 0
+        consecutive = 0
+        while True:
+            with self._lock:
+                if self._closed or not self._subs:
+                    self._running = False
+                    return
+            try:
+                sock = self._dial()
+            except (AuthenticationError, AuthorizationError) as auth_err:
+                self._fail_all(auth_err)
+                return
+            except Exception as exc:
+                consecutive += 1
+                if self._max_consecutive_failures > 0 and consecutive >= self._max_consecutive_failures:
+                    self._fail_all(NetworkError(f"WebSocket connection failed: {exc}"))
+                    return
+                cap = min(self._max_retry_delay, self._retry_delay * (2.0 ** min(attempt, 20)))
+                time.sleep(max(0.001, random.uniform(0.001, max(0.001, cap))))
+                attempt += 1
+                continue
+
+            attempt = 0
+            consecutive = 0
+            with self._lock:
+                if self._closed:
+                    self._running = False
+                    try:
+                        sock.close()
+                    except OSError:
+                        pass
+                    return
+                self._sock = sock
+                active = list(self._subs.values())
+            for sub in active:
+                self._send_sub(sock, sub)
+
+            try:
+                while True:
+                    payload = self._read_ws_text(sock)
+                    if payload is None:
+                        break
+                    self._handle_frame(sock, payload)
+            except OSError:
+                pass
+            finally:
+                with self._lock:
+                    if self._sock is sock:
+                        self._sock = None
+                try:
+                    sock.close()
+                except OSError:
+                    pass
+
+            cap = min(self._max_retry_delay, self._retry_delay * (2.0 ** min(attempt, 20)))
+            time.sleep(max(0.001, random.uniform(0.001, max(0.001, cap))))
+            attempt += 1
+
+    def _fail_all(self, err: Exception) -> None:
+        with self._lock:
+            subs = list(self._subs.values())
+            self._subs.clear()
+            self._running = False
+        for sub in subs:
+            self._finish_sub(sub, err)
+
+    def _handle_frame(self, sock: socket.socket, raw: str) -> None:
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            return
+        if not isinstance(parsed, dict) or not isinstance(parsed.get("type"), str):
+            return
+        ftype = parsed["type"]
+        if ftype == "pong":
+            return
+        sub_id = str(parsed.get("subId") or "")
+        with self._lock:
+            sub = self._subs.get(sub_id)
+        if sub is None:
+            return
+        cur = parsed.get("cursor") if isinstance(parsed.get("cursor"), str) else ""
+        if cur and ftype in ("item", "snapshot", "gone", "eose"):
+            sub["cursor"] = cur
+        if ftype == "reset":
+            sub["cursor"] = ""
+        ev = SubscriptionEvent(
+            type=ftype,
+            sub_id=sub_id,
+            cursor=cur,
+            id=str(parsed.get("id") or ""),
+            data=parsed.get("data"),
+            reason=str(parsed.get("reason") or ""),
+            code=str(parsed.get("code") or ""),
+            status=parsed.get("status") if isinstance(parsed.get("status"), int) else None,
+            message=parsed.get("message") if isinstance(parsed.get("message"), str) else None,
+        )
+        if ftype == "closed":
+            if ev.code in ("server_draining", "max_lifetime"):
+                sub["queue"].put((ev, None))
+                if ev.code == "max_lifetime":
+                    self._send_sub(sock, sub)
+                return
+            with self._lock:
+                self._subs.pop(sub_id, None)
+            st = ev.status or (401 if ev.code == "unauthorized" else (403 if ev.code == "forbidden" else 500))
+            msg = ev.message or ev.code or "Subscription closed"
+            if st == 401:
+                self._finish_sub(sub, AuthenticationError(msg, st, parsed, code=ev.code))
+            elif st == 403:
+                self._finish_sub(sub, AuthorizationError(msg, st, parsed, code=ev.code))
+            else:
+                self._finish_sub(sub, APIError(msg, st, parsed, code=ev.code))
+            return
+        sub["queue"].put((ev, None))
+        if ftype == "reset":
+            self._send_sub(sock, sub)
+
+    def _dial(self) -> socket.socket:
+        full_url = self._client._build_url(self._path, None)
+        parsed = parse.urlsplit(full_url)
+        use_tls = parsed.scheme in ("https", "wss")
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if use_tls else 80)
+        sock = socket.create_connection((host, port), timeout=10.0)
+        if use_tls:
+            ctx = ssl.create_default_context()
+            sock = ctx.wrap_socket(sock, server_hostname=host)
+        sock.settimeout(None)
+        headers = self._client._build_headers(requires_auth=True, extra_headers=None, fresh_service_token=False)
+        ws_key = base64.b64encode(os.urandom(16)).decode("ascii")
+        req_path = parsed.path or "/"
+        if parsed.query:
+            req_path = f"{req_path}?{parsed.query}"
+        host_hdr = f"{host}:{port}" if parsed.port else host
+        lines = [
+            f"GET {req_path} HTTP/1.1",
+            f"Host: {host_hdr}",
+            "Upgrade: websocket",
+            "Connection: Upgrade",
+            f"Sec-WebSocket-Key: {ws_key}",
+            "Sec-WebSocket-Version: 13",
+        ]
+        for k, v in headers.items():
+            if k.lower() not in ("host", "upgrade", "connection", "sec-websocket-key", "sec-websocket-version"):
+                lines.append(f"{k}: {v}")
+        raw_req = ("\r\n".join(lines) + "\r\n\r\n").encode("utf-8")
+        sock.sendall(raw_req)
+        resp_buf = b""
+        while b"\r\n\r\n" not in resp_buf:
+            chunk = sock.recv(4096)
+            if not chunk:
+                sock.close()
+                raise NetworkError("Unexpected EOF during WebSocket handshake")
+            resp_buf += chunk
+        head_bytes, _ = resp_buf.split(b"\r\n\r\n", 1)
+        head_lines = head_bytes.decode("utf-8", errors="replace").split("\r\n")
+        parts = head_lines[0].split(" ", 2)
+        status_code = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0
+        if status_code == 401:
+            sock.close()
+            raise AuthenticationError("Authentication required", 401, None)
+        if status_code == 403:
+            sock.close()
+            raise AuthorizationError("Access forbidden", 403, None)
+        if status_code != 101:
+            sock.close()
+            raise NetworkError(f"WebSocket upgrade failed with status {status_code}")
+        accept = ""
+        for hline in head_lines[1:]:
+            if ":" in hline:
+                hk, hv = hline.split(":", 1)
+                if hk.strip().lower() == "sec-websocket-accept":
+                    accept = hv.strip()
+        expected = base64.b64encode(
+            hashlib.sha1((ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()
+        ).decode("ascii")
+        if accept != expected:
+            sock.close()
+            raise NetworkError("Invalid Sec-WebSocket-Accept header")
+        return sock
+
+    def _write_ws_text(self, sock: socket.socket, text: str) -> None:
+        payload = text.encode("utf-8")
+        length = len(payload)
+        mask = os.urandom(4)
+        header = bytearray([0x81])
+        if length <= 125:
+            header.append(0x80 | length)
+        elif length <= 65535:
+            header.append(0x80 | 126)
+            header.extend(struct.pack("!H", length))
+        else:
+            header.append(0x80 | 127)
+            header.extend(struct.pack("!Q", length))
+        header.extend(mask)
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        with self._write_lock:
+            sock.sendall(bytes(header) + masked)
+
+    def _recv_exact(self, sock: socket.socket, n: int) -> bytes | None:
+        buf = bytearray()
+        while len(buf) < n:
+            chunk = sock.recv(n - len(buf))
+            if not chunk:
+                return None
+            buf.extend(chunk)
+        return bytes(buf)
+
+    def _read_ws_text(self, sock: socket.socket) -> str | None:
+        while True:
+            hdr = self._recv_exact(sock, 2)
+            if hdr is None:
+                return None
+            opcode = hdr[0] & 0x0F
+            masked = (hdr[1] & 0x80) != 0
+            length = hdr[1] & 0x7F
+            if length == 126:
+                ext = self._recv_exact(sock, 2)
+                if ext is None:
+                    return None
+                length = struct.unpack("!H", ext)[0]
+            elif length == 127:
+                ext = self._recv_exact(sock, 8)
+                if ext is None:
+                    return None
+                length = struct.unpack("!Q", ext)[0]
+            mask = self._recv_exact(sock, 4) if masked else None
+            payload = self._recv_exact(sock, length) if length > 0 else b""
+            if payload is None:
+                return None
+            if mask is not None:
+                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+            if opcode in (0x1, 0x2):
+                return payload.decode("utf-8", errors="replace")
+            if opcode == 0x8:
+                return None
+            if opcode == 0x9:
+                with self._write_lock:
+                    sock.sendall(bytes([0x8A, 0x80, 0, 0, 0, 0]))
+{{- end}}
 {{- end}}

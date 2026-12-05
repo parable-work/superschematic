@@ -2,6 +2,7 @@ package sqlgen
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -195,7 +196,8 @@ func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 		}
 	}
 	var clears []ReferencesClear
-	for name, holders := range targets {
+	for _, name := range slices.Sorted(maps.Keys(targets)) {
+		holders := targets[name]
 		td := typeNamed(tableTypes, name)
 		table := byType[name]
 		if td == nil || table == nil || table.PrimaryKey == "" {

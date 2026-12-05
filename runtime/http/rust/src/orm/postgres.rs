@@ -595,6 +595,16 @@ impl<C: GenericClient + Sync> Repository<'_, C> {
         self.runner().count_of(filter).await
     }
 
+    /// Reads the live target rows of a one-to-many or `@manyToMany` relation
+    /// for each key in `keys`, grouped by canonical owner key text (D107).
+    pub async fn read_many(
+        &self,
+        relation: &str,
+        keys: &[Value],
+    ) -> Result<std::collections::BTreeMap<String, Vec<Values>>, Error> {
+        self.runner().read_many(relation, keys).await
+    }
+
     /// Inserts a row; a member left unset takes its column's default, or
     /// the schema's.
     pub async fn create_one(&self, input: &Values) -> Result<Values, Error> {
@@ -952,6 +962,38 @@ where
             rows: page.rows.into_iter().map(row).collect::<Result<_, _>>()?,
             next: page.next,
         })
+    }
+
+    /// Reads the live target rows of a one-to-many or `@manyToMany` relation
+    /// for each key in `keys`, grouped by canonical owner key text (D107).
+    pub async fn read_many<Target: DeserializeOwned>(
+        &self,
+        relation: &str,
+        keys: &[Key],
+    ) -> Result<std::collections::BTreeMap<String, Vec<Target>>, Error> {
+        let wire_keys: Vec<Value> = keys.iter().map(wire).collect::<Result<_, _>>()?;
+        let grouped = self.repository.read_many(relation, &wire_keys).await?;
+        let mut out = std::collections::BTreeMap::new();
+        for (k, rows) in grouped {
+            out.insert(k, rows.into_iter().map(row).collect::<Result<Vec<_>, _>>()?);
+        }
+        Ok(out)
+    }
+
+    /// Reads the live target rows of a one-to-many or `@manyToMany` relation
+    /// for a single owner `key` (D107).
+    pub async fn read_many_of<Target: DeserializeOwned>(
+        &self,
+        relation: &str,
+        key: &Key,
+    ) -> Result<Vec<Target>, Error> {
+        let wire_key = wire(key)?;
+        let grouped = self
+            .repository
+            .read_many(relation, std::slice::from_ref(&wire_key))
+            .await?;
+        let rows = grouped.into_values().next().unwrap_or_default();
+        rows.into_iter().map(row).collect()
     }
 
     /// Inserts a row; a member left unset takes its column's default, or
