@@ -20,6 +20,9 @@ import (
 	{{- end }}
 
 	"github.com/jackc/pgx/v5"
+	{{- if .ProjectionsUse "pgconn" }}
+	"github.com/jackc/pgx/v5/pgconn"
+	{{- end }}
 	{{- if .ProjectionsUse "pgtype" }}
 	"github.com/jackc/pgx/v5/pgtype"
 	{{- end }}
@@ -33,7 +36,21 @@ import (
 // pool, or a transaction.
 type projectionQuerier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	{{- if .ProjectionsHaveMaterialized }}
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	{{- end }}
 }
+{{- if .ProjectionsHaveMaterialized }}
+
+// ProjectionRefreshOptions configures Refresh on a materialized projection
+// view (#664).
+type ProjectionRefreshOptions struct {
+	// Concurrently runs REFRESH MATERIALIZED VIEW CONCURRENTLY so reads are
+	// not blocked while the view refreshes. Requires the view's unique index
+	// and cannot run inside a transaction block.
+	Concurrently bool
+}
+{{- end }}
 
 {{- range .Projections }}
 {{- $p := . }}
@@ -185,8 +202,56 @@ type {{ .TypeName }}OrderBy struct {
 	Desc  bool
 }
 
+// {{ .TypeName }}Fields specifies which columns of {{ .TypeName }} to select (#664).
+// An empty value selects every column of the view.
+type {{ .TypeName }}Fields struct {
+	{{- range .Fields }}
+	{{ toGoName .Name }} bool
+	{{- end }}
+}
+
+// ToStringSlice converts {{ .TypeName }}Fields to column names in view order.
+func (f {{ .TypeName }}Fields) ToStringSlice() []string {
+	var fields []string
+	{{- range .Fields }}
+	if f.{{ toGoName .Name }} {
+		fields = append(fields, "{{ .DBName }}")
+	}
+	{{- end }}
+	return fields
+}
+
+// IsZero reports whether no columns are selected.
+func (f {{ .TypeName }}Fields) IsZero() bool {
+	return len(f.ToStringSlice()) == 0
+}
+
+// All returns a {{ .TypeName }}Fields with every column selected.
+func ({{ .TypeName }}Fields) All() {{ .TypeName }}Fields {
+	return {{ .TypeName }}Fields{
+		{{- range .Fields }}
+		{{ toGoName .Name }}: true,
+		{{- end }}
+	}
+}
+
+// {{ .TypeName }}AllowedFields are the selectable column names of {{ .TypeName }}.
+var {{ .TypeName }}AllowedFields = map[string]bool{
+	{{- range .Fields }}
+	"{{ .DBName }}": true,
+	{{- end }}
+}
+
+// {{ .TypeName }}GetOptions configures GetOne on {{ .TypeName }} (#664).
+type {{ .TypeName }}GetOptions struct {
+	// Fields selects a subset of columns; empty selects all columns.
+	Fields {{ .TypeName }}Fields
+}
+
 // {{ .TypeName }}FindOptions are FindOne's and FindMany's options.
 type {{ .TypeName }}FindOptions struct {
+	// Fields selects a subset of columns; empty selects all columns (#664).
+	Fields {{ .TypeName }}Fields
 	// OrderBy specifies sorting order
 	OrderBy []{{ .TypeName }}OrderBy
 	{{- if $.FindWithTotal }}
@@ -300,6 +365,9 @@ func (k *{{ .TypeName }}PageKey) arg() (any, error) {
 
 // {{ .TypeName }}PageOptions are FindPage's options.
 type {{ .TypeName }}PageOptions struct {
+	// Fields selects a subset of columns; empty selects all columns (#664).
+	// The view's key column is always selected when needed to populate Next.
+	Fields {{ .TypeName }}Fields
 	// Sort is the order the rows are read in.
 	Sort {{ .TypeName }}Sort
 	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
@@ -335,14 +403,32 @@ func {{ .TypeName }}In(tx TxInterface) *{{ .Name }} {
 }
 
 // GetOne reads the row whose {{ $pk.Name }} is id; ErrNotFound when there is none.
-func (r *{{ .Name }}) GetOne(ctx context.Context, id {{ $pk.GoType }}) (*{{ .TypeName }}, error) {
+func (r *{{ .Name }}) GetOne(ctx context.Context, id {{ $pk.GoType }}, opts ...*{{ .TypeName }}GetOptions) (*{{ .TypeName }}, error) {
+	var fields {{ .TypeName }}Fields
+	if len(opts) > 0 && opts[0] != nil {
+		fields = opts[0].Fields
+	}
+	var (
+		rows []*{{ .TypeName }}
+		err  error
+	)
 	{{- if $.HeldByAccess }}
 	// The row, if the caller may see it (D156, D180).
 	args := []any{ {{- $pk.KeyArg "id" -}} }
 	conditions := withAccess(ctx, {{ printf "%q" .TypeName }}, []string{ {{- goRawString .QualifiedKey }} + " = $1"}, &args)
-	rows, err := r.read(ctx, fmt.Sprintf({{ goRawString .SQL.FindOne }}, {{ goRawString .SQL.Columns }}, {{ lowerFirst .TypeName }}Where(conditions), ""), args)
+	if !fields.IsZero() {
+		fieldStrings := {{ lowerFirst .TypeName }}SelectFields(fields, false)
+		rows, err = r.readFields(ctx, fmt.Sprintf({{ goRawString .SQL.FindOne }}, {{ lowerFirst .TypeName }}SelectClause(fieldStrings), {{ lowerFirst .TypeName }}Where(conditions), ""), args, fieldStrings)
+	} else {
+		rows, err = r.read(ctx, fmt.Sprintf({{ goRawString .SQL.FindOne }}, {{ goRawString .SQL.Columns }}, {{ lowerFirst .TypeName }}Where(conditions), ""), args)
+	}
 	{{- else }}
-	rows, err := r.read(ctx, {{ goRawString .SQL.GetOne }}, []any{ {{- $pk.KeyArg "id" -}} })
+	if !fields.IsZero() {
+		fieldStrings := {{ lowerFirst .TypeName }}SelectFields(fields, false)
+		rows, err = r.readFields(ctx, fmt.Sprintf({{ goRawString .SQL.GetOneFields }}, {{ lowerFirst .TypeName }}SelectClause(fieldStrings)), []any{ {{- $pk.KeyArg "id" -}} }, fieldStrings)
+	} else {
+		rows, err = r.read(ctx, {{ goRawString .SQL.GetOne }}, []any{ {{- $pk.KeyArg "id" -}} })
+	}
 	{{- end }}
 	if err != nil {
 		return nil, err
@@ -360,8 +446,20 @@ func (r *{{ .Name }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 		opts = &{{ .TypeName }}FindOptions{}
 	}
 	var args []interface{}
-	query := fmt.Sprintf({{ goRawString .SQL.FindOne }}, {{ goRawString .SQL.Columns }}, {{ lowerFirst .TypeName }}Where({{ if $.HeldByAccess }}withAccess(ctx, {{ printf "%q" .TypeName }}, filter.conditions(&args, 0), &args){{ else }}filter.conditions(&args, 0){{ end }}), {{ lowerFirst .TypeName }}OrderBy(opts.OrderBy))
-	rows, err := r.read(ctx, query, args)
+	where := {{ lowerFirst .TypeName }}Where({{ if $.HeldByAccess }}withAccess(ctx, {{ printf "%q" .TypeName }}, filter.conditions(&args, 0), &args){{ else }}filter.conditions(&args, 0){{ end }})
+	orderBy := {{ lowerFirst .TypeName }}OrderBy(opts.OrderBy)
+	var (
+		rows []*{{ .TypeName }}
+		err  error
+	)
+	if !opts.Fields.IsZero() {
+		fieldStrings := {{ lowerFirst .TypeName }}SelectFields(opts.Fields, false)
+		query := fmt.Sprintf({{ goRawString .SQL.FindOne }}, {{ lowerFirst .TypeName }}SelectClause(fieldStrings), where, orderBy)
+		rows, err = r.readFields(ctx, query, args, fieldStrings)
+	} else {
+		query := fmt.Sprintf({{ goRawString .SQL.FindOne }}, {{ goRawString .SQL.Columns }}, where, orderBy)
+		rows, err = r.read(ctx, query, args)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -422,8 +520,18 @@ func (r *{{ .Name }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 		}
 	}
 	{{- if $.FindWithTotal }}
-	query := fmt.Sprintf({{ goRawString .SQL.FindMany }}, {{ goRawString .SQL.QualifiedColumns }}, where, {{ lowerFirst .TypeName }}OrderBy(opts.OrderBy), buildLimitOffsetClauseTyped(queryLimit, opts.Offset))
-	rows, err := r.read(ctx, query, args)
+	var (
+		rows []*{{ .TypeName }}
+		err  error
+	)
+	if !opts.Fields.IsZero() {
+		fieldStrings := {{ lowerFirst .TypeName }}SelectFields(opts.Fields, false)
+		query := fmt.Sprintf({{ goRawString .SQL.FindMany }}, {{ lowerFirst .TypeName }}SelectClause(fieldStrings), where, {{ lowerFirst .TypeName }}OrderBy(opts.OrderBy), buildLimitOffsetClauseTyped(queryLimit, opts.Offset))
+		rows, err = r.readFields(ctx, query, args, fieldStrings)
+	} else {
+		query := fmt.Sprintf({{ goRawString .SQL.FindMany }}, {{ goRawString .SQL.QualifiedColumns }}, where, {{ lowerFirst .TypeName }}OrderBy(opts.OrderBy), buildLimitOffsetClauseTyped(queryLimit, opts.Offset))
+		rows, err = r.read(ctx, query, args)
+	}
 	if err != nil {
 		return nil, 0, err
 	}
@@ -434,8 +542,18 @@ func (r *{{ .Name }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 		total = len(rows)
 	}
 	{{- else }}
-	query := fmt.Sprintf({{ goRawString .SQL.FindMany }}, {{ goRawString .SQL.QualifiedColumns }}, where, {{ lowerFirst .TypeName }}OrderBy(opts.OrderBy), buildLimitOffsetClauseTyped(opts.Limit, opts.Offset))
-	rows, err := r.read(ctx, query, args)
+	var (
+		rows []*{{ .TypeName }}
+		err  error
+	)
+	if !opts.Fields.IsZero() {
+		fieldStrings := {{ lowerFirst .TypeName }}SelectFields(opts.Fields, false)
+		query := fmt.Sprintf({{ goRawString .SQL.FindMany }}, {{ lowerFirst .TypeName }}SelectClause(fieldStrings), where, {{ lowerFirst .TypeName }}OrderBy(opts.OrderBy), buildLimitOffsetClauseTyped(opts.Limit, opts.Offset))
+		rows, err = r.readFields(ctx, query, args, fieldStrings)
+	} else {
+		query := fmt.Sprintf({{ goRawString .SQL.FindMany }}, {{ goRawString .SQL.QualifiedColumns }}, where, {{ lowerFirst .TypeName }}OrderBy(opts.OrderBy), buildLimitOffsetClauseTyped(opts.Limit, opts.Offset))
+		rows, err = r.read(ctx, query, args)
+	}
 	if err != nil {
 		return nil, 0, err
 	}
@@ -547,17 +665,33 @@ func (r *{{ .Name }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 	} else {
 		orderByClause = pageMultiOrder(terms, hasKey, {{ goRawString $pk.SQL.Qualified }})
 	}
+	var (
+		fieldStrings []string
+		selectCols   = {{ goRawString .SQL.QualifiedColumns }}
+	)
+	if !opts.Fields.IsZero() {
+		fieldStrings = {{ lowerFirst .TypeName }}SelectFields(opts.Fields, true)
+		selectCols = {{ lowerFirst .TypeName }}SelectClause(fieldStrings)
+	}
 	var query string
 	if useNullsUnion {
 		baseAnd := ""
 		if len(conditions) > 0 {
 			baseAnd = " AND " + strings.Join(conditions, " AND ")
 		}
-		query = fillPageAfterNulls({{ goRawString .SQL.PageAfterNulls }}, terms[0].key, afterPlaceholder, "", {{ goRawString .SQL.QualifiedColumns }}, terms[0].sql, comparison, afterKeyClause, baseAnd, orderByClause, direction, limit+1)
+		query = fillPageAfterNulls({{ goRawString .SQL.PageAfterNulls }}, terms[0].key, afterPlaceholder, "", selectCols, terms[0].sql, comparison, afterKeyClause, baseAnd, orderByClause, direction, limit+1)
 	} else {
-		query = fmt.Sprintf({{ goRawString .SQL.Page }}, {{ goRawString .SQL.QualifiedColumns }}, {{ lowerFirst .TypeName }}Where(conditions), orderByClause, limit+1)
+		query = fmt.Sprintf({{ goRawString .SQL.Page }}, selectCols, {{ lowerFirst .TypeName }}Where(conditions), orderByClause, limit+1)
 	}
-	rows, err := r.read(ctx, query, args)
+	var (
+		rows []*{{ .TypeName }}
+		err  error
+	)
+	if len(fieldStrings) > 0 {
+		rows, err = r.readFields(ctx, query, args, fieldStrings)
+	} else {
+		rows, err = r.read(ctx, query, args)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -587,6 +721,22 @@ func (r *{{ .Name }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 	}
 	return page, nil
 }{{- end }}
+{{- if .Materialized }}
+
+// Refresh recomputes the materialized view {{ .Relation }} (#664). Pass
+// Concurrently: true to run REFRESH MATERIALIZED VIEW CONCURRENTLY without
+// blocking reads (cannot run inside a transaction block).
+func (r *{{ .Name }}) Refresh(ctx context.Context, opts *ProjectionRefreshOptions) error {
+	stmt := {{ goRawString .SQL.Refresh }}
+	if opts != nil && opts.Concurrently {
+		stmt = {{ goRawString .SQL.RefreshConcurrently }}
+	}
+	if _, err := r.q.Exec(ctx, stmt); err != nil {
+		return fmt.Errorf("failed to refresh materialized view {{ .Relation }}: %w", err)
+	}
+	return nil
+}
+{{- end }}
 
 // {{ lowerFirst .TypeName }}Where is the WHERE of conditions, or nothing without one.
 func {{ lowerFirst .TypeName }}Where(conditions []string) string {
@@ -616,6 +766,32 @@ func {{ lowerFirst .TypeName }}OrderBy(orderBy []{{ .TypeName }}OrderBy) string 
 	return " ORDER BY " + strings.Join(terms, ", ")
 }
 
+// {{ lowerFirst .TypeName }}SelectFields returns the DB column names to select for fields,
+// adding variant discriminators and (for FindPage) the key column as needed.
+func {{ lowerFirst .TypeName }}SelectFields(fields {{ .TypeName }}Fields, requireKey bool) []string {
+	cols := fields.ToStringSlice()
+	{{- range .Fields }}
+	{{- if .VariantByDBName }}
+	if fields.{{ toGoName .Name }} && !containsString(cols, {{ printf "%q" .VariantByDBName }}) {
+		cols = append(cols, {{ printf "%q" .VariantByDBName }})
+	}
+	{{- end }}
+	{{- end }}
+	if requireKey && !containsString(cols, {{ printf "%q" $pk.DBName }}) {
+		cols = append(cols, {{ printf "%q" $pk.DBName }})
+	}
+	return cols
+}
+
+// {{ lowerFirst .TypeName }}SelectClause formats cols as a SQL SELECT column list.
+func {{ lowerFirst .TypeName }}SelectClause(cols []string) string {
+	parts := make([]string, len(cols))
+	for i, col := range cols {
+		parts[i] = fmt.Sprintf({{ goRawString .SQL.SelectColumn }}, col)
+	}
+	return strings.Join(parts, ", ")
+}
+
 // read runs query, a select of every column of the view, in order, and
 // scans its rows.
 func (r *{{ .Name }}) read(ctx context.Context, query string, args []interface{}) ([]*{{ .TypeName }}, error) {
@@ -633,6 +809,41 @@ func (r *{{ .Name }}) read(ctx context.Context, query string, args []interface{}
 			{{ template "projectionScanArg" . }}
 			{{- end }}
 		); err != nil {
+			return nil, fmt.Errorf("failed to scan row: %w", err)
+		}
+		{{- template "projectionPostCopy" .Members }}
+		results = append(results, result)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating rows: %w", err)
+	}
+	return results, nil
+}
+
+// readFields runs query selecting the columns in fieldStrings and scans only
+// those columns into each row (#664).
+func (r *{{ .Name }}) readFields(ctx context.Context, query string, args []interface{}, fieldStrings []string) ([]*{{ .TypeName }}, error) {
+	rows, err := r.q.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to execute query: %w", err)
+	}
+	defer rows.Close()
+	results := []*{{ .TypeName }}{}
+	for rows.Next() {
+		result := &{{ .TypeName }}{}
+		{{- template "projectionTempVars" .Members }}
+		scanDest := make([]any, len(fieldStrings))
+		for i, fieldName := range fieldStrings {
+			switch fieldName {
+			{{- range .Members }}
+			case "{{ .Field.DBName }}":
+				scanDest[i] = {{ template "projectionScanArgExpr" . }}
+			{{- end }}
+			default:
+				return nil, fmt.Errorf("orm: unknown field %q on {{ .TypeName }}", fieldName)
+			}
+		}
+		if err := rows.Scan(scanDest...); err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
 		{{- template "projectionPostCopy" .Members }}
@@ -705,29 +916,33 @@ func (r *{{ .Name }}) read(ctx context.Context, query string, args []interface{}
 {{- end }}
 {{- end }}
 
-{{- define "projectionScanArg" -}}
+{{- define "projectionScanArgExpr" -}}
 {{- $f := .Field -}}
 {{- if $f.IsJSONField -}}
-&temp{{ toGoName $f.Name }},
+&temp{{ toGoName $f.Name }}
 {{- else if $f.ScansElementPointers -}}
-&temp{{ toGoName $f.Name }},
+&temp{{ toGoName $f.Name }}
 {{- else if $f.IsGeoPointList -}}
-&temp{{ toGoName $f.Name }},
+&temp{{ toGoName $f.Name }}
 {{- else if $f.IsVectorList -}}
-vectorListScanner{field: {{ printf "%q" $f.Name }}, dst: &result.{{ toGoName $f.Name }}},
+vectorListScanner{field: {{ printf "%q" $f.Name }}, dst: &result.{{ toGoName $f.Name }}}
 {{- else if $f.IsVector -}}
-{{ if $f.IsNullableScalar }}vectorPtrScanner{{ else }}vectorScanner{{ end }}{&result.{{ toGoName $f.Name }}},
+{{ if $f.IsNullableScalar }}vectorPtrScanner{{ else }}vectorScanner{{ end }}{&result.{{ toGoName $f.Name }}}
 {{- else if $f.IsGeoPoint -}}
-&temp{{ toGoName $f.Name }},
+&temp{{ toGoName $f.Name }}
 {{- else if and $f.IsInterval (not $f.IsNullableScalar) -}}
-(*time.Duration)(&result.{{ toGoName $f.Name }}),
+(*time.Duration)(&result.{{ toGoName $f.Name }})
 {{- else if and (not $f.IsArray) $f.IsDateLike -}}
-&temp{{ toGoName $f.Name }},
+&temp{{ toGoName $f.Name }}
 {{- else if and (not $f.IsRequired) (not $f.IsArray) -}}
-&temp{{ toGoName $f.Name }},
+&temp{{ toGoName $f.Name }}
 {{- else -}}
-&result.{{ toGoName $f.Name }},
+&result.{{ toGoName $f.Name }}
 {{- end -}}
+{{- end }}
+
+{{- define "projectionScanArg" -}}
+{{ template "projectionScanArgExpr" . }},
 {{- end }}
 
 {{- define "projectionPostCopy" }}

@@ -546,19 +546,15 @@ var articleSortColumns = map[ArticleSortField]struct {
 	ArticleSortBySummary: {`article.summary`, `page_key.summary`, true},
 }
 
-// buildArticleOrderByClause builds an ORDER BY clause for Article.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildArticleOrderByClause(orderBy []ArticleOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveArticleOrderBy resolves a single ArticleOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveArticleOrderBy(order ArticleOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -566,14 +562,36 @@ func buildArticleOrderByClause(orderBy []ArticleOrderBy, quotedTable string) str
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	return "", false
+}
 
+// buildArticleOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for Article (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildArticleOrderByPlan(orderBy []ArticleOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveArticleOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildArticleOrderByClause builds an ORDER BY clause for Article.
+func buildArticleOrderByClause(orderBy []ArticleOrderBy, quotedTable string) string {
+	_, clause := buildArticleOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func articleUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -924,11 +942,14 @@ func (r *ArticleRepository) FindOne(ctx context.Context, filter *ArticleFilter, 
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildArticleOrderByClause(opts.OrderBy, `article`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildArticleOrderByPlan(opts.OrderBy, `article`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"article"."id", "article"."title", "article"."body", "article"."summary", "article"."derived_has_stale", "article"."derived_has_failed", "article"."_version"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM article%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM article%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -1077,14 +1098,14 @@ func (r *ArticleRepository) FindMany(ctx context.Context, filter *ArticleFilter,
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildArticleOrderByClause(opts.OrderBy, `article`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildArticleOrderByPlan(opts.OrderBy, `article`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM article%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM article%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -1127,9 +1148,47 @@ func (r *ArticleRepository) findRelated(ctx context.Context, filter *ArticleFilt
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildArticleOrderByClause(opts.OrderBy, `article`)
+	orderJoins, orderByClause := buildArticleOrderByPlan(opts.OrderBy, `article`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM article%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM article%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *ArticleRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *ArticleFilter, opts *ArticleFindOptions) ([]*types.Article, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for Article must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.Article{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := articleFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, ArticleAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "article")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildArticleOrderByPlan(opts.OrderBy, `article`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `article.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM article%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 

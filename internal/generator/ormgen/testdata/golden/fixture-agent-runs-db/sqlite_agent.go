@@ -1494,14 +1494,9 @@ func (r *AgentSQLiteRepository) requireCreated(ctx context.Context, q sqliteQuer
 	return sqliteRequireCreated(ctx, q, "Agent", agentSQLite.quoted, keys)
 }
 
-// orderBy is the ORDER BY of orderBy.
-func (r *AgentSQLiteRepository) orderBy(orderBy []AgentOrderBy) string {
-	fields := make([]string, len(orderBy))
-	desc := make([]bool, len(orderBy))
-	for i, order := range orderBy {
-		fields[i], desc[i] = string(order.Field), order.Desc
-	}
-	return agentSQLite.orderBy(fields, desc, AgentQuotedFields)
+// orderByPlan returns the optional LEFT JOINs and ORDER BY clause for orderBy (#664).
+func (r *AgentSQLiteRepository) orderByPlan(orderBy []AgentOrderBy) (string, string) {
+	return buildAgentOrderByPlan(orderBy, agentSQLite.quoted)
 }
 
 // FindOne retrieves the first Agent matching the filter
@@ -1511,7 +1506,8 @@ func (r *AgentSQLiteRepository) FindOne(ctx context.Context, filter *AgentFilter
 	}
 	var args []any
 	where := r.accessWhere(ctx, filter, &args, opts.IncludeDeleted, false)
-	record, err := agentSQLite.findOne(ctx, r.q(), where, r.orderBy(opts.OrderBy), args)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	record, err := agentSQLite.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
 		return nil, err
 	}
@@ -1530,7 +1526,8 @@ func (r *AgentSQLiteRepository) FindMany(ctx context.Context, filter *AgentFilte
 	}
 	var args []any
 	where := r.accessWhere(ctx, filter, &args, opts.IncludeDeleted, false)
-	records, total, err := agentSQLite.findMany(ctx, r.q(), where, r.orderBy(opts.OrderBy), args, opts.Limit, opts.Offset, opts.SkipCount)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	records, total, err := agentSQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -418,19 +418,15 @@ var sessionSortColumns = map[SessionSortField]struct {
 	SessionSortByStatusEnteredAt:    {`"session".status_entered_at`, `page_key.status_entered_at`, true},
 }
 
-// buildSessionOrderByClause builds an ORDER BY clause for Session.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildSessionOrderByClause(orderBy []SessionOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveSessionOrderBy resolves a single SessionOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveSessionOrderBy(order SessionOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -438,14 +434,36 @@ func buildSessionOrderByClause(orderBy []SessionOrderBy, quotedTable string) str
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	return "", false
+}
 
+// buildSessionOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for Session (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildSessionOrderByPlan(orderBy []SessionOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveSessionOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildSessionOrderByClause builds an ORDER BY clause for Session.
+func buildSessionOrderByClause(orderBy []SessionOrderBy, quotedTable string) string {
+	_, clause := buildSessionOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func sessionUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -866,11 +884,14 @@ func (r *SessionRepository) FindOne(ctx context.Context, filter *SessionFilter, 
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildSessionOrderByClause(opts.OrderBy, `"session"`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildSessionOrderByPlan(opts.OrderBy, `"session"`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"session"."id", "session"."device", "session"."agent", "session"."presence_deadline", "session"."presence_last_beat_at", "session"."presence_missed", "session"."presence_released", "session"."status", "session"."status_entered_at", "session"."_version"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM "session"%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM "session"%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -1055,14 +1076,14 @@ func (r *SessionRepository) FindMany(ctx context.Context, filter *SessionFilter,
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildSessionOrderByClause(opts.OrderBy, `"session"`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildSessionOrderByPlan(opts.OrderBy, `"session"`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM "session"%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM "session"%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -1105,9 +1126,47 @@ func (r *SessionRepository) findRelated(ctx context.Context, filter *SessionFilt
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildSessionOrderByClause(opts.OrderBy, `"session"`)
+	orderJoins, orderByClause := buildSessionOrderByPlan(opts.OrderBy, `"session"`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM "session"%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM "session"%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *SessionRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *SessionFilter, opts *SessionFindOptions) ([]*types.Session, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for Session must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.Session{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := sessionFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, SessionAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "session")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildSessionOrderByPlan(opts.OrderBy, `"session"`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `"session".id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM "session"%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 

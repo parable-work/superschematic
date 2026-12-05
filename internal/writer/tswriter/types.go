@@ -712,11 +712,24 @@ func (e *emitter) identityTraits(def *ir.TypeDef) []string {
 		if user.Name != "" {
 			members = append(members, "name: "+quote(user.Name))
 		}
+		if s := identityTableNamingLiteral(user.Session); s != "" {
+			members = append(members, "session: "+s)
+		}
+		if c := identityTableNamingLiteral(user.Credential); c != "" {
+			members = append(members, "credential: "+c)
+		}
 		out = append(out, fmt.Sprintf("%s<{ %s }>", e.useCoreTrait("User"), strings.Join(members, "; ")))
 	}
 	if role := def.UserRole; role != nil {
+		var members []string
 		if role.Review != nil {
-			out = append(out, fmt.Sprintf("%s<{ review: { permission: %s } }>", e.useCoreTrait("UserRole"), quote(role.Review.Permission)))
+			members = append(members, "review: { permission: "+quote(role.Review.Permission)+" }")
+		}
+		if g := identityTableNamingLiteral(role.Grant); g != "" {
+			members = append(members, "grant: "+g)
+		}
+		if len(members) > 0 {
+			out = append(out, fmt.Sprintf("%s<{ %s }>", e.useCoreTrait("UserRole"), strings.Join(members, "; ")))
 		} else {
 			out = append(out, e.useCoreTrait("UserRole"))
 		}
@@ -728,6 +741,31 @@ func (e *emitter) identityTraits(def *ir.TypeDef) []string {
 		out = append(out, e.useCoreTrait("Mergeable"))
 	}
 	return out
+}
+
+// identityTableNamingLiteral renders { table: "..."; columns: { ... } } for
+// User / UserRole table naming overrides (#661), or "" when empty.
+func identityTableNamingLiteral(n *ir.IdentityTableNaming) string {
+	if n == nil || (n.Table == "" && len(n.Columns) == 0) {
+		return ""
+	}
+	var parts []string
+	if n.Table != "" {
+		parts = append(parts, "table: "+quote(n.Table))
+	}
+	if len(n.Columns) > 0 {
+		keys := make([]string, 0, len(n.Columns))
+		for k := range n.Columns {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		var cols []string
+		for _, k := range keys {
+			cols = append(cols, k+": "+quote(n.Columns[k]))
+		}
+		parts = append(parts, "columns: { "+strings.Join(cols, "; ")+" }")
+	}
+	return "{ " + strings.Join(parts, "; ") + " }"
 }
 
 // useCoreTrait records the import of a user model trait and returns the
@@ -815,6 +853,9 @@ func (e *emitter) fieldDecorators(fd *ir.FieldDef, owner string) []string {
 	}
 	if fd.SearchField {
 		out = append(out, e.use("searchField"))
+	}
+	if fd.BlindIndex {
+		out = append(out, e.use("blindIndex"))
 	}
 	if fd.UIHidden {
 		out = append(out, e.use("uiHidden"))
@@ -906,7 +947,7 @@ func (e *emitter) checkStructField(fd *ir.FieldDef, owner string) {
 	rest.SearchField, rest.JsonField, rest.Secret, rest.Runtime = false, false, false, false
 	rest.RequiredNull = false
 	rest.UIHidden, rest.Virtual, rest.Encrypted = false, false, false
-	rest.EncryptedAtRest, rest.Decrypted, rest.SQLName = false, false, ""
+	rest.EncryptedAtRest, rest.BlindIndex, rest.Decrypted, rest.SQLName = false, false, false, ""
 	if fd.Decrypted {
 		rest.RevealPermission = ""
 	}

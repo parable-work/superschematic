@@ -180,6 +180,11 @@ type TableStatements struct {
 	TenantAnd         string
 	TenantSetLocal    string
 	TenantBypassLocal string
+
+	// Refresh and RefreshConcurrently refresh a materialized projection view
+	// (#664). Empty for regular tables, plain views, and SQLite.
+	Refresh             string
+	RefreshConcurrently string
 }
 
 // NearestDistance is the alias Nearest selects a row's distance as.
@@ -650,6 +655,10 @@ func tableStatements(table *TableModel, d tableDialect) TableStatements {
 			s.TenantBypassLocal = "SELECT set_config('app.tenant_bypass', 'on', true)"
 		}
 	}
+	if table.Materialized && !d.sqlite {
+		s.Refresh = "REFRESH MATERIALIZED VIEW " + t
+		s.RefreshConcurrently = "REFRESH MATERIALIZED VIEW CONCURRENTLY " + t
+	}
 	return s
 }
 
@@ -662,17 +671,39 @@ func resealStatements(table *TableModel, t, key string, d tableDialect) (stale, 
 	if len(encrypted) == 0 {
 		return "", ""
 	}
+	var bidxCols []ColumnModel
+	for _, c := range encrypted {
+		if c.BlindIndex != "" {
+			bidxCols = append(bidxCols, c)
+		}
+	}
 	selected := []string{key}
 	var older, sets, guards, sealed []string
 	for i, c := range encrypted {
 		selected = append(selected, c.Quoted)
-		older = append(older, c.Quoted+" NOT LIKE "+d.param(1))
+		notCurrent := c.Quoted + " NOT LIKE " + d.param(1)
+		if c.EncryptedTypeTag != "" {
+			// $1 is "v1:<keyId>:%"; derive "v2:<keyId>:%" so Stale keeps its
+			// 2-parameter signature across Go, TS and Rust (#661).
+			notCurrent = c.Quoted + " NOT LIKE 'v2:' || SUBSTR(" + d.param(1) + ", 4)"
+		}
+		if c.BlindIndex != "" {
+			notCurrent = "(" + notCurrent + " OR (" + c.Quoted + " IS NOT NULL AND (" + c.BlindIndexQuoted + " IS NULL OR " + c.BlindIndexQuoted + " NOT LIKE 'b1:' || SUBSTR(" + d.param(1) + ", 4))))"
+		}
+		older = append(older, notCurrent)
 		sets = append(sets, c.Quoted+" = "+d.param(i+1))
-		guards = append(guards, c.Quoted+" IS NOT DISTINCT FROM "+d.param(len(encrypted)+2+i))
 		sealed = append(sealed, c.Quoted)
 	}
+	for j, c := range bidxCols {
+		selected = append(selected, c.BlindIndexQuoted)
+		sets = append(sets, c.BlindIndexQuoted+" = "+d.param(len(encrypted)+j+1))
+	}
+	keyParam := len(encrypted) + len(bidxCols) + 1
+	for i, c := range encrypted {
+		guards = append(guards, c.Quoted+" IS NOT DISTINCT FROM "+d.param(keyParam+1+i))
+	}
 	stale = "SELECT " + strings.Join(selected, ", ") + " FROM " + t + " WHERE " + strings.Join(older, " OR ") + " ORDER BY " + key + " LIMIT " + d.param(2)
-	reseal = "UPDATE " + t + " SET " + strings.Join(sets, ", ") + table.fenced(sealed...) + " WHERE " + key + " = " + d.param(len(encrypted)+1) + " AND " + strings.Join(guards, " AND ")
+	reseal = "UPDATE " + t + " SET " + strings.Join(sets, ", ") + table.fenced(sealed...) + " WHERE " + key + " = " + d.param(keyParam) + " AND " + strings.Join(guards, " AND ")
 	return stale, reseal
 }
 
@@ -786,6 +817,12 @@ func (s TableStatements) AllStatements() []NamedStatement {
 		if s.TenantBypassLocal != "" {
 			all = append(all, NamedStatement{"tenantBypassLocal", s.TenantBypassLocal})
 		}
+	}
+	if s.Refresh != "" {
+		all = append(all,
+			NamedStatement{"refresh", s.Refresh},
+			NamedStatement{"refreshConcurrently", s.RefreshConcurrently},
+		)
 	}
 	return all
 }

@@ -383,6 +383,11 @@ func sqliteRefusal(repo *Repository) string {
 		return "it is @versioned with a history kept for some days (retentionDays), which SQLite has no prune of"
 	case len(repo.VectorFields) > 0:
 		return "it has a vector column, which SQLite has no storage for"
+	case repo.UseSealedValues():
+		// The SQLite repository seals and opens Encrypted<string> envelopes
+		// in the row; a typed Encrypted<T> envelope and a @blindIndex token
+		// are carried beside it (#661), on Postgres alone so far.
+		return "it has a typed Encrypted<T> or @blindIndex field, which the Go repositories do not seal on SQLite yet"
 	case repo.Released:
 		return "it holds a version graph's released rows, which the version graph keeps on Postgres alone"
 	}

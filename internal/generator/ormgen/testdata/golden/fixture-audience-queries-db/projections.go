@@ -140,8 +140,54 @@ type DocumentListEntryOrderBy struct {
 	Desc  bool
 }
 
+// DocumentListEntryFields specifies which columns of DocumentListEntry to select (#664).
+// An empty value selects every column of the view.
+type DocumentListEntryFields struct {
+	Id    bool
+	Title bool
+}
+
+// ToStringSlice converts DocumentListEntryFields to column names in view order.
+func (f DocumentListEntryFields) ToStringSlice() []string {
+	var fields []string
+	if f.Id {
+		fields = append(fields, "id")
+	}
+	if f.Title {
+		fields = append(fields, "title")
+	}
+	return fields
+}
+
+// IsZero reports whether no columns are selected.
+func (f DocumentListEntryFields) IsZero() bool {
+	return len(f.ToStringSlice()) == 0
+}
+
+// All returns a DocumentListEntryFields with every column selected.
+func (DocumentListEntryFields) All() DocumentListEntryFields {
+	return DocumentListEntryFields{
+		Id:    true,
+		Title: true,
+	}
+}
+
+// DocumentListEntryAllowedFields are the selectable column names of DocumentListEntry.
+var DocumentListEntryAllowedFields = map[string]bool{
+	"id":    true,
+	"title": true,
+}
+
+// DocumentListEntryGetOptions configures GetOne on DocumentListEntry (#664).
+type DocumentListEntryGetOptions struct {
+	// Fields selects a subset of columns; empty selects all columns.
+	Fields DocumentListEntryFields
+}
+
 // DocumentListEntryFindOptions are FindOne's and FindMany's options.
 type DocumentListEntryFindOptions struct {
+	// Fields selects a subset of columns; empty selects all columns (#664).
+	Fields DocumentListEntryFields
 	// OrderBy specifies sorting order
 	OrderBy []DocumentListEntryOrderBy
 	// Limit limits the number of results (default 100)
@@ -231,6 +277,9 @@ func (k *DocumentListEntryPageKey) arg() (any, error) {
 
 // DocumentListEntryPageOptions are FindPage's options.
 type DocumentListEntryPageOptions struct {
+	// Fields selects a subset of columns; empty selects all columns (#664).
+	// The view's key column is always selected when needed to populate Next.
+	Fields DocumentListEntryFields
 	// Sort is the order the rows are read in.
 	Sort DocumentListEntrySort
 	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
@@ -266,11 +315,24 @@ func DocumentListEntryIn(tx TxInterface) *DocumentListEntryRepository {
 }
 
 // GetOne reads the row whose id is id; ErrNotFound when there is none.
-func (r *DocumentListEntryRepository) GetOne(ctx context.Context, id types.IdentityUUID) (*DocumentListEntry, error) {
+func (r *DocumentListEntryRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts ...*DocumentListEntryGetOptions) (*DocumentListEntry, error) {
+	var fields DocumentListEntryFields
+	if len(opts) > 0 && opts[0] != nil {
+		fields = opts[0].Fields
+	}
+	var (
+		rows []*DocumentListEntry
+		err  error
+	)
 	// The row, if the caller may see it (D156, D180).
 	args := []any{id.ToUUID()}
 	conditions := withAccess(ctx, "DocumentListEntry", []string{`document_list.id` + " = $1"}, &args)
-	rows, err := r.read(ctx, fmt.Sprintf(`SELECT %s FROM document_list%s%s LIMIT 1`, `"id", "title"`, documentListEntryWhere(conditions), ""), args)
+	if !fields.IsZero() {
+		fieldStrings := documentListEntrySelectFields(fields, false)
+		rows, err = r.readFields(ctx, fmt.Sprintf(`SELECT %s FROM document_list%s%s LIMIT 1`, documentListEntrySelectClause(fieldStrings), documentListEntryWhere(conditions), ""), args, fieldStrings)
+	} else {
+		rows, err = r.read(ctx, fmt.Sprintf(`SELECT %s FROM document_list%s%s LIMIT 1`, `"id", "title"`, documentListEntryWhere(conditions), ""), args)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -287,8 +349,20 @@ func (r *DocumentListEntryRepository) FindOne(ctx context.Context, filter *Docum
 		opts = &DocumentListEntryFindOptions{}
 	}
 	var args []interface{}
-	query := fmt.Sprintf(`SELECT %s FROM document_list%s%s LIMIT 1`, `"id", "title"`, documentListEntryWhere(withAccess(ctx, "DocumentListEntry", filter.conditions(&args, 0), &args)), documentListEntryOrderBy(opts.OrderBy))
-	rows, err := r.read(ctx, query, args)
+	where := documentListEntryWhere(withAccess(ctx, "DocumentListEntry", filter.conditions(&args, 0), &args))
+	orderBy := documentListEntryOrderBy(opts.OrderBy)
+	var (
+		rows []*DocumentListEntry
+		err  error
+	)
+	if !opts.Fields.IsZero() {
+		fieldStrings := documentListEntrySelectFields(opts.Fields, false)
+		query := fmt.Sprintf(`SELECT %s FROM document_list%s%s LIMIT 1`, documentListEntrySelectClause(fieldStrings), where, orderBy)
+		rows, err = r.readFields(ctx, query, args, fieldStrings)
+	} else {
+		query := fmt.Sprintf(`SELECT %s FROM document_list%s%s LIMIT 1`, `"id", "title"`, where, orderBy)
+		rows, err = r.read(ctx, query, args)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -324,8 +398,18 @@ func (r *DocumentListEntryRepository) FindMany(ctx context.Context, filter *Docu
 			return nil, 0, fmt.Errorf("failed to get count: %w", err)
 		}
 	}
-	query := fmt.Sprintf(`SELECT %s FROM document_list%s%s%s`, `"document_list"."id", "document_list"."title"`, where, documentListEntryOrderBy(opts.OrderBy), buildLimitOffsetClauseTyped(opts.Limit, opts.Offset))
-	rows, err := r.read(ctx, query, args)
+	var (
+		rows []*DocumentListEntry
+		err  error
+	)
+	if !opts.Fields.IsZero() {
+		fieldStrings := documentListEntrySelectFields(opts.Fields, false)
+		query := fmt.Sprintf(`SELECT %s FROM document_list%s%s%s`, documentListEntrySelectClause(fieldStrings), where, documentListEntryOrderBy(opts.OrderBy), buildLimitOffsetClauseTyped(opts.Limit, opts.Offset))
+		rows, err = r.readFields(ctx, query, args, fieldStrings)
+	} else {
+		query := fmt.Sprintf(`SELECT %s FROM document_list%s%s%s`, `"document_list"."id", "document_list"."title"`, where, documentListEntryOrderBy(opts.OrderBy), buildLimitOffsetClauseTyped(opts.Limit, opts.Offset))
+		rows, err = r.read(ctx, query, args)
+	}
 	if err != nil {
 		return nil, 0, err
 	}
@@ -434,17 +518,33 @@ func (r *DocumentListEntryRepository) FindPage(ctx context.Context, filter *Docu
 	} else {
 		orderByClause = pageMultiOrder(terms, hasKey, `document_list.id`)
 	}
+	var (
+		fieldStrings []string
+		selectCols   = `"document_list"."id", "document_list"."title"`
+	)
+	if !opts.Fields.IsZero() {
+		fieldStrings = documentListEntrySelectFields(opts.Fields, true)
+		selectCols = documentListEntrySelectClause(fieldStrings)
+	}
 	var query string
 	if useNullsUnion {
 		baseAnd := ""
 		if len(conditions) > 0 {
 			baseAnd = " AND " + strings.Join(conditions, " AND ")
 		}
-		query = fillPageAfterNulls(`WITH _pk AS (SELECT %s AS _v FROM document_list AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, document_list.id AS _page_key FROM document_list WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, document_list.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, document_list.id AS _page_key FROM document_list WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, document_list.id AS _page_key FROM document_list WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS document_list`, terms[0].key, afterPlaceholder, "", `"document_list"."id", "document_list"."title"`, terms[0].sql, comparison, afterKeyClause, baseAnd, orderByClause, direction, limit+1)
+		query = fillPageAfterNulls(`WITH _pk AS (SELECT %s AS _v FROM document_list AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, document_list.id AS _page_key FROM document_list WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, document_list.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, document_list.id AS _page_key FROM document_list WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, document_list.id AS _page_key FROM document_list WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS document_list`, terms[0].key, afterPlaceholder, "", selectCols, terms[0].sql, comparison, afterKeyClause, baseAnd, orderByClause, direction, limit+1)
 	} else {
-		query = fmt.Sprintf(`SELECT %s FROM document_list%s%s LIMIT %d`, `"document_list"."id", "document_list"."title"`, documentListEntryWhere(conditions), orderByClause, limit+1)
+		query = fmt.Sprintf(`SELECT %s FROM document_list%s%s LIMIT %d`, selectCols, documentListEntryWhere(conditions), orderByClause, limit+1)
 	}
-	rows, err := r.read(ctx, query, args)
+	var (
+		rows []*DocumentListEntry
+		err  error
+	)
+	if len(fieldStrings) > 0 {
+		rows, err = r.readFields(ctx, query, args, fieldStrings)
+	} else {
+		rows, err = r.read(ctx, query, args)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -503,6 +603,25 @@ func documentListEntryOrderBy(orderBy []DocumentListEntryOrderBy) string {
 	return " ORDER BY " + strings.Join(terms, ", ")
 }
 
+// documentListEntrySelectFields returns the DB column names to select for fields,
+// adding variant discriminators and (for FindPage) the key column as needed.
+func documentListEntrySelectFields(fields DocumentListEntryFields, requireKey bool) []string {
+	cols := fields.ToStringSlice()
+	if requireKey && !containsString(cols, "id") {
+		cols = append(cols, "id")
+	}
+	return cols
+}
+
+// documentListEntrySelectClause formats cols as a SQL SELECT column list.
+func documentListEntrySelectClause(cols []string) string {
+	parts := make([]string, len(cols))
+	for i, col := range cols {
+		parts[i] = fmt.Sprintf(`"document_list"."%s"`, col)
+	}
+	return strings.Join(parts, ", ")
+}
+
 // read runs query, a select of every column of the view, in order, and
 // scans its rows.
 func (r *DocumentListEntryRepository) read(ctx context.Context, query string, args []interface{}) ([]*DocumentListEntry, error) {
@@ -518,6 +637,39 @@ func (r *DocumentListEntryRepository) read(ctx context.Context, query string, ar
 			&result.Id,
 			&result.Title,
 		); err != nil {
+			return nil, fmt.Errorf("failed to scan row: %w", err)
+		}
+		results = append(results, result)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating rows: %w", err)
+	}
+	return results, nil
+}
+
+// readFields runs query selecting the columns in fieldStrings and scans only
+// those columns into each row (#664).
+func (r *DocumentListEntryRepository) readFields(ctx context.Context, query string, args []interface{}, fieldStrings []string) ([]*DocumentListEntry, error) {
+	rows, err := r.q.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to execute query: %w", err)
+	}
+	defer rows.Close()
+	results := []*DocumentListEntry{}
+	for rows.Next() {
+		result := &DocumentListEntry{}
+		scanDest := make([]any, len(fieldStrings))
+		for i, fieldName := range fieldStrings {
+			switch fieldName {
+			case "id":
+				scanDest[i] = &result.Id
+			case "title":
+				scanDest[i] = &result.Title
+			default:
+				return nil, fmt.Errorf("orm: unknown field %q on DocumentListEntry", fieldName)
+			}
+		}
+		if err := rows.Scan(scanDest...); err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
 		results = append(results, result)

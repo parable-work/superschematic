@@ -133,19 +133,15 @@ var ingredientSortColumns = map[IngredientSortField]struct {
 	IngredientSortByEntityKey: {`ingredient.entity_key`, `page_key.entity_key`, false},
 }
 
-// buildIngredientOrderByClause builds an ORDER BY clause for Ingredient.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildIngredientOrderByClause(orderBy []IngredientOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveIngredientOrderBy resolves a single IngredientOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveIngredientOrderBy(order IngredientOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -153,14 +149,52 @@ func buildIngredientOrderByClause(orderBy []IngredientOrderBy, quotedTable strin
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.Recipe != nil {
+		nextPath := "recipe"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `recipe_id`, `recipe`, `id`, ``)
+		return resolveRecipeOrderBy(*order.Recipe, alias, nextPath, desc, state)
+	}
+	if order.Ref != nil {
+		nextPath := "ref"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `ref_id`, `recipe_ref`, `id`, `deleted_at`)
+		return resolveRecipeRefOrderBy(*order.Ref, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildIngredientOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for Ingredient (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildIngredientOrderByPlan(orderBy []IngredientOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveIngredientOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildIngredientOrderByClause builds an ORDER BY clause for Ingredient.
+func buildIngredientOrderByClause(orderBy []IngredientOrderBy, quotedTable string) string {
+	_, clause := buildIngredientOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func ingredientUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -882,8 +916,9 @@ func (r *IngredientRepository) GetOne(ctx context.Context, id types.IdentityUUID
 			}
 
 			relMap, err := r.batchRecipeByIDs(ctx, []types.IdentityUUID{*tempRelRecipe}, &RecipeFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.RecipeIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch recipe: %w", err)
@@ -910,8 +945,9 @@ func (r *IngredientRepository) GetOne(ctx context.Context, id types.IdentityUUID
 			}
 
 			relMap, err := r.batchRefByIDs(ctx, []types.IdentityUUID{*tempRelRef}, &RecipeRefFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.RefIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch ref: %w", err)
@@ -1108,11 +1144,14 @@ func (r *IngredientRepository) FindOne(ctx context.Context, filter *IngredientFi
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildIngredientOrderByClause(opts.OrderBy, `ingredient`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildIngredientOrderByPlan(opts.OrderBy, `ingredient`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"ingredient"."id", "ingredient"."recipe_id", "ingredient"."step_key", "ingredient"."quantity", "ingredient"."substitutes", "ingredient"."entity_key", "ingredient"."ref_id", "ingredient"."deleted_on_ref", "ingredient"."_version"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM ingredient%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM ingredient%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -1243,8 +1282,9 @@ func (r *IngredientRepository) FindOne(ctx context.Context, filter *IngredientFi
 			}
 
 			relMap, err := r.batchRecipeByIDs(ctx, []types.IdentityUUID{*tempRelRecipe}, &RecipeFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.RecipeIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch recipe: %w", err)
@@ -1271,8 +1311,9 @@ func (r *IngredientRepository) FindOne(ctx context.Context, filter *IngredientFi
 			}
 
 			relMap, err := r.batchRefByIDs(ctx, []types.IdentityUUID{*tempRelRef}, &RecipeRefFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.RefIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch ref: %w", err)
@@ -1317,14 +1358,14 @@ func (r *IngredientRepository) FindMany(ctx context.Context, filter *IngredientF
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildIngredientOrderByClause(opts.OrderBy, `ingredient`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildIngredientOrderByPlan(opts.OrderBy, `ingredient`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM ingredient%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM ingredient%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -1367,9 +1408,47 @@ func (r *IngredientRepository) findRelated(ctx context.Context, filter *Ingredie
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildIngredientOrderByClause(opts.OrderBy, `ingredient`)
+	orderJoins, orderByClause := buildIngredientOrderByPlan(opts.OrderBy, `ingredient`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM ingredient%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM ingredient%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *IngredientRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *IngredientFilter, opts *IngredientFindOptions) ([]*types.Ingredient, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for Ingredient must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.Ingredient{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := ingredientFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, IngredientAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "ingredient")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildIngredientOrderByPlan(opts.OrderBy, `ingredient`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `ingredient.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM ingredient%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -1525,8 +1604,9 @@ func (r *IngredientRepository) findRows(ctx context.Context, method, query strin
 		}
 
 		recipeMap, err := r.batchRecipeByIDs(ctx, recipeIDs, &RecipeFindOptions{
-			Fields: childFields,
-			Limit:  len(recipeIDs),
+			Fields:         childFields,
+			Limit:          len(recipeIDs),
+			IncludeDeleted: fields.RecipeIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch recipe: %w", err)
@@ -1564,8 +1644,9 @@ func (r *IngredientRepository) findRows(ctx context.Context, method, query strin
 		}
 
 		refMap, err := r.batchRefByIDs(ctx, refIDs, &RecipeRefFindOptions{
-			Fields: childFields,
-			Limit:  len(refIDs),
+			Fields:         childFields,
+			Limit:          len(refIDs),
+			IncludeDeleted: fields.RefIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch ref: %w", err)
@@ -2329,7 +2410,7 @@ func (r *IngredientRepository) UpsertMany(ctx context.Context, inputs []*types.I
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Ingredient]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (IngredientFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Ingredient], error) {

@@ -25,6 +25,7 @@ import (
 func deriverShop() (*ir.Stack, []stack.Service) {
 	s, services := shop()
 	service(services, "shop-db").DerivedTables = []string{"Article", "Ticket"}
+	service(services, "shop-db").DerivedModels = map[string][]string{"Article": {"simple"}, "Ticket": {"standard", "strong"}}
 	orders := service(services, "shop-orders")
 	orders.Language = registry.APILanguageTypeScript
 	orders.Derivers = []ir.Deriver{{Name: "TriageTickets", Schemas: []string{"Ticket"}, Concurrency: 4}, {Name: "FillAll", BatchSize: 20}}
@@ -267,5 +268,92 @@ func TestDeriverRefusals(t *testing.T) {
 		service(services, "shop-orders").Workers = []ir.Worker{{Name: "TriageTickets", Queue: "OrderPlaced"}}
 		_, errs := resolve(t, reg, s, services, "Staging")
 		mustFail(t, errs, stack.CodeInvalidStack, "deriver TriageTickets of shop-orders would be named shop-orders-triage-tickets, like the worker shop-orders-triage-tickets")
+	})
+}
+
+func int64p(n int64) *int64 { return &n }
+
+// TestDeriverModels (#651): an environment's settings map each model label
+// of a deriver's tables to a provider's model, over its parent's label by
+// label, and cap what its answers cost in a day; the run carries both, and
+// the deriver platform sets them on the process as the variables the
+// runtime reads. A deriver no environment maps a label of carries none.
+func TestDeriverModels(t *testing.T) {
+	reg := assemble(t)
+	s, services := deriverShop()
+	staging := settingsFor(s.Environment("Staging"), triage)
+	staging.Models = map[string]string{"standard": "claude-haiku-4-5", "strong": "claude-sonnet-4-5"}
+	staging.DailyCostCapMicros = int64p(5_000_000)
+	settingsFor(s.Environment("Preview"), triage).Models = map[string]string{"strong": "claude-haiku-4-5"}
+	settingsFor(s.Environment("Production"), triage).Models = map[string]string{"standard": "gpt-5-mini", "strong": "gpt-5"}
+
+	d := mustResolve(t, reg, s, services, "Staging").Deployable(triageDeriver)
+	if got, want := fmt.Sprint(d.Deriver.Models, d.Deriver.DailyCostCapMicros), "map[standard:claude-haiku-4-5 strong:claude-sonnet-4-5] 5000000"; got != want {
+		t.Errorf("Staging = %s, want %s", got, want)
+	}
+	pool := mustResolve(t, reg, s, services, "Staging").Resources.Resource(triageDeriver + ".pool")
+	if got, want := fmt.Sprint(pool.Properties["env"]), `map[name:DERIVER_DAILY_COST_CAP_MICROS value:5000000] map[name:DERIVER_MODELS value:{"standard":"claude-haiku-4-5","strong":"claude-sonnet-4-5"}]`; !strings.HasSuffix(got, want+"]") {
+		t.Errorf("pool env = %s, want it to end with the variables %s", got, want)
+	}
+	d = mustResolve(t, reg, s, services, "Preview").Deployable(triageDeriver)
+	if got, want := fmt.Sprint(d.Deriver.Models, d.Deriver.DailyCostCapMicros), "map[standard:claude-haiku-4-5 strong:claude-haiku-4-5] 5000000"; got != want {
+		t.Errorf("Preview = %s, want Staging's, with its own strong: %s", got, want)
+	}
+	d = mustResolve(t, reg, s, services, "Production").Deployable(triageDeriver)
+	if got, want := fmt.Sprint(d.Deriver.Models, d.Deriver.DailyCostCapMicros), "map[standard:gpt-5-mini strong:gpt-5] 0"; got != want {
+		t.Errorf("Production = %s, want its own models and no cap: %s", got, want)
+	}
+	if all := mustResolve(t, reg, s, services, "Production").Deployable(fillDeriver); all.Deriver.Models != nil || len(all.Deriver.Variables()) != 0 {
+		t.Errorf("FillAll = %+v, want no models: no environment maps its labels", all.Deriver)
+	}
+}
+
+// TestDeriverModelRefusals (#651): what resolution refuses of a deriver's
+// models and its cost cap.
+func TestDeriverModelRefusals(t *testing.T) {
+	reg := assemble(t)
+	t.Run("a label an environment leaves unmapped", func(t *testing.T) {
+		s, services := deriverShop()
+		settingsFor(s.Environment("Staging"), triage).Models = map[string]string{"standard": "claude-haiku-4-5"}
+		_, errs := resolve(t, reg, s, services, "Staging")
+		mustFail(t, errs, stack.CodeInvalidSettings, "environment Staging runs deriver TriageTickets of shop-orders and maps no provider's model for its model label strong", "add `models: { strong: \"<model>\" }`")
+	})
+	t.Run("an environment that maps no label once another does", func(t *testing.T) {
+		s, services := deriverShop()
+		settingsFor(s.Environment("Staging"), triage).Models = map[string]string{"standard": "claude-haiku-4-5", "strong": "claude-sonnet-4-5"}
+		_, errs := resolve(t, reg, s, services, "Production")
+		mustFail(t, errs, stack.CodeInvalidSettings, "environment Production runs deriver TriageTickets of shop-orders and maps no provider's model for its model label standard, strong", "(Staging does)")
+	})
+	t.Run("an environment that turns the deriver off maps nothing", func(t *testing.T) {
+		s, services := deriverShop()
+		settingsFor(s.Environment("Staging"), triage).Models = map[string]string{"standard": "claude-haiku-4-5", "strong": "claude-sonnet-4-5"}
+		settingsFor(s.Environment("Production"), triage).Instances = intp(0)
+		if d := mustResolve(t, reg, s, services, "Production").Deployable(triageDeriver); d.Deriver.Instances != 0 {
+			t.Errorf("Production runs %d instances, want none", d.Deriver.Instances)
+		}
+	})
+	t.Run("a label no field names", func(t *testing.T) {
+		s, services := deriverShop()
+		settingsFor(s.Environment("Staging"), triage).Models = map[string]string{"standard": "a", "strong": "b", "simple": "c"}
+		_, errs := resolve(t, reg, s, services, "Staging")
+		mustFail(t, errs, stack.CodeInvalidSettings, "environment Staging maps model label simple for deriver TriageTickets of shop-orders, which no Derived field of its tables (Ticket) names (its labels: standard, strong)")
+	})
+	t.Run("an empty model", func(t *testing.T) {
+		s, services := deriverShop()
+		settingsFor(s.Environment("Staging"), triage).Models = map[string]string{"standard": "", "strong": "b"}
+		_, errs := resolve(t, reg, s, services, "Staging")
+		mustFail(t, errs, stack.CodeInvalidSettings, `models.standard is ""; a model label maps to a provider's model`)
+	})
+	t.Run("a cap below one", func(t *testing.T) {
+		s, services := deriverShop()
+		settingsFor(s.Environment("Staging"), triage).DailyCostCapMicros = int64p(0)
+		_, errs := resolve(t, reg, s, services, "Staging")
+		mustFail(t, errs, stack.CodeInvalidSettings, "dailyCostCapMicros is 0; it is one or more")
+	})
+	t.Run("models on a worker", func(t *testing.T) {
+		s, services := deriverShop()
+		settingsFor(s.Environment("Staging"), ir.DeployableRef{Deployable: "Orders"}).Models = map[string]string{"standard": "a"}
+		_, errs := resolve(t, reg, s, services, "Staging")
+		mustFail(t, errs, stack.CodeInvalidSettings, "sets models or dailyCostCapMicros on server Orders; only a deriver takes them")
 	})
 }

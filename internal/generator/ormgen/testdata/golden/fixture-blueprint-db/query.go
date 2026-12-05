@@ -470,6 +470,12 @@ type BatchFields struct {
 	Version         bool
 	// JobsNested selects fields for related Job records
 	JobsNested *JobFields
+	// JobsIncludeDeleted includes soft-deleted Job rows when hydrating jobs (#664)
+	JobsIncludeDeleted bool
+	// JobsOrderBy orders the hydrated Job rows per parent (#664)
+	JobsOrderBy []JobOrderBy
+	// JobsLimit caps the hydrated Job rows per parent when > 0 (#664)
+	JobsLimit int
 }
 
 // ToStringSlice converts BatchFields to []string for internal use.
@@ -557,7 +563,9 @@ const (
 	BatchOrderByVersion         BatchOrderByField = "_version"
 )
 
-// BatchOrderBy specifies ordering for Batch queries
+// BatchOrderBy specifies ordering for Batch queries.
+// Set Field to order by a column of Batch, or set a to-one relation
+// field to order through that relation (#664).
 type BatchOrderBy struct {
 	Field BatchOrderByField
 	Desc  bool
@@ -715,6 +723,8 @@ type JobFields struct {
 	Batch bool
 	// BatchNested selects fields for the related Batch
 	BatchNested BatchFields
+	// BatchIncludeDeleted includes soft-deleted Batch rows when hydrating batch (#664)
+	BatchIncludeDeleted bool
 }
 
 // ToStringSlice converts JobFields to []string for internal use.
@@ -806,10 +816,13 @@ const (
 	JobOrderByVersion         JobOrderByField = "_version"
 )
 
-// JobOrderBy specifies ordering for Job queries
+// JobOrderBy specifies ordering for Job queries.
+// Set Field to order by a column of Job, or set a to-one relation
+// field to order through that relation (#664).
 type JobOrderBy struct {
 	Field JobOrderByField
 	Desc  bool
+	Batch *BatchOrderBy
 }
 
 // JobGetOptions contains options for Job GetOne operations

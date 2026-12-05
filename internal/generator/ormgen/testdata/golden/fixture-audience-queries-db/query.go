@@ -474,6 +474,8 @@ type DocumentFields struct {
 	Folder bool
 	// FolderNested selects fields for the related Folder
 	FolderNested FolderFields
+	// FolderIncludeDeleted includes soft-deleted Folder rows when hydrating folder (#664)
+	FolderIncludeDeleted bool
 }
 
 // ToStringSlice converts DocumentFields to []string for internal use.
@@ -575,10 +577,13 @@ const (
 	DocumentOrderByEffectiveAgents   DocumentOrderByField = "effective_agents"
 )
 
-// DocumentOrderBy specifies ordering for Document queries
+// DocumentOrderBy specifies ordering for Document queries.
+// Set Field to order by a column of Document, or set a to-one relation
+// field to order through that relation (#664).
 type DocumentOrderBy struct {
-	Field DocumentOrderByField
-	Desc  bool
+	Field  DocumentOrderByField
+	Desc   bool
+	Folder *FolderOrderBy
 }
 
 // DocumentGetOptions contains options for Document GetOne operations
@@ -834,7 +839,9 @@ const (
 	FolderOrderByEffectiveAgents   FolderOrderByField = "effective_agents"
 )
 
-// FolderOrderBy specifies ordering for Folder queries
+// FolderOrderBy specifies ordering for Folder queries.
+// Set Field to order by a column of Folder, or set a to-one relation
+// field to order through that relation (#664).
 type FolderOrderBy struct {
 	Field FolderOrderByField
 	Desc  bool

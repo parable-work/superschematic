@@ -43,6 +43,11 @@ type RepositoryOutput struct {
 	SchemaRuntimeGoModule string
 	DefaultLimit          int
 	SearchQueues          map[string]string
+
+	// SchemaHasBlindIndexFields reports whether any repository in the schema
+	// has a @blindIndex Encrypted<T> field (#661), so filter calls bind the
+	// database keyring before evaluating predicates.
+	SchemaHasBlindIndexFields bool
 }
 
 // SearchQueueOf returns the SearchQueue of the repository for typeName, or "".
@@ -346,6 +351,7 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 			DefaultLimit:          output.DefaultLimit,
 			SearchQueues:          searchQueues,
 		}
+		repoOutput.SchemaHasBlindIndexFields = output.HasBlindIndexFields
 		repositoryTasks = append(repositoryTasks, func() error {
 			filename := fmt.Sprintf("repository_%s.go", codegen.ToSnakeCase(repo.TypeName))
 			if err := generateFile(generator, "repository.tmpl", filepath.Join(outputDir, filename), repoOutput); err != nil {

@@ -515,7 +515,9 @@ const (
 	BankAccountOrderByName BankAccountOrderByField = "name"
 )
 
-// BankAccountOrderBy specifies ordering for BankAccount queries
+// BankAccountOrderBy specifies ordering for BankAccount queries.
+// Set Field to order by a column of BankAccount, or set a to-one relation
+// field to order through that relation (#664).
 type BankAccountOrderBy struct {
 	Field BankAccountOrderByField
 	Desc  bool
@@ -679,6 +681,8 @@ type LineItemFields struct {
 	Account bool
 	// AccountNested selects fields for the related BankAccount
 	AccountNested BankAccountFields
+	// AccountIncludeDeleted includes soft-deleted BankAccount rows when hydrating account (#664)
+	AccountIncludeDeleted bool
 }
 
 // ToStringSlice converts LineItemFields to []string for internal use.
@@ -809,10 +813,13 @@ const (
 	LineItemOrderByDeletedAt          LineItemOrderByField = "deleted_at"
 )
 
-// LineItemOrderBy specifies ordering for LineItem queries
+// LineItemOrderBy specifies ordering for LineItem queries.
+// Set Field to order by a column of LineItem, or set a to-one relation
+// field to order through that relation (#664).
 type LineItemOrderBy struct {
-	Field LineItemOrderByField
-	Desc  bool
+	Field   LineItemOrderByField
+	Desc    bool
+	Account *BankAccountOrderBy
 }
 
 // LineItemGetOptions contains options for LineItem GetOne operations

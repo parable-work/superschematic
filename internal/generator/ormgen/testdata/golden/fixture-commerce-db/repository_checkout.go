@@ -507,19 +507,15 @@ var checkoutSortColumns = map[CheckoutSortField]struct {
 	CheckoutSortByStatusEnteredAt: {`checkout.status_entered_at`, `page_key.status_entered_at`, true},
 }
 
-// buildCheckoutOrderByClause builds an ORDER BY clause for Checkout.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildCheckoutOrderByClause(orderBy []CheckoutOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveCheckoutOrderBy resolves a single CheckoutOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveCheckoutOrderBy(order CheckoutOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -527,14 +523,44 @@ func buildCheckoutOrderByClause(orderBy []CheckoutOrderBy, quotedTable string) s
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.Wrap != nil {
+		nextPath := "wrap"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `wrap_id`, `inventory`, `id`, ``)
+		return resolveInventoryOrderBy(*order.Wrap, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildCheckoutOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for Checkout (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildCheckoutOrderByPlan(orderBy []CheckoutOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveCheckoutOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildCheckoutOrderByClause builds an ORDER BY clause for Checkout.
+func buildCheckoutOrderByClause(orderBy []CheckoutOrderBy, quotedTable string) string {
+	_, clause := buildCheckoutOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func checkoutUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -844,8 +870,9 @@ func (r *CheckoutRepository) GetOne(ctx context.Context, id types.IdentityUUID, 
 			}
 
 			relMap, err := r.batchWrapByIDs(ctx, []types.IdentityUUID{*tempRelWrap}, &InventoryFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.WrapIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch wrap: %w", err)
@@ -1054,11 +1081,14 @@ func (r *CheckoutRepository) FindOne(ctx context.Context, filter *CheckoutFilter
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildCheckoutOrderByClause(opts.OrderBy, `checkout`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildCheckoutOrderByPlan(opts.OrderBy, `checkout`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"checkout"."id", "checkout"."title", "checkout"."lines", "checkout"."wrap_id", "checkout"."holds_state", "checkout"."holds_total", "checkout"."status", "checkout"."status_entered_at", "checkout"."_version"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM checkout%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM checkout%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -1218,8 +1248,9 @@ func (r *CheckoutRepository) FindOne(ctx context.Context, filter *CheckoutFilter
 			}
 
 			relMap, err := r.batchWrapByIDs(ctx, []types.IdentityUUID{*tempRelWrap}, &InventoryFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.WrapIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch wrap: %w", err)
@@ -1265,14 +1296,14 @@ func (r *CheckoutRepository) FindMany(ctx context.Context, filter *CheckoutFilte
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildCheckoutOrderByClause(opts.OrderBy, `checkout`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildCheckoutOrderByPlan(opts.OrderBy, `checkout`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM checkout%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM checkout%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -1315,9 +1346,47 @@ func (r *CheckoutRepository) findRelated(ctx context.Context, filter *CheckoutFi
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildCheckoutOrderByClause(opts.OrderBy, `checkout`)
+	orderJoins, orderByClause := buildCheckoutOrderByPlan(opts.OrderBy, `checkout`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM checkout%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM checkout%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *CheckoutRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *CheckoutFilter, opts *CheckoutFindOptions) ([]*types.Checkout, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for Checkout must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.Checkout{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := checkoutFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, CheckoutAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "checkout")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildCheckoutOrderByPlan(opts.OrderBy, `checkout`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `checkout.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM checkout%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -1490,8 +1559,9 @@ func (r *CheckoutRepository) findRows(ctx context.Context, method, query string,
 		}
 
 		wrapMap, err := r.batchWrapByIDs(ctx, wrapIDs, &InventoryFindOptions{
-			Fields: childFields,
-			Limit:  len(wrapIDs),
+			Fields:         childFields,
+			Limit:          len(wrapIDs),
+			IncludeDeleted: fields.WrapIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch wrap: %w", err)

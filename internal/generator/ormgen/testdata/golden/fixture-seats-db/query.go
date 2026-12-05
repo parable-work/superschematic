@@ -595,7 +595,9 @@ const (
 	ProblemOrderByVersion         ProblemOrderByField = "_version"
 )
 
-// ProblemOrderBy specifies ordering for Problem queries
+// ProblemOrderBy specifies ordering for Problem queries.
+// Set Field to order by a column of Problem, or set a to-one relation
+// field to order through that relation (#664).
 type ProblemOrderBy struct {
 	Field ProblemOrderByField
 	Desc  bool
@@ -848,7 +850,9 @@ const (
 	SandboxOrderByVersion              SandboxOrderByField = "_version"
 )
 
-// SandboxOrderBy specifies ordering for Sandbox queries
+// SandboxOrderBy specifies ordering for Sandbox queries.
+// Set Field to order by a column of Sandbox, or set a to-one relation
+// field to order through that relation (#664).
 type SandboxOrderBy struct {
 	Field SandboxOrderByField
 	Desc  bool

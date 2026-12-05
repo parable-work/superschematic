@@ -67,6 +67,12 @@ type ProjectionDef struct {
 	// its database. Nil and true allow it. False sends the scan to the
 	// primary, for a view whose rows must not lag a write (D121).
 	Replica *bool `json:"replica,omitempty" yaml:"replica,omitempty"`
+
+	// Materialized creates a PostgreSQL MATERIALIZED VIEW instead of a plain
+	// view, with a unique index on its key column so REFRESH MATERIALIZED VIEW
+	// CONCURRENTLY works. A materialized view reads no session settings
+	// (current_setting) and requires a key column (#664).
+	Materialized bool `json:"materialized,omitempty" yaml:"materialized,omitempty"`
 }
 
 // AllowsReplica reports whether a reader may scan the view on a read

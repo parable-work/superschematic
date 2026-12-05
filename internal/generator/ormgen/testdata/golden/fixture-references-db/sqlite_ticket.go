@@ -432,14 +432,9 @@ func (r *TicketSQLiteRepository) requireCreated(ctx context.Context, q sqliteQue
 	return sqliteRequireCreated(ctx, q, "Ticket", ticketSQLite.quoted, keys)
 }
 
-// orderBy is the ORDER BY of orderBy.
-func (r *TicketSQLiteRepository) orderBy(orderBy []TicketOrderBy) string {
-	fields := make([]string, len(orderBy))
-	desc := make([]bool, len(orderBy))
-	for i, order := range orderBy {
-		fields[i], desc[i] = string(order.Field), order.Desc
-	}
-	return ticketSQLite.orderBy(fields, desc, TicketQuotedFields)
+// orderByPlan returns the optional LEFT JOINs and ORDER BY clause for orderBy (#664).
+func (r *TicketSQLiteRepository) orderByPlan(orderBy []TicketOrderBy) (string, string) {
+	return buildTicketOrderByPlan(orderBy, ticketSQLite.quoted)
 }
 
 // FindOne retrieves the first Ticket matching the filter
@@ -449,7 +444,8 @@ func (r *TicketSQLiteRepository) FindOne(ctx context.Context, filter *TicketFilt
 	}
 	var args []any
 	where := r.accessWhere(ctx, filter, &args, opts.IncludeDeleted, false)
-	record, err := ticketSQLite.findOne(ctx, r.q(), where, r.orderBy(opts.OrderBy), args)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	record, err := ticketSQLite.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
 		return nil, err
 	}
@@ -468,7 +464,8 @@ func (r *TicketSQLiteRepository) FindMany(ctx context.Context, filter *TicketFil
 	}
 	var args []any
 	where := r.accessWhere(ctx, filter, &args, opts.IncludeDeleted, false)
-	records, total, err := ticketSQLite.findMany(ctx, r.q(), where, r.orderBy(opts.OrderBy), args, opts.Limit, opts.Offset, opts.SkipCount)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	records, total, err := ticketSQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}

@@ -327,14 +327,9 @@ func (r *ProductSQLiteRepository) where(filter *ProductFilter, args *[]any, incl
 	return productSQLite.where(filter.sqliteConditions(args), includeDeleted)
 }
 
-// orderBy is the ORDER BY of orderBy.
-func (r *ProductSQLiteRepository) orderBy(orderBy []ProductOrderBy) string {
-	fields := make([]string, len(orderBy))
-	desc := make([]bool, len(orderBy))
-	for i, order := range orderBy {
-		fields[i], desc[i] = string(order.Field), order.Desc
-	}
-	return productSQLite.orderBy(fields, desc, ProductQuotedFields)
+// orderByPlan returns the optional LEFT JOINs and ORDER BY clause for orderBy (#664).
+func (r *ProductSQLiteRepository) orderByPlan(orderBy []ProductOrderBy) (string, string) {
+	return buildProductOrderByPlan(orderBy, productSQLite.quoted)
 }
 
 // FindOne retrieves the first Product matching the filter
@@ -344,7 +339,8 @@ func (r *ProductSQLiteRepository) FindOne(ctx context.Context, filter *ProductFi
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
-	record, err := productSQLite.findOne(ctx, r.q(), where, r.orderBy(opts.OrderBy), args)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	record, err := productSQLite.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
 		return nil, err
 	}
@@ -363,7 +359,8 @@ func (r *ProductSQLiteRepository) FindMany(ctx context.Context, filter *ProductF
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
-	records, total, err := productSQLite.findMany(ctx, r.q(), where, r.orderBy(opts.OrderBy), args, opts.Limit, opts.Offset, opts.SkipCount)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	records, total, err := productSQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}

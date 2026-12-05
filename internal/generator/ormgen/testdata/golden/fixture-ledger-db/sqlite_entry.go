@@ -948,7 +948,7 @@ func (r *EntrySQLiteRepository) hydrate(ctx context.Context, rows []*types.Entry
 			related := map[types.IdentityUUID]*types.Account{}
 			if ctx, allowed := enterRelationHydration(ctx, "Entry", "account", "Account", childDefault); allowed && readsTarget {
 				target := &AccountSQLiteRepository{db: r.db, tx: r.tx}
-				found, err := target.findRelated(ctx, &AccountFilter{Id: &UUIDFilter{In: ids}}, &AccountFindOptions{Fields: child, Limit: len(ids)})
+				found, err := target.findRelated(ctx, &AccountFilter{Id: &UUIDFilter{In: ids}}, &AccountFindOptions{Fields: child, Limit: len(ids), IncludeDeleted: fields.AccountIncludeDeleted})
 				if err != nil {
 					return fmt.Errorf("failed to fetch account: %w", err)
 				}
@@ -991,7 +991,7 @@ func (r *EntrySQLiteRepository) hydrate(ctx context.Context, rows []*types.Entry
 			related := map[types.IdentityUUID]*types.Account{}
 			if ctx, allowed := enterRelationHydration(ctx, "Entry", "transfer", "Account", childDefault); allowed && readsTarget {
 				target := &AccountSQLiteRepository{db: r.db, tx: r.tx}
-				found, err := target.findRelated(ctx, &AccountFilter{Id: &UUIDFilter{In: ids}}, &AccountFindOptions{Fields: child, Limit: len(ids)})
+				found, err := target.findRelated(ctx, &AccountFilter{Id: &UUIDFilter{In: ids}}, &AccountFindOptions{Fields: child, Limit: len(ids), IncludeDeleted: fields.TransferIncludeDeleted})
 				if err != nil {
 					return fmt.Errorf("failed to fetch transfer: %w", err)
 				}
@@ -1091,14 +1091,9 @@ func (r *EntrySQLiteRepository) where(filter *EntryFilter, args *[]any, includeD
 	return entrySQLite.where(filter.sqliteConditions(args), includeDeleted)
 }
 
-// orderBy is the ORDER BY of orderBy.
-func (r *EntrySQLiteRepository) orderBy(orderBy []EntryOrderBy) string {
-	fields := make([]string, len(orderBy))
-	desc := make([]bool, len(orderBy))
-	for i, order := range orderBy {
-		fields[i], desc[i] = string(order.Field), order.Desc
-	}
-	return entrySQLite.orderBy(fields, desc, EntryQuotedFields)
+// orderByPlan returns the optional LEFT JOINs and ORDER BY clause for orderBy (#664).
+func (r *EntrySQLiteRepository) orderByPlan(orderBy []EntryOrderBy) (string, string) {
+	return buildEntryOrderByPlan(orderBy, entrySQLite.quoted)
 }
 
 // FindOne retrieves the first Entry matching the filter
@@ -1108,7 +1103,8 @@ func (r *EntrySQLiteRepository) FindOne(ctx context.Context, filter *EntryFilter
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
-	record, err := entrySQLite.findOne(ctx, r.q(), where, r.orderBy(opts.OrderBy), args)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	record, err := entrySQLite.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
 		return nil, err
 	}
@@ -1127,7 +1123,8 @@ func (r *EntrySQLiteRepository) FindMany(ctx context.Context, filter *EntryFilte
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
-	records, total, err := entrySQLite.findMany(ctx, r.q(), where, r.orderBy(opts.OrderBy), args, opts.Limit, opts.Offset, opts.SkipCount)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	records, total, err := entrySQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}

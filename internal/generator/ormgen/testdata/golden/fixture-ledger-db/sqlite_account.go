@@ -657,14 +657,9 @@ func (r *AccountSQLiteRepository) where(filter *AccountFilter, args *[]any, incl
 	return accountSQLite.where(filter.sqliteConditions(args), includeDeleted)
 }
 
-// orderBy is the ORDER BY of orderBy.
-func (r *AccountSQLiteRepository) orderBy(orderBy []AccountOrderBy) string {
-	fields := make([]string, len(orderBy))
-	desc := make([]bool, len(orderBy))
-	for i, order := range orderBy {
-		fields[i], desc[i] = string(order.Field), order.Desc
-	}
-	return accountSQLite.orderBy(fields, desc, AccountQuotedFields)
+// orderByPlan returns the optional LEFT JOINs and ORDER BY clause for orderBy (#664).
+func (r *AccountSQLiteRepository) orderByPlan(orderBy []AccountOrderBy) (string, string) {
+	return buildAccountOrderByPlan(orderBy, accountSQLite.quoted)
 }
 
 // FindOne retrieves the first Account matching the filter
@@ -674,7 +669,8 @@ func (r *AccountSQLiteRepository) FindOne(ctx context.Context, filter *AccountFi
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
-	record, err := accountSQLite.findOne(ctx, r.q(), where, r.orderBy(opts.OrderBy), args)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	record, err := accountSQLite.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
 		return nil, err
 	}
@@ -693,7 +689,8 @@ func (r *AccountSQLiteRepository) FindMany(ctx context.Context, filter *AccountF
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
-	records, total, err := accountSQLite.findMany(ctx, r.q(), where, r.orderBy(opts.OrderBy), args, opts.Limit, opts.Offset, opts.SkipCount)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	records, total, err := accountSQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}

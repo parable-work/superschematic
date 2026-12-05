@@ -174,7 +174,7 @@ var symbolPackages = map[string]string{
 	"jsonField": "@superschematic/schema",
 	// @superschematic/db
 	"index": "@superschematic/db", "rawSql": "@superschematic/db", "key": "@superschematic/db",
-	"searchField": "@superschematic/db", "sourceMustProject": "@superschematic/db", "unique": "@superschematic/db",
+	"searchField": "@superschematic/db", "blindIndex": "@superschematic/db", "sourceMustProject": "@superschematic/db", "unique": "@superschematic/db",
 	"versioned": "@superschematic/db", "optimistic": "@superschematic/db", "queue": "@superschematic/db", "enqueueOnChange": "@superschematic/db", "notifyChanges": "@superschematic/db",
 	"seedRoles": "@superschematic/db", "seedRows": "@superschematic/db", "agents": "@superschematic/db",
 	"calendarSource": "@superschematic/db", "event": "@superschematic/db", "notifier": "@superschematic/db",

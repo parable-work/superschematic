@@ -553,7 +553,9 @@ const (
 	AccountOrderByUpdatedBy      AccountOrderByField = "updated_by"
 )
 
-// AccountOrderBy specifies ordering for Account queries
+// AccountOrderBy specifies ordering for Account queries.
+// Set Field to order by a column of Account, or set a to-one relation
+// field to order through that relation (#664).
 type AccountOrderBy struct {
 	Field AccountOrderByField
 	Desc  bool
@@ -722,10 +724,14 @@ type EntryFields struct {
 	Account bool
 	// AccountNested selects fields for the related Account
 	AccountNested AccountFields
+	// AccountIncludeDeleted includes soft-deleted Account rows when hydrating account (#664)
+	AccountIncludeDeleted bool
 	// Transfer selects the transfer_id foreign key field
 	Transfer bool
 	// TransferNested selects fields for the related Account
 	TransferNested AccountFields
+	// TransferIncludeDeleted includes soft-deleted Account rows when hydrating transfer (#664)
+	TransferIncludeDeleted bool
 }
 
 // ToStringSlice converts EntryFields to []string for internal use.
@@ -872,10 +878,14 @@ const (
 	EntryOrderByDeletedBy   EntryOrderByField = "deleted_by"
 )
 
-// EntryOrderBy specifies ordering for Entry queries
+// EntryOrderBy specifies ordering for Entry queries.
+// Set Field to order by a column of Entry, or set a to-one relation
+// field to order through that relation (#664).
 type EntryOrderBy struct {
-	Field EntryOrderByField
-	Desc  bool
+	Field    EntryOrderByField
+	Desc     bool
+	Account  *AccountOrderBy
+	Transfer *AccountOrderBy
 }
 
 // EntryGetOptions contains options for Entry GetOne operations

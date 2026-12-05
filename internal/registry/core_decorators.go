@@ -252,6 +252,7 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	fieldFlag("key", []string{pkgDB}, func(f *ir.FieldDef) { f.Key = true })
 	fieldFlag("unique", []string{pkgDB}, func(f *ir.FieldDef) { f.Unique = true })
 	fieldFlag("searchField", []string{pkgDB}, func(f *ir.FieldDef) { f.SearchField = true })
+	fieldFlag("blindIndex", []string{pkgDB}, func(f *ir.FieldDef) { f.BlindIndex = true })
 	fieldFlag("jsonField", []string{pkgDB, pkgSchema}, func(f *ir.FieldDef) { f.JsonField = true })
 	fieldFlag("uiHidden", []string{pkgAPI, pkgSchema}, func(f *ir.FieldDef) { f.UIHidden = true })
 	fieldFlag("internalMetadata", []string{pkgSchema}, func(f *ir.FieldDef) { f.InternalMetadata = true })

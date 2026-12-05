@@ -56,19 +56,15 @@ var contactSortColumns = map[ContactSortField]struct {
 	ContactSortByEmail: {`contact.email`, `page_key.email`, false},
 }
 
-// buildContactOrderByClause builds an ORDER BY clause for Contact.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildContactOrderByClause(orderBy []ContactOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveContactOrderBy resolves a single ContactOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveContactOrderBy(order ContactOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -76,14 +72,44 @@ func buildContactOrderByClause(orderBy []ContactOrderBy, quotedTable string) str
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.Company != nil {
+		nextPath := "company"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `company_id`, `company`, `id`, ``)
+		return resolveCompanyOrderBy(*order.Company, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildContactOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for Contact (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildContactOrderByPlan(orderBy []ContactOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveContactOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildContactOrderByClause builds an ORDER BY clause for Contact.
+func buildContactOrderByClause(orderBy []ContactOrderBy, quotedTable string) string {
+	_, clause := buildContactOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func contactUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -307,8 +333,9 @@ func (r *ContactRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 			}
 
 			relMap, err := r.batchCompanyByIDs(ctx, []types.IdentityUUID{*tempRelCompany}, &CompanyFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.CompanyIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch company: %w", err)
@@ -463,11 +490,14 @@ func (r *ContactRepository) FindOne(ctx context.Context, filter *ContactFilter, 
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildContactOrderByClause(opts.OrderBy, `contact`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildContactOrderByPlan(opts.OrderBy, `contact`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"contact"."id", "contact"."company_id", "contact"."email"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM contact%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM contact%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -556,8 +586,9 @@ func (r *ContactRepository) FindOne(ctx context.Context, filter *ContactFilter, 
 			}
 
 			relMap, err := r.batchCompanyByIDs(ctx, []types.IdentityUUID{*tempRelCompany}, &CompanyFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.CompanyIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch company: %w", err)
@@ -602,14 +633,14 @@ func (r *ContactRepository) FindMany(ctx context.Context, filter *ContactFilter,
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildContactOrderByClause(opts.OrderBy, `contact`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildContactOrderByPlan(opts.OrderBy, `contact`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM contact%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM contact%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -652,9 +683,47 @@ func (r *ContactRepository) findRelated(ctx context.Context, filter *ContactFilt
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildContactOrderByClause(opts.OrderBy, `contact`)
+	orderJoins, orderByClause := buildContactOrderByPlan(opts.OrderBy, `contact`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM contact%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM contact%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *ContactRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *ContactFilter, opts *ContactFindOptions) ([]*types.Contact, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for Contact must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.Contact{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := contactFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, ContactAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "contact")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildContactOrderByPlan(opts.OrderBy, `contact`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `contact.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM contact%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -767,8 +836,9 @@ func (r *ContactRepository) findRows(ctx context.Context, method, query string, 
 		}
 
 		companyMap, err := r.batchCompanyByIDs(ctx, companyIDs, &CompanyFindOptions{
-			Fields: childFields,
-			Limit:  len(companyIDs),
+			Fields:         childFields,
+			Limit:          len(companyIDs),
+			IncludeDeleted: fields.CompanyIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch company: %w", err)
@@ -1362,7 +1432,7 @@ func (r *ContactRepository) UpsertMany(ctx context.Context, inputs []*types.Cont
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Contact]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (ContactFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Contact], error) {

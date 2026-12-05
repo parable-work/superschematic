@@ -83,19 +83,15 @@ var userApiKeySortColumns = map[UserApiKeySortField]struct {
 	UserApiKeySortByRevokedAt:  {`user_api_key.revoked_at`, `page_key.revoked_at`, true},
 }
 
-// buildUserApiKeyOrderByClause builds an ORDER BY clause for UserApiKey.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildUserApiKeyOrderByClause(orderBy []UserApiKeyOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveUserApiKeyOrderBy resolves a single UserApiKeyOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveUserApiKeyOrderBy(order UserApiKeyOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -103,14 +99,44 @@ func buildUserApiKeyOrderByClause(orderBy []UserApiKeyOrderBy, quotedTable strin
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.User != nil {
+		nextPath := "user"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `user_id`, `"user"`, `id`, ``)
+		return resolveUserOrderBy(*order.User, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildUserApiKeyOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for UserApiKey (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildUserApiKeyOrderByPlan(orderBy []UserApiKeyOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveUserApiKeyOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildUserApiKeyOrderByClause builds an ORDER BY clause for UserApiKey.
+func buildUserApiKeyOrderByClause(orderBy []UserApiKeyOrderBy, quotedTable string) string {
+	_, clause := buildUserApiKeyOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func userApiKeyUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -451,8 +477,9 @@ func (r *UserApiKeyRepository) GetOne(ctx context.Context, id types.IdentityUUID
 			}
 
 			relMap, err := r.batchUserByIDs(ctx, []types.IdentityUUID{*tempRelUser}, &UserFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.UserIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch user: %w", err)
@@ -678,11 +705,14 @@ func (r *UserApiKeyRepository) FindOne(ctx context.Context, filter *UserApiKeyFi
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildUserApiKeyOrderByClause(opts.OrderBy, `user_api_key`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildUserApiKeyOrderByPlan(opts.OrderBy, `user_api_key`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"user_api_key"."id", "user_api_key"."user_id", "user_api_key"."name", "user_api_key"."token_hash", "user_api_key"."token_hint", "user_api_key"."permissions", "user_api_key"."allowed_origins", "user_api_key"."allowed_addresses", "user_api_key"."created_at", "user_api_key"."expires_at", "user_api_key"."last_used_at", "user_api_key"."revoked_at"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM user_api_key%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM user_api_key%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -860,8 +890,9 @@ func (r *UserApiKeyRepository) FindOne(ctx context.Context, filter *UserApiKeyFi
 			}
 
 			relMap, err := r.batchUserByIDs(ctx, []types.IdentityUUID{*tempRelUser}, &UserFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.UserIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch user: %w", err)
@@ -906,14 +937,14 @@ func (r *UserApiKeyRepository) FindMany(ctx context.Context, filter *UserApiKeyF
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildUserApiKeyOrderByClause(opts.OrderBy, `user_api_key`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildUserApiKeyOrderByPlan(opts.OrderBy, `user_api_key`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM user_api_key%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM user_api_key%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -956,9 +987,47 @@ func (r *UserApiKeyRepository) findRelated(ctx context.Context, filter *UserApiK
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildUserApiKeyOrderByClause(opts.OrderBy, `user_api_key`)
+	orderJoins, orderByClause := buildUserApiKeyOrderByPlan(opts.OrderBy, `user_api_key`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM user_api_key%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM user_api_key%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *UserApiKeyRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *UserApiKeyFilter, opts *UserApiKeyFindOptions) ([]*types.UserApiKey, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for UserApiKey must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.UserApiKey{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := userApiKeyFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, UserApiKeyAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "user_api_key")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildUserApiKeyOrderByPlan(opts.OrderBy, `user_api_key`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `user_api_key.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM user_api_key%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -1149,8 +1218,9 @@ func (r *UserApiKeyRepository) findRows(ctx context.Context, method, query strin
 		}
 
 		userMap, err := r.batchUserByIDs(ctx, userIDs, &UserFindOptions{
-			Fields: childFields,
-			Limit:  len(userIDs),
+			Fields:         childFields,
+			Limit:          len(userIDs),
+			IncludeDeleted: fields.UserIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch user: %w", err)
@@ -2068,7 +2138,7 @@ func (r *UserApiKeyRepository) UpsertMany(ctx context.Context, inputs []*types.U
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.UserApiKey]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (UserApiKeyFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.UserApiKey], error) {

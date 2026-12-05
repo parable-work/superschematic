@@ -2945,5 +2945,434 @@ mod tests {
                 "s-4 must roll back when s-1's core update refuses"
             );
         }
+
+        fn typed_vault_definition() -> Definition {
+            serde_json::from_str(
+                r#"{
+                "dialect": "sqlite",
+                "defaultLimit": 100,
+                "maxParameters": 999,
+                "clauses": {
+                    "eq": "%s = ?%d",
+                    "ne": "%s IS NOT ?%d",
+                    "gt": "%s > ?%d",
+                    "gte": "%s >= ?%d",
+                    "lt": "%s < ?%d",
+                    "lte": "%s <= ?%d",
+                    "ilike": "%s LIKE ?%d",
+                    "in": "%s IN (%s)",
+                    "noneOf": "(%s IN (%s)) IS NOT 1",
+                    "isNull": "%s IS NULL",
+                    "isNotNull": "%s IS NOT NULL",
+                    "search": "",
+                    "exists": "EXISTS (%s)",
+                    "notExists": "NOT EXISTS (%s)",
+                    "set": "%s = ?%d",
+                    "setNull": "%s = NULL",
+                    "pageKey": "page_key.%s",
+                    "placeholder": "?%d",
+                    "default": "NULL",
+                    "or": " OR ",
+                    "group": "(%s)",
+                    "where": " WHERE ",
+                    "and": " AND ",
+                    "orderBy": " ORDER BY ",
+                    "orderTerm": "%s %s",
+                    "limit": " LIMIT %d",
+                    "offset": " OFFSET %d",
+                    "setExcluded": "%s = EXCLUDED.%s",
+                    "excluded": "EXCLUDED.%s",
+                    "changed": "(%s) IS NOT (%s)",
+                    "never": "0",
+                    "null": "NULL",
+                    "notIn": "%s NOT IN (%s)"
+                },
+                "tx": {
+                    "begin": "BEGIN",
+                    "isolation": "",
+                    "readOnly": "",
+                    "savepoint": "SAVEPOINT %s",
+                    "release": "RELEASE SAVEPOINT %s",
+                    "rollbackTo": "ROLLBACK TO SAVEPOINT %s",
+                    "savepointPrefix": "sp_",
+                    "isolationLevels": {}
+                },
+                "tables": [
+                    {
+                        "name": "VaultTyped",
+                        "table": "vault_typed",
+                        "key": "id",
+                        "columns": [
+                            { "name": "id", "column": "\"id\"", "field": "id", "qualified": "vault_typed.\"id\"", "key": true, "required": true, "sortable": true },
+                            { "name": "code", "column": "\"code\"", "field": "code", "qualified": "vault_typed.\"code\"", "required": true, "sortable": true, "filter": ["eq"] },
+                            { "name": "ssn", "column": "\"ssn\"", "field": "ssn", "qualified": "vault_typed.\"ssn\"", "required": true, "encrypted": true, "blindIndexColumn": "\"ssn_bidx\"", "blindIndexQualified": "vault_typed.\"ssn_bidx\"", "filter": ["eq", "in", "isNull"] },
+                            { "name": "salary", "column": "\"salary\"", "field": "salary", "qualified": "vault_typed.\"salary\"", "required": true, "encrypted": true, "encryptedTag": "number", "blindIndexColumn": "\"salary_bidx\"", "blindIndexQualified": "vault_typed.\"salary_bidx\"", "filter": ["eq", "in", "isNull"] },
+                            { "name": "verified", "column": "\"verified\"", "field": "verified", "qualified": "vault_typed.\"verified\"", "required": true, "encrypted": true, "encryptedTag": "boolean" },
+                            { "name": "tags", "column": "\"tags\"", "field": "tags", "qualified": "vault_typed.\"tags\"", "required": true, "encrypted": true, "encryptedTag": "list.string" },
+                            { "name": "profile", "column": "\"profile\"", "field": "profile", "qualified": "vault_typed.\"profile\"", "encrypted": true, "encryptedTag": "Profile" },
+                            { "name": "altCode", "column": "\"alt_code\"", "field": "altCode", "qualified": "vault_typed.\"alt_code\"", "encrypted": true, "blindIndexColumn": "\"alt_code_bidx\"", "blindIndexQualified": "vault_typed.\"alt_code_bidx\"", "filter": ["eq", "in", "isNull"] }
+                        ],
+                        "statements": {
+                            "columns": "\"id\", \"code\", \"ssn\", \"salary\", \"verified\", \"tags\", \"profile\", \"alt_code\"",
+                            "qualifiedColumns": "\"id\", \"code\", \"ssn\", \"salary\", \"verified\", \"tags\", \"profile\", \"alt_code\"",
+                            "selectColumn": "%s",
+                            "getOne": "SELECT \"id\", \"code\", \"ssn\", \"salary\", \"verified\", \"tags\", \"profile\", \"alt_code\" FROM vault_typed WHERE \"id\" = ?1",
+                            "getOneFields": "SELECT %s FROM vault_typed WHERE \"id\" = ?1",
+                            "getMany": "SELECT \"id\", \"code\", \"ssn\", \"salary\", \"verified\", \"tags\", \"profile\", \"alt_code\" FROM vault_typed WHERE \"id\" IN (%s)",
+                            "live": "",
+                            "liveWhere": "",
+                            "liveCondition": "",
+                            "findOne": "SELECT %s FROM vault_typed%s%s LIMIT 1",
+                            "findMany": "SELECT %s FROM vault_typed%s%s%s",
+                            "count": "SELECT count(*) AS n FROM vault_typed%s",
+                            "page": "SELECT %s FROM vault_typed%s%s LIMIT %d",
+                            "pageAfterKey": "vault_typed.\"id\" %s %s",
+                            "pageAfter": "%s %s (SELECT %s FROM vault_typed AS page_key WHERE page_key.\"id\" = %s)",
+                            "pageOrder": " ORDER BY %s %s",
+                            "pageTiebreak": ", vault_typed.\"id\" %s",
+                            "pageKeyExists": "SELECT 1 FROM vault_typed WHERE \"id\" = ?1",
+                            "insert": "INSERT INTO vault_typed (%s) VALUES (%s) RETURNING %s",
+                            "insertMany": "INSERT INTO vault_typed (%s) VALUES %s RETURNING %s",
+                            "update": "UPDATE vault_typed SET %s WHERE \"id\" = ?%d",
+                            "returning": " RETURNING \"id\", \"code\", \"ssn\", \"salary\", \"verified\", \"tags\", \"profile\", \"alt_code\"",
+                            "updateMany": "UPDATE vault_typed SET %s%s",
+                            "updatedAt": "",
+                            "updatedBy": "",
+                            "upsert": "INSERT INTO vault_typed (%s) VALUES %s ON CONFLICT (%s) DO UPDATE SET %s%s RETURNING \"id\", \"code\", \"ssn\", \"salary\", \"verified\", \"tags\", \"profile\", \"alt_code\"",
+                            "upsertMany": "INSERT INTO vault_typed (%s) VALUES %s ON CONFLICT (%s) DO UPDATE SET %s%s RETURNING \"id\", \"code\", \"ssn\", \"salary\", \"verified\", \"tags\", \"profile\", \"alt_code\"",
+                            "softDelete": "",
+                            "softDeleteMany": "",
+                            "delete": "DELETE FROM vault_typed WHERE \"id\" = ?1",
+                            "deleteMany": "DELETE FROM vault_typed%s",
+                            "stale": "SELECT \"id\", \"ssn\", \"salary\", \"verified\", \"tags\", \"profile\", \"alt_code\", \"ssn_bidx\", \"salary_bidx\", \"alt_code_bidx\" FROM vault_typed WHERE (\"ssn\" NOT LIKE ?1 OR (\"ssn\" IS NOT NULL AND (\"ssn_bidx\" IS NULL OR \"ssn_bidx\" NOT LIKE 'b1:' || SUBSTR(?1, 4)))) OR (\"salary\" NOT LIKE 'v2:' || SUBSTR(?1, 4) OR (\"salary\" IS NOT NULL AND (\"salary_bidx\" IS NULL OR \"salary_bidx\" NOT LIKE 'b1:' || SUBSTR(?1, 4)))) OR \"verified\" NOT LIKE 'v2:' || SUBSTR(?1, 4) OR \"tags\" NOT LIKE 'v2:' || SUBSTR(?1, 4) OR (\"profile\" IS NOT NULL AND \"profile\" NOT LIKE 'v2:' || SUBSTR(?1, 4)) OR (\"alt_code\" IS NOT NULL AND (\"alt_code\" NOT LIKE ?1 OR (\"alt_code_bidx\" IS NULL OR \"alt_code_bidx\" NOT LIKE 'b1:' || SUBSTR(?1, 4)))) ORDER BY \"id\" LIMIT ?2",
+                            "reseal": "UPDATE vault_typed SET \"ssn\" = ?1, \"salary\" = ?2, \"verified\" = ?3, \"tags\" = ?4, \"profile\" = ?5, \"alt_code\" = ?6, \"ssn_bidx\" = ?7, \"salary_bidx\" = ?8, \"alt_code_bidx\" = ?9 WHERE \"id\" = ?10 AND \"ssn\" IS ?11 AND \"salary\" IS ?12 AND \"verified\" IS ?13 AND \"tags\" IS ?14 AND \"profile\" IS ?15 AND \"alt_code\" IS ?16"
+                        },
+                        "uniqueKeys": {
+                            "code": {
+                                "name": "code",
+                                "fields": ["code"],
+                                "columns": ["code"],
+                                "conflict": "\"code\"",
+                                "keep": "\"code\" = vault_typed.\"code\"",
+                                "rows": "SELECT \"id\", \"code\", \"ssn\", \"salary\", \"verified\", \"tags\", \"profile\", \"alt_code\" FROM vault_typed WHERE (\"code\") IN (%s)"
+                            }
+                        }
+                    }
+                ]
+            }"#,
+            )
+            .unwrap()
+        }
+
+        fn open_typed_vault_conn() -> rusqlite::Connection {
+            let conn = rusqlite::Connection::open_in_memory().unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE vault_typed (
+                  "id" TEXT NOT NULL PRIMARY KEY,
+                  "code" TEXT NOT NULL UNIQUE,
+                  "ssn" TEXT NOT NULL,
+                  "ssn_bidx" TEXT,
+                  "salary" TEXT NOT NULL,
+                  "salary_bidx" TEXT,
+                  "verified" TEXT NOT NULL,
+                  "tags" TEXT NOT NULL,
+                  "profile" TEXT,
+                  "alt_code" TEXT,
+                  "alt_code_bidx" TEXT
+                );
+                CREATE INDEX idx_vault_typed_ssn_bidx ON vault_typed ("ssn_bidx");
+                CREATE INDEX idx_vault_typed_salary_bidx ON vault_typed ("salary_bidx");
+                CREATE INDEX idx_vault_typed_alt_code_bidx ON vault_typed ("alt_code_bidx");
+                "#,
+            )
+            .unwrap();
+            conn
+        }
+
+        fn assert_vault_rotation_and_errors(
+            conn: &rusqlite::Connection,
+            def: &Definition,
+            key1: &str,
+            key2: &str,
+            key_wrong: &str,
+        ) {
+            use crate::orm::FindOptions;
+            let ring_rot = FieldKeyring::parse(&format!("{key2},{key1}")).unwrap();
+            let ring2 = FieldKeyring::parse(key2).unwrap();
+            let ring_wrong = FieldKeyring::parse(key_wrong).unwrap();
+
+            // Key rotation: [key2, key1] finds key1 rows BEFORE reencrypt!
+            let orm_rot = Repositories::new(conn, def).unwrap().with_keys(&ring_rot);
+            let repo_rot = orm_rot.table("VaultTyped").unwrap();
+            assert_eq!(
+                repo_rot
+                    .find_many(
+                        Some(&obj(json!({ "ssn": { "eq": "111-11-1111" } }))),
+                        &FindOptions::default(),
+                    )
+                    .unwrap()
+                    .rows
+                    .len(),
+                1
+            );
+            assert_eq!(repo_rot.reencrypt(Some(100)).unwrap(), 2);
+            assert_eq!(repo_rot.reencrypt(Some(100)).unwrap(), 0);
+
+            // After dropping key1, [key2] alone reads and matches via blind index!
+            let orm2 = Repositories::new(conn, def).unwrap().with_keys(&ring2);
+            let repo2 = orm2.table("VaultTyped").unwrap();
+            assert_eq!(
+                repo2
+                    .find_many(
+                        Some(&obj(json!({ "salary": { "eq": 225000 } }))),
+                        &FindOptions::default(),
+                    )
+                    .unwrap()
+                    .rows
+                    .len(),
+                1
+            );
+            let loaded = repo2.get_one(&json!("v-1")).unwrap();
+            assert_eq!(loaded["profile"], json!({ "city": "SF", "rank": 1 }));
+
+            // Wrong key returns Error::Encryption naming unknown key.
+            let orm_wrong = Repositories::new(conn, def).unwrap().with_keys(&ring_wrong);
+            let err = orm_wrong
+                .table("VaultTyped")
+                .unwrap()
+                .get_one(&json!("v-1"))
+                .unwrap_err();
+            assert!(
+                matches!(err, Error::Encryption(ref msg) if msg.contains("unknown") || msg.contains("key")),
+                "expected unknown-key Error::Encryption, got {err:?}"
+            );
+
+            // Tampered type tag returns Error::Encryption naming type mismatch.
+            let cur_sal: String = conn
+                .query_row("SELECT salary FROM vault_typed WHERE id = 'v-1'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            conn.execute(
+                "UPDATE vault_typed SET salary = ?1 WHERE id = 'v-1'",
+                [cur_sal.replacen(":number:", ":boolean:", 1)],
+            )
+            .unwrap();
+            let err = repo2.get_one(&json!("v-1")).unwrap_err();
+            assert!(
+                matches!(err, Error::Encryption(ref msg) if msg.contains("type")),
+                "expected type-mismatch Error::Encryption, got {err:?}"
+            );
+        }
+
+        fn assert_vault_updates_and_upserts(
+            conn: &rusqlite::Connection,
+            def: &Definition,
+            ring1: &FieldKeyring,
+        ) {
+            use crate::orm::{FindOptions, UpsertOptions, WriteOptions};
+            let orm1 = Repositories::new(conn, def).unwrap().with_keys(ring1);
+            let repo1 = orm1.table("VaultTyped").unwrap();
+
+            // UpdateOne updates blind index and clears it on null.
+            repo1
+                .update_one(
+                    &json!("v-1"),
+                    &obj(json!({ "salary": 195000, "altCode": null })),
+                    &WriteOptions::default(),
+                )
+                .unwrap();
+            assert_eq!(
+                repo1
+                    .find_many(
+                        Some(&obj(json!({ "salary": { "eq": 195000 } }))),
+                        &FindOptions::default(),
+                    )
+                    .unwrap()
+                    .rows
+                    .len(),
+                1
+            );
+            assert_eq!(
+                repo1
+                    .find_many(
+                        Some(&obj(json!({ "altCode": { "isNull": true } }))),
+                        &FindOptions::default(),
+                    )
+                    .unwrap()
+                    .rows
+                    .len(),
+                2
+            );
+
+            // UpsertOne and UpsertMany keep typed ciphertexts & blind indexes in sync.
+            let up = repo1
+                .upsert_one(
+                    &obj(json!({
+                        "id": "v-x1",
+                        "code": "u-alice",
+                        "ssn": "111-11-1111",
+                        "salary": 195000,
+                        "verified": true,
+                        "tags": ["vip"],
+                        "altCode": "ALT-2"
+                    })),
+                    &["code"],
+                    &obj(json!({ "salary": 199000, "altCode": "ALT-2" })),
+                    UpsertOptions::default(),
+                )
+                .unwrap();
+            assert_eq!(up.status, UpsertStatus::Updated);
+            assert_eq!(up.row["salary"], 199000);
+            assert_eq!(
+                repo1
+                    .find_many(
+                        Some(&obj(json!({ "altCode": { "eq": "ALT-2" } }))),
+                        &FindOptions::default(),
+                    )
+                    .unwrap()
+                    .rows
+                    .len(),
+                1
+            );
+
+            let up_many = repo1
+                .upsert_many(
+                    &[obj(json!({
+                        "id": "v-x2",
+                        "code": "u-bob",
+                        "ssn": "222-22-2222",
+                        "salary": 225000,
+                        "verified": true,
+                        "tags": ["staff"],
+                        "altCode": "ALT-B"
+                    }))],
+                    &["code"],
+                    &["salary", "verified", "tags", "altCode"],
+                    UpsertManyOptions::default(),
+                )
+                .unwrap();
+            assert_eq!(up_many[0].status, UpsertStatus::Updated);
+            assert_eq!(up_many[0].row["tags"], json!(["staff"]));
+            assert_eq!(
+                repo1
+                    .find_many(
+                        Some(&obj(json!({ "salary": { "eq": 225000 } }))),
+                        &FindOptions::default(),
+                    )
+                    .unwrap()
+                    .rows
+                    .len(),
+                1
+            );
+        }
+
+        #[test]
+        fn sqlite_typed_encrypted_and_blind_index_rotation() {
+            use crate::orm::FindOptions;
+
+            let key1 = "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=";
+            let key2 = "ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q=";
+            let key_wrong = "//////////////////////////////////////////8=";
+
+            let conn = open_typed_vault_conn();
+            let def = typed_vault_definition();
+            let ring1 = FieldKeyring::parse(key1).unwrap();
+            let orm1 = Repositories::new(&conn, &def).unwrap().with_keys(&ring1);
+            let repo1 = orm1.table("VaultTyped").unwrap();
+
+            let alice = repo1
+                .create_one(&obj(json!({
+                    "id": "v-1",
+                    "code": "u-alice",
+                    "ssn": "111-11-1111",
+                    "salary": 185000.5,
+                    "verified": true,
+                    "tags": ["vip", "founder"],
+                    "profile": { "city": "SF", "rank": 1 },
+                    "altCode": "ALT-A"
+                })))
+                .unwrap();
+            assert_eq!(alice["ssn"], "111-11-1111");
+            assert_eq!(alice["salary"], 185000.5);
+            assert_eq!(alice["verified"], true);
+            assert_eq!(alice["tags"], json!(["vip", "founder"]));
+            assert_eq!(alice["profile"], json!({ "city": "SF", "rank": 1 }));
+            assert_eq!(alice["altCode"], "ALT-A");
+
+            let created = repo1
+                .create_many(&[obj(json!({
+                    "id": "v-2",
+                    "code": "u-bob",
+                    "ssn": "222-22-2222",
+                    "salary": 210000,
+                    "verified": false,
+                    "tags": ["eng"],
+                    "profile": null,
+                    "altCode": null
+                }))])
+                .unwrap();
+            assert_eq!(created[0]["salary"], 210000);
+            assert_eq!(created[0]["verified"], false);
+            assert!(created[0]["altCode"].is_null());
+
+            // Check raw ciphertext & blind index format in SQLite.
+            let (raw_ssn, raw_ssn_bidx, raw_sal, raw_sal_bidx): (String, String, String, String) =
+                conn.query_row(
+                    "SELECT ssn, ssn_bidx, salary, salary_bidx FROM vault_typed WHERE id = 'v-1'",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap();
+            assert!(raw_ssn.starts_with("v1:"));
+            assert!(raw_ssn_bidx.starts_with("b1:"));
+            assert!(raw_sal.starts_with("v2:") && raw_sal.contains(":number:"));
+            assert!(raw_sal_bidx.starts_with("b1:"));
+
+            // Blind index eq, in, isNull filters.
+            let eq_res = repo1
+                .find_many(
+                    Some(&obj(json!({ "ssn": { "eq": "111-11-1111" } }))),
+                    &FindOptions::default(),
+                )
+                .unwrap();
+            assert_eq!(eq_res.rows.len(), 1);
+            assert_eq!(eq_res.rows[0]["code"], "u-alice");
+
+            let in_res = repo1
+                .find_many(
+                    Some(&obj(json!({ "salary": { "in": [185000.5, 210000] } }))),
+                    &FindOptions::default(),
+                )
+                .unwrap();
+            assert_eq!(in_res.rows.len(), 2);
+
+            let null_res = repo1
+                .find_many(
+                    Some(&obj(json!({ "altCode": { "isNull": true } }))),
+                    &FindOptions::default(),
+                )
+                .unwrap();
+            assert_eq!(null_res.rows.len(), 1);
+            assert_eq!(null_res.rows[0]["code"], "u-bob");
+
+            // Range and non-blind-indexed filters must be refused.
+            assert!(repo1
+                .find_many(
+                    Some(&obj(json!({ "salary": { "gt": 100000 } }))),
+                    &FindOptions::default(),
+                )
+                .is_err());
+            assert!(repo1
+                .find_many(
+                    Some(&obj(json!({ "verified": { "eq": true } }))),
+                    &FindOptions::default(),
+                )
+                .is_err());
+
+            assert_vault_updates_and_upserts(&conn, &def, &ring1);
+            assert_vault_rotation_and_errors(&conn, &def, key1, key2, key_wrong);
+        }
     }
 }

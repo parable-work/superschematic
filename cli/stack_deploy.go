@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -259,18 +260,25 @@ func (c *deployContext) environmentsOn(target string) ([]*ir.ResolvedEnvironment
 	return out, nil
 }
 
-// ciBranch is the branch the stack's generated GitHub Actions workflow
-// deploys from: its outputs.ci.github branch, registry.DefaultCIBranch
-// when it names none or has no workflow.
-func (c *deployContext) ciBranch() (string, error) {
+// ciGitHub is the branch the stack's generated GitHub Actions workflow
+// deploys from, its outputs.ci.github branch or registry.DefaultCIBranch
+// when it names none or has no workflow, and the workflow's path from
+// the repository root: its install directory, cigen.GitHubDir unless set,
+// and the file the renderer names after the stack (#646).
+func (c *deployContext) ciGitHub() (branch, workflow string, err error) {
 	outputs, err := registry.ParseOutputs(c.config.Outputs, c.reg)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	if branch := outputs.CI[cigen.GitHubRenderer].Branch; branch != "" {
-		return branch, nil
+	opts := outputs.CI[cigen.GitHubRenderer]
+	branch, dir := opts.Branch, opts.Install
+	if branch == "" {
+		branch = registry.DefaultCIBranch
 	}
-	return registry.DefaultCIBranch, nil
+	if dir == "" {
+		dir = cigen.GitHubDir
+	}
+	return branch, path.Join(filepath.ToSlash(dir), cigen.GitHubWorkflow(c.stack.Name)), nil
 }
 
 func stackHasEnvironment(st *ir.Stack, name string) bool {
@@ -515,7 +523,7 @@ Last, it asks for each credential that has no value, without echoing it.`,
 			if err != nil {
 				return err
 			}
-			branch, err := c.ciBranch()
+			branch, workflow, err := c.ciGitHub()
 			if err != nil {
 				return err
 			}
@@ -523,6 +531,7 @@ Last, it asks for each credential that has no value, without echoing it.`,
 				Options:      c.options(cmd, nil),
 				Repository:   repository,
 				Branch:       branch,
+				Workflow:     workflow,
 				Environments: envs,
 				Prompter:     terminalPrompter(cmd),
 				Source:       &stackdeploy.SchemaSource{Schema: c.schema, Dir: c.project.dir, EditTypeScript: editTypeScript},

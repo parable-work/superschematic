@@ -477,10 +477,14 @@ type CoverFields struct {
 	Recipe bool
 	// RecipeNested selects fields for the related Recipe
 	RecipeNested RecipeFields
+	// RecipeIncludeDeleted includes soft-deleted Recipe rows when hydrating recipe (#664)
+	RecipeIncludeDeleted bool
 	// Ref selects the ref_id foreign key field
 	Ref bool
 	// RefNested selects fields for the related RecipeRef
 	RefNested RecipeRefFields
+	// RefIncludeDeleted includes soft-deleted RecipeRef rows when hydrating ref (#664)
+	RefIncludeDeleted bool
 }
 
 // ToStringSlice converts CoverFields to []string for internal use.
@@ -567,10 +571,14 @@ const (
 	CoverOrderByVersion      CoverOrderByField = "_version"
 )
 
-// CoverOrderBy specifies ordering for Cover queries
+// CoverOrderBy specifies ordering for Cover queries.
+// Set Field to order by a column of Cover, or set a to-one relation
+// field to order through that relation (#664).
 type CoverOrderBy struct {
-	Field CoverOrderByField
-	Desc  bool
+	Field  CoverOrderByField
+	Desc   bool
+	Recipe *RecipeOrderBy
+	Ref    *RecipeRefOrderBy
 }
 
 // CoverGetOptions contains options for Cover GetOne operations
@@ -732,10 +740,14 @@ type IngredientFields struct {
 	Recipe bool
 	// RecipeNested selects fields for the related Recipe
 	RecipeNested RecipeFields
+	// RecipeIncludeDeleted includes soft-deleted Recipe rows when hydrating recipe (#664)
+	RecipeIncludeDeleted bool
 	// Ref selects the ref_id foreign key field
 	Ref bool
 	// RefNested selects fields for the related RecipeRef
 	RefNested RecipeRefFields
+	// RefIncludeDeleted includes soft-deleted RecipeRef rows when hydrating ref (#664)
+	RefIncludeDeleted bool
 }
 
 // ToStringSlice converts IngredientFields to []string for internal use.
@@ -834,10 +846,14 @@ const (
 	IngredientOrderByVersion      IngredientOrderByField = "_version"
 )
 
-// IngredientOrderBy specifies ordering for Ingredient queries
+// IngredientOrderBy specifies ordering for Ingredient queries.
+// Set Field to order by a column of Ingredient, or set a to-one relation
+// field to order through that relation (#664).
 type IngredientOrderBy struct {
-	Field IngredientOrderByField
-	Desc  bool
+	Field  IngredientOrderByField
+	Desc   bool
+	Recipe *RecipeOrderBy
+	Ref    *RecipeRefOrderBy
 }
 
 // IngredientGetOptions contains options for Ingredient GetOne operations
@@ -999,10 +1015,14 @@ type NoteFields struct {
 	Recipe bool
 	// RecipeNested selects fields for the related Recipe
 	RecipeNested RecipeFields
+	// RecipeIncludeDeleted includes soft-deleted Recipe rows when hydrating recipe (#664)
+	RecipeIncludeDeleted bool
 	// Ref selects the ref_id foreign key field
 	Ref bool
 	// RefNested selects fields for the related RecipeRef
 	RefNested RecipeRefFields
+	// RefIncludeDeleted includes soft-deleted RecipeRef rows when hydrating ref (#664)
+	RefIncludeDeleted bool
 }
 
 // ToStringSlice converts NoteFields to []string for internal use.
@@ -1095,10 +1115,14 @@ const (
 	NoteOrderByVersion      NoteOrderByField = "_version"
 )
 
-// NoteOrderBy specifies ordering for Note queries
+// NoteOrderBy specifies ordering for Note queries.
+// Set Field to order by a column of Note, or set a to-one relation
+// field to order through that relation (#664).
 type NoteOrderBy struct {
-	Field NoteOrderByField
-	Desc  bool
+	Field  NoteOrderByField
+	Desc   bool
+	Recipe *RecipeOrderBy
+	Ref    *RecipeRefOrderBy
 }
 
 // NoteGetOptions contains options for Note GetOne operations
@@ -1261,10 +1285,14 @@ type PartFields struct {
 	Recipe bool
 	// RecipeNested selects fields for the related Recipe
 	RecipeNested RecipeFields
+	// RecipeIncludeDeleted includes soft-deleted Recipe rows when hydrating recipe (#664)
+	RecipeIncludeDeleted bool
 	// Ref selects the ref_id foreign key field
 	Ref bool
 	// RefNested selects fields for the related RecipeRef
 	RefNested RecipeRefFields
+	// RefIncludeDeleted includes soft-deleted RecipeRef rows when hydrating ref (#664)
+	RefIncludeDeleted bool
 }
 
 // ToStringSlice converts PartFields to []string for internal use.
@@ -1363,10 +1391,14 @@ const (
 	PartOrderByVersion      PartOrderByField = "_version"
 )
 
-// PartOrderBy specifies ordering for Part queries
+// PartOrderBy specifies ordering for Part queries.
+// Set Field to order by a column of Part, or set a to-one relation
+// field to order through that relation (#664).
 type PartOrderBy struct {
-	Field PartOrderByField
-	Desc  bool
+	Field  PartOrderByField
+	Desc   bool
+	Recipe *RecipeOrderBy
+	Ref    *RecipeRefOrderBy
 }
 
 // PartGetOptions contains options for Part GetOne operations
@@ -1529,10 +1561,14 @@ type PartReleasedFields struct {
 	Recipe bool
 	// RecipeNested selects fields for the related Recipe
 	RecipeNested RecipeFields
+	// RecipeIncludeDeleted includes soft-deleted Recipe rows when hydrating recipe (#664)
+	RecipeIncludeDeleted bool
 	// Commit selects the commit_id foreign key field
 	Commit bool
 	// CommitNested selects fields for the related RecipeCommit
 	CommitNested RecipeCommitFields
+	// CommitIncludeDeleted includes soft-deleted RecipeCommit rows when hydrating commit (#664)
+	CommitIncludeDeleted bool
 }
 
 // ToStringSlice converts PartReleasedFields to []string for internal use.
@@ -1625,10 +1661,14 @@ const (
 	PartReleasedOrderBySequence  PartReleasedOrderByField = "sequence"
 )
 
-// PartReleasedOrderBy specifies ordering for PartReleased queries
+// PartReleasedOrderBy specifies ordering for PartReleased queries.
+// Set Field to order by a column of PartReleased, or set a to-one relation
+// field to order through that relation (#664).
 type PartReleasedOrderBy struct {
-	Field PartReleasedOrderByField
-	Desc  bool
+	Field  PartReleasedOrderByField
+	Desc   bool
+	Recipe *RecipeOrderBy
+	Commit *RecipeCommitOrderBy
 }
 
 // PartReleasedGetOptions contains options for PartReleased GetOne operations
@@ -1832,7 +1872,9 @@ const (
 	RecipeOrderByCreatedBy RecipeOrderByField = "created_by"
 )
 
-// RecipeOrderBy specifies ordering for Recipe queries
+// RecipeOrderBy specifies ordering for Recipe queries.
+// Set Field to order by a column of Recipe, or set a to-one relation
+// field to order through that relation (#664).
 type RecipeOrderBy struct {
 	Field RecipeOrderByField
 	Desc  bool
@@ -1988,14 +2030,20 @@ type RecipeCommitFields struct {
 	Root bool
 	// RootNested selects fields for the related Recipe
 	RootNested RecipeFields
+	// RootIncludeDeleted includes soft-deleted Recipe rows when hydrating root (#664)
+	RootIncludeDeleted bool
 	// Ref selects the ref_id foreign key field
 	Ref bool
 	// RefNested selects fields for the related RecipeRef
 	RefNested *RecipeRefFields
+	// RefIncludeDeleted includes soft-deleted RecipeRef rows when hydrating ref (#664)
+	RefIncludeDeleted bool
 	// ParentCommit selects the parent_commit_id foreign key field
 	ParentCommit bool
 	// ParentCommitNested selects fields for the related RecipeCommit
 	ParentCommitNested *RecipeCommitFields
+	// ParentCommitIncludeDeleted includes soft-deleted RecipeCommit rows when hydrating parentCommit (#664)
+	ParentCommitIncludeDeleted bool
 }
 
 // ToStringSlice converts RecipeCommitFields to []string for internal use.
@@ -2099,10 +2147,15 @@ const (
 	RecipeCommitOrderByCreatedBy   RecipeCommitOrderByField = "created_by"
 )
 
-// RecipeCommitOrderBy specifies ordering for RecipeCommit queries
+// RecipeCommitOrderBy specifies ordering for RecipeCommit queries.
+// Set Field to order by a column of RecipeCommit, or set a to-one relation
+// field to order through that relation (#664).
 type RecipeCommitOrderBy struct {
-	Field RecipeCommitOrderByField
-	Desc  bool
+	Field        RecipeCommitOrderByField
+	Desc         bool
+	Root         *RecipeOrderBy
+	Ref          *RecipeRefOrderBy
+	ParentCommit *RecipeCommitOrderBy
 }
 
 // RecipeCommitGetOptions contains options for RecipeCommit GetOne operations
@@ -2258,6 +2311,8 @@ type RecipePatchFields struct {
 	Commit bool
 	// CommitNested selects fields for the related RecipeCommit
 	CommitNested RecipeCommitFields
+	// CommitIncludeDeleted includes soft-deleted RecipeCommit rows when hydrating commit (#664)
+	CommitIncludeDeleted bool
 }
 
 // ToStringSlice converts RecipePatchFields to []string for internal use.
@@ -2343,10 +2398,13 @@ const (
 	RecipePatchOrderByOperation     RecipePatchOrderByField = "operation"
 )
 
-// RecipePatchOrderBy specifies ordering for RecipePatch queries
+// RecipePatchOrderBy specifies ordering for RecipePatch queries.
+// Set Field to order by a column of RecipePatch, or set a to-one relation
+// field to order through that relation (#664).
 type RecipePatchOrderBy struct {
-	Field RecipePatchOrderByField
-	Desc  bool
+	Field  RecipePatchOrderByField
+	Desc   bool
+	Commit *RecipeCommitOrderBy
 }
 
 // RecipePatchGetOptions contains options for RecipePatch GetOne operations
@@ -2504,18 +2562,26 @@ type RecipeRefFields struct {
 	Root bool
 	// RootNested selects fields for the related Recipe
 	RootNested RecipeFields
+	// RootIncludeDeleted includes soft-deleted Recipe rows when hydrating root (#664)
+	RootIncludeDeleted bool
 	// ParentRef selects the parent_ref_id foreign key field
 	ParentRef bool
 	// ParentRefNested selects fields for the related RecipeRef
 	ParentRefNested *RecipeRefFields
+	// ParentRefIncludeDeleted includes soft-deleted RecipeRef rows when hydrating parentRef (#664)
+	ParentRefIncludeDeleted bool
 	// BaseCommit selects the base_commit_id foreign key field
 	BaseCommit bool
 	// BaseCommitNested selects fields for the related RecipeCommit
 	BaseCommitNested *RecipeCommitFields
+	// BaseCommitIncludeDeleted includes soft-deleted RecipeCommit rows when hydrating baseCommit (#664)
+	BaseCommitIncludeDeleted bool
 	// HeadCommit selects the head_commit_id foreign key field
 	HeadCommit bool
 	// HeadCommitNested selects fields for the related RecipeCommit
 	HeadCommitNested *RecipeCommitFields
+	// HeadCommitIncludeDeleted includes soft-deleted RecipeCommit rows when hydrating headCommit (#664)
+	HeadCommitIncludeDeleted bool
 }
 
 // ToStringSlice converts RecipeRefFields to []string for internal use.
@@ -2641,10 +2707,16 @@ const (
 	RecipeRefOrderByVersion   RecipeRefOrderByField = "_version"
 )
 
-// RecipeRefOrderBy specifies ordering for RecipeRef queries
+// RecipeRefOrderBy specifies ordering for RecipeRef queries.
+// Set Field to order by a column of RecipeRef, or set a to-one relation
+// field to order through that relation (#664).
 type RecipeRefOrderBy struct {
-	Field RecipeRefOrderByField
-	Desc  bool
+	Field      RecipeRefOrderByField
+	Desc       bool
+	Root       *RecipeOrderBy
+	ParentRef  *RecipeRefOrderBy
+	BaseCommit *RecipeCommitOrderBy
+	HeadCommit *RecipeCommitOrderBy
 }
 
 // RecipeRefGetOptions contains options for RecipeRef GetOne operations
@@ -2807,10 +2879,14 @@ type RecipeReleaseFields struct {
 	Root bool
 	// RootNested selects fields for the related Recipe
 	RootNested RecipeFields
+	// RootIncludeDeleted includes soft-deleted Recipe rows when hydrating root (#664)
+	RootIncludeDeleted bool
 	// Commit selects the commit_id foreign key field
 	Commit bool
 	// CommitNested selects fields for the related RecipeCommit
 	CommitNested RecipeCommitFields
+	// CommitIncludeDeleted includes soft-deleted RecipeCommit rows when hydrating commit (#664)
+	CommitIncludeDeleted bool
 }
 
 // ToStringSlice converts RecipeReleaseFields to []string for internal use.
@@ -2899,10 +2975,14 @@ const (
 	RecipeReleaseOrderByVersion   RecipeReleaseOrderByField = "_version"
 )
 
-// RecipeReleaseOrderBy specifies ordering for RecipeRelease queries
+// RecipeReleaseOrderBy specifies ordering for RecipeRelease queries.
+// Set Field to order by a column of RecipeRelease, or set a to-one relation
+// field to order through that relation (#664).
 type RecipeReleaseOrderBy struct {
-	Field RecipeReleaseOrderByField
-	Desc  bool
+	Field  RecipeReleaseOrderByField
+	Desc   bool
+	Root   *RecipeOrderBy
+	Commit *RecipeCommitOrderBy
 }
 
 // RecipeReleaseGetOptions contains options for RecipeRelease GetOne operations
@@ -3062,6 +3142,8 @@ type RecipeSnapshotEntryFields struct {
 	Commit bool
 	// CommitNested selects fields for the related RecipeCommit
 	CommitNested RecipeCommitFields
+	// CommitIncludeDeleted includes soft-deleted RecipeCommit rows when hydrating commit (#664)
+	CommitIncludeDeleted bool
 }
 
 // ToStringSlice converts RecipeSnapshotEntryFields to []string for internal use.
@@ -3141,10 +3223,13 @@ const (
 	RecipeSnapshotEntryOrderByEntityVersion RecipeSnapshotEntryOrderByField = "entity_version"
 )
 
-// RecipeSnapshotEntryOrderBy specifies ordering for RecipeSnapshotEntry queries
+// RecipeSnapshotEntryOrderBy specifies ordering for RecipeSnapshotEntry queries.
+// Set Field to order by a column of RecipeSnapshotEntry, or set a to-one relation
+// field to order through that relation (#664).
 type RecipeSnapshotEntryOrderBy struct {
-	Field RecipeSnapshotEntryOrderByField
-	Desc  bool
+	Field  RecipeSnapshotEntryOrderByField
+	Desc   bool
+	Commit *RecipeCommitOrderBy
 }
 
 // RecipeSnapshotEntryGetOptions contains options for RecipeSnapshotEntry GetOne operations
@@ -3304,10 +3389,14 @@ type StepFields struct {
 	Recipe bool
 	// RecipeNested selects fields for the related Recipe
 	RecipeNested RecipeFields
+	// RecipeIncludeDeleted includes soft-deleted Recipe rows when hydrating recipe (#664)
+	RecipeIncludeDeleted bool
 	// Ref selects the ref_id foreign key field
 	Ref bool
 	// RefNested selects fields for the related RecipeRef
 	RefNested RecipeRefFields
+	// RefIncludeDeleted includes soft-deleted RecipeRef rows when hydrating ref (#664)
+	RefIncludeDeleted bool
 }
 
 // ToStringSlice converts StepFields to []string for internal use.
@@ -3432,10 +3521,14 @@ const (
 	StepOrderByVersion      StepOrderByField = "_version"
 )
 
-// StepOrderBy specifies ordering for Step queries
+// StepOrderBy specifies ordering for Step queries.
+// Set Field to order by a column of Step, or set a to-one relation
+// field to order through that relation (#664).
 type StepOrderBy struct {
-	Field StepOrderByField
-	Desc  bool
+	Field  StepOrderByField
+	Desc   bool
+	Recipe *RecipeOrderBy
+	Ref    *RecipeRefOrderBy
 }
 
 // StepGetOptions contains options for Step GetOne operations
@@ -3611,10 +3704,14 @@ type TastingFields struct {
 	Recipe bool
 	// RecipeNested selects fields for the related Recipe
 	RecipeNested RecipeFields
+	// RecipeIncludeDeleted includes soft-deleted Recipe rows when hydrating recipe (#664)
+	RecipeIncludeDeleted bool
 	// Ref selects the ref_id foreign key field
 	Ref bool
 	// RefNested selects fields for the related RecipeRef
 	RefNested RecipeRefFields
+	// RefIncludeDeleted includes soft-deleted RecipeRef rows when hydrating ref (#664)
+	RefIncludeDeleted bool
 }
 
 // ToStringSlice converts TastingFields to []string for internal use.
@@ -3773,10 +3870,14 @@ const (
 	TastingOrderByVersion      TastingOrderByField = "_version"
 )
 
-// TastingOrderBy specifies ordering for Tasting queries
+// TastingOrderBy specifies ordering for Tasting queries.
+// Set Field to order by a column of Tasting, or set a to-one relation
+// field to order through that relation (#664).
 type TastingOrderBy struct {
-	Field TastingOrderByField
-	Desc  bool
+	Field  TastingOrderByField
+	Desc   bool
+	Recipe *RecipeOrderBy
+	Ref    *RecipeRefOrderBy
 }
 
 // TastingGetOptions contains options for Tasting GetOne operations
@@ -3942,10 +4043,14 @@ type UtensilFields struct {
 	Recipe bool
 	// RecipeNested selects fields for the related Recipe
 	RecipeNested RecipeFields
+	// RecipeIncludeDeleted includes soft-deleted Recipe rows when hydrating recipe (#664)
+	RecipeIncludeDeleted bool
 	// Ref selects the ref_id foreign key field
 	Ref bool
 	// RefNested selects fields for the related RecipeRef
 	RefNested RecipeRefFields
+	// RefIncludeDeleted includes soft-deleted RecipeRef rows when hydrating ref (#664)
+	RefIncludeDeleted bool
 }
 
 // ToStringSlice converts UtensilFields to []string for internal use.
@@ -4033,10 +4138,14 @@ const (
 	UtensilOrderByVersion      UtensilOrderByField = "_version"
 )
 
-// UtensilOrderBy specifies ordering for Utensil queries
+// UtensilOrderBy specifies ordering for Utensil queries.
+// Set Field to order by a column of Utensil, or set a to-one relation
+// field to order through that relation (#664).
 type UtensilOrderBy struct {
-	Field UtensilOrderByField
-	Desc  bool
+	Field  UtensilOrderByField
+	Desc   bool
+	Recipe *RecipeOrderBy
+	Ref    *RecipeRefOrderBy
 }
 
 // UtensilGetOptions contains options for Utensil GetOne operations

@@ -1029,3 +1029,152 @@ func TestStoreWithoutOAuth(t *testing.T) {
 		t.Errorf("SetDisabled without OAuth tables: %v", err)
 	}
 }
+
+// TestCustomIdentityTableAndColumnOverrides verifies that SQLStore executes
+// credential, session, and role-grant queries against custom @table/@column
+// names supplied in the descriptor for Session, UserCredential, and
+// UserRoleGrant (#661).
+func TestCustomIdentityTableAndColumnOverrides(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "custom-identity.sqlite")
+	db, err := sql.Open("sqlite", path+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	// Start from the fixture DDL, then replace session, user_credential, and
+	// user_role_grant with custom table and column names (dropping defaults so
+	// any hardcoded table name fails immediately).
+	if _, err := db.Exec(string(readFixture(t, "sqlite/create.sql"))); err != nil {
+		t.Fatal(err)
+	}
+	const customDDL = `
+DROP TABLE "session";
+DROP TABLE "user_credential";
+DROP TABLE "user_role_grant";
+
+CREATE TABLE "auth_sessions" (
+  "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,
+  "account_id" TEXT NOT NULL,
+  "session_token_hash" TEXT NOT NULL,
+  "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
+  "expires_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
+  "last_seen_at" TEXT,
+  "invalidated_at" TEXT,
+  PRIMARY KEY ("id"),
+  FOREIGN KEY ("account_id") REFERENCES "user" ("id") ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX "auth_sessions_token_hash_key" ON "auth_sessions" ("session_token_hash");
+
+CREATE TABLE "auth_credentials" (
+  "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,
+  "account_id" TEXT NOT NULL,
+  "pw_hash" TEXT NOT NULL,
+  "password_changed_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
+  "disabled_at" TEXT,
+  "pending_at" TEXT,
+  PRIMARY KEY ("id"),
+  FOREIGN KEY ("account_id") REFERENCES "user" ("id") ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX "auth_credentials_account_id_key" ON "auth_credentials" ("account_id");
+
+CREATE TABLE "auth_role_grants" (
+  "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL,
+  "account_id" TEXT NOT NULL,
+  "role_ref" TEXT NOT NULL,
+  "assigned_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
+  PRIMARY KEY ("id"),
+  FOREIGN KEY ("role_ref") REFERENCES "role" ("id") ON DELETE CASCADE,
+  FOREIGN KEY ("account_id") REFERENCES "user" ("id") ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX "uq_auth_role_grants" ON "auth_role_grants" ("account_id", "role_ref");
+`
+	if _, err := db.Exec(customDDL); err != nil {
+		t.Fatalf("apply custom DDL: %v", err)
+	}
+
+	desc := descriptorJSON(t, func(d map[string]any) {
+		sess := d["session"].(map[string]any)
+		sess["table"] = "auth_sessions"
+		sessCols := sess["columns"].(map[string]any)
+		sessCols["user"] = "account_id"
+		sessCols["tokenHash"] = "session_token_hash"
+		sessCols["revokedAt"] = "invalidated_at"
+
+		cred := d["credential"].(map[string]any)
+		cred["table"] = "auth_credentials"
+		credCols := cred["columns"].(map[string]any)
+		credCols["user"] = "account_id"
+		credCols["passwordHash"] = "pw_hash"
+
+		grant := d["roleGrant"].(map[string]any)
+		grant["table"] = "auth_role_grants"
+		grantCols := grant["columns"].(map[string]any)
+		grantCols["user"] = "account_id"
+		grantCols["role"] = "role_ref"
+		grantCols["grantedAt"] = "assigned_at"
+	})
+
+	s, err := identity.NewSQLStore(db, identity.SQLite, desc)
+	if err != nil {
+		t.Fatalf("NewSQLStore: %v", err)
+	}
+	ctx := context.Background()
+
+	// Create user + credential and read back by login.
+	alice, err := s.CreateUser(ctx, identity.NewUser{
+		Login:        "alice@example.com",
+		Name:         "Alice",
+		PasswordHash: "hash-v1",
+		At:           at(0),
+	})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	found, err := s.FindLogin(ctx, "ALICE@example.com")
+	if err != nil || found.User.ID != alice.ID || found.PasswordHash != "hash-v1" {
+		t.Fatalf("FindLogin = %+v, %v", found, err)
+	}
+
+	// Create, lookup, and revoke session on custom table/columns.
+	sess, err := s.CreateSession(ctx, identity.NewSession{
+		UserID:    alice.ID,
+		TokenHash: hashOf(77),
+		CreatedAt: at(0),
+		ExpiresAt: at(time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	rec, err := s.FindSession(ctx, hashOf(77))
+	if err != nil || rec.Session.ID != sess.ID || rec.Session.RevokedAt != nil {
+		t.Fatalf("FindSession = %+v, %v", rec, err)
+	}
+	if err := s.RevokeSession(ctx, sess.ID, at(5*time.Minute)); err != nil {
+		t.Fatalf("RevokeSession: %v", err)
+	}
+	recAfter, err := s.FindSession(ctx, hashOf(77))
+	if err != nil || recAfter.Session.RevokedAt == nil {
+		t.Fatalf("FindSession after revoke = %+v, %v", recAfter, err)
+	}
+
+	// Create role, grant, list, and revoke on custom role_grant table/columns.
+	role, err := s.CreateRole(ctx, "admin", []string{"notes.read"})
+	if err != nil {
+		t.Fatalf("CreateRole: %v", err)
+	}
+	if err := s.GrantRole(ctx, alice.ID, role.ID, at(time.Minute)); err != nil {
+		t.Fatalf("GrantRole: %v", err)
+	}
+	roles, err := s.UserRoles(ctx, alice.ID)
+	if err != nil || len(roles) != 1 || roles[0].Name != "admin" {
+		t.Fatalf("UserRoles = %+v, %v", roles, err)
+	}
+	if err := s.RevokeRole(ctx, alice.ID, role.ID); err != nil {
+		t.Fatalf("RevokeRole: %v", err)
+	}
+	rolesAfter, err := s.UserRoles(ctx, alice.ID)
+	if err != nil || len(rolesAfter) != 0 {
+		t.Fatalf("UserRoles after revoke = %+v, %v", rolesAfter, err)
+	}
+}

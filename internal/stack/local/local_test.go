@@ -828,6 +828,30 @@ func TestDeriverProcess(t *testing.T) {
 		t.Errorf("the program runs no %s: %+v", deriver, prog.Servers)
 	}
 
+	for _, v := range process.Properties["env"].([]any) {
+		if name := v.(map[string]any)["name"]; name == ir.DeriverModelsVariable || name == ir.DeriverDailyCostCapVariable {
+			t.Errorf("the deriver's env sets %s with no models and no cap", name)
+		}
+	}
+
+	// Its models and its cost cap (#651) reach the process as the variables
+	// the deriver loop reads.
+	mapped := shop()
+	capMicros := int64(5_000_000)
+	for i := range services {
+		if services[i].Name == "shop-db" {
+			services[i].DerivedModels = map[string][]string{"Ticket": {"standard"}}
+		}
+	}
+	mapped.Environments[0].Settings = append(mapped.Environments[0].Settings, &ir.DeployableSettings{Of: stacktest.DeriverOf(stacktest.ShopOrders, "TriageTickets"), Models: map[string]string{"standard": "claude-haiku-4-5"}, DailyCostCapMicros: &capMicros})
+	env = resolve(t, assemble(t), mapped, services, "Dev")
+	if got := serverVariable(t, env, deriver, ir.DeriverModelsVariable); got != `{"standard":"claude-haiku-4-5"}` {
+		t.Errorf("%s = %v", ir.DeriverModelsVariable, got)
+	}
+	if got := serverVariable(t, env, deriver, ir.DeriverDailyCostCapVariable); got != "5000000" {
+		t.Errorf("%s = %v", ir.DeriverDailyCostCapVariable, got)
+	}
+
 	off := false
 	s := shop()
 	s.Environments[0].Settings = append(s.Environments[0].Settings, &ir.DeployableSettings{Of: stacktest.DeriverOf(stacktest.ShopOrders, "TriageTickets"), Enabled: &off})

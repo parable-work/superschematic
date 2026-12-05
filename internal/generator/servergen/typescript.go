@@ -955,11 +955,14 @@ type tsProviderDocker struct {
 // tsRulesDocker is the behaviors' core's npm package (D103), TypeScript,
 // whose dist/ the build stage emits with the WebAssembly module the rules
 // stage builds in it, from the engine's Cargo workspace, Workspace, which
-// holds the core's crates, and the crates it reaches by path, Crates.
+// holds the core's crates, and the crates it reaches by path, Crates; or,
+// when the checkout pins a prebuilt rules family its sources key, Prebuilt,
+// fetches from that prerelease (D82, #657).
 type tsRulesDocker struct {
 	TypeScript string
 	Workspace  string
 	Crates     []string
+	Prebuilt   *tsRulesPrebuilt
 }
 
 // RulesModule is the WebAssembly module of the behaviors' core, which the
@@ -2399,8 +2402,12 @@ func planTypeScriptDocker(in TypeScriptInput, s *TypeScriptServer, dir string) (
 			return nil, why, nil
 		}
 		d.Rules = rules
-		d.Include = append(d.Include, rules.TypeScript, rules.Workspace)
-		d.Include = append(d.Include, rules.Crates...)
+		d.Include = append(d.Include, rules.TypeScript)
+		if rules.Prebuilt == nil {
+			// A stage that fetches the prebuilt module reads no source.
+			d.Include = append(d.Include, rules.Workspace)
+			d.Include = append(d.Include, rules.Crates...)
+		}
 	}
 	slices.Sort(d.Include)
 	d.Include = slices.Compact(d.Include)
@@ -2422,7 +2429,9 @@ func planTypeScriptDocker(in TypeScriptInput, s *TypeScriptServer, dir string) (
 // the package, the engine's Cargo workspace of the checkout it lies in,
 // runtime/engine/rust, which builds the core's WebAssembly module
 // (superschematic-rules-wasm), and the crates that workspace reaches by
-// path must be under the build context, root.
+// path must be under the build context, root. When the checkout's
+// prebuilt.pin pins a rules family its sources key, the stage fetches the
+// module from that prerelease instead (pinnedRulesPrebuilt).
 func planTSRulesDocker(rulesTS, kind, root string, rel func(string) (string, bool)) (*tsRulesDocker, string) {
 	if rulesTS == "" {
 		return nil, fmt.Sprintf("the %s opens the repositories of a database whose fields are behaviors (D103), which run them through the behaviors' core, and the naming file's [paths] rules_typescript, the core's npm package, whose WebAssembly module the image builds from the checkout it lies in, is unset; set it to a superschematic checkout's runtime/rules/typescript", kind)
@@ -2435,7 +2444,8 @@ func planTSRulesDocker(rulesTS, kind, root string, rel func(string) (string, boo
 	if why != "" {
 		return nil, why
 	}
-	return &tsRulesDocker{TypeScript: pkg, Workspace: workspace, Crates: crates}, ""
+	checkout := filepath.Dir(filepath.Dir(filepath.Dir(rulesTS)))
+	return &tsRulesDocker{TypeScript: pkg, Workspace: workspace, Crates: crates, Prebuilt: pinnedRulesPrebuilt(checkout)}, ""
 }
 
 // manifestName reads the name of the manifest at dir.

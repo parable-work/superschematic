@@ -552,7 +552,9 @@ const (
 	ArticleOrderByVersion          ArticleOrderByField = "_version"
 )
 
-// ArticleOrderBy specifies ordering for Article queries
+// ArticleOrderBy specifies ordering for Article queries.
+// Set Field to order by a column of Article, or set a to-one relation
+// field to order through that relation (#664).
 type ArticleOrderBy struct {
 	Field ArticleOrderByField
 	Desc  bool
@@ -817,7 +819,9 @@ const (
 	TicketOrderByVersion            TicketOrderByField = "_version"
 )
 
-// TicketOrderBy specifies ordering for Ticket queries
+// TicketOrderBy specifies ordering for Ticket queries.
+// Set Field to order by a column of Ticket, or set a to-one relation
+// field to order through that relation (#664).
 type TicketOrderBy struct {
 	Field TicketOrderByField
 	Desc  bool

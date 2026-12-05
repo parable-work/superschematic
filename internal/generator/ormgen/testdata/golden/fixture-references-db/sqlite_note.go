@@ -648,14 +648,9 @@ func (r *NoteSQLiteRepository) requireCreated(ctx context.Context, q sqliteQueri
 	return sqliteRequireCreated(ctx, q, "Note", noteSQLite.quoted, keys)
 }
 
-// orderBy is the ORDER BY of orderBy.
-func (r *NoteSQLiteRepository) orderBy(orderBy []NoteOrderBy) string {
-	fields := make([]string, len(orderBy))
-	desc := make([]bool, len(orderBy))
-	for i, order := range orderBy {
-		fields[i], desc[i] = string(order.Field), order.Desc
-	}
-	return noteSQLite.orderBy(fields, desc, NoteQuotedFields)
+// orderByPlan returns the optional LEFT JOINs and ORDER BY clause for orderBy (#664).
+func (r *NoteSQLiteRepository) orderByPlan(orderBy []NoteOrderBy) (string, string) {
+	return buildNoteOrderByPlan(orderBy, noteSQLite.quoted)
 }
 
 // FindOne retrieves the first Note matching the filter
@@ -665,7 +660,8 @@ func (r *NoteSQLiteRepository) FindOne(ctx context.Context, filter *NoteFilter, 
 	}
 	var args []any
 	where := r.accessWhere(ctx, filter, &args, opts.IncludeDeleted, false)
-	record, err := noteSQLite.findOne(ctx, r.q(), where, r.orderBy(opts.OrderBy), args)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	record, err := noteSQLite.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
 		return nil, err
 	}
@@ -684,7 +680,8 @@ func (r *NoteSQLiteRepository) FindMany(ctx context.Context, filter *NoteFilter,
 	}
 	var args []any
 	where := r.accessWhere(ctx, filter, &args, opts.IncludeDeleted, false)
-	records, total, err := noteSQLite.findMany(ctx, r.q(), where, r.orderBy(opts.OrderBy), args, opts.Limit, opts.Offset, opts.SkipCount)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	records, total, err := noteSQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}

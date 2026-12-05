@@ -766,10 +766,15 @@ type FieldDef struct {
 	Encrypted bool `json:"encrypted,omitempty" yaml:"encrypted,omitempty"`
 
 	// EncryptedAtRest marks a DB table field whose column holds ciphertext
-	// (Encrypted<T>, D85): the ORMs encrypt it on write and decrypt it on
+	// (Encrypted<T>, D85, #661): the ORMs encrypt it on write and decrypt it on
 	// read with the DB service's field keys. It implies Secret. Unrelated
 	// to Encrypted, which is a request body's envelope (D20).
 	EncryptedAtRest bool `json:"encryptedAtRest,omitempty" yaml:"encryptedAtRest,omitempty"`
+
+	// BlindIndex marks an Encrypted<T> field that keeps a deterministic keyed
+	// HMAC-SHA256 digest in a companion `<column>_bidx` indexed column for
+	// equality lookups (eq, in, isNull) across key rotations (#661).
+	BlindIndex bool `json:"blindIndex,omitempty" yaml:"blindIndex,omitempty"`
 
 	// Decrypted marks a field of a @source view that carries the plaintext
 	// of its source's Encrypted<T> field (@decrypted, D85), an opt-in a view
