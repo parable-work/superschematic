@@ -175,11 +175,11 @@ At schema load time, `internal/loader/erasure` derives a deterministic
    cycles are broken deterministically with a `detach` action (`SET NULL`
    before delete).
 3. **Retention enforcement**: Every reachable table whose IR reports
-   `TypeDef.RequiresRetention() == true` (such as `@accessLog`, and audit-chain
-   tables wired into the same helper) must appear in `retentionExempt` with an
-   anonymization strategy. Missing a retention-bound table fails `check` and
-   `build` immediately instead of silently deleting compliance records at
-   runtime.
+   `TypeDef.RequiresRetention() == true` (`@accessLog`, including chained
+   `@accessLog`, and `@auditChain` tables) must appear in `retentionExempt`
+   with an anonymization strategy. Missing a retention-bound table fails
+   `check` and `build` immediately instead of silently deleting compliance
+   records at runtime.
 
 Inspect the compiled graph for any DB service without touching a database:
 

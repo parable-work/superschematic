@@ -127,10 +127,10 @@ type ErasureRetention struct {
 
 // RequiresRetention reports whether the table must keep its rows through
 // an erasure: an erasure root that reaches it fails the build unless its
-// retentionExempt lists the table (#926). Today the @accessLog table; an
-// @auditChain table (#925) joins it here.
+// retentionExempt lists the table (#926). Covers @accessLog (including
+// chained @accessLog) and @auditChain (#925) tables.
 func (td *TypeDef) RequiresRetention() bool {
-	return td != nil && td.AccessLog != nil
+	return td != nil && (td.AccessLog != nil || td.AuditChain != nil)
 }
 
 // ErasureDef marks a DB class that is one of the erasure pipeline's tables
