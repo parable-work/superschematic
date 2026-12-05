@@ -5469,6 +5469,10 @@
         "autonomy": {
           "$ref": "#/$defs/OperationAutonomy"
         },
+        "blindIndex": {
+          "default": false,
+          "type": "boolean"
+        },
         "comment": {
           "default": "",
           "type": "string"
@@ -6081,6 +6085,23 @@
         "refreshTokenTtlSeconds": {
           "default": 0,
           "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "IdentityTableNaming": {
+      "additionalProperties": false,
+      "properties": {
+        "columns": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "table": {
+          "default": "",
+          "type": "string"
         }
       },
       "type": "object"
@@ -9159,6 +9180,9 @@
     "UserRoleTrait": {
       "additionalProperties": false,
       "properties": {
+        "grant": {
+          "$ref": "#/$defs/IdentityTableNaming"
+        },
         "review": {
           "$ref": "#/$defs/RoleReviewConfig"
         }
@@ -9211,12 +9235,18 @@
     "UserTrait": {
       "additionalProperties": false,
       "properties": {
+        "credential": {
+          "$ref": "#/$defs/IdentityTableNaming"
+        },
         "login": {
           "type": "string"
         },
         "name": {
           "default": "",
           "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/IdentityTableNaming"
         }
       },
       "required": [

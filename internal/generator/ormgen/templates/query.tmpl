@@ -9,6 +9,9 @@ import (
 	"time"
 
 	types "{{ .TypesModule }}"
+{{- if .HasBlindIndexFields }}
+	"{{ .Naming.SchemaRuntimeGoModule }}/fieldcrypt"
+{{- end }}
 )
 
 // Filter operation types for different scalar types
@@ -221,6 +224,17 @@ type DurationRange struct {
 	Max time.Duration
 }
 
+{{ if .HasBlindIndexFields -}}
+// BlindIndexFilter provides equality and presence filtering for @blindIndex
+// Encrypted<T> fields (#661). Range, substring, negation, and ordering
+// predicates are not supported on encrypted columns.
+type BlindIndexFilter[T any] struct {
+	Eq     *T
+	In     []T
+	IsNull *bool // true for IS NULL, false for IS NOT NULL
+}
+
+{{ end -}}
 // GeoPointFilter provides filtering operations for location fields stored as
 // POINT or POINT[]. Postgres has no equality operator for a point, and its ~=
 // compares coordinates within 1e-6 on a plane, so a location matches on
@@ -864,7 +878,10 @@ const (
 type {{ .TypeName }}Filter struct {
 	{{- range .Fields }}
 	{{- if or (not .IsAuditField) .IsAuditTimestamp .IsAuditUser }}
-	{{- if .IsArray }}
+	{{- if .HasBlindIndex }}
+	{{ toGoName .Name }} *BlindIndexFilter[{{ .ValueGoType }}]
+	{{- else if .IsTypedEncrypted }}
+	{{- else if .IsArray }}
 	{{- if .FilterType }}
 	{{ toGoName .Name }} *{{ .FilterType }}
 	{{- end }}
@@ -962,7 +979,28 @@ type {{ .TypeName }}Filter struct {
 	// caller of the operation that reads it (D156, D180); nil outside one.
 	scope accessScope
 	{{- end }}
+	{{- if $.HasBlindIndexFields }}
+	// fieldKeys and fieldKeyErr carry the database's field keyring through
+	// filter evaluation for @blindIndex Encrypted<T> predicates (#661).
+	fieldKeys   *fieldcrypt.Keyring
+	fieldKeyErr *error
+	{{- end }}
 }
+{{- if $.HasBlindIndexFields }}
+
+// bindFieldKeys attaches the database's field keyring to f before evaluating
+// filter conditions and returns a pointer where any key or canonicalization
+// error is recorded.
+func (f *{{ .TypeName }}Filter) bindFieldKeys(keys *fieldcrypt.Keyring) *error {
+	if f == nil {
+		return nil
+	}
+	var keyErr error
+	f.fieldKeys = keys
+	f.fieldKeyErr = &keyErr
+	return &keyErr
+}
+{{- end }}
 {{- range .IDLists }}
 
 // {{ $filterType }}Holding{{ .GoField }} is the filter of the {{ $filterType }} rows whose
@@ -1198,7 +1236,88 @@ func (f *{{ .TypeName }}Filter) conditions(args *[]interface{}, paramOffset int)
 	paramNum := paramOffset
 
 	{{- range .Fields }}
-	{{- if .FilterKind }}
+	{{- if .HasBlindIndex }}
+	if f.{{ toGoName .Name }} != nil {
+		if f.{{ toGoName .Name }}.Eq != nil {
+			if f.fieldKeys == nil {
+				if f.fieldKeyErr != nil && *f.fieldKeyErr == nil {
+					*f.fieldKeyErr = &fieldcrypt.Error{Table: {{ printf "%q" $filterType }}, Field: {{ printf "%q" .Name }}, Err: fieldcrypt.ErrNoKeys}
+				}
+				conditions = append(conditions, "FALSE")
+			} else {
+				{{- if .IsTypedEncrypted }}
+				canon, err := fieldcrypt.CanonicalJSON(*f.{{ toGoName .Name }}.Eq)
+				var tokens []string
+				if err == nil {
+					tokens, err = f.fieldKeys.BlindIndexValueAll({{ printf "%q" $filterType }}, {{ printf "%q" .Name }}, {{ printf "%q" .EncryptedTypeTag }}, canon)
+				}
+				{{- else }}
+				tokens, err := f.fieldKeys.BlindIndexAll({{ printf "%q" $filterType }}, {{ printf "%q" .Name }}, *f.{{ toGoName .Name }}.Eq)
+				{{- end }}
+				if err != nil {
+					if f.fieldKeyErr != nil && *f.fieldKeyErr == nil {
+						*f.fieldKeyErr = err
+					}
+					conditions = append(conditions, "FALSE")
+				} else {
+					placeholders := make([]string, len(tokens))
+					for i, token := range tokens {
+						paramNum++
+						placeholders[i] = fmt.Sprintf("$%d", paramNum)
+						*args = append(*args, token)
+					}
+					conditions = append(conditions, fmt.Sprintf({{ printf "%q" (printf "%s IN (%%s)" .QualifiedBlindIndexDBName) }}, strings.Join(placeholders, ", ")))
+				}
+			}
+		}
+		if len(f.{{ toGoName .Name }}.In) > 0 {
+			if f.fieldKeys == nil {
+				if f.fieldKeyErr != nil && *f.fieldKeyErr == nil {
+					*f.fieldKeyErr = &fieldcrypt.Error{Table: {{ printf "%q" $filterType }}, Field: {{ printf "%q" .Name }}, Err: fieldcrypt.ErrNoKeys}
+				}
+				conditions = append(conditions, "FALSE")
+			} else {
+				var placeholders []string
+				var bidxErr error
+				for _, value := range f.{{ toGoName .Name }}.In {
+					{{- if .IsTypedEncrypted }}
+					canon, err := fieldcrypt.CanonicalJSON(value)
+					var tokens []string
+					if err == nil {
+						tokens, err = f.fieldKeys.BlindIndexValueAll({{ printf "%q" $filterType }}, {{ printf "%q" .Name }}, {{ printf "%q" .EncryptedTypeTag }}, canon)
+					}
+					{{- else }}
+					tokens, err := f.fieldKeys.BlindIndexAll({{ printf "%q" $filterType }}, {{ printf "%q" .Name }}, value)
+					{{- end }}
+					if err != nil {
+						bidxErr = err
+						break
+					}
+					for _, token := range tokens {
+						paramNum++
+						placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
+						*args = append(*args, token)
+					}
+				}
+				if bidxErr != nil {
+					if f.fieldKeyErr != nil && *f.fieldKeyErr == nil {
+						*f.fieldKeyErr = bidxErr
+					}
+					conditions = append(conditions, "FALSE")
+				} else {
+					conditions = append(conditions, fmt.Sprintf({{ printf "%q" (printf "%s IN (%%s)" .QualifiedBlindIndexDBName) }}, strings.Join(placeholders, ", ")))
+				}
+			}
+		}
+		if f.{{ toGoName .Name }}.IsNull != nil {
+			if *f.{{ toGoName .Name }}.IsNull {
+				conditions = append(conditions, {{ goRawString .SQL.Filter.IsNull }})
+			} else {
+				conditions = append(conditions, {{ goRawString .SQL.Filter.IsNotNull }})
+			}
+		}
+	}
+	{{- else if .FilterKind }}
 	if f.{{ toGoName .Name }} != nil {
 	{{- range .FilterConditions }}
 	{{- template "filterCondition" . }}
@@ -1230,6 +1349,10 @@ func (f *{{ .TypeName }}Filter) conditions(args *[]interface{}, paramOffset int)
 		{{- if $.HeldByAccess }}
 		f.{{ .GoField }}.scope = f.scope
 		{{- end }}
+		{{- if $.HasBlindIndexFields }}
+		f.{{ .GoField }}.fieldKeys = f.fieldKeys
+		f.{{ .GoField }}.fieldKeyErr = f.fieldKeyErr
+		{{- end }}
 		before := len(*args)
 		through := f.{{ .GoField }}.conditions(args, paramNum)
 		paramNum += len(*args) - before
@@ -1251,6 +1374,10 @@ func (f *{{ .TypeName }}Filter) conditions(args *[]interface{}, paramOffset int)
 	if f.{{ .GoField }} != nil {
 		{{- if and $.HeldByAccess (not .Internal) }}
 		f.{{ .GoField }}.scope = f.scope
+		{{- end }}
+		{{- if and $.HasBlindIndexFields (not .Internal) }}
+		f.{{ .GoField }}.fieldKeys = f.fieldKeys
+		f.{{ .GoField }}.fieldKeyErr = f.fieldKeyErr
 		{{- end }}
 		before := len(*args)
 		through := f.{{ .GoField }}.conditions(args, paramNum)
@@ -1301,6 +1428,10 @@ func (f *{{ .TypeName }}Filter) conditions(args *[]interface{}, paramOffset int)
 		{{- if $.HeldByAccess }}
 		f.Not.scope = f.scope
 		{{- end }}
+		{{- if $.HasBlindIndexFields }}
+		f.Not.fieldKeys = f.fieldKeys
+		f.Not.fieldKeyErr = f.fieldKeyErr
+		{{- end }}
 		before := len(*args)
 		inner := f.Not.conditions(args, paramNum)
 		paramNum += len(*args) - before
@@ -1317,6 +1448,10 @@ func (f *{{ .TypeName }}Filter) conditions(args *[]interface{}, paramOffset int)
 		{{- if $.HeldByAccess }}
 		f.AllOf[i].scope = f.scope
 		{{- end }}
+		{{- if $.HasBlindIndexFields }}
+		f.AllOf[i].fieldKeys = f.fieldKeys
+		f.AllOf[i].fieldKeyErr = f.fieldKeyErr
+		{{- end }}
 		before := len(*args)
 		conditions = append(conditions, f.AllOf[i].conditions(args, paramNum)...)
 		paramNum += len(*args) - before
@@ -1329,6 +1464,10 @@ func (f *{{ .TypeName }}Filter) conditions(args *[]interface{}, paramOffset int)
 		for i := range f.AnyOf {
 			{{- if $.HeldByAccess }}
 			f.AnyOf[i].scope = f.scope
+			{{- end }}
+			{{- if $.HasBlindIndexFields }}
+			f.AnyOf[i].fieldKeys = f.fieldKeys
+			f.AnyOf[i].fieldKeyErr = f.fieldKeyErr
 			{{- end }}
 			before := len(*args)
 			branch := f.AnyOf[i].conditions(args, paramNum)

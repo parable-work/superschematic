@@ -708,6 +708,12 @@ export const unique: PropertyDecorator = noopPropertyDecorator;
 /** Joins the field into the table's trigram-indexed `search_text` column. */
 export const searchField: PropertyDecorator = noopPropertyDecorator;
 /**
+ * Maintains a deterministic keyed HMAC-SHA256 digest of an `Encrypted<T>`
+ * field in a companion `<column>_bidx` indexed column for equality lookups
+ * (`eq`, `in`, `isNull`) across key rotations (#661).
+ */
+export const blindIndex: PropertyDecorator = noopPropertyDecorator;
+/**
  * Stores the field as JSONB; on a class, makes the class a JSON shape,
  * never a table, whose every field that holds it is a JSONB column, as
  * `@jsonField` from `@superschematic/schema` does. A class with no `@key`

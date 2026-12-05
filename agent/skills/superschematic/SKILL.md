@@ -371,6 +371,17 @@ path for when the store is unavailable.
   than SQL by hand. D1 has no interactive transaction, so there
   `orm.transaction(fn)` commits each statement as it runs; write what must
   commit together as one `deps.db.batch([...])`.
+- **Encrypted fields and exact lookups are declared.** Use `Encrypted<T>`
+  from `@superschematic/db` on strings or non-string types (`number`,
+  `boolean`, scalars, lists, maps, embedded objects): strings use `v1`
+  envelopes and non-string values use `v2` typed canonical-JSON envelopes
+  across Go, TypeScript (Node/Bun and Workers/D1), and Rust ORMs. Add
+  `@blindIndex` on an `Encrypted<T>` field when equality lookups (`eq`,
+  `in`, `isNull`) are needed: the build adds an indexed `<col>_bidx`
+  column using HKDF+HMAC-SHA256 digests that work across key rotation and
+  `reencrypt` while still refusing range, substring, and sort queries.
+  Custom SQL table and column names also apply to expanded identity tables
+  via `User<{ session?, credential? }>` and `UserRole<{ grant? }>`.
 - **Two rows that are one are merged, not rewritten by hand.** Put
   `implements Mergeable` on a table of things people type (labels,
   customers, tags) and call `orm.label.mergeInto({ from, into })`

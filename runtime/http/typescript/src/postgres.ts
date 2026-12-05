@@ -801,6 +801,7 @@ export type {
   MergeStep,
   MergeableRepository,
   BoolFilter,
+  BlindIndexFilter,
   Clauses,
   DateFilter,
   DateTimeFilter,

@@ -200,12 +200,17 @@ table whole, with no `_queue`, and `@column` its message's columns; an
 The fields keep their names in the row types, the filters and the API.
 
 Two tables, or two columns of a table, a column the generator adds among
-them, may not take one name, and the load says which. A table a version
-graph or a projection view names itself takes no override, nor
-do the tables the user model adds (`Session`, `UserCredential`,
-`UserRoleGrant`), though the `User` and `UserRole` tables do, and neither
-does a list relation, whose foreign key is a column of the other table. Adding, changing or removing an override of a
-table that holds rows is a rename to the migration planner
+them (including a `@blindIndex` `<col>_bidx` column), may not take one
+name, and the load says which. The expanded user-model tables `Session`,
+`UserCredential` and `UserRoleGrant` can override their SQL table and
+column names via `session`, `credential` on `User<{ ... }>` and `grant`
+on `UserRole<{ ... }>` (`{ table?: string; columns?: Record<string, string> }`);
+the identity descriptor, DDL, migrations and Go, TypeScript and Rust
+identity stores all follow those names. A table a version graph or a
+projection view names itself takes no override, and neither does a list
+relation, whose foreign key is a column of the other table. Adding,
+changing or removing an override of a table that holds rows is a rename
+to the migration planner
 ([Renames](/superschematic/reference/migrations/#renames)).
 
 ## Relations
@@ -441,9 +446,8 @@ a SQLite build of a service with one fails, naming the fix:
 
 `@table` and `@column` name a table with a vector and the vector's column
 as they name any other, and the index and `nearest` follow them; changing
-either plans a rename that keeps every vector. `Encrypted<T>` takes text
-alone, so a vector or a decimal cannot be encrypted, but a table may hold
-an encrypted field beside its vector, and `nearest` opens it on each row
+either plans a rename that keeps every vector. A table may also hold an
+encrypted field beside its vector, and `nearest` opens it on each row
 it reads.
 
 `stack dev` runs Postgres on `pgvector/pgvector:0.8.7-pg16` when a DB
@@ -1029,11 +1033,14 @@ an arm changes; SQLite rebuilds the table to change it.
 
 `Secret<T>` keeps a value out of logs; its column still holds the value.
 A field whose value must not be readable in the database, a backup or a
-replica, such as a bank's access token, is `Encrypted<string>`, from
-`@superschematic/db`:
+replica, such as a bank's access token, an SSN, or structured PII, is
+`Encrypted<T>`, from `@superschematic/db`. `T` may be `string` or any
+non-string value type (`number`, `boolean`, scalars such as
+`Temporal.DateTime` or `Generic.Decimal`, lists, maps, or embedded
+objects):
 
 ```ts
-import { AutoGenerate, Encrypted, key } from "@superschematic/db";
+import { AutoGenerate, Encrypted, blindIndex, key } from "@superschematic/db";
 
 export abstract class PlaidItem {
   @key
@@ -1041,19 +1048,60 @@ export abstract class PlaidItem {
 
   itemId: string;
 
+  @blindIndex
   accessToken: Encrypted<string>;
 
   webhookSecret: Nullable<Encrypted<string>>;
+
+  balanceCents: Encrypted<number>;
+
+  metadata: Nullable<Encrypted<ItemMetadata>>;
 }
 ```
 
-Its column is `TEXT` and holds an envelope, `v1:<key id>:<nonce>:<ciphertext>`:
-the value sealed with AES-256-GCM under a random nonce, bound to the
-table, the field and the row's key, so an envelope copied to another row
-or column does not open. The Go ORM and the TypeScript repositories seal
-it on every write and open it on every read, byte for byte alike; `psql`
-sees only the envelope. An `Encrypted<T>` field is a `Secret<T>` too: the
-mask helpers clear it, and a TypeScript row holds it as a `SecretValue`.
+Its column is `TEXT` and holds an AES-256-GCM envelope under a random
+nonce, bound to the table, the field and the row's key, so an envelope
+copied to another row or column does not open:
+
+- `Encrypted<string>` writes a `v1:<key id>:<nonce>:<ciphertext>` envelope
+  over the raw UTF-8 string (100% backwards-compatible with existing rows).
+- Non-string `Encrypted<T>` writes a typed
+  `v2:<key id>:<type tag>:<nonce>:<ciphertext>` envelope over canonical
+  JSON, with `<type tag>` bound into the AAD so a tampered type tag fails
+  with a type-mismatch error (`fieldcrypt.ErrTypeMismatch` in Go,
+  `FieldEncryptionError` with reason `type-mismatch` in TypeScript,
+  `orm::Error::Encryption` in Rust).
+
+The Go ORM, TypeScript repositories (Node/Bun and Workers/D1 WebCrypto),
+and Rust repositories seal on every write and open on every read, byte
+for byte alike; `psql` sees only the envelope. An `Encrypted<T>` field is
+a `Secret<T>` too: the mask helpers clear it, and a TypeScript row holds
+it as a `SecretValue`.
+
+### Equality lookups with `@blindIndex`
+
+A ciphertext uses a random nonce and compares with nothing. When a table
+needs exact equality lookups (`eq`, `in`, and `isNull`) on an
+`Encrypted<T>` field, mark the field `@blindIndex`:
+
+- The DDL and migration planner add a nullable companion `<col>_bidx TEXT`
+  column and a B-tree index `idx_<table>_<col>_bidx` on Postgres and
+  SQLite/D1.
+- Each write computes a deterministic keyed digest
+  `b1:<key id>:<base64url(HMAC-SHA256)>` using an HKDF-SHA256 subkey
+  derived per `(table, field)` from the active field key (and clears
+  `<col>_bidx` when the field is set to `null`).
+- Generated filters expose equality and presence only (`BlindIndexFilter`
+  with `eq`, `in`, and `isNull` across Go, TypeScript, and Rust). Range
+  (`gt`/`gte`/`lt`/`lte`), substring (`ilike`), negation (`ne`/`notIn`),
+  and `orderBy`/`sortBy` remain refused.
+- Key rotation is zero-downtime: `eq` and `in` filters match tokens
+  computed under every key in the keyring (`<col>_bidx IN (...)`), and
+  `Reencrypt` / `reencrypt` rotates both the ciphertext and `<col>_bidx`
+  to the new active key before you drop the old key.
+- `@blindIndex` is only valid on an `Encrypted<T>` table field (not on
+  plain fields or projections) and refuses any column collision with
+  `<col>_bidx`.
 
 The keys come from an `@envVars` `Secret<string>` the DB service's config
 names, by the type that declares the field and the field's name, as a
@@ -1114,9 +1162,13 @@ A ciphertext compares with nothing, so the field:
 - takes no `@key`, `@unique`, `@searchField`, `@index` or
   `Default<T, V>`, and is no relation; its column has no `CHECK` and no
   `DEFAULT`, and `Validate` holds the value in the decoders alone;
-- has no filter and no sort;
+- has no filter and no sort unless marked `@blindIndex`, which enables
+  equality and presence filters (`eq`, `in`, `isNull`) via its companion
+  `<col>_bidx` column while still refusing range, substring, negation
+  and sorting;
 - is left out of a `@versioned` table's history:
-  `@versioned({ exclude: ["accessToken"] })`;
+  `@versioned({ exclude: ["accessToken"] })` (which also excludes its
+  `<col>_bidx` column when `@blindIndex` is set);
 - is not set by `updateMany`, which does not know each row's key;
   `updateOne` sets it, and so does an upsert on any unique key: the
   insert seals it under the key the ORM generates for the row, and an

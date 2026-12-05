@@ -212,7 +212,35 @@ struct PendingReseal {
     key_bound: Bound,
     key_str: String,
     values: Vec<Option<String>>,
+    bidx: Vec<Option<String>>,
     set: Vec<bool>,
+}
+
+/// One column in an insert tuple: either a domain column or a companion
+/// `@blindIndex` column (`<col>_bidx`) (#661).
+#[derive(Clone, Copy)]
+enum InsertCol<'a> {
+    Domain(&'a Column),
+    BlindIndex(&'a Column),
+}
+
+impl<'a> InsertCol<'a> {
+    fn sql_column(self) -> &'a str {
+        match self {
+            InsertCol::Domain(c) => c.column.as_str(),
+            InsertCol::BlindIndex(c) => {
+                c.blind_index_column.as_deref().unwrap_or(c.column.as_str())
+            }
+        }
+    }
+
+    fn unquoted(self) -> &'a str {
+        self.sql_column().trim_matches('"')
+    }
+}
+
+fn bidx_member(column: &Column) -> String {
+    format!("__ss_bidx:{}", column.name)
 }
 
 /// A batch of an upsert of many rows.
@@ -1016,6 +1044,85 @@ impl<'a> Plan<'a> {
     /// The filter's conditions alone. A filter through a relation holds
     /// the target's rows to what the caller sees too, unless `access` is
     /// false, as a grant's path is: its steps are the role's to name.
+    /// Builds the `IN (...)` predicate over `column.blind_index_qualified` for
+    /// one or more plaintext filter values across every key in the keyring.
+    fn blind_index_in_condition(
+        &self,
+        column: &Column,
+        bidx_q: &str,
+        values: &[&Value],
+        op: &str,
+        args: &mut Vec<Bound>,
+    ) -> Result<String, Error> {
+        let mut placeholders = Vec::new();
+        for v in values {
+            for token in self.blind_index_tokens_all(column, v, op)? {
+                args.push(Bound {
+                    value: Value::String(token),
+                    marks: Marks::TEXT,
+                });
+                placeholders.push(self.placeholder(args.len())?);
+            }
+        }
+        fill(
+            &self.definition.clauses.in_,
+            &[&bidx_q, &placeholders.join(", ")],
+        )
+    }
+
+    fn in_filter_condition(
+        &self,
+        table: &Table,
+        column: &Column,
+        op: &str,
+        value: &Value,
+        json: Option<&super::JsonClauses>,
+        args: &mut Vec<Bound>,
+    ) -> Result<Option<String>, Error> {
+        let Value::Array(values) = value else {
+            return Err(invalid(format!(
+                "{}.{}: {op} takes a list",
+                table.name, column.name
+            )));
+        };
+        if values.is_empty() {
+            return Ok(None);
+        }
+        if op == "in" {
+            if let Some(bidx_q) = column.blind_index_qualified.as_deref() {
+                let refs: Vec<&Value> = values.iter().collect();
+                return Ok(Some(
+                    self.blind_index_in_condition(column, bidx_q, &refs, op, args)?,
+                ));
+            }
+        }
+        let mut placeholders = Vec::with_capacity(values.len());
+        for value in values {
+            check(value, column)
+                .map_err(|err| invalid(format!("{}.{}: {op}: {err}", table.name, column.name)))?;
+            args.push(Bound {
+                value: value.clone(),
+                marks: Marks::of(column),
+            });
+            let n = args.len();
+            placeholders.push(match json {
+                Some(json) => fill(&json.value, &[&n])?,
+                None => self.placeholder(n)?,
+            });
+        }
+        let c = &self.definition.clauses;
+        let clause = match (op == "in", json) {
+            (true, Some(json)) => &json.in_,
+            (false, Some(json)) => &json.none_of,
+            (true, None) => &c.in_,
+            (false, None) => &c.none_of,
+        };
+        Ok(Some(fill(
+            clause,
+            &[&column.qualified, &placeholders.join(", ")],
+        )?))
+    }
+
     fn filter_conditions(
         &self,
         table: &Table,
@@ -1105,6 +1212,16 @@ impl<'a> Plan<'a> {
                         let n = push(value, op, args)?;
                         conditions.push(fill(clause, &[q, &n])?);
                     }
+                    "eq" if column.blind_index_qualified.is_some() => {
+                        let bidx_q = column.blind_index_qualified.as_deref().unwrap();
+                        conditions.push(self.blind_index_in_condition(
+                            column,
+                            bidx_q,
+                            &[value],
+                            op,
+                            args,
+                        )?);
+                    }
                     "eq" if column.list => {
                         let Value::Array(_) = value else {
                             return Err(invalid(format!(
@@ -1149,30 +1266,11 @@ impl<'a> Plan<'a> {
                         conditions.push(fill(&c.ilike, &[q, &args.len()])?);
                     }
                     "in" | "notIn" => {
-                        let Value::Array(values) = value else {
-                            return Err(invalid(format!(
-                                "{}.{}: {op} takes a list",
-                                table.name, column.name
-                            )));
-                        };
-                        if values.is_empty() {
-                            continue;
+                        if let Some(cond) =
+                            self.in_filter_condition(table, column, op, value, json, args)?
+                        {
+                            conditions.push(cond);
                         }
-                        let mut placeholders = Vec::with_capacity(values.len());
-                        for value in values {
-                            let n = push(value, op, args)?;
-                            placeholders.push(match json {
-                                Some(json) => fill(&json.value, &[&n])?,
-                                None => self.placeholder(n)?,
-                            });
-                        }
-                        let clause = match (op == "in", json) {
-                            (true, Some(json)) => &json.in_,
-                            (false, Some(json)) => &json.none_of,
-                            (true, None) => &c.in_,
-                            (false, None) => &c.none_of,
-                        };
-                        conditions.push(fill(clause, &[q, &placeholders.join(", ")])?);
                     }
                     "between" => {
                         let bounds = match value {
@@ -1803,6 +1901,81 @@ impl<'a> Plan<'a> {
         Ok(out)
     }
 
+    /// Serializes a plaintext value for an encrypted column (raw string for v1, canonical JSON for v2).
+    fn serialize_encrypted(
+        &self,
+        column: &Column,
+        value: &Value,
+        what: &str,
+    ) -> Result<String, Error> {
+        if column.encrypted_tag.is_none() {
+            let Value::String(plaintext) = value else {
+                return Err(invalid(format!(
+                    "{what} {}: {} is Encrypted<string>, and takes a string",
+                    self.table.name, column.name
+                )));
+            };
+            return Ok(plaintext.clone());
+        }
+        super::fieldcrypt::canonical_json(value)
+            .map_err(|err| invalid(format!("{what} {}.{}: {err}", self.table.name, column.name)))
+    }
+
+    fn require_field_keys(&self, column: &Column) -> Result<&'a dyn FieldKeys, Error> {
+        self.session.keys.ok_or_else(|| {
+            Error::Encryption(format!(
+                "{}.{} is an Encrypted<T> field, and the repositories were opened with no field keys",
+                self.table.name, column.field
+            ))
+        })
+    }
+
+    /// Computes the blind index token under the current key for `column`'s plaintext value (#661).
+    fn blind_index_token(
+        &self,
+        column: &Column,
+        value: &Value,
+        what: &str,
+    ) -> Result<String, Error> {
+        let keys = self.require_field_keys(column)?;
+        let payload = self.serialize_encrypted(column, value, what)?;
+        match column.encrypted_tag.as_deref() {
+            Some(tag) => keys
+                .blind_index_value(&self.table.name, &column.field, tag, &payload)
+                .map_err(|err| {
+                    Error::Encryption(format!("{}.{}: {err}", self.table.name, column.field))
+                }),
+            None => keys
+                .blind_index(&self.table.name, &column.field, &payload)
+                .map_err(|err| {
+                    Error::Encryption(format!("{}.{}: {err}", self.table.name, column.field))
+                }),
+        }
+    }
+
+    /// Computes all blind index tokens across every key in the keyring for equality lookup (#661).
+    fn blind_index_tokens_all(
+        &self,
+        column: &Column,
+        value: &Value,
+        what: &str,
+    ) -> Result<Vec<String>, Error> {
+        let keys = self.require_field_keys(column)?;
+        let payload = self.serialize_encrypted(column, value, what)?;
+        match column.encrypted_tag.as_deref() {
+            Some(tag) => keys
+                .blind_index_value_all(&self.table.name, &column.field, tag, &payload)
+                .map_err(|err| {
+                    Error::Encryption(format!("{}.{}: {err}", self.table.name, column.field))
+                }),
+            None => keys
+                .blind_index_all(&self.table.name, &column.field, &payload)
+                .map_err(|err| {
+                    Error::Encryption(format!("{}.{}: {err}", self.table.name, column.field))
+                }),
+        }
+    }
+
     /// The cell `column`'s envelope is bound to in the row whose key is
     /// `key`.
     fn seal(
@@ -1812,34 +1985,26 @@ impl<'a> Plan<'a> {
         key: &Value,
         what: &str,
     ) -> Result<Value, Error> {
-        let Value::String(plaintext) = value else {
-            return Err(invalid(format!(
-                "{what} {}: {} is Encrypted<string>, and takes a string",
-                self.table.name, column.name
-            )));
-        };
+        let payload = self.serialize_encrypted(column, value, what)?;
         let row = self.cell_key(key).ok_or_else(|| {
             invalid(format!(
                 "{what} {}: {} is required, since {}'s envelope is bound to it",
                 self.table.name, self.table.key, column.name
             ))
         })?;
-        let keys = self.session.keys.ok_or_else(|| {
-            Error::Encryption(format!(
-                "{}.{} is an Encrypted<T> field, and the repositories were opened with no field keys",
-                self.table.name, column.field
-            ))
-        })?;
+        let keys = self.require_field_keys(column)?;
         let cell = FieldCell {
             table: &self.table.name,
             field: &column.field,
             row: &row,
         };
-        keys.seal(cell, plaintext)
-            .map(Value::String)
-            .map_err(|err| {
-                Error::Encryption(format!("{}.{}: {err}", self.table.name, column.field))
-            })
+        let sealed = match column.encrypted_tag.as_deref() {
+            Some(tag) => keys.seal_value(cell, tag, &payload),
+            None => keys.seal(cell, &payload),
+        };
+        sealed.map(Value::String).map_err(|err| {
+            Error::Encryption(format!("{}.{}: {err}", self.table.name, column.field))
+        })
     }
 
     /// A row's key as an envelope is bound to it: a UUID hyphenated, any
@@ -1857,7 +2022,7 @@ impl<'a> Plan<'a> {
 
     /// `input` with its key, which a table with an encrypted column
     /// generates when a UUID key is left unset (D85), and each encrypted
-    /// member sealed under it.
+    /// member sealed under it (plus any `@blindIndex` digest).
     fn sealed(&self, mut input: Values, what: &str) -> Result<Values, Error> {
         if self.table.encrypted().next().is_none() {
             return Ok(input);
@@ -1876,23 +2041,43 @@ impl<'a> Plan<'a> {
         }
         let key_value = input.get(&key.name).cloned().unwrap_or(Value::Null);
         for column in self.table.encrypted() {
-            let Some(value) = input.get(&column.name).filter(|value| !value.is_null()) else {
+            let Some(value) = input.get(&column.name).cloned() else {
                 continue;
             };
-            let envelope = self.seal(column, value, &key_value, what)?;
+            if value.is_null() {
+                if column.blind_index_column.is_some() {
+                    input.insert(bidx_member(column), Value::Null);
+                }
+                continue;
+            }
+            if column.blind_index_column.is_some() {
+                let token = self.blind_index_token(column, &value, what)?;
+                input.insert(bidx_member(column), Value::String(token));
+            }
+            let envelope = self.seal(column, &value, &key_value, what)?;
             input.insert(column.name.clone(), envelope);
         }
         Ok(input)
     }
 
     /// `update` with each encrypted member it sets sealed for the row
-    /// whose key is `key`.
+    /// whose key is `key` (plus any `@blindIndex` digest).
     fn sealed_update(&self, mut update: Values, key: &Value, what: &str) -> Result<Values, Error> {
         for column in self.table.encrypted() {
-            let Some(value) = update.get(&column.name).filter(|value| !value.is_null()) else {
+            let Some(value) = update.get(&column.name).cloned() else {
                 continue;
             };
-            let envelope = self.seal(column, value, key, what)?;
+            if value.is_null() {
+                if column.blind_index_column.is_some() {
+                    update.insert(bidx_member(column), Value::Null);
+                }
+                continue;
+            }
+            if column.blind_index_column.is_some() {
+                let token = self.blind_index_token(column, &value, what)?;
+                update.insert(bidx_member(column), Value::String(token));
+            }
+            let envelope = self.seal(column, &value, key, what)?;
             update.insert(column.name.clone(), envelope);
         }
         Ok(update)
@@ -1909,12 +2094,7 @@ impl<'a> Plan<'a> {
             let Some(Value::String(envelope)) = row.get(&column.name) else {
                 continue;
             };
-            let keys = self.session.keys.ok_or_else(|| {
-                Error::Encryption(format!(
-                    "{}.{} is an Encrypted<T> field, and the repositories were opened with no field keys",
-                    self.table.name, column.field
-                ))
-            })?;
+            let keys = self.require_field_keys(column)?;
             let row_key = self.cell_key(&key).ok_or_else(|| {
                 Error::Definition(format!(
                     "a row of {} holds no {}, which {}'s envelope is bound to",
@@ -1926,10 +2106,26 @@ impl<'a> Plan<'a> {
                 field: &column.field,
                 row: &row_key,
             };
-            let plaintext = keys.open(cell, envelope).map_err(|err| {
-                Error::Encryption(format!("{}.{}: {err}", self.table.name, column.field))
-            })?;
-            row.insert(column.name.clone(), Value::String(plaintext));
+            let opened = match column.encrypted_tag.as_deref() {
+                Some(tag) => {
+                    let payload = keys.open_value(cell, tag, envelope).map_err(|err| {
+                        Error::Encryption(format!("{}.{}: {err}", self.table.name, column.field))
+                    })?;
+                    serde_json::from_str::<Value>(&payload).map_err(|err| {
+                        Error::Encryption(format!(
+                            "{}.{}: invalid JSON payload: {err}",
+                            self.table.name, column.field
+                        ))
+                    })?
+                }
+                None => {
+                    let plaintext = keys.open(cell, envelope).map_err(|err| {
+                        Error::Encryption(format!("{}.{}: {err}", self.table.name, column.field))
+                    })?;
+                    Value::String(plaintext)
+                }
+            };
+            row.insert(column.name.clone(), opened);
         }
         Ok(row)
     }
@@ -1976,6 +2172,11 @@ impl<'a> Plan<'a> {
             .unwrap_or(self.definition.default_limit);
         let columns = std::iter::once(self.table.key_column())
             .chain(self.table.encrypted())
+            .chain(
+                self.table
+                    .encrypted()
+                    .filter(|c| c.blind_index_column.is_some()),
+            )
             .collect();
         let mut args = vec![
             Bound {
@@ -2027,9 +2228,17 @@ impl<'a> Plan<'a> {
                 table.name, table.key
             ))
         })?;
-        let mut sealed = Vec::new();
-        let mut held = Vec::new();
-        for (i, column) in table.encrypted().enumerate() {
+        let encrypted: Vec<&Column> = table.encrypted().collect();
+        let bidx_cols: Vec<(usize, &Column)> = encrypted
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.blind_index_column.is_some())
+            .map(|(i, c)| (i, *c))
+            .collect();
+        let mut sealed = Vec::with_capacity(encrypted.len());
+        let mut held = Vec::with_capacity(encrypted.len());
+        let mut opened_payloads: Vec<Option<String>> = vec![None; encrypted.len()];
+        for (i, column) in encrypted.iter().enumerate() {
             let envelope = cells.get(i + 1).cloned().unwrap_or(Value::Null);
             let next = match &envelope {
                 Value::String(text) if !keys.is_current(text) => {
@@ -2038,12 +2247,27 @@ impl<'a> Plan<'a> {
                         field: &column.field,
                         row: &row,
                     };
-                    let plaintext = keys.open(cell, text).map_err(|err| {
-                        Error::Encryption(format!("{}.{}: {err}", table.name, column.field))
-                    })?;
-                    let resealed = keys.seal(cell, &plaintext).map_err(|err| {
-                        Error::Encryption(format!("{}.{}: {err}", table.name, column.field))
-                    })?;
+                    let (payload, resealed) = match column.encrypted_tag.as_deref() {
+                        Some(tag) => {
+                            let payload = keys.open_value(cell, tag, text).map_err(|err| {
+                                Error::Encryption(format!("{}.{}: {err}", table.name, column.field))
+                            })?;
+                            let resealed = keys.seal_value(cell, tag, &payload).map_err(|err| {
+                                Error::Encryption(format!("{}.{}: {err}", table.name, column.field))
+                            })?;
+                            (payload, resealed)
+                        }
+                        None => {
+                            let plaintext = keys.open(cell, text).map_err(|err| {
+                                Error::Encryption(format!("{}.{}: {err}", table.name, column.field))
+                            })?;
+                            let resealed = keys.seal(cell, &plaintext).map_err(|err| {
+                                Error::Encryption(format!("{}.{}: {err}", table.name, column.field))
+                            })?;
+                            (plaintext, resealed)
+                        }
+                    };
+                    opened_payloads[i] = Some(payload);
                     Value::String(resealed)
                 }
                 other => other.clone(),
@@ -2057,7 +2281,76 @@ impl<'a> Plan<'a> {
                 marks: Marks::of(column),
             });
         }
+        let mut bidx_bounds = Vec::with_capacity(bidx_cols.len());
+        for (bidx_pos, (enc_idx, column)) in bidx_cols.iter().enumerate() {
+            let envelope = cells.get(enc_idx + 1).cloned().unwrap_or(Value::Null);
+            let held_bidx = cells
+                .get(encrypted.len() + 1 + bidx_pos)
+                .cloned()
+                .unwrap_or(Value::Null);
+            let next_bidx = match &envelope {
+                Value::String(text) => {
+                    let needs_recompute = opened_payloads[*enc_idx].is_some()
+                        || !matches!(&held_bidx, Value::String(tok) if keys.is_current_blind_index(tok));
+                    if needs_recompute {
+                        let payload = match &opened_payloads[*enc_idx] {
+                            Some(p) => p.clone(),
+                            None => {
+                                let cell = FieldCell {
+                                    table: &table.name,
+                                    field: &column.field,
+                                    row: &row,
+                                };
+                                match column.encrypted_tag.as_deref() {
+                                    Some(tag) => {
+                                        keys.open_value(cell, tag, text).map_err(|err| {
+                                            Error::Encryption(format!(
+                                                "{}.{}: {err}",
+                                                table.name, column.field
+                                            ))
+                                        })?
+                                    }
+                                    None => keys.open(cell, text).map_err(|err| {
+                                        Error::Encryption(format!(
+                                            "{}.{}: {err}",
+                                            table.name, column.field
+                                        ))
+                                    })?,
+                                }
+                            }
+                        };
+                        let token = match column.encrypted_tag.as_deref() {
+                            Some(tag) => keys
+                                .blind_index_value(&table.name, &column.field, tag, &payload)
+                                .map_err(|err| {
+                                    Error::Encryption(format!(
+                                        "{}.{}: {err}",
+                                        table.name, column.field
+                                    ))
+                                })?,
+                            None => keys
+                                .blind_index(&table.name, &column.field, &payload)
+                                .map_err(|err| {
+                                    Error::Encryption(format!(
+                                        "{}.{}: {err}",
+                                        table.name, column.field
+                                    ))
+                                })?,
+                        };
+                        Value::String(token)
+                    } else {
+                        held_bidx
+                    }
+                }
+                _ => Value::Null,
+            };
+            bidx_bounds.push(Bound {
+                value: next_bidx,
+                marks: Marks::TEXT,
+            });
+        }
         let mut args = sealed;
+        args.extend(bidx_bounds);
         args.push(self.key(&key)?);
         args.extend(held);
         let mut sql = table.statements.reseal.clone();
@@ -2102,24 +2395,37 @@ impl<'a> Plan<'a> {
 
     /// The columns of one row's insert and their cells, in CreateOne's
     /// order: the key, the fields, the relations.
-    fn insert_cells(&self, input: &Values) -> Result<Vec<(&'a Column, Bound)>, Error> {
+    fn insert_cells(&self, input: &Values) -> Result<Vec<(InsertCol<'a>, Bound)>, Error> {
         let table = self.table;
         let mut cells = Vec::new();
         let key = table.key_column();
         if let Some(bound) = self.insert_value(input, key)? {
-            cells.push((key, bound));
+            cells.push((InsertCol::Domain(key), bound));
         }
         for column in &table.columns {
             if column.key || column.relation.is_some() || !Self::insertable(column) {
                 continue;
             }
             if let Some(bound) = self.insert_value(input, column)? {
-                cells.push((column, bound));
+                cells.push((InsertCol::Domain(column), bound));
+                if column.blind_index_column.is_some() {
+                    let val = input
+                        .get(&bidx_member(column))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    cells.push((
+                        InsertCol::BlindIndex(column),
+                        Bound {
+                            value: val,
+                            marks: Marks::TEXT,
+                        },
+                    ));
+                }
             }
         }
         for column in table.columns.iter().filter(|c| c.relation.is_some()) {
             if let Some(bound) = self.insert_value(input, column)? {
-                cells.push((column, bound));
+                cells.push((InsertCol::Domain(column), bound));
             }
         }
         Ok(cells)
@@ -2164,7 +2470,7 @@ impl<'a> Plan<'a> {
             placeholders.push(self.placeholder(args.len())?);
         }
         for (column, bound) in cells {
-            columns.push(column.column.as_str());
+            columns.push(column.sql_column());
             args.push(bound);
             placeholders.push(self.placeholder(args.len())?);
         }
@@ -2179,13 +2485,40 @@ impl<'a> Plan<'a> {
     /// The columns a batch's rows have cells for, in CreateMany's order:
     /// the fields, the key at its place among them, then the relations
     /// (`sqlutil.TableModel.InsertColumns`).
-    fn insert_order(&self) -> Vec<&'a Column> {
+    fn insert_order(&self) -> Vec<InsertCol<'a>> {
         let columns = &self.table.columns;
-        columns
-            .iter()
-            .filter(|c| c.relation.is_none() && (c.key || Self::insertable(c)))
-            .chain(columns.iter().filter(|c| c.relation.is_some()))
-            .collect()
+        let mut out = Vec::with_capacity(columns.len());
+        for c in columns {
+            if c.relation.is_none() && (c.key || Self::insertable(c)) {
+                out.push(InsertCol::Domain(c));
+                if c.blind_index_column.is_some() {
+                    out.push(InsertCol::BlindIndex(c));
+                }
+            }
+        }
+        for c in columns {
+            if c.relation.is_some() {
+                out.push(InsertCol::Domain(c));
+            }
+        }
+        out
+    }
+
+    fn insert_col_value(&self, input: &Values, col: InsertCol<'a>) -> Result<Cell, Error> {
+        match col {
+            InsertCol::Domain(c) => self.insert_value(input, c),
+            InsertCol::BlindIndex(c) => {
+                if self.insert_value(input, c)?.is_some() {
+                    let val = input.get(&bidx_member(c)).cloned().unwrap_or(Value::Null);
+                    Ok(Some(Bound {
+                        value: val,
+                        marks: Marks::TEXT,
+                    }))
+                } else {
+                    Ok(None)
+                }
+            }
+        }
     }
 
     /// The statements of a batch insert: one, each row a tuple of
@@ -2213,7 +2546,7 @@ impl<'a> Plan<'a> {
         for row in &sealed {
             let mut cells = Vec::with_capacity(order.len());
             for column in &order {
-                cells.push(self.insert_value(row, column)?);
+                cells.push(self.insert_col_value(row, *column)?);
             }
             rows.push(cells);
         }
@@ -2240,7 +2573,7 @@ impl<'a> Plan<'a> {
                     .iter()
                     .zip(&inserted)
                     .filter(|(_, inserted)| **inserted)
-                    .map(|(column, _)| column.column.as_str()),
+                    .map(|(column, _)| column.sql_column()),
             );
             let mut args = Vec::new();
             let mut tuples = Vec::with_capacity(chunk.len());
@@ -2277,6 +2610,9 @@ impl<'a> Plan<'a> {
     fn check_update_members(&self, update: &Values) -> Result<(), Error> {
         let table = self.table;
         for member in update.keys() {
+            if member.starts_with("__ss_bidx:") {
+                continue;
+            }
             let settable = table.column(member).is_some_and(|column| {
                 !column.key
                     && !column.internal
@@ -2330,6 +2666,9 @@ impl<'a> Plan<'a> {
                     )));
                 }
                 sets.push(fill(&c.set_null, &[&column.column])?);
+                if let Some(bidx_col) = column.blind_index_column.as_deref() {
+                    sets.push(fill(&c.set_null, &[&bidx_col])?);
+                }
                 if let Some(compared) = compared.as_deref_mut() {
                     compared.0.push(column.qualified.clone());
                     compared.1.push(c.null.clone());
@@ -2341,10 +2680,22 @@ impl<'a> Plan<'a> {
                 bound.marks.json = true;
             }
             args.push(bound);
-            sets.push(fill(&c.set, &[&column.column, &args.len()])?);
+            let col_arg = args.len();
+            sets.push(fill(&c.set, &[&column.column, &col_arg])?);
+            if let Some(bidx_col) = column.blind_index_column.as_deref() {
+                let bidx_val = update
+                    .get(&bidx_member(column))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                args.push(Bound {
+                    value: bidx_val,
+                    marks: Marks::TEXT,
+                });
+                sets.push(fill(&c.set, &[&bidx_col, &args.len()])?);
+            }
             if let Some(compared) = compared.as_deref_mut() {
                 compared.0.push(column.qualified.clone());
-                compared.1.push(self.placeholder(args.len())?);
+                compared.1.push(self.placeholder(col_arg)?);
             }
         }
         Ok(sets)
@@ -2641,6 +2992,9 @@ impl<'a> Plan<'a> {
                     )));
                 }
                 sets.push(fill(&c.set_null, &[&column.column])?);
+                if let Some(bidx_col) = column.blind_index_column.as_deref() {
+                    sets.push(fill(&c.set_null, &[&bidx_col])?);
+                }
                 continue;
             }
             let mut bound = self.bind(value, column, "update")?;
@@ -2649,6 +3003,17 @@ impl<'a> Plan<'a> {
             }
             args.push(bound);
             sets.push(fill(&c.set, &[&column.column, &args.len()])?);
+            if let Some(bidx_col) = column.blind_index_column.as_deref() {
+                let bidx_val = update
+                    .get(&bidx_member(column))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                args.push(Bound {
+                    value: bidx_val,
+                    marks: Marks::TEXT,
+                });
+                sets.push(fill(&c.set, &[&bidx_col, &args.len()])?);
+            }
         }
         let only_list_ops = had_list_ops && ordinary_count == 0;
         if only_list_ops && active_list_ops.is_empty() {
@@ -2936,7 +3301,7 @@ impl<'a> Plan<'a> {
             placeholders.push(self.placeholder(args.len())?);
         }
         for (column, bound) in cells {
-            columns.push(column.column.as_str());
+            columns.push(column.sql_column());
             args.push(bound);
             placeholders.push(self.placeholder(args.len())?);
         }
@@ -3106,7 +3471,7 @@ impl<'a> Plan<'a> {
             let sealed = self.sealed(self.stamped(input)?, "upsert")?;
             let mut cells = Vec::with_capacity(order.len());
             for column in &order {
-                cells.push(self.insert_value(&sealed, column)?);
+                cells.push(self.insert_col_value(&sealed, *column)?);
             }
             rows.push(cells);
         }
@@ -3115,7 +3480,7 @@ impl<'a> Plan<'a> {
             .map(|column| {
                 order
                     .iter()
-                    .position(|c| std::ptr::eq(*c, *column))
+                    .position(|c| matches!(c, InsertCol::Domain(d) if std::ptr::eq(*d, *column)))
                     .ok_or_else(|| {
                         Error::Definition(format!(
                             "{}'s unique key {name} has a column no insert writes",
@@ -3490,6 +3855,7 @@ impl<'a> Plan<'a> {
                 .cloned()
                 .unwrap_or(Value::Null);
             let mut values = vec![None; sealing.len()];
+            let mut bidx = vec![None; sealing.len()];
             let mut set = vec![false; sealing.len()];
             let mut row_changed = false;
             for (k, column) in sealing.iter().enumerate() {
@@ -3512,6 +3878,9 @@ impl<'a> Plan<'a> {
                 } else {
                     let sealed_val = self.seal(column, &wanted, &id, "upsert")?;
                     values[k] = sealed_val.as_str().map(str::to_owned);
+                    if column.blind_index_column.is_some() {
+                        bidx[k] = Some(self.blind_index_token(column, &wanted, "upsert")?);
+                    }
                 }
                 set[k] = true;
                 col_used[k] = true;
@@ -3525,6 +3894,7 @@ impl<'a> Plan<'a> {
                     key_bound,
                     key_str,
                     values,
+                    bidx,
                     set,
                 });
             }
@@ -3541,6 +3911,9 @@ impl<'a> Plan<'a> {
             }
             active_cols.push(k);
             params_per_row += 1;
+            if sealing[k].blind_index_column.is_some() {
+                params_per_row += 1;
+            }
             if pending.iter().any(|p| !p.set[k]) {
                 partial[k] = true;
                 params_per_row += 1;
@@ -3556,6 +3929,9 @@ impl<'a> Plan<'a> {
         v_cols.push("_ss_key".to_owned());
         for (col_pos, &k) in active_cols.iter().enumerate() {
             v_cols.push(format!("_ss_v{col_pos}"));
+            if sealing[k].blind_index_column.is_some() {
+                v_cols.push(format!("_ss_b{col_pos}"));
+            }
             if partial[k] {
                 v_cols.push(format!("_ss_set{col_pos}"));
             }
@@ -3622,6 +3998,22 @@ impl<'a> Plan<'a> {
                 } else {
                     format!("CAST({val_ph} AS TEXT)")
                 });
+                if sealing[k].blind_index_column.is_some() {
+                    let bval = match &p.bidx[k] {
+                        Some(s) => Value::String(s.clone()),
+                        None => Value::Null,
+                    };
+                    args.push(Bound {
+                        value: bval,
+                        marks: Marks::TEXT,
+                    });
+                    let bidx_ph = self.placeholder(args.len())?;
+                    parts.push(if sqlite {
+                        bidx_ph
+                    } else {
+                        format!("CAST({bidx_ph} AS TEXT)")
+                    });
+                }
                 if partial[k] {
                     if sqlite {
                         args.push(Bound {
@@ -3653,8 +4045,17 @@ impl<'a> Plan<'a> {
                     "{} = CASE WHEN _v._ss_set{col_pos} THEN _v._ss_v{col_pos} ELSE {} END",
                     column.column, column.qualified
                 ));
+                if let Some(bidx_col) = column.blind_index_column.as_deref() {
+                    let bidx_qual = column.blind_index_qualified.as_deref().unwrap_or(bidx_col);
+                    set_clauses.push(format!(
+                        "{bidx_col} = CASE WHEN _v._ss_set{col_pos} THEN _v._ss_b{col_pos} ELSE {bidx_qual} END"
+                    ));
+                }
             } else {
                 set_clauses.push(format!("{} = _v._ss_v{col_pos}", column.column));
+                if let Some(bidx_col) = column.blind_index_column.as_deref() {
+                    set_clauses.push(format!("{bidx_col} = _v._ss_b{col_pos}"));
+                }
             }
         }
         self.stamp(&mut set_clauses, &Values::new(), &mut args)?;
@@ -3701,7 +4102,7 @@ impl<'a> Plan<'a> {
     /// changed, those whose `fields` differ from the row's.
     fn upsert_rows(
         &self,
-        order: &[&'a Column],
+        order: &[InsertCol<'a>],
         rows: &[&Vec<Option<Bound>>],
         key: &UniqueKey,
         fields: &[&'a Column],
@@ -3729,7 +4130,7 @@ impl<'a> Plan<'a> {
                 .iter()
                 .zip(&inserted)
                 .filter(|(_, inserted)| **inserted)
-                .map(|(column, _)| column.column.as_str()),
+                .map(|(column, _)| column.sql_column()),
         );
         let mut args = Vec::new();
         let mut tuples = Vec::with_capacity(rows.len());

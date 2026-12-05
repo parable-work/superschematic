@@ -22,7 +22,7 @@ import { NoTenantError, currentTenant, isSystemBypass, isTenantContext, type Ten
 import type { GrantReach } from './auth.js';
 import { sha256Hex } from './sha256.js';
 import { FieldEncryptionError } from './fieldcrypt-error.js';
-import { isFieldKeyring, parseWebFieldKeys, type FieldCell, type FieldKeyringLike, type FieldKeys } from './fieldcrypt-web.js';
+import { canonicalJson as fieldCanonicalJson, isFieldKeyring, parseWebFieldKeys, type FieldCell, type FieldKeyringLike, type FieldKeys } from './fieldcrypt-web.js';
 import { columnKey, decodeRow, decodeValue, encodeParam, type RowField } from './pgcodec.js';
 import { queriesOf, type QueryDefinition, type QueryTenantScope } from './queries.js';
 import { HOLDS, SEAT, type SeatFilter } from './row-rule.js';
@@ -207,8 +207,14 @@ export interface TableColumn extends RowField {
   readonly filter?: readonly string[];
   /** A column findPage orders by. One that is not required may be null, and its nulls come last in either direction (D112). */
   readonly sortable?: boolean;
-  /** An Encrypted<T> field's column, which holds its envelope (D85). */
+  /** An Encrypted<T> field's column, which holds its envelope (D85, #661). */
   readonly encrypted?: boolean;
+  /** The v2 envelope type tag for a non-string Encrypted<T> column (#661); unset for v1 strings. */
+  readonly encryptedTag?: string;
+  /** Companion `<col>_bidx` column (quoted) for a @blindIndex Encrypted<T> column (#661). */
+  readonly blindIndexColumn?: string;
+  /** Companion `<col>_bidx` column qualified by table for equality filters (#661). */
+  readonly blindIndexQualified?: string;
   /** A vector(n) column's n, the length of the vectors nearest takes (D84). */
   readonly dimensions?: number;
   /** The format, of the column or a value %s, an upsert only if changed compares its values as, when not the value itself: a point's text (D89). */
@@ -1264,6 +1270,11 @@ export interface ListFilter<T = string> {
 }
 /** A location's (POINT or POINT[]) filter, which tests presence alone: Postgres has no equality for a POINT. */
 export type PointFilter = Record<never, never>;
+/** A @blindIndex Encrypted<T> column's filter: exact equality (eq, in) over its keyed digest (#661). */
+export interface BlindIndexFilter<T = string> {
+  readonly eq?: T;
+  readonly in?: readonly T[];
+}
 /** What a column that may be null adds to its filter. */
 export interface NullFilter {
   readonly isNull?: boolean;
@@ -2758,25 +2769,90 @@ class TableRepository implements PlainRepository<Values> {
     for (const column of this.encrypted) {
       const value = row[column.name];
       if (value === null || value === undefined) continue;
-      row[column.name] = new SecretValue(await this.ring(column).open(this.cell(column, row[this.def.key]), String(value)));
+      const ring = this.ring(column);
+      const cell = this.cell(column, row[this.def.key]);
+      if (column.encryptedTag) {
+        if (!ring.openValue) throw new FieldEncryptionError('malformed', cell, 'keyring does not support typed envelopes');
+        const payload = await ring.openValue(cell, column.encryptedTag, String(value));
+        let parsed: unknown = JSON.parse(payload);
+        if (column.encryptedTag === 'Temporal.DateTime' && typeof parsed === 'string') parsed = new Date(parsed);
+        row[column.name] = new SecretValue(parsed);
+      } else {
+        row[column.name] = new SecretValue(await ring.open(cell, String(value)));
+      }
     }
     return row;
   }
 
-  /** The envelope of an encrypted member's value, a string or a SecretValue of one, in the row whose key is key. */
-  private async seal(column: TableColumn, value: unknown, key: unknown, what: string): Promise<string> {
+  /** Serializes a plaintext value for an encrypted column (raw string for v1, canonical JSON for v2). */
+  #serializeEncrypted(column: TableColumn, value: unknown, what: string): string {
     const plaintext = revealed(value);
-    if (typeof plaintext !== 'string') throw new Error(`orm: ${what} ${this.def.name}: ${column.name} is Encrypted<string>, and takes a string or a SecretValue of one`);
+    if (!column.encryptedTag) {
+      if (typeof plaintext !== 'string') throw new Error(`orm: ${what} ${this.def.name}: ${column.name} is Encrypted<string>, and takes a string or a SecretValue of one`);
+      return plaintext;
+    }
+    return fieldCanonicalJson(plaintext);
+  }
+
+  /** Computes the blind index token under the current key for column's plaintext value. */
+  #blindIndexToken(column: TableColumn, value: unknown, what: string): string | null {
+    if (value === undefined || value === null) return null;
+    const ring = this.ring(column);
+    const payload = this.#serializeEncrypted(column, value, what);
+    if (column.encryptedTag) {
+      if (!ring.blindIndexValue) throw new FieldEncryptionError('malformed', { table: this.def.name, field: column.field }, 'keyring does not support typed blind indexes');
+      return ring.blindIndexValue(this.def.name, column.field, column.encryptedTag, payload);
+    }
+    if (!ring.blindIndex) throw new FieldEncryptionError('malformed', { table: this.def.name, field: column.field }, 'keyring does not support blind indexes');
+    return ring.blindIndex(this.def.name, column.field, payload);
+  }
+
+  /** Computes all blind index tokens (across every key in the keyring) for equality lookup on column. */
+  #blindIndexTokensAll(column: TableColumn, value: unknown, what: string): string[] {
+    const ring = this.ring(column);
+    const payload = this.#serializeEncrypted(column, value, what);
+    if (column.encryptedTag) {
+      if (!ring.blindIndexValueAll) throw new FieldEncryptionError('malformed', { table: this.def.name, field: column.field }, 'keyring does not support typed blind indexes');
+      return ring.blindIndexValueAll(this.def.name, column.field, column.encryptedTag, payload);
+    }
+    if (!ring.blindIndexAll) throw new FieldEncryptionError('malformed', { table: this.def.name, field: column.field }, 'keyring does not support blind indexes');
+    return ring.blindIndexAll(this.def.name, column.field, payload);
+  }
+
+  /** Whether two encrypted values (possibly SecretValues or objects/arrays) are equal. */
+  #encryptedEqual(column: TableColumn, a: unknown, b: unknown): boolean {
+    if (a === null || a === undefined) return b === null || b === undefined;
+    if (b === null || b === undefined) return false;
+    const ra = revealed(a);
+    const rb = revealed(b);
+    if (!column.encryptedTag) return ra === rb;
+    return fieldCanonicalJson(ra) === fieldCanonicalJson(rb);
+  }
+
+  /** The envelope of an encrypted member's value (or SecretValue of one), in the row whose key is key. */
+  private async seal(column: TableColumn, value: unknown, key: unknown, what: string): Promise<string> {
+    const payload = this.#serializeEncrypted(column, value, what);
     if (key === undefined || key === null || key === '') {
       throw new Error(`orm: ${what} ${this.def.name}: ${this.def.key} is required, since ${column.name}'s envelope is bound to it`);
     }
-    return await this.ring(column).seal(this.cell(column, key), plaintext);
+    const ring = this.ring(column);
+    const cell = this.cell(column, key);
+    if (column.encryptedTag) {
+      if (!ring.sealValue) throw new FieldEncryptionError('malformed', cell, 'keyring does not support typed envelopes');
+      return await ring.sealValue(cell, column.encryptedTag, payload);
+    }
+    return await ring.seal(cell, payload);
+  }
+
+  /** Synthetic member key used on sealed copies to carry companion blind index tokens. */
+  static #bidxMember(column: TableColumn): string {
+    return `__ss_bidx:${column.name}`;
   }
 
   /**
    * input with its key, which a table with an encrypted column generates
    * when input leaves a UUID key unset (D85), and each encrypted member
-   * sealed under it; input itself for any other table.
+   * sealed under it (plus any @blindIndex digest); input itself for any other table.
    */
   private async sealed(input: Values, what: string): Promise<Values> {
     if (this.encrypted.length === 0) return input;
@@ -2786,19 +2862,30 @@ class TableRepository implements PlainRepository<Values> {
     if (key.uuid && unset(out[key.name])) out[key.name] = crypto.randomUUID();
     for (const column of this.encrypted) {
       const value = out[column.name];
-      if (value === undefined || value === null) continue;
+      if (value === undefined) continue;
+      if (value === null) {
+        if (column.blindIndexColumn) out[TableRepository.#bidxMember(column)] = null;
+        continue;
+      }
+      if (column.blindIndexColumn) out[TableRepository.#bidxMember(column)] = this.#blindIndexToken(column, value, what);
       out[column.name] = await this.seal(column, value, out[key.name], what);
     }
     return out;
   }
 
-  /** update with each encrypted member it sets sealed for the row whose key is id. */
+  /** update with each encrypted member it sets sealed for the row whose key is id (plus any @blindIndex digest). */
   private async sealedUpdate(update: Values, id: unknown, what: string): Promise<Values> {
     if (this.encrypted.length === 0 || !update) return update;
     const out = { ...update };
     for (const column of this.encrypted) {
+      if (!(column.name in out)) continue;
       const value = out[column.name];
-      if (value === undefined || value === null) continue;
+      if (value === undefined) continue;
+      if (value === null) {
+        if (column.blindIndexColumn) out[TableRepository.#bidxMember(column)] = null;
+        continue;
+      }
+      if (column.blindIndexColumn) out[TableRepository.#bidxMember(column)] = this.#blindIndexToken(column, value, what);
       out[column.name] = await this.seal(column, value, id, what);
     }
     return out;
@@ -2867,6 +2954,16 @@ class TableRepository implements PlainRepository<Values> {
         args.push(uuidToDb(holds));
         conditions.push(this.orm.dialect === 'sqlite' ? `EXISTS (SELECT 1 FROM json_each(${column.qualified}) WHERE json_each.value = ${placeholder})` : `${placeholder}::uuid = ANY(${column.qualified})`);
       }
+      if (column.encrypted && member !== undefined && member !== null) {
+        if (!ops || ops.length === 0) {
+          throw new Error(`orm: ${this.def.name}.${column.name} is Encrypted<T> without @blindIndex and cannot be filtered`);
+        }
+        for (const key of Object.keys(member)) {
+          if (member[key] !== undefined && !ops.includes(key)) {
+            throw new Error(`orm: ${this.def.name}.${column.name} is an encrypted @blindIndex field and does not support filter operator ${key}`);
+          }
+        }
+      }
       if (!ops || ops.length === 0 || member === undefined || member === null) continue;
       const q = column.qualified;
       // A JSON column compares JSON values, by the dialect's own conditions
@@ -2877,6 +2974,15 @@ class TableRepository implements PlainRepository<Values> {
         if (value === undefined || value === null) continue;
         switch (op) {
           case 'eq':
+            if (column.blindIndexQualified) {
+              const tokens = this.#blindIndexTokensAll(column, value, op);
+              const placeholders = tokens.map(tok => {
+                args.push(tok);
+                return fill(c.placeholder, ++n);
+              });
+              conditions.push(fill(c.in, column.blindIndexQualified, placeholders.join(', ')));
+              break;
+            }
             if (column.list) {
               conditions.push(fill(listClause(c, 'listEq', this.def.name, column.name), q, ++n));
             } else {
@@ -2911,6 +3017,16 @@ class TableRepository implements PlainRepository<Values> {
           case 'notIn': {
             const values = value as readonly unknown[];
             if (values.length === 0) break;
+            if (op === 'in' && column.blindIndexQualified) {
+              const tokens: string[] = [];
+              for (const v of values) tokens.push(...this.#blindIndexTokensAll(column, v, op));
+              const placeholders = tokens.map(tok => {
+                args.push(tok);
+                return fill(c.placeholder, ++n);
+              });
+              conditions.push(fill(c.in, column.blindIndexQualified, placeholders.join(', ')));
+              break;
+            }
             const clause = json ? (op === 'in' ? json.in : json.noneOf) : op === 'in' ? c.in : negationClause(c, 'noneOf', this.def.name, column.name);
             const placeholders = values.map(v => {
               args.push(this.encode(v, column, op));
@@ -3520,12 +3636,26 @@ class TableRepository implements PlainRepository<Values> {
         continue;
       }
       const v = this.insertValue(input, column);
-      if (v.set) add(column, v.value);
+      if (v.set) {
+        add(column, v.value);
+        if (column.blindIndexColumn) {
+          columns.push(column.blindIndexColumn);
+          args.push(input[TableRepository.#bidxMember(column)] ?? null);
+          placeholders.push(fill(this.clauses.placeholder, args.length));
+        }
+      }
     }
     for (const column of this.def.columns) {
       if (!column.relation) continue;
       const v = this.insertValue(input, column);
-      if (v.set) add(column, v.value);
+      if (v.set) {
+        add(column, v.value);
+        if (column.blindIndexColumn) {
+          columns.push(column.blindIndexColumn);
+          args.push(input[TableRepository.#bidxMember(column)] ?? null);
+          placeholders.push(fill(this.clauses.placeholder, args.length));
+        }
+      }
     }
     if (tenant !== undefined && !tenantStamped) {
       columns.push(tenantQuoted!);
@@ -3623,7 +3753,24 @@ class TableRepository implements PlainRepository<Values> {
    * (sqlutil.TableModel.InsertColumns).
    */
   private insertOrder(): TableColumn[] {
-    return [...this.def.columns.filter(c => !c.relation && (c.key || this.insertable(c))), ...this.def.columns.filter(c => c.relation)];
+    const out: TableColumn[] = [];
+    for (const c of this.def.columns) {
+      if (!c.relation && (c.key || this.insertable(c))) {
+        out.push(c);
+        if (c.blindIndexColumn) {
+          out.push({
+            name: TableRepository.#bidxMember(c),
+            field: c.field,
+            column: c.blindIndexColumn,
+            qualified: c.blindIndexQualified ?? c.blindIndexColumn,
+          });
+        }
+      }
+    }
+    for (const c of this.def.columns) {
+      if (c.relation) out.push(c);
+    }
+    return out;
   }
 
   /**
@@ -3685,6 +3832,7 @@ class TableRepository implements PlainRepository<Values> {
       if (value === null && !jsonNull(column)) {
         if (column.required) throw new Error(`orm: update ${this.def.name}: ${column.name} cannot be null`);
         sets.push(fill(c.setNull, column.column));
+        if (column.blindIndexColumn) sets.push(fill(c.setNull, column.blindIndexColumn));
         // An upsert only if changed compares each column it sets with the
         // value it sets (D89).
         compared?.current.push(this.compareAs(column, column.qualified));
@@ -3693,6 +3841,10 @@ class TableRepository implements PlainRepository<Values> {
       }
       args.push(this.encode(value, column, 'update'));
       sets.push(fill(c.set, column.column, args.length));
+      if (column.blindIndexColumn) {
+        args.push(update[TableRepository.#bidxMember(column)] ?? null);
+        sets.push(fill(c.set, column.blindIndexColumn, args.length));
+      }
       compared?.current.push(this.compareAs(column, column.qualified));
       compared?.next.push(this.compareAs(column, fill(c.placeholder, args.length)));
     }
@@ -4824,7 +4976,7 @@ class TableRepository implements PlainRepository<Values> {
       const wanted = update[column.name];
       if (wanted === undefined) continue;
       const held = result.row[column.name];
-      const same = wanted === null ? held === null || held === undefined : held !== null && held !== undefined && revealed(held) === revealed(wanted);
+      const same = this.#encryptedEqual(column, held, wanted);
       if (!same) change[column.name] = wanted;
     }
     if (Object.keys(change).length === 0) return result;
@@ -4847,6 +4999,7 @@ class TableRepository implements PlainRepository<Values> {
       readonly encodedKey: unknown;
       readonly keyStr: string;
       readonly values: (string | null)[];
+      readonly bidx: (string | null)[];
       readonly set: boolean[];
     }
     const colUsed = sealing.map(() => false);
@@ -4857,22 +5010,26 @@ class TableRepository implements PlainRepository<Values> {
       const input = chunk[i]!;
       const id = result.row[this.def.key];
       const values: (string | null)[] = sealing.map(() => null);
+      const bidx: (string | null)[] = sealing.map(() => null);
       const set: boolean[] = sealing.map(() => false);
       let rowChanged = false;
       for (let k = 0; k < sealing.length; k++) {
         const column = sealing[k]!;
         const wanted = input[column.name] ?? null;
         const held = result.row[column.name];
-        const same = wanted === null ? held === null || held === undefined : held !== null && held !== undefined && revealed(held) === revealed(wanted);
+        const same = this.#encryptedEqual(column, held, wanted);
         if (same) continue;
         values[k] = wanted === null ? null : await this.seal(column, wanted, id, 'upsert');
+        if (column.blindIndexColumn) {
+          bidx[k] = wanted === null ? null : this.#blindIndexToken(column, wanted, 'upsert');
+        }
         set[k] = true;
         colUsed[k] = true;
         rowChanged = true;
       }
       if (rowChanged) {
         const encodedKey = this.encode(id, keyCol, 'key');
-        pending.push({ idx: i, encodedKey, keyStr: String(encodedKey), values, set });
+        pending.push({ idx: i, encodedKey, keyStr: String(encodedKey), values, bidx, set });
       }
     }
     if (pending.length === 0) return;
@@ -4883,6 +5040,7 @@ class TableRepository implements PlainRepository<Values> {
       if (!used) return;
       activeCols.push(k);
       paramsPerRow++;
+      if (sealing[k]!.blindIndexColumn) paramsPerRow++;
       if (pending.some(p => !p.set[k])) {
         partial[k] = true;
         paramsPerRow++;
@@ -4893,6 +5051,7 @@ class TableRepository implements PlainRepository<Values> {
     const vCols: string[] = ['_ss_key'];
     activeCols.forEach((k, colPos) => {
       vCols.push(`_ss_v${colPos}`);
+      if (sealing[k]!.blindIndexColumn) vCols.push(`_ss_b${colPos}`);
       if (partial[k]) vCols.push(`_ss_set${colPos}`);
     });
     const sqlite = this.orm.dialect === 'sqlite';
@@ -4915,6 +5074,11 @@ class TableRepository implements PlainRepository<Values> {
           args.push(p.values[k]);
           const valPh = fill(this.clauses.placeholder, args.length);
           parts.push(sqlite ? valPh : `CAST(${valPh} AS TEXT)`);
+          if (sealing[k]!.blindIndexColumn) {
+            args.push(p.bidx[k]);
+            const bidxPh = fill(this.clauses.placeholder, args.length);
+            parts.push(sqlite ? bidxPh : `CAST(${bidxPh} AS TEXT)`);
+          }
           if (partial[k]) {
             args.push(sqlite ? (p.set[k] ? 1 : 0) : p.set[k]);
             const setPh = fill(this.clauses.placeholder, args.length);
@@ -4928,8 +5092,15 @@ class TableRepository implements PlainRepository<Values> {
         const column = sealing[k]!;
         if (partial[k]) {
           setClauses.push(`${column.column} = CASE WHEN _v._ss_set${colPos} THEN _v._ss_v${colPos} ELSE ${column.qualified} END`);
+          if (column.blindIndexColumn) {
+            const bidxQual = column.blindIndexQualified ?? column.blindIndexColumn;
+            setClauses.push(`${column.blindIndexColumn} = CASE WHEN _v._ss_set${colPos} THEN _v._ss_b${colPos} ELSE ${bidxQual} END`);
+          }
         } else {
           setClauses.push(`${column.column} = _v._ss_v${colPos}`);
+          if (column.blindIndexColumn) {
+            setClauses.push(`${column.blindIndexColumn} = _v._ss_b${colPos}`);
+          }
         }
       });
       this.stamp(setClauses, {}, args);
@@ -5743,15 +5914,45 @@ class TableRepository implements PlainRepository<Values> {
         if (rows.length === 0) return resealed;
         for (const row of rows) {
           const held = repo.encrypted.map(c => row[columnKey(c.column)] ?? null);
+          const bidxCols = repo.encrypted.filter(c => c.blindIndexColumn !== undefined);
+          const bidxValues: unknown[] = [];
           const sealed = await Promise.all(
             repo.encrypted.map(async (c, i) => {
               const envelope = held[i];
-              if (envelope === null || ring.isCurrent(String(envelope))) return envelope;
+              if (envelope === null) return null;
+              const envStr = String(envelope);
               const cell = repo.cell(c, row[key]);
-              return ring.seal(cell, await ring.open(cell, String(envelope)));
+              if (ring.isCurrent(envStr)) return envelope;
+              if (c.encryptedTag) {
+                const payload = await ring.openValue!(cell, c.encryptedTag, envStr);
+                return await ring.sealValue!(cell, c.encryptedTag, payload);
+              }
+              return await ring.seal(cell, await ring.open(cell, envStr));
             })
           );
-          const { rowCount } = await run(repo.runner, s.reseal!, [...sealed, row[key], ...held]);
+          for (const c of bidxCols) {
+            const idx = repo.encrypted.indexOf(c);
+            const envelope = held[idx];
+            if (envelope === null) {
+              bidxValues.push(null);
+              continue;
+            }
+            const heldBidx = row[columnKey(c.blindIndexColumn!)] ?? null;
+            const envStr = String(envelope);
+            if (ring.isCurrent(envStr) && heldBidx !== null && ring.isCurrentBlindIndex?.(String(heldBidx))) {
+              bidxValues.push(heldBidx);
+              continue;
+            }
+            const cell = repo.cell(c, row[key]);
+            if (c.encryptedTag) {
+              const payload = await ring.openValue!(cell, c.encryptedTag, envStr);
+              bidxValues.push(ring.blindIndexValue!(repo.def.name, c.field, c.encryptedTag, payload));
+            } else {
+              const plain = await ring.open(cell, envStr);
+              bidxValues.push(ring.blindIndex!(repo.def.name, c.field, plain));
+            }
+          }
+          const { rowCount } = await run(repo.runner, s.reseal!, [...sealed, ...bidxValues, row[key], ...held]);
           resealed += rowCount;
         }
       }

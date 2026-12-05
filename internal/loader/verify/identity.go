@@ -1,6 +1,8 @@
 package verify
 
 import (
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -8,6 +10,59 @@ import (
 	"github.com/parable-work/superschematic/internal/loader/identity"
 	ir "github.com/parable-work/superschematic/ir"
 )
+
+var identitySQLIdent = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+var identityAllowedFields = map[string][]string{
+	ir.IdentitySessionTable: {
+		"id", ir.IdentitySessionUserField, ir.IdentitySessionTokenHashField,
+		ir.IdentitySessionCreatedAtField, ir.IdentitySessionExpiresAtField,
+		ir.IdentitySessionLastSeenAtField, ir.IdentitySessionRevokedAtField,
+	},
+	ir.IdentityCredentialTable: {
+		"id", ir.IdentityCredentialUserField, ir.IdentityCredentialPasswordHashField,
+		ir.IdentityCredentialPasswordChangedAtField, ir.IdentityCredentialDisabledAtField,
+		ir.IdentityCredentialPendingAtField,
+	},
+	ir.IdentityRoleGrantTable: {
+		"id", ir.IdentityRoleGrantUserField, ir.IdentityRoleGrantRoleField,
+		ir.IdentityRoleGrantGrantedAtField,
+	},
+}
+
+func checkIdentityTableNaming(td *ir.TypeDef, trait, option, targetTable string, naming *ir.IdentityTableNaming, r *Result) {
+	if naming == nil {
+		return
+	}
+	if naming.Table != "" && !identitySQLIdent.MatchString(naming.Table) {
+		r.errorf(td.Owner, "%s: the %s trait's %s.table %q is not a SQL identifier", td.Name, trait, option, naming.Table)
+	}
+	allowed := identityAllowedFields[targetTable]
+	seen := map[string]string{}
+	for _, field := range allowed {
+		col := sqlutil.ColumnNameOf(field)
+		if field == ir.IdentitySessionUserField || field == ir.IdentityCredentialUserField || field == ir.IdentityRoleGrantUserField || field == ir.IdentityRoleGrantRoleField {
+			col += "_id"
+		}
+		if override, ok := naming.Columns[field]; ok {
+			if !identitySQLIdent.MatchString(override) {
+				r.errorf(td.Owner, "%s: the %s trait's %s.columns.%s %q is not a SQL identifier", td.Name, trait, option, field, override)
+				continue
+			}
+			col = override
+		}
+		if prev, dup := seen[col]; dup {
+			r.errorf(td.Owner, "%s: the %s trait's %s maps both %s and %s to column %s", td.Name, trait, option, prev, field, col)
+		} else {
+			seen[col] = field
+		}
+	}
+	for field := range naming.Columns {
+		if !slices.Contains(allowed, field) {
+			r.errorf(td.Owner, "%s: the %s trait's %s.columns names unknown field %q of %s", td.Name, trait, option, field, targetTable)
+		}
+	}
+}
 
 // checkIdentity validates the User and UserRole traits of the core user
 // model (D50) before the loader adds the tables they own
@@ -96,6 +151,12 @@ func checkUserTable(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 		checkLoginField(schema, td, login, r)
 	}
 
+	if cfg.Session != nil {
+		checkIdentityTableNaming(td, "User", "session", ir.IdentitySessionTable, cfg.Session, r)
+	}
+	if cfg.Credential != nil {
+		checkIdentityTableNaming(td, "User", "credential", ir.IdentityCredentialTable, cfg.Credential, r)
+	}
 	if cfg.Name != "" {
 		switch name := fieldNamed(td, cfg.Name); {
 		case name == nil:
@@ -160,6 +221,9 @@ func checkUserRoleTable(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 			r.errorf(td.Owner, "%s: the UserRole trait's review.permission %q is not dotted segments of letters, digits, _ and -, such as identity.roles.review", td.Name, perm)
 		}
 	}
+	if td.UserRole != nil && td.UserRole.Grant != nil {
+		checkIdentityTableNaming(td, "UserRole", "grant", ir.IdentityRoleGrantTable, td.UserRole.Grant, r)
+	}
 }
 
 // checkIdentityKey checks the one @key a User or UserRole table needs: the
@@ -179,6 +243,24 @@ func checkIdentityKey(td *ir.TypeDef, trait string, r *Result) {
 // checkIdentityNames refuses a definition or a table that takes a name of a
 // table the expansion adds beside user, the schema's User table, and an
 // authored index whose identifier equals one it adds.
+func identitySQLTableName(schema *ir.Schema, user *ir.TypeDef, table string) string {
+	switch table {
+	case ir.IdentitySessionTable:
+		if user.User != nil && user.User.Session != nil && user.User.Session.Table != "" {
+			return user.User.Session.Table
+		}
+	case ir.IdentityCredentialTable:
+		if user.User != nil && user.User.Credential != nil && user.User.Credential.Table != "" {
+			return user.User.Credential.Table
+		}
+	case ir.IdentityRoleGrantTable:
+		if role := schema.UserRoleTable(); role != nil && role.UserRole != nil && role.UserRole.Grant != nil && role.UserRole.Grant.Table != "" {
+			return role.UserRole.Grant.Table
+		}
+	}
+	return codegen.ToSnakeCase(table)
+}
+
 func checkIdentityNames(schema *ir.Schema, user *ir.TypeDef, r *Result) {
 	for _, table := range identity.Tables {
 		if definedName(schema, table) {
@@ -189,8 +271,9 @@ func checkIdentityNames(schema *ir.Schema, user *ir.TypeDef, r *Result) {
 			r.errorf(owner, "%s: the User trait of %s adds a table named %s, which the schema already defines; rename it", table, user.Name, table)
 			continue
 		}
-		if td := dbTableNamed(schema, codegen.ToSnakeCase(table)); td != nil {
-			r.errorf(td.Owner, "%s: its table %s is the table of %s, which the User trait of %s adds; rename it, or give it another with @table", td.Name, codegen.ToSnakeCase(table), table, user.Name)
+		sqlTable := identitySQLTableName(schema, user, table)
+		if td := dbTableNamed(schema, sqlTable); td != nil {
+			r.errorf(td.Owner, "%s: its table %s is the table of %s, which the User trait of %s adds; rename it, or give it another with @table", td.Name, sqlTable, table, user.Name)
 		}
 	}
 	generated := identity.Indexes(schema)

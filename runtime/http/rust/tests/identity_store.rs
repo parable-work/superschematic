@@ -1344,3 +1344,99 @@ async fn sqlite_busy_timeout_returns_busy_and_http_503() {
 
     holder.execute_batch("ROLLBACK;").unwrap();
 }
+
+#[tokio::test]
+async fn custom_table_and_column_overrides_on_expanded_identity_tables() {
+    use std::sync::Arc;
+    use superschematic_http_runtime::identity::Rusqlite;
+
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    conn.execute_batch(&fixture("sqlite/create.sql")).unwrap();
+    conn.execute_batch(
+        r#"
+        DROP TABLE "session";
+        DROP TABLE "user_credential";
+        DROP TABLE "user_role_grant";
+
+        CREATE TABLE "auth_sessions" (
+          "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL PRIMARY KEY,
+          "account_id" TEXT NOT NULL REFERENCES "user" ("id") ON DELETE CASCADE,
+          "session_token_hash" TEXT NOT NULL UNIQUE,
+          "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
+          "expires_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
+          "last_seen_at" TEXT,
+          "invalidated_at" TEXT
+        );
+        CREATE TABLE "auth_credentials" (
+          "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL PRIMARY KEY,
+          "account_id" TEXT NOT NULL UNIQUE REFERENCES "user" ("id") ON DELETE CASCADE,
+          "pw_hash" TEXT NOT NULL,
+          "password_changed_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
+          "disabled_at" TEXT,
+          "pending_at" TEXT
+        );
+        CREATE TABLE "auth_role_grants" (
+          "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL PRIMARY KEY,
+          "account_id" TEXT NOT NULL REFERENCES "user" ("id") ON DELETE CASCADE,
+          "role_ref" TEXT NOT NULL REFERENCES "role" ("id") ON DELETE CASCADE,
+          "assigned_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
+          UNIQUE ("account_id", "role_ref")
+        );
+        "#,
+    )
+    .unwrap();
+
+    let custom_desc = descriptor(|d| {
+        d["session"]["table"] = Value::String("auth_sessions".to_owned());
+        d["session"]["columns"]["user"] = Value::String("account_id".to_owned());
+        d["session"]["columns"]["tokenHash"] = Value::String("session_token_hash".to_owned());
+        d["session"]["columns"]["revokedAt"] = Value::String("invalidated_at".to_owned());
+
+        d["credential"]["table"] = Value::String("auth_credentials".to_owned());
+        d["credential"]["columns"]["user"] = Value::String("account_id".to_owned());
+        d["credential"]["columns"]["passwordHash"] = Value::String("pw_hash".to_owned());
+
+        d["roleGrant"]["table"] = Value::String("auth_role_grants".to_owned());
+        d["roleGrant"]["columns"]["user"] = Value::String("account_id".to_owned());
+        d["roleGrant"]["columns"]["role"] = Value::String("role_ref".to_owned());
+        d["roleGrant"]["columns"]["grantedAt"] = Value::String("assigned_at".to_owned());
+    });
+
+    let client = Arc::new(Rusqlite::new(conn).unwrap());
+    let store = SqlStore::new(client, &custom_desc, support::catalog()).unwrap();
+
+    let alice = create_user(&store, "alice@example.com", "Alice").await;
+    let found = store.find_login("ALICE@example.com").await.unwrap();
+    assert_eq!(found.user.id, alice.id);
+
+    let sess = store
+        .create_session(NewSession {
+            user_id: alice.id.clone(),
+            token_hash: hash_of(77),
+            created_at: at(Duration::ZERO),
+            expires_at: at(HOUR),
+        })
+        .await
+        .unwrap();
+    let rec = store.find_session(&hash_of(77)).await.unwrap();
+    assert_eq!(rec.session.id, sess.id);
+    assert!(rec.session.revoked_at.is_none());
+    store.revoke_session(&sess.id, minutes(5)).await.unwrap();
+    let rec_after = store.find_session(&hash_of(77)).await.unwrap();
+    assert!(rec_after.session.revoked_at.is_some());
+
+    let role = store
+        .create_role("admin", &["notes.read".to_owned()])
+        .await
+        .unwrap();
+    store
+        .grant_role(&alice.id, &role.id, at(Duration::ZERO))
+        .await
+        .unwrap();
+    let roles = store.user_roles(&alice.id).await.unwrap();
+    assert_eq!(roles.len(), 1);
+    assert_eq!(roles[0].name, "admin");
+    store.revoke_role(&alice.id, &role.id).await.unwrap();
+    assert!(store.user_roles(&alice.id).await.unwrap().is_empty());
+}

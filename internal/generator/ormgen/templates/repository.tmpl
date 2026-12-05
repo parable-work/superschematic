@@ -356,6 +356,8 @@ pgtype.Point{P: pgtype.Vec2{X: {{ . }}.Lon, Y: {{ . }}.Lat}, Valid: true}
 {{- define "nullableTempVarsMembers" -}}
 {{- range $member := . }}
 {{- if $member.IsRelationship }}
+{{- else if $member.Field.IsTypedEncrypted }}
+var tempEnc{{ toGoName $member.Field.Name }} *string
 {{- else if $member.Field.IsJSONField }}
 var temp{{ toGoName $member.Field.Name }} []byte
 {{- else if $member.Field.ScansElementPointers }}
@@ -380,6 +382,7 @@ var temp{{ toGoName $member.Field.Name }} *{{ $member.Field.GoType }}
 {{- define "nullablePostCopyMembers" -}}
 {{- range $member := . }}
 {{- if $member.IsRelationship }}
+{{- else if $member.Field.IsTypedEncrypted }}
 {{- else if and $member.Field.IsJSONField $member.Field.IsUnion }}
 if len(temp{{ toGoName $member.Field.Name }}) > 0 {
 	decoded, err := {{ $member.Field.JSONUnionDecoder }}(temp{{ toGoName $member.Field.Name }}{{ if $member.Field.VariantByFunc }}, {{ $member.Field.VariantByFunc }}(result){{ end }})
@@ -455,6 +458,7 @@ if temp{{ toGoName $member.Field.Name }} != nil {
 {{- define "nullablePostCopyMembersForEntity" -}}
 {{- range $member := . }}
 {{- if $member.IsRelationship }}
+{{- else if $member.Field.IsTypedEncrypted }}
 {{- else if and $member.Field.IsJSONField $member.Field.IsUnion }}
 if len(temp{{ toGoName $member.Field.Name }}) > 0 {
 	decoded, err := {{ $member.Field.JSONUnionDecoder }}(temp{{ toGoName $member.Field.Name }}{{ if $member.Field.VariantByFunc }}, {{ $member.Field.VariantByFunc }}(entity){{ end }})
@@ -528,6 +532,8 @@ if temp{{ toGoName $member.Field.Name }} != nil {
 {{- $member := . -}}
 {{- if $member.IsRelationship }}
 &tempRel{{ toGoName $member.Relationship.FieldName }},
+{{- else if $member.Field.IsTypedEncrypted }}
+&tempEnc{{ toGoName $member.Field.Name }},
 {{- else if $member.Field.IsJSONField }}
 &temp{{ toGoName $member.Field.Name }},
 {{- else if $member.Field.ScansElementPointers }}
@@ -555,6 +561,8 @@ vectorListScanner{field: {{ printf "%q" $member.Field.Name }}, dst: &result.{{ t
 {{- $member := . -}}
 {{- if $member.IsRelationship }}
 &tempRel{{ toGoName $member.Relationship.FieldName }},
+{{- else if $member.Field.IsTypedEncrypted }}
+&tempEnc{{ toGoName $member.Field.Name }},
 {{- else if $member.Field.IsJSONField }}
 &temp{{ toGoName $member.Field.Name }},
 {{- else if $member.Field.ScansElementPointers }}
@@ -580,7 +588,9 @@ vectorListScanner{field: {{ printf "%q" $member.Field.Name }}, dst: &entity.{{ t
 
 {{- define "nullableTempVarsFields" -}}
 {{- range $field := . }}
-{{- if $field.IsJSONField }}
+{{- if $field.IsTypedEncrypted }}
+var tempEnc{{ toGoName $field.Name }} *string
+{{- else if $field.IsJSONField }}
 var temp{{ toGoName $field.Name }} []byte
 {{- else if $field.ScansElementPointers }}
 var temp{{ toGoName $field.Name }} []*{{ $field.ListElementScanType }}
@@ -603,7 +613,7 @@ var temp{{ toGoName $field.Name }} *{{ $field.GoType }}
 
 {{- define "nullableSelectedFlagsFields" -}}
 {{- range $field := . }}
-{{- if and (not $field.IsPrimaryKey) (not $field.IsAuditField) (not $field.IsArray) (not $field.IsJSONField) (not $field.IsVector) }}
+{{- if and (not $field.IsPrimaryKey) (not $field.IsAuditField) (not $field.IsArray) (not $field.IsJSONField) (not $field.IsVector) (not $field.IsTypedEncrypted) }}
 {{- if or (not $field.IsRequired) (and $field.IsRequired (or $field.IsDateLike $field.IsGeoPoint)) }}
 var selected{{ toGoName $field.Name }} bool
 {{- end }}
@@ -614,7 +624,9 @@ var selected{{ toGoName $field.Name }} bool
 {{- define "scanDestCaseForField" -}}
 {{- $field := . -}}
 case "{{ $field.DBName }}":
-	{{- if $field.IsJSONField }}
+	{{- if $field.IsTypedEncrypted }}
+	scanDest[i] = &tempEnc{{ toGoName $field.Name }}
+	{{- else if $field.IsJSONField }}
 	scanDest[i] = &temp{{ toGoName $field.Name }}
 	{{- else if $field.ScansElementPointers }}
 	scanDest[i] = &temp{{ toGoName $field.Name }}
@@ -645,7 +657,8 @@ case "{{ $field.DBName }}":
 
 {{- define "nullablePostCopyFields" -}}
 {{- range $field := . }}
-{{- if and $field.IsJSONField $field.IsUnion }}
+{{- if $field.IsTypedEncrypted }}
+{{- else if and $field.IsJSONField $field.IsUnion }}
 if len(temp{{ toGoName $field.Name }}) > 0 {
 	decoded, err := {{ $field.JSONUnionDecoder }}(temp{{ toGoName $field.Name }}{{ if $field.VariantByFunc }}, {{ $field.VariantByFunc }}(result){{ end }})
 	if err != nil {
@@ -1902,7 +1915,7 @@ func (r *{{ .Name }}) GetOne(ctx context.Context, id {{ .PrimaryKeyType }}, opts
 	{{- if .EncryptedFields }}
 
 	// Open each encrypted field under the row's key (D85).
-	if err := r.open(result); err != nil {
+	if err := r.open(result{{ if .HasTypedEncryptedFields }}{{ range .EncryptedFields }}{{ if .IsTypedEncrypted }}, tempEnc{{ toGoName .Name }}{{ end }}{{ end }}{{ end }}); err != nil {
 		return nil, err
 	}
 	{{- end }}
@@ -2066,7 +2079,7 @@ func (r *{{ .Name }}) getManyByIDs(ctx context.Context, uniqueIDs []{{ .LookupKe
 		{{- end }}
 		{{- end }}
 		{{- if .EncryptedFields }}
-		if err := r.open(entity); err != nil {
+		if err := r.open(entity{{ if .HasTypedEncryptedFields }}{{ range .EncryptedFields }}{{ if .IsTypedEncrypted }}, tempEnc{{ toGoName .Name }}{{ end }}{{ end }}{{ end }}); err != nil {
 			return nil, err
 		}
 		{{- end }}
@@ -2157,7 +2170,15 @@ func (r *{{ .Name }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 
 	// Build WHERE clause
 	var args []interface{}
+	{{- if $.SchemaHasBlindIndexFields }}
+	filterKeyErr := filter.bindFieldKeys(dbFieldKeys(r.db, r.txDB))
+	{{- end }}
 	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, 0, false){{ else }}filter.buildWhereClause(&args, 0){{ end }}
+	{{- if $.SchemaHasBlindIndexFields }}
+	if filterKeyErr != nil && *filterKeyErr != nil {
+		return nil, *filterKeyErr
+	}
+	{{- end }}
 	{{- if .TenantScoped }}
 	if hasTenant {
 		args = append(args, tenantID)
@@ -2349,7 +2370,7 @@ func (r *{{ .Name }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 	{{- if .EncryptedFields }}
 
 	// Open each encrypted field under the row's key (D85).
-	if err := r.open(result); err != nil {
+	if err := r.open(result{{ if .HasTypedEncryptedFields }}{{ range .EncryptedFields }}{{ if .IsTypedEncrypted }}, tempEnc{{ toGoName .Name }}{{ end }}{{ end }}{{ end }}); err != nil {
 		return nil, err
 	}
 	{{- end }}
@@ -2409,7 +2430,15 @@ func (r *{{ .Name }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 
 	// Build WHERE clause
 	var args []interface{}
+	{{- if $.SchemaHasBlindIndexFields }}
+	filterKeyErr := filter.bindFieldKeys(dbFieldKeys(r.db, r.txDB))
+	{{- end }}
 	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, 0, false){{ else }}filter.buildWhereClause(&args, 0){{ end }}
+	{{- if $.SchemaHasBlindIndexFields }}
+	if filterKeyErr != nil && *filterKeyErr != nil {
+		return nil, 0, *filterKeyErr
+	}
+	{{- end }}
 	{{- if .TenantScoped }}
 	if hasTenant {
 		args = append(args, tenantID)
@@ -2543,7 +2572,15 @@ func (r *{{ .Name }}) findRelated(ctx context.Context, filter *{{ .TypeName }}Fi
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
+	{{- if $.SchemaHasBlindIndexFields }}
+	filterKeyErr := filter.bindFieldKeys(dbFieldKeys(r.db, r.txDB))
+	{{- end }}
 	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, 0, false){{ else }}filter.buildWhereClause(&args, 0){{ end }}
+	{{- if $.SchemaHasBlindIndexFields }}
+	if filterKeyErr != nil && *filterKeyErr != nil {
+		return nil, *filterKeyErr
+	}
+	{{- end }}
 	{{- if .TenantScoped }}
 	if hasTenant {
 		args = append(args, tenantID)
@@ -2699,7 +2736,7 @@ func (r *{{ .Name }}) findRows(ctx context.Context, method, query string, args [
 			return nil, jsonFieldDecodeErr
 		}
 		{{- if .EncryptedFields }}
-		if err := r.open(result); err != nil {
+		if err := r.open(result{{ if .HasTypedEncryptedFields }}{{ range .EncryptedFields }}{{ if .IsTypedEncrypted }}, tempEnc{{ toGoName .Name }}{{ end }}{{ end }}{{ end }}); err != nil {
 			return nil, err
 		}
 		{{- end }}
@@ -3182,7 +3219,15 @@ func (r *{{ .Name }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 	// keyset's.
 	{{- end }}
 	var args []interface{}
+	{{- if $.SchemaHasBlindIndexFields }}
+	filterKeyErr := filter.bindFieldKeys(dbFieldKeys(r.db, r.txDB))
+	{{- end }}
 	conditions := {{ if $.HeldByAccess }}r.accessConditions(ctx, filter, &args, 0, false){{ else }}filter.conditions(&args, 0){{ end }}
+	{{- if $.SchemaHasBlindIndexFields }}
+	if filterKeyErr != nil && *filterKeyErr != nil {
+		return nil, *filterKeyErr
+	}
+	{{- end }}
 	pageKeyTenant := ""
 	{{- if .TenantScoped }}
 	if hasTenant {
@@ -3383,7 +3428,11 @@ func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }
 
 	// The key, generated when unset, and each encrypted field sealed under
 	// it (D85).
+	{{- if .UseSealedValues }}
+	sealedInput, sealedVals, sealErr := r.sealValues(input)
+	{{- else }}
 	sealedInput, sealErr := r.seal(input)
+	{{- end }}
 	if sealErr != nil {
 		return nil, fmt.Errorf("create {{ .TypeName }}: %w", sealErr)
 	}
@@ -3420,7 +3469,21 @@ func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }
 
 	{{- range .Fields }}
 	{{- if and (not .IsPrimaryKey) (not .IsInternalMetadata) (ne .Name "createdAt") (ne .Name "updatedAt") }}
-	{{- if and .IsRequired (not .IsAutoGenerated) (not .DefaultsToNow) }}
+	{{- if and .IsEncrypted $.UseSealedValues }}
+	// Encrypted field: {{ .Name }}
+	if sealedVals.{{ toGoName .Name }}Set {
+		fields = append(fields, `{{ .QuotedDBName }}`)
+		paramNum++
+		placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
+		values = append(values, sealedVals.{{ toGoName .Name }})
+		{{- if .HasBlindIndex }}
+		fields = append(fields, `{{ .QuotedBlindIndexDBName }}`)
+		paramNum++
+		placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
+		values = append(values, sealedVals.{{ toGoName .Name }}Bidx)
+		{{- end }}
+	}
+	{{- else if and .IsRequired (not .IsAutoGenerated) (not .DefaultsToNow) }}
 	// Required field: {{ .Name }}
 	fields = append(fields, `{{ .QuotedDBName }}`)
 	paramNum++
@@ -3600,7 +3663,7 @@ func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }
 	{{- if .EncryptedFields }}
 
 	// Open each encrypted field under the row's key (D85).
-	if err := r.open(result); err != nil {
+	if err := r.open(result{{ if .HasTypedEncryptedFields }}{{ range .EncryptedFields }}{{ if .IsTypedEncrypted }}, tempEnc{{ toGoName .Name }}{{ end }}{{ end }}{{ end }}); err != nil {
 		return nil, err
 	}
 	{{- end }}
@@ -3871,7 +3934,7 @@ func (r *{{ .Name }}) scanReturned(row pgx.Row, extra ...any) (*types.{{ .TypeNa
 	{{- if .EncryptedFields }}
 
 	// Open each encrypted field under the row's key (D85).
-	if err := r.open(result); err != nil {
+	if err := r.open(result{{ if .HasTypedEncryptedFields }}{{ range .EncryptedFields }}{{ if .IsTypedEncrypted }}, tempEnc{{ toGoName .Name }}{{ end }}{{ end }}{{ end }}); err != nil {
 		return nil, err
 	}
 	{{- end }}
@@ -4101,7 +4164,11 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 	// it (D85). An encrypted field the update sets is sealed under the key
 	// of the row it updates, which only the statement names, so resealed
 	// sets it after it (D89); one it sets to null goes in the statement.
+	{{- if .UseSealedValues }}
+	sealedInput, sealedVals, sealErr := r.sealValues(input)
+	{{- else }}
 	sealedInput, sealErr := r.seal(input)
+	{{- end }}
 	if sealErr != nil {
 		return nil, fmt.Errorf("upsert {{ .TypeName }}: %w", sealErr)
 	}
@@ -4146,7 +4213,21 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 
 	{{- range .Fields }}
 	{{- if and (not .IsPrimaryKey) (not .IsInternalMetadata) (ne .Name "createdAt") (ne .Name "updatedAt") }}
-	{{- if and .IsRequired (not .IsAutoGenerated) (not .DefaultsToNow) }}
+	{{- if and .IsEncrypted $.UseSealedValues }}
+	// Encrypted field: {{ .Name }}
+	if sealedVals.{{ toGoName .Name }}Set {
+		fields = append(fields, `{{ .QuotedDBName }}`)
+		paramNum++
+		placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
+		values = append(values, sealedVals.{{ toGoName .Name }})
+		{{- if .HasBlindIndex }}
+		fields = append(fields, `{{ .QuotedBlindIndexDBName }}`)
+		paramNum++
+		placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
+		values = append(values, sealedVals.{{ toGoName .Name }}Bidx)
+		{{- end }}
+	}
+	{{- else if and .IsRequired (not .IsAutoGenerated) (not .DefaultsToNow) }}
 	// Required field: {{ .Name }}
 	fields = append(fields, `{{ .QuotedDBName }}`)
 	paramNum++
@@ -4282,6 +4363,9 @@ func (r *{{ .Name }}) upsertRow(ctx context.Context, input *types.{{ .TypeName }
 	}
 	if update.{{ toGoName .Name }}SetNull {
 		setClauses = append(setClauses, {{ goRawString .SQL.SetNull }})
+		{{- if .HasBlindIndex }}
+		setClauses = append(setClauses, {{ printf "%q" (printf "%s = NULL" .QuotedBlindIndexDBName) }})
+		{{- end }}
 		compareCurrent = append(compareCurrent, {{ goRawString .SQL.Compared }})
 		compareNext = append(compareNext, {{ goRawString $.Clauses.Null }})
 	} else if update.{{ toGoName .Name }} != nil {
@@ -4654,12 +4738,22 @@ func (r *{{ .Name }}) upsertBatches(ctx context.Context, inputs []*types.{{ .Typ
 		// Each row's key, generated when unset, and its encrypted fields
 		// sealed under it (D85).
 		prepared := make([]*types.{{ .TypeName }}, len(chunk))
+		{{- if .UseSealedValues }}
+		sealedValsList := make([]{{ lowerFirst .TypeName }}SealedValues, len(chunk))
+		{{- end }}
 		for i, input := range chunk {
+			{{- if .UseSealedValues }}
+			sealed, sealedVals, err := r.sealValues(input)
+			{{- else }}
 			sealed, err := r.seal(input)
+			{{- end }}
 			if err != nil {
 				return nil, fmt.Errorf("upsert {{ .TypeName }} %d: %w", start+i, err)
 			}
 			prepared[i] = sealed
+			{{- if .UseSealedValues }}
+			sealedValsList[i] = sealedVals
+			{{- end }}
 		}
 		{{- else }}
 		prepared := chunk
@@ -4667,7 +4761,10 @@ func (r *{{ .Name }}) upsertBatches(ctx context.Context, inputs []*types.{{ .Typ
 
 		// The batch's rows, as CreateMany writes them.
 		rows := make([][]batchInsertCell, 0, len(prepared))
-		for _, input := range prepared {
+		for {{ if .UseSealedValues }}i{{ else }}_{{ end }}, input := range prepared {
+			{{- if .UseSealedValues }}
+			sealedVals := sealedValsList[i]
+			{{- end }}
 			var row []batchInsertCell
 			{{- template "batchInsertRow" . }}
 			rows = append(rows, row)
@@ -5238,14 +5335,14 @@ func (r *{{ .Name }}) resealed(ctx context.Context, result *UpsertResult[*types.
 	changed := false
 	{{- range .EncryptedFields }}
 	{{- if .DerefValue }}
-	if want.{{ toGoName .Name }} != nil && (result.Row.{{ toGoName .Name }} == nil || *result.Row.{{ toGoName .Name }} != *want.{{ toGoName .Name }}) {
+	if want.{{ toGoName .Name }} != nil && (result.Row.{{ toGoName .Name }} == nil || {{ if .IsTypedEncrypted }}!encryptedValuesEqual(*result.Row.{{ toGoName .Name }}, *want.{{ toGoName .Name }}){{ else }}*result.Row.{{ toGoName .Name }} != *want.{{ toGoName .Name }}{{ end }}) {
 		change.{{ toGoName .Name }}, changed = want.{{ toGoName .Name }}, true
 	}
 	if want.{{ toGoName .Name }}SetNull && result.Row.{{ toGoName .Name }} != nil {
 		change.{{ toGoName .Name }}SetNull, changed = true, true
 	}
 	{{- else }}
-	if want.{{ toGoName .Name }} != nil && result.Row.{{ toGoName .Name }} != *want.{{ toGoName .Name }} {
+	if want.{{ toGoName .Name }} != nil && {{ if .IsTypedEncrypted }}!encryptedValuesEqual(result.Row.{{ toGoName .Name }}, *want.{{ toGoName .Name }}){{ else }}result.Row.{{ toGoName .Name }} != *want.{{ toGoName .Name }}{{ end }} {
 		change.{{ toGoName .Name }}, changed = want.{{ toGoName .Name }}, true
 	}
 	{{- end }}
@@ -5278,9 +5375,14 @@ func (r *{{ .Name }}) resealMany(ctx context.Context, matched []*UpsertResult[*t
 		idx    int
 		key    {{ .PrimaryKeyType }}
 		values [{{ len .EncryptedFields }}]any
+		{{- if .HasBlindIndexFields }}
+		bidx   [{{ len .EncryptedFields }}]any
+		{{- end }}
 		set    [{{ len .EncryptedFields }}]bool
 	}
+	{{- if not .UseSealedValues }}
 	keys := r.keyring()
+	{{- end }}
 	var colUsed [{{ len .EncryptedFields }}]bool
 	var pending []resealEntry
 	for i, result := range matched {
@@ -5296,33 +5398,58 @@ func (r *{{ .Name }}) resealMany(ctx context.Context, matched []*UpsertResult[*t
 		{{- range $k, $f := .EncryptedFields }}
 		if update.{{ toGoName $f.Name }} {
 			{{- if $f.DerefValue }}
-			if chunk[i].{{ toGoName $f.Name }} != nil && (result.Row.{{ toGoName $f.Name }} == nil || *result.Row.{{ toGoName $f.Name }} != *chunk[i].{{ toGoName $f.Name }}) {
+			if chunk[i].{{ toGoName $f.Name }} != nil && (result.Row.{{ toGoName $f.Name }} == nil || {{ if $f.IsTypedEncrypted }}!encryptedValuesEqual(*result.Row.{{ toGoName $f.Name }}, *chunk[i].{{ toGoName $f.Name }}){{ else }}*result.Row.{{ toGoName $f.Name }} != *chunk[i].{{ toGoName $f.Name }}{{ end }}) {
 				if !hasKey {
 					rowText, hasKey = {{ lowerFirst $.TypeName }}KeyText(id)
 					if !hasKey {
 						return fmt.Errorf("{{ $.TypeName }}: an upsert of an encrypted field names no row's {{ $.PrimaryKeyField }}")
 					}
 				}
+				{{- if $.UseSealedValues }}
+				envelope, err := r.sealFieldValue(rowText, {{ printf "%q" $f.Name }}, {{ printf "%q" $f.EncryptedTypeTag }}, *chunk[i].{{ toGoName $f.Name }})
+				{{- else }}
 				envelope, err := keys.Seal({{ lowerFirst $.TypeName }}Cell({{ printf "%q" $f.Name }}, rowText), *chunk[i].{{ toGoName $f.Name }})
+				{{- end }}
 				if err != nil {
 					return err
 				}
+				{{- if $f.HasBlindIndex }}
+				bidxToken, err := r.blindIndexFieldValue({{ printf "%q" $f.Name }}, {{ printf "%q" $f.EncryptedTypeTag }}, *chunk[i].{{ toGoName $f.Name }})
+				if err != nil {
+					return err
+				}
+				entry.bidx[{{ $k }}] = bidxToken
+				{{- end }}
 				entry.values[{{ $k }}], entry.set[{{ $k }}], colUsed[{{ $k }}], rowChanged = envelope, true, true, true
 			} else if chunk[i].{{ toGoName $f.Name }} == nil && result.Row.{{ toGoName $f.Name }} != nil {
+				{{- if $f.HasBlindIndex }}
+				entry.bidx[{{ $k }}] = nil
+				{{- end }}
 				entry.values[{{ $k }}], entry.set[{{ $k }}], colUsed[{{ $k }}], rowChanged = nil, true, true, true
 			}
 			{{- else }}
-			if result.Row.{{ toGoName $f.Name }} != chunk[i].{{ toGoName $f.Name }} {
+			if {{ if $f.IsTypedEncrypted }}!encryptedValuesEqual(result.Row.{{ toGoName $f.Name }}, chunk[i].{{ toGoName $f.Name }}){{ else }}result.Row.{{ toGoName $f.Name }} != chunk[i].{{ toGoName $f.Name }}{{ end }} {
 				if !hasKey {
 					rowText, hasKey = {{ lowerFirst $.TypeName }}KeyText(id)
 					if !hasKey {
 						return fmt.Errorf("{{ $.TypeName }}: an upsert of an encrypted field names no row's {{ $.PrimaryKeyField }}")
 					}
 				}
+				{{- if $.UseSealedValues }}
+				envelope, err := r.sealFieldValue(rowText, {{ printf "%q" $f.Name }}, {{ printf "%q" $f.EncryptedTypeTag }}, chunk[i].{{ toGoName $f.Name }})
+				{{- else }}
 				envelope, err := keys.Seal({{ lowerFirst $.TypeName }}Cell({{ printf "%q" $f.Name }}, rowText), chunk[i].{{ toGoName $f.Name }})
+				{{- end }}
 				if err != nil {
 					return err
 				}
+				{{- if $f.HasBlindIndex }}
+				bidxToken, err := r.blindIndexFieldValue({{ printf "%q" $f.Name }}, {{ printf "%q" $f.EncryptedTypeTag }}, chunk[i].{{ toGoName $f.Name }})
+				if err != nil {
+					return err
+				}
+				entry.bidx[{{ $k }}] = bidxToken
+				{{- end }}
 				entry.values[{{ $k }}], entry.set[{{ $k }}], colUsed[{{ $k }}], rowChanged = envelope, true, true, true
 			}
 			{{- end }}
@@ -5342,6 +5469,10 @@ func (r *{{ .Name }}) resealMany(ctx context.Context, matched []*UpsertResult[*t
 	{{- end }}
 	encQuoted := [{{ len .EncryptedFields }}]string{ {{- range $k, $f := .EncryptedFields }}{{ if $k }}, {{ end }}{{ goRawString $f.QuotedDBName }}{{ end -}} }
 	encQual := [{{ len .EncryptedFields }}]string{ {{- range $k, $f := .EncryptedFields }}{{ if $k }}, {{ end }}{{ printf "%q" (printf "%s.%s" $.Table.Quoted $f.QuotedDBName) }}{{ end -}} }
+	{{- if .HasBlindIndexFields }}
+	encBidxQuoted := [{{ len .EncryptedFields }}]string{ {{- range $k, $f := .EncryptedFields }}{{ if $k }}, {{ end }}{{ goRawString $f.QuotedBlindIndexDBName }}{{ end -}} }
+	encBidxQual := [{{ len .EncryptedFields }}]string{ {{- range $k, $f := .EncryptedFields }}{{ if $k }}, {{ end }}{{ printf "%q" $f.QualifiedBlindIndexDBName }}{{ end -}} }
+	{{- end }}
 	var activeCols []int
 	var partial [{{ len .EncryptedFields }}]bool
 	paramsPerRow := 1
@@ -5351,6 +5482,11 @@ func (r *{{ .Name }}) resealMany(ctx context.Context, matched []*UpsertResult[*t
 		}
 		activeCols = append(activeCols, k)
 		paramsPerRow++
+		{{- if .HasBlindIndexFields }}
+		if encBidxQuoted[k] != "" {
+			paramsPerRow++
+		}
+		{{- end }}
 		for _, p := range pending {
 			if !p.set[k] {
 				partial[k] = true
@@ -5364,6 +5500,11 @@ func (r *{{ .Name }}) resealMany(ctx context.Context, matched []*UpsertResult[*t
 	vCols = append(vCols, "_ss_key")
 	for colPos, k := range activeCols {
 		vCols = append(vCols, fmt.Sprintf("_ss_v%d", colPos))
+		{{- if .HasBlindIndexFields }}
+		if encBidxQuoted[k] != "" {
+			vCols = append(vCols, fmt.Sprintf("_ss_b%d", colPos))
+		}
+		{{- end }}
 		if partial[k] {
 			vCols = append(vCols, fmt.Sprintf("_ss_set%d", colPos))
 		}
@@ -5379,6 +5520,12 @@ func (r *{{ .Name }}) resealMany(ctx context.Context, matched []*UpsertResult[*t
 			for _, k := range activeCols {
 				args = append(args, p.values[k])
 				parts = append(parts, fmt.Sprintf("CAST($%d AS TEXT)", len(args)))
+				{{- if .HasBlindIndexFields }}
+				if encBidxQuoted[k] != "" {
+					args = append(args, p.bidx[k])
+					parts = append(parts, fmt.Sprintf("CAST($%d AS TEXT)", len(args)))
+				}
+				{{- end }}
 				if partial[k] {
 					args = append(args, p.set[k])
 					parts = append(parts, fmt.Sprintf("CAST($%d AS BOOLEAN)", len(args)))
@@ -5386,12 +5533,22 @@ func (r *{{ .Name }}) resealMany(ctx context.Context, matched []*UpsertResult[*t
 			}
 			tuples[n] = "(" + strings.Join(parts, ", ") + ")"
 		}
-		setClauses := make([]string, 0, len(activeCols)+4)
+		setClauses := make([]string, 0, len(activeCols){{ if .HasBlindIndexFields }}*2{{ end }}+4)
 		for colPos, k := range activeCols {
 			if partial[k] {
 				setClauses = append(setClauses, fmt.Sprintf("%s = CASE WHEN _v._ss_set%d THEN _v._ss_v%d ELSE %s END", encQuoted[k], colPos, colPos, encQual[k]))
+				{{- if .HasBlindIndexFields }}
+				if encBidxQuoted[k] != "" {
+					setClauses = append(setClauses, fmt.Sprintf("%s = CASE WHEN _v._ss_set%d THEN _v._ss_b%d ELSE %s END", encBidxQuoted[k], colPos, colPos, encBidxQual[k]))
+				}
+				{{- end }}
 			} else {
 				setClauses = append(setClauses, fmt.Sprintf("%s = _v._ss_v%d", encQuoted[k], colPos))
+				{{- if .HasBlindIndexFields }}
+				if encBidxQuoted[k] != "" {
+					setClauses = append(setClauses, fmt.Sprintf("%s = _v._ss_b%d", encBidxQuoted[k], colPos))
+				}
+				{{- end }}
 			}
 		}
 		{{- range .Fields }}
@@ -5533,12 +5690,22 @@ func (r *{{ .Name }}) CreateMany(ctx context.Context, inputs []*types.{{ .TypeNa
 	// Each row's key, generated when unset, and its encrypted fields sealed
 	// under it (D85).
 	sealedInputs := make([]*types.{{ .TypeName }}, len(inputs))
+	{{- if .UseSealedValues }}
+	sealedValsList := make([]{{ lowerFirst .TypeName }}SealedValues, len(inputs))
+	{{- end }}
 	for i, input := range inputs {
+		{{- if .UseSealedValues }}
+		sealed, sealedVals, err := r.sealValues(input)
+		{{- else }}
 		sealed, err := r.seal(input)
+		{{- end }}
 		if err != nil {
 			return nil, fmt.Errorf("create {{ .TypeName }} %d: %w", i, err)
 		}
 		sealedInputs[i] = sealed
+		{{- if .UseSealedValues }}
+		sealedValsList[i] = sealedVals
+		{{- end }}
 	}
 	inputs = sealedInputs
 	{{- end }}
@@ -5548,7 +5715,10 @@ func (r *{{ .Name }}) CreateMany(ctx context.Context, inputs []*types.{{ .TypeNa
 	// when it leaves an optional column unset; buildBatchInsert inserts the
 	// columns any row sets and writes DEFAULT for a row that leaves one unset.
 	batch := make([][]batchInsertCell, 0, len(inputs))
-	for _, input := range inputs {
+	for {{ if .UseSealedValues }}i{{ else }}_{{ end }}, input := range inputs {
+		{{- if .UseSealedValues }}
+		sealedVals := sealedValsList[i]
+		{{- end }}
 		var row []batchInsertCell
 		{{- template "batchInsertRow" . }}
 		batch = append(batch, row)
@@ -5800,11 +5970,18 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	{{- end }}
 	{{- if .EncryptedFields }}
 	// Each encrypted field the update sets, sealed for the row (D85).
+	{{- if .UseSealedValues }}
+	sealedVals, sealErr := r.sealUpdateValues(id, update)
+	if sealErr != nil {
+		return nil, fmt.Errorf("update {{ .TypeName }}: %w", sealErr)
+	}
+	{{- else }}
 	sealedUpdate, sealErr := r.sealUpdate(id, update)
 	if sealErr != nil {
 		return nil, fmt.Errorf("update {{ .TypeName }}: %w", sealErr)
 	}
 	update = sealedUpdate
+	{{- end }}
 	{{- end }}
 	// Build UPDATE query
 	var setClauses []string
@@ -5872,6 +6049,9 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 		hasOrdinary = true
 		{{- end }}
 		setClauses = append(setClauses, {{ goRawString .SQL.SetNull }})
+		{{- if .HasBlindIndex }}
+		setClauses = append(setClauses, {{ printf "%q" (printf "%s = NULL" .QuotedBlindIndexDBName) }})
+		{{- end }}
 	} else if update.{{ toGoName .Name }} != nil {
 	{{- else }}
 	if update.{{ toGoName .Name }} != nil {
@@ -5881,7 +6061,14 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 		{{- end }}
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf({{ goRawString .SQL.Set }}, paramNum))
-		{{- if .IsJSONField }}
+		{{- if and .IsEncrypted $.UseSealedValues }}
+		values = append(values, sealedVals.{{ toGoName .Name }})
+		{{- if .HasBlindIndex }}
+		paramNum++
+		setClauses = append(setClauses, fmt.Sprintf({{ printf "%q" (printf "%s = $%%d" .QuotedBlindIndexDBName) }}, paramNum))
+		values = append(values, sealedVals.{{ toGoName .Name }}Bidx)
+		{{- end }}
+		{{- else if .IsJSONField }}
 		jsonValue{{ toGoName .Name }}, err := {{ if .IsArrayOfArrays }}marshalArrayOfArraysFieldValue{{ else }}marshalJSONFieldValue{{ end }}(*update.{{ toGoName .Name }})
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal JSON field {{ .Name }}: %w", err)
@@ -6137,7 +6324,7 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	{{- if .EncryptedFields }}
 
 	// Open each encrypted field under the row's key (D85).
-	if err := r.open(result); err != nil {
+	if err := r.open(result{{ if .HasTypedEncryptedFields }}{{ range .EncryptedFields }}{{ if .IsTypedEncrypted }}, tempEnc{{ toGoName .Name }}{{ end }}{{ end }}{{ end }}); err != nil {
 		return nil, err
 	}
 	{{- end }}
@@ -6204,6 +6391,9 @@ func (r *{{ .Name }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Fil
 	}
 	if update.{{ toGoName .Name }}SetNull {
 		setClauses = append(setClauses, {{ goRawString .SQL.SetNull }})
+		{{- if .HasBlindIndex }}
+		setClauses = append(setClauses, {{ printf "%q" (printf "%s = NULL" .QuotedBlindIndexDBName) }})
+		{{- end }}
 	} else if update.{{ toGoName .Name }} != nil {
 	{{- else }}
 	if update.{{ toGoName .Name }} != nil {
@@ -6295,7 +6485,15 @@ func (r *{{ .Name }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Fil
 	}
 
 	// Build WHERE clause
+	{{- if $.SchemaHasBlindIndexFields }}
+	filterKeyErr := filter.bindFieldKeys(dbFieldKeys(r.db, r.txDB))
+	{{- end }}
 	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &values, paramNum, true){{ else }}filter.buildWhereClause(&values, paramNum){{ end }}
+	{{- if $.SchemaHasBlindIndexFields }}
+	if filterKeyErr != nil && *filterKeyErr != nil {
+		return 0, *filterKeyErr
+	}
+	{{- end }}
 	{{- if .TenantScoped }}
 	if hasTenant {
 		values = append(values, tenantID)
@@ -6494,12 +6692,20 @@ func (r *{{ .Name }}) DeleteMany(ctx context.Context, filter *{{ .TypeName }}Fil
 	}
 
 	// Build WHERE clause
+	{{- if $.SchemaHasBlindIndexFields }}
+	filterKeyErr := filter.bindFieldKeys(dbFieldKeys(r.db, r.txDB))
+	{{- end }}
 	{{- if .HasDeletedBy }}
 	values := []interface{}{time.Now(), GetUserID(ctx)}
 	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &values, 2, true){{ else }}filter.buildWhereClause(&values, 2){{ end }}
 	{{- else }}
 	values := []interface{}{time.Now()}
 	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &values, 1, true){{ else }}filter.buildWhereClause(&values, 1){{ end }}
+	{{- end }}
+	{{- if $.SchemaHasBlindIndexFields }}
+	if filterKeyErr != nil && *filterKeyErr != nil {
+		return 0, *filterKeyErr
+	}
 	{{- end }}
 	{{- if .TenantScoped }}
 	if hasTenant {
@@ -6779,8 +6985,16 @@ func (r *{{ .Name }}) DeleteMany(ctx context.Context, filter *{{ .TypeName }}Fil
 	{{- end }}
 	{{- if .HistoryActorCol }}
 	// Build WHERE clause after the actor, historyActorCTE's $1
+	{{- if $.SchemaHasBlindIndexFields }}
+	filterKeyErr := filter.bindFieldKeys(dbFieldKeys(r.db, r.txDB))
+	{{- end }}
 	values := []interface{}{historyActor(ctx)}
 	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &values, 1, true){{ else }}filter.buildWhereClause(&values, 1){{ end }}
+	{{- if $.SchemaHasBlindIndexFields }}
+	if filterKeyErr != nil && *filterKeyErr != nil {
+		return 0, *filterKeyErr
+	}
+	{{- end }}
 	{{- if .TenantScoped }}
 	if hasTenant {
 		values = append(values, tenantID)
@@ -6806,7 +7020,15 @@ func (r *{{ .Name }}) DeleteMany(ctx context.Context, filter *{{ .TypeName }}Fil
 	{{- else }}
 	// Build WHERE clause
 	var values []interface{}
+	{{- if $.SchemaHasBlindIndexFields }}
+	filterKeyErr := filter.bindFieldKeys(dbFieldKeys(r.db, r.txDB))
+	{{- end }}
 	whereClause := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &values, 0, true){{ else }}filter.buildWhereClause(&values, 0){{ end }}
+	{{- if $.SchemaHasBlindIndexFields }}
+	if filterKeyErr != nil && *filterKeyErr != nil {
+		return 0, *filterKeyErr
+	}
+	{{- end }}
 	{{- if .TenantScoped }}
 	if hasTenant {
 		values = append(values, tenantID)
@@ -6873,7 +7095,23 @@ leaves an optional column unset: CreateMany's and UpsertMany's rows (D89).
 			row = append(row, cell)
 		}
 		{{- else if and (not .IsPrimaryKey) (not .IsInternalMetadata) (ne .Name "createdAt") (ne .Name "updatedAt") }}
-		{{- if and .IsRequired (not .IsAutoGenerated) (not .DefaultsToNow) }}
+		{{- if and .IsEncrypted $.UseSealedValues }}
+		// Encrypted field: {{ .Name }}
+		{
+			cell := batchInsertCell{column: `{{ .QuotedDBName }}`}
+			if sealedVals.{{ toGoName .Name }}Set {
+				cell.value, cell.set = sealedVals.{{ toGoName .Name }}, true
+			}
+			row = append(row, cell)
+			{{- if .HasBlindIndex }}
+			bidxCell := batchInsertCell{column: `{{ .QuotedBlindIndexDBName }}`}
+			if sealedVals.{{ toGoName .Name }}Set {
+				bidxCell.value, bidxCell.set = sealedVals.{{ toGoName .Name }}Bidx, true
+			}
+			row = append(row, bidxCell)
+			{{- end }}
+		}
+		{{- else if and .IsRequired (not .IsAutoGenerated) (not .DefaultsToNow) }}
 		// Required field: {{ .Name }}
 		{
 			cell := batchInsertCell{column: `{{ .QuotedDBName }}`, set: true}
@@ -7312,11 +7550,18 @@ func (r *{{ .Name }}) createKey(row *types.{{ .TypeName }}) string {
 // createColumns are the columns CreateOne's insert writes of row, by column,
 // each bound as the insert binds it, but the key, which the command names,
 // and the columns the behaviors own, which the core sets (D103).
-func (r *{{ .Name }}) createColumns(row *types.{{ .TypeName }}) (map[string]any, error) {
+func (r *{{ .Name }}) createColumns(row *types.{{ .TypeName }}{{ if .UseSealedValues }}, sealedVals {{ lowerFirst .TypeName }}SealedValues{{ end }}) (map[string]any, error) {
 	columns := map[string]any{}
 	{{- range .Fields }}
 	{{- if and (not .IsPrimaryKey) (not .IsInternalMetadata) (not .IsOwned) (ne .Name "createdAt") (ne .Name "updatedAt") }}
-	{{- if and .IsRequired (not .IsAutoGenerated) (not .DefaultsToNow) }}
+	{{- if and .IsEncrypted $.UseSealedValues }}
+	if sealedVals.{{ toGoName .Name }}Set {
+		columns[{{ printf "%q" .DBName }}] = sealedVals.{{ toGoName .Name }}
+		{{- if .HasBlindIndex }}
+		columns[{{ printf "%q" .BlindIndexDBName }}] = sealedVals.{{ toGoName .Name }}Bidx
+		{{- end }}
+	}
+	{{- else if and .IsRequired (not .IsAutoGenerated) (not .DefaultsToNow) }}
 	{{- template "behaviorColumnValue" (.At "row") }}
 	{{- else }}
 	{{- if .OptionalNilCheck }}
@@ -7407,7 +7652,7 @@ func (r *{{ .Name }}) coreListOps(update *{{ .TypeName }}Update) map[string]rule
 {{- end }}
 
 {{ docComment "" (printf "updateColumns are the columns UpdateOne sets of update, by column, each bound as its statement binds it, with updatedBy; updatedAt takes the database's clock (nowColumns). A column the behaviors own is the core's to refuse, and %sUpdate holds none." .TypeName) }}
-func (r *{{ .Name }}) updateColumns(ctx context.Context, update *{{ .TypeName }}Update) (map[string]any, error) {
+func (r *{{ .Name }}) updateColumns(ctx context.Context, update *{{ .TypeName }}Update{{ if .UseSealedValues }}, sealedVals {{ lowerFirst .TypeName }}SealedValues{{ end }}) (map[string]any, error) {
 	columns := map[string]any{}
 	{{- range .Fields }}
 	{{- if and (not .IsPrimaryKey) (not .IsAuditField) (not .IsInternalMetadata) (not .IsOwned) }}
@@ -7422,11 +7667,21 @@ func (r *{{ .Name }}) updateColumns(ctx context.Context, update *{{ .TypeName }}
 	}
 	if update.{{ toGoName .Name }}SetNull {
 		columns[{{ printf "%q" .DBName }}] = nil
+		{{- if .HasBlindIndex }}
+		columns[{{ printf "%q" .BlindIndexDBName }}] = nil
+		{{- end }}
 	} else if update.{{ toGoName .Name }} != nil {
 	{{- else }}
 	if update.{{ toGoName .Name }} != nil {
 	{{- end }}
+		{{- if and .IsEncrypted $.UseSealedValues }}
+		columns[{{ printf "%q" .DBName }}] = sealedVals.{{ toGoName .Name }}
+		{{- if .HasBlindIndex }}
+		columns[{{ printf "%q" .BlindIndexDBName }}] = sealedVals.{{ toGoName .Name }}Bidx
+		{{- end }}
+		{{- else }}
 		{{- template "behaviorUpdateValue" . }}
+		{{- end }}
 	}
 	{{- end }}
 	{{- end }}
@@ -7491,13 +7746,17 @@ func (r *{{ .Name }}) createThroughCore(ctx context.Context, input *{{ .TypeName
 
 	// The key, generated when unset, and each encrypted field sealed under
 	// it (D85).
+	{{- if .UseSealedValues }}
+	sealed, sealedVals, err := r.sealValues(row)
+	{{- else }}
 	sealed, err := r.seal(row)
+	{{- end }}
 	if err != nil {
 		return nil, fmt.Errorf("create {{ .TypeName }}: %w", err)
 	}
 	row = sealed
 	{{- end }}
-	columns, err := r.createColumns(row)
+	columns, err := r.createColumns(row{{ if .UseSealedValues }}, sealedVals{{ end }})
 	if err != nil {
 		return nil, err
 	}
@@ -7869,17 +8128,24 @@ func (r *{{ .Name }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyTy
 		{{- end }}
 		{{- if .EncryptedFields }}
 		// Each encrypted field the update sets, sealed for the row (D85).
+		{{- if .UseSealedValues }}
+		sealedVals, err := repo.sealUpdateValues(id, update)
+		if err != nil {
+			return nil, fmt.Errorf("update {{ .TypeName }}: %w", err)
+		}
+		{{- else }}
 		sealedUpdate, err := repo.sealUpdate(id, update)
 		if err != nil {
 			return nil, fmt.Errorf("update {{ .TypeName }}: %w", err)
 		}
 		update := sealedUpdate
 		{{- end }}
+		{{- end }}
 		patch := repo.corePatch(update)
 		{{- if .HasCoreIDLists }}
 		listOps := repo.coreListOps(update)
 		{{- end }}
-		columns, err := repo.updateColumns(ctx, update)
+		columns, err := repo.updateColumns(ctx, update{{ if .UseSealedValues }}, sealedVals{{ end }})
 		if err != nil {
 			return nil, err
 		}
@@ -8049,17 +8315,24 @@ func (r *{{ .Name }}) UpsertOneResult(ctx context.Context, input *{{ .TypeName }
 func (r *{{ .Name }}) updateThroughCore(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
 	{{- if .EncryptedFields }}
 	// Each encrypted field the update sets, sealed for the row (D85).
+	{{- if .UseSealedValues }}
+	sealedVals, err := r.sealUpdateValues(id, update)
+	if err != nil {
+		return nil, fmt.Errorf("upsert {{ .TypeName }}: %w", err)
+	}
+	{{- else }}
 	sealedUpdate, err := r.sealUpdate(id, update)
 	if err != nil {
 		return nil, fmt.Errorf("upsert {{ .TypeName }}: %w", err)
 	}
 	update = sealedUpdate
 	{{- end }}
+	{{- end }}
 	patch := r.corePatch(update)
 	{{- if .HasCoreIDLists }}
 	listOps := r.coreListOps(update)
 	{{- end }}
-	columns, err := r.updateColumns(ctx, update)
+	columns, err := r.updateColumns(ctx, update{{ if .UseSealedValues }}, sealedVals{{ end }})
 	if err != nil {
 		return nil, err
 	}
@@ -8110,7 +8383,7 @@ var {{ lowerFirst .TypeName }}Compared = []struct{ column, current, next string 
 // {{ lowerFirst .TypeName }}Compared lists that UpdateOne would set. It reads the row when
 // they differ, and none when it holds them.
 func (r *{{ .Name }}) upsertChanged(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update) (bool, error) {
-	columns, err := r.updateColumns(ctx, update)
+	columns, err := r.updateColumns(ctx, update{{ if .UseSealedValues }}, {{ lowerFirst .TypeName }}SealedValues{}{{ end }})
 	if err != nil {
 		return false, err
 	}

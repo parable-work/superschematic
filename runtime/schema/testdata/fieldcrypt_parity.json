@@ -1,5 +1,5 @@
 {
-  "comment": "Encrypted<T> envelopes (D85): runtime/schema/go/fieldcrypt writes them (go test -run TestParityVectors -update) and runtime/http/typescript/src/fieldcrypt.test.ts reads them.",
+  "comment": "Encrypted<T> envelopes and blind indexes (D85, #661): runtime/schema/go/fieldcrypt writes them (go test -run TestParityVectors -update) and Go, TypeScript (node and web) and Rust read them.",
   "keyrings": [
     {
       "keyring": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
@@ -182,6 +182,219 @@
       "row": "0b9c4d8e-5f1a-4c2b-9d3e-7a6b5c4d3e2f",
       "envelope": "v1:25de0798:BwgJCgsMDQ4PEBES:MlRe2vcqmmnGxwINp3tvoiyGUcW7hRRqkZjalxPnUsdLPcR4u7lHj82B4YC218MOGIbCE6upUwJmD3XD0MnJUnixsQ",
       "error": "no-keys"
+    }
+  ],
+  "typedSeals": [
+    {
+      "name": "a number",
+      "keyring": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=, ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q=",
+      "table": "Account",
+      "field": "balance",
+      "row": "0b9c4d8e-5f1a-4c2b-9d3e-7a6b5c4d3e2f",
+      "typeTag": "number",
+      "payload": "42.5",
+      "nonce": "bm9wcXJzdHV2d3h5",
+      "envelope": "v2:25de0798:number:bm9wcXJzdHV2d3h5:HBjUsgrciPOzSW0EKI6zfEWywRQ"
+    },
+    {
+      "name": "a boolean",
+      "keyring": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+      "table": "Account",
+      "field": "active",
+      "row": "0b9c4d8e-5f1a-4c2b-9d3e-7a6b5c4d3e2f",
+      "typeTag": "boolean",
+      "payload": "true",
+      "nonce": "eHl6e3x9fn-AgYKD",
+      "envelope": "v2:25de0798:boolean:eHl6e3x9fn-AgYKD:G17xscmOVW2YgMkU2eaE4PRFBg8"
+    },
+    {
+      "name": "a string list",
+      "keyring": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+      "table": "Account",
+      "field": "tags",
+      "row": "0b9c4d8e-5f1a-4c2b-9d3e-7a6b5c4d3e2f",
+      "typeTag": "list.string",
+      "payload": "[\"alpha\",\"beta\"]",
+      "nonce": "goOEhYaHiImKi4yN",
+      "envelope": "v2:25de0798:list.string:goOEhYaHiImKi4yN:Bh-yYdNfpWOO-6pAfDd7NKTo60HHBFS4a_gbWys5HtQ"
+    },
+    {
+      "name": "an object",
+      "keyring": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=, ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q=",
+      "table": "Account",
+      "field": "address",
+      "row": "0b9c4d8e-5f1a-4c2b-9d3e-7a6b5c4d3e2f",
+      "typeTag": "Address",
+      "payload": "{\"city\":\"NYC\",\"zip\":\"10001\"}",
+      "nonce": "jI2Oj5CRkpOUlZaX",
+      "envelope": "v2:25de0798:Address:jI2Oj5CRkpOUlZaX:t7NZe8-_SMldaryOlQWmYsPIOh6HVm6LsFqJr7M6kdu9COn1GhN1NAXb0eo"
+    },
+    {
+      "name": "a typed value under the previous key",
+      "keyring": "ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q=",
+      "table": "Account",
+      "field": "balance",
+      "row": "0b9c4d8e-5f1a-4c2b-9d3e-7a6b5c4d3e2f",
+      "typeTag": "number",
+      "payload": "99",
+      "nonce": "lpeYmZqbnJ2en6Ch",
+      "envelope": "v2:8c3f1c5a:number:lpeYmZqbnJ2en6Ch:T9LjfOx3LiPZjqkK7TeLFNTR"
+    }
+  ],
+  "typedOpens": [
+    {
+      "name": "typed current key",
+      "keyring": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=, ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q=",
+      "table": "Account",
+      "field": "balance",
+      "row": "0b9c4d8e-5f1a-4c2b-9d3e-7a6b5c4d3e2f",
+      "expectedTypeTag": "number",
+      "envelope": "v2:25de0798:number:bm9wcXJzdHV2d3h5:HBjUsgrciPOzSW0EKI6zfEWywRQ",
+      "payload": "42.5"
+    },
+    {
+      "name": "typed previous key",
+      "keyring": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=, ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q=",
+      "table": "Account",
+      "field": "balance",
+      "row": "0b9c4d8e-5f1a-4c2b-9d3e-7a6b5c4d3e2f",
+      "expectedTypeTag": "number",
+      "envelope": "v2:8c3f1c5a:number:lpeYmZqbnJ2en6Ch:T9LjfOx3LiPZjqkK7TeLFNTR",
+      "payload": "99"
+    },
+    {
+      "name": "typed unknown key",
+      "keyring": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+      "table": "Account",
+      "field": "balance",
+      "row": "0b9c4d8e-5f1a-4c2b-9d3e-7a6b5c4d3e2f",
+      "expectedTypeTag": "number",
+      "envelope": "v2:8c3f1c5a:number:lpeYmZqbnJ2en6Ch:T9LjfOx3LiPZjqkK7TeLFNTR",
+      "error": "unknown-key"
+    },
+    {
+      "name": "typed mismatched tag",
+      "keyring": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=, ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q=",
+      "table": "Account",
+      "field": "balance",
+      "row": "0b9c4d8e-5f1a-4c2b-9d3e-7a6b5c4d3e2f",
+      "expectedTypeTag": "boolean",
+      "envelope": "v2:25de0798:number:bm9wcXJzdHV2d3h5:HBjUsgrciPOzSW0EKI6zfEWywRQ",
+      "error": "type-mismatch"
+    },
+    {
+      "name": "typed forged header tag",
+      "keyring": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=, ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q=",
+      "table": "Account",
+      "field": "balance",
+      "row": "0b9c4d8e-5f1a-4c2b-9d3e-7a6b5c4d3e2f",
+      "expectedTypeTag": "boolean",
+      "envelope": "v2:25de0798:boolean:bm9wcXJzdHV2d3h5:HBjUsgrciPOzSW0EKI6zfEWywRQ",
+      "error": "decrypt"
+    },
+    {
+      "name": "typed v1 envelope refused",
+      "keyring": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=, ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q=",
+      "table": "PlaidItem",
+      "field": "accessToken",
+      "row": "0b9c4d8e-5f1a-4c2b-9d3e-7a6b5c4d3e2f",
+      "expectedTypeTag": "string",
+      "envelope": "v1:25de0798:BwgJCgsMDQ4PEBES:MlRe2vcqmmnGxwINp3tvoiyGUcW7hRRqkZjalxPnUsdLPcR4u7lHj82B4YC218MOGIbCE6upUwJmD3XD0MnJUnixsQ",
+      "error": "malformed"
+    },
+    {
+      "name": "typed another row",
+      "keyring": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=, ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q=",
+      "table": "Account",
+      "field": "balance",
+      "row": "1b9c4d8e-5f1a-4c2b-9d3e-7a6b5c4d3e2f",
+      "expectedTypeTag": "number",
+      "envelope": "v2:25de0798:number:bm9wcXJzdHV2d3h5:HBjUsgrciPOzSW0EKI6zfEWywRQ",
+      "error": "decrypt"
+    },
+    {
+      "name": "typed no keyring",
+      "keyring": null,
+      "table": "Account",
+      "field": "balance",
+      "row": "0b9c4d8e-5f1a-4c2b-9d3e-7a6b5c4d3e2f",
+      "expectedTypeTag": "number",
+      "envelope": "v2:25de0798:number:bm9wcXJzdHV2d3h5:HBjUsgrciPOzSW0EKI6zfEWywRQ",
+      "error": "no-keys"
+    }
+  ],
+  "blindIndexes": [
+    {
+      "name": "string single key",
+      "keyring": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+      "table": "Customer",
+      "field": "ssn",
+      "value": "123-45-6789",
+      "current": "b1:25de0798:8hCqt6vdGqew33dd1M4m8YvH4lnczcAS09_DnYImoRs",
+      "all": [
+        "b1:25de0798:8hCqt6vdGqew33dd1M4m8YvH4lnczcAS09_DnYImoRs"
+      ]
+    },
+    {
+      "name": "string rotated keyring",
+      "keyring": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=, ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q=",
+      "table": "Customer",
+      "field": "ssn",
+      "value": "123-45-6789",
+      "current": "b1:25de0798:8hCqt6vdGqew33dd1M4m8YvH4lnczcAS09_DnYImoRs",
+      "all": [
+        "b1:25de0798:8hCqt6vdGqew33dd1M4m8YvH4lnczcAS09_DnYImoRs",
+        "b1:8c3f1c5a:isJY_BUWm-JFxYaI2pEB0EMyJDUA8KyI6VGrOVBytVM"
+      ]
+    },
+    {
+      "name": "string domain separation other field",
+      "keyring": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=",
+      "table": "Customer",
+      "field": "taxId",
+      "value": "123-45-6789",
+      "current": "b1:25de0798:2zjQmjK4-QqWS6tasZj8B9UvXjbSx9dLaMnx0n8HPlU",
+      "all": [
+        "b1:25de0798:2zjQmjK4-QqWS6tasZj8B9UvXjbSx9dLaMnx0n8HPlU"
+      ]
+    },
+    {
+      "name": "string unicode",
+      "keyring": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=, ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q=",
+      "table": "Note",
+      "field": "code",
+      "value": "caf\u00e9 \u2603",
+      "current": "b1:25de0798:VcWADVLzlDfF0nvwn4w3LOdwIGlA6kPLgs_I4pBmNUk",
+      "all": [
+        "b1:25de0798:VcWADVLzlDfF0nvwn4w3LOdwIGlA6kPLgs_I4pBmNUk",
+        "b1:8c3f1c5a:VNENJe46Cj_CVkHjOPTYStVH4Zt-0dKZtfp35WSyolg"
+      ]
+    },
+    {
+      "name": "typed number",
+      "keyring": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=, ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q=",
+      "table": "Account",
+      "field": "accountNumber",
+      "typeTag": "number",
+      "value": "42",
+      "current": "b1:25de0798:fNc-a61x_JqQBg6yhxF39HYNmlJ1fvam5ItofdiDyw0",
+      "all": [
+        "b1:25de0798:fNc-a61x_JqQBg6yhxF39HYNmlJ1fvam5ItofdiDyw0",
+        "b1:8c3f1c5a:1atAqS_17gtM-1qbNwb5RtwNDibDc4oHlVI7cxLoyqM"
+      ]
+    },
+    {
+      "name": "typed object",
+      "keyring": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=, ZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4Q=",
+      "table": "Account",
+      "field": "address",
+      "typeTag": "Address",
+      "value": "{\"city\":\"NYC\",\"zip\":\"10001\"}",
+      "current": "b1:25de0798:ITuZHVyHJPWvDdKtzy7Axcqw_WtwntvynHfTX5OHhEI",
+      "all": [
+        "b1:25de0798:ITuZHVyHJPWvDdKtzy7Axcqw_WtwntvynHfTX5OHhEI",
+        "b1:8c3f1c5a:dWDHSrh4XCu4BAvdXvqMCoSYlSRI6u2e6aallMPWtEk"
+      ]
     }
   ]
 }

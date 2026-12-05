@@ -951,8 +951,18 @@ pub struct Column {
     pub required: bool,
     /// Internal metadata, such as `_version`, which no write sets.
     pub internal: bool,
-    /// An Encrypted<T> field's column, which holds its envelope (D85).
+    /// An Encrypted<T> field's column, which holds its envelope (D85, #661).
     pub encrypted: bool,
+    /// The v2 envelope type tag for a non-string Encrypted<T> column (#661);
+    /// `None` for v1 strings.
+    #[serde(default)]
+    pub encrypted_tag: Option<String>,
+    /// Companion `<col>_bidx` column (quoted) for a @blindIndex Encrypted<T> column (#661).
+    #[serde(default)]
+    pub blind_index_column: Option<String>,
+    /// Companion `<col>_bidx` column qualified by table for equality filters (#661).
+    #[serde(default)]
+    pub blind_index_qualified: Option<String>,
     /// The audit field the column is: `createdAt`, `updatedAt`,
     /// `createdBy`, `updatedBy`, `deletedAt` or `deletedBy`.
     pub audit: Option<String>,
@@ -1350,6 +1360,33 @@ pub struct Upserted<R> {
     pub status: UpsertStatus,
 }
 
+/// The conditions of a `@blindIndex` `Encrypted<T>` column (#661): exact
+/// equality (`eq`, `in_`) over its keyed HMAC-SHA256 digest and `is_null`.
+/// Range, substring, and negated filters are refused by construction.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlindIndex<T> {
+    /// The encrypted field equals the value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub eq: Option<T>,
+    /// The encrypted field equals one of the values; no condition when empty.
+    #[serde(rename = "in", skip_serializing_if = "Vec::is_empty")]
+    pub in_: Vec<T>,
+    /// The column is null, or is not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_null: Option<bool>,
+}
+
+impl<T> Default for BlindIndex<T> {
+    fn default() -> Self {
+        Self {
+            eq: None,
+            in_: Vec::new(),
+            is_null: None,
+        }
+    }
+}
+
 /// The conditions of a column that compares for equality alone: a UUID, a
 /// boolean, JSON. Each member set is one condition, all of them ANDed.
 /// `ne` and `not_in` keep the rows `eq` and `in_` leave out, a row whose
@@ -1736,6 +1773,74 @@ pub trait FieldKeys: Send + Sync {
     fn is_current(&self, envelope: &str) -> bool {
         let _ = envelope;
         false
+    }
+    /// Whether `token` is a blind index token derived under the current key (#661).
+    fn is_current_blind_index(&self, token: &str) -> bool {
+        let _ = token;
+        false
+    }
+    /// The v2 typed envelope of canonical JSON `payload` tagged with `type_tag` (#661).
+    fn seal_value(
+        &self,
+        cell: FieldCell<'_>,
+        type_tag: &str,
+        payload: &str,
+    ) -> Result<String, String> {
+        let _ = (cell, type_tag, payload);
+        Err("typed field envelopes are not supported by this keyring".to_owned())
+    }
+    /// Opens a v2 typed envelope, verifying `expected_type_tag` (#661).
+    fn open_value(
+        &self,
+        cell: FieldCell<'_>,
+        expected_type_tag: &str,
+        envelope: &str,
+    ) -> Result<String, String> {
+        let _ = (cell, expected_type_tag, envelope);
+        Err("typed field envelopes are not supported by this keyring".to_owned())
+    }
+    /// Opens either a v1 string envelope or a v2 typed envelope, returning
+    /// `(payload, type_tag)` where `type_tag` is empty for v1 (#661).
+    fn open_any(&self, cell: FieldCell<'_>, envelope: &str) -> Result<(String, String), String> {
+        self.open(cell, envelope)
+            .map(|plain| (plain, String::new()))
+    }
+    /// Computes the blind index token for a string field under the current key (#661).
+    fn blind_index(&self, table: &str, field: &str, value: &str) -> Result<String, String> {
+        let _ = (table, field, value);
+        Err("blind indexes are not supported by this keyring".to_owned())
+    }
+    /// Computes the blind index tokens for a string field across every key in the keyring (#661).
+    fn blind_index_all(
+        &self,
+        table: &str,
+        field: &str,
+        value: &str,
+    ) -> Result<Vec<String>, String> {
+        let _ = (table, field, value);
+        Err("blind indexes are not supported by this keyring".to_owned())
+    }
+    /// Computes the blind index token for a typed field under the current key (#661).
+    fn blind_index_value(
+        &self,
+        table: &str,
+        field: &str,
+        type_tag: &str,
+        payload: &str,
+    ) -> Result<String, String> {
+        let _ = (table, field, type_tag, payload);
+        Err("blind indexes are not supported by this keyring".to_owned())
+    }
+    /// Computes the blind index tokens for a typed field across every key in the keyring (#661).
+    fn blind_index_value_all(
+        &self,
+        table: &str,
+        field: &str,
+        type_tag: &str,
+        payload: &str,
+    ) -> Result<Vec<String>, String> {
+        let _ = (table, field, type_tag, payload);
+        Err("blind indexes are not supported by this keyring".to_owned())
     }
 }
 
