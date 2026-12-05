@@ -109,7 +109,7 @@ func TestNativeDeclarationsAreTheFiles(t *testing.T) {
 	}
 	// The declarative behaviors (D103's step 5) another test of this
 	// process handed the native core follow its own (rules.Declare).
-	if want := []string{"Workflow", "Reactions", "Constants", "StateRules", "Approvals", "Timers", "Lease", "Presence", "Budget", "Retries", "Seats", "Reconcile", "Schedules", "Pool", "Rollups", "Dependencies", "Numbering", "Revisions", "Comments", "Derived", "Provenance", "Stock", "Holds", "Calendar", "Payments", "Recurrence", "Blueprint", "Aliased"}; len(names) < len(want) || !slices.Equal(names[:len(want)], want) {
+	if want := []string{"Workflow", "Reactions", "Constants", "StateRules", "Approvals", "Timers", "Lease", "Presence", "Budget", "Retries", "Seats", "Reconcile", "Schedules", "Pool", "Rollups", "Dependencies", "Numbering", "Revisions", "Comments", "Derived", "Provenance", "Stock", "Holds", "Calendar", "Payments", "Recurrence", "Blueprint", "Aliased", "Moderation"}; len(names) < len(want) || !slices.Equal(names[:len(want)], want) {
 		t.Fatalf("the core declares %q, want %q first", names, want)
 	}
 	// Comments' writes are beside the row (D103's step 4).
@@ -122,8 +122,9 @@ func TestNativeDeclarationsAreTheFiles(t *testing.T) {
 	if reconcile.Value != "observed" || len(reconcile.Fields) == 0 || reconcile.Fields[0].Name != "observed" || !reconcile.Fields[0].Optional {
 		t.Fatalf("Reconcile's declaration = %+v, want its value field observed, optional", reconcile)
 	}
-	// Recurrence (D153) raises an occurrence's opened, reminded and missed.
-	emitters := map[string][]string{"Schedules": {"run"}, "Pool": {"recheck"}, "Recurrence": {"opened", "reminded", "due", "missed"}}
+	// Recurrence (D153) raises an occurrence's opened, reminded and missed;
+	// Moderation (#931) raises reported, removed and restored.
+	emitters := map[string][]string{"Schedules": {"run"}, "Pool": {"recheck"}, "Recurrence": {"opened", "reminded", "due", "missed"}, "Moderation": {"reported", "removed", "restored"}}
 	for name, kinds := range emitters {
 		var got []string
 		for _, event := range byName[name].Events {
@@ -138,7 +139,7 @@ func TestNativeDeclarationsAreTheFiles(t *testing.T) {
 	}
 	for _, declaration := range declarations {
 		if _, ok := emitters[declaration.Name]; len(declaration.Events) > 0 && !ok {
-			t.Fatalf("%s declares events %+v, and only Schedules, Pool and Recurrence emit any", declaration.Name, declaration.Events)
+			t.Fatalf("%s declares events %+v, and only Schedules, Pool, Recurrence and Moderation emit any", declaration.Name, declaration.Events)
 		}
 	}
 	scopes := map[string]string{}
