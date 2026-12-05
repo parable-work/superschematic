@@ -21,6 +21,11 @@
 // the error. It acts as its deployable's name, holding each Derived config's
 // permission. On SIGTERM or SIGINT it stops and exits 0.
 //
+// DERIVER_MODELS, which the platform sets when the environment maps the
+// model labels, gives each method the provider's model of its label, and
+// DERIVER_DAILY_COST_CAP_MICROS caps what the methods' answers cost in a UTC
+// day: once they reach it, it calls no method until the next day (#651).
+//
 // The API's implementation is the package at the naming file's
 // [implementation_paths] go template (section 8.5): example.com/schemas/implementation/derived-go-api
 package main
@@ -121,6 +126,10 @@ func run(logger *zap.Logger) error {
 	if err != nil {
 		return err
 	}
+	models, dailyCostCapMicros, err := deriver.FromEnv()
+	if err != nil {
+		return err
+	}
 	// The deriver acts as itself through the repositories of
 	// fixture-derived-provenance-db, holding the permission each Derived config names,
 	// which the core asks of a pull and a settle.
@@ -141,6 +150,10 @@ func run(logger *zap.Logger) error {
 		Concurrency: concurrency,
 		Permanent:   refusedForGood,
 		Logger:      logger,
+
+		// The models and the cost cap the environment gives it (#651).
+		Models:             models,
+		DailyCostCapMicros: dailyCostCapMicros,
 	})
 }
 

@@ -4735,6 +4735,9 @@
         "concurrency": {
           "type": "integer"
         },
+        "dailyCostCapMicros": {
+          "type": "integer"
+        },
         "enabled": {
           "type": "boolean"
         },
@@ -4758,6 +4761,13 @@
         "mode": {
           "default": "",
           "type": "string"
+        },
+        "models": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
         },
         "of": {
           "$ref": "#/$defs/DeployableRef"

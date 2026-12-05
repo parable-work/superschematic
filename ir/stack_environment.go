@@ -649,6 +649,19 @@ type ResolvedDeriver struct {
 	Instances   int `json:"instances"`
 	Concurrency int `json:"concurrency"`
 	BatchSize   int `json:"batchSize"`
+
+	// Models maps each model label its tables' Derived configs name to the
+	// provider's model the environment's settings give it (#651), or is
+	// empty when no setting of the environment maps one, and the project
+	// maps the labels itself. It reaches the deriver's process as
+	// DeriverModelsVariable.
+	Models map[string]string `json:"models,omitempty"`
+
+	// DailyCostCapMicros is the most the deriver's answers may cost in a
+	// UTC day, in millionths of the unit their usage's costMicros counts,
+	// or zero for no cap (#651). It reaches the deriver's process as
+	// DeriverDailyCostCapVariable.
+	DailyCostCapMicros int64 `json:"dailyCostCapMicros,omitempty"`
 }
 
 // DisabledDeployable is a deployable an environment's settings turn off,

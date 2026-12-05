@@ -9,21 +9,24 @@ import (
 
 // TestTSWriterWritesDeriverSettings: a settings element that names a
 // deriver beside its API's handle (D74) is written with its deriver key,
-// as the reader reads it back.
+// its models and its cost cap (#651), as the reader reads them back.
 func TestTSWriterWritesDeriverSettings(t *testing.T) {
 	api := ir.ServiceRef{Name: "shop-cart", Kind: ir.SchemaKindAPI}
 	off, one := false, 1
+	capMicros := int64(2_500_000)
 	schema := ir.NewSchema("shop-stack", ir.SchemaKindStack)
 	schema.Types["Shop"] = &ir.TypeDef{Name: "Shop", Role: ir.RoleEmbeddedStruct, Stack: &ir.StackDecl{Deploy: []ir.ServiceRef{api}}}
 	schema.Types["Dev"] = &ir.TypeDef{Name: "Dev", Role: ir.RoleEmbeddedStruct, Environment: &ir.EnvironmentDecl{
 		Target: "local",
 		Settings: []*ir.DeployableSettings{
 			{Of: ir.DeployableRef{Service: &api, Deriver: "TriageTickets"}, Instances: &one, Enabled: &off},
+			{Of: ir.DeployableRef{Service: &api, Deriver: "FillAll"}, Models: map[string]string{"standard": "claude-haiku-4-5", "deep-think": "claude-opus-4-1"}, DailyCostCapMicros: &capMicros},
 		},
 	}}
 	source := writtenSource(t, schema, FormatTS)
 	for _, want := range []string{
 		`{ of: ShopCart, deriver: "TriageTickets", enabled: false, instances: 1 }`,
+		`{ of: ShopCart, deriver: "FillAll", models: { "deep-think": "claude-opus-4-1", standard: "claude-haiku-4-5" }, dailyCostCapMicros: 2500000 }`,
 	} {
 		if !strings.Contains(source, want) {
 			t.Errorf("written TypeScript lacks %s:\n%s", want, source)

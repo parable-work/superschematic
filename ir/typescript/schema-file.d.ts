@@ -262,12 +262,14 @@ export interface DeployableRef {
 
 export interface DeployableSettings {
   concurrency?: number;
+  dailyCostCapMicros?: number;
   enabled?: boolean;
   env?: { [key: string]: EnvValue };
   idle?: string;
   instances?: number;
   maxInstances?: number;
   mode?: string;
+  models?: { [key: string]: string };
   of: DeployableRef;
   onDeploy?: boolean;
   platform?: string;

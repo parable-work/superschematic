@@ -518,6 +518,22 @@ type DeployableSettings struct {
 	Mode string `json:"mode,omitempty" yaml:"mode,omitempty"`
 	Idle string `json:"idle,omitempty" yaml:"idle,omitempty"`
 	Tick string `json:"tick,omitempty" yaml:"tick,omitempty"`
+
+	// Models maps a deriver's model labels, the `model` of each field of
+	// its tables' Derived configs, to the provider's model each stands for
+	// in the environment (#651): `{ standard: "claude-haiku-4-5" }`. An
+	// environment's map merges over its parent's, label by label. Once any
+	// environment of the stack maps a label of a deriver, every
+	// environment that runs it maps each of its labels. Only an element
+	// whose `of` names a deriver sets it.
+	Models map[string]string `json:"models,omitempty" yaml:"models,omitempty"`
+
+	// DailyCostCapMicros caps what a deriver's answers cost in a UTC day,
+	// in millionths of the unit their usage's costMicros counts (#651):
+	// once they reach it, the deriver calls no method until the next day.
+	// It is one or more. Only an element whose `of` names a deriver sets
+	// it.
+	DailyCostCapMicros *int64 `json:"dailyCostCapMicros,omitempty" yaml:"dailyCostCapMicros,omitempty"`
 }
 
 // EnvValue is the value an environment gives one config field: a literal,

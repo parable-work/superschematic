@@ -1176,7 +1176,14 @@ Most are load errors; knowing them saves a build round-trip:
   of a TypeScript, Rust or Go API runs that loop as a deployable of the
   stack (D146): name the tables in `schemas` and implement one method per
   derived field in `createDerivers` (TypeScript), `create_derivers` (Rust)
-  or `NewDerivers` (Go). A Go API's deriver fills tables alone.
+  or `NewDerivers` (Go). A Go API's deriver fills tables alone. Map the
+  model labels to provider's models per environment in the deriver's
+  settings element, `{ of: ShopCart, deriver: "TriageTickets", models: {
+  standard: "<model>" }, dailyCostCapMicros: 5_000_000 }`, rather than in
+  code: a method reads `providerModel`, and the cap stops its calls for
+  the UTC day once the `usage.costMicros` its answers report reach it
+  (#651). Once one environment maps a deriver's labels, every environment
+  that runs it maps each one.
 - When each field must say who set it, or a model's answers must wait
   for a person, implement Provenance beside it: `implements
   Provenance<Ticket, { review: { sources: ["Derived"]; below: 0.8;

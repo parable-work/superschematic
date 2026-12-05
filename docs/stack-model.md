@@ -100,7 +100,13 @@ A declared deployable only groups. It declares no needs: a server's edges
 are the union of its APIs' edges, so grouping APIs never restates one.
 
 Each `@deriver` of an API service is one deriver, named `<api>-<deriver>`
-as a worker is (D74). Each `@app` of an API service is one app too, named
+as a worker is (D74). An environment's settings element of a deriver
+maps the model labels of its tables' Derived configs to provider's
+models (`models`) and caps what its answers cost in a UTC day
+(`dailyCostCapMicros`), which its platform passes the process as
+`DERIVER_MODELS` and `DERIVER_DAILY_COST_CAP_MICROS`; once any
+environment maps a label of a deriver, resolution refuses an environment
+that runs it and leaves one of its labels unmapped (#651). Each `@app` of an API service is one app too, named
 `<api>-<app>` as a job is (D78). An app is never declared in the stack:
 the API declares it, and the stack exposes it or turns it off.
 

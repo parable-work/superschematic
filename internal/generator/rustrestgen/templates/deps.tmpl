@@ -695,14 +695,16 @@ pub trait Workers: Send + Sync {
 
 /// A stale derived field, as a deriver's method gets it (D74): the
 /// instance's id, which attempt this is, from 1, the model label and the
-/// instruction of the field's Derived config, the inputs that hold a
-/// value, and the field's JSON Schema, which a model is held to. `I` is
-/// the inputs' struct.
+/// instruction of the field's Derived config, the provider's model the
+/// environment maps the label to, none when it maps none (#651), the
+/// inputs that hold a value, and the field's JSON Schema, which a model is
+/// held to. `I` is the inputs' struct.
 #[derive(Clone, Debug)]
 pub struct DerivedItem<I> {
     pub id: String,
     pub attempt: i64,
     pub model: String,
+    pub provider_model: Option<String>,
     pub instruction: String,
     pub inputs: I,
     pub output: serde_json::Value,
@@ -715,6 +717,7 @@ impl<I: serde::de::DeserializeOwned> DerivedItem<I> {
             id: item.id.clone(),
             attempt: item.attempt,
             model: item.model.clone(),
+            provider_model: item.provider_model.clone(),
             instruction: item.instruction.clone(),
             inputs: serde_json::from_value(serde_json::Value::Object(item.inputs.clone()))?,
             output: item.output.clone(),
