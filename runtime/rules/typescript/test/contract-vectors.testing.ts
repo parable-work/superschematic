@@ -178,7 +178,7 @@ export const CONTRACT = {
   WriteKind: ['insert', 'update', 'delete'],
   RowImage: [rowImage],
   RowChange: [rowChange],
-  Command: [{ caller, now: 1000, action: { kind: 'delete', key: 'o1' }, request: 'r1', preconditions: { Lease: { token: 3 } } }],
+  Command: [{ caller, now: 1000, action: { kind: 'delete', key: 'o1' }, request: 'r1', preconditions: { Lease: { token: 3 } }, namespace: 'tenant-a' }],
   ReadRequest: [
     rowRequest,
     { kind: 'hasRows', type: 'Order' },
