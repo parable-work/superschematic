@@ -29,6 +29,7 @@ import (
 
 type (
 	Extension       = registry.Extension
+	NamingReader    = registry.NamingReader
 	Registry        = registry.Registry
 	KindSpec        = registry.KindSpec
 	DecoratorSpec   = registry.DecoratorSpec

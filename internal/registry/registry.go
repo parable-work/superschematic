@@ -84,6 +84,10 @@ type Registry struct {
 	// extensions is every extension name seen in Use or on a spec, for the
 	// closed `extensions` object of the data-form JSON Schema.
 	extensions map[string]bool
+	// namingReads are the naming file's keys each extension says its code
+	// reads (NamingReader), by extension name; an extension absent here
+	// may read any key (naming_reads.go).
+	namingReads map[string][]string
 
 	// scalars is the catalog RegisterScalars installed; nil means Scalars
 	// falls back to CoreScalars (scalars.go).
@@ -122,6 +126,7 @@ func New(n naming.Naming) *Registry {
 		tasks:         newTaskSpecs(),
 		authoring:     map[string]bool{},
 		extensions:    map[string]bool{},
+		namingReads:   map[string][]string{},
 	}
 	for _, pkg := range r.naming.AuthoringPackages {
 		r.authoring[pkg] = true
@@ -198,6 +203,7 @@ func (r *Registry) Use(exts ...Extension) error {
 			return r.failed
 		}
 		r.extensions[name] = true
+		r.noteNamingReads(ext)
 		r.registering = name
 		err := ext.Register(r)
 		r.registering = ""

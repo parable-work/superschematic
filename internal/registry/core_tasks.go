@@ -44,6 +44,12 @@ func tasksKind(r *Registry) KindSpec {
 		NoSentinel:              true,
 		ImportsSiblingSentinels: true,
 		Verify:                  func(schema *ir.Schema, rep VerifyReporter) { verifyTasks(r, schema, rep) },
+		// A build of a Tasks service reads no key of the naming file beyond
+		// what every build reads: the task file is the schema's, its
+		// sections are [tasks]'s, and the github renderer reads the file
+		// alone. cli's TestATasksBuildReadsOnlyTheNamingKeysItDeclares
+		// holds this to a build of a Tasks service under each key changed.
+		NamingKeys: []string{},
 	}
 }
 

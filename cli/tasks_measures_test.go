@@ -69,20 +69,25 @@ func TestTasksReachMeasuresAHistory(t *testing.T) {
 	// A comment in the naming file says nothing new: no input changes.
 	editFile(t, filepath.Join(schemas, "superschematic.toml"), "[tasks.sections.forge]", "# the forge's section\n[tasks.sections.forge]")
 	commitAll(t, root, "a comment")
-	// What the naming file says is every service's.
+	// A key a build of a Tasks service does not read: the Buckets'
+	// inputs hold the whole naming file, and repo-tasks' the keys a Tasks
+	// build reads alone (D203).
 	editFile(t, filepath.Join(schemas, "superschematic.toml"), "# the forge's section\n", "package_author = \"Acme\"\n\n# the forge's section\n")
 	commitAll(t, root, "naming")
+	// A key every build reads is every service's.
+	editFile(t, filepath.Join(schemas, "superschematic.toml"), "package_author = \"Acme\"\n", "package_author = \"Acme\"\nauth_provider = \"session\"\n")
+	commitAll(t, root, "naming every build reads")
 	// Outside the root: no commit of the walk.
 	require.NoError(t, os.WriteFile(filepath.Join(root, "go", "main.go"), []byte("package main\n\nfunc main() {}\n"), 0o644))
 	commitAll(t, root, "go")
 
 	out, err := runTasks(t, "tasks", "reach", schemas)
 	require.NoError(t, err, out)
-	require.Contains(t, out, "schemas: 3 commits that changed it, back from HEAD (1 more left out: no parent, or the root begins there)")
-	require.Regexp(t, `changed every schema input's digest\s+1\s+33%`, out)
-	require.Regexp(t, `changed some\s+1\s+33%`, out)
-	require.Regexp(t, `changed none\s+1\s+33%`, out)
-	require.Regexp(t, `changed a file that belongs to no service\s+1\s+33%`, out)
+	require.Contains(t, out, "schemas: 4 commits that changed it, back from HEAD (1 more left out: no parent, or the root begins there)")
+	require.Regexp(t, `changed every schema input's digest\s+1\s+25%`, out)
+	require.Regexp(t, `changed some\s+2\s+50%`, out)
+	require.Regexp(t, `changed none\s+1\s+25%`, out)
+	require.Regexp(t, `changed a file that belongs to no service\s+2\s+50%`, out)
 	require.Regexp(t, `median schema inputs changed\s+1 of 3`, out)
 
 	out, err = runTasks(t, "tasks", "reach", schemas, "--json", "--commits", "1")

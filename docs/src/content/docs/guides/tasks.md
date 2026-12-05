@@ -263,16 +263,42 @@ may read of the commit:
   owning service's own paths;
 - every tracked file of the schemas root that belongs to no service: the
   workspace's manifests and the shared files;
-- what the naming file says, and not its bytes;
+- what the naming file says, and not its bytes: the keys a build of
+  the service reads, or the whole file;
 - each file the naming file's `[cache] inputs` lists.
 
 The naming file is read by value: its tables and keys, in one order.
 A comment, the layout and the order of its keys are no part of the
 input, and neither is `[deps]`, which says where `build-all` copies the
 dependency graph and nothing of what a service generates. A root with
-no naming file says what an empty one does. Any other edit changes
-every schema input of the root, as it changes every service's build
-cache key: nothing says which keys one service's generators read.
+no naming file says what an empty one does.
+
+An input holds the keys of the naming file a build of its service
+reads, when the binary that plans can bound them, and the whole file
+when it cannot. A key is a top-level key or table, such as
+`go_module_root` or `[paths]`. The binary bounds them by the kind of the
+service:
+
+- every build reads `auth_provider`, `authoring_packages`, `behaviors`,
+  `package_aliases`, every `[extension.<name>]` table and `[tasks]`;
+- a kind adds the keys its own code reads (`KindSpec.NamingKeys`). The
+  core's Tasks kind adds none. The other core kinds read too much of the
+  file to bound, so a schema input of any of them holds the whole file;
+- an extension whose code runs in a build of the kind, such as a task
+  section with a `Verify`, adds the keys it says it reads
+  ([`NamingKeys`](/superschematic/extending/write-an-extension/#the-extension-type)).
+  One that says nothing may read any key, and the input holds the whole
+  file.
+
+The kind is read from the service config's text, as a literal:
+`kind: SchemaKind.Tasks`, `kind: "Tasks"`, or in YAML `kind: Tasks`. A
+config whose text does not settle it, because it spreads another value
+into the config, writes the kind as a name or an expression, or has the
+word `kind` anywhere else, holds the whole file. So does a naming file
+the binary refuses, which fails every build. An edit to a key no build
+of a Tasks service reads, such as `[paths]` or `go_module_root`, changes
+no schema input of a Tasks service, and so no key of the task that
+checks the task file.
 
 It leaves out what a build writes and a tool keeps, wherever it sits
 under the root: the directories named `dist`, `node_modules`, `bin`,
@@ -1195,13 +1221,18 @@ examples/acme-shop/schemas: 46 commits that changed it, back from HEAD (1 more l
 Read it this way:
 
 - **Changed every input** is the cost of what the root shares. A shared
-  file is in every service's set, and so is what the naming file says,
-  so a commit that edits a value of the naming file or a shared
-  tsconfig changes them all.
+  file is in every service's set, and so is what the naming file says
+  to every build, so a commit that edits such a value of the naming
+  file or a shared tsconfig changes them all. A schema input of a Tasks
+  service holds the keys a Tasks build reads alone, so an edit to
+  another key changes the others and not it.
 - **Changed some** is the input working: the commit changed the
   services that reach what it edited, and no other.
 - **Changed none** is a commit that touched only what a build writes,
   or a comment of the naming file, or its `[deps]`.
+
+`changed a file that belongs to no service` counts what the naming file
+says whole, whichever keys each input holds.
 
 A high first line means what the root shares changes often. The numbers
 above are from this repository, whose examples edit their naming files
@@ -1229,15 +1260,21 @@ with `schema` inputs, and fails with each service or file the set at
 HEAD lacks. The fix is an input that covers it: another schema input, or
 a path.
 
+It also holds the keys of the naming file an input holds, which the
+config's text decided, to the kind the config loads to, and fails when a
+build of that kind reads a key the input leaves out. The fix is the kind
+written in the config as a literal.
+
 Run it in the task that builds your schemas. A schemas root with no
 Tasks service never runs it, so a build changes for no one else.
 
 ## What is not built
 
-- A schema input that knows which keys of the naming file a service's
-  generators read. An edit to a value of the naming file changes every
-  schema input of its root, as it changes every service's build cache
-  key.
+- Keys of the naming file a build of a DB, API, General, Bucket,
+  MemoryStore, Site or Stack service reads. Their builds read most of
+  the file through code that no declaration yet bounds, so a schema
+  input of one holds the whole file, and the build cache keys every
+  service on the whole file.
 - Exact-reference schema resolution. A `schema` input strips comments
   and skips Markdown when scanning for named services, but still matches
   whole-word service names in tracked text rather than resolving

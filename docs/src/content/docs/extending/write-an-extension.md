@@ -138,6 +138,26 @@ naming file undecoded. The core does not know the keys; the extension
 validates them. A typo in the toml fails the build instead of being
 ignored.
 
+An extension says which keys of the naming file its code reads by
+implementing `registry.NamingReader` beside `Extension`:
+
+```go
+// NamingKeys lists the top-level keys and tables any generator, check,
+// decorator, document, section or renderer it registers reads, through
+// GenerateContext.Options.Naming or Registry.Naming. Its own
+// [extension.acme] table needs no listing.
+func (Extension) NamingKeys() []string { return []string{} }
+```
+
+A schema input of a [Tasks schema](/superschematic/guides/tasks/) holds
+the keys of the naming file a build of its service reads, so an edit to
+another key reuses a pass. When an extension's code runs in a build of a
+service of a kind, by a generator, check, decorator, document or scalar
+catalog that kind admits, or a task section with a `Verify` or a CI
+renderer of a Tasks service, the input holds the keys the extension
+lists too. An extension that does not implement `NamingReader` may read
+any key, and every such input holds the whole file.
+
 Import the public packages only: `registry`, `cli` and `ir`, plus
 `loader` and `schemadeps` when a command needs them. Nothing under
 `internal/` is reachable from outside the core module.

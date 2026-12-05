@@ -65,8 +65,10 @@ func (r *Reach) count(keep func(ReachCommit) bool) int {
 // SchemaReach walks up to n commits that changed the schemas root at
 // dir, back from revision along first parents, and measures each against
 // its parent: the digest of every service's schema input, before and
-// after.
-func SchemaReach(repo *Repository, dir, revision string, n int) (*Reach, error) {
+// after. keysOf says which keys of the naming file a build of a service
+// of a kind reads, as the `schema` resolver asks the registry; nil holds
+// the whole file in every input.
+func SchemaReach(repo *Repository, dir, revision string, n int, keysOf NamingKeysFunc) (*Reach, error) {
 	history, err := repo.Log(revision, dir, n)
 	if err != nil {
 		return nil, err
@@ -80,7 +82,7 @@ func SchemaReach(repo *Repository, dir, revision string, n int) (*Reach, error) 
 		if d, ok := digests[commit]; ok {
 			return d, nil
 		}
-		d, err := digestsOf(repo, commit, dir)
+		d, err := digestsOf(repo, commit, dir, keysOf)
 		if err != nil {
 			return nil, fmt.Errorf("commit %s: %w", commit, err)
 		}
@@ -130,7 +132,7 @@ type rootDigests struct {
 
 // digestsOf measures the schemas root at dir in a commit. It is nil for
 // a commit that holds no service under the root.
-func digestsOf(repo *Repository, commit, dir string) (*rootDigests, error) {
+func digestsOf(repo *Repository, commit, dir string, keysOf NamingKeysFunc) (*rootDigests, error) {
 	tree, err := repo.Tree(commit)
 	if err != nil {
 		return nil, err
@@ -146,16 +148,22 @@ func digestsOf(repo *Repository, commit, dir string) (*rootDigests, error) {
 		return nil, nil
 	}
 	out := &rootDigests{inputs: map[string]string{}, own: map[string]string{}}
+	// The root's own files are the same in every service's set, and so
+	// is the whole of what the naming file says, which a service's set
+	// may hold some keys of.
+	whole, err := SchemaInputSet(tree, *root, root.Services[0], nil)
+	if err != nil {
+		return nil, fmt.Errorf("service %s: %w", root.Services[0], err)
+	}
+	if out.shared, err = InputDigest(tree, whole.Shared, whole.Values...); err != nil {
+		return nil, err
+	}
 	for _, service := range root.Services {
-		set, err := SchemaInputSet(tree, *root, service)
+		set, err := SchemaInputSet(tree, *root, service, keysOf)
 		if err != nil {
 			return nil, fmt.Errorf("service %s: %w", service, err)
 		}
 		if out.inputs[service], err = InputDigest(tree, set.Paths, set.Values...); err != nil {
-			return nil, err
-		}
-		// The root's own files are the same in every service's set.
-		if out.shared, err = InputDigest(tree, set.Shared, set.Values...); err != nil {
 			return nil, err
 		}
 		if out.own[service], err = InputDigest(tree, ownPaths(tree, root.ServiceDir(service))); err != nil {

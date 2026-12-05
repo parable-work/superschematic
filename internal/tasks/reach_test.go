@@ -53,7 +53,7 @@ func TestSchemaReach(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, limited, 2)
 
-	reach, err := SchemaReach(repo, "schemas", "HEAD", 10)
+	reach, err := SchemaReach(repo, "schemas", "HEAD", 10, nil)
 	require.NoError(t, err)
 	require.Equal(t, "schemas", reach.Root)
 	require.Equal(t, 1, reach.Skipped, "the first commit has nothing to be measured against")
@@ -68,10 +68,10 @@ func TestSchemaReach(t *testing.T) {
 	require.Equal(t, []int{1, 1, 1}, []int{reach.All(), reach.Some(), reach.None()})
 
 	// A root the history never held measures nothing.
-	none, err := SchemaReach(repo, "no/such/root", "HEAD", 10)
+	none, err := SchemaReach(repo, "no/such/root", "HEAD", 10, nil)
 	require.NoError(t, err)
 	require.Empty(t, none.Commits)
-	_, err = SchemaReach(repo, "schemas", "no-such-ref", 10)
+	_, err = SchemaReach(repo, "schemas", "no-such-ref", 10, nil)
 	require.Error(t, err)
 }
 
@@ -117,7 +117,7 @@ func TestSchemaResolverLeavesOutWhatABuildWrites(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, sorted(append(append([]string{}, before.Paths...), "schemas/services/shop-db/src/dist")), after.Paths)
 
-	set, err := SchemaInputSet(MemoryTree(FormatSHA1, files), SchemaRoots(MemoryTree(FormatSHA1, files))[1], "shop-api")
+	set, err := SchemaInputSet(MemoryTree(FormatSHA1, files), SchemaRoots(MemoryTree(FormatSHA1, files))[1], "shop-api", nil)
 	require.NoError(t, err)
 	require.Equal(t, []string{"schemas/services/_drafts/notes.md", "schemas/tsconfig.base.json"}, set.Shared)
 }

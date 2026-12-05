@@ -734,6 +734,11 @@ under <schemas-root>/dist, and each of those services' own in turn. It
 fails and names each service or file the static set at HEAD lacks. The
 fix is an input that covers it: another schema input, or a path.
 
+An input holds the keys of the naming file a build of its service reads,
+by the kind its config's text names, when the binary bounds them. It
+fails too when a build of the kind the config loads to reads a key the
+input leaves out. The fix is the kind written in the config as a literal.
+
 A build changes for no one else: a schemas root with no Tasks service
 never runs this check.
 
@@ -855,7 +860,7 @@ func runTasksInputs(cmd *cobra.Command, a *app, flags *tasksInputsFlags, service
 				problems = append(problems, fmt.Sprintf("task %s: schema input %s: no such service under %s", taskName, spec.Service, opened.version.servicesRoot))
 				continue
 			}
-			set, err := inttasks.SchemaInputSet(tree, *root, spec.Service)
+			set, err := inttasks.SchemaInputSet(tree, *root, spec.Service, opened.version.reg.NamingKeys)
 			if err != nil {
 				return fmt.Errorf("tasks inputs: task %s: schema input %s: %w", taskName, spec.Service, err)
 			}
@@ -863,6 +868,11 @@ func runTasksInputs(cmd *cobra.Command, a *app, flags *tasksInputsFlags, service
 			reads := schemaReadsOf(opened.version.services, repoRoot, spec.Service)
 			for _, problem := range reads.outside(set, *root) {
 				problems = append(problems, fmt.Sprintf("task %s: schema input %s: %s", taskName, spec.Service, problem))
+			}
+			if service, ok := opened.version.service(spec.Service); ok && service.Config != nil {
+				if problem := namingKeysOutside(set, string(service.Config.Kind), opened.version.reg.NamingKeys); problem != "" {
+					problems = append(problems, fmt.Sprintf("task %s: schema input %s: %s", taskName, spec.Service, problem))
+				}
 			}
 		}
 	}
@@ -873,6 +883,30 @@ func runTasksInputs(cmd *cobra.Command, a *app, flags *tasksInputsFlags, service
 	}
 	_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s: %d schema input(s) hold what the last build read\n", opened.service.Name, checked)
 	return err
+}
+
+// namingKeysOutside checks the keys of the naming file a schema input
+// holds, which the service config's text decided (inttasks.ConfigKinds),
+// against the keys a build of the service reads, which the kind its
+// config loads to decides. It returns what the input misses, or "".
+func namingKeysOutside(set inttasks.SchemaSet, kind string, keysOf inttasks.NamingKeysFunc) string {
+	if set.NamingKeys == nil {
+		return ""
+	}
+	read, ok := keysOf(kind)
+	if !ok {
+		return fmt.Sprintf("naming file: the config loads kind %s, whose build may read any key of the naming file, and its text names %s, so the input holds the keys %s alone; write the kind in the config as a literal (kind: SchemaKind.%s)", kind, strings.Join(set.Kinds, ", "), strings.Join(set.NamingKeys, ", "), kind)
+	}
+	var missing []string
+	for _, key := range read {
+		if _, found := slices.BinarySearch(set.NamingKeys, key); !found {
+			missing = append(missing, key)
+		}
+	}
+	if len(missing) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("naming file: a build of kind %s reads %s, which the input leaves out: its config's text names %s; write the kind in the config as a literal (kind: SchemaKind.%s)", kind, strings.Join(missing, ", "), strings.Join(set.Kinds, ", "), kind)
 }
 
 func compactStrings(sorted []string) []string {
@@ -1008,7 +1042,7 @@ type tasksReachFlags struct {
 	json    bool
 }
 
-func newTasksReachCmd(_ *app) *cobra.Command {
+func newTasksReachCmd(a *app) *cobra.Command {
 	flags := &tasksReachFlags{}
 	cmd := &cobra.Command{
 		Use:   "reach <schemas-root>",
@@ -1025,8 +1059,10 @@ first parents, and measures each against its parent: of the services the
 root holds, how many the commit edited, and how many schema inputs'
 digests it changed. It prints how many commits changed every schema
 input, some of them and none. A commit that changes a file of the root
-that belongs to no service, as the naming file or a lockfile, changes
-every one.
+that belongs to no service, as a lockfile, changes every one, and so
+does an edit to a key of the naming file every build reads. An input
+holds the keys a build of its service reads, as the binary's registry
+bounds them, or the whole file.
 
 It reads commits through git and nothing of the working tree, loads no
 schema and runs no build.
@@ -1036,7 +1072,7 @@ Examples:
   superschematic tasks reach ./schemas --commits 500 --json`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runTasksReach(cmd, flags, args[0])
+			return runTasksReach(cmd, a, flags, args[0])
 		},
 	}
 	cmd.Flags().IntVar(&flags.commits, "commits", 100, "the most commits to measure")
@@ -1045,7 +1081,7 @@ Examples:
 	return cmd
 }
 
-func runTasksReach(cmd *cobra.Command, flags *tasksReachFlags, schemasRoot string) error {
+func runTasksReach(cmd *cobra.Command, a *app, flags *tasksReachFlags, schemasRoot string) error {
 	abs, err := filepath.Abs(schemasRoot)
 	if err != nil {
 		return err
@@ -1079,7 +1115,13 @@ func runTasksReach(cmd *cobra.Command, flags *tasksReachFlags, schemasRoot strin
 	if dir == "." {
 		dir = ""
 	}
-	reach, err := inttasks.SchemaReach(repo, dir, flags.rev, flags.commits)
+	// What a build of a service of a kind reads of the naming file is the
+	// registry's, whatever the naming file of a commit says.
+	reg, err := a.flagRegistry("")
+	if err != nil {
+		return fmt.Errorf("tasks reach: %w", err)
+	}
+	reach, err := inttasks.SchemaReach(repo, dir, flags.rev, flags.commits, reg.NamingKeys)
 	if err != nil {
 		return fmt.Errorf("tasks reach: %w", err)
 	}

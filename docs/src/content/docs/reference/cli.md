@@ -2014,7 +2014,10 @@ a `schema` entry in `inputs`), it gathers what the last build read: the
 services the config names, the services its schema files reference and
 the files its documents import, which the build records under
 `<schemas-root>/dist`, and the same of each service those reach. It
-fails with each service or file the input's set at `HEAD` lacks.
+fails with each service or file the input's set at `HEAD` lacks, and
+when the input holds keys of the naming file, which the config's text
+gave, that leave out a key a build of the kind the config loads to
+reads.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
@@ -2034,8 +2037,10 @@ It walks the commits that changed the schemas root, back from `--rev`
 along first parents, and compares every service's schema input at each
 commit with its parent's. It prints how many commits changed every
 schema input, some of them and none, and how many changed a file of the
-root that belongs to no service. It reads commits through git and
-nothing of the working tree, loads no schema and runs no build.
+root that belongs to no service. Each input holds the keys of the naming
+file the binary's registry says a build of its service reads, as the
+plan's does. It reads commits through git and nothing of the working
+tree, loads no schema and runs no build.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |

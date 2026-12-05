@@ -22,6 +22,8 @@ import (
 // files by path or glob, and `schema`, a schema service's sources with all
 // it reaches. Both also discover task family units. The resolvers of a Rust
 // crate, a Go module, a JS package and an image are an extension's (D203).
+// The `schema` resolver asks reg, once it is assembled, which keys of the
+// naming file a build of a service reads (registry.Registry's NamingKeys).
 func Register(reg *registry.Registry) error {
 	if err := reg.RegisterTaskResolver(registry.TaskResolverSpec{
 		Kind:      ir.TaskPathInput,
@@ -33,9 +35,11 @@ func Register(reg *registry.Registry) error {
 		return err
 	}
 	return reg.RegisterTaskResolver(registry.TaskResolverSpec{
-		Kind:      ir.TaskSchemaInput,
-		Spec:      schemaInputSpec,
-		Resolve:   resolveSchema,
+		Kind: ir.TaskSchemaInput,
+		Spec: schemaInputSpec,
+		Resolve: func(req registry.TaskResolveRequest) (registry.TaskResolution, error) {
+			return resolveSchema(req, reg.NamingKeys)
+		},
 		UnitsSpec: schemaUnitsSpec,
 		Units:     unitsSchema,
 	})
@@ -388,7 +392,11 @@ func rootOf(tree registry.TaskTree, spec SchemaSpec) (SchemaRoot, error) {
 //     as a value (readNaming). A comment, the layout and the order of
 //     its keys are no part of it, and neither is [deps], which says where
 //     build-all copies the dependency graph and nothing of what a service
-//     generates. A root with no naming file says what an empty one does;
+//     generates. A root with no naming file says what an empty one does.
+//     When the registry bounds what a build of a service of the kind its
+//     config names reads of the file, the value holds those keys alone
+//     (namingKeysOf), so an edit to another key moves no key of a task
+//     that builds it;
 //   - but no file in a directory a build writes, by the names the build
 //     cache leaves out (SkippedDirs), and not the copy of the dependency
 //     graph the naming file's [deps] copy names, which a build writes;
@@ -398,7 +406,7 @@ func rootOf(tree registry.TaskTree, spec SchemaSpec) (SchemaRoot, error) {
 // nothing run, so it is wider than what one build reads and never
 // narrower by design. `tasks inputs` checks it after a build against what
 // the build read, and names a file the set lacks.
-func resolveSchema(req registry.TaskResolveRequest) (registry.TaskResolution, error) {
+func resolveSchema(req registry.TaskResolveRequest, keysOf NamingKeysFunc) (registry.TaskResolution, error) {
 	var spec SchemaSpec
 	if err := json.Unmarshal(req.Spec, &spec); err != nil {
 		return registry.TaskResolution{}, err
@@ -407,7 +415,7 @@ func resolveSchema(req registry.TaskResolveRequest) (registry.TaskResolution, er
 	if err != nil {
 		return registry.TaskResolution{}, err
 	}
-	set, err := SchemaInputSet(req.Tree, root, spec.Service)
+	set, err := SchemaInputSet(req.Tree, root, spec.Service, keysOf)
 	if err != nil {
 		return registry.TaskResolution{}, err
 	}
@@ -427,8 +435,15 @@ type SchemaSet struct {
 	// Generated are the [cache] inputs the commit does not hold.
 	Generated []registry.TaskGeneratedPath
 	// Values are what the set holds by value: the naming file, by what
-	// it says to a build. They are in every service's set, as Shared is.
+	// it says to a build. They are in every service's set, as Shared is,
+	// each service's holding the keys of the file a build of it reads.
 	Values []registry.TaskValue
+	// NamingKeys are the top-level keys and tables of the naming file
+	// Values holds, sorted, and nil when it holds the whole file.
+	NamingKeys []string
+	// Kinds are the kinds the service's config names in its text
+	// (ConfigKinds), nil when its text does not settle them.
+	Kinds []string
 }
 
 // NamingValue names the value of a schemas root's naming file in a
@@ -449,14 +464,15 @@ type namingRead struct {
 
 // readNaming reads a naming file's bytes: the two tables the resolver
 // reads, and what the file says as a value: the document as JSON, its
-// keys sorted at every depth, with [deps] left out. The value is the
+// keys sorted at every depth, with [deps] left out, and with the keys a
+// build reads alone when keys is not nil (namingSays). The value is the
 // file's own content and nothing of the binary that reads it. A default
 // the file does not spell out is no part of it, since the binary is the
 // image's, which is in the task's work hash; and a key this binary does
 // not know is part of it and no error here, since the build that reads
 // the file is what refuses it. So one binary reads the naming file of
 // any commit, as a walk over a history does.
-func readNaming(data []byte, name string) (namingRead, []byte, error) {
+func readNaming(data []byte, name string, keys []string) (namingRead, []byte, error) {
 	var read namingRead
 	doc := map[string]any{}
 	if err := toml.Unmarshal(data, &doc); err != nil {
@@ -466,7 +482,7 @@ func readNaming(data []byte, name string) (namingRead, []byte, error) {
 		return read, nil, fmt.Errorf("naming: parse %s: %w", name, err)
 	}
 	delete(doc, "deps")
-	said, err := json.Marshal(doc)
+	said, err := json.Marshal(namingSays(doc, data, name, keys))
 	if err != nil {
 		return read, nil, fmt.Errorf("naming: %s holds a value that is no JSON value: %w", name, err)
 	}
@@ -498,8 +514,9 @@ func skipped(rootDir, p string) bool {
 }
 
 // SchemaInputSet computes the static input set of the root's service
-// name.
-func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string) (SchemaSet, error) {
+// name. keysOf says which keys of the naming file a build of a service
+// of a kind reads; nil holds the whole file in every set.
+func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string, keysOf NamingKeysFunc) (SchemaSet, error) {
 	if i := sort.SearchStrings(root.Services, name); i == len(root.Services) || root.Services[i] != name {
 		return SchemaSet{}, fmt.Errorf("the commit holds no schema service %s under %s", name, path.Join(root.Dir, "services"))
 	}
@@ -527,7 +544,8 @@ func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string) (Schem
 			return SchemaSet{}, err
 		}
 	}
-	names, said, err := readNaming(data, namingFile)
+	keys, kinds := namingKeysOf(tree, root, name, keysOf)
+	names, said, err := readNaming(data, namingFile, keys)
 	if err != nil {
 		return SchemaSet{}, err
 	}
@@ -566,7 +584,7 @@ func SchemaInputSet(tree registry.TaskTree, root SchemaRoot, name string) (Schem
 		}
 	}
 
-	set := SchemaSet{}
+	set := SchemaSet{NamingKeys: keys, Kinds: kinds}
 	for service := range reached {
 		set.Services = append(set.Services, service)
 		for _, entry := range byService[service] {

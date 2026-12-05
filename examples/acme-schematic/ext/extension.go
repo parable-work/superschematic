@@ -76,6 +76,13 @@ type Extension struct{}
 // Name implements registry.Extension.
 func (Extension) Name() string { return Name }
 
+// NamingKeys implements registry.NamingReader: what acme registers reads
+// no key of the naming file but its own [extension.acme] table, which
+// every build reads (the describe command reads the file, and runs in no
+// build). So a schema input of shop-tasks holds the keys of the file a
+// build of a Tasks service reads, and no more (D203).
+func (Extension) NamingKeys() []string { return []string{} }
+
 // Register implements registry.Extension: one call per registration surface.
 func (Extension) Register(r *registry.Registry) error {
 	cfg, err := decodeConfig(r.ExtensionConfig(Name))

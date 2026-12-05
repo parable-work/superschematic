@@ -70,6 +70,16 @@ type KindSpec struct {
 	// of this kind, once per load, in every frontend. It reports through r;
 	// an error fails the load. nil means the kind adds no checks of its own.
 	Verify func(schema *ir.Schema, r VerifyReporter)
+
+	// NamingKeys are the top-level keys and tables of the naming file a
+	// build of a service of this kind reads beyond EveryBuildNamingKeys,
+	// with what it reads loading the services it reaches, through its own
+	// code: the kind's Verify and the core's generators, checks, sections
+	// and renderers that run for it. An extension's code that runs for the
+	// kind says what it reads itself (NamingReader). nil means a build may
+	// read any key, and a schema input of a service of the kind holds the
+	// whole file (Registry.NamingKeys, D203).
+	NamingKeys []string
 }
 
 // MayReference reports whether a schema of this kind may reference the
