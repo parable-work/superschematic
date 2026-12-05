@@ -1,7 +1,30 @@
 import { isToolAllowed, matchesToolPattern } from './providers/tool-pattern.js';
 import type { Authenticator, GrantReach, Principal } from './auth.js';
 import { covers } from './auth.js';
-import { activeGrants, grantAuthenticator, grantAuthenticatorAdmittingRuns, issueGrant, permissionsOf as rolePermissions, reachesOf, revokeGrant, rolesById, rolesByName } from './access.js';
+import { accessLogOf, activeGrants, grantAuthenticator, grantAuthenticatorAdmittingRuns, issueGrant, permissionsOf as rolePermissions, reachesOf, revokeGrant, rolesById, rolesByName } from './access.js';
+import {
+  DEFAULT_IFC_UNIVERSE,
+  FlowState,
+  IfcResolutionError,
+  PolicyRegistry,
+  ReaderSets,
+  checkSandboxIfcBoundary,
+  formatEgressError,
+  hardenNewRowForFlow,
+  isReaderSetEmpty,
+  publicLabel,
+  readerSetContains,
+  resolveRowLabel,
+  type ApproverCandidate,
+  type ClassificationPolicy,
+  type ConfidentialityLabel,
+  type DeclassificationMetadata,
+  type EgressError,
+  type FlowStateSnapshot,
+  type IfcMode,
+  type SourceRef,
+  type TableClassification,
+} from './ifc.js';
 import {
   ActionValidationError,
   DEFAULT_ACTION_TTL_SECONDS,
@@ -498,8 +521,8 @@ export interface AgentRunRequest {
   readonly subagentTimeout?: { readonly runIds: readonly string[]; readonly askedAt: string } | null;
 }
 
-/** The classes of operation an autonomy policy names (D158). */
-export type OperationClass = 'read' | 'internalWrite' | 'messageParty' | 'moneyMovement';
+/** The classes of operation an autonomy policy names (D158, #924). */
+export type OperationClass = 'read' | 'internalWrite' | 'messageParty' | 'moneyMovement' | 'externalEgress';
 
 /** The autonomy an agent has over an operation. */
 export type Autonomy = 'auto' | 'tell' | 'ask';
@@ -856,7 +879,52 @@ export interface AgentsOptions {
   }) => void;
   readonly now?: () => Date;
   readonly log?: Logger;
+  /** Optional information-flow control (IFC) configuration (#924). */
+  readonly ifc?: AgentsIfcOptions;
 }
+
+/** IFC configuration for createAgents (#924). */
+export interface AgentsIfcOptions {
+  /** Ordered @classificationPolicy definitions. */
+  readonly policies?: readonly ClassificationPolicy[];
+  /** Per-table @classification bindings keyed by table type name. */
+  readonly tables?: Readonly<Record<string, TableClassification>>;
+  /** Default enforcement mode when an agent definition's ifcMode is null; defaults to 'ask-declassify'. */
+  readonly defaultMode?: IfcMode;
+  /** Universe / tenant resolver for labels; defaults to run tenant or 'default'. */
+  readonly universe?: string | ((run: Readonly<Record<string, unknown>>) => string);
+  /** Custom fresh @teamMembers expander; defaults to querying the ORM's @teamMembers table fresh. */
+  readonly expandTeams?: (principalIds: readonly string[]) => Promise<readonly string[]>;
+  /** Supplies candidate human approvers (and their clearances) for declassification routing. */
+  readonly approverCandidates?: (
+    run: Readonly<Record<string, unknown>>,
+    flow: FlowStateSnapshot,
+  ) => Promise<readonly ApproverCandidate[]> | readonly ApproverCandidate[];
+  /** Resolves a deciding principal's clearances for verifying declassification approval authority. */
+  readonly principalClearances?: (
+    principal: Principal,
+  ) => Promise<Readonly<Record<string, number>>> | Readonly<Record<string, number>>;
+  /** Reports whether an agent definition is permitted to read confidential rows (used for SandboxSpec internet guard). */
+  readonly permitsConfidentialReads?: (definition: Readonly<Record<string, unknown>>) => boolean;
+}
+
+/** Outcome of an IFC egress check (#924). */
+export type IfcEgressOutcome =
+  | {
+      readonly allowed: true;
+      readonly mode: IfcMode;
+      readonly approval?: string;
+      readonly auditedError?: EgressError;
+    }
+  | {
+      readonly allowed: false;
+      readonly status: number;
+      readonly code: string;
+      readonly detail: string;
+      readonly error?: EgressError;
+      readonly approval?: string;
+      readonly declassification?: DeclassificationMetadata;
+    };
 
 /** What gate answers: run the call, or the refusal the call answers instead. */
 export type GateOutcome =
@@ -1022,6 +1090,54 @@ export interface Agents {
   prune(limit: number): Promise<number>;
   /** What createNotifier's agents option takes: a route's agent recipient enqueues a request. */
   readonly notifierAgents: { request(tx: any, input: AgentRunRequest): Promise<void> };
+  /** Reads the persisted IFC FlowState snapshot of a run (#924). */
+  flowStateOf(runId: string): Promise<FlowStateSnapshot>;
+  /** Monotonically observes an explicit confidentiality label on a run and persists AgentRun.ifcFlowState before returning (#924). */
+  observeRead(
+    principal: Principal,
+    label: ConfidentialityLabel,
+    source?: SourceRef,
+  ): Promise<FlowStateSnapshot>;
+  /** Resolves a row's @audience (+ fresh @teamMembers), @classification, and optional @decrypted reveal label, monotonically updates and persists AgentRun.ifcFlowState (#924). */
+  observeRow(
+    principal: Principal,
+    table: string,
+    row: Readonly<Record<string, unknown>>,
+    options?: {
+      readonly ownerField?: string;
+      readonly keyField?: string;
+      readonly field?: string;
+      readonly kind?: string;
+      readonly revealAuthorizedPrincipals?: readonly string[];
+    },
+  ): Promise<FlowStateSnapshot>;
+  /** Checks egress against a run's persisted FlowState, enforcing enforce / ask-declassify / audit-only modes (#924). */
+  checkEgress(
+    principal: Principal,
+    input: {
+      readonly operation: string;
+      readonly operationClass?: OperationClass;
+      readonly params: Readonly<Record<string, unknown>>;
+      readonly destination?: ConfidentialityLabel;
+      readonly destinationRow?: {
+        readonly table: string;
+        readonly row: Readonly<Record<string, unknown>>;
+        readonly ownerField?: string;
+      };
+      readonly summary?: string;
+    },
+  ): Promise<IfcEgressOutcome>;
+  /** Hardens a new @audience / @classification row created by a tainted run so its label is at least as restrictive as FlowState (#924). */
+  prepareNewRow(
+    principal: Principal,
+    table: string,
+    values: Readonly<Record<string, unknown>>,
+    options?: {
+      readonly hasAudience?: boolean;
+      readonly ownerField?: string;
+      readonly autoRestrict?: boolean;
+    },
+  ): Promise<{ readonly values: Record<string, unknown>; readonly egress: IfcEgressOutcome }>;
 }
 
 /** Thrown for a refused administrative call or request. */
@@ -1047,6 +1163,7 @@ export const AGENT_PERMISSIONS = {
   pause: 'agents.pause',
   approve: 'agents.approve',
   steer: 'agents.steer',
+  ifcAdmin: 'agents.ifcAdmin',
 } as const;
 
 /** How long a transcript is kept after its run ends, in days. */
@@ -2081,6 +2198,106 @@ export function createAgents(options: AgentsOptions): Agents {
     });
   };
 
+  // ---- information-flow control (IFC, #924) ----
+
+  const ifcPolicies = options.ifc?.policies?.length ? new PolicyRegistry(options.ifc.policies) : undefined;
+  const ifcTables = options.ifc?.tables ?? {};
+
+  const ifcUniverseOf = (run: Values): string => {
+    const configured = options.ifc?.universe;
+    if (typeof configured === 'function') return configured(run);
+    if (typeof configured === 'string' && configured.length > 0) return configured;
+    if (typeof run.tenantId === 'string' && run.tenantId.length > 0) return run.tenantId;
+    return DEFAULT_IFC_UNIVERSE;
+  };
+
+  const ifcModeOf = (definition: Values | null | undefined): IfcMode => {
+    const raw = definition?.ifcMode;
+    if (raw === 'enforce' || raw === 'ask-declassify' || raw === 'audit-only') return raw;
+    return options.ifc?.defaultMode ?? 'ask-declassify';
+  };
+
+  const logIfcAccess = async (
+    kind: 'ifcEgressBlock' | 'ifcDeclassify' | 'ifcAudit',
+    run: Values,
+    operation: string,
+    targetType?: string,
+    targetId?: string,
+  ): Promise<void> => {
+    const accessLog = accessLogOf(orm);
+    if (!accessLog) return;
+    await accessLog
+      .record({
+        kind,
+        principal: String(run.id),
+        principalKind: 'agent',
+        ...(run.actingFor ? { actingFor: String(run.actingFor) } : {}),
+        operation,
+        ...(targetType ? { targetType } : {}),
+        ...(targetId ? { targetId } : {}),
+      })
+      .catch(() => undefined);
+  };
+
+  const flowStateOf: Agents['flowStateOf'] = async runId => {
+    const run = await runs().findOne({ id: { eq: runId } });
+    if (!run) throw new AgentsError(404, 'not_found', 'no such run');
+    return FlowState.fromSnapshot(run.ifcFlowState ?? null).toSnapshot();
+  };
+
+  const observeRead: Agents['observeRead'] = async (principal, label, source) => {
+    const run = await runOf(principal);
+    const runId = String(run.id);
+    return orm.transaction(async (tx: any) => {
+      const current = (await runs(tx).findOne({ id: { eq: runId } })) ?? run;
+      const flow = FlowState.fromSnapshot(current.ifcFlowState ?? null);
+      const err = flow.observe(label, source);
+      if (err) {
+        await runs(tx).updateOne(runId, { ifcEgressBlocks: Number(current.ifcEgressBlocks ?? 0) + 1 });
+        await logIfcAccess('ifcEgressBlock', current, 'ifc.observe', source?.table, source?.key);
+        throw new AgentsError(403, err.code, formatEgressError(err), { error: err });
+      }
+      const snapshot = flow.toSnapshot();
+      await runs(tx).updateOne(runId, { ifcFlowState: snapshot });
+      return snapshot;
+    });
+  };
+
+  const observeRow: Agents['observeRow'] = async (principal, table, row, obsOptions = {}) => {
+    const run = await runOf(principal);
+    const universe = ifcUniverseOf(run);
+    const classification = ifcTables[table];
+    let label: ConfidentialityLabel;
+    try {
+      label = await resolveRowLabel(row, {
+        universe,
+        ...(classification ? { classification } : {}),
+        ...(ifcPolicies ? { policies: ifcPolicies } : {}),
+        ...(obsOptions.ownerField ? { ownerField: obsOptions.ownerField } : {}),
+        orm,
+        ...(options.ifc?.expandTeams ? { expandTeams: options.ifc.expandTeams } : {}),
+        ...(obsOptions.revealAuthorizedPrincipals ? { revealAuthorizedPrincipals: obsOptions.revealAuthorizedPrincipals } : {}),
+      });
+    } catch (err) {
+      if (err instanceof IfcResolutionError) {
+        throw new AgentsError(403, err.code, err.message);
+      }
+      throw err;
+    }
+    const keyField = obsOptions.keyField ?? 'id';
+    const keyVal = row[keyField];
+    const source: SourceRef | undefined =
+      keyVal !== undefined && keyVal !== null
+        ? {
+            table,
+            key: String(keyVal),
+            ...(obsOptions.field ? { field: obsOptions.field } : {}),
+            kind: obsOptions.kind ?? (obsOptions.revealAuthorizedPrincipals ? 'reveal' : 'row'),
+          }
+        : undefined;
+    return observeRead(principal, label, source);
+  };
+
   // ---- definitions, controls and budgets ----
 
   const findDefinition = async (agent: string): Promise<Values | null> => {
@@ -2812,6 +3029,18 @@ export function createAgents(options: AgentsOptions): Agents {
     const profile = profileOf(definition);
     const size = sizeOf(definition);
     const enableInternet = enableInternetOf(definition);
+    const ifcBoundary = checkSandboxIfcBoundary(definition, enableInternet, {
+      ...(ifcPolicies ? { policies: ifcPolicies } : {}),
+      ...(options.ifc?.permitsConfidentialReads ? { permitsConfidentialReads: options.ifc.permitsConfidentialReads(definition) } : {}),
+    });
+    if (!ifcBoundary.allowed) {
+      for (const id of grants) await revokeGrant(orm, id, now());
+      return finish(runId, 'refused', ifcBoundary.reason ?? 'enableInternet refused by IFC sandbox boundary');
+    }
+    if (ifcBoundary.auditedOptIn) {
+      await logIfcAccess('ifcAudit', run, 'sandbox.enableInternet', runsDef.name, runId);
+      await append(orm, runId, [{ kind: 'note', content: `IFC audit: ${ifcBoundary.reason}` }]);
+    }
     const bashEnabled = hasBashCapability(definition);
     const hasOutOfProcessBroker = Boolean(options.credentialBroker || (options.credentialSlot && options.providers));
     const staticCredList = ((definition.credentials as unknown[] | null) ?? []).map(c => (typeof c === 'string' ? { ref: c } : c));
@@ -3490,6 +3719,7 @@ export function createAgents(options: AgentsOptions): Agents {
       readonly actionUrl?: string;
       readonly hashOverride?: string;
       readonly skipEmit?: boolean;
+      readonly ifcDeclassification?: DeclassificationMetadata;
     }
   ): Promise<Values> => {
     const approvals = repo(self(orm), parts.approvals);
@@ -3523,9 +3753,12 @@ export function createAgents(options: AgentsOptions): Agents {
         permission,
         state: 'pending',
         expiresAt,
+        ...(extra?.ifcDeclassification ? { ifcDeclassification: extra.ifcDeclassification } : {}),
       });
       await runs(tx).updateOne(run.id, { approvals: Number(run.approvals ?? 0) + 1 });
-      if (!extra?.skipEmit && !needsAutoAction) {
+      const declassify = extra?.ifcDeclassification;
+      const mayNotify = !declassify || declassify.eligibleApprovers.length > 0;
+      if (!extra?.skipEmit && !needsAutoAction && mayNotify) {
         const emitted = await emitCoordinatorEvent(tx, run, {
           kind: 'needs_approval',
           approvalId: String(row.id),
@@ -3539,7 +3772,18 @@ export function createAgents(options: AgentsOptions): Agents {
           expiresAt: expiresAt.toISOString(),
         });
         if (!emitted) {
-          await raise(tx, (approvals.def as { name: string }).name, String(row.id), 'approval.requested', { operation, summary }, 'urgent');
+          await raise(
+            tx,
+            (approvals.def as { name: string }).name,
+            String(row.id),
+            'approval.requested',
+            {
+              operation,
+              summary,
+              ...(declassify ? { eligibleApprovers: declassify.eligibleApprovers, ifcDeclassification: true } : {}),
+            },
+            'urgent',
+          );
         }
       }
       return row;
@@ -3629,6 +3873,166 @@ export function createAgents(options: AgentsOptions): Agents {
     return { run: false, status: 428, code: 'approval_required', detail: `${operation} runs once someone holding ${approval.permission} approves it: approval ${approval.id}`, approval: String(approval.id) };
   };
 
+  const checkEgress: Agents['checkEgress'] = async (principal, input) => {
+    const run = await runOf(principal);
+    const runId = String(run.id);
+    const definition = await defs().findOne({ id: { eq: run.agent } });
+    const mode = ifcModeOf(definition);
+    const flow = FlowState.fromSnapshot(run.ifcFlowState ?? null);
+    const universe = ifcUniverseOf(run);
+
+    let destLabel: ConfidentialityLabel;
+    if (input.destination) {
+      destLabel = input.destination;
+    } else if (input.destinationRow) {
+      const cls = ifcTables[input.destinationRow.table];
+      try {
+        destLabel = await resolveRowLabel(input.destinationRow.row, {
+          universe,
+          ...(cls ? { classification: cls } : {}),
+          ...(ifcPolicies ? { policies: ifcPolicies } : {}),
+          ...(input.destinationRow.ownerField ? { ownerField: input.destinationRow.ownerField } : {}),
+          orm,
+          ...(options.ifc?.expandTeams ? { expandTeams: options.ifc.expandTeams } : {}),
+        });
+      } catch (err) {
+        if (err instanceof IfcResolutionError) {
+          return { allowed: false, status: 403, code: err.code, detail: err.message };
+        }
+        throw err;
+      }
+    } else {
+      // External destinations (message_party, externalEgress, webhooks) are ReaderSet::Everyone / level none.
+      destLabel = publicLabel(universe);
+    }
+
+    const err = flow.checkEgress(destLabel, ifcPolicies);
+    if (!err) {
+      return { allowed: true, mode };
+    }
+
+    const detail = formatEgressError(err);
+    if (mode === 'audit-only') {
+      await logIfcAccess('ifcAudit', run, input.operation, input.destinationRow?.table);
+      await append(orm, runId, [{ kind: 'note', content: `IFC audit-only (${input.operation}): ${detail}` }]);
+      return { allowed: true, mode, auditedError: err };
+    }
+
+    if (mode === 'enforce') {
+      await runs().updateOne(runId, { ifcEgressBlocks: Number(run.ifcEgressBlocks ?? 0) + 1 });
+      await logIfcAccess('ifcEgressBlock', run, input.operation, input.destinationRow?.table);
+      return { allowed: false, status: 403, code: err.code, detail, error: err };
+    }
+
+    // ask-declassify: hold exact payload behind a SHA-256 parameter-bound AgentApproval
+    // routed strictly to principals inside the observed ReaderSet AND holding required clearances.
+    const approvals = repo(self(orm), parts.approvals);
+    const opName = `ifc.declassify:${input.operation}`;
+    const cls: OperationClass = input.operationClass ?? 'externalEgress';
+    const hash = paramsHash(opName, input.params);
+    const open = (
+      await approvals.findMany(
+        { run: { eq: runId }, operation: { eq: opName }, state: { in: ['pending', 'approved'] } },
+        { limit: 100, count: false },
+      )
+    ).rows;
+    const live = open.filter(a => !a.expiresAt || new Date(a.expiresAt).getTime() > now().getTime());
+    for (const other of live.filter(a => a.paramsHash !== hash)) {
+      await approvals.updateOne(other.id, { state: 'superseded' });
+    }
+    const same = live.find(a => a.paramsHash === hash);
+    if (same?.state === 'approved') {
+      await approvals.updateOne(same.id, { state: 'used', usedAt: now() });
+      await runs().updateOne(runId, { ifcDeclassifications: Number(run.ifcDeclassifications ?? 0) + 1 });
+      if (run.status === 'waiting') await moveRun(orm, runId, 'running');
+      await logIfcAccess('ifcDeclassify', run, input.operation, input.destinationRow?.table);
+      return { allowed: true, mode, approval: String(same.id) };
+    }
+    const denied = (
+      await approvals.findMany(
+        { run: { eq: runId }, operation: { eq: opName }, paramsHash: { eq: hash }, state: { eq: 'denied' } },
+        { limit: 1, count: false },
+      )
+    ).rows[0];
+    if (denied) {
+      return {
+        allowed: false,
+        status: 403,
+        code: 'approval_denied',
+        detail: `${input.operation} declassification was denied`,
+        error: err,
+        approval: String(denied.id),
+      };
+    }
+
+    const flowSnapshot = flow.toSnapshot();
+    const candidates: readonly ApproverCandidate[] = options.ifc?.approverCandidates
+      ? await options.ifc.approverCandidates(run, flowSnapshot)
+      : flow.readers.kind === 'only'
+        ? flow.readers.principals.map(p => ({ principal: p }))
+        : [];
+    const eligibleApprovers = flow.eligibleApprovers(candidates);
+    const declassification: DeclassificationMetadata = {
+      observedSources: flowSnapshot.sources,
+      requiredReaders: flowSnapshot.readers,
+      requiredClearances: flowSnapshot.clearances,
+      eligibleApprovers,
+      error: err,
+    };
+
+    const permission = isReaderSetEmpty(flow.readers) ? AGENT_PERMISSIONS.ifcAdmin : AGENT_PERMISSIONS.approve;
+    const approval =
+      same ??
+      (await askApproval(
+        run,
+        opName,
+        cls,
+        input.params,
+        permission,
+        input.summary ?? `${run.agentName} asks to declassify ${input.operation}: ${detail}`,
+        { hashOverride: hash, ifcDeclassification: declassification },
+      ));
+    await logIfcAccess('ifcDeclassify', run, input.operation, input.destinationRow?.table);
+    if (run.status === 'running') await moveRun(orm, runId, 'waiting');
+    return {
+      allowed: false,
+      status: 428,
+      code: 'approval_required',
+      detail: `${input.operation} requires IFC declassification approval ${approval.id}: ${detail}`,
+      error: err,
+      approval: String(approval.id),
+      declassification,
+    };
+  };
+
+  const prepareNewRow: Agents['prepareNewRow'] = async (principal, table, values, prepOptions = {}) => {
+    const run = await runOf(principal);
+    const flow = FlowState.fromSnapshot(run.ifcFlowState ?? null);
+    const universe = ifcUniverseOf(run);
+    const cls = ifcTables[table];
+    const hardened = await hardenNewRowForFlow(flow, values, {
+      universe,
+      ...(prepOptions.hasAudience !== undefined ? { hasAudience: prepOptions.hasAudience } : {}),
+      ...(prepOptions.ownerField ? { ownerField: prepOptions.ownerField } : {}),
+      ...(cls ? { classification: cls } : {}),
+      ...(ifcPolicies ? { policies: ifcPolicies } : {}),
+      ...(prepOptions.autoRestrict !== undefined ? { autoRestrict: prepOptions.autoRestrict } : {}),
+      orm,
+      ...(options.ifc?.expandTeams ? { expandTeams: options.ifc.expandTeams } : {}),
+    });
+    const egress = await checkEgress(principal, {
+      operation: `${table}.createOne`,
+      operationClass: 'internalWrite',
+      params: { table, values: hardened.values },
+      destinationRow: {
+        table,
+        row: hardened.values,
+        ...(prepOptions.ownerField ? { ownerField: prepOptions.ownerField } : {}),
+      },
+    });
+    return { values: hardened.values, egress };
+  };
+
   const decide = async (
     principal: Principal,
     id: string,
@@ -3641,6 +4045,50 @@ export function createAgents(options: AgentsOptions): Agents {
     if (!approval) throw new AgentsError(404, 'not_found', 'no such approval');
     if (!principal.permissions.some(p => covers(p, String(approval.permission)))) throw new AgentsError(403, 'forbidden', `approving needs ${approval.permission}`);
     if (principal.kind === 'agent') throw new AgentsError(403, 'forbidden', 'an agent run may not decide an approval');
+    if (approval.ifcDeclassification) {
+      const meta = (
+        typeof approval.ifcDeclassification === 'string'
+          ? JSON.parse(approval.ifcDeclassification)
+          : approval.ifcDeclassification
+      ) as DeclassificationMetadata;
+      const isIfcAdmin = principal.permissions.some(p => covers(p, AGENT_PERMISSIONS.ifcAdmin));
+      if (isReaderSetEmpty(meta.requiredReaders)) {
+        if (!isIfcAdmin) {
+          throw new AgentsError(
+            403,
+            'forbidden',
+            `empty reader-set intersection declassification requires ${AGENT_PERMISSIONS.ifcAdmin}`,
+          );
+        }
+      } else {
+        if (!readerSetContains(meta.requiredReaders, principal.subject)) {
+          throw new AgentsError(
+            403,
+            'forbidden',
+            `principal ${principal.subject} is not inside the observed IFC reader set for this declassification`,
+          );
+        }
+        if (meta.eligibleApprovers.length > 0 && !meta.eligibleApprovers.includes(principal.subject) && !isIfcAdmin) {
+          throw new AgentsError(
+            403,
+            'forbidden',
+            `principal ${principal.subject} is not an eligible approver for this IFC declassification`,
+          );
+        }
+        if (options.ifc?.principalClearances && Object.keys(meta.requiredClearances ?? {}).length > 0) {
+          const heldClearances = await options.ifc.principalClearances(principal);
+          for (const [policy, reqIdx] of Object.entries(meta.requiredClearances)) {
+            if ((heldClearances[policy] ?? 0) < reqIdx) {
+              throw new AgentsError(
+                403,
+                'forbidden',
+                `principal ${principal.subject} lacks clearance on policy "${policy}" (required index ${reqIdx})`,
+              );
+            }
+          }
+        }
+      }
+    }
     if (approval.state !== 'pending') throw new AgentsError(409, 'not_pending', `the approval is ${approval.state}`);
     const decidedAt = now();
     await approvals.updateOne(id, { state, decidedBy: principal.subject, decidedVia: decideOptions.via ?? 'api', decidedAt });
@@ -4347,6 +4795,20 @@ export function createAgents(options: AgentsOptions): Agents {
         eager: true,
         tool: { name, description: tool.description, inputSchema: tool.inputSchema, ...(tool.untrusted ? { _meta: { untrusted: true } } : {}) },
         call: async args => {
+          if (tool.class === 'externalEgress' || tool.class === 'messageParty') {
+            const egress = await checkEgress(principal, {
+              operation: name,
+              operationClass: tool.class,
+              params: args,
+            });
+            if (!egress.allowed) {
+              await record(name, args, egress.code, {}, egress.approval);
+              return problem(egress.status, egress.code, egress.detail, {
+                ...(egress.approval ? { approval: egress.approval } : {}),
+                ...(egress.declassification ? { declassification: egress.declassification } : {}),
+              });
+            }
+          }
           const gated = await gate(principal, name, args, { class: tool.class, ...(tool.mode ? { mode: tool.mode } : {}) });
           if (!gated.run) {
             await record(name, args, gated.code, {}, gated.approval);
@@ -4513,6 +4975,18 @@ export function createAgents(options: AgentsOptions): Agents {
           const isGroup = typeof args.isGroup === 'boolean' ? args.isGroup : Boolean(runInput.isGroup);
           // The send's own approval hook is this run's policy (sendApproval), so the call is not gated twice.
           const subject = typeof args.subject === 'string' ? { subject: args.subject } : {};
+          const ifcEgress = await checkEgress(principal, {
+            operation: 'message_party',
+            operationClass: 'messageParty',
+            params: { party, channel: String(args.channel), ...subject, body: String(args.body) },
+          });
+          if (!ifcEgress.allowed) {
+            await record('message_party', args, ifcEgress.code, {}, ifcEgress.approval);
+            return problem(ifcEgress.status, ifcEgress.code, ifcEgress.detail, {
+              ...(ifcEgress.approval ? { approval: ifcEgress.approval } : {}),
+              ...(ifcEgress.declassification ? { declassification: ifcEgress.declassification } : {}),
+            });
+          }
           const sent = await withCaller(principal, () =>
             inbound.send({
               as: principal,
@@ -4915,6 +5389,21 @@ export function createAgents(options: AgentsOptions): Agents {
             return problem(403, 'forbidden', 'a run asks only in the thread of one of its target rows');
           }
           // Posting in a thread is an internal write: an entered sender's run asks first (D183).
+          const member = tableMember(row.table);
+          const targetRow = member ? await (sys(orm)[member] as RepositoryShape | undefined)?.findOne({ id: { eq: row.key } }).catch(() => null) : null;
+          const ifcEgress = await checkEgress(principal, {
+            operation: 'ask_principal',
+            operationClass: 'internalWrite',
+            params: { table: row.table, key: row.key, question: String(args.question), ...(typeof args.principal === 'string' ? { principal: args.principal } : {}) },
+            ...(targetRow ? { destinationRow: { table: row.table, row: targetRow } } : {}),
+          });
+          if (!ifcEgress.allowed) {
+            await record('ask_principal', args, ifcEgress.code, {}, ifcEgress.approval);
+            return problem(ifcEgress.status, ifcEgress.code, ifcEgress.detail, {
+              ...(ifcEgress.approval ? { approval: ifcEgress.approval } : {}),
+              ...(ifcEgress.declassification ? { declassification: ifcEgress.declassification } : {}),
+            });
+          }
           const gated = await gate(principal, 'ask_principal', args, { class: 'internalWrite' });
           if (!gated.run) {
             await record('ask_principal', args, gated.code, {}, gated.approval);
@@ -9039,7 +9528,25 @@ export function createAgents(options: AgentsOptions): Agents {
         code: 'plane_escalation_forbidden',
       };
     }
-    const gated = await gate(principal, tool.name, args, { class: tool.autonomy?.class ?? 'internalWrite', ...(tool.autonomy?.mode ? { mode: tool.autonomy.mode } : {}) });
+    const toolClass = tool.autonomy?.class ?? 'internalWrite';
+    if (toolClass === 'externalEgress' || toolClass === 'messageParty') {
+      const egress = await checkEgress(principal, {
+        operation: tool.name,
+        operationClass: toolClass,
+        params: args,
+      });
+      if (!egress.allowed) {
+        return {
+          type: 'about:blank',
+          title: egress.code,
+          status: egress.status,
+          detail: egress.detail,
+          code: egress.code,
+          ...(egress.approval ? { approval: egress.approval } : {}),
+        };
+      }
+    }
+    const gated = await gate(principal, tool.name, args, { class: toolClass, ...(tool.autonomy?.mode ? { mode: tool.autonomy.mode } : {}) });
     if (gated.run) return undefined;
     return { type: 'about:blank', title: gated.code, status: gated.status, detail: gated.detail, code: gated.code, ...(gated.approval ? { approval: gated.approval } : {}) };
   };
@@ -9092,5 +9599,10 @@ export function createAgents(options: AgentsOptions): Agents {
         await request(tx, input);
       },
     },
+    flowStateOf,
+    observeRead,
+    observeRow,
+    checkEgress,
+    prepareNewRow,
   };
 }

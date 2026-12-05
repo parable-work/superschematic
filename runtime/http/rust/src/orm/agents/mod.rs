@@ -80,6 +80,8 @@ pub mod actions;
 pub use crate::agent_activity as activity;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod dispatcher;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod ifc;
 pub mod lifecycle;
 pub mod memory;
 pub mod plane;
@@ -116,6 +118,12 @@ pub use dispatcher::{
     AgentToolContext, AgentToolRun, Agents, AgentsError, AskDeadline, AskThread, Clock, FollowUp,
     GateOutcome, McpBridge, OnReturn, PendingToolCall, PrincipalRef, RunAuthenticator,
     RunCheckpoint, SandboxExtra, SandboxSpecOf, SteeringMessage, TranscriptEntry, TranscriptStore,
+};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use ifc::{
+    ApproverCandidatesFn, CheckEgressInput, EgressOutcome, ExpandTeamsFn, IfcAccessLogEntry,
+    IfcAccessLogFn, IfcConfig, ObserveRowOptions, PermitsConfidentialReadsFn, PrepareNewRowOptions,
+    PrincipalClearancesFn, UniverseResolverFn,
 };
 #[cfg(any(feature = "server", feature = "postgres", feature = "sqlite"))]
 pub use lifecycle::call_lifecycle_hooks;
@@ -173,6 +181,8 @@ pub enum OperationClass {
     MessageParty,
     /// A movement of money, which is ask whatever a row says.
     MoneyMovement,
+    /// Outbound egress to an external system (#924).
+    ExternalEgress,
 }
 
 impl OperationClass {
@@ -183,6 +193,7 @@ impl OperationClass {
             OperationClass::InternalWrite => "internalWrite",
             OperationClass::MessageParty => "messageParty",
             OperationClass::MoneyMovement => "moneyMovement",
+            OperationClass::ExternalEgress => "externalEgress",
         }
     }
 
@@ -193,6 +204,7 @@ impl OperationClass {
             "internalWrite" => Some(OperationClass::InternalWrite),
             "messageParty" => Some(OperationClass::MessageParty),
             "moneyMovement" => Some(OperationClass::MoneyMovement),
+            "externalEgress" => Some(OperationClass::ExternalEgress),
             _ => None,
         }
     }
@@ -267,17 +279,21 @@ pub mod permissions {
     pub const APPROVE: &str = "agents.approve";
     /// Steering an active agent run mid-flight.
     pub const STEER: &str = "agents.steer";
+    /// Deciding empty-reader-set IFC declassifications (#924).
+    pub const IFC_ADMIN: &str = "agents.ifcAdmin";
 }
 
 /// How long a transcript is kept after its run ends, in days.
 pub const DEFAULT_TRANSCRIPT_RETENTION_DAYS: u64 = 30;
 
 /// The default autonomy of a class: a read and an internal write run; a
-/// message to a party and a money movement ask.
+/// message to a party, a money movement and external egress ask.
 pub fn default_autonomy(class: OperationClass) -> Autonomy {
     match class {
         OperationClass::Read | OperationClass::InternalWrite => Autonomy::Auto,
-        OperationClass::MessageParty | OperationClass::MoneyMovement => Autonomy::Ask,
+        OperationClass::MessageParty
+        | OperationClass::MoneyMovement
+        | OperationClass::ExternalEgress => Autonomy::Ask,
     }
 }
 

@@ -18,6 +18,8 @@ func init() {
 	symbolPackages["erasureRoot"] = "@superschematic/db"
 	symbolPackages["erasure"] = "@superschematic/db"
 	symbolPackages["erasureOperations"] = "@superschematic/api"
+	symbolPackages["classificationPolicy"] = "@superschematic/db"
+	symbolPackages["classification"] = "@superschematic/db"
 }
 
 // emitTableFeatureDecorators writes the declarations of a DB class that
@@ -53,6 +55,9 @@ func (e *emitter) emitTableFeatureDecorators(def *ir.TypeDef) {
 	}
 	if audience := def.Audience; audience != nil {
 		e.decorator("audience", def.Name, e.audienceArgs(audience))
+	}
+	if cls := def.Classification; cls != nil {
+		e.decorator("classification", def.Name, e.classificationArgs(cls))
 	}
 	if def.AccessGrants != nil {
 		e.decorator("accessGrants", "", "")
@@ -331,6 +336,24 @@ func (e *emitter) audienceArgs(audience *ir.AudienceDef) string {
 		parts = append(parts, "queue: "+e.classValue(audience.Queue))
 	}
 	return optionalObject(parts)
+}
+
+// classificationArgs renders @classification's options (#924).
+func (e *emitter) classificationArgs(cls *ir.ClassificationDef) string {
+	parts := []string{"policy: " + e.classValue(cls.Policy)}
+	if cls.Field != "" {
+		parts = append(parts, "field: "+quote(cls.Field))
+	}
+	if cls.Level != "" {
+		parts = append(parts, "level: "+quote(cls.Level))
+	}
+	if cls.Monotonic {
+		parts = append(parts, "monotonic: true")
+	}
+	if cls.OverridePermission != "" {
+		parts = append(parts, "overridePermission: "+quote(cls.OverridePermission))
+	}
+	return objectLiteral(parts)
 }
 
 // tableFeatureClassRefs returns the classes def's feature declarations

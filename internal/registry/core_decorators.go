@@ -209,6 +209,10 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	// (core_agents.go, D158).
 	specs = append(specs, agentDecorators()...)
 
+	// Information-flow control classification policies and table labels
+	// (core_ifc.go, #924).
+	specs = append(specs, ifcDecorators()...)
+
 	// The tables whose rows are parties, the conversations' tables and the
 	// queue of run requests (core_parties.go, D157).
 	specs = append(specs, partyDecorators()...)

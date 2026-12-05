@@ -233,10 +233,11 @@ export function mcp(_config: MCPConfig | OperationSetMCPConfig): ClassDecorator 
 }
 
 /**
- * The class a policy row may name an operation by (D158): it reads, writes
- * the app's rows, messages a party, or moves money.
+ * The class a policy row may name an operation by (D158, #924): it reads,
+ * writes the app's rows, messages a party, moves money, or crosses an
+ * external egress trust boundary.
  */
-export type AutonomyClass = "read" | "internalWrite" | "messageParty" | "moneyMovement";
+export type AutonomyClass = "read" | "internalWrite" | "messageParty" | "moneyMovement" | "externalEgress";
 
 /** The autonomy an agent has over an operation (D158). */
 export type AutonomyMode = "auto" | "tell" | "ask";

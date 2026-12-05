@@ -901,7 +901,7 @@ export interface McpRouteTool extends McpTool {
    * What the operation is to an agent's autonomy policy (D158), its
    * @autonomy: its class, and its mode when no policy row names it.
    */
-  readonly autonomy?: { readonly class: 'read' | 'internalWrite' | 'messageParty' | 'moneyMovement'; readonly mode?: 'auto' | 'tell' | 'ask' };
+  readonly autonomy?: { readonly class: 'read' | 'internalWrite' | 'messageParty' | 'moneyMovement' | 'externalEgress'; readonly mode?: 'auto' | 'tell' | 'ask' };
 }
 
 /**

@@ -112,6 +112,11 @@ export interface RulesCore {
    * behavior.
    */
   declare(declarations: readonly BehaviorDeclaration[]): string[];
+  /**
+   * Evaluates an information-flow control (IFC) lattice/egress command (#924)
+   * through the compiled Rust core.
+   */
+  ifc(command: Record<string, unknown>): Record<string, unknown>;
 }
 
 /**
@@ -160,12 +165,13 @@ interface Exports {
   rules_check: Export;
   rules_expand: Export;
   rules_declare: Export;
+  rules_ifc: Export;
 }
 
-const EXPORTS = ['memory', 'rules_alloc', 'rules_dealloc', 'rules_free', 'rules_run', 'rules_declarations', 'rules_check', 'rules_expand', 'rules_declare'] as const;
+const EXPORTS = ['memory', 'rules_alloc', 'rules_dealloc', 'rules_free', 'rules_run', 'rules_declarations', 'rules_check', 'rules_expand', 'rules_declare', 'rules_ifc'] as const;
 
 /** An operation of the C ABI (runtime/engine/rust/rules-wasm/src/ffi.rs). */
-type Operation = 'run' | 'declarations' | 'check' | 'expand' | 'declare';
+type Operation = 'run' | 'declarations' | 'check' | 'expand' | 'declare' | 'ifc';
 
 // The return codes of the C ABI.
 const RULES_OK = 0;
@@ -281,6 +287,10 @@ class Core implements RulesCore {
     return declared;
   }
 
+  ifc(command: Record<string, unknown>): Record<string, unknown> {
+    return this.#typed('ifc', command) as Record<string, unknown>;
+  }
+
   #typed(operation: Operation, input: unknown): unknown {
     return this.#parse(this.#run(operation, this.#stringify(input)));
   }
@@ -322,6 +332,7 @@ class Core implements RulesCore {
       check: core.rules_check,
       expand: core.rules_expand,
       declare: core.rules_declare,
+      ifc: core.rules_ifc,
     };
     const call = calls[operation];
     const inPtr = core.rules_alloc(bytes.length);

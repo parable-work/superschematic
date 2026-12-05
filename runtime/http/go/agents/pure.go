@@ -17,10 +17,11 @@ import (
 
 // The classes of operation an autonomy policy names (D158).
 const (
-	Read          = "read"
-	InternalWrite = "internalWrite"
-	MessageParty  = "messageParty"
-	MoneyMovement = "moneyMovement"
+	Read           = "read"
+	InternalWrite  = "internalWrite"
+	MessageParty   = "messageParty"
+	MoneyMovement  = "moneyMovement"
+	ExternalEgress = "externalEgress"
 )
 
 // The autonomy an agent has over an operation.

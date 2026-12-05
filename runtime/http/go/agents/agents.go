@@ -79,6 +79,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"github.com/parable-work/superschematic/runtime/http/go/ifc"
 	"github.com/parable-work/superschematic/runtime/http/go/inbound"
 	"github.com/parable-work/superschematic/runtime/http/go/notify"
 	"github.com/parable-work/superschematic/runtime/http/go/providers"
@@ -111,6 +112,7 @@ const (
 	PermissionPause       = "agents.pause"
 	PermissionApprove     = "agents.approve"
 	PermissionSteer       = "agents.steer"
+	PermissionIFCAdmin    = "agents.ifcAdmin"
 )
 
 // PendingToolCall is a tool call paused at an approval or ephemeral action boundary.
@@ -370,6 +372,8 @@ type Options struct {
 	Activity *ActivityOptions
 	// OnSilentTurn is called when a turn finishes silently with minimal tokens (#941).
 	OnSilentTurn func(SilentTurnWarning)
+	// IFC configures information-flow control lattices and egress enforcement (#924).
+	IFC *IFCOptions
 	// Now is the clock; time.Now unless set.
 	Now func() time.Time
 	// Logger logs what the dispatcher skips; a no-op unless set.
@@ -395,6 +399,7 @@ type Agents struct {
 	actionStore   ActionStore
 	actionSecrets EphemeralSecretStore
 	memoryStore   MemoryStore
+	ifcPolicies   *ifc.PolicyRegistry
 
 	mu       sync.RWMutex
 	notifier *notify.Notifier
@@ -459,6 +464,13 @@ func New(host orchestration.Host, opts Options) (*Agents, error) {
 		a.memoryStore = opts.Memory.Store
 	} else if memPart, ok := defs.PartOf("memory"); ok {
 		a.memoryStore = NewORMAgentMemoryStore(host, orchestration.Table{Part: memPart}, opts.Now)
+	}
+	if opts.IFC != nil && len(opts.IFC.Policies) > 0 {
+		reg, err := ifc.NewPolicyRegistry(opts.IFC.Policies...)
+		if err != nil {
+			return nil, fmt.Errorf("agents: invalid IFC policies: %w", err)
+		}
+		a.ifcPolicies = reg
 	}
 	endpoint := strings.TrimRight(opts.Endpoint, "/")
 	if endpoint == "" {
@@ -1692,6 +1704,28 @@ func (a *Agents) startInstance(ctx context.Context, run, definition orchestratio
 	enableInternet := providers.DefaultInternetForProfile(profile)
 	if v, ok := limits["enableInternet"].(bool); ok {
 		enableInternet = v
+	}
+	var maxClearance map[string]any
+	if mc := definition.Object("ifcMaxClearance"); len(mc) > 0 {
+		maxClearance = mc
+	}
+	permitsConfidential := false
+	if a.opts.IFC != nil && a.opts.IFC.PermitsConfidentialReads != nil {
+		permitsConfidential = a.opts.IFC.PermitsConfidentialReads(definition)
+	}
+	allowUntrustedInternet := definition.Bool("allowUntrustedInternetWithConfidentialReads")
+	if !allowUntrustedInternet {
+		if v, ok := limits["allowUntrustedInternetWithConfidentialReads"].(bool); ok && v {
+			allowUntrustedInternet = true
+		}
+	}
+	boundary := ifc.CheckSandboxBoundary(maxClearance, permitsConfidential, enableInternet, allowUntrustedInternet, a.ifcPolicies)
+	if !boundary.Allowed {
+		return providers.SandboxInstance{}, "", refuse(403, "ifc_sandbox_internet_refused", "%s", boundary.Reason)
+	}
+	if boundary.AuditedOptIn {
+		a.logIFCAccess(ctx, "ifcAudit", run, "sandbox.enableInternet", a.runs.Type, runID)
+		_ = a.appendEntries(ctx, runID, TranscriptEntry{Kind: "note", Content: "IFC audit: " + boundary.Reason})
 	}
 	if enableInternet {
 		env["AGENT_ENABLE_INTERNET"] = "1"

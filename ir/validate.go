@@ -74,6 +74,7 @@ func (s *Schema) Validate(opts ...ValidateOption) []error {
 	errs = append(errs, s.validateDocs()...)
 	errs = append(errs, s.validateEnums()...)
 	errs = append(errs, s.validateSchemaTenancy()...)
+	errs = append(errs, s.validateClassificationPolicies()...)
 
 	for _, name := range slices.Sorted(maps.Keys(s.Types)) {
 		errs = append(errs, s.validateTypeDef(cfg, s.Types[name])...)
@@ -194,6 +195,7 @@ func (s *Schema) validateTypeDef(cfg *validateConfig, td *TypeDef) []error {
 	errs = append(errs, s.validateFences(td)...)
 	errs = append(errs, validateAudience(td)...)
 	errs = append(errs, validateAudit(td)...)
+	errs = append(errs, validateClassification(td)...)
 	errs = append(errs, validateTeams(td)...)
 	errs = append(errs, validateTenancy(td)...)
 	errs = append(errs, validateRowFeatures(td)...)

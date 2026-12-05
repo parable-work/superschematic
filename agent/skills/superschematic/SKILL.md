@@ -442,7 +442,14 @@ path for when the store is unavailable.
     (D157; `guides/parties/`).
   - Agents that act on rows: the `@agents(...)` tables, and
     `@autonomy(class, mode?)` on each operation an agent may call; a
-    money movement is always `ask` (D158; `guides/agent-runs/`).
+    money movement is always `ask`, and `externalEgress` defaults to `ask`
+    (D158; `guides/agent-runs/`).
+  - Information-flow control (IFC) for agent runs: `@classificationPolicy`
+    and `@classification` on tables declare ordered sensitivity lattices;
+    agent runs track observed `@audience` reader sets and clearances
+    monotonically in `ifcFlowState` and enforce egress or route
+    parameter-bound declassification approvals strictly to authorized
+    principals (`guides/agent-ifc/`).
   - The SMS relay, sandbox, model, credential broker or file processor
     they use, chosen per environment: the API config's `providers` and
     `@providers({ SMS: "channel" })` on its `@envVars` class (D159;
