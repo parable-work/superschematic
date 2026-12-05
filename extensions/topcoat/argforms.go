@@ -47,6 +47,7 @@ type argForm struct {
 	// form, and its parse builds the typed filter of them.
 	Filter     string
 	FilterType string
+	FilterOr   bool
 	Filters    []*filterControl
 	// ServiceOnly marks the form of an operation whose route admits only a
 	// service caller (@requireService): it has `submit_as(cx, service)`,
@@ -85,13 +86,13 @@ func (f argForm) InputActs() bool { return f.Input != nil && f.Input.Struct.Acts
 func (f argForm) OwnAction() bool { return f.Acts() && !f.InputActs() }
 
 // filterControl is one field of a filtered list's FilterBy in its argument
-// form (D106): a control named for the field, which writes one operator
-// of it in the bracket form, `filter[field]=value` or
+// form (D106, D112, #679): controls named for the field that write its
+// operators in the bracket form, `filter[field]=value` or
 // `filter[field][operator]=value`. A field of an enum is a group of its
-// members' checkboxes, written as `in`; a field of text is a text box,
-// written as `contains`; and any other is its type's control, a boolean's
-// a select of Yes and No, written as equality. The form has no control for
-// a range, for ne and notIn (D112) or for isNull.
+// members' checkboxes (`in`, plus `notIn` when negated); a field of text is a
+// text box (`contains`, plus `ne` when negated); an ordered field adds range
+// bounds (`gte`/`lte`) beside equality; a nullable field adds an `isNull`
+// select; and every field's errors land at `filter[field]`.
 type filterControl struct {
 	// The control, as an argument's of the field's type is: Name is the
 	// form's member (filter_status) and JSONName where its errors are
@@ -101,13 +102,19 @@ type filterControl struct {
 	// filter's member of it.
 	Field  string
 	Member string
-	// Operator is the operator the control writes: in, contains or eq.
+	// Operator is the primary operator the control writes: in, contains or eq.
 	Operator string
 	// Shape is the runtime's type of the field's filter: Equals, Ordered
 	// or Text, and ValueType the Rust type of one value of the field, as
 	// the crate names it: crate::api::types::OrderStatus.
 	Shape     string
 	ValueType string
+	// HasRange emits gte/lte range inputs for ordered kinds (#679).
+	HasRange bool
+	// HasNegation emits ne (or notIn for enum groups) controls (#679).
+	HasNegation bool
+	// HasIsNull emits an isNull presence select for nullable fields (#679).
+	HasIsNull bool
 }
 
 // The operators a filter's control writes.
@@ -127,11 +134,32 @@ func (c *filterControl) ControlName() string {
 	return c.JSONName + "[" + c.Operator + "]"
 }
 
+func (c *filterControl) GteName() string        { return c.Name + "_gte" }
+func (c *filterControl) LteName() string        { return c.Name + "_lte" }
+func (c *filterControl) GteControlName() string { return c.JSONName + "[gte]" }
+func (c *filterControl) LteControlName() string { return c.JSONName + "[lte]" }
+func (c *filterControl) IsNullName() string     { return c.Name + "_is_null" }
+func (c *filterControl) IsNullControlName() string {
+	return c.JSONName + "[isNull]"
+}
+func (c *filterControl) NegationName() string {
+	if c.IsGroup() {
+		return c.Name + "_not_in"
+	}
+	return c.Name + "_ne"
+}
+func (c *filterControl) NegationControlName() string {
+	if c.IsGroup() {
+		return c.JSONName + "[notIn]"
+	}
+	return c.JSONName + "[ne]"
+}
+
 // IsGroup reports whether the control is a group of choices, whose member
 // holds each one chosen.
 func (c *filterControl) IsGroup() bool { return c.Operator == filterIn }
 
-// Decoded reports whether the parse decodes what the control sent into
+// Decoded reports whether the parse decodes what the primary control sent into
 // the field's type: every control's but a text box's, whose text is the
 // filter's as it is.
 func (c *filterControl) Decoded() bool { return c.Operator != filterContains }
@@ -161,6 +189,26 @@ func (c *filterControl) PostedExpr() string {
 	return "filter_equal(" + field + ")"
 }
 
+func (c *filterControl) PostedGteExpr() string {
+	return `posted.get("filter").get(` + rustString(c.Field) + `).get("gte").first()`
+}
+
+func (c *filterControl) PostedLteExpr() string {
+	return `posted.get("filter").get(` + rustString(c.Field) + `).get("lte").first()`
+}
+
+func (c *filterControl) PostedNegationExpr() string {
+	field := `posted.get("filter").get(` + rustString(c.Field) + ")"
+	if c.IsGroup() {
+		return "filter_not_choices(" + field + ")"
+	}
+	return field + `.get("ne").first()`
+}
+
+func (c *filterControl) PostedIsNullExpr() string {
+	return `posted.get("filter").get(` + rustString(c.Field) + `).get("isNull").first()`
+}
+
 // ReadExpr is the parse's read of a decoded control: its values, or its
 // value, as the JSON a request carries, decoded into the field's type,
 // none sent as none.
@@ -172,18 +220,70 @@ func (c *filterControl) ReadExpr() string {
 	return fmt.Sprintf("single::<Option<%s>>(&mut errors, %s, %s(self.%s.as_deref()))", c.ValueType, key, c.Read, c.Name)
 }
 
+func (c *filterControl) ReadGteExpr() string {
+	return fmt.Sprintf("single::<Option<%s>>(&mut errors, %s, %s(self.%s.as_deref()))", c.ValueType, rustString(c.JSONName), c.Read, c.GteName())
+}
+
+func (c *filterControl) ReadLteExpr() string {
+	return fmt.Sprintf("single::<Option<%s>>(&mut errors, %s, %s(self.%s.as_deref()))", c.ValueType, rustString(c.JSONName), c.Read, c.LteName())
+}
+
+func (c *filterControl) ReadNegationExpr() string {
+	key := rustString(c.JSONName)
+	if c.IsGroup() {
+		return fmt.Sprintf("list::<Option<Vec<%s>>>(&mut errors, %s, &self.%s, %s)", c.ValueType, key, c.NegationName(), c.Read)
+	}
+	return fmt.Sprintf("single::<Option<%s>>(&mut errors, %s, %s(self.%s.as_deref()))", c.ValueType, key, c.Read, c.NegationName())
+}
+
+func (c *filterControl) ReadIsNullExpr() string {
+	return fmt.Sprintf("single::<Option<bool>>(&mut errors, %s, yes_no(self.%s.as_deref()))", rustString(c.JSONName), c.IsNullName())
+}
+
 // MemberExpr is the typed filter's member of the field: the runtime's
-// filter of its shape with the control's operator set, or None when the
-// control sent nothing.
+// filter of its shape with every active operator set, or None when none of
+// the field's controls sent a value.
 func (c *filterControl) MemberExpr() string {
 	shape := "crate::api::runtime::filter::" + c.Shape
+	if !c.HasRange && !c.HasNegation && !c.HasIsNull {
+		switch c.Operator {
+		case filterIn:
+			return c.Name + ".map(|in_| " + shape + " { in_, ..Default::default() })"
+		case filterContains:
+			return "self." + c.Name + ".clone().map(|contains| " + shape + " { contains: Some(contains), ..Default::default() })"
+		}
+		return c.Name + ".map(|eq| " + shape + " { eq: Some(eq), ..Default::default() })"
+	}
+	var conds []string
+	var fields []string
 	switch c.Operator {
 	case filterIn:
-		return c.Name + ".map(|in_| " + shape + " { in_, ..Default::default() })"
+		conds = append(conds, c.Name+".is_some()")
+		fields = append(fields, "in_: "+c.Name+".unwrap_or_default()")
 	case filterContains:
-		return "self." + c.Name + ".clone().map(|contains| " + shape + " { contains: Some(contains), ..Default::default() })"
+		conds = append(conds, "self."+c.Name+".is_some()")
+		fields = append(fields, "contains: self."+c.Name+".clone()")
+	default:
+		conds = append(conds, c.Name+".is_some()")
+		fields = append(fields, "eq: "+c.Name)
 	}
-	return c.Name + ".map(|eq| " + shape + " { eq: Some(eq), ..Default::default() })"
+	if c.HasRange {
+		conds = append(conds, c.GteName()+".is_some()", c.LteName()+".is_some()")
+		fields = append(fields, "gte: "+c.GteName(), "lte: "+c.LteName())
+	}
+	if c.HasNegation {
+		conds = append(conds, c.NegationName()+".is_some()")
+		if c.IsGroup() {
+			fields = append(fields, "not_in: "+c.NegationName()+".unwrap_or_default()")
+		} else {
+			fields = append(fields, "ne: "+c.NegationName())
+		}
+	}
+	if c.HasIsNull {
+		conds = append(conds, c.IsNullName()+".is_some()")
+		fields = append(fields, "is_null: "+c.IsNullName())
+	}
+	return "if " + strings.Join(conds, " || ") + " { Some(" + shape + " { " + strings.Join(fields, ", ") + ", ..Default::default() }) } else { None }"
 }
 
 // FilterNames are the fields the form filters by, as the alternatives of
@@ -456,16 +556,29 @@ func (s schemaSet) filterControls(f *argForm, e registry.RustEndpoint, op *ir.Fi
 		members[f.Sort.Field] = "its sort"
 	}
 	f.FilterType = e.Filter.TypeName
+	f.FilterOr = op.Filter.Or
 	for i, typed := range e.Filter.Fields {
 		field := op.Filter.Fields[i]
 		if field == nil || field.Name != typed.Name || field.TypeRef == nil {
 			return "", fmt.Errorf("topcoat: argument form of %s.%s: filter field %s is not the operation's", e.Namespace, e.Name, typed.Name)
 		}
 		c := s.filterControl(field, typed.Field, typed.Shape, typed.Value.RustType)
-		if other, taken := members[c.Name]; taken {
-			return fmt.Sprintf("its filter of %s and %s share a form member's name, %s", field.Name, other, c.Name), nil
+		checkNames := []string{c.Name}
+		if c.HasRange {
+			checkNames = append(checkNames, c.GteName(), c.LteName())
 		}
-		members[c.Name] = "its filter of " + field.Name
+		if c.HasNegation {
+			checkNames = append(checkNames, c.NegationName())
+		}
+		if c.HasIsNull {
+			checkNames = append(checkNames, c.IsNullName())
+		}
+		for _, memberName := range checkNames {
+			if other, taken := members[memberName]; taken {
+				return fmt.Sprintf("its filter of %s and %s share a form member's name, %s", field.Name, other, memberName), nil
+			}
+			members[memberName] = "its filter of " + field.Name
+		}
 		f.Filters = append(f.Filters, c)
 	}
 	return "", nil
@@ -503,6 +616,13 @@ func (s schemaSet) filterControl(field *ir.FilterField, member, shape, rustType 
 		c.Operator = filterEq
 		plain()
 	}
+	c.HasRange = field.Takes(ir.FilterOpGte) && field.Takes(ir.FilterOpLte) && !c.IsGroup() && c.Operator != filterContains
+	if c.IsGroup() {
+		c.HasNegation = field.Takes(ir.FilterOpNotIn)
+	} else {
+		c.HasNegation = field.Takes(ir.FilterOpNe)
+	}
+	c.HasIsNull = field.Takes(ir.FilterOpIsNull)
 	return c
 }
 
@@ -672,13 +792,14 @@ func (r *formRenderer) arguments(f argForm, indent int) {
 	}
 }
 
-// filter writes the control of one field of a filter (D106): a group of
-// an enum's members, or one control with its label, named as the query
-// parameter it sends, its errors those at the route's parameter of the
-// field, filter[field], whichever operator the control writes.
+// filter writes the controls of one field of a filter (D106, D112, #679):
+// the primary control, optional gte/lte range bounds for ordered kinds,
+// optional ne/notIn negation controls, and an optional isNull select for
+// nullable fields, with all errors shown under filter[field].
 func (r *formRenderer) filter(sc scope, c *filterControl, indent int) {
 	value := sc.form + "." + c.Name
 	sent, at := rustString(c.ControlName()), rustString(c.JSONName)
+	under := c.IsGroup() || c.HasRange || c.HasNegation || c.HasIsNull
 	if c.IsGroup() {
 		r.use(value)
 		r.line(indent, `<fieldset class="ss-choices" data-field=`+at+">")
@@ -688,12 +809,61 @@ func (r *formRenderer) filter(sc scope, c *filterControl, indent int) {
 			r.line(indent+1, `<label class="ss-choice"><input type="checkbox" name=`+sent+" value="+rustString(option.Value)+" checked=(checked(&"+value+", "+rustString(option.Value)+"))>"+rustString(option.Label)+"</label>")
 		}
 		r.line(indent, "</fieldset>")
-		return
+	} else {
+		id := rustString(controlID(sc.idBase, []pathSegment{{key: ir.FilterParam}, {key: c.Field}}))
+		r.line(indent, `<div class="field">`)
+		r.line(indent+1, "<label for="+id+">"+rustString(c.Label)+"</label>")
+		r.control(indent+1, c.formField, value, name{attr: sent, arg: at}, name{attr: id, arg: id}, false, "", "")
+		r.errors(indent+1, under, at)
+		r.line(indent, "</div>")
 	}
-	id := rustString(controlID(sc.idBase, []pathSegment{{key: ir.FilterParam}, {key: c.Field}}))
-	r.line(indent, `<div class="field">`)
-	r.line(indent+1, "<label for="+id+">"+rustString(c.Label)+"</label>")
-	r.control(indent+1, c.formField, value, name{attr: sent, arg: at}, name{attr: id, arg: id}, false, "", "")
-	r.errors(indent+1, false, at)
-	r.line(indent, "</div>")
+	if c.HasRange {
+		gteVal := sc.form + "." + c.GteName()
+		gteSent := rustString(c.GteControlName())
+		gteID := rustString(controlID(sc.idBase, []pathSegment{{key: ir.FilterParam}, {key: c.Field}, {key: "gte"}}))
+		r.line(indent, `<div class="field">`)
+		r.line(indent+1, "<label for="+gteID+">"+rustString(c.Label+" (min)")+"</label>")
+		r.control(indent+1, c.formField, gteVal, name{attr: gteSent, arg: at}, name{attr: gteID, arg: gteID}, false, "", "")
+		r.line(indent, "</div>")
+
+		lteVal := sc.form + "." + c.LteName()
+		lteSent := rustString(c.LteControlName())
+		lteID := rustString(controlID(sc.idBase, []pathSegment{{key: ir.FilterParam}, {key: c.Field}, {key: "lte"}}))
+		r.line(indent, `<div class="field">`)
+		r.line(indent+1, "<label for="+lteID+">"+rustString(c.Label+" (max)")+"</label>")
+		r.control(indent+1, c.formField, lteVal, name{attr: lteSent, arg: at}, name{attr: lteID, arg: lteID}, false, "", "")
+		r.line(indent, "</div>")
+	}
+	if c.HasNegation {
+		negVal := sc.form + "." + c.NegationName()
+		negSent := rustString(c.NegationControlName())
+		if c.IsGroup() {
+			r.use(negVal)
+			r.line(indent, `<fieldset class="ss-choices" data-field=`+negSent+">")
+			r.line(indent+1, "<legend>"+rustString("Exclude "+c.Label)+"</legend>")
+			for _, option := range c.Options {
+				r.line(indent+1, `<label class="ss-choice"><input type="checkbox" name=`+negSent+" value="+rustString(option.Value)+" checked=(checked(&"+negVal+", "+rustString(option.Value)+"))>"+rustString(option.Label)+"</label>")
+			}
+			r.line(indent, "</fieldset>")
+		} else {
+			negID := rustString(controlID(sc.idBase, []pathSegment{{key: ir.FilterParam}, {key: c.Field}, {key: "ne"}}))
+			r.line(indent, `<div class="field">`)
+			r.line(indent+1, "<label for="+negID+">"+rustString("Exclude "+c.Label)+"</label>")
+			r.control(indent+1, c.formField, negVal, name{attr: negSent, arg: at}, name{attr: negID, arg: negID}, false, "", "")
+			r.line(indent, "</div>")
+		}
+	}
+	if c.HasIsNull {
+		nullVal := sc.form + "." + c.IsNullName()
+		nullSent := rustString(c.IsNullControlName())
+		nullID := rustString(controlID(sc.idBase, []pathSegment{{key: ir.FilterParam}, {key: c.Field}, {key: "isNull"}}))
+		nullField := &formField{
+			Control: "select",
+			Options: []formOption{{Value: "true", Label: "Is empty"}, {Value: "false", Label: "Has value"}},
+		}
+		r.line(indent, `<div class="field">`)
+		r.line(indent+1, "<label for="+nullID+">"+rustString(c.Label+" presence")+"</label>")
+		r.control(indent+1, nullField, nullVal, name{attr: nullSent, arg: at}, name{attr: nullID, arg: nullID}, false, "", "")
+		r.line(indent, "</div>")
+	}
 }

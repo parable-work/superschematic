@@ -16,6 +16,20 @@ pub struct {{ .Name }} {
     /// What `{{ .Field }}` is filtered by (D106), the query's `{{ .ControlName }}`:
     /// {{ .Says }}.
     pub {{ .Name }}: {{ if .IsGroup }}Vec<String>{{ else }}Option<String>{{ end }},
+{{- if .HasRange }}
+    /// Minimum bound for `{{ .Field }}`, the query's `{{ .GteControlName }}`.
+    pub {{ .GteName }}: Option<String>,
+    /// Maximum bound for `{{ .Field }}`, the query's `{{ .LteControlName }}`.
+    pub {{ .LteName }}: Option<String>,
+{{- end }}
+{{- if .HasNegation }}
+    /// Negated filter for `{{ .Field }}`, the query's `{{ .NegationControlName }}`.
+    pub {{ .NegationName }}: {{ if .IsGroup }}Vec<String>{{ else }}Option<String>{{ end }},
+{{- end }}
+{{- if .HasIsNull }}
+    /// Presence filter for `{{ .Field }}`, the query's `{{ .IsNullControlName }}`.
+    pub {{ .IsNullName }}: Option<String>,
+{{- end }}
 {{- end }}
 {{- if .Paged }}
     /// The page asked for (D60): the cursor of the page before, a page's
@@ -64,6 +78,16 @@ impl {{ .Name }} {
 {{- end }}
 {{- range .Filters }}
             {{ .Name }}: {{ if .IsGroup }}Vec::new(){{ else }}None{{ end }},
+{{- if .HasRange }}
+            {{ .GteName }}: None,
+            {{ .LteName }}: None,
+{{- end }}
+{{- if .HasNegation }}
+            {{ .NegationName }}: {{ if .IsGroup }}Vec::new(){{ else }}None{{ end }},
+{{- end }}
+{{- if .HasIsNull }}
+            {{ .IsNullName }}: None,
+{{- end }}
 {{- end }}
 {{- if .Paged }}
             cursor: None,
@@ -98,6 +122,16 @@ impl {{ .Name }} {
 {{- end }}
 {{- range .Filters }}
             {{ .Name }}: {{ .PostedExpr }},
+{{- if .HasRange }}
+            {{ .GteName }}: {{ .PostedGteExpr }},
+            {{ .LteName }}: {{ .PostedLteExpr }},
+{{- end }}
+{{- if .HasNegation }}
+            {{ .NegationName }}: {{ .PostedNegationExpr }},
+{{- end }}
+{{- if .HasIsNull }}
+            {{ .IsNullName }}: {{ .PostedIsNullExpr }},
+{{- end }}
 {{- end }}
 {{- if .Paged }}
             cursor: posted.get("cursor").first(),
@@ -141,6 +175,16 @@ impl {{ .Name }} {
 {{- if .Decoded }}
         let {{ .Name }} = {{ .ReadExpr }};
 {{- end }}
+{{- if .HasRange }}
+        let {{ .GteName }} = {{ .ReadGteExpr }};
+        let {{ .LteName }} = {{ .ReadLteExpr }};
+{{- end }}
+{{- if .HasNegation }}
+        let {{ .NegationName }} = {{ .ReadNegationExpr }};
+{{- end }}
+{{- if .HasIsNull }}
+        let {{ .IsNullName }} = {{ .ReadIsNullExpr }};
+{{- end }}
 {{- end }}
 {{- with .Input }}
 {{- if .Optional }}
@@ -176,6 +220,24 @@ impl {{ .Name }} {
             return Err(errors);
         };
 {{- end }}
+{{- if .HasRange }}
+        let Some({{ .GteName }}) = {{ .GteName }} else {
+            return Err(errors);
+        };
+        let Some({{ .LteName }}) = {{ .LteName }} else {
+            return Err(errors);
+        };
+{{- end }}
+{{- if .HasNegation }}
+        let Some({{ .NegationName }}) = {{ .NegationName }} else {
+            return Err(errors);
+        };
+{{- end }}
+{{- if .HasIsNull }}
+        let Some({{ .IsNullName }}) = {{ .IsNullName }} else {
+            return Err(errors);
+        };
+{{- end }}
 {{- end }}
 {{- if .Paged }}
         let Some(page) = page else {
@@ -200,6 +262,9 @@ impl {{ .Name }} {
             {{ .Filter }}: crate::api::{{ .FilterType }} {
 {{- range .Filters }}
                 {{ .Member }}: {{ .MemberExpr }},
+{{- end }}
+{{- if .FilterOr }}
+                or: Vec::new(),
 {{- end }}
             },
 {{- else }}
@@ -273,6 +338,30 @@ impl {{ .Name }} {
 {{- else }}
         if let Some(value) = &self.{{ .Name }} {
             pairs.push(({{ rustString .ControlName }}.to_owned(), value.clone()));
+        }
+{{- end }}
+{{- if .HasRange }}
+        if let Some(value) = &self.{{ .GteName }} {
+            pairs.push(({{ rustString .GteControlName }}.to_owned(), value.clone()));
+        }
+        if let Some(value) = &self.{{ .LteName }} {
+            pairs.push(({{ rustString .LteControlName }}.to_owned(), value.clone()));
+        }
+{{- end }}
+{{- if .HasNegation }}
+{{- if .IsGroup }}
+        if !self.{{ .NegationName }}.is_empty() {
+            pairs.push(({{ rustString .NegationControlName }}.to_owned(), self.{{ .NegationName }}.join(",")));
+        }
+{{- else }}
+        if let Some(value) = &self.{{ .NegationName }} {
+            pairs.push(({{ rustString .NegationControlName }}.to_owned(), value.clone()));
+        }
+{{- end }}
+{{- end }}
+{{- if .HasIsNull }}
+        if let Some(value) = &self.{{ .IsNullName }} {
+            pairs.push(({{ rustString .IsNullControlName }}.to_owned(), value.clone()));
         }
 {{- end }}
 {{- end }}

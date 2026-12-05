@@ -53,13 +53,14 @@ import (
 // first. TestRepositoryMembersAreTheRuntimes holds the list to orm.ts.
 var repositoryMembers = []string{
 	"getOne", "getManyByIds", "findOne", "findMany", "findPage",
-	"createOne", "createMany", "updateOne", "updateMany", "upsertOne", "upsertOneResult", "upsertMany",
-	"deleteOne", "deleteMany", "hardDeleteOne", "mergeInto", "nearest", "reencrypt",
+	"createOne", "createMany", "updateOne", "updateOneIfVersion", "updateMany", "upsertOne", "upsertOneResult", "upsertMany",
+	"deleteOne", "deleteOneIfVersion", "deleteMany", "hardDeleteOne", "mergeInto", "nearest", "reencrypt",
 
 	"constructor", "encrypted", "behaviors", "createParams", "peers", "orm", "def", "runner", "acting", "keys", "rules", "behaviorCaller", "user",
 	"peer", "selects", "selection", "selectText", "strip", "related", "hydrate", "joinPairs", "clauses", "column",
 	"keyColumn", "audit", "decode", "read", "atomically", "cell", "ring", "open", "seal", "sealed",
 	"sealedUpdate", "setsEncrypted", "encode", "requireUser", "conditions", "group", "whereOf", "liveWhere",
+	"hasVersion", "versionMiss", "updateOneFenced", "deleteOneFenced", "hardDeleteOneFenced",
 	"orderBy", "loaded", "nearestSettings", "stamped", "insertValue", "insertable", "insertOne",
 	"insertOrder", "insertTuples", "setClauses", "compareAs", "stamp", "uniqueKey", "expressionKey",
 	"keyColumns", "upsertWhere", "upsertRow", "upsertBatches", "heldRow", "rowsOfKeys", "resealed", "rulesHost",

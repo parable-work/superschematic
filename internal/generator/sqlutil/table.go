@@ -1149,6 +1149,23 @@ func tableOf(td *ir.TypeDef, schema *ir.Schema, sqlTypes map[string]string, scal
 				continue
 			}
 			column := ForeignKeyColumn(f)
+			fkClass := ColumnClass{UUIDLike: true, SQLType: "UUID"}
+			fkFilter := FilterUUID
+			if targetTD := schema.Types[ref.Name]; targetTD != nil {
+				for _, tf := range targetTD.Fields {
+					if tf != nil && tf.Key {
+						kScalar, isKScalar := scalars[tf.TypeRef.Name]
+						_, kLocalEnum := schema.Enums[tf.TypeRef.Name]
+						classified := ClassifyColumn(tf, schema, kScalar, isKScalar, kLocalEnum || enums[tf.TypeRef.Name], unions[tf.TypeRef.Name])
+						classified.SQLType = ElementType(tf.TypeRef.Name, sqlTypes)
+						if fk := classified.FilterKind(false); fk != FilterNone {
+							fkClass = classified
+							fkFilter = fk
+						}
+						break
+					}
+				}
+			}
 			table.Columns = append(table.Columns, ColumnModel{
 				Field:     f.Name,
 				Name:      column,
@@ -1157,8 +1174,8 @@ func tableOf(td *ir.TypeDef, schema *ir.Schema, sqlTypes map[string]string, scal
 				Def:       f,
 				Relation:  ref.Name,
 				Required:  f.Required,
-				Class:     ColumnClass{UUIDLike: true, SQLType: "UUID"},
-				Filter:    FilterUUID,
+				Class:     fkClass,
+				Filter:    fkFilter,
 			})
 			continue
 		}

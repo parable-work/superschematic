@@ -761,6 +761,21 @@ fn filter_choices(field: &Posted) -> Vec<String> {
     choices
 }
 {{- end }}
+{{- if .FormsUse "filterNotChoices" }}
+
+/// The excluded choices a query holds of a filter's field (D112, #679),
+/// `field` what was sent under `filter[field]`: each value of its `notIn`,
+/// split on commas as the route splits one, then its `ne` when not among them.
+fn filter_not_choices(field: &Posted) -> Vec<String> {
+    let mut choices = field.get("notIn").values(true);
+    if let Some(excluded) = field.get("ne").first()
+        && !choices.contains(&excluded)
+    {
+        choices.push(excluded);
+    }
+    choices
+}
+{{- end }}
 {{- if .FormsUse "filterEqual" }}
 
 /// The value a query holds a filter's field equal to (D106), `field` what

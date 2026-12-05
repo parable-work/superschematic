@@ -290,6 +290,9 @@ export const reviewTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM review WHERE id = $1",
     deleteMany: "DELETE FROM review%s",
+    version: "SELECT _version FROM review WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM review WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = review.id", rows: "SELECT \"id\", \"title\", \"_version\" FROM review WHERE (id) IN (%s)" },
@@ -510,6 +513,9 @@ export const ticketTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM ticket WHERE id = $1",
     deleteMany: "DELETE FROM ticket%s",
+    version: "SELECT _version FROM ticket WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM ticket WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = ticket.id", rows: "SELECT \"id\", \"title\", \"_version\" FROM ticket WHERE (id) IN (%s)" },

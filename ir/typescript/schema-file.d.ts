@@ -1144,6 +1144,7 @@ export interface TableOperation {
   behaviors?: string[];
   by?: string[];
   database?: string;
+  include?: TableOperationInclude[];
   input?: string;
   key?: string;
   kind?: string;
@@ -1155,6 +1156,14 @@ export interface TableOperation {
   projection?: boolean;
   starts?: string[];
   type?: string;
+}
+
+export interface TableOperationInclude {
+  field: string;
+  include?: TableOperationInclude[];
+  many?: boolean;
+  type: string;
+  view: string;
 }
 
 export interface TableOperationParent {

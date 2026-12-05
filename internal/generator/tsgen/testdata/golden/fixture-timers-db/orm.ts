@@ -231,6 +231,9 @@ export const invoiceTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM invoice WHERE id = $1",
     deleteMany: "DELETE FROM invoice%s",
+    version: "SELECT _version FROM invoice WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM invoice WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = invoice.id", rows: "SELECT \"id\", \"number\", \"status\", \"status_entered_at\", \"payment\", \"payment_entered_at\", \"_version\" FROM invoice WHERE (id) IN (%s)" },
@@ -401,6 +404,9 @@ export const ticketTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM ticket WHERE id = $1",
     deleteMany: "DELETE FROM ticket%s",
+    version: "SELECT _version FROM ticket WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM ticket WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = ticket.id", rows: "SELECT \"id\", \"title\", \"visit_at\", \"status\", \"status_entered_at\", \"_version\" FROM ticket WHERE (id) IN (%s)" },

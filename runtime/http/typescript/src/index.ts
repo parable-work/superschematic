@@ -425,9 +425,11 @@ export {
   tableRemoveCheck,
   tableUpdate,
   tableUpdateCheck,
+  tableUpsert,
+  tableUpsertCheck,
 } from './table-routes.js';
-export type { FilterPathTarget, TableOperation, TableOperationKind, TableRequest } from './table-routes.js';
-export { ListLimitError, isIdListUpdate } from './orm.js';
+export type { FilterPathTarget, TableInclude, TableOperation, TableOperationKind, TableRequest } from './table-routes.js';
+export { ListLimitError, VersionConflictError, isIdListUpdate } from './orm.js';
 export type { IdListUpdate } from './orm.js';
 export {
   GRAPH_PRIMARY_NAME,

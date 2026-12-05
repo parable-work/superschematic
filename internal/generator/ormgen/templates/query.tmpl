@@ -899,7 +899,7 @@ type {{ .TypeName }}Filter struct {
 	{{- range .Relationships }}
 	{{- if not .IsArray }}
 	// {{ toGoName .FieldName }}ID allows filtering by foreign key
-	{{ toGoName .FieldName }}ID *UUIDFilter
+	{{ toGoName .FieldName }}ID *{{ .FilterType }}
 	{{- end }}
 	{{- end }}
 	{{- range .PathRelations }}

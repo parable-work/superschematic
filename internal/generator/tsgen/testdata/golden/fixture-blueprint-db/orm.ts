@@ -206,6 +206,9 @@ export const batchTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM batch WHERE id = $1",
     deleteMany: "DELETE FROM batch%s",
+    version: "SELECT _version FROM batch WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM batch WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = batch.id", rows: "SELECT \"id\", \"title\", \"topic\", \"flags\", \"status\", \"status_entered_at\", \"_version\" FROM batch WHERE (id) IN (%s)" },
@@ -402,6 +405,9 @@ export const jobTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM job WHERE id = $1",
     deleteMany: "DELETE FROM job%s",
+    version: "SELECT _version FROM job WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM job WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = job.id", rows: "SELECT \"id\", \"title\", \"step\", \"topic\", \"batch_id\", \"status\", \"status_entered_at\", \"_version\" FROM job WHERE (id) IN (%s)" },

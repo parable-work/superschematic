@@ -357,7 +357,7 @@ func TestTableOperationsBesideUnservedOnesCompile(t *testing.T) {
 	}
 
 	api, db := loadFixturePair(t, trackerFixtures)
-	withLabels(api, db)
+	withUnservedField(api, db)
 	apiDir := build(t, api, db)
 	interfaces, tables, impl := read(t, apiDir, "interfaces.go"), read(t, apiDir, "tables.go"), read(t, apiDir, "impl/implementation.go")
 	for _, want := range []string{
@@ -396,7 +396,7 @@ func TestTableOperationsBesideUnservedOnesCompile(t *testing.T) {
 	for _, set := range api.OperationSets {
 		for _, op := range set.Operations {
 			if op.TableOperation != nil {
-				op.TableOperation.Projection = true
+				op.TableOperation.Kind = ir.TableOperationMerge
 			}
 		}
 	}
@@ -436,30 +436,29 @@ func tableOperation(t *testing.T, api *ir.Schema, name string) *ir.FieldDef {
 	return nil
 }
 
-// withLabels gives fixture-tracker-db's Issue a list of labels, which
-// IssueView shows: a view the Go handlers do not copy member by member.
-func withLabels(api, db *ir.Schema) {
-	labels := func() *ir.FieldDef {
-		return &ir.FieldDef{Name: "labels", TypeRef: ir.TypeRef{Name: "string", IsArray: true}, Required: true}
-	}
-	db.Types["Issue"].Fields = append(db.Types["Issue"].Fields, labels())
-	api.Types["IssueView"].Fields = append(api.Types["IssueView"].Fields, labels())
+// withUnservedField gives fixture-tracker-api's IssueView a @computed field,
+// which the Go handlers leave to the implementation so far (#812).
+func withUnservedField(api, _ *ir.Schema) {
+	api.Types["IssueView"].Fields = append(api.Types["IssueView"].Fields, &ir.FieldDef{
+		Name:     "commentCount",
+		TypeRef:  ir.TypeRef{Name: "Generic.Int64"},
+		Computed: "rollups.commentCount",
+	})
 }
 
 // TestATableOperationTheGoServerDoesNotServeYetStaysImplemented: a table
-// operation the loader filled and the Go handlers cannot serve yet, a
-// projection's, one whose view holds a list, and a create that leaves a
-// column to a default no Go literal writes, is no error (D106's last
-// rule): it stays an operation the project implements, in the interface,
-// the scaffold and the routes, with no handler in tables.go, and
-// UnservedTableOperations names it and says why, for the build's warning.
-// The table operations beside it are served as before.
+// operation the loader filled and the Go handlers cannot serve yet -- a view
+// with a @computed field, a create that leaves a column to a default no Go
+// literal writes, or a merge -- is no error (D106's last rule): it stays an
+// operation the project implements, in the interface, the scaffold and the
+// routes, with no handler in tables.go, and UnservedTableOperations names it
+// and says why, for the build's warning. The table operations beside it are
+// served as before.
 func TestATableOperationTheGoServerDoesNotServeYetStaysImplemented(t *testing.T) {
 	const (
-		projection = "its result IssueView reads the projection Issue, and the Go server writes handlers over a table's repository alone so far"
-		list       = "its view IssueView holds labels, string[], and the Go server writes handlers for a view of single values so far, each a scalar, text, a number, a boolean or an enum"
-		owner      = "a create of Issue leaves ownerId to its default, 00000000-0000-4000-8000-000000000000, which the Go server cannot write as a value of Identity.UUID"
-		merge      = "it merges one row of Label into another (D147), which the TypeScript server serves and the Go server writes no handler of yet: implement it over MergeInto"
+		computed = `its view IssueView holds commentCount, @computed("rollups.commentCount"), a value a behavior of Issue computes at a read, and the Go server writes handlers for a view of columns so far: read it with the repository's Rollups().View`
+		owner    = "a create of Issue leaves ownerId to its default, 00000000-0000-4000-8000-000000000000, which the Go server cannot write as a value of Identity.UUID"
+		merge    = "it merges one row of Label into another (D147), which the TypeScript server serves and the Go server writes no handler of yet: implement it over MergeInto"
 	)
 	mergeUnserved := apigen.UnservedTableOperation{Operation: "Labels.mergeLabel", Reason: merge}
 	for name, tc := range map[string]struct {
@@ -470,17 +469,12 @@ func TestATableOperationTheGoServerDoesNotServeYetStaysImplemented(t *testing.T)
 		methods []string
 		served  int
 	}{
-		"a projection": {
-			func(api, _ *ir.Schema) { tableOperation(t, api, "getIssue").TableOperation.Projection = true },
-			[]apigen.UnservedTableOperation{{Operation: "Issues.getIssue", Reason: projection}, mergeUnserved},
-			[]string{"GetIssue", "MergeLabel", "SummarizeTeam"}, 29,
-		},
-		"a view with a list": {
-			withLabels,
+		"a view with a computed field": {
+			withUnservedField,
 			[]apigen.UnservedTableOperation{
-				{Operation: "Issues.deleteIssue", Reason: list}, {Operation: "Issues.getIssue", Reason: list}, {Operation: "Issues.updateIssue", Reason: list},
+				{Operation: "Issues.deleteIssue", Reason: computed}, {Operation: "Issues.getIssue", Reason: computed}, {Operation: "Issues.updateIssue", Reason: computed},
 				mergeUnserved,
-				{Operation: "Issues.listIssues", Reason: list}, {Operation: "Issues.createIssue", Reason: list},
+				{Operation: "Issues.listIssues", Reason: computed}, {Operation: "Issues.createIssue", Reason: computed},
 			},
 			[]string{"DeleteIssue", "GetIssue", "UpdateIssue", "ListIssues", "CreateIssue", "MergeLabel", "SummarizeTeam"}, 25,
 		},
@@ -497,7 +491,7 @@ func TestATableOperationTheGoServerDoesNotServeYetStaysImplemented(t *testing.T)
 				for _, set := range api.OperationSets {
 					for _, op := range set.Operations {
 						if op.TableOperation != nil {
-							op.TableOperation.Projection = true
+							op.TableOperation.Kind = ir.TableOperationMerge
 						}
 					}
 				}
@@ -610,12 +604,12 @@ func TestATableOperationTheLoaderDidNotFillIsAnError(t *testing.T) {
 			"operation Teams.createTeam: its @tableOperation has no kind, table and database; the loader fills them",
 		},
 		"a kind that is none": {
-			func(api, _ *ir.Schema) { tableOperation(t, api, "getIssue").TableOperation.Kind = "upsert" },
+			func(api, _ *ir.Schema) { tableOperation(t, api, "getIssue").TableOperation.Kind = "replace" },
 			"operation Issues.getIssue: its @tableOperation has no kind, table and database",
 		},
 		"a table the database lacks": {
 			func(api, _ *ir.Schema) { tableOperation(t, api, "getIssue").TableOperation.Type = "Ticket" },
-			"operation Issues.getIssue: its @tableOperation names Ticket, which is no table of fixture-tracker-db with a repository",
+			"operation Issues.getIssue: its @tableOperation names Ticket, which is no table or keyed projection of fixture-tracker-db with a repository",
 		},
 		"a read with no key": {
 			func(api, _ *ir.Schema) { tableOperation(t, api, "getIssue").TableOperation.Key = "" },
@@ -834,7 +828,7 @@ func TestTableOperationsStartState(t *testing.T) {
 		"row := &orm.OrderCreate{}",
 		"created, err := repo.CreateOne(ctx, row)",
 		"moved := false",
-		`if members.set("status") && input.Status != created.Status {`,
+		`if members.set("status") && input.Status != string(created.Status) {`,
 		"if _, err := repo.Status().Transition(ctx, *created.Id, orm.OrderStatusTransitionParams{To: orm.OrderStatusState(input.Status)}); err != nil {",
 		"if moved {",
 		"if created, err = repo.GetOne(ctx, *created.Id, nil); err != nil {",
@@ -863,6 +857,30 @@ func TestTableOperationsStartState(t *testing.T) {
 // apigen fails this test.
 func TestTableOperationKindsCompleteness(t *testing.T) {
 	api, db := loadFixturePair(t, trackerFixtures)
+	// Add a PUT upsert operation on Teams so ir.TableOperationUpsert is covered (#679).
+	for _, set := range api.OperationSets {
+		if set.Name == "Teams" {
+			set.Operations = append(set.Operations, &ir.FieldDef{
+				Name:       "putTeam",
+				HTTPMethod: "PUT",
+				RestPath:   "teams/{id}",
+				Auth:       true,
+				Required:   true,
+				Arguments: []*ir.ArgumentDef{
+					{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}},
+					{Name: "input", Required: true, TypeRef: ir.TypeRef{Name: "CreateTeamInput"}},
+				},
+				TypeRef: ir.TypeRef{Name: "TeamView"},
+				TableOperation: &ir.TableOperation{
+					Kind:     ir.TableOperationUpsert,
+					Database: "fixture-tracker-db",
+					Type:     "Team",
+					Key:      "id",
+					Input:    "CreateTeamInput",
+				},
+			})
+		}
+	}
 	output := generatePairAPI(t, trackerFixtures, api, db)
 	view, err := apigen.ImplementedOutput(output)
 	if err != nil {
@@ -1307,5 +1325,369 @@ func TestTableOperationsRowRulesTextNonUUIDAndSeat(t *testing.T) {
 	if !testing.Short() {
 		apiDir, _ := writeFixtureModulesWith(t, seatsPair, seatsAPI, seatsDB, nil)
 		buildGoModule(t, apiDir)
+	}
+}
+
+// TestGoTableOperationIssue679Features verifies the #679 Go table operation
+// additions: PUT upsert, nested views via include (to-one and one-to-many),
+// non-single view/input values (slices, maps, JSON scalars, embedded structs),
+// keyed @projection read/list, non-UUID parent keys, and Date/DateTime/Decimal
+// table keys.
+func TestGoTableOperationIssue679Features(t *testing.T) {
+	// Part 1: PUT upsert, nested views (to-one + one-to-many), non-single values
+	// (slices, maps, JSON scalars, embedded structs), and keyed projection.
+	api, db := loadFixturePair(t, trackerFixtures)
+
+	// Embedded struct on both DB and API schemas.
+	metaStruct := func() *ir.TypeDef {
+		return &ir.TypeDef{
+			Name:      "IssueMeta",
+			Role:      ir.RoleEmbeddedStruct,
+			JsonField: true,
+			Fields: []*ir.FieldDef{
+				{Name: "source", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			},
+		}
+	}
+	db.Types["IssueMeta"] = metaStruct()
+	api.Types["IssueMeta"] = metaStruct()
+	if db.Scalars["Generic.JSON"] == nil {
+		db.Scalars["Generic.JSON"] = &ir.ScalarDef{Name: "Generic.JSON", LanguagePrimitive: ir.LanguageObject}
+	}
+	if api.Scalars["Generic.JSON"] == nil {
+		api.Scalars["Generic.JSON"] = &ir.ScalarDef{Name: "Generic.JSON", LanguagePrimitive: ir.LanguageObject}
+	}
+	nonSingleFields := func() []*ir.FieldDef {
+		return []*ir.FieldDef{
+			{Name: "labels", TypeRef: ir.TypeRef{Name: "string", IsArray: true}},
+			{Name: "tags", TypeRef: ir.TypeRef{Name: "string", IsMap: true}},
+			{Name: "extra", TypeRef: ir.TypeRef{Name: "Generic.JSON"}},
+			{Name: "meta", TypeRef: ir.TypeRef{Name: "IssueMeta"}, JsonField: true},
+		}
+	}
+	db.Types["Issue"].Fields = append(db.Types["Issue"].Fields, nonSingleFields()...)
+	api.Types["IssueView"].Fields = append(api.Types["IssueView"].Fields, nonSingleFields()...)
+	api.Types["UpdateIssueInput"].Fields = append(api.Types["UpdateIssueInput"].Fields, nonSingleFields()...)
+
+	// Issue already has @hasMany comments; add a nested view IssueDetailView
+	// with to-one team + one-to-many comments.
+	api.Types["IssueDetailView"] = &ir.TypeDef{
+		Name:   "IssueDetailView",
+		Role:   ir.RoleAPIView,
+		Source: &ir.SourceRef{Target: "fixture-tracker-db.Issue"},
+		Fields: []*ir.FieldDef{
+			{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}},
+			{Name: "title", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+			{Name: "team", Required: true, TypeRef: ir.TypeRef{Name: "TeamView"}},
+			{Name: "comments", Required: true, TypeRef: ir.TypeRef{Name: "CommentView", IsArray: true}},
+		},
+	}
+
+	// Add keyed @projection IssueSummary on db and read/list operations on api.
+	db.Types["IssueSummary"] = &ir.TypeDef{
+		Name:       "IssueSummary",
+		Role:       ir.RoleProjection,
+		Projection: &ir.ProjectionDef{Name: "issue_summary", Source: "Issue"},
+		Fields: []*ir.FieldDef{
+			{Name: "id", Key: true, Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}},
+			{Name: "title", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+		},
+	}
+	api.Types["IssueSummaryView"] = &ir.TypeDef{
+		Name:   "IssueSummaryView",
+		Role:   ir.RoleAPIView,
+		Source: &ir.SourceRef{Target: "fixture-tracker-db.IssueSummary"},
+		Fields: []*ir.FieldDef{
+			{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}},
+			{Name: "title", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+		},
+	}
+
+	for _, set := range api.OperationSets {
+		switch set.Name {
+		case "Teams":
+			set.Operations = append(set.Operations, &ir.FieldDef{
+				Name:       "putTeam",
+				HTTPMethod: "PUT",
+				RestPath:   "teams/{id}",
+				Auth:       true,
+				Required:   true,
+				Arguments: []*ir.ArgumentDef{
+					{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}},
+					{Name: "input", Required: true, TypeRef: ir.TypeRef{Name: "CreateTeamInput"}},
+				},
+				TypeRef: ir.TypeRef{Name: "TeamView"},
+				TableOperation: &ir.TableOperation{
+					Kind:     ir.TableOperationUpsert,
+					Database: "fixture-tracker-db",
+					Type:     "Team",
+					Key:      "id",
+					Input:    "CreateTeamInput",
+				},
+			})
+		case "Issues":
+			set.Operations = append(set.Operations,
+				&ir.FieldDef{
+					Name:       "getIssueDetail",
+					HTTPMethod: "GET",
+					RestPath:   "issues/{id}/detail",
+					Auth:       true,
+					Required:   true,
+					Arguments:  []*ir.ArgumentDef{{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}}},
+					TypeRef:    ir.TypeRef{Name: "IssueDetailView"},
+					TableOperation: &ir.TableOperation{
+						Kind:     ir.TableOperationRead,
+						Database: "fixture-tracker-db",
+						Type:     "Issue",
+						Key:      "id",
+						Include: []ir.TableOperationInclude{
+							{Field: "team", Type: "Team", View: "TeamView"},
+							{Field: "comments", Type: "Comment", View: "CommentView", Many: true},
+						},
+					},
+				},
+				&ir.FieldDef{
+					Name:       "getIssueSummary",
+					HTTPMethod: "GET",
+					RestPath:   "issue-summaries/{id}",
+					Auth:       true,
+					Required:   true,
+					Arguments:  []*ir.ArgumentDef{{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}}},
+					TypeRef:    ir.TypeRef{Name: "IssueSummaryView"},
+					TableOperation: &ir.TableOperation{
+						Kind:       ir.TableOperationRead,
+						Database:   "fixture-tracker-db",
+						Type:       "IssueSummary",
+						Projection: true,
+						Key:        "id",
+					},
+				},
+				&ir.FieldDef{
+					Name:       "listIssueSummaries",
+					HTTPMethod: "GET",
+					RestPath:   "issue-summaries",
+					Auth:       true,
+					Required:   true,
+					TypeRef:    ir.TypeRef{Name: "IssueSummaryView", IsArray: true},
+					Page:       &ir.OperationPage{DefaultLimit: 20, MaxLimit: 100},
+					TableOperation: &ir.TableOperation{
+						Kind:       ir.TableOperationList,
+						Database:   "fixture-tracker-db",
+						Type:       "IssueSummary",
+						Projection: true,
+					},
+				},
+			)
+		}
+	}
+
+	output := generatePairAPI(t, trackerFixtures, api, db)
+	unserved, err := apigen.UnservedTableOperations(output)
+	if err != nil {
+		t.Fatalf("UnservedTableOperations: %v", err)
+	}
+	for _, u := range unserved {
+		if u.Operation != "Labels.mergeLabel" {
+			t.Errorf("unexpected unserved operation: %+v", u)
+		}
+	}
+	outDir := t.TempDir()
+	if err := apigen.WriteAPI(output, outDir); err != nil {
+		t.Fatalf("WriteAPI: %v", err)
+	}
+	tablesBytes, err := os.ReadFile(filepath.Join(outDir, "tables.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables := string(tablesBytes)
+	for _, want := range []string{
+		`func tableConvert[T any](src any) T`,
+		`tableConvert[types.IssueMeta]`,
+		`tableConvert[fixturetrackerdb.IssueMeta]`,
+		`repo.UpsertOne(ctx, row, orm.TeamUniqueById, update)`,
+		`findFields.TeamNested = (orm.TeamFields{}).All()`,
+		`findFields.CommentsNested = &findFieldsComments`,
+		`view.Team = asTeamView(&row.Team)`,
+		`view.Comments[i] = asCommentView(&row.Comments[i])`,
+		`repo := orm.IssueSummaryIn(tx)`,
+		`func asIssueSummaryView(row *orm.IssueSummary) types.IssueSummaryView`,
+		`options := &orm.IssueSummaryPageOptions{Limit: page.Limit}`,
+	} {
+		if !strings.Contains(tables, want) {
+			t.Errorf("tables.go missing %q", want)
+		}
+	}
+	if !testing.Short() {
+		apiDir, _ := writeFixtureModulesWith(t, trackerFixtures, api, db, nil)
+		buildGoModule(t, apiDir)
+	}
+
+	// Part 2: Non-UUID parent key (string) and Date/DateTime/Decimal keys.
+	api2, db2 := loadFixturePair(t, trackerFixtures)
+	for _, s := range []struct {
+		name string
+		prim ir.LanguagePrimitive
+		sql  string
+	}{
+		{"Temporal.Date", ir.LanguageString, "DATE"},
+		{"Temporal.DateTime", ir.LanguageString, "TIMESTAMPTZ"},
+		{"Numeric.Decimal", ir.LanguageString, "NUMERIC"},
+	} {
+		def := &ir.ScalarDef{Name: s.name, LanguagePrimitive: s.prim, TypeMappings: map[string]string{"sql": s.sql}}
+		if db2.Scalars[s.name] == nil {
+			db2.Scalars[s.name] = def
+		}
+		if api2.Scalars[s.name] == nil {
+			api2.Scalars[s.name] = def
+		}
+	}
+	db2.Types["Org"] = &ir.TypeDef{
+		Name: "Org",
+		Role: ir.RoleDBTable,
+		Fields: []*ir.FieldDef{
+			{Name: "slug", Key: true, Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+			{Name: "name", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+		},
+	}
+	db2.Types["OrgDoc"] = &ir.TypeDef{
+		Name: "OrgDoc",
+		Role: ir.RoleDBTable,
+		Fields: []*ir.FieldDef{
+			{Name: "day", Key: true, Required: true, TypeRef: ir.TypeRef{Name: "Temporal.Date"}},
+			{Name: "org", Required: true, TypeRef: ir.TypeRef{Name: "Org"}},
+			{Name: "title", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+		},
+	}
+	db2.Types["PricePoint"] = &ir.TypeDef{
+		Name: "PricePoint",
+		Role: ir.RoleDBTable,
+		Fields: []*ir.FieldDef{
+			{Name: "amount", Key: true, Required: true, TypeRef: ir.TypeRef{Name: "Numeric.Decimal"}},
+			{Name: "label", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+		},
+	}
+	db2.Types["TimeSlot"] = &ir.TypeDef{
+		Name: "TimeSlot",
+		Role: ir.RoleDBTable,
+		Fields: []*ir.FieldDef{
+			{Name: "at", Key: true, Required: true, TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}},
+			{Name: "label", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+		},
+	}
+	api2.Types["OrgDocView"] = &ir.TypeDef{
+		Name:   "OrgDocView",
+		Role:   ir.RoleAPIView,
+		Source: &ir.SourceRef{Target: "fixture-tracker-db.OrgDoc"},
+		Fields: []*ir.FieldDef{
+			{Name: "day", Required: true, TypeRef: ir.TypeRef{Name: "Temporal.Date"}},
+			{Name: "orgId", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+			{Name: "title", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+		},
+	}
+	api2.Types["PricePointView"] = &ir.TypeDef{
+		Name:   "PricePointView",
+		Role:   ir.RoleAPIView,
+		Source: &ir.SourceRef{Target: "fixture-tracker-db.PricePoint"},
+		Fields: []*ir.FieldDef{
+			{Name: "amount", Required: true, TypeRef: ir.TypeRef{Name: "Numeric.Decimal"}},
+			{Name: "label", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+		},
+	}
+	api2.Types["TimeSlotView"] = &ir.TypeDef{
+		Name:   "TimeSlotView",
+		Role:   ir.RoleAPIView,
+		Source: &ir.SourceRef{Target: "fixture-tracker-db.TimeSlot"},
+		Fields: []*ir.FieldDef{
+			{Name: "at", Required: true, TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}},
+			{Name: "label", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+		},
+	}
+	api2.OperationSets = append(api2.OperationSets, &ir.OperationSet{
+		Name: "Keys",
+		Operations: []*ir.FieldDef{
+			{
+				Name:       "getOrgDoc",
+				HTTPMethod: "GET",
+				RestPath:   "orgs/{orgId}/docs/{day}",
+				Auth:       true,
+				Required:   true,
+				Arguments: []*ir.ArgumentDef{
+					{Name: "orgId", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+					{Name: "day", Required: true, TypeRef: ir.TypeRef{Name: "Temporal.Date"}},
+				},
+				TypeRef: ir.TypeRef{Name: "OrgDocView"},
+				TableOperation: &ir.TableOperation{
+					Kind:     ir.TableOperationRead,
+					Database: "fixture-tracker-db",
+					Type:     "OrgDoc",
+					Key:      "day",
+					Parents:  []ir.TableOperationParent{{Param: "orgId", Relation: "org"}},
+				},
+			},
+			{
+				Name:       "getPricePoint",
+				HTTPMethod: "GET",
+				RestPath:   "prices/{amount}",
+				Auth:       true,
+				Required:   true,
+				Arguments:  []*ir.ArgumentDef{{Name: "amount", Required: true, TypeRef: ir.TypeRef{Name: "Numeric.Decimal"}}},
+				TypeRef:    ir.TypeRef{Name: "PricePointView"},
+				TableOperation: &ir.TableOperation{
+					Kind:     ir.TableOperationRead,
+					Database: "fixture-tracker-db",
+					Type:     "PricePoint",
+					Key:      "amount",
+				},
+			},
+			{
+				Name:       "getTimeSlot",
+				HTTPMethod: "GET",
+				RestPath:   "slots/{at}",
+				Auth:       true,
+				Required:   true,
+				Arguments:  []*ir.ArgumentDef{{Name: "at", Required: true, TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}}},
+				TypeRef:    ir.TypeRef{Name: "TimeSlotView"},
+				TableOperation: &ir.TableOperation{
+					Kind:     ir.TableOperationRead,
+					Database: "fixture-tracker-db",
+					Type:     "TimeSlot",
+					Key:      "at",
+				},
+			},
+		},
+	})
+	output2 := generatePairAPI(t, trackerFixtures, api2, db2)
+	unserved2, err := apigen.UnservedTableOperations(output2)
+	if err != nil {
+		t.Fatalf("UnservedTableOperations (keys): %v", err)
+	}
+	for _, u := range unserved2 {
+		if u.Operation != "Labels.mergeLabel" {
+			t.Errorf("unexpected unserved operation (keys): %+v", u)
+		}
+	}
+	outDir2 := t.TempDir()
+	if err := apigen.WriteAPI(output2, outDir2); err != nil {
+		t.Fatalf("WriteAPI (keys): %v", err)
+	}
+	tables2Bytes, err := os.ReadFile(filepath.Join(outDir2, "tables.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tables2 := string(tables2Bytes)
+	for _, want := range []string{
+		`OrgID: &orm.StringFilter{Eq: tableText(&OrgId)}`,
+		`Day: &orm.DateFilter{Eq: tableText(&Day)}`,
+		`Amount: &orm.DecimalFilter{Eq: tableText(&Amount)}`,
+		`At: &orm.DateTimeFilter{Eq: tableTime(&At)}`,
+	} {
+		if !strings.Contains(tables2, want) {
+			idx := strings.Index(tables2, "func tableKeys")
+			excerpt := tables2
+			if idx >= 0 {
+				excerpt = tables2[idx:]
+			}
+			t.Fatalf("tables2.go missing %q\n%s", want, excerpt)
+		}
 	}
 }

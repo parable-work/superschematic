@@ -960,11 +960,13 @@ describe('the table operations of fixture-tracker-api', () => {
         'deleteNote',
         'getIssue',
         'getIssueForGuest',
+        'getIssueSummary',
         'getLabel',
         'getNote',
         'getTeam',
         'getWatchedIssue',
         'listComments',
+        'listIssueSummaries',
         'listIssues',
         'listMembers',
         'listNotes',
@@ -1039,5 +1041,14 @@ describe('the table operations of fixture-tracker-api', () => {
       id: issue.id,
     });
     expect((await orm.issue.getOne(issue.id)).watchers?.length).toBe(5);
+  });
+
+  test('a projection reads and lists rows through its view', async () => {
+    const issue = await ok('POST', `/api/teams/${other.id}/issues`, { title: 'Projection read/list' }, SAM);
+    const read = await ok('GET', `/api/issue-summaries/${issue.id}`, undefined, KIM);
+    expect(read).toEqual({ id: issue.id, title: 'Projection read/list', status: issue.status });
+
+    const { items } = await walk('/api/issue-summaries?limit=5', KIM);
+    expect(items.some((item: any) => item.id === issue.id && item.title === 'Projection read/list')).toBe(true);
   });
 });

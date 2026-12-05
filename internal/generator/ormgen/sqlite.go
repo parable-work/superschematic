@@ -270,9 +270,13 @@ func sqliteTableOf(repo *Repository) (*SQLiteTable, error) {
 				} else {
 					out.Updates = append(out.Updates, SQLiteUpdate{GoField: codegen.ToPascalCase(rel.FieldName) + "ID", Column: i, Name: c.Name, Quoted: c.Quoted, Qualified: c.Qualified})
 				}
+				relFilterKind := rel.FilterKind
+				if relFilterKind == "" {
+					relFilterKind = sqlutil.FilterUUID
+				}
 				out.Filters = append(out.Filters, SQLiteFilter{
 					Field:      "f." + codegen.ToPascalCase(rel.FieldName) + "ID",
-					Conditions: sqliteConditions("f."+codegen.ToPascalCase(rel.FieldName)+"ID", sqlutil.FilterUUID, c.Qualified, false, false, clauses),
+					Conditions: sqliteConditions("f."+codegen.ToPascalCase(rel.FieldName)+"ID", relFilterKind, c.Qualified, false, false, clauses),
 				})
 			}
 		default:

@@ -241,6 +241,9 @@ export const articleTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM article WHERE id = $1",
     deleteMany: "DELETE FROM article%s",
+    version: "SELECT _version FROM article WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM article WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = article.id", rows: "SELECT \"id\", \"title\", \"body\", \"summary\", \"derived_has_stale\", \"derived_has_failed\", \"_version\" FROM article WHERE (id) IN (%s)" },
@@ -486,6 +489,9 @@ export const ticketTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM ticket WHERE id = $1",
     deleteMany: "DELETE FROM ticket%s",
+    version: "SELECT _version FROM ticket WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM ticket WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = ticket.id", rows: "SELECT \"id\", \"subject\", \"body\", \"category\", \"priority\", \"derived_has_stale\", \"derived_has_failed\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\" FROM ticket WHERE (id) IN (%s)" },

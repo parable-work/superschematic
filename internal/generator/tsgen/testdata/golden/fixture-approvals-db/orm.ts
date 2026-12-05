@@ -218,6 +218,10 @@ export const noteTable: TableDefinition = {
     softDeleteMany: "UPDATE note SET deleted_at = $1%s",
     delete: "DELETE FROM note WHERE id = $1",
     deleteMany: "DELETE FROM note%s",
+    version: "SELECT _version FROM note WHERE id = $1 AND deleted_at IS NULL",
+    versionFence: " AND _version = $%d",
+    softDeleteIfVersion: "UPDATE note SET deleted_at = $1 WHERE id = $2 AND _version = $3 AND deleted_at IS NULL",
+    deleteIfVersion: "DELETE FROM note WHERE id = $1 AND _version = $2",
   },
   softDelete: true,
   uniqueKeys: {
@@ -442,6 +446,9 @@ export const taskTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM task WHERE id = $1",
     deleteMany: "DELETE FROM task%s",
+    version: "SELECT _version FROM task WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM task WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = task.id", rows: "SELECT \"id\", \"title\", \"owner\", \"reviewer\", \"plan\", \"proof\", \"urgent\", \"attempts\", \"created_by\", \"status\", \"status_entered_at\", \"_version\" FROM task WHERE (id) IN (%s)" },

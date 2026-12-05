@@ -504,6 +504,10 @@ var encryptedStatements = []string{"stale", "reseal"}
 // emitted only when non-empty.
 var tenantStatements = []string{"tenantColumn", "tenantCondition", "tenantAnd", "tenantSetLocal", "tenantBypassLocal"}
 
+// versionStatements are the statements a @versioned or @optimistic table adds
+// for _version-fenced updates and deletes (#679), emitted only when non-empty.
+var versionStatements = []string{"version", "versionFence", "softDeleteIfVersion", "deleteIfVersion"}
+
 // ORMMerge is a Mergeable table's merge as orm.ts writes it (D147).
 type ORMMerge struct {
 	Lock         string
@@ -780,6 +784,13 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 		for _, name := range tenantStatements {
 			if sql := statements[name]; sql != "" {
 				table.Statements = append(table.Statements, sqlutil.NamedStatement{Name: name, SQL: sql})
+			}
+		}
+		if t.HasVersion {
+			for _, name := range versionStatements {
+				if sql := statements[name]; sql != "" {
+					table.Statements = append(table.Statements, sqlutil.NamedStatement{Name: name, SQL: sql})
+				}
 			}
 		}
 		for _, c := range t.VectorColumns() {

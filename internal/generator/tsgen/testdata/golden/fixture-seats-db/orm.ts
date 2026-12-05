@@ -231,6 +231,9 @@ export const problemTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM problem WHERE id = $1",
     deleteMany: "DELETE FROM problem%s",
+    version: "SELECT _version FROM problem WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM problem WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = problem.id", rows: "SELECT \"id\", \"title\", \"agent\", \"status\", \"status_entered_at\", \"_version\" FROM problem WHERE (id) IN (%s)" },
@@ -422,6 +425,9 @@ export const sandboxTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM sandbox WHERE id = $1",
     deleteMany: "DELETE FROM sandbox%s",
+    version: "SELECT _version FROM sandbox WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM sandbox WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = sandbox.id", rows: "SELECT \"id\", \"name\", \"status\", \"status_entered_at\", \"observed\", \"observed_observed_at\", \"observed_drift\", \"observed_reconciled_at\", \"_version\" FROM sandbox WHERE (id) IN (%s)" },

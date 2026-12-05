@@ -335,6 +335,9 @@ export const problemTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM problem WHERE id = $1",
     deleteMany: "DELETE FROM problem%s",
+    version: "SELECT _version FROM problem WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM problem WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = problem.id", rows: "SELECT \"id\", \"title\", \"status\", \"status_entered_at\", \"_version\" FROM problem WHERE (id) IN (%s)" },

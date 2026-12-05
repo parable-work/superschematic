@@ -30,6 +30,30 @@ func TestTableOperationKindsCompleteness(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load fixture-tracker-api: %v", err)
 	}
+	// Add a PUT upsert operation on Teams so ir.TableOperationUpsert is covered (#679).
+	for _, set := range api.OperationSets {
+		if set.Name == "Teams" {
+			set.Operations = append(set.Operations, &ir.FieldDef{
+				Name:       "putTeam",
+				HTTPMethod: "PUT",
+				RestPath:   "teams/{id}",
+				Auth:       true,
+				Required:   true,
+				Arguments: []*ir.ArgumentDef{
+					{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}},
+					{Name: "input", Required: true, TypeRef: ir.TypeRef{Name: "CreateTeamInput"}},
+				},
+				TypeRef: ir.TypeRef{Name: "TeamView"},
+				TableOperation: &ir.TableOperation{
+					Kind:     ir.TableOperationUpsert,
+					Database: "fixture-tracker-db",
+					Type:     "Team",
+					Key:      "id",
+					Input:    "CreateTeamInput",
+				},
+			})
+		}
+	}
 	opts := Options{
 		SchemaName:   "fixture-tracker-api",
 		Dependencies: map[string]*ir.Schema{"fixture-tracker-db": db},
@@ -323,5 +347,82 @@ func TestTableOperationsStateMachineTransitions(t *testing.T) {
 	}
 	if strings.Contains(createLit, `"transitions"`) {
 		t.Errorf("createIssue literal should not carry transitions:\n%s", createLit)
+	}
+}
+
+// TestTableOperationsUpsertAndInclude verifies that rustrestgen emits upsert
+// operations and nested @source include metadata in src/tables.rs (#679).
+func TestTableOperationsUpsertAndInclude(t *testing.T) {
+	reg := registry.New(naming.Default())
+	db, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-tracker-db"), loader.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("load fixture-tracker-db: %v", err)
+	}
+	api, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-tracker-api"), loader.WithRegistry(reg))
+	if err != nil {
+		t.Fatalf("load fixture-tracker-api: %v", err)
+	}
+	api.Types["IssueDetailView"] = &ir.TypeDef{
+		Name:   "IssueDetailView",
+		Role:   ir.RoleAPIView,
+		Source: &ir.SourceRef{Target: "fixture-tracker-db.Issue"},
+		Fields: []*ir.FieldDef{
+			{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}},
+			{Name: "title", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+			{Name: "team", Required: true, TypeRef: ir.TypeRef{Name: "TeamView"}},
+			{Name: "comments", Required: true, TypeRef: ir.TypeRef{Name: "CommentView", IsArray: true}},
+		},
+	}
+	for _, set := range api.OperationSets {
+		if set.Name == "Issues" {
+			set.Operations = append(set.Operations, &ir.FieldDef{
+				Name:       "getIssueDetail",
+				HTTPMethod: "GET",
+				RestPath:   "issues/{id}/detail",
+				Auth:       true,
+				Required:   true,
+				Arguments:  []*ir.ArgumentDef{{Name: "id", Required: true, TypeRef: ir.TypeRef{Name: "Identity.UUID"}}},
+				TypeRef:    ir.TypeRef{Name: "IssueDetailView"},
+				TableOperation: &ir.TableOperation{
+					Kind:     ir.TableOperationRead,
+					Database: "fixture-tracker-db",
+					Type:     "Issue",
+					Key:      "id",
+					Include: []ir.TableOperationInclude{
+						{Field: "team", Type: "Team", View: "TeamView"},
+						{Field: "comments", Type: "Comment", View: "CommentView", Many: true},
+					},
+				},
+			})
+		}
+	}
+	opts := Options{
+		SchemaName:   "fixture-tracker-api",
+		Dependencies: map[string]*ir.Schema{"fixture-tracker-db": db},
+		Naming:       naming.Default(),
+		Clock:        codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+	}
+	apiOut, err := apiOutputOf(api, apiSource{}, opts)
+	if err != nil {
+		t.Fatalf("apiOutputOf: %v", err)
+	}
+	output, err := Generate(api, apiOut, opts)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	var detailLit string
+	for _, ep := range output.Endpoints {
+		if ep.Name == "getIssueDetail" && ep.Table != nil {
+			detailLit = ep.Table.Literal
+		}
+	}
+	for _, want := range []string{
+		`"include":{`,
+		`"team":{"type":"Team","key":"id","view":[`,
+		`"comments":{"type":"Comment","key":"id","many":true,"view":[`,
+	} {
+		if !strings.Contains(detailLit, want) {
+			t.Errorf("getIssueDetail literal missing %q:\n%s", want, detailLit)
+		}
 	}
 }

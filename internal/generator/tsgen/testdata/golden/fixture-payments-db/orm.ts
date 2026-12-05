@@ -335,6 +335,9 @@ export const orderTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM \"order\" WHERE id = $1",
     deleteMany: "DELETE FROM \"order\"%s",
+    version: "SELECT _version FROM \"order\" WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM \"order\" WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = \"order\".id", rows: "SELECT \"id\", \"title\", \"total_cents\", \"payments_due\", \"payments_authorized\", \"payments_captured\", \"payments_refunded\", \"payments_outstanding\", \"payments_overpaid\", \"payments_currency\", \"payments_state\", \"status\", \"status_entered_at\", \"_version\" FROM \"order\" WHERE (id) IN (%s)" },
@@ -627,6 +630,9 @@ export const refundTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM refund WHERE id = $1",
     deleteMany: "DELETE FROM refund%s",
+    version: "SELECT _version FROM refund WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM refund WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = refund.id", rows: "SELECT \"id\", \"amount_cents\", \"reason\", \"order_id\", \"payments_due\", \"payments_authorized\", \"payments_captured\", \"payments_refunded\", \"payments_outstanding\", \"payments_overpaid\", \"payments_currency\", \"payments_state\", \"status\", \"status_entered_at\", \"_version\" FROM refund WHERE (id) IN (%s)" },
