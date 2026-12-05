@@ -234,12 +234,7 @@ fn run_script<S: Store>(store: &mut S) -> Vec<Value> {
         .iter()
         .enumerate()
         .map(|(n, request)| {
-            let context = Context {
-                caller: caller(),
-                now: 1_000_000,
-                request: format!("r{n}"),
-                id: (n as u128 + 1) << 64,
-            };
+            let context = Context::new(caller(), 1_000_000, format!("r{n}"), (n as u128 + 1) << 64);
             match serve(&handler, store, request, &context) {
                 Ok(value) => json!({"ok": value}),
                 Err(Refusal { code, message, .. }) => {

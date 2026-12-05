@@ -2,7 +2,7 @@ import type { Context, Env, Hono, MiddlewareHandler } from 'hono';
 import { envelopeResponse, requestIdOf } from '../envelope.js';
 import { honoPath, mountManualOperation, type RouterRuntimeOptions } from '../hono.js';
 import type { OperationAuth, OperationSpec, RequestContext } from '../operation.js';
-import { HttpProblem, badRequest, internal, problemResponse } from '../problem.js';
+import { HttpProblem, badRequest, forbidden, internal, problemResponse } from '../problem.js';
 import { clientIpOf } from '../ratelimit.js';
 import { readCapped } from '../read-capped.js';
 import { idKey } from '../uuid.js';
@@ -356,6 +356,9 @@ function done(requestId: string, headers: Record<string, string> = {}): Response
 
 function failure(error: unknown, requestId: string): Response {
   if (error instanceof HttpProblem) return problemResponse(error, requestId);
+  if (error instanceof Error && error.name === 'NoTenantError') {
+    return problemResponse(forbidden('Tenant context is required', { cause: error }), requestId);
+  }
   return problemResponse(internal(undefined, { cause: error }), requestId);
 }
 

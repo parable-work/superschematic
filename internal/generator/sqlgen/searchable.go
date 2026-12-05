@@ -47,6 +47,7 @@ type SearchQueue struct {
 	Columns        []string
 	Conflict       string
 	SQLiteConflict string
+	TenantScoped   bool
 }
 
 // messageQueueOf is the queue class named name of schema, whose message
@@ -71,7 +72,14 @@ func messageQueueOf(schema *ir.Schema, name string, fields []string) (SearchQueu
 	}
 	table := sqlutil.QuoteIdentifier(QueueTableName(td))
 	spec := sqlutil.QueueSpecOf(td, table, columns, true)
-	return SearchQueue{Table: table, Columns: columns, Conflict: sqlutil.PostgresQueueStatements(spec).Conflict, SQLiteConflict: sqlutil.SQLiteQueueStatements(spec).Conflict}, nil
+	tenantScoped := td.TenantScoped && schema.TenantTable() != nil
+	return SearchQueue{
+		Table:          table,
+		Columns:        columns,
+		Conflict:       sqlutil.PostgresQueueStatements(spec).Conflict,
+		SQLiteConflict: sqlutil.SQLiteQueueStatements(spec).Conflict,
+		TenantScoped:   tenantScoped,
+	}, nil
 }
 
 // SearchTrigger is the trigger of one @searchable table.
@@ -104,6 +112,11 @@ type SearchTrigger struct {
 	// it too, so its worker copies what changed.
 	Environment bool
 
+	// TenantScoped and IndexTenantScoped record whether the source table and
+	// search_index carry tenant_id (#923).
+	TenantScoped      bool
+	IndexTenantScoped bool
+
 	FunctionName, TriggerName string
 }
 
@@ -127,6 +140,9 @@ type SearchChildTrigger struct {
 	// Row is the grants table's type, and RowColumn its key, so a write
 	// of a grant enqueues the grant for its reach to be copied again.
 	Grant bool
+
+	// TenantScoped records whether the sub-table carries tenant_id (#923).
+	TenantScoped bool
 
 	FunctionName, TriggerName string
 }
@@ -191,19 +207,21 @@ func buildSearchables(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 			return nil, nil, err
 		}
 		t := SearchTrigger{
-			Origin:        td.Name,
-			Table:         table.Name,
-			QuotedTable:   table.QuotedName,
-			Key:           sqlutil.QuoteIdentifier(table.PrimaryKey),
-			Index:         index.QuotedName,
-			IndexTable:    indexColumns[ir.SearchSourceTableField],
-			IndexKey:      indexColumns[ir.SearchSourceKeyField],
-			IndexAudience: indexColumns[ir.SearchAudienceField],
-			IndexAgents:   indexColumns[ir.SearchAgentsField],
-			Queue:         queue,
-			Environment:   schema.SearchesEnvironment(),
-			FunctionName:  table.Name + searchSuffix,
-			TriggerName:   "trg_" + table.Name + searchSuffix,
+			Origin:            td.Name,
+			Table:             table.Name,
+			QuotedTable:       table.QuotedName,
+			Key:               sqlutil.QuoteIdentifier(table.PrimaryKey),
+			Index:             index.QuotedName,
+			IndexTable:        indexColumns[ir.SearchSourceTableField],
+			IndexKey:          indexColumns[ir.SearchSourceKeyField],
+			IndexAudience:     indexColumns[ir.SearchAudienceField],
+			IndexAgents:       indexColumns[ir.SearchAgentsField],
+			Queue:             queue,
+			Environment:       schema.SearchesEnvironment(),
+			TenantScoped:      table.TenantScoped,
+			IndexTenantScoped: index.TenantScoped,
+			FunctionName:      table.Name + searchSuffix,
+			TriggerName:       "trg_" + table.Name + searchSuffix,
 		}
 		fields := td.Searchable.Fields()
 		if td.Searchable.Scope != "" {
@@ -265,6 +283,7 @@ func buildSearchables(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 				Table:        subTable.Name,
 				QuotedTable:  subTable.QuotedName,
 				Queue:        queue,
+				TenantScoped: subTable.TenantScoped,
 				FunctionName: subTable.Name + searchSuffix,
 				TriggerName:  "trg_" + subTable.Name + searchSuffix,
 			}
@@ -303,6 +322,7 @@ func buildSearchables(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 			RowColumn:    sqlutil.QuoteIdentifier(table.PrimaryKey),
 			Queue:        queue,
 			Grant:        true,
+			TenantScoped: table.TenantScoped,
 			FunctionName: table.Name + searchSuffix,
 			TriggerName:  "trg_" + table.Name + searchSuffix,
 		}
@@ -335,10 +355,14 @@ func sortedTypeNames(schema *ir.Schema) []string {
 
 // enqueue is the statement that enqueues the row whose key is key, as
 // text, unless it holds a ready message.
-func (q SearchQueue) enqueue(origin, key, indent string) string {
+func (q SearchQueue) enqueue(origin, key, tenantExpr, indent string) string {
 	conflict := q.Conflict
 	if conflict != "" && !strings.HasPrefix(conflict, " ") && !strings.HasPrefix(conflict, "\n") {
 		conflict = " " + conflict
+	}
+	if q.TenantScoped && tenantExpr != "" {
+		cols := append([]string{tenantIDQuoted}, q.Columns...)
+		return fmt.Sprintf("%sINSERT INTO %s (%s)\n%sVALUES (%s, %s, %s::text)%s;\n", indent, q.Table, strings.Join(cols, ", "), indent, tenantExpr, sqlutil.QuoteLiteral(origin), key, conflict)
 	}
 	return fmt.Sprintf("%sINSERT INTO %s (%s)\n%sVALUES (%s, %s::text)%s;\n", indent, q.Table, strings.Join(q.Columns, ", "), indent, sqlutil.QuoteLiteral(origin), key, conflict)
 }
@@ -354,7 +378,17 @@ func (t SearchTrigger) Trigger() Trigger {
 func (t SearchTrigger) FunctionSQL() string {
 	var b strings.Builder
 	where := func(row string) string {
-		return fmt.Sprintf("%s = %s AND %s = %s.%s::text", t.IndexTable, sqlutil.QuoteLiteral(t.Origin), t.IndexKey, row, t.Key)
+		cond := fmt.Sprintf("%s = %s AND %s = %s.%s::text", t.IndexTable, sqlutil.QuoteLiteral(t.Origin), t.IndexKey, row, t.Key)
+		if t.TenantScoped && t.IndexTenantScoped {
+			cond = fmt.Sprintf("%s = %s.%s AND %s", tenantIDQuoted, row, tenantIDQuoted, cond)
+		}
+		return cond
+	}
+	tenantExpr := func(row string) string {
+		if t.TenantScoped && t.Queue.TenantScoped {
+			return row + "." + tenantIDQuoted
+		}
+		return ""
 	}
 	fmt.Fprintf(&b, "BEGIN\n  -- The search index row of a row of %s (D155): deleted with the row,\n  -- its access copied in the writer's transaction, and the row enqueued\n  -- for its text to be indexed again when that changed.\n", t.Origin)
 	if t.Environment {
@@ -366,7 +400,7 @@ func (t SearchTrigger) FunctionSQL() string {
 		if !t.Environment {
 			return ""
 		}
-		return t.Queue.enqueue(t.Origin, row+"."+t.Key, indent)
+		return t.Queue.enqueue(t.Origin, row+"."+t.Key, tenantExpr(row), indent)
 	}
 	fmt.Fprintf(&b, "  IF TG_OP = 'DELETE' THEN\n    DELETE FROM %s WHERE %s;\n%s    RETURN NULL;\n  END IF;\n", t.Index, where("OLD"), gone("OLD", "    "))
 	fmt.Fprintf(&b, "  IF TG_OP = 'UPDATE' AND OLD.%s IS DISTINCT FROM NEW.%s THEN\n    DELETE FROM %s WHERE %s;\n%s  END IF;\n", t.Key, t.Key, t.Index, where("OLD"), gone("OLD", "    "))
@@ -394,7 +428,7 @@ func (t SearchTrigger) FunctionSQL() string {
 		changed = []string{"TG_OP = 'INSERT'", "ROW(OLD.*) IS DISTINCT FROM ROW(NEW.*)"}
 	}
 	fmt.Fprintf(&b, "  IF %s THEN\n", strings.Join(changed, "\n     OR "))
-	b.WriteString(t.Queue.enqueue(t.Origin, "NEW."+t.Key, "    "))
+	b.WriteString(t.Queue.enqueue(t.Origin, "NEW."+t.Key, tenantExpr("NEW"), "    "))
 	b.WriteString("  END IF;\n  RETURN NULL;\nEND;\n")
 	body := b.String()
 	tag := dollarQuote(body)
@@ -411,20 +445,26 @@ func (c SearchChildTrigger) Trigger() Trigger {
 // to enqueued on an insert, a delete, and an update of the text.
 func (c SearchChildTrigger) FunctionSQL() string {
 	var b strings.Builder
+	tenantExpr := func(row string) string {
+		if c.TenantScoped && c.Queue.TenantScoped {
+			return row + "." + tenantIDQuoted
+		}
+		return ""
+	}
 	if c.Grant {
 		fmt.Fprintf(&b, "BEGIN\n  -- The grant a write of %s changed (#740), enqueued for its reach\n  -- to be copied into the environment's index again.\n", c.Origin)
 	} else {
 		fmt.Fprintf(&b, "BEGIN\n  -- The row of %s whose text the write of %s changed (D155),\n  -- enqueued for its index row to be built again.\n", c.Row, c.Origin)
 	}
-	fmt.Fprintf(&b, "  IF TG_OP = 'DELETE' THEN\n%s    RETURN NULL;\n  END IF;\n", c.Queue.enqueue(c.Row, "OLD."+c.RowColumn, "    "))
+	fmt.Fprintf(&b, "  IF TG_OP = 'DELETE' THEN\n%s    RETURN NULL;\n  END IF;\n", c.Queue.enqueue(c.Row, "OLD."+c.RowColumn, tenantExpr("OLD"), "    "))
 	olds, news := make([]string, len(c.Watched)), make([]string, len(c.Watched))
 	for i, w := range c.Watched {
 		olds[i], news[i] = "OLD."+w, "NEW."+w
 	}
 	fmt.Fprintf(&b, "  IF TG_OP = 'INSERT' OR ROW(%s) IS DISTINCT FROM ROW(%s) THEN\n", strings.Join(olds, ", "), strings.Join(news, ", "))
-	b.WriteString(c.Queue.enqueue(c.Row, "NEW."+c.RowColumn, "    "))
+	b.WriteString(c.Queue.enqueue(c.Row, "NEW."+c.RowColumn, tenantExpr("NEW"), "    "))
 	fmt.Fprintf(&b, "  END IF;\n  IF TG_OP = 'UPDATE' AND OLD.%s IS DISTINCT FROM NEW.%s THEN\n", c.RowColumn, c.RowColumn)
-	b.WriteString(c.Queue.enqueue(c.Row, "OLD."+c.RowColumn, "    "))
+	b.WriteString(c.Queue.enqueue(c.Row, "OLD."+c.RowColumn, tenantExpr("OLD"), "    "))
 	b.WriteString("  END IF;\n  RETURN NULL;\nEND;\n")
 	body := b.String()
 	tag := dollarQuote(body)

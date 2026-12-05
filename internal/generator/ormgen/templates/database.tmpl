@@ -28,6 +28,9 @@ import (
 {{- if .HasEncryptedFields }}
 	"{{ .Naming.SchemaRuntimeGoModule }}/fieldcrypt"
 {{- end }}
+{{- if .HasTenancy }}
+	"{{ .Naming.HTTPRuntimeGoModule }}/tenancy"
+{{- end }}
 )
 
 // contextKey is a custom type for context keys to avoid collisions
@@ -47,6 +50,10 @@ type Database struct {
 	{{- if .HasEncryptedFields }}
 	// fieldKeys seal and open the Encrypted<T> fields (WithFieldKeys, D85).
 	fieldKeys *fieldcrypt.Keyring
+	{{- end }}
+	{{- if .HasTenancy }}
+	// boundTenant is the tenant context attached via InTenant (#923).
+	boundTenant *tenancy.Context
 	{{- end }}
 	{{- range .Repositories }}
 	{{ .TypeName }} *{{ .Name }}
@@ -112,7 +119,7 @@ func Connect(ctx context.Context, connString string{{ if .HasEncryptedFields }},
 	db.{{ .TypeName }} = &{{ .Name }}{db: db}
 	{{- end }}
 	{{- if .HasQueries }}
-	db.Queries = &Queries{runner: pool}
+	db.Queries = &Queries{runner: pool{{ if .HasTenancy }}, db: db{{ end }}}
 	{{- end }}
 
 	return db, nil
@@ -143,7 +150,7 @@ func ConnectWithPool(pool *pgxpool.Pool{{ if .HasEncryptedFields }}, options ...
 	db.{{ .TypeName }} = &{{ .Name }}{db: db}
 	{{- end }}
 	{{- if .HasQueries }}
-	db.Queries = &Queries{runner: pool}
+	db.Queries = &Queries{runner: pool{{ if .HasTenancy }}, db: db{{ end }}}
 	{{- end }}
 
 	return db, nil
@@ -195,6 +202,77 @@ func (db *Database) ReadReplica() DatabaseInterface {
 	}
 	return db
 }
+{{- if .HasTenancy }}
+
+// InTenant returns a shallow view of db bound to tc (#923): repository calls,
+// declared queries, and transactions opened through it apply tc automatically
+// whenever ctx does not already carry a tenant context.
+func (db *Database) InTenant(tc tenancy.Context) DatabaseInterface {
+	return db.inTenantDatabase(tc)
+}
+
+func (db *Database) inTenantDatabase(tc tenancy.Context) *Database {
+	if db == nil {
+		return nil
+	}
+	bound := tc
+	scoped := &Database{
+		pool:        db.pool,
+		{{- if .HasEncryptedFields }}
+		fieldKeys:   db.fieldKeys,
+		{{- end }}
+		boundTenant: &bound,
+	}
+	if db.readReplica != nil {
+		scoped.readReplica = db.readReplica.inTenantDatabase(tc)
+	}
+	{{- range .Repositories }}
+	scoped.{{ .TypeName }} = &{{ .Name }}{db: scoped}
+	{{- end }}
+	{{- if .HasQueries }}
+	scoped.Queries = &Queries{runner: db.pool, db: scoped}
+	{{- end }}
+	return scoped
+}
+
+// tenantCtx returns ctx with db.boundTenant applied when ctx carries no tenant.
+func (db *Database) tenantCtx(ctx context.Context) context.Context {
+	if db != nil && db.boundTenant != nil && !db.boundTenant.IsZero() {
+		if _, ok := tenancy.FromContext(ctx); !ok {
+			return tenancy.WithContext(ctx, *db.boundTenant)
+		}
+	}
+	return ctx
+}
+
+// applyTxTenant sets Postgres transaction-local tenant GUC settings so RLS
+// policies evaluate against the active tenant or system bypass without ever
+// leaking across pgxpool connections (#923).
+func applyTxTenant(ctx context.Context, tx pgx.Tx) error {
+	if tc, ok := tenancy.FromContext(ctx); ok {
+		if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", tc.TenantID()); err != nil {
+			return fmt.Errorf("failed to set tenant context: %w", err)
+		}
+		return nil
+	}
+	if tenancy.IsSystemBypass(ctx) {
+		if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_bypass', 'on', true)"); err != nil {
+			return fmt.Errorf("failed to set tenant bypass: %w", err)
+		}
+	}
+	return nil
+}
+
+// WithTenant attaches tc to ctx for tenant-scoped ORM operations (#923).
+func WithTenant(ctx context.Context, tc tenancy.Context) context.Context {
+	return tenancy.WithContext(ctx, tc)
+}
+
+// TenantOf extracts the active tenant context from ctx, if present (#923).
+func TenantOf(ctx context.Context) (tenancy.Context, bool) {
+	return tenancy.FromContext(ctx)
+}
+{{- end }}
 
 {{- range .Repositories }}
 
@@ -227,10 +305,19 @@ func (tx *Tx) Get{{ .TypeName }}ReadOnlyRepository() ReadOnly{{ .TypeName }}Repo
 // AfterCommit added (D166), and rolls back when fn returns an error or
 // panics, which runs none of them.
 func (db *Database) Transaction(ctx context.Context, fn func(TxInterface) error) error {
+	{{- if .HasTenancy }}
+	ctx = db.tenantCtx(ctx)
+	{{- end }}
 	tx, err := db.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
+	{{- if .HasTenancy }}
+	if err := applyTxTenant(ctx, tx); err != nil {
+		_ = tx.Rollback(ctx)
+		return err
+	}
+	{{- end }}
 
 	commit := &txCommit{}
 	txWrapper := db.txOf(tx, 0, commit)
@@ -382,11 +469,19 @@ const SystemActorName = {{ printf "%q" .Actor.SystemName }}
 // Its reads and writes see every row, whatever the caller of the
 // operation it runs in may see (D156, D180).
 func AsSystem(ctx context.Context) context.Context {
+	{{- if .HasTenancy }}
+	return tenancy.WithSystemBypass(asSystemAccess(WithUserID(ctx, SystemActorID)))
+	{{- else }}
 	return asSystemAccess(WithUserID(ctx, SystemActorID))
+	{{- end }}
 }
 {{- else }}
 func AsSystem(ctx context.Context) context.Context {
+	{{- if .HasTenancy }}
+	return tenancy.WithSystemBypass(WithUserID(ctx, SystemActorID))
+	{{- else }}
 	return WithUserID(ctx, SystemActorID)
+	{{- end }}
 }
 {{- end }}
 
@@ -471,6 +566,11 @@ var (
 	ErrAlreadyDeleted  = fmt.Errorf("record already deleted")
 	ErrNoUserInContext = fmt.Errorf("no user ID in context")
 	ErrListLimit       = errors.New("list limit exceeded")
+{{- if .HasTenancy }}
+	// ErrNoTenantInContext is returned when a tenant-scoped operation is
+	// invoked without an active tenancy.Context (#923).
+	ErrNoTenantInContext = errors.New("tenant context is required")
+{{- end }}
 {{- if .FindWithTotal }}
 
 	// ErrDefaultLimitExceeded is returned by FindMany when the caller sets no
@@ -797,10 +897,19 @@ func runGraph(ctx context.Context, db *Database, runtime *graphRuntime, walkCeil
 	if err := runtime.load(); err != nil {
 		return err
 	}
+	{{- if .HasTenancy }}
+	ctx = db.tenantCtx(ctx)
+	{{- end }}
 	tx, err := db.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
+	{{- if .HasTenancy }}
+	if err := applyTxTenant(ctx, tx); err != nil {
+		_ = tx.Rollback(ctx)
+		return err
+	}
+	{{- end }}
 	defer func() {
 		if p := recover(); p != nil {
 			_ = tx.Rollback(ctx)

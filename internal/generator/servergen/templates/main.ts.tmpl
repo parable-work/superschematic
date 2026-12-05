@@ -31,7 +31,7 @@
 
 import { Hono } from 'hono';
 import { {{ join .RuntimeImports ", " }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}';
-import { errorHandler, notFoundHandler } from '{{ .Naming.HTTPRuntimeNpmPackage }}/hono';
+import { errorHandler, notFoundHandler{{ if .HasTenancyRuntimeRoutes }}, tenantMiddleware, type TenantMiddlewareOptions{{ end }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}/hono';
 import { startTelemetry{{ if .Clients }}, type Telemetry{{ end }} } from '{{ .Naming.HTTPRuntimeNpmPackage }}/telemetry';
 {{- if .Identity }}
 import { {{ if .RoutesIdentity }}identityAuthenticator, {{ end }}parseIdentityConfigJSON, {{ join .IdentityStoreImports ", " }}, type IdentityConfig } from '{{ .Naming.HTTPRuntimeNpmPackage }}/identity';
@@ -323,6 +323,11 @@ async function main(): Promise<void> {
   // The handlers of its @manualRouteRegistration operations, which its
   // router mounts behind each one's auth gate (D51).
   const {{ .ManualRoutes }} = await construct({{ tsQuote .Service }}, 'manual routes', () => {{ .Impl }}.createManualRoutes({{ .Deps }}));
+{{- end }}
+{{- if and .HasTenancy .RuntimeRoutes }}
+  // Multi-tenancy (#923): resolve TenantContext ahead of wired runtime routes.
+  const {{ .TenancyOptionsVar }}: TenantMiddlewareOptions = {{ .TenancyOptionsLiteral }};
+  app.use('*', tenantMiddleware({{ .TenancyOptionsVar }}));
 {{- end }}
 {{- template "ts-runtime-routes" . }}
 {{- if .Router }}

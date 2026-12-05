@@ -68,6 +68,7 @@ export type {
   MCPInvocationPolicy,
   MCPToolOptions,
   PaginatedConfig,
+  PublicRouteOptions,
   IdempotentConfig,
   RateLimitConfig,
   RateLimitKey,

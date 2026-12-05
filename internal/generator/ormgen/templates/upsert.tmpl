@@ -269,10 +269,19 @@ func inHookedTransaction[T any](ctx context.Context, db *Database, tx pgx.Tx, co
 	if tx != nil {
 		return fn(tx, commit)
 	}
+	{{- if .HasTenancy }}
+	ctx = db.tenantCtx(ctx)
+	{{- end }}
 	own, err := db.pool.Begin(ctx)
 	if err != nil {
 		return zero, fmt.Errorf("failed to begin transaction: %w", err)
 	}
+	{{- if .HasTenancy }}
+	if err := applyTxTenant(ctx, own); err != nil {
+		_ = own.Rollback(ctx)
+		return zero, err
+	}
+	{{- end }}
 	defer func() {
 		if p := recover(); p != nil {
 			_ = own.Rollback(ctx)

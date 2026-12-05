@@ -1,10 +1,11 @@
 import type { Principal } from './auth.js';
 import { accessCallerOf } from './caller.js';
 import { requestIdOf } from './envelope.js';
-import { audienceConditions, ormDialect, type PlainRepository } from './orm.js';
+import { audienceConditions, ormDialect, ormTenantScope, type PlainRepository } from './orm.js';
 import { badRequest, methodNotAllowed, problemResponse, unauthorized, type HttpProblem } from './problem.js';
 import { ftsQuery, postgresQuery, searchPlan, type SearchPlan } from './search-query.js';
 import { sha256Hex } from './sha256.js';
+import { NoTenantError } from './tenancy.js';
 import { uuidFromDb, uuidToDb } from './uuid.js';
 
 /*
@@ -113,6 +114,10 @@ export interface SearchableDefinition {
   readonly indexAudience?: { readonly contains: string; readonly placeholder: string };
   /** On Postgres: the text search configuration the index's words are in, simple unless set; search_unaccent folds diacritics (#740). */
   readonly config?: string;
+  /** Whether the search index is tenant-scoped (#923). */
+  readonly tenantScoped?: boolean;
+  /** Optional tenant column name on the index and source tables; defaults to 'tenant_id'. */
+  readonly tenantColumn?: string;
 }
 
 /** A search. */
@@ -243,6 +248,19 @@ export function searchWords(q: string): string[] {
     .map(word => word.slice(0, MAX_WORD));
 }
 
+function searchTenantColumn(d: { readonly tenantColumn?: string }): string {
+  const raw = d.tenantColumn ?? 'tenant_id';
+  const unquoted = raw.startsWith('"') && raw.endsWith('"') && raw.length > 1 ? raw.slice(1, -1).replaceAll('""', '"') : raw;
+  return `"${unquoted.replaceAll('"', '""')}"`;
+}
+
+function searchTenantId(orm: object, isTenantScoped: boolean, what: string): string | undefined {
+  if (!isTenantScoped) return undefined;
+  const { tenant, bypass } = ormTenantScope(orm);
+  if (tenant) return tenant.tenantId;
+  if (bypass) return undefined;
+  throw new NoTenantError(`${what}: search index is tenant-scoped and requires an active TenantContext or system bypass`);
+}
 function whole(value: number | undefined, fallback: number, min: number, max: number, what: string): number {
   if (value === undefined) return fallback;
   if (!Number.isInteger(value) || value < min || value > max) throw new TypeError(`searchTables: ${what} is a whole number from ${min} to ${max}, not ${value}`);
@@ -310,6 +328,8 @@ export async function searchTables(orm: object, principal: Principal | null, req
     return searchOnSQLite(db, principal, plan, sources, all, request.scope, limit, offset);
   }
   const { index, document, config = 'simple' } = sources[0]![1].definition;
+  const isTenantScoped = sources.some(([, { definition, repository }]) => definition.tenantScoped === true || repository.def.tenantScoped === true);
+  const activeTenantId = searchTenantId(db, isTenantScoped, 'searchTables');
   const regconfig = `'${config}'::regconfig`;
 
   const caller = accessCallerOf(principal);
@@ -321,6 +341,9 @@ export async function searchTables(orm: object, principal: Principal | null, req
   const byVector = plan.all.length === 0;
   const query = postgresQuery(plan, regconfig, param);
   const conditions = byVector ? (plan.none.length > 0 ? [`NOT (${document} @@ (${query}))`] : []) : [`${document} @@ q.q`];
+  if (activeTenantId !== undefined) {
+    conditions.push(`si.${searchTenantColumn(sources[0]![1].definition)} = ${param(activeTenantId)}`);
+  }
   // The tables: for a caller with grants, each through its repository's
   // conditions for that caller, an EXISTS back to its rows.
   if (caller.grants === undefined) {
@@ -588,6 +611,8 @@ async function searchOnSQLite(
   const phrases = ftsQuery(plan);
   if (phrases === null) return empty;
   const { index, fts = '"search_index_fts"', indexAudience } = sources[0]![1].definition;
+  const isTenantScoped = sources.some(([, { definition, repository }]) => definition.tenantScoped === true || repository.def.tenantScoped === true);
+  const activeTenantId = searchTenantId(db, isTenantScoped, 'searchTables');
   const caller = accessCallerOf(principal);
   const args: unknown[] = [];
   const param = (value: unknown): string => {
@@ -595,6 +620,9 @@ async function searchOnSQLite(
     return `?${args.length}`;
   };
   const conditions = [`${fts} MATCH ${param(`{${FTS_TEXTS.join(' ')}} : (${phrases})`)}`];
+  if (activeTenantId !== undefined) {
+    conditions.push(`si.${searchTenantColumn(sources[0]![1].definition)} = ${param(activeTenantId)}`);
+  }
   if (caller.grants === undefined) {
     conditions.push(`si.source_table IN (${sources.map(([table]) => param(table)).join(', ')})`);
   } else {
@@ -718,16 +746,25 @@ export async function indexSearch(orm: object, message: SearchIndexing, options:
 async function indexRows(system: OrmShape, table: string, d: SearchableDefinition, keys: readonly string[], options: SearchOptions): Promise<Set<string>> {
   const given = [...new Set(keys)];
   const indexed = new Set<string>();
+  const tenantScoped = d.tenantScoped === true;
+  const tCol = tenantScoped ? searchTenantColumn(d) : '';
+  const activeTenantId = tenantScoped ? ormTenantScope(system).tenant?.tenantId : undefined;
   const written = await system.transaction(async tx => {
     const columns = [`${d.title} AS title`, ...(d.body ?? []).map((c, i) => `${c} AS b${i}`), `${d.key}::text AS key`];
     if (d.scope) columns.push(`${d.scope}::text AS scope`);
     if (d.deletedAt) columns.push(`${d.deletedAt} IS NOT NULL AS deleted`);
+    const readArgs: unknown[] = [given];
+    let readTenant = '';
+    if (activeTenantId !== undefined) {
+      readArgs.push(activeTenantId);
+      readTenant = ` AND ${tCol} = $${readArgs.length}`;
+    }
     // Each key's row, locked in the keys' order, beside the key as given;
     // a key with no row has none.
     const { rows } = await tx.query(
       `SELECT given.key AS given, r.* FROM unnest($1::text[]) WITH ORDINALITY AS given(key, n)
-       CROSS JOIN LATERAL (SELECT ${columns.join(', ')} FROM ${d.table} WHERE ${d.key} = given.key::${d.keyType} FOR SHARE) AS r ORDER BY given.n`,
-      [given]
+       CROSS JOIN LATERAL (SELECT ${columns.join(', ')} FROM ${d.table} WHERE ${d.key} = given.key::${d.keyType}${readTenant} FOR SHARE) AS r ORDER BY given.n`,
+      readArgs
     );
     const live: Values[] = [];
     const seen = new Set<string>();
@@ -742,21 +779,30 @@ async function indexRows(system: OrmShape, table: string, d: SearchableDefinitio
       }
     }
     const removed = given.filter(k => !indexed.has(k));
-    if (removed.length > 0) await tx.query(`DELETE FROM ${d.index} WHERE source_table = $1 AND source_key = ANY($2::text[])`, [table, removed]);
+    if (removed.length > 0) {
+      if (activeTenantId !== undefined) {
+        await tx.query(`DELETE FROM ${d.index} WHERE ${tCol} = $1 AND source_table = $2 AND source_key = ANY($3::text[])`, [activeTenantId, table, removed]);
+      } else {
+        await tx.query(`DELETE FROM ${d.index} WHERE source_table = $1 AND source_key = ANY($2::text[])`, [table, removed]);
+      }
+    }
     if (live.length === 0) return [];
     const liveKeys = live.map(row => String(row.key));
     // The conversations' and the files' text, of every row at once.
-    const aggregate = async (sql: string): Promise<Map<string, unknown>> => new Map((await tx.query(sql, [liveKeys])).rows.map(r => [String(r.key), r.text]));
+    const aggregate = async (sql: string, extra: unknown[] = []): Promise<Map<string, unknown>> =>
+      new Map((await tx.query(sql, [liveKeys, ...extra])).rows.map(r => [String(r.key), r.text]));
     const c = d.comments;
     const comments = c
       ? await aggregate(
-          `SELECT ${c.row}::text AS key, string_agg(${c.body}, E'\\n' ORDER BY ${c.order}) AS text FROM ${c.table} WHERE ${c.row} = ANY($1::text[]::${d.keyType}[]) AND ${c.state} IN ('posted', 'interrupted') AND ${c.body} <> '' GROUP BY ${c.row}`
+          `SELECT ${c.row}::text AS key, string_agg(${c.body}, E'\\n' ORDER BY ${c.order}) AS text FROM ${c.table} WHERE ${c.row} = ANY($1::text[]::${d.keyType}[]) AND ${c.state} IN ('posted', 'interrupted') AND ${c.body} <> ''${activeTenantId !== undefined ? ` AND ${tCol} = $2` : ''} GROUP BY ${c.row}`,
+          activeTenantId !== undefined ? [activeTenantId] : []
         )
       : undefined;
     const f = d.files;
     const files = f
       ? await aggregate(
-          `SELECT ${f.row}::text AS key, string_agg(${f.text}, E'\\n' ORDER BY ${f.text}) AS text FROM ${f.table} WHERE ${f.row} = ANY($1::text[]::${d.keyType}[]) AND ${f.state} = 'ready' AND ${f.text} IS NOT NULL GROUP BY ${f.row}`
+          `SELECT ${f.row}::text AS key, string_agg(${f.text}, E'\\n' ORDER BY ${f.text}) AS text FROM ${f.table} WHERE ${f.row} = ANY($1::text[]::${d.keyType}[]) AND ${f.state} = 'ready' AND ${f.text} IS NOT NULL${activeTenantId !== undefined ? ` AND ${tCol} = $2` : ''} GROUP BY ${f.row}`,
+          activeTenantId !== undefined ? [activeTenantId] : []
         )
       : undefined;
     const writes = live.map((row, i) => {
@@ -773,28 +819,37 @@ async function indexRows(system: OrmShape, table: string, d: SearchableDefinitio
     // holds as it is until the index row is written.
     const audience = d.audience ? `s.${d.audience.effective.split('.').pop()}` : 'NULL::uuid[]';
     const agents = d.audience ? `s.${d.audience.agents.split('.').pop()}` : `'followRole'`;
+    const upsertArgs: unknown[] = [
+      table,
+      liveKeys,
+      writes.map(w => w.title),
+      writes.map(w => w.body),
+      writes.map(w => w.comment),
+      writes.map(w => w.file),
+      writes.map(w => w.scope),
+      writes.map(w => w.hash),
+    ];
+    let whereSource = `s.${d.key} = v.key::${d.keyType}`;
+    if (activeTenantId !== undefined) {
+      upsertArgs.push(activeTenantId);
+      whereSource += ` AND s.${tCol} = $${upsertArgs.length}`;
+    }
+    const insertPrefix = tenantScoped ? `${tCol}, ` : '';
+    const selectPrefix = tenantScoped ? `s.${tCol}, ` : '';
+    const conflictCols = tenantScoped ? `${tCol}, source_table, source_key` : 'source_table, source_key';
     const stored = await tx.query(
-      `INSERT INTO ${d.index} AS i (source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
-       SELECT $1::text, v.key, v.title, v.body, v.comments, v.files, v.scope, ${audience}, ${agents}, v.hash, now()
+      `INSERT INTO ${d.index} AS i (${insertPrefix}source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
+       SELECT ${selectPrefix}$1::text, v.key, v.title, v.body, v.comments, v.files, v.scope, ${audience}, ${agents}, v.hash, now()
        FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[]) AS v(key, title, body, comments, files, scope, hash), ${d.table} AS s
-       WHERE s.${d.key} = v.key::${d.keyType}
-       ON CONFLICT (source_table, source_key) DO UPDATE SET
+       WHERE ${whereSource}
+       ON CONFLICT (${conflictCols}) DO UPDATE SET
          title = EXCLUDED.title, body = EXCLUDED.body, comments = EXCLUDED.comments, files = EXCLUDED.files, scope = EXCLUDED.scope,
          audience = EXCLUDED.audience, agents = EXCLUDED.agents, indexed_at = EXCLUDED.indexed_at,
          embedding = CASE WHEN i.text_hash = EXCLUDED.text_hash THEN i.embedding END,
          embedding_model = CASE WHEN i.text_hash = EXCLUDED.text_hash THEN i.embedding_model END,
          text_hash = EXCLUDED.text_hash
        RETURNING source_key, embedding_model`,
-      [
-        table,
-        liveKeys,
-        writes.map(w => w.title),
-        writes.map(w => w.body),
-        writes.map(w => w.comment),
-        writes.map(w => w.file),
-        writes.map(w => w.scope),
-        writes.map(w => w.hash),
-      ]
+      upsertArgs
     );
     const byKey = new Map(writes.map(w => [w.key, w]));
     for (const r of stored.rows) {
@@ -824,11 +879,17 @@ async function indexRows(system: OrmShape, table: string, d: SearchableDefinitio
     }
   }
   if (embedded.length > 0) {
+    const embArgs: unknown[] = [table, embeddings.model, embedded.map(e => e.key), embedded.map(e => e.hash), embedded.map(e => e.literal)];
+    let embTenant = '';
+    if (activeTenantId !== undefined) {
+      embArgs.push(activeTenantId);
+      embTenant = ` AND i.${tCol} = $${embArgs.length}`;
+    }
     await system.query(
       `UPDATE ${d.index} AS i SET embedding = v.embedding::float8[], embedding_model = $2
        FROM unnest($3::text[], $4::text[], $5::text[]) AS v(key, hash, embedding)
-       WHERE i.source_table = $1 AND i.source_key = v.key AND i.text_hash = v.hash`,
-      [table, embeddings.model, embedded.map(e => e.key), embedded.map(e => e.hash), embedded.map(e => e.literal)]
+       WHERE i.source_table = $1 AND i.source_key = v.key AND i.text_hash = v.hash${embTenant}`,
+      embArgs
     );
   }
   if (failed !== undefined) throw failed;
@@ -843,13 +904,26 @@ async function indexRows(system: OrmShape, table: string, d: SearchableDefinitio
  * words into the FTS5 table in the same statement.
  */
 async function indexOnSQLite(system: OrmShape, d: SearchableDefinition, message: SearchIndexing): Promise<'indexed' | 'removed'> {
+  const tenantScoped = d.tenantScoped === true;
+  const tCol = tenantScoped ? searchTenantColumn(d) : '';
+  const activeTenantId = tenantScoped ? ormTenantScope(system).tenant?.tenantId : undefined;
   const written = await system.transaction(async tx => {
     const columns = [`${d.title} AS title`, ...(d.body ?? []).map((c, i) => `${c} AS b${i}`), `CAST(${d.key} AS TEXT) AS key`];
     if (d.scope) columns.push(`CAST(${d.scope} AS TEXT) AS scope`);
     if (d.deletedAt) columns.push(`${d.deletedAt} IS NOT NULL AS deleted`);
-    const row = (await tx.query(`SELECT ${columns.join(', ')} FROM ${d.table} WHERE ${d.key} = ?1`, [message.sourceKey])).rows[0];
+    const readArgs: unknown[] = [message.sourceKey];
+    let readWhere = `${d.key} = ?1`;
+    if (activeTenantId !== undefined) {
+      readArgs.push(activeTenantId);
+      readWhere += ` AND ${tCol} = ?${readArgs.length}`;
+    }
+    const row = (await tx.query(`SELECT ${columns.join(', ')} FROM ${d.table} WHERE ${readWhere}`, readArgs)).rows[0];
     if (!row || Number(row.deleted ?? 0) === 1) {
-      await tx.query(`DELETE FROM ${d.index} WHERE source_table = ?1 AND source_key = ?2`, [message.sourceTable, message.sourceKey]);
+      if (activeTenantId !== undefined) {
+        await tx.query(`DELETE FROM ${d.index} WHERE ${tCol} = ?1 AND source_table = ?2 AND source_key = ?3`, [activeTenantId, message.sourceTable, message.sourceKey]);
+      } else {
+        await tx.query(`DELETE FROM ${d.index} WHERE source_table = ?1 AND source_key = ?2`, [message.sourceTable, message.sourceKey]);
+      }
       return null;
     }
     const title = clean(row.title) ?? '';
@@ -857,18 +931,23 @@ async function indexOnSQLite(system: OrmShape, d: SearchableDefinition, message:
     let comments: string | null = null;
     if (d.comments) {
       const c = d.comments;
+      const cArgs: unknown[] = [message.sourceKey];
+      const cTenant = activeTenantId !== undefined ? (cArgs.push(activeTenantId), ` AND ${tCol} = ?${cArgs.length}`) : '';
       const read = await tx.query(
-        `SELECT group_concat(text, char(10)) AS text FROM (SELECT ${c.body} AS text FROM ${c.table} WHERE ${c.row} = ?1 AND ${c.state} IN ('posted', 'interrupted') AND ${c.body} <> '' ORDER BY ${c.order})`,
-        [message.sourceKey]
+        `SELECT group_concat(text, char(10)) AS text FROM (SELECT ${c.body} AS text FROM ${c.table} WHERE ${c.row} = ?1 AND ${c.state} IN ('posted', 'interrupted') AND ${c.body} <> ''${cTenant} ORDER BY ${c.order})`,
+        cArgs
       );
       comments = clean(read.rows[0]?.text);
     }
     let files: string | null = null;
     if (d.files) {
       const f = d.files;
-      const read = await tx.query(`SELECT group_concat(text, char(10)) AS text FROM (SELECT ${f.text} AS text FROM ${f.table} WHERE ${f.row} = ?1 AND ${f.state} = 'ready' AND ${f.text} IS NOT NULL ORDER BY ${f.text})`, [
-        message.sourceKey,
-      ]);
+      const fArgs: unknown[] = [message.sourceKey];
+      const fTenant = activeTenantId !== undefined ? (fArgs.push(activeTenantId), ` AND ${tCol} = ?${fArgs.length}`) : '';
+      const read = await tx.query(
+        `SELECT group_concat(text, char(10)) AS text FROM (SELECT ${f.text} AS text FROM ${f.table} WHERE ${f.row} = ?1 AND ${f.state} = 'ready' AND ${f.text} IS NOT NULL${fTenant} ORDER BY ${f.text})`,
+        fArgs
+      );
       files = clean(read.rows[0]?.text);
     }
     const text = [title, body, comments, files].filter((t): t is string => t !== null).join('\n');
@@ -876,29 +955,31 @@ async function indexOnSQLite(system: OrmShape, d: SearchableDefinition, message:
     const key = String(row.key);
     const audience = d.audience ? `s.${d.audience.effective.split('.').pop()}` : 'NULL';
     const agents = d.audience ? `s.${d.audience.agents.split('.').pop()}` : `'followRole'`;
+    const insertPrefix = tenantScoped ? `${tCol}, ` : '';
+    const selectPrefix = tenantScoped ? `s.${tCol}, ` : '';
+    const conflictCols = tenantScoped ? `${tCol}, source_table, source_key` : 'source_table, source_key';
+    const upsertArgs: unknown[] = [message.sourceTable, key, title, body, comments, files, row.scope ?? null, hash, message.sourceKey];
+    let whereSource = `s.${d.key} = ?9`;
+    if (activeTenantId !== undefined) {
+      upsertArgs.push(activeTenantId);
+      whereSource += ` AND s.${tCol} = ?${upsertArgs.length}`;
+    }
     await tx.query(
-      `INSERT INTO ${d.index} (source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
-       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ${audience}, ${agents}, ?8, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM ${d.table} AS s WHERE s.${d.key} = ?9
-       ON CONFLICT (source_table, source_key) DO UPDATE SET
+      `INSERT INTO ${d.index} (${insertPrefix}source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
+       SELECT ${selectPrefix}?1, ?2, ?3, ?4, ?5, ?6, ?7, ${audience}, ${agents}, ?8, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM ${d.table} AS s WHERE ${whereSource}
+       ON CONFLICT (${conflictCols}) DO UPDATE SET
          title = excluded.title, body = excluded.body, comments = excluded.comments, files = excluded.files, scope = excluded.scope,
          audience = excluded.audience, agents = excluded.agents, indexed_at = excluded.indexed_at,
          embedding = CASE WHEN ${d.index}.text_hash = excluded.text_hash THEN ${d.index}.embedding END,
          embedding_model = CASE WHEN ${d.index}.text_hash = excluded.text_hash THEN ${d.index}.embedding_model END,
          text_hash = excluded.text_hash`,
-      [message.sourceTable, key, title, body, comments, files, row.scope ?? null, hash, message.sourceKey]
+      upsertArgs
     );
     return key;
   });
   return written === null ? 'removed' : 'indexed';
 }
 
-/**
- * Builds the index row of every row of orm's @searchable tables, or of
- * tables, as indexSearch does one, in key order, batch rows a read and an
- * indexRows: what a table that became @searchable with rows in it needs
- * once, and what a change of embeddings' model needs. Answers how many
- * rows it indexed.
- */
 export async function reindexSearch(orm: object, options: SearchOptions & { readonly tables?: readonly string[]; readonly batch?: number } = {}): Promise<number> {
   const system = (orm as OrmShape).asSystem();
   const batch = options.batch ?? 500;
@@ -906,14 +987,27 @@ export async function reindexSearch(orm: object, options: SearchOptions & { read
   const sqlite = ormDialect(system) === 'sqlite';
   for (const [table, { definition }] of searchSourcesOf(system)) {
     if (options.tables && !options.tables.includes(table)) continue;
+    const activeTenantId = definition.tenantScoped ? ormTenantScope(system).tenant?.tenantId : undefined;
+    const tCol = definition.tenantScoped ? searchTenantColumn(definition) : '';
     let after: unknown;
     for (;;) {
       // On SQLite the next page starts after the key as the table holds it.
+      const pageArgs: unknown[] = [];
+      const pageConds: string[] = [];
+      if (after !== undefined) {
+        pageArgs.push(after);
+        pageConds.push(sqlite ? `${definition.key} > ?${pageArgs.length}` : `${definition.key} > $${pageArgs.length}::${definition.keyType}`);
+      }
+      if (activeTenantId !== undefined) {
+        pageArgs.push(activeTenantId);
+        pageConds.push(sqlite ? `${tCol} = ?${pageArgs.length}` : `${tCol} = $${pageArgs.length}`);
+      }
+      const whereClause = pageConds.length > 0 ? ` WHERE ${pageConds.join(' AND ')}` : '';
       const { rows } = await system.query(
         sqlite
-          ? `SELECT CAST(${definition.key} AS TEXT) AS key, ${definition.key} AS k FROM ${definition.table}${after === undefined ? '' : ` WHERE ${definition.key} > ?1`} ORDER BY ${definition.key} LIMIT ${batch}`
-          : `SELECT ${definition.key}::text AS key, ${definition.key} AS k FROM ${definition.table}${after === undefined ? '' : ` WHERE ${definition.key} > $1::${definition.keyType}`} ORDER BY ${definition.key} LIMIT ${batch}`,
-        after === undefined ? [] : [after]
+          ? `SELECT CAST(${definition.key} AS TEXT) AS key, ${definition.key} AS k FROM ${definition.table}${whereClause} ORDER BY ${definition.key} LIMIT ${batch}`
+          : `SELECT ${definition.key}::text AS key, ${definition.key} AS k FROM ${definition.table}${whereClause} ORDER BY ${definition.key} LIMIT ${batch}`,
+        pageArgs
       );
       // A page's rows are indexed together: as many statements and one
       // model call whatever its size.

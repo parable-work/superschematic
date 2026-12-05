@@ -1,4 +1,5 @@
 import type { Authenticator, GrantReach, Principal, PrincipalKind } from './auth.js';
+import { armSeam, hashConformanceLabel } from './conformance.js';
 import type { RequestContext } from './operation.js';
 import type { PlainRepository } from './orm.js';
 import { unauthorized } from './problem.js';
@@ -356,33 +357,85 @@ function grantAuthenticatorOf(options: GrantAuthenticatorOptions, admitsRuns: bo
     const header = ctx.headers.get('authorization') ?? '';
     const token = header.startsWith('Bearer ') ? header.slice('Bearer '.length).trim() : '';
     if (!token.startsWith(GRANT_TOKEN_PREFIX)) return options.inner ? options.inner(ctx) : null;
-    const grant = (await grants.findOne({ tokenHash: { eq: grantTokenHash(token) } })) as unknown as GrantRow | null;
-    if (grant === null) throw unauthorized();
-    // A calendar feed's token reads its feed alone (D152): a leaked feed URL
-    // is no credential of any route.
-    if (grant.targetType === 'CalendarFeed' || grant.targetType.startsWith('CalendarFeed;')) throw unauthorized("A calendar feed's token reads its feed alone");
-    // An agent run's token is the dispatcher's to resolve (D194).
-    if (!admitsRuns && grant.holderKind === 'agent') {
-      if (options.runTokens === 'inner') return options.inner ? options.inner(ctx) : null;
-      throw unauthorized("An agent run's token is resolved by the agent dispatcher's authenticator alone");
+    const seam = armSeam('grant_check');
+    try {
+      const grant = (await grants.findOne({ tokenHash: { eq: grantTokenHash(token) } })) as unknown as GrantRow | null;
+      if (grant === null) {
+        seam.record({
+          type: 'GrantCheck',
+          grant_id: hashConformanceLabel(token),
+          holder_label: 'anonymous',
+          active_at_check: false,
+          target_ok: false,
+          verdict: 'deny',
+        });
+        throw unauthorized();
+      }
+      const holderLabel = hashConformanceLabel(grant.holder) || 'anonymous';
+      // A calendar feed's token reads its feed alone (D152): a leaked feed URL
+      // is no credential of any route.
+      if (grant.targetType === 'CalendarFeed' || grant.targetType.startsWith('CalendarFeed;')) {
+        seam.record({
+          type: 'GrantCheck',
+          grant_id: grant.id,
+          holder_label: holderLabel,
+          active_at_check: true,
+          target_ok: false,
+          verdict: 'deny',
+        });
+        throw unauthorized("A calendar feed's token reads its feed alone");
+      }
+      // An agent run's token is the dispatcher's to resolve (D194).
+      if (!admitsRuns && grant.holderKind === 'agent') {
+        seam.record({
+          type: 'GrantCheck',
+          grant_id: grant.id,
+          holder_label: holderLabel,
+          active_at_check: true,
+          target_ok: false,
+          verdict: 'deny',
+        });
+        if (options.runTokens === 'inner') return options.inner ? options.inner(ctx) : null;
+        throw unauthorized("An agent run's token is resolved by the agent dispatcher's authenticator alone");
+      }
+      const ended = await grantEnded(db, grant, options.now?.() ?? new Date());
+      if (ended !== undefined) {
+        seam.record({
+          type: 'GrantCheck',
+          grant_id: grant.id,
+          holder_label: holderLabel,
+          active_at_check: false,
+          target_ok: true,
+          verdict: 'deny',
+        });
+        throw unauthorized(`The grant has ${ended === 'not started' ? 'not started' : 'ended'}`);
+      }
+      const role = await roles.findOne({ name: { eq: grant.role } });
+      const permissions = (role?.permissions as readonly string[] | null | undefined) ?? [];
+      const reach: GrantReach = {
+        id: grant.id,
+        targetType: grant.targetType,
+        targetId: grant.targetId,
+        reaches: reachesOf(role?.reaches as readonly string[] | null | undefined),
+      };
+      seam.record({
+        type: 'GrantCheck',
+        grant_id: grant.id,
+        holder_label: holderLabel,
+        active_at_check: true,
+        target_ok: true,
+        verdict: 'allow',
+      });
+      return {
+        subject: grant.holder,
+        kind: grant.holderKind === 'agent' ? 'agent' : 'party',
+        permissions: [...permissions],
+        grants: [reach],
+        credential: { kind: 'grant', id: grant.id },
+      };
+    } finally {
+      seam.close();
     }
-    const ended = await grantEnded(db, grant, options.now?.() ?? new Date());
-    if (ended !== undefined) throw unauthorized(`The grant has ${ended === 'not started' ? 'not started' : 'ended'}`);
-    const role = await roles.findOne({ name: { eq: grant.role } });
-    const permissions = (role?.permissions as readonly string[] | null | undefined) ?? [];
-    const reach: GrantReach = {
-      id: grant.id,
-      targetType: grant.targetType,
-      targetId: grant.targetId,
-      reaches: reachesOf(role?.reaches as readonly string[] | null | undefined),
-    };
-    return {
-      subject: grant.holder,
-      kind: grant.holderKind === 'agent' ? 'agent' : 'party',
-      permissions: [...permissions],
-      grants: [reach],
-      credential: { kind: 'grant', id: grant.id },
-    };
   };
   return Object.assign(authenticate, { readsAuthorization: true });
 }

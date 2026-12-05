@@ -34,6 +34,12 @@ type RepositoryOutput struct {
 	// HeldByAccess is a repository of a database whose reads keep to the
 	// operation's caller (D156, D180, ORMOutput.HeldByAccess).
 	HeldByAccess bool
+
+	// HasTenancy reports whether the database uses row-level multi-tenancy
+	// (#923), and HTTPRuntimeGoModule is the HTTP runtime module path
+	// supplying the tenancy package.
+	HasTenancy          bool
+	HTTPRuntimeGoModule string
 }
 
 // VersionGraphOutput wraps one version graph with module-level metadata for
@@ -297,6 +303,8 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 		repoOutput.RequireUpdatedBy = output.Actor.RequireUpdatedBy
 		repoOutput.RulesGoModule = output.Naming.RulesGoModule
 		repoOutput.HeldByAccess = output.HeldByAccess()
+		repoOutput.HasTenancy = output.HasTenancy
+		repoOutput.HTTPRuntimeGoModule = output.Naming.HTTPRuntimeGoModule
 		repositoryTasks = append(repositoryTasks, func() error {
 			filename := fmt.Sprintf("repository_%s.go", codegen.ToSnakeCase(repo.TypeName))
 			if err := generateFile(generator, "repository.tmpl", filepath.Join(outputDir, filename), repoOutput); err != nil {

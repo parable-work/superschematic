@@ -57,7 +57,10 @@ export { enqueueSqlite, enqueueStatement } from './queue-sqlite.js';
 // ./orm/sqlite entry's createOrm calls sqliteOrm, and the predicates and
 // members a read across tables applies on SQLite as on Postgres.
 export { SQLITE_ORM_RUNTIME, sqliteOrm, sqliteOrmPool, type TransactionalSqlDatabase } from './orm-sqlite.js';
-export { AccessRefusedError, ListLimitError, MergeError, NoUserError, NotFoundError, PageKeyError, TooManyRowsError, VersionConflictError, audienceConditions, isIdListUpdate, ormDialect, ormOfRuntime } from './orm.js';
+export { AccessRefusedError, ListLimitError, MergeError, NoUserError, NotFoundError, PageKeyError, TooManyRowsError, VersionConflictError, audienceConditions, isIdListUpdate, ormDialect, ormOfRuntime, ormTenantScope } from './orm.js';
+export { queriesOf } from './queries.js';
+export type { QueryDefinition, QueryOrderDefinition, QueryPageDefinition, QueryPageOptions, QueryRun, QueryTenant, QueryTenantMark, QueryTenantScope } from './queries.js';
+export { NoTenantError, TenantContext, currentTenant, isSystemBypass, isTenantContext, restoreWorkerTenantContext, withSystemBypass, withTenant, type TenantResolvedFrom } from './tenancy.js';
 // Grants (D156), the calendar (D152) and search across tables (D155) over
 // the repositories, on SQLite and D1 as on Postgres (D186): none of them
 // imports a driver.

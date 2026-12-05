@@ -30,10 +30,13 @@ package {{ toPackageName .SchemaName }}
 {{- end }}
 
 import (
-{{- if .HasSubscribableEndpoints }}
+{{- if or .HasSubscribableEndpoints .DefaultTenantLookupFromDB }}
 	"context"
 {{- end }}
 	"encoding/json"
+{{- if .DefaultTenantLookupFromDB }}
+	"errors"
+{{- end }}
 	"fmt"
 {{- if .RoutesCheckFiniteParams }}
 	"math"
@@ -58,10 +61,13 @@ import (
 	"github.com/go-chi/chi/v5"
 {{- $routesImports := authSnippet "routesImports" . }}
 {{- $routesImports }}
-{{- if and .HasBehaviorPermissions (not (contains $routesImports "/session\"")) }}
+{{- if and (or .HasBehaviorPermissions .ConformanceTrace) (not (contains $routesImports "/session\"")) }}
 	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
 {{- end }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/clientversion"
+{{- if .ConformanceTrace }}
+	runtimeconformance "{{ $.Naming.HTTPRuntimeGoModule }}/conformance"
+{{- end }}
 {{- if .RoutesNeedFilters }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/filterparse"
 {{- end }}
@@ -93,6 +99,9 @@ import (
 {{- end }}
 {{- if .HasSubscribableEndpoints }}
 	runtimesubscribe "{{ $.Naming.HTTPRuntimeGoModule }}/subscribe"
+{{- end }}
+{{- if .DefaultTenantLookupFromDB }}
+	"{{ $.Naming.HTTPRuntimeGoModule }}/tenancy"
 {{- end }}
 {{- range .RawBodyCheckImports }}
 	{{ .Name }} "{{ .Path }}"
@@ -161,6 +170,10 @@ type Config struct {
 {{- else if .HasAccessGrantEndpoints }}
 	// DB is the ORM of {{ .Deps.Database }}, the API's database: the active grants
 	// are read through its ActiveGrants (#735).
+	DB orm.DatabaseInterface
+{{- else if .DefaultTenantLookupFromDB }}
+	// DB is the ORM of {{ .Deps.Database }}, used for default tenant resolution
+	// when TenantMiddleware is not provided (#923).
 	DB orm.DatabaseInterface
 {{- end }}
 {{- if .RowFeatureBucket }}
@@ -306,6 +319,25 @@ type Config struct {
 	// operations (#696). Optional: nil creates an in-process hub for this router.
 	Subscriptions runtimesubscribe.Hub
 {{- end }}
+{{- if .HasTenancy }}
+
+	// TenantMiddleware resolves the active tenant for each incoming request
+	// and attaches an opaque tenancy.Context to r.Context() before
+	// authentication, routing, rate limiting, and MCP dispatch (#923).
+{{- if .DefaultTenantLookupFromDB }}
+	// Optional: nil builds NewTenantMiddlewareFromDB(cfg.DB).
+{{- end }}
+	TenantMiddleware func(gohttp.Handler) gohttp.Handler
+{{- end }}
+
+{{- if .ConformanceTrace }}
+
+	// ConformanceSink collects runtime conformance trace steps (#928). When
+	// nil, RegisterRoutes checks SUPERSCHEMATIC_CONFORMANCE_TRACE once at
+	// startup; if unset, tracing is a zero-allocation no-op. Never configurable
+	// from HTTP input.
+	ConformanceSink runtimeconformance.Sink
+{{- end }}
 
 	// Implementations contains all namespace implementation instances
 	Implementations Implementations
@@ -410,6 +442,15 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("Config.IdempotencyStore is required for @idempotent routes")
 	}
 {{- end }}
+{{- if .DefaultTenantLookupFromDB }}
+	if c.TenantMiddleware == nil && c.DB == nil {
+		return fmt.Errorf("Config.TenantMiddleware or Config.DB is required for tenant-enabled API {{ .SchemaName }}")
+	}
+{{- else if .HasTenancy }}
+	if c.TenantMiddleware == nil {
+		return fmt.Errorf("Config.TenantMiddleware is required for tenant-enabled API {{ .SchemaName }}")
+	}
+{{- end }}
 	if err := c.Implementations.ValidateImplementations(); err != nil {
 		return err
 	}
@@ -494,7 +535,35 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 	// Tell an HTTP/1 caller how long the server keeps an idle connection,
 	// its http.Server's IdleTimeout, so that a generated SDK drops its idle
 	// connection first.
+{{- if .ConformanceTrace }}
+	conformanceSink := cfg.ConformanceSink
+	if conformanceSink == nil {
+		var err error
+		conformanceSink, err = runtimeconformance.SinkFromEnv()
+		if err != nil {
+			return fmt.Errorf("conformance trace sink: %w", err)
+		}
+	}
+	r.Use(runtimeconformance.Middleware({{ printf "%q" .SchemaName }}, conformanceSink))
+{{- end }}
 	r.Use(runtimemiddleware.KeepAliveHint)
+{{- if .HasTenancy }}
+{{- if .IsPublic }}
+
+	// Add logger middleware before tenant resolution so lookup errors are logged.
+	r.Use(LoggerMiddleware(cfg.Logger))
+{{- end }}
+
+	// Resolve the active tenant before CORS, auth, route dispatch, rate
+	// limiting, MinClientVersions, and /api/mcp (#923).
+	tenantMW := cfg.TenantMiddleware
+{{- if .DefaultTenantLookupFromDB }}
+	if tenantMW == nil {
+		tenantMW = NewTenantMiddlewareFromDB(cfg.DB)
+	}
+{{- end }}
+	r.Use(tenantMW)
+{{- end }}
 {{- if .MCP }}
 
 	// The MCP endpoint, whose tools' calls are requests to r's routes
@@ -532,12 +601,14 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 
 {{- if .IsPublic }}
 {{- authSnippet "routesSetupPre" . }}
+{{- if not .HasTenancy }}
 
 	// Add logger middleware for request-scoped logging
 	r.Use(LoggerMiddleware(cfg.Logger))
 
 	// Add database to context for all requests
 	r.Use(DatabaseMiddleware(cfg.DB))
+{{- end }}
 {{- authSnippet "routesSetup" . }}
 {{- end }}
 
@@ -561,17 +632,28 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 		runtimerouting.RegisterGroup(
 			r,
 			protectedAPIRoutes(cfg),
+{{- if and .HasTenancy .IsPublic }}
+			DatabaseMiddleware(cfg.DB),
+{{- end }}
 			cfg.AuthMiddleware,
 {{- authSnippet "routesProtectedMiddleware" . }}
 		)
 {{- else if .HasOptionalAuthMiddleware }}
 		if cfg.AuthMiddleware != nil {
-			runtimerouting.RegisterGroup(r, protectedAPIRoutes(cfg), cfg.AuthMiddleware)
+			runtimerouting.RegisterGroup(r, protectedAPIRoutes(cfg), {{ if and .HasTenancy .IsPublic }}DatabaseMiddleware(cfg.DB), {{ end }}cfg.AuthMiddleware)
 		} else {
+{{- if and .HasTenancy .IsPublic }}
+			runtimerouting.RegisterGroup(r, protectedAPIRoutes(cfg), DatabaseMiddleware(cfg.DB))
+{{- else }}
 			runtimerouting.Register(r, protectedAPIRoutes(cfg))
+{{- end }}
 		}
 {{- else }}
+{{- if and .HasTenancy .IsPublic }}
+		runtimerouting.RegisterGroup(r, protectedAPIRoutes(cfg), DatabaseMiddleware(cfg.DB))
+{{- else }}
 		runtimerouting.Register(r, protectedAPIRoutes(cfg))
+{{- end }}
 {{- end }}
 {{- if .HasManualRoutes }}
 		registerManualRoutes(r, cfg)
@@ -592,6 +674,49 @@ func utilityRoutes(apiVersion, baseURL string) []runtimerouting.Route {
 	}
 	return routes
 }
+{{- if .DefaultTenantLookupFromDB }}
+
+// NewTenantMiddlewareFromDB builds the default tenancy.Middleware for
+// {{ .SchemaName }} backed by db (#923). Unknown hosts fail closed before
+// authentication, routing, and MCP dispatch; only /healthz and /readyz skip.
+func NewTenantMiddlewareFromDB(db orm.DatabaseInterface) func(gohttp.Handler) gohttp.Handler {
+	failClosed := {{ .FailClosedOnUnknownHost }}
+	return tenancy.Middleware(tenancy.MiddlewareConfig{
+		Mode:                    tenancy.{{ .TenancyModeConst }},
+		FailClosedOnUnknownHost: &failClosed,
+		SkipPaths:               []string{"/healthz", "/readyz"},
+{{- if eq .TenancyMode "path-prefix" }}
+		LookupKey: func(ctx context.Context, key string) (string, bool, error) {
+			row, err := db.Get{{ .TenantTable }}Repository().GetOne(orm.AsSystem(ctx), key, nil)
+			if errors.Is(err, orm.ErrNotFound) {
+				return "", false, nil
+			}
+			if err != nil {
+				return "", false, err
+			}
+			return string(row.{{ .TenantKeyGoField }}), true, nil
+		},
+{{- else }}
+		LookupHost: func(ctx context.Context, host string) (string, bool, error) {
+			row, err := db.Get{{ .TenantTable }}Repository().FindOne(orm.AsSystem(ctx), &orm.{{ .TenantTable }}Filter{
+				{{ .TenantHostGoField }}: &orm.StringFilter{Eq: &host},
+			}, nil)
+			if errors.Is(err, orm.ErrNotFound) {
+				return "", false, nil
+			}
+			if err != nil {
+				return "", false, err
+			}
+{{- if .TenantKeyIsUUID }}
+			return row.{{ .TenantKeyGoField }}.ToUUID().String(), true, nil
+{{- else }}
+			return string(row.{{ .TenantKeyGoField }}), true, nil
+{{- end }}
+		},
+{{- end }}
+	})
+}
+{{- end }}
 {{- if .NeedsOptionalAuthHelper }}
 
 // optionalAuthMiddleware returns mw when non-nil, or a pass-through
@@ -604,12 +729,82 @@ func optionalAuthMiddleware(mw func(gohttp.Handler) gohttp.Handler) func(gohttp.
 }
 {{- end }}
 
+{{- if .ConformanceTrace }}
+
+// conformanceRouteMiddleware binds the canonical route/operation marker onto
+// the active conformance request state and, for @auth-only routes without
+// @requirePermission, arms the auth_gate seam (#928). Zero-cost when tracing is
+// disabled.
+func conformanceRouteMiddleware(route, operation string, requiresAuth, hasRequiredPerms bool) func(gohttp.Handler) gohttp.Handler {
+	return func(next gohttp.Handler) gohttp.Handler {
+		return gohttp.HandlerFunc(func(w gohttp.ResponseWriter, r *gohttp.Request) {
+			ctx := r.Context()
+			if !runtimeconformance.Active(ctx) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			runtimeconformance.SetRoute(ctx, route, operation)
+			if !requiresAuth {
+				runtimeconformance.SetAuthVerdict(ctx, runtimeconformance.AuthVerdictAllow)
+				next.ServeHTTP(w, r)
+				return
+			}
+			if hasRequiredPerms {
+				next.ServeHTTP(w, r)
+				return
+			}
+			seam := runtimeconformance.Arm(ctx, "auth_gate")
+			defer seam.Close()
+			caller := runtimesession.GetCaller(ctx)
+			actingFor := ""
+			if caller.ActingFor != nil {
+				actingFor = caller.ActingFor.Subject
+			}
+			runtimeconformance.SetActor(ctx, caller.Subject, string(caller.Kind), actingFor)
+			if !runtimesession.HasPrincipalID(ctx) {
+				runtimeconformance.SetAuthVerdict(ctx, runtimeconformance.AuthVerdictDeny)
+				seam.Record(runtimeconformance.AuthCheckAction{
+					Type:                "AuthCheck",
+					Route:               route,
+					Operation:           operation,
+					RequiredPermissions: []string{},
+					Verdict:             runtimeconformance.VerdictDeny,
+				})
+				RespondError(w, r, gohttp.StatusUnauthorized, "Authentication required")
+				return
+			}
+			var granted []string
+			for _, role := range runtimesession.GetRoles(ctx) {
+				granted = append(granted, role.Permissions...)
+			}
+			runtimeconformance.SetAuthVerdict(ctx, runtimeconformance.AuthVerdictAllow)
+			seam.Record(runtimeconformance.AuthCheckAction{
+				Type:                "AuthCheck",
+				Route:               route,
+				Operation:           operation,
+				RequiredPermissions: []string{},
+				GrantedPermissions:  granted,
+				Verdict:             runtimeconformance.VerdictAllow,
+			})
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+{{- end }}
+
 {{- /* routeMiddlewares lists a route's middlewares in the order they run: chi's With runs the first entry first. Its data is route $ <endpoint>. The cheap refusals come first (the webhook signature, the rate limit, the body limit, the service step, the permission check), then a rate limit that counts per principal (D131), which needs the caller the permission check admitted, so only a request that passes them reaches the payload decryptor, which in a deployment calls a key service. An @idempotent route then keeps the request's key, around the timeout (D140). The timeout wraps the handler. The auth provider's routeMiddlewaresFirst snippet comes before them all, for a step that must run before any other refusal, and its routeMiddlewaresAfterDecrypt snippet after the decryptor and before the idempotency step and the timeout, for a step that reads the request a handler reads, so a key keeps no answer that step refused. A server with a service clause anywhere runs the service step on every route (D37): it verifies a service credential wherever one is present. A route with a clause then applies it, and runs its end-user step after it (Require) or in place of it for a listed caller (AllowOr); such a route sits outside the protected group, so the step includes the AuthMiddleware the group would have run. */ -}}
 {{- define "routeMiddlewares" }}
 			{{- $first := authSnippet "routeMiddlewaresFirst" .EndpointInfo }}
 			{{- $afterDecrypt := authSnippet "routeMiddlewaresAfterDecrypt" .EndpointInfo }}
-			{{- if or .Encrypted .RateLimit .BodyLimit .Timeout .Idempotent .RequiredPerms (ne .WebhookHMACProviderTypesExpr "") .Output.HasServiceCallers (ne $first "") (ne $afterDecrypt "") .Output.Deps.AccessLog }}
+			{{- $tenantDB := and .Output.HasTenancy .Output.IsPublic (not .RequiresAuth) (or (not .PublicRoute) .PublicAllowTenantGlobalDB) }}
+			{{- if or .Output.ConformanceTrace $tenantDB .Encrypted .RateLimit .BodyLimit .Timeout .Idempotent .RequiredPerms (ne .WebhookHMACProviderTypesExpr "") .Output.HasServiceCallers (ne $first "") (ne $afterDecrypt "") .Output.Deps.AccessLog }}
 			Middlewares: []runtimerouting.Middleware{
+				{{- if .Output.ConformanceTrace }}
+				conformanceRouteMiddleware({{ printf "%q" (printf "%s /api%s" .Method .RoutePath) }}, {{ printf "%q" .Name }}, {{ .RequiresAuth }}, {{ if .RequiredPerms }}true{{ else }}false{{ end }}),
+				{{- end }}
+				{{- if $tenantDB }}
+				DatabaseMiddleware(cfg.DB),
+				{{- end }}
 				{{- $first }}
 				{{- if ne .WebhookHMACProviderTypesExpr "" }}
 				webhookHMACVerifierMiddleware(cfg, {{ .WebhookHMACProviderTypesExpr }}),
@@ -822,9 +1017,13 @@ func registerManualRoutes(r chi.Router, cfg Config) {
 		{{- end }}
 	}
 	if cfg.AuthMiddleware != nil {
-		runtimerouting.RegisterGroup(r, protectedManual, cfg.AuthMiddleware)
+		runtimerouting.RegisterGroup(r, protectedManual, {{ if and $.HasTenancy $.IsPublic }}DatabaseMiddleware(cfg.DB), {{ end }}cfg.AuthMiddleware)
 	} else {
+{{- if and $.HasTenancy $.IsPublic }}
+		runtimerouting.RegisterGroup(r, protectedManual, DatabaseMiddleware(cfg.DB))
+{{- else }}
 		runtimerouting.Register(r, protectedManual)
+{{- end }}
 	}
 {{- end }}
 {{- else }}
@@ -843,6 +1042,9 @@ func registerManualRoutes(r chi.Router, cfg Config) {
 			{{- template "manualRoute" (route $ .) }}
 			{{- end }}
 		},
+{{- if and $.HasTenancy $.IsPublic }}
+		DatabaseMiddleware(cfg.DB),
+{{- end }}
 		cfg.AuthMiddleware,
 {{- authSnippet "routesProtectedMiddleware" $ }}
 	)
@@ -1515,7 +1717,14 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 			}
 			{{- end }}
 			if err := json.Unmarshal(checked, &input); err != nil {
+				{{- with .DecodeAnswer }}
+				{{- range commentLines .Comment }}
+				{{ . }}
+				{{- end }}
+				RespondError(w, r, gohttp.StatusBadRequest, {{ .PackageName }}.{{ .Func }}(err))
+				{{- else }}
 				RespondInputRefusal(w, r, bodyargs.DecodeRefusal(checked, &input, err{{ decodeRefusalOptions $endpoint }}))
+				{{- end }}
 				return
 			}
 		}
@@ -1572,10 +1781,17 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 		}
 		{{- end }}
 		if err := json.Unmarshal(rawInput, &input); err != nil {
+			{{- with .DecodeAnswer }}
+			{{- range commentLines .Comment }}
+			{{ . }}
+			{{- end }}
+			RespondError(w, r, gohttp.StatusBadRequest, {{ .PackageName }}.{{ .Func }}(err))
+			{{- else }}
 			// A string an enum lacks, which its decoder refuses, is "enum"
 			// at its path beside the type's other rules, as every server
 			// answers it.
 			RespondInputRefusal(w, r, bodyargs.DecodeRefusal(rawInput, &input, err{{ decodeRefusalOptions $endpoint }}))
+			{{- end }}
 			return
 		}
 

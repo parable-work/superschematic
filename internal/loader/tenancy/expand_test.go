@@ -1,0 +1,395 @@
+package tenancy
+
+import (
+	"reflect"
+	"testing"
+
+	ir "github.com/parable-work/superschematic/ir"
+)
+
+func baseDBSchema() *ir.Schema {
+	s := ir.NewSchema("app-db", ir.SchemaKindDB)
+	s.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
+	s.Types["Workspace"] = &ir.TypeDef{
+		Name:   "Workspace",
+		Role:   ir.RoleDBTable,
+		Owner:  "src/workspace.schema.ts",
+		Tenant: &ir.TenantDef{HostField: "domain"},
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+			{Name: "domain", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Unique: true},
+		},
+	}
+	return s
+}
+
+func TestExpandNoOpWithoutTenancy(t *testing.T) {
+	s := ir.NewSchema("plain-db", ir.SchemaKindDB)
+	s.Types["Item"] = &ir.TypeDef{
+		Name: "Item",
+		Role: ir.RoleDBTable,
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+		},
+	}
+	if scalars := Expand(s); len(scalars) != 0 {
+		t.Fatalf("Expand on non-tenant DB returned scalars %v, want nil", scalars)
+	}
+	if s.Types["Item"].TenantScoped {
+		t.Error("Item should not be marked TenantScoped")
+	}
+
+	api := ir.NewSchema("app-api", ir.SchemaKindAPI)
+	api.Tenancy = &ir.TenancyConfig{Resolve: ir.TenancyResolveHost}
+	if scalars := Expand(api); len(scalars) != 0 {
+		t.Fatalf("Expand on API schema returned scalars %v, want nil", scalars)
+	}
+}
+
+func TestExpandDefaultScopedAndExclusions(t *testing.T) {
+	s := baseDBSchema()
+	s.Tenancy = &ir.TenancyConfig{Table: "Workspace", DefaultScoped: true}
+
+	s.Types["BaseEntity"] = &ir.TypeDef{
+		Name: "BaseEntity",
+		Role: ir.RoleDBTable,
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+		},
+	}
+	s.Types["Project"] = &ir.TypeDef{
+		Name:    "Project",
+		Role:    ir.RoleDBTable,
+		Extends: "BaseEntity",
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+			{Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+		},
+	}
+	s.Types["Meta"] = &ir.TypeDef{
+		Name:      "Meta",
+		Role:      ir.RoleDBTable,
+		JsonField: true,
+		Fields: []*ir.FieldDef{
+			{Name: "tag", TypeRef: ir.TypeRef{Name: "string"}},
+		},
+	}
+	s.Types["GlobalConfig"] = &ir.TypeDef{
+		Name:         "GlobalConfig",
+		Role:         ir.RoleDBTable,
+		TenantGlobal: true,
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+		},
+	}
+	s.Types["Account"] = &ir.TypeDef{
+		Name: "Account",
+		Role: ir.RoleDBTable,
+		User: &ir.UserTrait{Login: "email"},
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+			{Name: "email", TypeRef: ir.TypeRef{Name: "Contact.Email"}, Required: true, Unique: true},
+		},
+	}
+	s.Types["Session"] = &ir.TypeDef{
+		Name:   "Session",
+		Role:   ir.RoleDBTable,
+		Origin: ir.OriginIdentity,
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+		},
+	}
+	s.Types["WorkspaceMember"] = &ir.TypeDef{
+		Name:          "WorkspaceMember",
+		Role:          ir.RoleDBTable,
+		TenantMembers: &ir.TenantMembersDef{},
+	}
+
+	Expand(s)
+
+	if !s.Types["Project"].TenantScoped {
+		t.Error("Project should be TenantScoped under DefaultScoped")
+	}
+	for _, excluded := range []string{"Workspace", "WorkspaceMember", "BaseEntity", "Meta", "GlobalConfig", "Account", "Session"} {
+		if s.Types[excluded].TenantScoped {
+			t.Errorf("%s should NOT be TenantScoped under DefaultScoped", excluded)
+		}
+	}
+}
+
+func TestExpandTenantMembersWithAndWithoutUserTable(t *testing.T) {
+	t.Run("with User table", func(t *testing.T) {
+		s := baseDBSchema()
+		s.Types["Account"] = &ir.TypeDef{
+			Name: "Account",
+			Role: ir.RoleDBTable,
+			User: &ir.UserTrait{Login: "email"},
+			Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+			},
+		}
+		s.Types["Membership"] = &ir.TypeDef{
+			Name:          "Membership",
+			Role:          ir.RoleDBTable,
+			TenantMembers: &ir.TenantMembersDef{},
+		}
+
+		scalars := Expand(s)
+		if !reflect.DeepEqual(scalars, []string{"Identity.UUID", "Temporal.DateTime"}) {
+			t.Fatalf("scalars = %v, want [Identity.UUID Temporal.DateTime]", scalars)
+		}
+		if s.Scalars["Temporal.DateTime"] == nil {
+			t.Fatal("Temporal.DateTime scalar was not added to schema.Scalars")
+		}
+
+		td := s.Types["Membership"]
+		if len(td.Fields) != 5 {
+			t.Fatalf("Membership has %d fields, want 5", len(td.Fields))
+		}
+		byName := map[string]*ir.FieldDef{}
+		for _, fd := range td.Fields {
+			if fd.Origin != ir.OriginTenancy {
+				t.Errorf("field %s has Origin %q, want %q", fd.Name, fd.Origin, ir.OriginTenancy)
+			}
+			byName[fd.Name] = fd
+		}
+		if f := byName["id"]; f == nil || !f.Key || !f.AutoGenerated || f.TypeRef.Name != "Identity.UUID" {
+			t.Errorf("id field = %+v", f)
+		}
+		if f := byName["tenant"]; f == nil || f.SQLName != "tenant_id" || !f.Required || f.Relation == nil || f.Relation.Type != "Workspace" || f.Relation.OnDelete != "CASCADE" {
+			t.Errorf("tenant field = %+v", f)
+		}
+		if f := byName["user"]; f == nil || f.SQLName != "user_id" || !f.Required || f.Relation == nil || f.Relation.Type != "Account" || f.Relation.OnDelete != "CASCADE" {
+			t.Errorf("user field = %+v", f)
+		}
+		if f := byName["createdAt"]; f == nil || !f.Required || f.TypeRef.Name != "Temporal.DateTime" {
+			t.Errorf("createdAt field = %+v", f)
+		}
+		if f := byName["revokedAt"]; f == nil || f.Required || f.TypeRef.Name != "Temporal.DateTime" {
+			t.Errorf("revokedAt field = %+v", f)
+		}
+		if len(td.Indexes) != 2 {
+			t.Fatalf("Membership indexes = %+v, want 2", td.Indexes)
+		}
+		if !td.Indexes[0].Unique || !reflect.DeepEqual(td.Indexes[0].Keys, []string{"tenant", "user"}) || td.Indexes[0].Origin != ir.OriginTenancy {
+			t.Errorf("index[0] = %+v", td.Indexes[0])
+		}
+		if td.Indexes[1].Unique || !reflect.DeepEqual(td.Indexes[1].Keys, []string{"user"}) || td.Indexes[1].Origin != ir.OriginTenancy {
+			t.Errorf("index[1] = %+v", td.Indexes[1])
+		}
+	})
+
+	t.Run("without User table", func(t *testing.T) {
+		s := baseDBSchema()
+		s.Types["Membership"] = &ir.TypeDef{
+			Name:          "Membership",
+			Role:          ir.RoleDBTable,
+			TenantMembers: &ir.TenantMembersDef{},
+		}
+		Expand(s)
+		var userField *ir.FieldDef
+		for _, fd := range s.Types["Membership"].Fields {
+			if fd.Name == "user" {
+				userField = fd
+			}
+		}
+		if userField == nil || userField.Relation != nil || userField.TypeRef.Name != "Identity.UUID" || userField.SQLName != "user_id" || !userField.Required {
+			t.Fatalf("user field without User table = %+v", userField)
+		}
+	})
+
+	t.Run("leaves user-defined fields untouched for verifier", func(t *testing.T) {
+		s := baseDBSchema()
+		s.Types["Membership"] = &ir.TypeDef{
+			Name:          "Membership",
+			Role:          ir.RoleDBTable,
+			TenantMembers: &ir.TenantMembersDef{},
+			Fields: []*ir.FieldDef{
+				{Name: "custom", TypeRef: ir.TypeRef{Name: "string"}},
+			},
+		}
+		Expand(s)
+		if len(s.Types["Membership"].Fields) != 1 || s.Types["Membership"].Fields[0].Name != "custom" {
+			t.Fatalf("Expand modified non-empty @tenantMembers: %+v", s.Types["Membership"].Fields)
+		}
+	})
+}
+
+func TestExpandPropagatesToCompanionFeatureTables(t *testing.T) {
+	s := baseDBSchema()
+	s.Tenancy = &ir.TenancyConfig{DefaultScoped: true}
+
+	// Scoped parent table with references, attachments, behavior sub-table,
+	// behavior queue, and searchable.
+	s.Types["Ticket"] = &ir.TypeDef{
+		Name:       "Ticket",
+		Role:       ir.RoleDBTable,
+		Searchable: &ir.SearchableDef{},
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+		},
+	}
+	// Explicitly global parent table with attachments and behavior sub-table.
+	s.Types["GlobalDoc"] = &ir.TypeDef{
+		Name:         "GlobalDoc",
+		Role:         ir.RoleDBTable,
+		TenantGlobal: true,
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+		},
+	}
+	s.Types["TicketAttachments"] = &ir.TypeDef{
+		Name:     "TicketAttachments",
+		Role:     ir.RoleDBTable,
+		Origin:   ir.OriginAttachments,
+		RowTable: &ir.RowTable{Row: "Ticket", Feature: ir.OriginAttachments},
+	}
+	s.Types["TicketReferences"] = &ir.TypeDef{
+		Name:     "TicketReferences",
+		Role:     ir.RoleDBTable,
+		Origin:   ir.OriginReferences,
+		RowTable: &ir.RowTable{Row: "Ticket", Feature: ir.OriginReferences},
+	}
+	s.Types["GlobalDocAttachments"] = &ir.TypeDef{
+		Name:     "GlobalDocAttachments",
+		Role:     ir.RoleDBTable,
+		Origin:   ir.OriginAttachments,
+		RowTable: &ir.RowTable{Row: "GlobalDoc", Feature: ir.OriginAttachments},
+	}
+	s.Types["TicketNumberingCounts"] = &ir.TypeDef{
+		Name:          "TicketNumberingCounts",
+		Role:          ir.RoleDBTable,
+		Origin:        ir.OriginBehavior,
+		BehaviorTable: &ir.BehaviorTable{Row: "Ticket", Behavior: "Numbering", Table: "counts"},
+	}
+	s.Types["GlobalDocNumberingCounts"] = &ir.TypeDef{
+		Name:          "GlobalDocNumberingCounts",
+		Role:          ir.RoleDBTable,
+		Origin:        ir.OriginBehavior,
+		BehaviorTable: &ir.BehaviorTable{Row: "GlobalDoc", Behavior: "Numbering", Table: "counts"},
+	}
+	s.Types[ir.SearchIndexTypeName] = &ir.TypeDef{
+		Name:        ir.SearchIndexTypeName,
+		Role:        ir.RoleDBTable,
+		Origin:      ir.OriginSearch,
+		SearchIndex: true,
+	}
+	s.Types[ir.EnvironmentSearchIndexTypeName] = &ir.TypeDef{
+		Name:        ir.EnvironmentSearchIndexTypeName,
+		Role:        ir.RoleDBTable,
+		Origin:      ir.OriginSearch,
+		SearchIndex: true,
+	}
+	s.Types["AccessGrant"] = &ir.TypeDef{Name: "AccessGrant", Role: ir.RoleDBTable, AccessGrants: &ir.AccessGrantsDef{}}
+	s.Types["AccessLog"] = &ir.TypeDef{Name: "AccessLog", Role: ir.RoleDBTable, AccessLog: &ir.AccessLogDef{}}
+	s.Types["Team"] = &ir.TypeDef{Name: "Team", Role: ir.RoleDBTable, Team: &ir.TeamDef{}}
+	s.Types["TeamMember"] = &ir.TypeDef{Name: "TeamMember", Role: ir.RoleDBTable, TeamMembers: &ir.TeamMembersDef{}}
+	s.Types["GlobalLog"] = &ir.TypeDef{Name: "GlobalLog", Role: ir.RoleDBTable, AccessLog: &ir.AccessLogDef{}, TenantGlobal: true}
+
+	// Queues
+	s.Types["TicketDeadline"] = &ir.TypeDef{
+		Name:          "TicketDeadline",
+		Role:          ir.RoleEmbeddedStruct,
+		Origin:        ir.OriginBehavior,
+		BehaviorQueue: &ir.BehaviorQueue{Row: "Ticket", Kind: ir.BehaviorQueueDeadlines},
+		Queue:         &ir.QueueDef{},
+	}
+	s.Types["GlobalDocDeadline"] = &ir.TypeDef{
+		Name:          "GlobalDocDeadline",
+		Role:          ir.RoleEmbeddedStruct,
+		Origin:        ir.OriginBehavior,
+		BehaviorQueue: &ir.BehaviorQueue{Row: "GlobalDoc", Kind: ir.BehaviorQueueDeadlines},
+		Queue:         &ir.QueueDef{},
+	}
+	s.Types["TenantJob"] = &ir.TypeDef{
+		Name:  "TenantJob",
+		Role:  ir.RoleEmbeddedStruct,
+		Queue: &ir.QueueDef{},
+	}
+	s.Types["GlobalJob"] = &ir.TypeDef{
+		Name:         "GlobalJob",
+		Role:         ir.RoleEmbeddedStruct,
+		Queue:        &ir.QueueDef{},
+		TenantGlobal: true,
+	}
+
+	Expand(s)
+
+	wantScoped := []string{
+		"Ticket",
+		"TicketAttachments",
+		"TicketReferences",
+		"TicketNumberingCounts",
+		ir.SearchIndexTypeName,
+		ir.EnvironmentSearchIndexTypeName,
+		"AccessGrant",
+		"AccessLog",
+		"Team",
+		"TeamMember",
+		"TicketDeadline",
+		"TenantJob",
+	}
+	for _, name := range wantScoped {
+		if !s.Types[name].TenantScoped {
+			t.Errorf("%s: TenantScoped = false, want true", name)
+		}
+	}
+
+	wantNotScoped := []string{
+		"Workspace",
+		"GlobalDoc",
+		"GlobalDocAttachments",
+		"GlobalDocNumberingCounts",
+		"GlobalLog",
+		"GlobalDocDeadline",
+		"GlobalJob",
+	}
+	for _, name := range wantNotScoped {
+		if s.Types[name].TenantScoped {
+			t.Errorf("%s: TenantScoped = true, want false", name)
+		}
+	}
+}
+
+func TestExpandSearchIndexStaysGlobalWhenNoScopedSearchable(t *testing.T) {
+	s := baseDBSchema()
+	s.Types["GlobalCatalog"] = &ir.TypeDef{
+		Name:         "GlobalCatalog",
+		Role:         ir.RoleDBTable,
+		TenantGlobal: true,
+		Searchable:   &ir.SearchableDef{},
+	}
+	s.Types[ir.SearchIndexTypeName] = &ir.TypeDef{
+		Name:        ir.SearchIndexTypeName,
+		Role:        ir.RoleDBTable,
+		Origin:      ir.OriginSearch,
+		SearchIndex: true,
+	}
+	Expand(s)
+	if s.Types[ir.SearchIndexTypeName].TenantScoped {
+		t.Error("SearchIndex should stay unscoped when no @searchable table is TenantScoped")
+	}
+}
+
+func TestExpandExternalTenantMembers(t *testing.T) {
+	db := baseDBSchema()
+	db.Types["Account"] = &ir.TypeDef{
+		Name: "Account",
+		Role: ir.RoleDBTable,
+		User: &ir.UserTrait{Login: "email"},
+	}
+	external := map[string]*ir.TypeDef{
+		"app-db.Membership": {
+			Name:          "Membership",
+			Role:          ir.RoleDBTable,
+			TenantMembers: &ir.TenantMembersDef{},
+		},
+	}
+	ExpandExternal(external, db)
+	if len(external["app-db.Membership"].Fields) != 5 {
+		t.Fatalf("external Membership fields = %d, want 5", len(external["app-db.Membership"].Fields))
+	}
+	if external["app-db.Workspace"] == nil {
+		t.Error("ExpandExternal should record app-db.Workspace in external types")
+	}
+}

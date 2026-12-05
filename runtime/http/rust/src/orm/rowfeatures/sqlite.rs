@@ -152,6 +152,18 @@ impl RowHost for SqliteHost<'_, '_> {
             .as_ref()
             .and_then(|a| a.subject.as_deref())
     }
+
+    fn tenant(&self) -> Option<&str> {
+        self.repositories
+            .session()
+            .tenant
+            .as_ref()
+            .map(crate::tenancy::TenantContext::tenant_id)
+    }
+
+    fn system_bypass(&self) -> bool {
+        self.repositories.session().system_bypass
+    }
 }
 
 /// Runs work whose statements run on a SQLite connection, which never
@@ -284,7 +296,7 @@ impl<'r, 'a> Attachments<'r, 'a> {
         let capture = capture_limit_for(holder, &found, processor.is_some());
         let uploaded = read_upload(bucket.raw(), &found, capture).await?;
         if let Err(err) = check_uploaded_bytes(file, holder, &found, &uploaded) {
-            now(self.0.delete_pending_row(holder, &found))?;
+            now(self.0.delete_pending_row(file, holder, &found))?;
             if matches!(&err, Error::Refused(r) if r.code == "media_type_mismatch" || r.code == "image_too_large")
                 && now(self.0.object_refs(&found.object_key))? == 0
             {

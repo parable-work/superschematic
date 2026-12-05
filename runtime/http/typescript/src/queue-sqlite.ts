@@ -1,5 +1,6 @@
 import type { SqlDatabase, SqlPreparedStatement, SqlValue } from './d1.js';
 import { decimalText } from './pgcodec.js';
+import { NoTenantError, currentTenant } from './tenancy.js';
 import {
   canonicalUUID,
   ClaimLostError,
@@ -76,7 +77,16 @@ function sqliteStatementsOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueue>):
  * enqueue in an ORM's transaction (queue-orm.ts) runs it on the
  * transaction's connection; enqueueStatement prepares it on a SqlDatabase.
  */
-export function sqliteEnqueueOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueue>, message: Enqueue, options?: EnqueueOptions): { readonly text: string; readonly values: SqlValue[]; readonly delay: number } {
+export function sqliteEnqueueOf<M, Enqueue = M>(
+  queue: QueueDefinition<M, Enqueue>,
+  message: Enqueue,
+  options?: EnqueueOptions,
+  tenantId?: string,
+): { readonly text: string; readonly values: SqlValue[]; readonly delay: number } {
+  const activeTenantId = queue.tenantScoped ? (tenantId ?? currentTenant()?.tenantId) : undefined;
+  if (queue.tenantScoped && (activeTenantId === undefined || activeTenantId === '')) {
+    throw new NoTenantError(`enqueue on ${queue.table}: tenant-scoped queue requires an active TenantContext`);
+  }
   const statements = sqliteStatementsOf(queue);
   const delay = delayOf(queue.table, statements, options);
   const columns: string[] = [];
@@ -110,6 +120,11 @@ export function sqliteEnqueueOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueu
   if (traceparent !== undefined) {
     columns.push('traceparent');
     values.push(traceparent);
+    placeholders.push(`?${values.length}`);
+  }
+  if (activeTenantId !== undefined) {
+    columns.push('"tenant_id"');
+    values.push(activeTenantId);
     placeholders.push(`?${values.length}`);
   }
   const text =
@@ -310,11 +325,13 @@ function sqliteClaimOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueue>, row: 
     }
   });
   const traceparent = row[3 + queue.fields.length];
+  const tenantId = queue.tenantScoped ? row[4 + queue.fields.length] : undefined;
   return {
     id: String(id),
     token: String(token),
     attempt: Number(attempt),
     ...(typeof traceparent === 'string' && traceparent !== '' ? { traceparent } : {}),
+    ...(typeof tenantId === 'string' && tenantId !== '' ? { tenantId } : {}),
     message: message as M,
   };
 }

@@ -426,7 +426,19 @@ func (r *{{ .Name }}) Nearest(ctx context.Context, field {{ .TypeName }}VectorFi
 	// leaves out{{ if .HasSoftDelete }}, then the soft-delete condition{{ end }}, then a vector
 	// that may be null's presence; the vector is the last parameter.
 	var args []interface{}
+	{{- if .TenantScoped }}
+	tenantID, hasTenant, err := r.requireTenant(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	{{- end }}
 	conditions := {{ if $.HeldByAccess }}r.accessConditions(ctx, opts.Filter, &args, 0, false){{ else }}opts.Filter.conditions(&args, 0){{ end }}
+	{{- if .TenantScoped }}
+	if hasTenant {
+		args = append(args, tenantID)
+		conditions = append([]string{fmt.Sprintf({{ goRawString .SQL.TenantCondition }}, len(args))}, conditions...)
+	}
+	{{- end }}
 	if len(opts.ExcludeIDs) > 0 {
 		placeholders := make([]string, len(opts.ExcludeIDs))
 		for i, id := range opts.ExcludeIDs {
@@ -468,9 +480,15 @@ func (r *{{ .Name }}) Nearest(ctx context.Context, field {{ .TypeName }}VectorFi
 		}
 		return neighbours, nil
 	}
+	{{- if .TenantScoped }}
+	if settings == "" && r.tx != nil {
+		return read(r)
+	}
+	{{- else }}
 	if settings == "" {
 		return read(r)
 	}
+	{{- end }}
 	// The index's settings hold for the transaction the read runs in, one of
 	// its own when none is open (D89).
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]{{ .TypeName }}Neighbour, error) {

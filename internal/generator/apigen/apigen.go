@@ -174,7 +174,11 @@ type EndpointInfo struct {
 	// JSON before decoding it (RawBodyCheck), ordered by each one's first
 	// field; nil without an input or a registered check.
 	RawBodyChecks []RawBodyCheckCall
-	HasInput      bool
+	// DecodeAnswer words the 400 the route sends when the input type's
+	// decoder refuses the body (InputDecodeAnswer); nil without an input or
+	// a registered answer.
+	DecodeAnswer *InputDecodeAnswer
+	HasInput     bool
 	// InputRequired reports whether the input argument is non-null.
 	InputRequired bool
 	// InputAllowsUnknownFields reports whether every server decodes the
@@ -266,6 +270,9 @@ type EndpointInfo struct {
 	// PublicRoute marks an operation declared @publicRoute: intentionally
 	// unauthenticated, as opposed to one that merely declares no auth.
 	PublicRoute bool
+	// PublicAllowTenantGlobalDB marks a @publicRoute operation allowed to
+	// access @tenantGlobal tables via PublicDeps.GlobalDB (#923).
+	PublicAllowTenantGlobalDB bool
 	// ServiceCallers is the operation's effective service clause
 	// (@requireService or @allowService, its own or else its set's, as
 	// ir.EffectiveServiceCallers resolves it); nil when it has none.
@@ -613,6 +620,24 @@ type APIOutput struct {
 	// Naming supplies the module root and runtime module paths the templates
 	// import; the SDK generators derive their package names from it.
 	Naming naming.Naming
+
+	// Tenancy metadata for row-level multi-tenancy (#923). Populated when the
+	// API schema declares tenancy or connects to a tenant-enabled database.
+	HasTenancy              bool
+	DBHasTenancy            bool
+	TenancyMode             string
+	FailClosedOnUnknownHost bool
+	TenancyIssuerClaim      string
+	TenantTable             string
+	TenantHostField         string
+	TenantHostColumn        string
+	TenantKeyField          string
+	TenantKeyColumn         string
+	TenantKeyIsUUID         bool
+	TenantGlobalTables      []TenantGlobalTable
+
+	// ConformanceTrace arms the router's runtime conformance seams (#928).
+	ConformanceTrace bool
 
 	// NeedsTypesImport reports whether any endpoint interface signature
 	// references the generated types module.
@@ -1045,6 +1070,11 @@ type Options struct {
 	// supplies it from the registered scalar catalog.
 	RawBodyChecks RawBodyChecks
 
+	// InputDecodeAnswers are the extensions' answers to a body an input
+	// type's decoder refuses, by input type name; the registry's
+	// InputDecodeAnswers supplies them.
+	InputDecodeAnswers map[string]InputDecodeAnswer
+
 	// RateLimitKeys are the principal @rateLimit keys extensions name
 	// (D131), beside the core's "ip" and "principal". The registry's
 	// RateLimitKeys supplies them.
@@ -1070,6 +1100,10 @@ type Options struct {
 	// dependencies, which apigen cannot call itself (behaviorops imports the
 	// registry, which imports apigen); nil lists none.
 	WritePermissions func(op *ir.FieldDef) []string
+
+	// ConformanceTrace arms the router's runtime conformance seams (#928):
+	// middleware, per-route markers/guards, and SUPERSCHEMATIC_CONFORMANCE_TRACE.
+	ConformanceTrace bool
 }
 
 // Generate extracts REST endpoints from the schema's operation sets and
@@ -1120,6 +1154,7 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 		SystemUserUUID:      "00000000-0000-4000-8000-000000000000",
 		UUIDTypeExpr:        resolveUUIDTypeExpr(schema),
 		TableDerivers:       opts.TableDerivers,
+		ConformanceTrace:    opts.ConformanceTrace,
 	}
 
 	if opts.UpstreamSchema != "" && opts.UpstreamIR == nil {
@@ -1159,6 +1194,9 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 				return nil, err
 			}
 			endpoint.RawBodyChecks = rawBodyCheckCalls(endpoint.InputTypeFields, opts.RawBodyChecks)
+			if answer, ok := opts.InputDecodeAnswers[endpoint.InputType]; ok && endpoint.InputType != "" {
+				endpoint.DecodeAnswer = &answer
+			}
 			output.Endpoints = append(output.Endpoints, *endpoint)
 		}
 	}
@@ -1218,6 +1256,8 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 		}
 		output.setTableDeps()
 	}
+
+	output.populateTenancy(schema, opts)
 
 	if err := output.summarizeEndpoints(); err != nil {
 		return nil, err
@@ -1622,6 +1662,7 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 		RequiredPerms:                op.Permissions,
 		RequireOwnership:             op.RequireOwnership,
 		PublicRoute:                  op.Public,
+		PublicAllowTenantGlobalDB:    op.PublicAllowTenantGlobalDB || set.PublicAllowTenantGlobalDB,
 		ServiceCallers:               ir.EffectiveServiceCallers(set, op),
 		HasFileUpload:                len(fileUploadFields) > 0,
 		FileUploadFields:             fileUploadFields,

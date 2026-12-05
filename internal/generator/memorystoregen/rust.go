@@ -64,10 +64,11 @@ func GenerateRust(in Input) error {
 
 // rustCrate is the crate one store's definitions are.
 type rustCrate struct {
-	in      Input
-	names   naming.Naming
-	crate   string
-	runtime string
+	in             Input
+	names          naming.Naming
+	crate          string
+	runtime        string
+	tenancyRuntime string
 
 	// scalars are the Rust types of the store schema's scalars.
 	scalars map[string]string
@@ -125,12 +126,13 @@ type rustNested struct {
 func newRustCrate(in Input) (*rustCrate, error) {
 	names := in.Context.Options.Naming.OrDefault()
 	c := &rustCrate{
-		in:      in,
-		names:   names,
-		crate:   names.RustTypesCrate(in.Store),
-		runtime: crateIdent(names.HTTPRuntimeRustCrate) + "::memorystore",
-		scalars: rustgen.ScalarRustTypes(in.Schema, names),
-		deps:    map[string]bool{},
+		in:             in,
+		names:          names,
+		crate:          names.RustTypesCrate(in.Store),
+		runtime:        crateIdent(names.HTTPRuntimeRustCrate) + "::memorystore",
+		tenancyRuntime: crateIdent(names.HTTPRuntimeRustCrate) + "::tenancy",
+		scalars:        rustgen.ScalarRustTypes(in.Schema, names),
+		deps:           map[string]bool{},
 	}
 	taken := map[string]string{}
 	for _, decl := range in.Declarations {
@@ -338,6 +340,9 @@ func (c *rustCrate) lib() string {
 		b.WriteString("use std::time::Duration;\n\n")
 	}
 	items := []string{"self", "MemoryStoreError"}
+	if c.in.TenantScoped {
+		items = append(items, "MemoryStore", "TenantMemoryStore")
+	}
 	if hasKey {
 		items = append(items, "Key")
 	}
@@ -348,6 +353,18 @@ func (c *rustCrate) lib() string {
 		items = append(items, "Signal")
 	}
 	b.WriteString(rustutil.UseLine(c.runtime, items) + "\n")
+	if c.in.TenantScoped {
+		b.WriteString(rustutil.UseLine(c.tenancyRuntime, []string{"TenantContext"}) + "\n")
+		b.WriteString("\n/// Returns a tenant-scoped view over `store` for `tenant`.\n")
+		b.WriteString("///\n/// # Errors\n///\n")
+		b.WriteString("/// [`MemoryStoreError::Name`] if the tenant identifier is not a valid segment.\n")
+		b.WriteString("pub fn for_tenant<S: MemoryStore>(\n")
+		b.WriteString("    store: S,\n")
+		b.WriteString("    tenant: TenantContext,\n")
+		b.WriteString(") -> Result<TenantMemoryStore<S>, MemoryStoreError> {\n")
+		b.WriteString("    memorystore::for_tenant(store, tenant)\n")
+		b.WriteString("}\n")
+	}
 	for _, d := range c.decls {
 		b.WriteString("\n")
 		c.writeDecl(&b, d)

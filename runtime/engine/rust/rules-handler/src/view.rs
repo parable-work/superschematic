@@ -73,8 +73,14 @@ impl Handler<'_> {
             .get(&model.name)
             .cloned()
             .unwrap_or_else(|| model.spec());
-        let readable =
-            |schema: &str| self.allows(&context.caller, crate::access::Action::Read, schema);
+        let readable = |schema: &str| {
+            self.allows_in(
+                context.namespace(),
+                &context.caller,
+                crate::access::Action::Read,
+                schema,
+            )
+        };
         let bridge = Bridge {
             core: self.core(),
             specs: &live.specs,
@@ -82,6 +88,7 @@ impl Handler<'_> {
             own: None,
             readable: Some(&readable),
             reading: self.reading(),
+            namespace: context.namespace(),
         };
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
@@ -92,7 +99,8 @@ impl Handler<'_> {
                     key: row.id.clone(),
                 },
             )
-            .with_request(context.request.clone());
+            .with_request(context.request.clone())
+            .with_namespace(context.namespace());
             let through_reads = match bridge.run(&spec, &command, reads.answers) {
                 Ran::Read(need) => {
                     for read in need {

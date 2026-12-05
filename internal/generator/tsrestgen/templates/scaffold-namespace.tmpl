@@ -4,16 +4,26 @@
 // delegates to its own file beside this one. When an operation is added to
 // the schema later, TypeScript points out the missing method here.
 
+{{- if and .HasTenancy .Namespace.AllPublic }}
+import type { PublicDeps, {{ .Namespace.InterfaceName }} } from '{{ .PackageName }}';
+{{- else if and .HasTenancy .Namespace.HasPublicEndpoint }}
+import { publicDepsOf, type Deps, type {{ .Namespace.InterfaceName }} } from '{{ .PackageName }}';
+{{- else }}
 import type { Deps, {{ .Namespace.InterfaceName }} } from '{{ .PackageName }}';
+{{- end }}
 {{- range .Endpoints }}
 import { {{ .FunctionName }} } from './{{ .FileStem }}';
 {{- end }}
 
 /** Builds the {{ .Namespace.Name }} implementation of {{ .SchemaName }} from its dependencies. */
-export function {{ .FactoryName }}(deps: Deps): {{ .Namespace.InterfaceName }} {
+export function {{ .FactoryName }}(deps: {{ if and .HasTenancy .Namespace.AllPublic }}PublicDeps{{ else }}Deps{{ end }}): {{ .Namespace.InterfaceName }} {
   return {
 {{- range .Endpoints }}
+{{- if and $.HasTenancy (not $.Namespace.AllPublic) .Endpoint.PublicRoute }}
+    {{ .Endpoint.Name }}: (args, ctx) => {{ .FunctionName }}(publicDepsOf(deps), args, ctx),
+{{- else }}
     {{ .Endpoint.Name }}: (args, ctx) => {{ .FunctionName }}(deps, args, ctx),
+{{- end }}
 {{- end }}
   };
 }

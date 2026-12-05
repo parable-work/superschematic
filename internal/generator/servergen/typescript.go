@@ -461,6 +461,12 @@ type TypeScriptWorker struct {
 	// Deps.agents.attachMcp(mcpBridge(router, ...)) inside worker.ts and
 	// drain.ts (#793).
 	MCP bool
+
+	// TenantScoped reports whether the worker's queue (or any of a behavior
+	// worker's queues) carries a tenant_id column (#923): worker entrypoints
+	// restore TenantContext via restoreWorkerTenantContext and withTenant
+	// before invoking the handler.
+	TenantScoped bool
 }
 
 // Messages names what a behavior worker's messages carry, for its main's
@@ -723,6 +729,22 @@ type TypeScriptAPI struct {
 	// in across replicas (#668), nil for the in-process fallback.
 	MCPConfirmationKey   string
 	MCPConfirmationStore *TypeScriptMemoryStore
+
+	// Row-level multi-tenancy (#923): populated when the API or its database
+	// enables tenancy and the entrypoint builds a router.
+	HasTenancy                bool
+	TenancyMode               string
+	FailClosedOnUnknownHost   bool
+	TenancyIssuerClaim        string
+	TenantTable               string
+	TenantRepository          string
+	TenantHostField           string
+	TenantHostColumn          string
+	TenantKeyField            string
+	TenantKeyColumn           string
+	TenantKeyIsUUID           bool
+	DefaultTenantLookupFromDB bool
+	TenancyOptionsVar         string
 }
 
 // TypeScriptCall is a client in an API's Deps.
@@ -1036,6 +1058,18 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 		if w.MCP && (!o.HasAgents() || o.MCP == nil) {
 			return nil, fmt.Errorf("stack %s: worker %s of %s sets mcp: true, which requires @agents and outputs.api.mcp on %s (#793)", in.Stack, in.Server, o.SchemaName, o.SchemaName)
 		}
+		tenantScoped := w.Behavior != nil && (w.Behavior.DeadlineTenantScoped || w.Behavior.ChangeTenantScoped || w.Behavior.EventTenantScoped)
+		if r := in.APIs[0].Routes; r != nil {
+			if ri := slices.IndexFunc(r.Workers, func(rw apigen.WorkerInfo) bool { return rw.Name == w.Name }); ri >= 0 {
+				rw := r.Workers[ri]
+				if rw.TenantScoped {
+					tenantScoped = true
+				}
+				if rw.Behavior != nil && (rw.Behavior.DeadlineTenantScoped || rw.Behavior.ChangeTenantScoped || rw.Behavior.EventTenantScoped) {
+					tenantScoped = true
+				}
+			}
+		}
 		s.Kind = "worker"
 		s.Worker = &TypeScriptWorker{
 			Name:         w.Name,
@@ -1047,6 +1081,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			Module:       o.Deps.DatabaseTypesPackage + tsgen.QueuesEntry,
 			Package:      o.Deps.DatabaseTypesPackage,
 			MCP:          w.MCP,
+			TenantScoped: tenantScoped,
 		}
 		// A runtime piece's queue: its handler takes each message.
 		s.Worker.planRuntimeHandler(o, w)
@@ -1346,6 +1381,9 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				d.DescriptorModule = o.Identity.DescriptorModule
 				d.DescriptorPackage = n.NpmTypesPackage(d.Service)
 			}
+		}
+		if needsRouter {
+			api.planTenancy(o, a.Routes, stem, taken)
 		}
 		for _, call := range o.Deps.Calls {
 			c := clients[call.Service]
@@ -1656,6 +1694,10 @@ func (a *TypeScriptAPI) routerOptions(workers bool) []string {
 		// Its @subscribable routes share the Postgres LISTEN hub (#696).
 		out = append(out, "subscriptions: "+a.Subscriptions)
 	}
+	if tenancy := a.tenancyRouterOption(); tenancy != "" {
+		// Multi-tenancy (#923): wire tenant resolution options into buildRouter.
+		out = append(out, tenancy)
+	}
 	return out
 }
 
@@ -1797,6 +1839,9 @@ func (s *TypeScriptServer) RuntimeImports() []string {
 	}
 	if s.LoadsDatabaseFromEnv() {
 		out = append(out, "loadDatabase")
+	}
+	if s.Worker != nil && s.Worker.TenantScoped {
+		out = append(out, "restoreWorkerTenantContext", "withTenant")
 	}
 	return out
 }

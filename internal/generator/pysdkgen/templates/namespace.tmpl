@@ -408,12 +408,19 @@ class {{.ClassName}}:
 
     @staticmethod
     def _read_response_value(read: Any, value: Any, type_name: str, path: str) -> Any:
+{{- if .SDK.RaisesReaderErrors}}
+        """Read one value of a response as type_name; a value the type
+        cannot read raises the reader's own error unchanged (pydantic's
+        ValidationError from a model's from_dict_non_strict)."""
+        return read(value)
+{{- else}}
         """Read one value of a response as type_name; a value the type
         cannot read raises SDKError at its path (data, data[1])."""
         try:
             return read(value)
         except Exception as err:
             raise SDKError(f"SDK contract error: response {path} is not a valid {type_name}: {err}") from err
+{{- end}}
 
     def _coerce_response(self, raw: Any, output_type_name: str, is_array: bool, path: str = "data") -> Any:
         """Read JSON-decoded response data as its output type

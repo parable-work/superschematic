@@ -49,6 +49,35 @@ func customTemplateFuncs(output *ModuleOutput) template.FuncMap {
 		},
 		"hasNonRequiredValidations": hasNonRequiredValidations,
 		"isAnyJSONRoot":             isAnyJSONRoot,
+		// checksFinite reports a field validate_all checks for NaN and
+		// infinity (python.finite_bounded_numbers).
+		"checksFinite": func(field codegen.FieldInfo) bool {
+			return output.checksFiniteBounds && hasNumericBound(field)
+		},
+		// callsLibraryParse reports a scalar whose wrapper calls the scalar
+		// library's parse: one that declares a parse, or a JSON scalar
+		// unless python.json_scalar_parse is "declared".
+		"callsLibraryParse": func(scalar codegen.ScalarInfo) bool {
+			return scalar.HasCustomParse || (pythonParsesJSON(scalar) && !output.parsesDeclaredOnly)
+		},
+		"anyChecksFinite": func(types []codegen.TypeInfo) bool {
+			if !output.checksFiniteBounds {
+				return false
+			}
+			for _, typeInfo := range types {
+				for _, field := range typeInfo.Fields {
+					if hasNumericBound(field) {
+						return true
+					}
+				}
+			}
+			return false
+		},
+		// jsonNullIsValue reports a required any-JSON field whose None is
+		// JSON null (python.required_json_null = "value").
+		"jsonNullIsValue": func(field codegen.FieldInfo) bool {
+			return output.readsJSONNullAsValue && isAnyJSONRoot(field)
+		},
 		"hasRequiredNullFields": func(fields []codegen.FieldInfo) bool {
 			for _, field := range fields {
 				if field.RequiredNull {
@@ -316,6 +345,16 @@ func nullEntryCheck(field codegen.FieldInfo) string {
 // genericJSONScalar is the canonical name of the scalar library's any-JSON
 // scalar.
 const genericJSONScalar = "Generic.JSON"
+
+// hasNumericBound reports whether a field carries a min or max rule.
+func hasNumericBound(field codegen.FieldInfo) bool {
+	for _, rule := range field.Validations {
+		if rule.Validator == "min" || rule.Validator == "max" {
+			return true
+		}
+	}
+	return false
+}
 
 // isAnyJSONRoot reports whether the field is a direct value of a scalar that
 // holds any JSON value (its json_schema type mapping is "any"; Generic.JSON).

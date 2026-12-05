@@ -100,7 +100,17 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
       claim: async (n, leaseSeconds) =>
         (await queue.claim(n, leaseSeconds)).map(message => ({
           ...message,
+{{- if .Worker.TenantScoped }}
+          handle: (handlerSignal: AbortSignal) => {
+            if (message.tenantId !== undefined && message.tenantId !== '') {
+              const tenant = restoreWorkerTenantContext(message.tenantId);
+              return withTenant(tenant, () => telemetry.message(queue.name, message, () => message.handle(handlerSignal)));
+            }
+            return telemetry.message(queue.name, message, () => message.handle(handlerSignal));
+          },
+{{- else }}
           handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, message, () => message.handle(handlerSignal)),
+{{- end }}
         })),
     })),
     { signal, concurrency, graceMs: GRACE_MS, logger, ...(drain ? { drain } : {}) }

@@ -559,6 +559,19 @@ pub struct QueuedEvent {
 /// held from the request's start too, and the unit's fences hold against
 /// any other writer.
 pub trait Store {
+    /// The active namespace this store currently serves. Defaults to
+    /// [`crate::access::DEFAULT_NAMESPACE`] for single-namespace stores.
+    fn namespace(&self) -> &str {
+        crate::access::DEFAULT_NAMESPACE
+    }
+    /// Selects the active namespace for subsequent reads, writes, and queue
+    /// operations. Defaults to a no-op for single-namespace stores.
+    fn set_namespace(&mut self, _namespace: &str) {}
+    /// The namespaces that currently hold state in this store. Defaults to
+    /// the active namespace for single-namespace stores.
+    fn namespaces(&mut self) -> Result<Vec<String>, Refusal> {
+        Ok(vec![self.namespace().to_owned()])
+    }
     /// The deadlines due at a time, earliest first: what the runner runs.
     fn due(&mut self, now: i64) -> Result<Vec<DueDeadline>, Refusal>;
     /// The change queue's messages, first in first out.

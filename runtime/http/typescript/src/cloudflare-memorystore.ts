@@ -23,6 +23,7 @@ import { createLogger, type Logger } from './logger.js';
 import {
   checkMessage,
   checkTtl,
+  formatMemoryStoreKey,
   MAX_MESSAGE_BYTES,
   MAX_TTL_MS,
   memoryStorePrefix,
@@ -405,7 +406,7 @@ class DurableObjectMemoryStore implements MemoryStore {
   }
 
   private fullKey(ref: Ref): string {
-    return `${this.name}:${ref.name}`;
+    return formatMemoryStoreKey(this.name, ref);
   }
 
   private stubFor(fullKey: string): DurableObjectStub {

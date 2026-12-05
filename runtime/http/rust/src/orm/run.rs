@@ -214,12 +214,164 @@ impl<C: Client> Runner<'_, C> {
         Ok(())
     }
 
+    fn conformance_tenant_label(&self) -> Option<String> {
+        self.plan
+            .session
+            .tenant
+            .as_ref()
+            .map(|t| t.tenant_id().to_owned())
+            .or_else(|| {
+                crate::conformance::current_state().and_then(|st| st.snapshot().resolved_tenant)
+            })
+    }
+
+    fn record_conformance_read(&self, rows: &[Values]) {
+        if crate::conformance::current_state().is_none() {
+            return;
+        }
+        if !self.table.tenant_scoped && self.table.audience.is_none() {
+            return;
+        }
+        let tenant_label = if self.table.tenant_scoped {
+            self.conformance_tenant_label()
+        } else {
+            None
+        };
+        let row_labels: Vec<crate::conformance::RowLabel> = rows
+            .iter()
+            .map(|row| crate::conformance::RowLabel {
+                row_id: row.get(&self.table.key).map(text_of).unwrap_or_default(),
+                tenant_label: tenant_label.clone(),
+                effective_audience_ok: true,
+            })
+            .collect();
+        let count = row_labels.len();
+        crate::conformance::record_action(crate::conformance::TraceAction::AudienceRead {
+            table: self.table.name.clone(),
+            row_labels,
+            count,
+        });
+    }
+
+    fn record_conformance_write(&self, row_id: String, kind: &str) {
+        if crate::conformance::current_state().is_none() {
+            return;
+        }
+        if !self.table.tenant_scoped
+            && self.table.audience.is_none()
+            && self.table.fences.is_empty()
+            && self.table.state_machines.is_empty()
+        {
+            return;
+        }
+        let tenant_label = if self.table.tenant_scoped {
+            self.conformance_tenant_label()
+        } else {
+            None
+        };
+        crate::conformance::record_action(crate::conformance::TraceAction::WriteRow {
+            table: self.table.name.clone(),
+            row_id,
+            tenant_label,
+            claimed_tenant: None,
+            created_or_updated: kind.to_owned(),
+        });
+    }
+
+    fn record_conformance_update(
+        &self,
+        row_id: &str,
+        prev_row: Option<&Values>,
+        next_row: Option<&Values>,
+        update: &Values,
+        options: &WriteOptions,
+        accepted: bool,
+    ) {
+        if crate::conformance::current_state().is_none() {
+            return;
+        }
+        for field in &self.table.state_machines {
+            if let Some(to_val) = update.get(field) {
+                let from_state = prev_row
+                    .and_then(|r| r.get(field))
+                    .filter(|v| !v.is_null())
+                    .map(text_of)
+                    .unwrap_or_default();
+                let to_state = next_row.and_then(|r| r.get(field)).unwrap_or(to_val);
+                let to_str = if to_state.is_null() {
+                    String::new()
+                } else {
+                    text_of(to_state)
+                };
+                crate::conformance::record_action(
+                    crate::conformance::TraceAction::StateMachineTransition {
+                        table: self.table.name.clone(),
+                        row_id: row_id.to_owned(),
+                        field: field.clone(),
+                        from_state,
+                        to_state: to_str,
+                        accepted,
+                    },
+                );
+            }
+        }
+        let mut recorded_fences = std::collections::HashSet::new();
+        for (field, expected) in &options.expected_fences {
+            recorded_fences.insert(field.clone());
+            let next_val = if accepted {
+                next_row
+                    .and_then(|r| r.get(field))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(*expected + 1)
+            } else {
+                *expected
+            };
+            crate::conformance::record_action(crate::conformance::TraceAction::FenceAdvance {
+                table: self.table.name.clone(),
+                row_id: row_id.to_owned(),
+                field: field.clone(),
+                prev_value: *expected,
+                next_value: next_val,
+                accepted,
+            });
+        }
+        if accepted {
+            if let (Some(prev), Some(next)) = (prev_row, next_row) {
+                for fence in &self.table.fences {
+                    let field = if fence.field.is_empty() {
+                        fence.column.trim_matches('"')
+                    } else {
+                        fence.field.as_str()
+                    };
+                    if recorded_fences.contains(field) {
+                        continue;
+                    }
+                    let prev_val = prev.get(field).and_then(Value::as_i64).unwrap_or(0);
+                    let next_val = next.get(field).and_then(Value::as_i64).unwrap_or(prev_val);
+                    if next_val != prev_val {
+                        crate::conformance::record_action(
+                            crate::conformance::TraceAction::FenceAdvance {
+                                table: self.table.name.clone(),
+                                row_id: row_id.to_owned(),
+                                field: field.to_owned(),
+                                prev_value: prev_val,
+                                next_value: next_val,
+                                accepted: true,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     pub(crate) async fn find_one(
         &self,
         filter: Option<&Values>,
         options: &FindOptions,
     ) -> Result<Option<Values>, Error> {
         let rows = self.query(&self.plan.find_one(filter, options)?).await?;
+        self.record_conformance_read(&rows);
         Ok(rows.into_iter().next())
     }
 
@@ -235,10 +387,9 @@ impl<C: Client> Runner<'_, C> {
             Some(count) => Some(self.count(&count).await?),
             None => None,
         };
-        Ok(Found {
-            rows: self.query(&read).await?,
-            total,
-        })
+        let rows = self.query(&read).await?;
+        self.record_conformance_read(&rows);
+        Ok(Found { rows, total })
     }
 
     /// How many live rows `filter` finds, read with no row's value: what a
@@ -325,6 +476,11 @@ impl<C: Client> Runner<'_, C> {
         if self.table.behaviors.is_none() {
             self.wake_search();
         }
+        let created_id = created
+            .get(&self.table.key)
+            .map(text_of)
+            .unwrap_or_default();
+        self.record_conformance_write(created_id, "created");
         Ok(created)
     }
 
@@ -502,13 +658,78 @@ impl<C: Client> Runner<'_, C> {
                 expected_fences,
             } if list_ops.is_empty() => {
                 let _ = (only_list_ops, expected_fences);
-                let rows = self.query(&statement).await?;
+                let tracing_active = crate::conformance::current_state().is_some();
+                let prev_row = if tracing_active
+                    && (!self.table.state_machines.is_empty() || !self.table.fences.is_empty())
+                {
+                    let mut filter = Values::new();
+                    let mut eq = Values::new();
+                    eq.insert("eq".to_owned(), key.clone());
+                    filter.insert(self.table.key.clone(), Value::Object(eq));
+                    if let Ok(read_stmt) =
+                        self.plan.find_one(Some(&filter), &FindOptions::default())
+                    {
+                        self.query(&read_stmt)
+                            .await
+                            .ok()
+                            .and_then(|r| r.into_iter().next())
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let row_id = text_of(key);
+                let rows = match self.query(&statement).await {
+                    Ok(r) => r,
+                    Err(err) => {
+                        if tracing_active {
+                            self.record_conformance_update(
+                                &row_id,
+                                prev_row.as_ref(),
+                                None,
+                                update,
+                                options,
+                                false,
+                            );
+                        }
+                        return Err(err);
+                    }
+                };
                 match rows.into_iter().next() {
                     Some(row) => {
                         self.wake_search();
+                        if tracing_active {
+                            let id_out = row
+                                .get(&self.table.key)
+                                .map(text_of)
+                                .unwrap_or_else(|| row_id.clone());
+                            self.record_conformance_update(
+                                &id_out,
+                                prev_row.as_ref(),
+                                Some(&row),
+                                update,
+                                options,
+                                true,
+                            );
+                            self.record_conformance_write(id_out, "updated");
+                        }
                         Ok(row)
                     }
-                    None => Err(self.miss(key, options).await?),
+                    None => {
+                        let miss_err = self.miss(key, options).await?;
+                        if tracing_active && matches!(miss_err, Error::VersionConflict(_)) {
+                            self.record_conformance_update(
+                                &row_id,
+                                prev_row.as_ref(),
+                                None,
+                                update,
+                                options,
+                                false,
+                            );
+                        }
+                        Err(miss_err)
+                    }
                 }
             }
             UpdatePlan::Execute {

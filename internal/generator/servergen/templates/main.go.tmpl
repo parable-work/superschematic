@@ -41,6 +41,9 @@ import (
 {{- if anyCORS .APIs }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/cors"
 {{- end }}
+{{- if anyMainTenancy .APIs }}
+	"{{ .Naming.HTTPRuntimeGoModule }}/tenancy"
+{{- end }}
 {{- template "imports" . }}
 )
 
@@ -146,6 +149,26 @@ func run(logger *zap.Logger) error {
 	{{ .RouteAuthVar }} = {{ .Package }}.CallerAuthenticator(*{{ .Var }}Config, {{ .CallerAuthInner }})
 {{- end }}
 {{- end }}
+{{- if .BuildsTenantMiddlewareInMain }}
+	// Resolve the active tenant before CORS, auth, routing, rate limiting, and
+	// MCP dispatch (#923).
+	{{ .Var }}FailClosed := {{ .FailClosedOnUnknownHost }}
+	{{ .TenantMiddlewareVar }} := tenancy.Middleware(tenancy.MiddlewareConfig{
+		Mode:                    tenancy.{{ .TenancyModeConst }},
+		FailClosedOnUnknownHost: &{{ .Var }}FailClosed,
+{{- if .TenancyIssuerClaim }}
+		IssuerClaim:             {{ quote .TenancyIssuerClaim }},
+{{- end }}
+{{- if .Identity }}
+		LookupHost:              {{ .ConfigDB.Var }}IdentityStore.ResolveTenantByHost,
+		LookupKey:               {{ .ConfigDB.Var }}IdentityStore.ResolveTenantByKey,
+{{- end }}
+		SkipPaths:               []string{"/healthz", "/readyz"},
+	})
+{{- else if .PassesTenantMiddleware }}
+	// Resolve the active tenant from the database's @tenant table (#923).
+	{{ .TenantMiddlewareVar }} := {{ .Package }}.NewTenantMiddlewareFromDB({{ .ConfigDB.Var }})
+{{- end }}
 	{{ .Var }}Router := chi.NewRouter()
 {{- if not .Public }}
 	{{ .Var }}Router.Use(runtimemiddleware.Logger({{ .Var }}Logger, {{ .Package }}.ContextWithLogger))
@@ -156,7 +179,7 @@ func run(logger *zap.Logger) error {
 	{{ .Var }}Router.Use({{ .AuthenticateVar }})
 {{- end }}
 	err = {{ .Package }}.RegisterRoutes({{ .Var }}Router, {{ .Package }}.Config{
-{{- if or .Public .Behaviors .Tables .Graphs .RowFeatures .AccessGrants }}
+{{- if or .Public .Behaviors .Tables .Graphs .RowFeatures .AccessGrants .DefaultTenantLookupFromDB }}
 		DB: {{ .ConfigDB.Var }},
 {{- end }}
 {{- if .Graphs }}
@@ -213,6 +236,9 @@ func run(logger *zap.Logger) error {
 {{- if .Subscriptions }}
 		Subscriptions: {{ .Subscriptions }},
 {{- end }}
+{{- if .PassesTenantMiddleware }}
+		TenantMiddleware: {{ .TenantMiddlewareVar }},
+{{- end }}
 		Logger:          {{ .Var }}Logger,
 		Implementations: {{ .Var }}Implementations,
 	})
@@ -231,6 +257,10 @@ func run(logger *zap.Logger) error {
 	// the browser-facing wired routes so preflights from trusted origins
 	// succeed (D192, #621).
 	{{ .WiredVar }} = wiredIdentityCORS({{ .WiredVar }}, {{ .WiredCORSVar }}, {{ .Var }}Identity.CORS())
+{{- end }}
+{{- if .PassesTenantMiddleware }}
+	// Resolve the active tenant before CORS and auth on wired runtime routes (#923).
+	{{ .WiredVar }} = wiredTenancy({{ .WiredVar }}, {{ .TenantMiddlewareVar }})
 {{- end }}
 {{- end }}
 {{- if .CORS }}
@@ -439,6 +469,17 @@ func wiredIdentityCORS(routes *chi.Mux, browser func(method, path string) bool, 
 			next.ServeHTTP(w, req)
 		})
 	})
+	r.Mount("/", routes)
+	return r
+}
+{{- end }}
+{{- if anyTenancyWired .APIs }}
+
+// wiredTenancy wraps a wired runtime router with tenant-resolution middleware
+// outermost so tenant context is attached before CORS and auth (#923).
+func wiredTenancy(routes *chi.Mux, tenantMiddleware func(http.Handler) http.Handler) *chi.Mux {
+	r := chi.NewRouter()
+	r.Use(tenantMiddleware)
 	r.Mount("/", routes)
 	return r
 }

@@ -69,8 +69,12 @@ type QueueStatements struct {
 
 	// Claim claims up to $1 due messages for $2 seconds, and returns, per
 	// message, its ID and the claim's token as text, the attempt, from 1,
-	// then the message's columns in field order. On a queue that
-	// serializes its keys (D80) it takes, of each key, only the message at
+	// then the message's columns in field order, then traceparent (index
+	// 3+len(Columns)). On a @tenantScoped queue (#923), it restricts each
+	// claimed batch to a single tenant_id (the earliest eligible message's
+	// tenant_id) and returns tenant_id right after traceparent (index
+	// 4+len(Columns)), preserving all non-tenant column offsets. On a queue
+	// that serializes its keys (D80) it takes, of each key, only the message at
 	// the head of its line: one whose claim expired, else the first due
 	// ready one, or, on a queue that keeps its lines in order (a table's
 	// change queue, D103), the first written ready one when it is due, and
@@ -156,13 +160,14 @@ const queueBackoffDoublings = 40
 // the order they were made, and so does its event queue (D104), so one
 // row's events reach the app in the order the core wrote them.
 type QueueSpec struct {
-	Table       string
-	Columns     []string
-	KeepDone    bool
-	Keys        []string
-	OnDuplicate string
-	Serialize   bool
-	InOrder     bool
+	Table        string
+	Columns      []string
+	KeepDone     bool
+	Keys         []string
+	OnDuplicate  string
+	Serialize    bool
+	InOrder      bool
+	TenantScoped bool
 }
 
 // QueueSpecOf is the spec of the queue td declares, whose table and
@@ -175,6 +180,7 @@ func QueueSpecOf(td *ir.TypeDef, table string, columns []string, keepDone bool) 
 		spec.OnDuplicate = td.Queue.OnDuplicate
 		spec.Serialize = td.Queue.Serialize
 		spec.InOrder = td.BehaviorQueue != nil && (td.BehaviorQueue.Kind == ir.BehaviorQueueChanges || td.BehaviorQueue.Kind == ir.BehaviorQueueEvents)
+		spec.TenantScoped = td.TenantScoped
 	}
 	return spec
 }
@@ -238,17 +244,34 @@ func QueueKeyEquals(a, b string, keys []string) string {
 	return strings.Join(conds, " AND ")
 }
 
+// queueEffectiveKeys returns the key columns for dedupe and serialization,
+// prepending tenant_id on a @tenantScoped queue (#923).
+func queueEffectiveKeys(s QueueSpec) []string {
+	if !s.TenantScoped {
+		return s.Keys
+	}
+	tc := QuoteIdentifier(ir.TenantIDColumn)
+	if len(s.Keys) > 0 && (s.Keys[0] == tc || s.Keys[0] == `"`+ir.TenantIDColumn+`"`) {
+		return s.Keys
+	}
+	out := make([]string, 0, len(s.Keys)+1)
+	out = append(out, tc)
+	out = append(out, s.Keys...)
+	return out
+}
+
 // queueConflict is a dedupe queue's Conflict, with now the dialect's clock.
 // The conflict target names the partial unique index of the queue's ready
 // messages by key, which sqlgen writes.
 func queueConflict(s QueueSpec, now string) string {
-	target := fmt.Sprintf("ON CONFLICT (%s) WHERE state = '%s'", strings.Join(s.Keys, ", "), ir.QueueStateReady)
+	keys := queueEffectiveKeys(s)
+	target := fmt.Sprintf("ON CONFLICT (%s) WHERE state = '%s'", strings.Join(keys, ", "), ir.QueueStateReady)
 	if s.OnDuplicate == ir.QueueOnDuplicateSkip {
 		return target + " DO NOTHING"
 	}
 	var set []string
 	for _, c := range s.Columns {
-		if !slices.Contains(s.Keys, c) {
+		if !slices.Contains(keys, c) {
 			set = append(set, c+" = excluded."+c)
 		}
 	}
@@ -259,7 +282,7 @@ func queueConflict(s QueueSpec, now string) string {
 // queuePending is true of a message of the table whose key a ready message
 // holds: in a statement that changes it, the ready message is another one.
 func queuePending(s QueueSpec) string {
-	return fmt.Sprintf("EXISTS (SELECT 1 FROM %s AS p WHERE %s AND p.state = '%s')", s.Table, QueueKeyEquals("p", s.Table, s.Keys), ir.QueueStateReady)
+	return fmt.Sprintf("EXISTS (SELECT 1 FROM %s AS p WHERE %s AND p.state = '%s')", s.Table, QueueKeyEquals("p", s.Table, queueEffectiveKeys(s)), ir.QueueStateReady)
 }
 
 // queueDue is the condition on a message m of the table that a claim
@@ -277,14 +300,18 @@ func queueDue(s QueueSpec, m, now, tie string) string {
 	if !s.Serializes() {
 		return due
 	}
+	alias := strings.TrimSuffix(m, ".")
+	if alias == "" {
+		alias = "m"
+	}
 	order := "due_at"
 	if s.InOrder {
 		order = "created_at"
 	}
 	return lines(
 		"("+due+")",
-		fmt.Sprintf("    AND NOT EXISTS (SELECT 1 FROM %s AS o WHERE %s AND o.id <> m.id", s.Table, QueueKeyEquals("o", "m", s.Keys)),
-		fmt.Sprintf("      AND (o.state = '%[1]s' OR (m.state = '%[2]s' AND o.state = '%[2]s' AND (o.%[3]s, o.%[4]s) < (m.%[3]s, m.%[4]s))))", ir.QueueStateClaimed, ir.QueueStateReady, order, tie),
+		fmt.Sprintf("    AND NOT EXISTS (SELECT 1 FROM %s AS o WHERE %s AND o.id <> %s.id", s.Table, QueueKeyEquals("o", alias, queueEffectiveKeys(s)), alias),
+		fmt.Sprintf("      AND (o.state = '%[1]s' OR (%[5]s.state = '%[2]s' AND o.state = '%[2]s' AND (o.%[3]s, o.%[4]s) < (%[5]s.%[3]s, %[5]s.%[4]s))))", ir.QueueStateClaimed, ir.QueueStateReady, order, tie, alias),
 	)
 }
 
@@ -297,6 +324,9 @@ func PostgresQueueStatements(spec QueueSpec) QueueStatements {
 		returned += ", q." + c
 	}
 	returned += ", q.traceparent"
+	if spec.TenantScoped {
+		returned += ", q." + ir.TenantIDColumn + "::text"
+	}
 	claimed := fmt.Sprintf("WHERE id = $1::uuid AND claim_token = $2::uuid AND state = '%s'", ir.QueueStateClaimed)
 	unclaim := "claim_token = NULL, claim_expires_at = NULL"
 	complete := lines("DELETE FROM "+table, claimed)
@@ -306,25 +336,61 @@ func PostgresQueueStatements(spec QueueSpec) QueueStatements {
 			claimed,
 		)
 	}
+	dueCond := fmt.Sprintf("(state = '%s' AND due_at <= now()) OR (state = '%s' AND claim_expires_at <= now())", ir.QueueStateReady, ir.QueueStateClaimed)
 	claim := lines(
 		"WITH due AS (",
 		"  SELECT id FROM "+table,
-		fmt.Sprintf("  WHERE (state = '%s' AND due_at <= now()) OR (state = '%s' AND claim_expires_at <= now())", ir.QueueStateReady, ir.QueueStateClaimed),
+		"  WHERE "+dueCond,
 		"  ORDER BY due_at, id",
 		"  LIMIT $1",
 		"  FOR UPDATE SKIP LOCKED",
 		")",
 	)
-	if spec.Serializes() {
+	if spec.TenantScoped {
 		claim = lines(
 			"WITH due AS (",
-			"  SELECT m.id FROM "+table+" AS m",
-			"  WHERE "+queueDue(spec, "m.", "now()", "id"),
-			"  ORDER BY m.due_at, m.id",
+			"  SELECT id FROM "+table,
+			"  WHERE ("+dueCond+")",
+			"    AND "+ir.TenantIDColumn+" IS NOT DISTINCT FROM (",
+			"      SELECT "+ir.TenantIDColumn+" FROM "+table,
+			"      WHERE "+dueCond,
+			"      ORDER BY due_at, id",
+			"      LIMIT 1",
+			"    )",
+			"  ORDER BY due_at, id",
 			"  LIMIT $1",
-			"  FOR UPDATE OF m SKIP LOCKED",
+			"  FOR UPDATE SKIP LOCKED",
 			")",
 		)
+	}
+	if spec.Serializes() {
+		if spec.TenantScoped {
+			claim = lines(
+				"WITH due AS (",
+				"  SELECT m.id FROM "+table+" AS m",
+				"  WHERE "+queueDue(spec, "m.", "now()", "id"),
+				"    AND m."+ir.TenantIDColumn+" IS NOT DISTINCT FROM (",
+				"      SELECT m2."+ir.TenantIDColumn+" FROM "+table+" AS m2",
+				"      WHERE "+queueDue(spec, "m2.", "now()", "id"),
+				"      ORDER BY m2.due_at, m2.id",
+				"      LIMIT 1",
+				"    )",
+				"  ORDER BY m.due_at, m.id",
+				"  LIMIT $1",
+				"  FOR UPDATE OF m SKIP LOCKED",
+				")",
+			)
+		} else {
+			claim = lines(
+				"WITH due AS (",
+				"  SELECT m.id FROM "+table+" AS m",
+				"  WHERE "+queueDue(spec, "m.", "now()", "id"),
+				"  ORDER BY m.due_at, m.id",
+				"  LIMIT $1",
+				"  FOR UPDATE OF m SKIP LOCKED",
+				")",
+			)
+		}
 	}
 	s := QueueStatements{
 		Insert: "INSERT INTO " + table,
@@ -489,6 +555,9 @@ func sqliteQueueStatements(spec QueueSpec, c sqliteClock) QueueStatements {
 		returned += ", " + c
 	}
 	returned += ", traceparent"
+	if spec.TenantScoped {
+		returned += ", " + ir.TenantIDColumn
+	}
 	claimed := fmt.Sprintf("WHERE id = ?1 AND claim_token = ?2 AND state = '%s'", ir.QueueStateClaimed)
 	unclaim := "claim_token = NULL, claim_expires_at = NULL"
 	complete := lines("DELETE FROM "+table, claimed)
@@ -496,6 +565,37 @@ func sqliteQueueStatements(spec QueueSpec, c sqliteClock) QueueStatements {
 		complete = lines(
 			fmt.Sprintf("UPDATE %s SET state = '%s', %s, updated_at = %s", table, ir.QueueStateDone, unclaim, c.now(3)),
 			claimed,
+		)
+	}
+	dueCond := fmt.Sprintf("(state = '%s' AND due_at <= %s) OR (state = '%s' AND claim_expires_at <= %s)", ir.QueueStateReady, c.now(3), ir.QueueStateClaimed, c.now(3))
+	claimSQL := lines(
+		fmt.Sprintf("UPDATE %s SET state = '%s', attempts = attempts + 1, claim_token = %s,", table, ir.QueueStateClaimed, sqliteUUID),
+		"  claim_expires_at = "+c.in(3, "?2")+", updated_at = "+c.now(3),
+		"WHERE id IN (",
+		"  SELECT id FROM "+table,
+		"  WHERE "+dueCond,
+		"  ORDER BY due_at, id",
+		"  LIMIT ?1",
+		")",
+		"RETURNING "+returned,
+	)
+	if spec.TenantScoped {
+		claimSQL = lines(
+			fmt.Sprintf("UPDATE %s SET state = '%s', attempts = attempts + 1, claim_token = %s,", table, ir.QueueStateClaimed, sqliteUUID),
+			"  claim_expires_at = "+c.in(3, "?2")+", updated_at = "+c.now(3),
+			"WHERE id IN (",
+			"  SELECT id FROM "+table,
+			"  WHERE ("+dueCond+")",
+			"    AND "+ir.TenantIDColumn+" IS (",
+			"      SELECT "+ir.TenantIDColumn+" FROM "+table,
+			"      WHERE "+dueCond,
+			"      ORDER BY due_at, id",
+			"      LIMIT 1",
+			"    )",
+			"  ORDER BY due_at, id",
+			"  LIMIT ?1",
+			")",
+			"RETURNING "+returned,
 		)
 	}
 	s := QueueStatements{
@@ -508,17 +608,7 @@ func sqliteQueueStatements(spec QueueSpec, c sqliteClock) QueueStatements {
 			"  last_error = 'the claim of its last attempt expired before its handler finished', updated_at = "+c.now(2),
 			fmt.Sprintf("WHERE state = '%s' AND claim_expires_at <= %s AND attempts > ?1", ir.QueueStateClaimed, c.now(2)),
 		),
-		Claim: lines(
-			fmt.Sprintf("UPDATE %s SET state = '%s', attempts = attempts + 1, claim_token = %s,", table, ir.QueueStateClaimed, sqliteUUID),
-			"  claim_expires_at = "+c.in(3, "?2")+", updated_at = "+c.now(3),
-			"WHERE id IN (",
-			"  SELECT id FROM "+table,
-			fmt.Sprintf("  WHERE (state = '%s' AND due_at <= %s) OR (state = '%s' AND claim_expires_at <= %s)", ir.QueueStateReady, c.now(3), ir.QueueStateClaimed, c.now(3)),
-			"  ORDER BY due_at, id",
-			"  LIMIT ?1",
-			")",
-			"RETURNING "+returned,
-		),
+		Claim:    claimSQL,
 		Complete: complete,
 		Fail: lines(
 			"UPDATE "+table+" SET",
@@ -557,17 +647,37 @@ func sqliteQueueStatements(spec QueueSpec, c sqliteClock) QueueStatements {
 		if spec.InOrder {
 			tie = "rowid"
 		}
-		s.Claim = lines(
-			fmt.Sprintf("UPDATE %s SET state = '%s', attempts = attempts + 1, claim_token = %s,", table, ir.QueueStateClaimed, sqliteUUID),
-			"  claim_expires_at = "+c.in(3, "?2")+", updated_at = "+c.now(3),
-			"WHERE id IN (",
-			"  SELECT m.id FROM "+table+" AS m",
-			"  WHERE "+queueDue(spec, "m.", c.now(3), tie),
-			"  ORDER BY m.due_at, m."+tie,
-			"  LIMIT ?1",
-			")",
-			"RETURNING "+returned,
-		)
+		if spec.TenantScoped {
+			s.Claim = lines(
+				fmt.Sprintf("UPDATE %s SET state = '%s', attempts = attempts + 1, claim_token = %s,", table, ir.QueueStateClaimed, sqliteUUID),
+				"  claim_expires_at = "+c.in(3, "?2")+", updated_at = "+c.now(3),
+				"WHERE id IN (",
+				"  SELECT m.id FROM "+table+" AS m",
+				"  WHERE "+queueDue(spec, "m.", c.now(3), tie),
+				"    AND m."+ir.TenantIDColumn+" IS (",
+				"      SELECT m2."+ir.TenantIDColumn+" FROM "+table+" AS m2",
+				"      WHERE "+queueDue(spec, "m2.", c.now(3), tie),
+				"      ORDER BY m2.due_at, m2."+tie,
+				"      LIMIT 1",
+				"    )",
+				"  ORDER BY m.due_at, m."+tie,
+				"  LIMIT ?1",
+				")",
+				"RETURNING "+returned,
+			)
+		} else {
+			s.Claim = lines(
+				fmt.Sprintf("UPDATE %s SET state = '%s', attempts = attempts + 1, claim_token = %s,", table, ir.QueueStateClaimed, sqliteUUID),
+				"  claim_expires_at = "+c.in(3, "?2")+", updated_at = "+c.now(3),
+				"WHERE id IN (",
+				"  SELECT m.id FROM "+table+" AS m",
+				"  WHERE "+queueDue(spec, "m.", c.now(3), tie),
+				"  ORDER BY m.due_at, m."+tie,
+				"  LIMIT ?1",
+				")",
+				"RETURNING "+returned,
+			)
+		}
 		s.Due = lines(
 			"SELECT 1 FROM "+table+" AS m",
 			"WHERE "+queueDue(spec, "m.", c.now(1), tie),

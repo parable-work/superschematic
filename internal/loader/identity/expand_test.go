@@ -340,3 +340,56 @@ func TestExpandRoleProposal(t *testing.T) {
 		t.Error("Indexes did not include UserRoleProposal status index")
 	}
 }
+
+// TestExpandTenancyScoping: when a schema declares @tenant / @tenantMembers,
+// UserRoleGrant and UserRoleProposal become TenantScoped while User, Session,
+// UserCredential, UserApiKey and OAuth* stay TenantGlobal (#923). Non-tenant
+// schemas leave both flags false.
+func TestExpandTenancyScoping(t *testing.T) {
+	nonTenant := userSchema(true)
+	nonTenant.Types["Role"].UserRole = &ir.UserRoleTrait{Review: &ir.RoleReviewConfig{Permission: "identity.roles.review"}}
+	Expand(nonTenant)
+	for _, name := range append([]string{"Account"}, Tables...) {
+		td := nonTenant.Types[name]
+		if td.TenantScoped || td.TenantGlobal {
+			t.Errorf("non-tenant %s: TenantScoped=%v TenantGlobal=%v, want both false", name, td.TenantScoped, td.TenantGlobal)
+		}
+	}
+
+	tenanted := userSchema(true)
+	tenanted.Types["Role"].UserRole = &ir.UserRoleTrait{Review: &ir.RoleReviewConfig{Permission: "identity.roles.review"}}
+	tenanted.Types["Workspace"] = &ir.TypeDef{
+		Name:   "Workspace",
+		Role:   ir.RoleDBTable,
+		Tenant: &ir.TenantDef{},
+		Fields: []*ir.FieldDef{{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true}},
+	}
+	tenanted.Types["Membership"] = &ir.TypeDef{
+		Name:          "Membership",
+		Role:          ir.RoleDBTable,
+		TenantMembers: &ir.TenantMembersDef{},
+	}
+	Expand(tenanted)
+
+	for _, scopedName := range []string{ir.IdentityRoleGrantTable, ir.IdentityRoleProposalTable} {
+		td := tenanted.Types[scopedName]
+		if !td.TenantScoped || td.TenantGlobal {
+			t.Errorf("%s: TenantScoped=%v TenantGlobal=%v, want true/false", scopedName, td.TenantScoped, td.TenantGlobal)
+		}
+	}
+	for _, globalName := range []string{
+		"Account",
+		ir.IdentitySessionTable,
+		ir.IdentityCredentialTable,
+		ir.IdentityAPIKeyTable,
+		ir.IdentityOAuthClientTable,
+		ir.IdentityOAuthGrantTable,
+		ir.IdentityOAuthCodeTable,
+		ir.IdentityOAuthTokenTable,
+	} {
+		td := tenanted.Types[globalName]
+		if td.TenantScoped || !td.TenantGlobal {
+			t.Errorf("%s: TenantScoped=%v TenantGlobal=%v, want false/true", globalName, td.TenantScoped, td.TenantGlobal)
+		}
+	}
+}

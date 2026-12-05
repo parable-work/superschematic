@@ -37,12 +37,12 @@ impl Guarded {
         request: &Request,
     ) -> Result<Value, superschematic_rules::Refusal> {
         self.n += 1;
-        let context = Context {
-            caller: caller.clone(),
-            now: 1_000_000,
-            request: format!("r{}", self.n),
-            id: u128::from(self.n) << 64 | 0x4000_8000_0000_0000,
-        };
+        let context = Context::new(
+            caller.clone(),
+            1_000_000,
+            format!("r{}", self.n),
+            u128::from(self.n) << 64 | 0x4000_8000_0000_0000,
+        );
         let handler = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
         serve(&handler, &mut self.store, request, &context)
     }

@@ -1307,3 +1307,258 @@ fn cross_type_reads_enforce_policy_and_deadlines_run_under_system_principal() {
         "open"
     );
 }
+
+fn call_ns(
+    dev: &mut Dev,
+    caller: Option<&Caller>,
+    method: &str,
+    ns: &str,
+    path: &str,
+    body: Option<(&str, Value)>,
+) -> HttpResponse {
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
+    let mut headers = Vec::new();
+    let body = body.map(|(media, value)| {
+        headers.push(("Content-Type".to_owned(), media.to_owned()));
+        serde_json::to_vec(&value).expect("JSON")
+    });
+    let request = HttpRequest {
+        method: method.into(),
+        path: format!("/namespaces/{ns}{path}"),
+        query: query.into(),
+        headers,
+        body,
+    };
+    match dev.http(caller, &request, "req-ns") {
+        Served::Response(response) => response,
+        other => panic!("{method} /namespaces/{ns}{path} served {other:?}"),
+    }
+}
+
+fn assert_dev_namespace_events_and_invalid(
+    host: &mut Dev,
+    admin: &Caller,
+    user_a: &Caller,
+    user_b: &Caller,
+) {
+    // Events are strictly isolated by namespace.
+    {
+        let store = host.store();
+        store.set_namespace("tenant-a");
+        store.begin().expect("begin");
+        assert!(store
+            .apply(&Unit::of(vec![StoreWrite::Event {
+                type_name: "Task".into(),
+                id: "t1".into(),
+                use_id: "Schedules".into(),
+                kind: "run".into(),
+                at: 1_767_225_600_000,
+                payload: json!({"tenant": "a"}),
+            }]))
+            .expect("apply"));
+        store.commit().expect("commit");
+    }
+    let events_a = call_ns(host, Some(user_a), "GET", "tenant-a", "/events", None);
+    assert_eq!(events_a.status, 200);
+    assert_eq!(
+        events_a.json()["data"]["events"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(
+        events_a.json()["data"]["events"][0]["namespace"],
+        "tenant-a"
+    );
+    let events_b = call_ns(host, Some(user_b), "GET", "tenant-b", "/events", None);
+    assert_eq!(events_b.status, 200);
+    assert_eq!(events_b.json()["data"]["events"], json!([]));
+
+    // Invalid namespaces are rejected cleanly with 400.
+    for bad in ["..", ".", "a..b", "bad%20ns"] {
+        let resp = call_ns(host, Some(admin), "GET", bad, "/schemas", None);
+        assert_eq!(resp.status, 400, "bad namespace {bad:?}: {:?}", resp.json());
+        assert_eq!(resp.json()["code"], "bad_request");
+    }
+}
+
+#[test]
+fn dev_http_isolates_multiple_namespaces_over_sqlite_and_rejects_invalid() {
+    let policy = Policy::from_json(&json!({"rules": [
+        {"subject": "admin", "allow": true},
+        {"namespace": "tenant-a", "subject": "user-a", "allow": true},
+        {"namespace": "tenant-b", "subject": "user-b", "allow": true}
+    ]}))
+    .expect("policy");
+    let mut host = dev().with_policy(policy);
+    let admin = Caller::new("admin", Vec::<String>::new());
+    let user_a = Caller::new("user-a", Vec::<String>::new());
+    let user_b = Caller::new("user-b", Vec::<String>::new());
+
+    // Publish Task in tenant-a and default, not yet in tenant-b.
+    for ns in ["default", "tenant-a"] {
+        assert_eq!(
+            call_ns(
+                &mut host,
+                Some(&admin),
+                "POST",
+                ns,
+                "/schemas",
+                Some((JSON, task()))
+            )
+            .status,
+            200
+        );
+        assert_eq!(
+            call_ns(
+                &mut host,
+                Some(&admin),
+                "POST",
+                ns,
+                "/schemas/Task/publish",
+                None
+            )
+            .status,
+            200
+        );
+    }
+
+    // Create rows in tenant-a and default with the same id.
+    let created_a = call_ns(
+        &mut host,
+        Some(&user_a),
+        "POST",
+        "tenant-a",
+        "/schemas/Task/instances",
+        Some((JSON, json!({"id": "t1", "data": {"title": "Alpha"}}))),
+    );
+    assert_eq!(created_a.status, 201);
+    assert_eq!(
+        created_a.header("location"),
+        Some("/namespaces/tenant-a/schemas/Task/instances/t1")
+    );
+    let created_default = call_ns(
+        &mut host,
+        Some(&admin),
+        "POST",
+        "default",
+        "/schemas/Task/instances",
+        Some((JSON, json!({"id": "t1", "data": {"title": "Default"}}))),
+    );
+    assert_eq!(created_default.status, 201);
+
+    // Schema listings and GET /schemas/Task emit the active namespace and stay isolated.
+    assert_eq!(
+        call_ns(
+            &mut host,
+            Some(&user_a),
+            "GET",
+            "tenant-a",
+            "/schemas",
+            None
+        )
+        .json()["data"],
+        json!([{"namespace": "tenant-a", "name": "Task", "liveVersion": 1}])
+    );
+    assert_eq!(
+        call_ns(
+            &mut host,
+            Some(&user_a),
+            "GET",
+            "tenant-a",
+            "/schemas/Task",
+            None
+        )
+        .json()["data"]["namespace"],
+        "tenant-a"
+    );
+    assert_eq!(
+        call_ns(
+            &mut host,
+            Some(&user_b),
+            "GET",
+            "tenant-b",
+            "/schemas",
+            None
+        )
+        .json()["data"],
+        json!([])
+    );
+
+    // Policy isolates user-a to tenant-a and cites tenant-b on denial.
+    let denied = call_ns(
+        &mut host,
+        Some(&user_a),
+        "GET",
+        "tenant-b",
+        "/schemas/Task/instances",
+        None,
+    );
+    assert_eq!(denied.status, 403);
+    assert_eq!(
+        denied.json()["detail"],
+        "user-a may not read Task in namespace tenant-b"
+    );
+
+    // Publish Task in tenant-b and verify row isolation.
+    assert_eq!(
+        call_ns(
+            &mut host,
+            Some(&user_b),
+            "POST",
+            "tenant-b",
+            "/schemas",
+            Some((JSON, task()))
+        )
+        .status,
+        200
+    );
+    assert_eq!(
+        call_ns(
+            &mut host,
+            Some(&user_b),
+            "POST",
+            "tenant-b",
+            "/schemas/Task/publish",
+            None
+        )
+        .status,
+        200
+    );
+    assert_eq!(
+        call_ns(
+            &mut host,
+            Some(&user_b),
+            "GET",
+            "tenant-b",
+            "/schemas/Task/instances",
+            None
+        )
+        .json()["data"]["items"],
+        json!([])
+    );
+    assert_eq!(
+        call_ns(
+            &mut host,
+            Some(&user_a),
+            "GET",
+            "tenant-a",
+            "/schemas/Task/instances/t1",
+            None
+        )
+        .json()["data"]["title"],
+        "Alpha"
+    );
+    assert_eq!(
+        call_ns(
+            &mut host,
+            Some(&admin),
+            "GET",
+            "default",
+            "/schemas/Task/instances/t1",
+            None
+        )
+        .json()["data"]["title"],
+        "Default"
+    );
+
+    assert_dev_namespace_events_and_invalid(&mut host, &admin, &user_a, &user_b);
+}

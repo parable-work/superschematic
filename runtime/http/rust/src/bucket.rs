@@ -19,10 +19,11 @@
 //! what [`check_name`] and [`SignedUrlOptions::check`] refuse before it
 //! asks its provider anything.
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime};
 
@@ -33,6 +34,7 @@ pub use bytes::Bytes;
 /// [`Body::from_stream`] takes one.
 pub use futures_core::Stream;
 
+use crate::tenancy::{check_tenant_id, TenantContext};
 use crate::BoxError;
 
 mod content;
@@ -322,6 +324,10 @@ pub enum BucketError {
     /// any request: [`check_name`]'s, [`SignedUrlOptions::check`]'s and a
     /// page size of 0.
     Invalid(String),
+    /// A tenant-scoped object name or tenant identifier violated tenant key
+    /// safety rules (empty, leading/trailing `/`, `..` segment, `\`, or
+    /// control byte).
+    InvalidName(String),
     /// The provider refused the operation or did not answer, or the
     /// provider's client could not be built: a message that names the
     /// bucket, what the operation was, and why, with its causes.
@@ -360,7 +366,9 @@ impl fmt::Display for BucketError {
                 f,
                 "content bucket {bucket} puts at most {max_bytes} bytes, and the body is longer"
             ),
-            Self::Invalid(message) | Self::Failed(message) => f.write_str(message),
+            Self::Invalid(message) | Self::InvalidName(message) | Self::Failed(message) => {
+                f.write_str(message)
+            }
         }
     }
 }
@@ -579,6 +587,452 @@ impl fmt::Debug for Reader {
         f.debug_struct("Reader")
             .field("object", &self.object)
             .finish_non_exhaustive()
+    }
+}
+
+/// Validates a relative object name or list prefix for [`TenantBucket`].
+fn check_tenant_key(
+    name: &str,
+    allow_empty: bool,
+    allow_trailing_slash: bool,
+) -> Result<(), BucketError> {
+    if name.is_empty() {
+        return if allow_empty {
+            Ok(())
+        } else {
+            Err(BucketError::InvalidName(
+                "object name must not be empty".to_string(),
+            ))
+        };
+    }
+    if name.starts_with('/') {
+        return Err(BucketError::InvalidName(
+            "object name must not start with '/'".to_string(),
+        ));
+    }
+    if !allow_trailing_slash && name.ends_with('/') {
+        return Err(BucketError::InvalidName(
+            "object name must not end with '/'".to_string(),
+        ));
+    }
+    if name.contains('\\') {
+        return Err(BucketError::InvalidName(
+            "object name must not contain '\\'".to_string(),
+        ));
+    }
+    if name.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(BucketError::InvalidName(
+            "object name must not contain control characters".to_string(),
+        ));
+    }
+    if name.contains("//") {
+        return Err(BucketError::InvalidName(
+            "object name must not contain empty path segments".to_string(),
+        ));
+    }
+    if name.split('/').any(|seg| seg == "..") {
+        return Err(BucketError::InvalidName(
+            "object name must not contain '..' path segments".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// A [`Bucket`] wrapper that isolates all operations under
+/// `tenants/<tenant_id>/` and strips that prefix from returned object names.
+pub struct TenantBucket<B: Bucket> {
+    inner: B,
+    tenant: TenantContext,
+    prefix: String,
+}
+
+impl<B: Bucket> TenantBucket<B> {
+    /// Creates a tenant-scoped bucket view backed by `bucket`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BucketError::InvalidName`] if `tenant.tenant_id()` fails
+    /// [`check_tenant_id`].
+    pub fn new(bucket: B, tenant: TenantContext) -> Result<Self, BucketError> {
+        check_tenant_id(tenant.tenant_id())
+            .map_err(|err| BucketError::InvalidName(err.to_string()))?;
+        let prefix = format!("tenants/{}/", tenant.tenant_id());
+        Ok(Self {
+            inner: bucket,
+            tenant,
+            prefix,
+        })
+    }
+
+    /// Returns the tenant context this bucket is scoped to.
+    pub fn tenant(&self) -> &TenantContext {
+        &self.tenant
+    }
+
+    /// Returns a reference to the underlying bucket.
+    pub fn inner(&self) -> &B {
+        &self.inner
+    }
+
+    /// Returns the `tenants/<tenant_id>/` prefix applied to keys.
+    pub fn prefix(&self) -> &str {
+        &self.prefix
+    }
+
+    fn scoped_key(&self, name: &str) -> Result<String, BucketError> {
+        check_tenant_key(name, false, false)?;
+        let full = format!("{}{name}", self.prefix);
+        if full.len() > MAX_NAME_BYTES {
+            return Err(BucketError::InvalidName(format!(
+                "scoped object name is {} bytes; at most {MAX_NAME_BYTES}",
+                full.len()
+            )));
+        }
+        Ok(full)
+    }
+
+    fn scoped_list_prefix(&self, prefix: &str) -> Result<String, BucketError> {
+        check_tenant_key(prefix, true, true)?;
+        let full = format!("{}{prefix}", self.prefix);
+        if full.len() > MAX_NAME_BYTES {
+            return Err(BucketError::InvalidName(format!(
+                "scoped list prefix is {} bytes; at most {MAX_NAME_BYTES}",
+                full.len()
+            )));
+        }
+        Ok(full)
+    }
+
+    fn strip_object(&self, mut object: Object) -> Object {
+        if let Some(stripped) = object.name.strip_prefix(&self.prefix) {
+            object.name = stripped.to_string();
+        }
+        object
+    }
+
+    fn map_error(&self, err: BucketError) -> BucketError {
+        match err {
+            BucketError::NotFound { bucket, object } => {
+                let stripped = object
+                    .strip_prefix(&self.prefix)
+                    .unwrap_or(&object)
+                    .to_string();
+                BucketError::NotFound {
+                    bucket,
+                    object: stripped,
+                }
+            }
+            other => other,
+        }
+    }
+}
+
+impl<B: Bucket> fmt::Debug for TenantBucket<B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TenantBucket")
+            .field("bucket", &self.inner.name())
+            .field("tenant_id", &self.tenant.tenant_id())
+            .field("prefix", &self.prefix)
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl<B: Bucket> Bucket for TenantBucket<B> {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    async fn put(
+        &self,
+        name: &str,
+        body: Body,
+        options: PutOptions,
+    ) -> Result<PutResult, BucketError> {
+        let key = self.scoped_key(name)?;
+        let mut res = self
+            .inner
+            .put(&key, body, options)
+            .await
+            .map_err(|err| self.map_error(err))?;
+        res.object = self.strip_object(res.object);
+        Ok(res)
+    }
+
+    async fn head(&self, name: &str) -> Result<Option<Object>, BucketError> {
+        let key = self.scoped_key(name)?;
+        let obj = self
+            .inner
+            .head(&key)
+            .await
+            .map_err(|err| self.map_error(err))?;
+        Ok(obj.map(|o| self.strip_object(o)))
+    }
+
+    async fn get(&self, name: &str) -> Result<Reader, BucketError> {
+        let key = self.scoped_key(name)?;
+        let mut reader = self
+            .inner
+            .get(&key)
+            .await
+            .map_err(|err| self.map_error(err))?;
+        reader.object = self.strip_object(reader.object);
+        Ok(reader)
+    }
+
+    async fn delete(&self, name: &str) -> Result<(), BucketError> {
+        let key = self.scoped_key(name)?;
+        self.inner
+            .delete(&key)
+            .await
+            .map_err(|err| self.map_error(err))
+    }
+
+    async fn list(&self, options: ListOptions) -> Result<Page, BucketError> {
+        let prefix = self.scoped_list_prefix(&options.prefix)?;
+        let scoped_options = ListOptions {
+            prefix,
+            page_token: options.page_token,
+            page_size: options.page_size,
+        };
+        let page = self
+            .inner
+            .list(scoped_options)
+            .await
+            .map_err(|err| self.map_error(err))?;
+        let objects = page
+            .objects
+            .into_iter()
+            .filter(|o| o.name.starts_with(&self.prefix))
+            .map(|o| self.strip_object(o))
+            .collect();
+        Ok(Page {
+            objects,
+            next_page_token: page.next_page_token,
+        })
+    }
+
+    async fn signed_url(
+        &self,
+        name: &str,
+        options: SignedUrlOptions,
+    ) -> Result<String, BucketError> {
+        let key = self.scoped_key(name)?;
+        self.inner
+            .signed_url(&key, options)
+            .await
+            .map_err(|err| self.map_error(err))
+    }
+}
+
+#[derive(Clone, Debug)]
+struct StoredObject {
+    data: Bytes,
+    content_type: Option<String>,
+    updated: SystemTime,
+}
+
+struct SingleChunk(Option<Bytes>);
+
+impl Stream for SingleChunk {
+    type Item = Result<Bytes, BucketError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        Poll::Ready(self.0.take().map(Ok))
+    }
+}
+
+/// Thread-safe in-memory [`Bucket`] implementation for deterministic tests
+/// and cross-tenant isolation verification.
+#[derive(Clone, Debug)]
+pub struct InMemoryBucket {
+    name: String,
+    objects: Arc<RwLock<BTreeMap<String, StoredObject>>>,
+}
+
+impl InMemoryBucket {
+    /// Creates an empty in-memory bucket with the given `name`.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            objects: Arc::new(RwLock::new(BTreeMap::new())),
+        }
+    }
+
+    /// Returns all raw object names currently stored in sorted order.
+    pub fn raw_names(&self) -> Vec<String> {
+        let guard = self
+            .objects
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.keys().cloned().collect()
+    }
+
+    async fn collect_body(&self, body: Body) -> Result<Bytes, BucketError> {
+        if let Some(bytes) = body.as_bytes() {
+            return Ok(bytes.clone());
+        }
+        let mut stream = Box::pin(body.into_stream());
+        let mut out = Vec::new();
+        while let Some(chunk) = std::future::poll_fn(|cx| stream.as_mut().poll_next(cx)).await {
+            let chunk = chunk.map_err(|err| BucketError::failed(&self.name, "put", err))?;
+            out.extend_from_slice(&chunk);
+        }
+        Ok(Bytes::from(out))
+    }
+}
+
+impl Default for InMemoryBucket {
+    fn default() -> Self {
+        Self::new("memory")
+    }
+}
+
+#[async_trait]
+impl Bucket for InMemoryBucket {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    async fn put(
+        &self,
+        name: &str,
+        body: Body,
+        options: PutOptions,
+    ) -> Result<PutResult, BucketError> {
+        check_name(name)?;
+        let data = self.collect_body(body).await?;
+        let now = SystemTime::now();
+        let mut guard = self
+            .objects
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if options.if_absent {
+            if let Some(existing) = guard.get(name) {
+                return Ok(PutResult {
+                    object: Object {
+                        name: name.to_string(),
+                        size: existing.data.len() as u64,
+                        content_type: existing.content_type.clone(),
+                        updated: Some(existing.updated),
+                    },
+                    created: false,
+                });
+            }
+        }
+        let stored = StoredObject {
+            data,
+            content_type: options.content_type,
+            updated: now,
+        };
+        let object = Object {
+            name: name.to_string(),
+            size: stored.data.len() as u64,
+            content_type: stored.content_type.clone(),
+            updated: Some(stored.updated),
+        };
+        guard.insert(name.to_string(), stored);
+        Ok(PutResult {
+            object,
+            created: true,
+        })
+    }
+
+    async fn head(&self, name: &str) -> Result<Option<Object>, BucketError> {
+        check_name(name)?;
+        let guard = self
+            .objects
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(guard.get(name).map(|entry| Object {
+            name: name.to_string(),
+            size: entry.data.len() as u64,
+            content_type: entry.content_type.clone(),
+            updated: Some(entry.updated),
+        }))
+    }
+
+    async fn get(&self, name: &str) -> Result<Reader, BucketError> {
+        check_name(name)?;
+        let guard = self
+            .objects
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entry = guard.get(name).ok_or_else(|| BucketError::NotFound {
+            bucket: self.name.clone(),
+            object: name.to_string(),
+        })?;
+        let object = Object {
+            name: name.to_string(),
+            size: entry.data.len() as u64,
+            content_type: entry.content_type.clone(),
+            updated: Some(entry.updated),
+        };
+        Ok(Reader::new(object, SingleChunk(Some(entry.data.clone()))))
+    }
+
+    async fn delete(&self, name: &str) -> Result<(), BucketError> {
+        check_name(name)?;
+        let mut guard = self
+            .objects
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.remove(name).is_none() {
+            return Err(BucketError::NotFound {
+                bucket: self.name.clone(),
+                object: name.to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    async fn list(&self, options: ListOptions) -> Result<Page, BucketError> {
+        let page_size = options.checked_page_size()? as usize;
+        let guard = self
+            .objects
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut matches = guard
+            .iter()
+            .filter(|(k, _)| k.starts_with(&options.prefix))
+            .filter(|(k, _)| match &options.page_token {
+                Some(token) => k.as_str() > token.as_str(),
+                None => true,
+            });
+        let mut objects = Vec::new();
+        for (name, entry) in matches.by_ref().take(page_size) {
+            objects.push(Object {
+                name: name.clone(),
+                size: entry.data.len() as u64,
+                content_type: entry.content_type.clone(),
+                updated: Some(entry.updated),
+            });
+        }
+        let has_more = matches.next().is_some();
+        let next_page_token = if has_more {
+            objects.last().map(|o| o.name.clone())
+        } else {
+            None
+        };
+        Ok(Page {
+            objects,
+            next_page_token,
+        })
+    }
+
+    async fn signed_url(
+        &self,
+        name: &str,
+        options: SignedUrlOptions,
+    ) -> Result<String, BucketError> {
+        check_name(name)?;
+        options.check()?;
+        Ok(format!(
+            "https://memory.local/{}/{name}?method={}&expires={}",
+            self.name,
+            options.method,
+            options.expires.as_secs()
+        ))
     }
 }
 

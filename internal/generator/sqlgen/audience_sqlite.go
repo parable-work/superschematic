@@ -48,6 +48,9 @@ type sqliteAudience struct {
 	// parent, parentKey and parentColumn are empty for a table that
 	// inherits from none.
 	parent, parentKey, parentColumn string
+	tenantCol                       string
+	tenantScoped                    bool
+	parentTenantScoped              bool
 	values                          []string
 }
 
@@ -62,7 +65,10 @@ func (t AudienceTrigger) sqlite(quote func(string) string) sqliteAudience {
 		table: quote(t.Table), key: q(t.Key), audience: q(t.Audience), named: q(t.Named), agents: q(t.Agents),
 		effective: q(t.Effective), effectiveAgents: q(t.EffectiveAgents), owner: q(t.Owner),
 		parent: q(t.Parent), parentKey: q(t.ParentKey), parentColumn: q(t.ParentColumn),
-		values: []string{ir.AudienceEveryone, ir.AudiencePrivate, ir.AudienceNamed},
+		tenantCol:          quote(ir.TenantIDColumn),
+		tenantScoped:       t.TenantScoped,
+		parentTenantScoped: t.ParentTenantScoped,
+		values:             []string{ir.AudienceEveryone, ir.AudiencePrivate, ir.AudienceNamed},
 	}
 	if t.Parent != "" {
 		a.values = append(a.values, ir.AudienceInherit)
@@ -83,12 +89,20 @@ func (a sqliteAudience) namedOf(row string) string {
 
 // parentColumnOf is a column of row's parent, NULL when it has none.
 func (a sqliteAudience) parentColumnOf(row, column string) string {
-	return fmt.Sprintf("(SELECT audience_parent.%s FROM %s AS audience_parent WHERE audience_parent.%s = %s.%s)", column, a.parent, a.parentKey, row, a.parentColumn)
+	where := fmt.Sprintf("audience_parent.%s = %s.%s", a.parentKey, row, a.parentColumn)
+	if a.tenantScoped && a.parentTenantScoped {
+		where = fmt.Sprintf("audience_parent.%s = %s.%s AND %s", a.tenantCol, row, a.tenantCol, where)
+	}
+	return fmt.Sprintf("(SELECT audience_parent.%s FROM %s AS audience_parent WHERE %s)", column, a.parent, where)
 }
 
 // hasParent is whether row names a parent the parent table holds.
 func (a sqliteAudience) hasParent(row string) string {
-	return fmt.Sprintf("%s.%s IS NOT NULL AND EXISTS (SELECT 1 FROM %s AS audience_parent WHERE audience_parent.%s = %s.%s)", row, a.parentColumn, a.parent, a.parentKey, row, a.parentColumn)
+	where := fmt.Sprintf("audience_parent.%s = %s.%s", a.parentKey, row, a.parentColumn)
+	if a.tenantScoped && a.parentTenantScoped {
+		where = fmt.Sprintf("audience_parent.%s = %s.%s AND %s", a.tenantCol, row, a.tenantCol, where)
+	}
+	return fmt.Sprintf("%s.%s IS NOT NULL AND EXISTS (SELECT 1 FROM %s AS audience_parent WHERE %s)", row, a.parentColumn, a.parent, where)
 }
 
 // resolved is row's effective audience: NULL for everyone, else a JSON
@@ -207,9 +221,15 @@ func (c AudienceCascade) SQLiteTrigger(triggers []AudienceTrigger, quote func(st
 	if self != nil {
 		// Every inheriting row below the parent, with the least open agent
 		// access on its way down; UNION stops at a cycle.
-		tree := fmt.Sprintf("WITH RECURSIVE audience_tree(k, g) AS (SELECT audience_child.%s, CASE WHEN %s > %s THEN audience_root.%s ELSE audience_child.%s END FROM %s AS audience_child JOIN %s AS audience_root ON audience_root.%s = NEW.%s WHERE audience_child.%s = NEW.%s AND audience_child.%s = 'inherit' UNION SELECT audience_child.%s, CASE WHEN %s > %s THEN audience_tree.g ELSE audience_child.%s END FROM %s AS audience_child JOIN audience_tree ON audience_child.%s = audience_tree.k WHERE audience_child.%s = 'inherit')",
-			p.key, agentRank("audience_root."+p.effectiveAgents), agentRank("audience_child."+p.agents), p.effectiveAgents, p.agents, p.table, p.table, p.key, p.key, self.parentColumn, p.key, p.audience,
-			p.key, agentRank("audience_tree.g"), agentRank("audience_child."+p.agents), p.agents, p.table, self.parentColumn, p.audience)
+		tenantJoin := ""
+		tenantChild := ""
+		if p.tenantScoped {
+			tenantJoin = fmt.Sprintf(" AND audience_root.%s = NEW.%s", p.tenantCol, p.tenantCol)
+			tenantChild = fmt.Sprintf(" AND audience_child.%s = NEW.%s", p.tenantCol, p.tenantCol)
+		}
+		tree := fmt.Sprintf("WITH RECURSIVE audience_tree(k, g) AS (SELECT audience_child.%s, CASE WHEN %s > %s THEN audience_root.%s ELSE audience_child.%s END FROM %s AS audience_child JOIN %s AS audience_root ON audience_root.%s = NEW.%s%s WHERE audience_child.%s = NEW.%s%s AND audience_child.%s = 'inherit' UNION SELECT audience_child.%s, CASE WHEN %s > %s THEN audience_tree.g ELSE audience_child.%s END FROM %s AS audience_child JOIN audience_tree ON audience_child.%s = audience_tree.k WHERE audience_child.%s = 'inherit'%s)",
+			p.key, agentRank("audience_root."+p.effectiveAgents), agentRank("audience_child."+p.agents), p.effectiveAgents, p.agents, p.table, p.table, p.key, p.key, tenantJoin, self.parentColumn, p.key, tenantChild, p.audience,
+			p.key, agentRank("audience_tree.g"), agentRank("audience_child."+p.agents), p.agents, p.table, self.parentColumn, p.audience, tenantChild)
 		fmt.Fprintf(&b, "  UPDATE %s SET %s = (SELECT audience_root.%s FROM %s AS audience_root WHERE audience_root.%s = NEW.%s),\n    %s = (%s SELECT g FROM audience_tree WHERE audience_tree.k = %s.%s ORDER BY %s DESC LIMIT 1)\n    WHERE %s.%s IN (%s SELECT k FROM audience_tree);\n",
 			p.table, p.effective, p.effective, p.table, p.key, p.key,
 			p.effectiveAgents, tree, p.table, p.key, agentRank("g"),
@@ -219,8 +239,12 @@ func (c AudienceCascade) SQLiteTrigger(triggers []AudienceTrigger, quote func(st
 		}
 	}
 	for _, a := range others {
-		fmt.Fprintf(&b, "  UPDATE %s SET %s = %s,\n    %s = %s\n    WHERE %s.%s = 'inherit' AND %s;\n",
-			a.table, a.effective, a.resolved(a.table), a.effectiveAgents, a.resolvedAgents(a.table), a.table, a.audience, below(a.table+"."+a.parentColumn))
+		tenantWhere := ""
+		if p.tenantScoped && a.tenantScoped {
+			tenantWhere = fmt.Sprintf("%s.%s = NEW.%s AND ", a.table, a.tenantCol, p.tenantCol)
+		}
+		fmt.Fprintf(&b, "  UPDATE %s SET %s = %s,\n    %s = %s\n    WHERE %s%s.%s = 'inherit' AND %s;\n",
+			a.table, a.effective, a.resolved(a.table), a.effectiveAgents, a.resolvedAgents(a.table), tenantWhere, a.table, a.audience, below(a.table+"."+a.parentColumn))
 	}
 	b.WriteString("END")
 	return SQLiteTrigger{Name: c.TriggerName, Table: c.Table, Definition: b.String()}, nil

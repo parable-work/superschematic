@@ -7,6 +7,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // The derived objects create.sql writes, the functions, triggers and views
@@ -107,17 +108,23 @@ func (h HistoryTable) PartitionClause() string {
 // partitioned table has no primary key, since one would have to include
 // recorded_at.
 func (h HistoryTable) Columns() []Column {
-	return []Column{
+	cols := []Column{
 		{
 			Name: "history_id", QuotedName: "history_id", Type: "UUID",
 			DefaultValue: "gen_random_uuid()", IsPrimaryKey: !h.Partitioned(),
 		},
-		{Name: h.KeyColumn, QuotedName: h.QuotedKeyColumn, Type: h.KeyColumnType},
-		{Name: "_version", QuotedName: "_version", Type: "BIGINT"},
-		{Name: "operation", QuotedName: "operation", Type: "TEXT"},
-		{Name: "data", QuotedName: "data", Type: "JSONB"},
-		{Name: "recorded_at", QuotedName: "recorded_at", Type: "TIMESTAMPTZ", DefaultValue: "clock_timestamp()"},
 	}
+	if h.TenantScoped {
+		cols = append(cols, Column{Name: ir.TenantIDColumn, QuotedName: tenantIDQuoted, Type: "UUID"})
+	}
+	cols = append(cols,
+		Column{Name: h.KeyColumn, QuotedName: h.QuotedKeyColumn, Type: h.KeyColumnType},
+		Column{Name: "_version", QuotedName: "_version", Type: "BIGINT"},
+		Column{Name: "operation", QuotedName: "operation", Type: "TEXT"},
+		Column{Name: "data", QuotedName: "data", Type: "JSONB"},
+		Column{Name: "recorded_at", QuotedName: "recorded_at", Type: "TIMESTAMPTZ", DefaultValue: "clock_timestamp()"},
+	)
+	return cols
 }
 
 // BumpFunctionSQL renders an @optimistic table's version bump function.

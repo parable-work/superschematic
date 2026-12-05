@@ -54,7 +54,7 @@ export type Operation = 'run' | 'route' | 'respond' | 'events' | 'tool' | 'bridg
 export interface HandlerModule {
   call(operation: Operation, input: string): string;
   /** The behaviors' tables and the host loop's bounds, read once and again after a declare. */
-  layout(): Layout;
+  layout(namespace?: string): Layout;
   /**
    * Hands the handler the declaration files of declarative behaviors (D103's
    * step 5), each whole: behaviors whose declarations state their rules,
@@ -210,9 +210,12 @@ class Module implements HandlerModule {
     this.#exports = exports;
   }
 
-  layout(): Layout {
-    this.#layout ??= JSON.parse(this.call('layout', '{}')) as Layout;
-    return this.#layout;
+  layout(namespace?: string): Layout {
+    if (namespace === undefined || namespace === '' || namespace === 'default') {
+      this.#layout ??= JSON.parse(this.call('layout', '{}')) as Layout;
+      return this.#layout;
+    }
+    return JSON.parse(this.call('layout', JSON.stringify({ namespace }))) as Layout;
   }
 
   declare(declarations: readonly object[]): string[] {

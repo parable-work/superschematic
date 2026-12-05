@@ -162,16 +162,23 @@ func Respond(w http.ResponseWriter, logger *zap.Logger, err error) {
 			}
 		}
 		logger.Error("request failed", fields...)
-		if appErr.Details != nil {
-			response.ErrorWithDetails(w, appErr.HTTPStatus(), appErr.Message, appErr.ErrorCode, appErr.Details)
+
+		status := appErr.HTTPStatus()
+		isStubNotImplemented := appErr.Code == ErrCodeNotImplemented && appErr.Err == nil && appErr.Details == nil
+		if (!isStubNotImplemented && status >= http.StatusInternalServerError) || appErr.Code == ErrCodeInternal || appErr.ErrorCode == ErrCodeInternal {
+			response.Error(w, status, response.InternalErrorDetail, appErr.ErrorCode)
 			return
 		}
-		response.Error(w, appErr.HTTPStatus(), appErr.Message, appErr.ErrorCode)
+		if appErr.Details != nil {
+			response.ErrorWithDetails(w, status, appErr.Message, appErr.ErrorCode, appErr.Details)
+			return
+		}
+		response.Error(w, status, appErr.Message, appErr.ErrorCode)
 		return
 	}
 
 	logger.Error("unexpected error", zap.Error(err))
-	response.Error(w, http.StatusInternalServerError, "An unexpected error occurred")
+	response.Error(w, http.StatusInternalServerError, response.InternalErrorDetail)
 }
 
 // NewAppError creates a new AppError with the given code, message, and wrapped error.

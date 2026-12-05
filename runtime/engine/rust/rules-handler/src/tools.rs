@@ -234,6 +234,7 @@ impl Handler<'_> {
             &Question {
                 caller: &context.caller,
                 action,
+                namespace: context.namespace().to_owned(),
                 schema,
                 operation,
                 behavior: None,
@@ -250,13 +251,14 @@ impl Handler<'_> {
         let Some(live) = self.live(reads)? else {
             return Ok(take(reads).wait());
         };
+        let namespace = context.namespace();
         let types: Vec<Value> = live
             .models
             .keys()
             .filter(|name| self.may(context, Action::Read, name, None))
             .map(|name| {
                 json!({
-                    "namespace": crate::access::NAMESPACE,
+                    "namespace": namespace,
                     "name": name,
                     "liveVersion": live.versions.get(name).copied().unwrap_or_default(),
                 })
@@ -391,7 +393,8 @@ impl Handler<'_> {
                 } else {
                     Action::Read
                 };
-                if !self.allows_behavior_operation(
+                if !self.allows_behavior_operation_in(
+                    context.namespace(),
                     &context.caller,
                     action,
                     name,
@@ -651,12 +654,7 @@ mod tests {
         let declarations = Declarations::ported();
         let handler = Handler::new(&core, &declarations);
         let mut store = MemoryStore::new();
-        let context = Context {
-            caller: Caller::new("alice", Vec::<String>::new()),
-            now: 1_000,
-            request: "r1".into(),
-            id: 1,
-        };
+        let context = Context::new(Caller::new("alice", Vec::<String>::new()), 1_000, "r1", 1);
         let task = json!({
             "name": "Task",
             "fields": [

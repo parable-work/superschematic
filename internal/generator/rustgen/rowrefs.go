@@ -22,11 +22,12 @@ import (
 
 // rustRowReferencesHolder is orm::rowfeatures::ReferencesHolder.
 type rustRowReferencesHolder struct {
-	Table     string   `json:"table"`
-	Row       string   `json:"row"`
-	UUID      bool     `json:"uuid,omitempty"`
-	Tables    []string `json:"tables,omitempty"`
-	MaxPerRow int      `json:"maxPerRow"`
+	Table        string   `json:"table"`
+	Row          string   `json:"row"`
+	UUID         bool     `json:"uuid,omitempty"`
+	Tables       []string `json:"tables,omitempty"`
+	MaxPerRow    int      `json:"maxPerRow"`
+	TenantScoped bool     `json:"tenantScoped,omitempty"`
 }
 
 // rustReferenceTarget is orm::rowfeatures::ReferenceTarget.
@@ -86,6 +87,7 @@ type rustAttachmentsHolder struct {
 	MaxFiles         int                         `json:"maxFiles"`
 	MediaTypes       []string                    `json:"mediaTypes,omitempty"`
 	Released         string                      `json:"released"`
+	TenantScoped     bool                        `json:"tenantScoped,omitempty"`
 	MediaColumns     bool                        `json:"mediaColumns,omitempty"`
 	VerifyMagicBytes bool                        `json:"verifyMagicBytes,omitempty"`
 	Sanitize         *rustAttachmentsSanitize    `json:"sanitize,omitempty"`
@@ -173,7 +175,8 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, repository ma
 			if err != nil {
 				return nil, nil, err
 			}
-			refs.Holders[td.Name] = rustRowReferencesHolder{Table: table, Row: row, UUID: uuidKey(td.Name), Tables: slices.Clone(td.RowReferences.Tables), MaxPerRow: td.RowReferences.PerRow()}
+			tenantScoped := td.TenantScoped || (byType[subName] != nil && byType[subName].TenantScoped)
+			refs.Holders[td.Name] = rustRowReferencesHolder{Table: table, Row: row, UUID: uuidKey(td.Name), Tables: slices.Clone(td.RowReferences.Tables), MaxPerRow: td.RowReferences.PerRow(), TenantScoped: tenantScoped}
 		}
 		for _, name := range names {
 			td := schema.Types[name]
@@ -213,6 +216,7 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, repository ma
 			if queue == nil || queue.Queue == nil {
 				return nil, nil, fmt.Errorf("rustgen: @attachments on %s: %s is no queue", td.Name, td.Attachments.Released)
 			}
+			tenantScoped := td.TenantScoped || (byType[subName] != nil && byType[subName].TenantScoped)
 			holder := rustAttachmentsHolder{
 				Table:            table,
 				Row:              row,
@@ -222,6 +226,7 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, repository ma
 				MaxFiles:         td.Attachments.Files(),
 				MediaTypes:       slices.Clone(td.Attachments.MediaTypes),
 				Released:         sqlutil.QuoteIdentifier(sqlutil.QueueTableName(queue)),
+				TenantScoped:     tenantScoped,
 				MediaColumns:     td.Attachments.HasMediaFeatures(),
 				VerifyMagicBytes: td.Attachments.VerifiesMagicBytes(),
 			}

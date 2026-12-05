@@ -489,12 +489,23 @@ func (a *Attachments) read(ctx context.Context, h Host, file FileRef, lockRow st
 	if err != nil {
 		return holder, Attachment{}, err
 	}
+	tenantID, filterTenant, err := requireTenant(ctx, h, holder.TenantScoped, true)
+	if err != nil {
+		return holder, Attachment{}, err
+	}
 	notFound := h.NotFound(fmt.Sprintf("%s holds no file %s", file.Table, file.ID))
 	id := UUIDToDB(file.ID)
 	if id == "" {
 		return holder, Attachment{}, notFound
 	}
-	rows, err := h.Query(ctx, fmt.Sprintf(`SELECT %s FROM %s WHERE id = $1%s`, columnsOf(wordsOf(h), holder), holder.Table, lockRow), id)
+	q := fmt.Sprintf(`SELECT %s FROM %s WHERE id = $1`, columnsOf(wordsOf(h), holder), holder.Table)
+	args := []any{id}
+	if filterTenant {
+		q += fmt.Sprintf(` AND %s = $2`, holder.tenantCol())
+		args = append(args, tenantID)
+	}
+	q += lockRow
+	rows, err := h.Query(ctx, q, args...)
 	if err != nil {
 		return holder, Attachment{}, err
 	}
@@ -528,8 +539,18 @@ func (a *Attachments) admit(ctx context.Context, h Host, holder AttachmentsHolde
 	if err := lock(ctx, h, fmt.Sprintf("attachments:%s:%s", holder.Table, key)); err != nil {
 		return err
 	}
+	tenantID, filterTenant, err := requireTenant(ctx, h, holder.TenantScoped, true)
+	if err != nil {
+		return err
+	}
 	w := wordsOf(h)
-	held, err := h.Query(ctx, fmt.Sprintf(`SELECT %s AS files, %s AS bytes FROM %s WHERE %s = $1 AND ("state" IN ('ready', 'processing') OR "expires_at" > %s)`, w.int("count(*)"), w.text(`COALESCE(sum("size"), 0)`), holder.Table, holder.Row, w.now()), key)
+	heldSQL := fmt.Sprintf(`SELECT %s AS files, %s AS bytes FROM %s WHERE %s = $1 AND ("state" IN ('ready', 'processing') OR "expires_at" > %s)`, w.int("count(*)"), w.text(`COALESCE(sum("size"), 0)`), holder.Table, holder.Row, w.now())
+	heldArgs := []any{key}
+	if filterTenant {
+		heldSQL += fmt.Sprintf(` AND %s = $2`, holder.tenantCol())
+		heldArgs = append(heldArgs, tenantID)
+	}
+	held, err := h.Query(ctx, heldSQL, heldArgs...)
 	if err != nil {
 		return err
 	}
@@ -597,6 +618,10 @@ func (a *Attachments) Begin(ctx context.Context, in BeginInput, bucket Bucket, e
 	var created Attachment
 	ready := false
 	err = a.host.Transaction(ctx, func(h Host) error {
+		tenantID, scoped, err := requireTenant(ctx, h, holder.TenantScoped, false)
+		if err != nil {
+			return err
+		}
 		if err := mustSee(ctx, h, in.To); err != nil {
 			return err
 		}
@@ -622,9 +647,16 @@ func (a *Attachments) Begin(ctx context.Context, in BeginInput, bucket Bucket, e
 					return err
 				}
 				if held && size == in.Size {
-					rows, err := h.Query(ctx, fmt.Sprintf(`INSERT INTO %s (%s, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at", "extraction")
+					var rows []Row
+					if scoped {
+						rows, err = h.Query(ctx, fmt.Sprintf(`INSERT INTO %s (%s, %s, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at", "extraction")
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'ready', $9, NULL, 'pending') RETURNING %s`, holder.Table, holder.tenantCol(), holder.Row, columnsOf(wordsOf(h), holder)),
+							tenantID, rowKey, in.Name, in.MediaType, in.Size, in.SHA256, objectKey, caption, userArg(ctx, h))
+					} else {
+						rows, err = h.Query(ctx, fmt.Sprintf(`INSERT INTO %s (%s, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at", "extraction")
              VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', $8, NULL, 'pending') RETURNING %s`, holder.Table, holder.Row, columnsOf(wordsOf(h), holder)),
-						rowKey, in.Name, in.MediaType, in.Size, in.SHA256, objectKey, caption, userArg(ctx, h))
+							rowKey, in.Name, in.MediaType, in.Size, in.SHA256, objectKey, caption, userArg(ctx, h))
+					}
 					if err != nil {
 						return err
 					}
@@ -634,15 +666,36 @@ func (a *Attachments) Begin(ctx context.Context, in BeginInput, bucket Bucket, e
 				}
 			}
 		}
-		rows, err := h.Query(ctx, fmt.Sprintf(`INSERT INTO %s (%s, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at")
+		var rows []Row
+		if scoped {
+			rows, err = h.Query(ctx, fmt.Sprintf(`INSERT INTO %s (%s, %s, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at")
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10) RETURNING %s`, holder.Table, holder.tenantCol(), holder.Row, columnsOf(wordsOf(h), holder)),
+				tenantID, rowKey, in.Name, in.MediaType, in.Size, in.SHA256, objectKey, caption, userArg(ctx, h), expiresAt)
+		} else {
+			rows, err = h.Query(ctx, fmt.Sprintf(`INSERT INTO %s (%s, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at")
              VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9) RETURNING %s`, holder.Table, holder.Row, columnsOf(wordsOf(h), holder)),
-			rowKey, in.Name, in.MediaType, in.Size, in.SHA256, objectKey, caption, userArg(ctx, h), expiresAt)
+				rowKey, in.Name, in.MediaType, in.Size, in.SHA256, objectKey, caption, userArg(ctx, h), expiresAt)
+		}
 		if err != nil {
 			return err
 		}
 		// An upload never completed is released once its URL has expired.
-		if _, err := h.Exec(ctx, fmt.Sprintf(`INSERT INTO %s ("object_key", "content_hash", "reason", "due_at") VALUES ($1, $2, 'expired', $3)`, holder.Released), objectKey, in.SHA256, expiresAt.Add(releaseGraceSeconds*time.Second)); err != nil {
-			return err
+		if holder.ReleasedTenantScoped {
+			relTenantID := tenantID
+			if relTenantID == "" {
+				var err error
+				relTenantID, _, err = requireTenant(ctx, h, true, false)
+				if err != nil {
+					return err
+				}
+			}
+			if _, err := h.Exec(ctx, fmt.Sprintf(`INSERT INTO %s (%s, "object_key", "content_hash", "reason", "due_at") VALUES ($1, $2, $3, 'expired', $4)`, holder.Released, quoteTenantColumn(holder.TenantColumn)), relTenantID, objectKey, in.SHA256, expiresAt.Add(releaseGraceSeconds*time.Second)); err != nil {
+				return err
+			}
+		} else {
+			if _, err := h.Exec(ctx, fmt.Sprintf(`INSERT INTO %s ("object_key", "content_hash", "reason", "due_at") VALUES ($1, $2, 'expired', $3)`, holder.Released), objectKey, in.SHA256, expiresAt.Add(releaseGraceSeconds*time.Second)); err != nil {
+				return err
+			}
 		}
 		created = attachmentOf(in.To.Table, holder, rows[0])
 		return nil
@@ -769,8 +822,27 @@ func (a *Attachments) CompleteWithOptions(ctx context.Context, ref FileRef, buck
 		return Attachment{}, err
 	}
 	id := UUIDToDB(file.ID)
+	tenantID, filterTenant, err := requireTenant(ctx, a.host, holder.TenantScoped, true)
+	if err != nil {
+		return Attachment{}, err
+	}
+	// scopeToTenant appends the holder's tenant filter to a statement over
+	// this file's row when the holder is tenant scoped (#923).
+	scopeToTenant := func(sql string, args []any) (string, []any) {
+		if !filterTenant {
+			return sql, args
+		}
+		args = append(args, tenantID)
+		return sql + fmt.Sprintf(` AND %s = $%d`, holder.tenantCol(), len(args)), args
+	}
 	if size != file.Size || hash != file.ContentHash {
-		if _, err := a.host.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE id = $1 AND "state" = 'pending'`, holder.Table), id); err != nil {
+		delSQL := fmt.Sprintf(`DELETE FROM %s WHERE id = $1 AND "state" = 'pending'`, holder.Table)
+		delArgs := []any{id}
+		if filterTenant {
+			delSQL += fmt.Sprintf(` AND %s = $2`, holder.tenantCol())
+			delArgs = append(delArgs, tenantID)
+		}
+		if _, err := a.host.Exec(ctx, delSQL, delArgs...); err != nil {
 			return Attachment{}, err
 		}
 		uploaded := any(hash)
@@ -794,7 +866,8 @@ func (a *Attachments) CompleteWithOptions(ctx context.Context, ref FileRef, buck
 		rejectSVG := holder.Sanitize == nil || holder.Sanitize.RejectSvgScripts
 		svgBlocked := (file.MediaType == "image/svg+xml" || *sniffed == "image/svg+xml") && rejectSVG && HasSVGActiveContent(head)
 		if !compatible || svgBlocked {
-			if _, err := a.host.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE id = $1 AND "state" = 'pending'`, holder.Table), id); err != nil {
+			delSQL, delArgs := scopeToTenant(fmt.Sprintf(`DELETE FROM %s WHERE id = $1 AND "state" = 'pending'`, holder.Table), []any{id})
+			if _, err := a.host.Exec(ctx, delSQL, delArgs...); err != nil {
 				return Attachment{}, err
 			}
 			a.deleteIfUnreferenced(ctx, bucket, file.ObjectKey)
@@ -823,7 +896,8 @@ func (a *Attachments) CompleteWithOptions(ctx context.Context, ref FileRef, buck
 			}
 		}
 		if maxPixels > 0 && int64(dims.Width)*int64(dims.Height) > maxPixels {
-			if _, err := a.host.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE id = $1 AND "state" = 'pending'`, holder.Table), id); err != nil {
+			delSQL, delArgs := scopeToTenant(fmt.Sprintf(`DELETE FROM %s WHERE id = $1 AND "state" = 'pending'`, holder.Table), []any{id})
+			if _, err := a.host.Exec(ctx, delSQL, delArgs...); err != nil {
 				return Attachment{}, err
 			}
 			a.deleteIfUnreferenced(ctx, bucket, file.ObjectKey)
@@ -938,9 +1012,11 @@ func (a *Attachments) CompleteWithOptions(ctx context.Context, ref FileRef, buck
 				if sniffed != nil {
 					sniffArg = *sniffed
 				}
-				rows, err = a.host.Query(ctx, fmt.Sprintf(`UPDATE %s SET "state" = 'processing', "expires_at" = NULL, "uploaded_at" = %s, "sniffed_media_type" = $2, "width" = $3, "height" = $4 WHERE id = $1 AND "state" = 'pending' RETURNING %s`, holder.Table, w.now(), columnsOf(w, holder)), id, sniffArg, widthArg, heightArg)
+				updSQL, updArgs := scopeToTenant(fmt.Sprintf(`UPDATE %s SET "state" = 'processing', "expires_at" = NULL, "uploaded_at" = %s, "sniffed_media_type" = $2, "width" = $3, "height" = $4 WHERE id = $1 AND "state" = 'pending'`, holder.Table, w.now()), []any{id, sniffArg, widthArg, heightArg})
+				rows, err = a.host.Query(ctx, updSQL+fmt.Sprintf(` RETURNING %s`, columnsOf(w, holder)), updArgs...)
 			} else {
-				rows, err = a.host.Query(ctx, fmt.Sprintf(`UPDATE %s SET "state" = 'processing', "expires_at" = NULL, "uploaded_at" = %s WHERE id = $1 AND "state" = 'pending' RETURNING %s`, holder.Table, w.now(), columnsOf(w, holder)), id)
+				updSQL, updArgs := scopeToTenant(fmt.Sprintf(`UPDATE %s SET "state" = 'processing', "expires_at" = NULL, "uploaded_at" = %s WHERE id = $1 AND "state" = 'pending'`, holder.Table, w.now()), []any{id})
+				rows, err = a.host.Query(ctx, updSQL+fmt.Sprintf(` RETURNING %s`, columnsOf(w, holder)), updArgs...)
 			}
 			if err != nil {
 				return Attachment{}, err
@@ -972,10 +1048,12 @@ func (a *Attachments) CompleteWithOptions(ctx context.Context, ref FileRef, buck
 				sanArg = 0
 			}
 		}
-		rows, err = a.host.Query(ctx, fmt.Sprintf(`UPDATE %s SET "state" = 'ready', "expires_at" = NULL, "uploaded_at" = %s, "extraction" = 'pending', "object_key" = $2, "media_type" = $3, "size" = $4, "content_hash" = $5, "sniffed_media_type" = $6, "width" = $7, "height" = $8, "blurhash" = $9, "sanitized" = $10, "derivatives" = $11 WHERE id = $1 AND "state" = 'pending' RETURNING %s`, holder.Table, w.now(), columnsOf(w, holder)),
-			id, finalObjectKey, finalMediaType, finalSize, finalHash, sniffArg, widthArg, heightArg, blurhashArg, sanArg, derivativesArg)
+		updSQL, updArgs := scopeToTenant(fmt.Sprintf(`UPDATE %s SET "state" = 'ready', "expires_at" = NULL, "uploaded_at" = %s, "extraction" = 'pending', "object_key" = $2, "media_type" = $3, "size" = $4, "content_hash" = $5, "sniffed_media_type" = $6, "width" = $7, "height" = $8, "blurhash" = $9, "sanitized" = $10, "derivatives" = $11 WHERE id = $1 AND "state" = 'pending'`, holder.Table, w.now()),
+			[]any{id, finalObjectKey, finalMediaType, finalSize, finalHash, sniffArg, widthArg, heightArg, blurhashArg, sanArg, derivativesArg})
+		rows, err = a.host.Query(ctx, updSQL+fmt.Sprintf(` RETURNING %s`, columnsOf(w, holder)), updArgs...)
 	} else {
-		rows, err = a.host.Query(ctx, fmt.Sprintf(`UPDATE %s SET "state" = 'ready', "expires_at" = NULL, "uploaded_at" = %s, "extraction" = 'pending' WHERE id = $1 AND "state" = 'pending' RETURNING %s`, holder.Table, w.now(), columnsOf(w, holder)), id)
+		updSQL, updArgs := scopeToTenant(fmt.Sprintf(`UPDATE %s SET "state" = 'ready', "expires_at" = NULL, "uploaded_at" = %s, "extraction" = 'pending' WHERE id = $1 AND "state" = 'pending'`, holder.Table, w.now()), []any{id})
+		rows, err = a.host.Query(ctx, updSQL+fmt.Sprintf(` RETURNING %s`, columnsOf(w, holder)), updArgs...)
 	}
 	if err != nil {
 		return Attachment{}, err
@@ -1081,10 +1159,21 @@ func (a *Attachments) List(ctx context.Context, row RowRef) ([]Attachment, error
 	if err != nil {
 		return nil, err
 	}
+	tenantID, filterTenant, err := requireTenant(ctx, a.host, holder.TenantScoped, true)
+	if err != nil {
+		return nil, err
+	}
 	if err := mustSee(ctx, a.host, row); err != nil {
 		return nil, err
 	}
-	rows, err := a.host.Query(ctx, fmt.Sprintf(`SELECT %s FROM %s WHERE %s = $1 AND "state" = 'ready' ORDER BY "uploaded_at", id`, columnsOf(wordsOf(a.host), holder), holder.Table, holder.Row), key)
+	listSQL := fmt.Sprintf(`SELECT %s FROM %s WHERE %s = $1 AND "state" = 'ready'`, columnsOf(wordsOf(a.host), holder), holder.Table, holder.Row)
+	listArgs := []any{key}
+	if filterTenant {
+		listSQL += fmt.Sprintf(` AND %s = $2`, holder.tenantCol())
+		listArgs = append(listArgs, tenantID)
+	}
+	listSQL += ` ORDER BY "uploaded_at", id`
+	rows, err := a.host.Query(ctx, listSQL, listArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -1153,7 +1242,18 @@ func (a *Attachments) DownloadVariant(ctx context.Context, ref FileRef, bucket B
 	}
 	viewed := file
 	if file.Preview == ProcessingNone {
-		rows, err := a.host.Query(ctx, fmt.Sprintf(`UPDATE %s SET "preview" = 'pending' WHERE id = $1 AND "preview" = 'none' RETURNING %s`, holder.Table, columnsOf(wordsOf(a.host), holder)), UUIDToDB(file.ID))
+		tenantID, filterTenant, err := requireTenant(ctx, a.host, holder.TenantScoped, true)
+		if err != nil {
+			return Download{}, err
+		}
+		updSQL := fmt.Sprintf(`UPDATE %s SET "preview" = 'pending' WHERE id = $1 AND "preview" = 'none'`, holder.Table)
+		updArgs := []any{UUIDToDB(file.ID)}
+		if filterTenant {
+			updSQL += fmt.Sprintf(` AND %s = $2`, holder.tenantCol())
+			updArgs = append(updArgs, tenantID)
+		}
+		updSQL += fmt.Sprintf(` RETURNING %s`, columnsOf(wordsOf(a.host), holder))
+		rows, err := a.host.Query(ctx, updSQL, updArgs...)
 		if err != nil {
 			return Download{}, err
 		}
@@ -1180,7 +1280,18 @@ func (a *Attachments) Caption(ctx context.Context, ref FileRef, caption *string)
 	if caption != nil {
 		value = *caption
 	}
-	rows, err := a.host.Query(ctx, fmt.Sprintf(`UPDATE %s SET "caption" = $2 WHERE id = $1 RETURNING %s`, holder.Table, columnsOf(wordsOf(a.host), holder)), UUIDToDB(file.ID), value)
+	tenantID, filterTenant, err := requireTenant(ctx, a.host, holder.TenantScoped, true)
+	if err != nil {
+		return Attachment{}, err
+	}
+	updSQL := fmt.Sprintf(`UPDATE %s SET "caption" = $2 WHERE id = $1`, holder.Table)
+	updArgs := []any{UUIDToDB(file.ID), value}
+	if filterTenant {
+		updSQL += fmt.Sprintf(` AND %s = $3`, holder.tenantCol())
+		updArgs = append(updArgs, tenantID)
+	}
+	updSQL += fmt.Sprintf(` RETURNING %s`, columnsOf(wordsOf(a.host), holder))
+	rows, err := a.host.Query(ctx, updSQL, updArgs...)
 	if err != nil {
 		return Attachment{}, err
 	}
@@ -1197,7 +1308,17 @@ func (a *Attachments) Detach(ctx context.Context, ref FileRef) error {
 	if err != nil {
 		return err
 	}
-	removed, err := a.host.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE id = $1`, holder.Table), UUIDToDB(file.ID))
+	tenantID, filterTenant, err := requireTenant(ctx, a.host, holder.TenantScoped, true)
+	if err != nil {
+		return err
+	}
+	delSQL := fmt.Sprintf(`DELETE FROM %s WHERE id = $1`, holder.Table)
+	delArgs := []any{UUIDToDB(file.ID)}
+	if filterTenant {
+		delSQL += fmt.Sprintf(` AND %s = $2`, holder.tenantCol())
+		delArgs = append(delArgs, tenantID)
+	}
+	removed, err := a.host.Exec(ctx, delSQL, delArgs...)
 	if err == nil && removed > 0 {
 		wakeSearch(a.host, holder.SearchQueue)
 	}
@@ -1247,18 +1368,51 @@ func (a *Attachments) File(ctx context.Context, in FileInput) (Attachment, error
 		}
 		filedFrom := fmt.Sprintf("%s:%s:%s", in.Table, file.Key, file.ID)
 		id := UUIDToDB(file.ID)
+		toTenantID, toScoped, err := requireTenant(ctx, h, to.TenantScoped, false)
+		if err != nil {
+			return err
+		}
+		fromTenantID, fromFilter, err := requireTenant(ctx, h, from.TenantScoped, true)
+		if err != nil {
+			return err
+		}
 		mediaCols := ""
 		if from.MediaColumns && to.MediaColumns {
 			mediaCols = `, "sniffed_media_type", "width", "height", "blurhash", "sanitized", "derivatives"`
 		}
-		rows, err := h.Query(ctx, fmt.Sprintf(`INSERT INTO %s (%s, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "filed_from", "extraction", "extracted_text", "preview", "preview_object"%s)
-             SELECT $1, "name", "media_type", "size", "content_hash", "object_key", "caption", 'ready', $2, $3, "extraction", "extracted_text", "preview", "preview_object"%s FROM %s WHERE id = $4
-             RETURNING %s`, to.Table, to.Row, mediaCols, mediaCols, from.Table, columnsOf(w, to)), toKey, userArg(ctx, h), filedFrom, id)
+		var rows []Row
+		if toScoped {
+			insertArgs := []any{toTenantID, toKey, userArg(ctx, h), filedFrom, id}
+			whereFrom := `id = $5`
+			if fromFilter {
+				insertArgs = append(insertArgs, fromTenantID)
+				whereFrom += fmt.Sprintf(` AND %s = $6`, from.tenantCol())
+			}
+			rows, err = h.Query(ctx, fmt.Sprintf(`INSERT INTO %s (%s, %s, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "filed_from", "extraction", "extracted_text", "preview", "preview_object"%s)
+             SELECT $1, $2, "name", "media_type", "size", "content_hash", "object_key", "caption", 'ready', $3, $4, "extraction", "extracted_text", "preview", "preview_object"%s FROM %s WHERE %s
+             RETURNING %s`, to.Table, to.tenantCol(), to.Row, mediaCols, mediaCols, from.Table, whereFrom, columnsOf(w, to)), insertArgs...)
+		} else {
+			insertArgs := []any{toKey, userArg(ctx, h), filedFrom, id}
+			whereFrom := `id = $4`
+			if fromFilter {
+				insertArgs = append(insertArgs, fromTenantID)
+				whereFrom += fmt.Sprintf(` AND %s = $5`, from.tenantCol())
+			}
+			rows, err = h.Query(ctx, fmt.Sprintf(`INSERT INTO %s (%s, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "filed_from", "extraction", "extracted_text", "preview", "preview_object"%s)
+             SELECT $1, "name", "media_type", "size", "content_hash", "object_key", "caption", 'ready', $2, $3, "extraction", "extracted_text", "preview", "preview_object"%s FROM %s WHERE %s
+             RETURNING %s`, to.Table, to.Row, mediaCols, mediaCols, from.Table, whereFrom, columnsOf(w, to)), insertArgs...)
+		}
 		if err != nil {
 			return err
 		}
 		if in.Move {
-			if _, err := h.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE id = $1`, from.Table), id); err != nil {
+			delSQL := fmt.Sprintf(`DELETE FROM %s WHERE id = $1`, from.Table)
+			delArgs := []any{id}
+			if fromFilter {
+				delSQL += fmt.Sprintf(` AND %s = $2`, from.tenantCol())
+				delArgs = append(delArgs, fromTenantID)
+			}
+			if _, err := h.Exec(ctx, delSQL, delArgs...); err != nil {
 				return err
 			}
 		}
@@ -1272,7 +1426,17 @@ func (a *Attachments) File(ctx context.Context, in FileInput) (Attachment, error
 				if err != nil {
 					return err
 				}
-				keys, err := h.Query(ctx, fmt.Sprintf(`SELECT %s AS key FROM %s WHERE %s = $1`, w.text(target.Key), target.Table, target.Key), targetKey)
+				targetTenantID, targetFilter, err := requireTenant(ctx, h, target.TenantScoped, true)
+				if err != nil {
+					return err
+				}
+				keySQL := fmt.Sprintf(`SELECT %s AS key FROM %s WHERE %s = $1`, w.text(target.Key), target.Table, target.Key)
+				keyArgs := []any{targetKey}
+				if targetFilter {
+					keySQL += fmt.Sprintf(` AND %s = $2`, target.tenantCol())
+					keyArgs = append(keyArgs, targetTenantID)
+				}
+				keys, err := h.Query(ctx, keySQL, keyArgs...)
 				if err != nil {
 					return err
 				}
@@ -1288,9 +1452,20 @@ func (a *Attachments) File(ctx context.Context, in FileInput) (Attachment, error
 				if role == "" {
 					role = "filed"
 				}
-				if _, err := h.Exec(ctx, fmt.Sprintf(`INSERT INTO %s (%s, "target_table", "target_key", "role", "added_by") VALUES ($1, $2, $3, $4, $5)
-             ON CONFLICT (%s, "target_table", "target_key", "role") DO NOTHING`, holder.Table, holder.Row, holder.Row), holderKey, in.To.Table, key, role, userArg(ctx, h)); err != nil {
+				refTenantID, refScoped, err := requireTenant(ctx, h, holder.TenantScoped, false)
+				if err != nil {
 					return err
+				}
+				if refScoped {
+					if _, err := h.Exec(ctx, fmt.Sprintf(`INSERT INTO %s (%s, %s, "target_table", "target_key", "role", "added_by") VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT (%s, %s, "target_table", "target_key", "role") DO NOTHING`, holder.Table, holder.tenantCol(), holder.Row, holder.tenantCol(), holder.Row), refTenantID, holderKey, in.To.Table, key, role, userArg(ctx, h)); err != nil {
+						return err
+					}
+				} else {
+					if _, err := h.Exec(ctx, fmt.Sprintf(`INSERT INTO %s (%s, "target_table", "target_key", "role", "added_by") VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (%s, "target_table", "target_key", "role") DO NOTHING`, holder.Table, holder.Row, holder.Row), holderKey, in.To.Table, key, role, userArg(ctx, h)); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -1351,12 +1526,28 @@ func (a *Attachments) Release(ctx context.Context, objectKey string, bucket Buck
 		var held int64
 		for _, table := range slices.Sorted(maps.Keys(a.def.Holders)) {
 			holder := a.def.Holders[table]
-			// An upload never completed goes once its URL has expired.
-			w := wordsOf(h)
-			if _, err := h.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE "object_key" = $1 AND "state" = 'pending' AND "expires_at" <= %s`, holder.Table, w.now()), objectKey); err != nil {
+			tenantID, filterTenant, err := requireTenant(ctx, h, holder.TenantScoped, true)
+			if err != nil {
 				return err
 			}
-			rows, err := h.Query(ctx, fmt.Sprintf(`SELECT %s AS n FROM %s WHERE "object_key" = $1`, w.int("count(*)"), holder.Table), objectKey)
+			// An upload never completed goes once its URL has expired.
+			w := wordsOf(h)
+			delSQL := fmt.Sprintf(`DELETE FROM %s WHERE "object_key" = $1 AND "state" = 'pending' AND "expires_at" <= %s`, holder.Table, w.now())
+			delArgs := []any{objectKey}
+			if filterTenant {
+				delSQL += fmt.Sprintf(` AND %s = $2`, holder.tenantCol())
+				delArgs = append(delArgs, tenantID)
+			}
+			if _, err := h.Exec(ctx, delSQL, delArgs...); err != nil {
+				return err
+			}
+			cntSQL := fmt.Sprintf(`SELECT %s AS n FROM %s WHERE "object_key" = $1`, w.int("count(*)"), holder.Table)
+			cntArgs := []any{objectKey}
+			if filterTenant {
+				cntSQL += fmt.Sprintf(` AND %s = $2`, holder.tenantCol())
+				cntArgs = append(cntArgs, tenantID)
+			}
+			rows, err := h.Query(ctx, cntSQL, cntArgs...)
 			if err != nil {
 				return err
 			}
@@ -1405,10 +1596,23 @@ func (a *Attachments) Pending(ctx context.Context, kind string, limit int) ([]Pe
 		column = `"preview"`
 	}
 	var unions []string
+	var queryArgs []any
 	for _, table := range slices.Sorted(maps.Keys(a.def.Holders)) {
-		unions = append(unions, fmt.Sprintf(`SELECT "object_key", "media_type", "content_hash", "uploaded_at" FROM %s WHERE %s = 'pending' AND "state" = 'ready'`, a.def.Holders[table].Table, column))
+		holder := a.def.Holders[table]
+		tenantID, filterTenant, err := requireTenant(ctx, a.host, holder.TenantScoped, true)
+		if err != nil {
+			return nil, err
+		}
+		branch := fmt.Sprintf(`SELECT "object_key", "media_type", "content_hash", "uploaded_at" FROM %s WHERE %s = 'pending' AND "state" = 'ready'`, holder.Table, column)
+		if filterTenant {
+			if len(queryArgs) == 0 {
+				queryArgs = append(queryArgs, tenantID)
+			}
+			branch += fmt.Sprintf(` AND %s = $1`, holder.tenantCol())
+		}
+		unions = append(unions, branch)
 	}
-	rows, err := a.host.Query(ctx, fmt.Sprintf(`SELECT "object_key", min("media_type") AS media_type, min("content_hash") AS content_hash FROM (%s) AS files GROUP BY "object_key" ORDER BY min("uploaded_at") LIMIT %d`, strings.Join(unions, " UNION ALL "), limit))
+	rows, err := a.host.Query(ctx, fmt.Sprintf(`SELECT "object_key", min("media_type") AS media_type, min("content_hash") AS content_hash FROM (%s) AS files GROUP BY "object_key" ORDER BY min("uploaded_at") LIMIT %d`, strings.Join(unions, " UNION ALL "), limit), queryArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -1448,7 +1652,17 @@ func (a *Attachments) Processed(ctx context.Context, in ProcessedInput) (int64, 
 	woken := map[string]bool{}
 	for _, table := range slices.Sorted(maps.Keys(a.def.Holders)) {
 		holder := a.def.Holders[table]
-		touched, err := a.host.Exec(ctx, fmt.Sprintf(`UPDATE %s SET %s WHERE "object_key" = $1`, holder.Table, strings.Join(sets, ", ")), args...)
+		tenantID, filterTenant, err := requireTenant(ctx, a.host, holder.TenantScoped, true)
+		if err != nil {
+			return n, err
+		}
+		updSQL := fmt.Sprintf(`UPDATE %s SET %s WHERE "object_key" = $1`, holder.Table, strings.Join(sets, ", "))
+		updArgs := args
+		if filterTenant {
+			updArgs = append(append([]any(nil), args...), tenantID)
+			updSQL += fmt.Sprintf(` AND %s = $%d`, holder.tenantCol(), len(updArgs))
+		}
+		touched, err := a.host.Exec(ctx, updSQL, updArgs...)
 		if err != nil {
 			return n, err
 		}

@@ -48,6 +48,10 @@ type ORMQuery struct {
 	// Audience are the statement's :audience marks (#735), which the
 	// runtime fills for the caller.
 	Audience []sqlutil.QueryAudienceMark
+
+	// Tenant are the statement's :tenant(alias) marks (#923), which the
+	// runtime fills from the active TenantContext or system bypass.
+	Tenant []sqlutil.QueryTenantMark
 }
 
 // AudienceContains and AudiencePlaceholder are the SQLite audience condition
@@ -136,6 +140,7 @@ func typeScriptQueries(schema *ir.Schema, opts Options, types map[string]*TypeIn
 			SQLiteText:   q.SQLiteText,
 			Returns:      q.Returns,
 			Audience:     q.Audience,
+			Tenant:       q.Tenant,
 		}
 		if td := schema.Types[q.Type]; td != nil {
 			query.Doc = codegen.DocText(td.Description, td.Comment)

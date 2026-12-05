@@ -82,9 +82,21 @@ func checkQueries(schema *ir.Schema, r *Result) {
 		return
 	}
 	// What the checks above hold, the model holds too: a failure here is a
-	// gap in them.
-	if _, err := sqlutil.QueriesOf(schema, nil); err != nil {
+	// gap in them. Also refuse any query reading @tenantScoped rows without
+	// a :tenant(alias) mark at load time (#923).
+	queries, err := sqlutil.QueriesOf(schema, nil)
+	if err != nil {
 		r.errorf(defs[0].Owner, "%v", err)
+		return
+	}
+	for _, q := range queries {
+		if len(q.TenantUnmarked) > 0 {
+			owner := defs[0].Owner
+			if td := schema.Types[q.Type]; td != nil {
+				owner = td.Owner
+			}
+			r.errorf(owner, "query %s reads the @tenantScoped rows of %s with no :tenant mark; write :tenant(<alias>) in its WHERE (or a JOIN's ON) for each, which the ORM replaces with the active tenant", q.Name, strings.Join(q.TenantUnmarked, ", "))
+		}
 	}
 }
 

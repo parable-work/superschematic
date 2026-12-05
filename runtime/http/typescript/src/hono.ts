@@ -5,12 +5,22 @@ import { HTTPException } from 'hono/http-exception';
 import { authorize, hasAnyPermission, type Authenticator, type PermissionMatcher } from './auth.js';
 import { callEntry, type AccessLog } from './access.js';
 import { currentBridgedPrincipal, withBridgedPrincipal, withCaller } from './caller.js';
+import {
+  armSeam,
+  conformanceMiddleware,
+  conformanceSinkFromEnv,
+  setConformanceActor,
+  setConformanceAuthVerdict,
+  setConformanceRoute,
+  type ConformanceSink,
+} from './conformance.js';
 import { OperationResult, envelopeResponse, requestIdOf } from './envelope.js';
 import type { OperationSpec, RequestContext } from './operation.js';
 import { decodeJsonParam, decodeParams } from './params.js';
 import {
   HttpProblem,
   badRequest,
+  forbidden,
   gatewayTimeout,
   internal,
   notFound,
@@ -34,6 +44,48 @@ import { acceptsEventStream, createSubscriptionHub, serveSubscription, type Subs
 // ctx.principal; streaming callbacks that run lazily after a manual handler
 // returns may re-enter caller context with withCaller.
 export { accessCallerOf, currentAccess, currentCaller, withCaller, type AccessCaller, type Caller } from './caller.js';
+export {
+  NoTenantError,
+  TenantContext,
+  checkTenantId,
+  createTestTenantContext,
+  currentTenant,
+  isSystemBypass,
+  isTenantContext,
+  normalizeTenantHost,
+  restoreWorkerTenantContext,
+  tenantMiddleware,
+  withSystemBypass,
+  withTenant,
+  type TenantMiddlewareOptions,
+  type TenantResolvedFrom,
+} from './tenancy.js';
+
+export {
+  CONFORMANCE_ENV_VAR,
+  CONFORMANCE_SCHEMA_VERSION,
+  FileConformanceSink,
+  MemoryConformanceSink,
+  armSeam,
+  conformanceMiddleware,
+  conformanceSinkFromEnv,
+  currentConformance,
+  hashConformanceLabel,
+  recordConformanceAction,
+  recordConformanceError,
+  setConformanceActor,
+  setConformanceAuthVerdict,
+  setConformanceRoute,
+  setConformanceTenant,
+  withConformanceContext,
+  type ConformanceAbstractState,
+  type ConformanceAction,
+  type ConformanceActorKind,
+  type ConformanceRowLabel,
+  type ConformanceSink,
+  type ConformanceTraceStep,
+  type SeamGuard,
+} from './conformance.js';
 
 // A built-in WebhookVerifier: a JWT carrying the body's SHA-256 (D81).
 export { INVALID_SIGNATURE_CODE, jwtBodyHashVerifier } from './webhook.js';
@@ -165,6 +217,12 @@ export interface RouterRuntimeOptions {
    * the database's @accessLog table. Absent, nothing is recorded.
    */
   accessLog?: AccessLog;
+  /**
+   * Optional conformance trace sink (#928). When omitted on routers compiled
+   * with outputs.api.conformanceTrace: true, SUPERSCHEMATIC_CONFORMANCE_TRACE
+   * is consulted once at router construction time. Absent, tracing is a no-op.
+   */
+  conformanceSink?: ConformanceSink;
   /**
    * Shared subscription hub for @subscribable read routes (#696), fed by
    * Postgres LISTEN (createPostgresSubscriptionListener in ./postgres.ts).
@@ -529,12 +587,49 @@ async function establishServiceCaller(ctx: RequestContext, options: RouterRuntim
 /** The end-user step. */
 async function establishCaller(ctx: RequestContext, options: RouterRuntimeOptions): Promise<void> {
   const { auth } = ctx.operation;
-  if (auth.public || !auth.required) return;
-  const bridged = currentBridgedPrincipal();
-  ctx.principal = bridged ?? (options.authenticate ? await options.authenticate(ctx) : null);
-  const entry = options.accessLog ? callEntry(ctx.principal, ctx.operation.name, ctx.method) : undefined;
-  if (entry) await options.accessLog!.record(entry);
-  authorize(ctx.principal, auth, options.permissionMatcher);
+  const route = `${ctx.operation.method} ${ctx.operation.path}`;
+  setConformanceRoute(route, ctx.operation.name);
+  if (auth.public || !auth.required) {
+    setConformanceAuthVerdict('allow');
+    return;
+  }
+  const seam = armSeam('auth_gate');
+  try {
+    const bridged = currentBridgedPrincipal();
+    ctx.principal = bridged ?? (options.authenticate ? await options.authenticate(ctx) : null);
+    if (ctx.principal) {
+      setConformanceActor(ctx.principal.subject, ctx.principal.kind ?? 'user', ctx.principal.actingFor?.subject);
+    } else {
+      setConformanceActor(undefined, 'anonymous');
+    }
+    const entry = options.accessLog ? callEntry(ctx.principal, ctx.operation.name, ctx.method) : undefined;
+    if (entry) await options.accessLog!.record(entry);
+    try {
+      authorize(ctx.principal, auth, options.permissionMatcher);
+    } catch (err) {
+      setConformanceAuthVerdict('deny');
+      seam.record({
+        type: 'AuthCheck',
+        route,
+        operation: ctx.operation.name,
+        required_permissions: [...auth.permissions],
+        ...(ctx.principal ? { granted_permissions: [...ctx.principal.permissions] } : {}),
+        verdict: 'deny',
+      });
+      throw err;
+    }
+    setConformanceAuthVerdict('allow');
+    seam.record({
+      type: 'AuthCheck',
+      route,
+      operation: ctx.operation.name,
+      required_permissions: [...auth.permissions],
+      ...(ctx.principal ? { granted_permissions: [...ctx.principal.permissions] } : {}),
+      verdict: 'allow',
+    });
+  } finally {
+    seam.close();
+  }
 }
 
 function problemFromHttpException(error: HTTPException): HttpProblem {
@@ -562,6 +657,9 @@ async function failureResponse(error: unknown, ctx: RequestContext, options: Rou
     const retryAfter = (error.details as { retryAfterSeconds?: unknown } | undefined)?.retryAfterSeconds;
     if (error.status === 429 && typeof retryAfter === 'number') response.headers.set('retry-after', String(retryAfter));
     return response;
+  }
+  if (error instanceof Error && error.name === 'NoTenantError') {
+    return problemResponse(forbidden('Tenant context is required', { cause: error }), ctx.requestId);
   }
   if (options.onError) {
     const mapped = await options.onError(error, ctx);
@@ -1045,6 +1143,9 @@ export function errorHandler<E extends Env>(
     const requestId = requestIdOf(c.req.raw);
     if (error instanceof HTTPException) return httpExceptionResponse(error, requestId);
     if (error instanceof HttpProblem) return problemResponse(error, requestId);
+    if (error instanceof Error && error.name === 'NoTenantError') {
+      return problemResponse(forbidden('Tenant context is required', { cause: error }), requestId);
+    }
     const mapped = map?.(error, requestId);
     if (mapped instanceof Response) return mapped;
     if (mapped instanceof HttpProblem) return problemResponse(mapped, requestId);

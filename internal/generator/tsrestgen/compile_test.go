@@ -191,6 +191,18 @@ func materializeAPI(t *testing.T, fixture apiFixture) *generatedTree {
 	if out, err := install.CombinedOutput(); err != nil {
 		requireOrSkipTSTooling(t, fmt.Sprintf("bun install failed for the type packages of %s (likely offline): %v\n%s", fixture.name, err, out))
 	}
+	// Point the workspace's http-runtime entry (and any per-package copy) at
+	// runtimeDir so type packages and the API package resolve the exact same
+	// @superschematic/http-runtime instance (unique symbol brands and runtime
+	// AsyncLocalStorage singletons such as TenantContext).
+	runtimeRel := filepath.FromSlash(names.HTTPRuntimeNpmPackage)
+	link(t, runtimeDir, filepath.Join(tempRoot, "node_modules", runtimeRel))
+	for _, dir := range typesDirs {
+		pkgRuntime := filepath.Join(dir, "node_modules", runtimeRel)
+		if _, err := os.Lstat(pkgRuntime); err == nil {
+			link(t, runtimeDir, pkgRuntime)
+		}
+	}
 
 	output, err := Generate(fixture.schema, fixture.endpoints, Options{
 		SchemaName:   fixture.name,

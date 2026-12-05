@@ -82,6 +82,36 @@ func (w *{{.Name}}Wrapper) UnmarshalJSON(data []byte) error {
 	{{end}}}
 	return fmt.Errorf("decode {{$unionName}} union: no member reads the payload, whose %s is %v", {{printf "%q" $discriminator}}, payload[{{printf "%q" $discriminator}}])
 }
+{{- else if and (not $dispatchByDiscriminator) $.Naming.Go.PicksUnionMembersByDecode}}// UnmarshalJSON unmarshals the union type. It decodes the payload as the
+// first candidate member it decodes into with json.Unmarshal, as the member
+// decodes on its own (go.union_member_pick = "decode"): the members whose
+// fields include every payload key and whose tag values the payload does
+// not contradict, then the members whose tags the payload allows
+// (unionMemberCandidates). A required field the payload leaves out is
+// Validate's to report. A payload no candidate decodes is an error, and so
+// is one that is no object.
+// Each error names the union itself: encoding/json gives an error an
+// UnmarshalJSON returns as it is, with no field of the value around it.
+func (w *{{.Name}}Wrapper) UnmarshalJSON(data []byte) error {
+	var payload map[string]any
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return fmt.Errorf("decode {{.Name}} union: %w", err)
+	}
+	if payload == nil {
+		return fmt.Errorf("decode {{.Name}} union: expected object payload")
+	}
+	for _, index := range unionMemberCandidates({{printf "%q" .Name}}, payload) {
+		switch index {
+		{{range $index, $member := .Members}}case {{$index}}:
+			var member {{$member.Name}}
+			if json.Unmarshal(data, &member) == nil {
+				w.Value = member
+				return nil
+			}
+		{{end}}}
+	}
+	return fmt.Errorf("decode {{$unionName}} union: no member reads the payload")
+}
 {{- else}}// UnmarshalJSON unmarshals the union type. It picks the member the
 // structural predicate picks (unionPickMember, D31 amended), as the
 // TypeScript, Rust and Python unions pick it, and decodes the payload as
@@ -427,4 +457,46 @@ func unionPickMember(name string, payload map[string]any) int {
 	}
 	return -1
 }
+{{- if $.Naming.Go.PicksUnionMembersByDecode}}
+
+// unionMemberCandidates returns the indexes of the members of union name a
+// payload may be, in the order go.union_member_pick = "decode" tries them:
+// the members whose fields include every payload key and whose tag values
+// the payload does not contradict, then the other members whose tags the
+// payload allows.
+func unionMemberCandidates(name string, payload map[string]any) []int {
+	union, ok := unionReadUnions[name]
+	if !ok {
+		return nil
+	}
+	var within, allowed []int
+	for index, member := range union.members {
+		tagsAllow := true
+		for _, tag := range member.tags {
+			if raw, present := payload[tag[0]]; present {
+				if text, isString := raw.(string); !isString || text != tag[1] {
+					tagsAllow = false
+					break
+				}
+			}
+		}
+		if !tagsAllow {
+			continue
+		}
+		declared := true
+		for key := range payload {
+			if !slices.Contains(member.fields, key) {
+				declared = false
+				break
+			}
+		}
+		if declared {
+			within = append(within, index)
+		} else {
+			allowed = append(allowed, index)
+		}
+	}
+	return append(within, allowed...)
+}
+{{- end}}
 {{- end}}

@@ -222,6 +222,12 @@ Go type alone (any string for a `Network.Url`, any integer its Go type
 holds for a `Generic.Int64`). `Validate` checks the member it holds and reports its
 errors.
 
+[`go.union_member_pick`](/superschematic/reference/naming/#gounion_member_pick)
+`= "decode"` changes it for a union with no discriminator: its wrapper takes
+the first member the payload's keys and tags allow that the payload decodes
+into, so a payload missing a nested required field still picks its member,
+and `Validate` names each missing field.
+
 Encoding keeps an empty list apart from an absent one. An optional list is
 left out when it is nil and written when it is `[]`, so a decoded payload
 re-encodes with the same keys. A required list encodes nil as `[]`.

@@ -297,6 +297,18 @@ func (d *differ) createTable(tt *Table) {
 			table: tt.Name, created: true, index: idx, partitioned: tt.PartitionBy != "",
 		})
 	}
+	for _, p := range tt.Policies {
+		d.add(&change{
+			op: opCreatePolicy, phase: Expand, subject: policySubject(tt.Name, p.Name),
+			table: tt.Name, created: true, policy: p,
+		})
+	}
+	if tt.RLS {
+		d.add(&change{
+			op: opEnableRLS, phase: Expand, subject: rlsSubject(tt.Name),
+			table: tt.Name, created: true, tableDef: tt,
+		})
+	}
 	// A table that is new but whose source table is not, a history table,
 	// is filled from its source table in the step that adds its triggers.
 	if tt.Kind == TableHistory {
@@ -368,6 +380,7 @@ func (d *differ) diffTable(ft, tt *Table) error {
 	d.diffForeignKeys(ft, tt, mapColumns)
 	d.diffIndexes(ft, tt, mapColumns)
 	d.diffChecks(ft, tt)
+	d.diffRLS(ft, tt)
 
 	if ft.Comment != tt.Comment {
 		d.add(&change{
@@ -612,7 +625,7 @@ func (d *differ) diffForeignKeys(ft, tt *Table, mapColumns func([]string) []stri
 		if fromFK.Name != fk.Name {
 			d.renameConstraint(tt.Name, fromFK.Name, fk.Name)
 		}
-		if fromFK.OnDelete != fk.OnDelete {
+		if fromFK.OnDelete != fk.OnDelete || !slices.Equal(fromFK.SetNullColumns, fk.SetNullColumns) {
 			d.add(&change{
 				op: opReplaceFK, phase: Contract, subject: constraintSubject(tt.Name, fk.Name),
 				table: tt.Name, foreignKey: fk, oldFK: fromFK,
@@ -672,7 +685,7 @@ func (d *differ) diffForeignKeys(ft, tt *Table, mapColumns func([]string) []stri
 // it is created again.
 func (d *differ) diffIndexes(ft, tt *Table, mapColumns func([]string) []string) {
 	key := func(idx *Index, columns []string) string {
-		return fmt.Sprintf("%s|%s|%s|%t|%t|%s|%s|%s", strings.Join(columns, ","), idx.Method, idx.Opclass, idx.Unique, idx.NullsNotDistinct, idx.Where, idx.Expression, idx.With)
+		return fmt.Sprintf("%s|%s|%s|%t|%t|%t|%s|%s|%s", strings.Join(columns, ","), idx.Method, idx.Opclass, idx.Unique, idx.NullsNotDistinct, idx.LeadTenant, idx.Where, idx.Expression, idx.With)
 	}
 	regenerated := func(columns []string) bool {
 		for _, col := range columns {

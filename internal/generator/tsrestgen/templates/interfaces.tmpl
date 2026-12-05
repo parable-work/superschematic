@@ -119,7 +119,10 @@ export interface {{ .ArgsTypeName }} {
 export type {{ .ArgsTypeName }} = Record<string, never>;
 {{- end }}
 {{- end }}
-
+{{ if and $.HasTenancy .AllPublic }}
+/** Implementation of the @publicRoute {{ .Name }} namespace (#923); construct from PublicDeps (not Deps). */
+{{ else }}
+{{ end -}}
 export interface {{ .InterfaceName }} {
 {{- range .Endpoints }}
   /**

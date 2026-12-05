@@ -286,6 +286,37 @@ alias names no such reference fails the build. A query's statement holds
 each mark as `%A{n}` beside the `%s` of an order and the `%d` of a page,
 and verification prepares it as the condition of a caller with no id.
 
+## A query of a @tenantScoped table
+
+A query that reads a [`@tenantScoped`](/superschematic/guides/multi-tenancy/)
+table (or a projection view over one) marks where the tenant filter goes
+with `:tenant(alias)` for the alias it reads the table through, or the
+table's own name when it has no alias (#923). It stands where a condition
+does, in a `WHERE` or a join's `ON`:
+
+```sql
+SELECT p.id, p.slug, p.title FROM project p
+WHERE :tenant(p) AND p.slug = :slug
+```
+
+- Both load-time verification (`superschematic check`) and
+  `superschematic queries verify` refuse a query that reads a
+  `@tenantScoped` table (or a projection view over one) in a `FROM` or
+  `JOIN` without a `:tenant(alias)` mark, and refuse any `:tenant(alias)`
+  whose alias does not name a scoped reference.
+- On a projection view over a `@tenantScoped` table keyed by its source's
+  key, `:tenant(v)` restricts the view to rows whose source row matches the
+  active tenant. A view that reads a scoped table without its source key or
+  only through a join cannot be held by a mark; query the table directly.
+- Each query statement stores the mark as `%T{n}` alongside `%A{n}`, `%s`,
+  and `%d`. Verification prepares it as `alias."tenant_id" IS NOT NULL` so
+  Postgres checks both the alias and the `tenant_id` column without binding
+  extra parameters.
+- At runtime, each ORM expands `:tenant(alias)` to `alias."tenant_id" = $n`
+  (or `?n` on SQLite) bound to the active `TenantContext`, fails closed if
+  no tenant is active, and expands to `TRUE` under system bypass
+  (`asSystem()` / `AsSystem(ctx)`).
+
 ## Verification
 
 ```sh

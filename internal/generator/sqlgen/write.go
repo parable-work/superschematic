@@ -227,6 +227,7 @@ func customTemplateFuncs() template.FuncMap {
 		// function's or a trigger's, as a statement must: quoted when a
 		// mixed-case @table or @column puts capitals in it (D85).
 		"quote":             sqlutil.QuoteIdentifier,
+		"pgQuote":           pgQuote,
 		"searchIndexName":   SearchIndexName,
 		"projectionViewDDL": projectionViewDDL,
 		"rawSQLAt":          rawSQLAt,

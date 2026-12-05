@@ -60,6 +60,11 @@ type AudienceTrigger struct {
 	// and ParentColumn the row's foreign key to it; empty for a table that
 	// inherits from none.
 	Parent, ParentKey, ParentColumn string
+
+	// TenantScoped and ParentTenantScoped record whether the table and its
+	// inheritFrom parent carry tenant_id (#923).
+	TenantScoped       bool
+	ParentTenantScoped bool
 }
 
 // AudienceCascade is the cascade trigger of a table others inherit from:
@@ -75,6 +80,8 @@ type AudienceCascade struct {
 	FunctionName string
 	TriggerName  string
 
+	TenantScoped bool
+
 	Children []AudienceChild
 }
 
@@ -86,6 +93,7 @@ type AudienceCascade struct {
 type AudienceChild struct {
 	Origin, Table                       string
 	QuotedTable, Audience, ParentColumn string
+	TenantScoped                        bool
 	Queue                               *SearchQueue
 }
 
@@ -125,6 +133,7 @@ func buildAudience(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Table) 
 			Key:          table.PrimaryKey,
 			FunctionName: table.Name + audienceSuffix,
 			TriggerName:  "trg_" + table.Name + audienceSuffix,
+			TenantScoped: table.TenantScoped,
 		}
 		var err error
 		for _, c := range []struct {
@@ -156,6 +165,7 @@ func buildAudience(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Table) 
 				return nil, nil, err
 			}
 			t.Parent, t.ParentKey = parent.QuotedName, parent.PrimaryKey
+			t.ParentTenantScoped = parent.TenantScoped
 			cascade := cascades[parent.Name]
 			if cascade == nil {
 				cascade = &AudienceCascade{
@@ -165,10 +175,11 @@ func buildAudience(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Table) 
 					Key:          t.ParentKey,
 					FunctionName: parent.Name + cascadeSuffix,
 					TriggerName:  "trg_" + parent.Name + cascadeSuffix,
+					TenantScoped: parent.TenantScoped,
 				}
 				cascades[parent.Name] = cascade
 			}
-			child := AudienceChild{Origin: td.Name, Table: t.Table, QuotedTable: t.QuotedTable, Audience: t.Audience, ParentColumn: t.ParentColumn}
+			child := AudienceChild{Origin: td.Name, Table: t.Table, QuotedTable: t.QuotedTable, Audience: t.Audience, ParentColumn: t.ParentColumn, TenantScoped: t.TenantScoped}
 			if name := td.Audience.Queue; name != "" {
 				queue, err := messageQueueOf(schema, name, ir.AudienceResolveFields)
 				if err != nil {
@@ -273,8 +284,12 @@ func (t AudienceTrigger) FunctionSQL() string {
 	fmt.Fprintf(&b, "  own := array_remove(ARRAY[NEW.%s]::UUID[], NULL);\n", t.Owner)
 	if t.Parent != "" {
 		fmt.Fprintf(&b, "  IF NEW.%s = 'inherit' AND NEW.%s IS NOT NULL THEN\n", t.Audience, t.ParentColumn)
-		fmt.Fprintf(&b, "    SELECT p.%s, p.%s INTO parent_audience, parent_agents\n      FROM %s p WHERE p.%s = NEW.%s;\n    has_parent := FOUND;\n  END IF;\n",
-			t.Effective, t.EffectiveAgents, t.Parent, t.ParentKey, t.ParentColumn)
+		parentWhere := fmt.Sprintf("p.%s = NEW.%s", t.ParentKey, t.ParentColumn)
+		if t.TenantScoped && t.ParentTenantScoped {
+			parentWhere = fmt.Sprintf("p.%s = NEW.%s AND %s", tenantIDQuoted, tenantIDQuoted, parentWhere)
+		}
+		fmt.Fprintf(&b, "    SELECT p.%s, p.%s INTO parent_audience, parent_agents\n      FROM %s p WHERE %s;\n    has_parent := FOUND;\n  END IF;\n",
+			t.Effective, t.EffectiveAgents, t.Parent, parentWhere)
 	}
 	fmt.Fprintf(&b, "  NEW.%s := CASE NEW.%s\n", t.Effective, t.Audience)
 	fmt.Fprintf(&b, "    WHEN 'everyone' THEN NULL\n")
@@ -316,11 +331,19 @@ func (c AudienceCascade) FunctionSQL() string {
 	for _, child := range c.Children {
 		if child.Queue != nil {
 			fmt.Fprintf(&b, "    -- %s's rows are resolved by its queue's worker, after the commit.\n", child.Origin)
-			b.WriteString(child.Queue.enqueue(child.Origin, "NEW."+c.Key, "    "))
+			tenantExpr := ""
+			if c.TenantScoped && child.Queue.TenantScoped {
+				tenantExpr = "NEW." + tenantIDQuoted
+			}
+			b.WriteString(child.Queue.enqueue(child.Origin, "NEW."+c.Key, tenantExpr, "    "))
 			continue
 		}
-		fmt.Fprintf(&b, "    UPDATE %s SET %s = %s WHERE %s = NEW.%s AND %s = 'inherit';\n",
-			child.QuotedTable, child.Audience, child.Audience, child.ParentColumn, c.Key, child.Audience)
+		where := fmt.Sprintf("%s = NEW.%s AND %s = 'inherit'", child.ParentColumn, c.Key, child.Audience)
+		if c.TenantScoped && child.TenantScoped {
+			where = fmt.Sprintf("%s = NEW.%s AND %s", tenantIDQuoted, tenantIDQuoted, where)
+		}
+		fmt.Fprintf(&b, "    UPDATE %s SET %s = %s WHERE %s;\n",
+			child.QuotedTable, child.Audience, child.Audience, where)
 	}
 	b.WriteString("  END IF;\n  RETURN NULL;\nEND;\n")
 	body := b.String()

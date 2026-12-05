@@ -135,6 +135,7 @@ impl WorkerQueue for Memory {
                 token: format!("t{}", state.next_token),
                 attempt: 1,
                 traceparent: None,
+                tenant_id: None,
                 message,
             });
         }

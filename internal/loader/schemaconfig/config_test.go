@@ -547,3 +547,101 @@ func TestContentAddressedIsABucketsAlone(t *testing.T) {
 		t.Error("a maxBytes that is no whole number was read")
 	}
 }
+
+func TestTenancyConfigValidationAndCopy(t *testing.T) {
+	// Valid DB tenancy config.
+	dbDir := writeConfig(t, "schema.config.json", `{
+		"name": "app-db",
+		"kind": "DB",
+		"tenancy": {"table": "Workspace", "defaultScoped": true},
+		"outputs": {}
+	}`)
+	dbCfg, err := ReadFile(dbDir, coreKinds)
+	if err != nil {
+		t.Fatalf("ReadFile(DB): %v", err)
+	}
+	dbSchema := dbCfg.NewSchema()
+	if dbSchema.Tenancy == nil || dbSchema.Tenancy.Table != "Workspace" || !dbSchema.Tenancy.DefaultScoped {
+		t.Fatalf("DB schema.Tenancy = %+v", dbSchema.Tenancy)
+	}
+
+	// Valid API tenancy config for each resolve mode.
+	for _, mode := range []string{ir.TenancyResolveHost, ir.TenancyResolvePathPrefix, ir.TenancyResolveIssuerClaim} {
+		apiDir := writeConfig(t, "schema.config.yaml", "name: app-api\nkind: API\ntenancy:\n  resolve: "+mode+"\n  failClosedOnUnknownHost: false\n  issuerClaim: tenant_id\noutputs: {}\n")
+		apiCfg, err := ReadFile(apiDir, coreKinds)
+		if err != nil {
+			t.Fatalf("ReadFile(API %s): %v", mode, err)
+		}
+		apiSchema := apiCfg.NewSchema()
+		if apiSchema.Tenancy == nil || apiSchema.Tenancy.Resolve != mode || apiSchema.Tenancy.FailsClosedOnUnknownHost() || apiSchema.Tenancy.IssuerClaim != "tenant_id" {
+			t.Fatalf("API schema.Tenancy (%s) = %+v", mode, apiSchema.Tenancy)
+		}
+		// Ensure FailClosedOnUnknownHost pointer is deep-copied.
+		*apiSchema.Tenancy.FailClosedOnUnknownHost = true
+		if *apiCfg.Tenancy.FailClosedOnUnknownHost {
+			t.Errorf("mutating schema.Tenancy.FailClosedOnUnknownHost mutated cfg.Tenancy")
+		}
+	}
+
+	// Invalid shapes via ReadFile and ValidateShapeWith.
+	failClosed := true
+	refused := []struct {
+		name string
+		cfg  *SchemaConfig
+		want string
+	}{
+		{
+			name: "DB with resolve",
+			cfg:  &SchemaConfig{Name: "app-db", Kind: ir.SchemaKindDB, Tenancy: &TenancyConfig{Resolve: ir.TenancyResolveHost}},
+			want: "API tenancy options",
+		},
+		{
+			name: "DB with failClosedOnUnknownHost",
+			cfg:  &SchemaConfig{Name: "app-db", Kind: ir.SchemaKindDB, Tenancy: &TenancyConfig{FailClosedOnUnknownHost: &failClosed}},
+			want: "API tenancy options",
+		},
+		{
+			name: "DB with issuerClaim",
+			cfg:  &SchemaConfig{Name: "app-db", Kind: ir.SchemaKindDB, Tenancy: &TenancyConfig{IssuerClaim: "tid"}},
+			want: "API tenancy options",
+		},
+		{
+			name: "API with table",
+			cfg:  &SchemaConfig{Name: "app-api", Kind: ir.SchemaKindAPI, Tenancy: &TenancyConfig{Table: "Workspace"}},
+			want: "DB tenancy options",
+		},
+		{
+			name: "API with defaultScoped",
+			cfg:  &SchemaConfig{Name: "app-api", Kind: ir.SchemaKindAPI, Tenancy: &TenancyConfig{DefaultScoped: true}},
+			want: "DB tenancy options",
+		},
+		{
+			name: "API with invalid resolve",
+			cfg:  &SchemaConfig{Name: "app-api", Kind: ir.SchemaKindAPI, Tenancy: &TenancyConfig{Resolve: "subdomain"}},
+			want: `tenancy.resolve to "subdomain"`,
+		},
+		{
+			name: "General with tenancy",
+			cfg:  &SchemaConfig{Name: "shared", Kind: ir.SchemaKindGeneral, Tenancy: &TenancyConfig{Table: "Workspace"}},
+			want: "only a DB or API service may set",
+		},
+	}
+	for _, tc := range refused {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := ValidateShapeWith(tc.cfg, coreKinds)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("ValidateShapeWith error = %v, want substring %q", err, tc.want)
+			}
+		})
+	}
+
+	// JSON Schema rejects invalid resolve mode and unknown keys under tenancy.
+	for _, bad := range []string{
+		`{"name": "app-api", "kind": "API", "tenancy": {"resolve": "subdomain"}, "outputs": {}}`,
+		`{"name": "app-db", "kind": "DB", "tenancy": {"bogus": true}, "outputs": {}}`,
+	} {
+		if _, err := ReadFile(writeConfig(t, "schema.config.json", bad), coreKinds); err == nil {
+			t.Errorf("ReadFile accepted invalid tenancy JSON: %s", bad)
+		}
+	}
+}

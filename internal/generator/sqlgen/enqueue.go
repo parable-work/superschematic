@@ -117,15 +117,20 @@ func (r *EnqueueRaise) event(row string, quote func(string) string, sqlite bool)
 // writes such a value as <relation>.<field>, and a declaration of the
 // schema's own names the row's fields alone.
 type EnqueueThrough struct {
-	Table  string
-	Key    string
-	Column string
+	Table        string
+	Key          string
+	Column       string
+	TenantScoped bool
 }
 
 // value is the subquery that reads the related row's column, for the row's
 // key column at col, its identifiers quoted by quote.
-func (v *EnqueueThrough) value(col string, quote func(string) string) string {
-	return "(SELECT " + quote(v.Column) + " FROM " + quote(v.Table) + " WHERE " + quote(v.Key) + " = " + col + ")"
+func (v *EnqueueThrough) value(row, col string, quote func(string) string) string {
+	where := quote(v.Key) + " = " + col
+	if v.TenantScoped {
+		where = quote(tenantIDQuoted) + " = " + row + "." + quote(tenantIDQuoted) + " AND " + where
+	}
+	return "(SELECT " + quote(v.Column) + " FROM " + quote(v.Table) + " WHERE " + where + ")"
 }
 
 // EnqueueWhen is one condition of an EnqueueTrigger on the row's quoted
@@ -259,6 +264,12 @@ func buildRaiseTriggers(tableTypes []*ir.TypeDef, tables map[string]*Table, sche
 				SourceKey:        source.PrimaryKey,
 				Raise:            &EnqueueRaise{Table: td.Name, Kind: event.Kind, Key: source.PrimaryKey, At: 1},
 			}
+			if source.TenantScoped && queue.TenantScoped {
+				t.Columns = append([]string{tenantIDQuoted}, t.Columns...)
+				t.Values = append([]string{tenantIDQuoted}, t.Values...)
+				t.Literal = append([]bool{false}, t.Literal...)
+				t.Raise.At++
+			}
 			for _, name := range []string{t.FunctionName, t.TriggerName + "_" + ir.EnqueueOnInsert, t.TriggerName + "_" + ir.EnqueueOnUpdate} {
 				if len(name) > sqlutil.PostgresIdentifierLimit {
 					return nil, fmt.Errorf("%s: its trigger %s is %d bytes, over PostgreSQL's %d-byte limit; give the table or the kind a shorter name", where, name, len(name), sqlutil.PostgresIdentifierLimit)
@@ -340,6 +351,11 @@ func enqueueTrigger(td *ir.TypeDef, def *ir.EnqueueOnChange, source *Table, queu
 		}
 		t.When = append(t.When, enqueueWhenFromCondition(c.QuotedName, cond))
 	}
+	if source.TenantScoped && queue.TenantScoped {
+		t.Columns = append(t.Columns, tenantIDQuoted)
+		t.Values = append(t.Values, tenantIDQuoted)
+		t.Literal = append(t.Literal, false)
+	}
 	columns := make([]string, 0, len(queueDef.Fields))
 	for _, f := range queueDef.Fields {
 		if f == nil {
@@ -388,6 +404,11 @@ func enqueueTrigger(td *ir.TypeDef, def *ir.EnqueueOnChange, source *Table, queu
 	t.Backfill, t.BackfillOnWhenChange, t.SourceKey, t.ReplaceKeys = def.Backfill, def.BackfillOnWhenChange, source.PrimaryKey, nil
 	if q := queueDef.Queue; q.HasKey() && q.OnDuplicate == ir.QueueOnDuplicateReplace {
 		t.ReplaceKeys = []int{}
+		if source.TenantScoped && queue.TenantScoped {
+			if at := slices.Index(t.Columns, tenantIDQuoted); at >= 0 {
+				t.ReplaceKeys = append(t.ReplaceKeys, at)
+			}
+		}
 		for _, field := range q.KeyFields() {
 			at := -1
 			if key := queueColumnOf(queue, queueDef.Name, field); key != nil {
@@ -421,7 +442,12 @@ func enqueueThrough(td *ir.TypeDef, relation, field string, schema *ir.Schema, t
 	}
 	for _, c := range table.Columns {
 		if c.Origin == target.Name+"."+field {
-			return &EnqueueThrough{Table: table.QuotedName, Key: table.PrimaryKey, Column: c.QuotedName}, nil
+			return &EnqueueThrough{
+				Table:        table.QuotedName,
+				Key:          table.PrimaryKey,
+				Column:       c.QuotedName,
+				TenantScoped: td.TenantScoped && table.TenantScoped,
+			}, nil
 		}
 	}
 	return nil, fmt.Errorf("the message reads %s.%s, and %s has no column of field %s", relation, field, target.Name, field)
@@ -655,7 +681,7 @@ func (t EnqueueTrigger) columnsAndValues(row string, quote func(string) string, 
 		}
 		values[i] = row + "." + quote(t.Values[i])
 		if i < len(t.Through) && t.Through[i] != nil {
-			values[i] = t.Through[i].value(values[i], quote)
+			values[i] = t.Through[i].value(row, values[i], quote)
 		}
 	}
 	if t.DelaySeconds > 0 {

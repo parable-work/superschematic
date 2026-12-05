@@ -69,6 +69,7 @@ pub mod server;
 mod store;
 pub mod values;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -77,6 +78,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use superschematic_rules::{Caller, Code, Core, Refusal};
 use superschematic_rules_adapter::Layout;
+use superschematic_rules_handler::access::{is_valid_namespace, DEFAULT_NAMESPACE};
 use superschematic_rules_handler::{
     run_due, Declarations, Handler, HostSignal, Policy, RanDue, Reading, Request, Store,
 };
@@ -220,7 +222,10 @@ struct Checked {
 pub struct Runtime {
     core: Arc<Core>,
     declarations: Arc<Declarations>,
+    primary_namespace: String,
     store: RuntimeStore,
+    namespaces: BTreeMap<String, RuntimeStore>,
+    namespace_dir: Option<PathBuf>,
     binaries: Binaries,
     plans: Option<Box<dyn PlanRunner>>,
     clock: Box<dyn Fn() -> i64 + Send>,
@@ -248,6 +253,21 @@ impl Runtime {
         Self::over(conn)
     }
 
+    /// Opens a multi-namespace SQLite runtime whose namespaces live as
+    /// `<dir>/<namespace>.db` (with `default` at `<dir>/default.db`).
+    pub fn open_dir(dir: impl AsRef<Path>) -> Result<Self, Refusal> {
+        let dir = dir.as_ref();
+        std::fs::create_dir_all(dir).map_err(|error| {
+            values::internal(format!(
+                "could not create runtime directory {}: {error}",
+                dir.display()
+            ))
+        })?;
+        let mut runtime = Self::open(dir.join(format!("{DEFAULT_NAMESPACE}.db")))?;
+        runtime.namespace_dir = Some(dir.to_owned());
+        Ok(runtime)
+    }
+
     /// The host over the Postgres database a URL names, whose publish runs
     /// the Go runner with the same URL.
     #[cfg(feature = "postgres")]
@@ -263,7 +283,10 @@ impl Runtime {
         Ok(Runtime {
             core,
             declarations,
+            primary_namespace: DEFAULT_NAMESPACE.to_owned(),
             store,
+            namespaces: BTreeMap::new(),
+            namespace_dir: None,
             binaries: Binaries::default(),
             plans: None,
             clock: Box::new(system_millis),
@@ -274,6 +297,156 @@ impl Runtime {
             #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
             jit: None,
         })
+    }
+
+    /// Scopes the primary database of this runtime to `namespace` (default:
+    /// `"default"`).
+    pub fn with_namespace(mut self, namespace: impl Into<String>) -> Result<Self, Refusal> {
+        let namespace = namespace.into();
+        if !is_valid_namespace(&namespace) {
+            return Err(Refusal::invalid_argument(format!(
+                "Invalid namespace {namespace:?}: must be 1..=128 ASCII letters, digits, '-', '_', or '.' without '..'"
+            )));
+        }
+        self.store.set_namespace(&namespace);
+        self.primary_namespace = namespace;
+        Ok(self)
+    }
+
+    /// The primary namespace served directly by this runtime's root store.
+    pub fn namespace(&self) -> &str {
+        &self.primary_namespace
+    }
+
+    /// Mounts an isolated SQLite database file for `namespace`.
+    pub fn mount_sqlite(
+        &mut self,
+        namespace: impl Into<String>,
+        path: impl AsRef<Path>,
+    ) -> Result<&mut Self, Refusal> {
+        let namespace = namespace.into();
+        if !is_valid_namespace(&namespace) {
+            return Err(Refusal::invalid_argument(format!(
+                "Invalid namespace {namespace:?}: must be 1..=128 ASCII letters, digits, '-', '_', or '.' without '..'"
+            )));
+        }
+        let conn = Conn::Sqlite(SqliteConn::open(path.as_ref())?);
+        self.mount_conn(namespace, conn)?;
+        Ok(self)
+    }
+
+    /// Mounts an isolated Postgres database for `namespace`.
+    #[cfg(feature = "postgres")]
+    pub fn mount_postgres(
+        &mut self,
+        namespace: impl Into<String>,
+        url: &str,
+    ) -> Result<&mut Self, Refusal> {
+        let namespace = namespace.into();
+        if !is_valid_namespace(&namespace) {
+            return Err(Refusal::invalid_argument(format!(
+                "Invalid namespace {namespace:?}: must be 1..=128 ASCII letters, digits, '-', '_', or '.' without '..'"
+            )));
+        }
+        let conn = Conn::Postgres(conn::PgConn::open(url)?);
+        self.mount_conn(namespace, conn)?;
+        Ok(self)
+    }
+
+    fn mount_conn(&mut self, namespace: String, conn: Conn) -> Result<(), Refusal> {
+        let mut store = RuntimeStore::new(conn, self.core.clone(), self.declarations.clone())?;
+        store.set_namespace(&namespace);
+        #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+        if let Some(jit) = &self.jit {
+            store.attach_jit(Arc::clone(jit));
+        }
+        if namespace == self.primary_namespace {
+            self.store = store;
+        } else {
+            self.namespaces.insert(namespace, store);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn effective_namespace<'a>(&'a self, namespace: &'a str) -> &'a str {
+        if namespace.is_empty() {
+            &self.primary_namespace
+        } else {
+            namespace
+        }
+    }
+
+    fn namespace_db_path(&self, namespace: &str) -> Option<PathBuf> {
+        if let Some(dir) = &self.namespace_dir {
+            return Some(dir.join(format!("{namespace}.db")));
+        }
+        match &self.store.db {
+            Conn::Sqlite(conn) if conn.path() != Path::new(":memory:") => Some(
+                PathBuf::from(format!("{}.namespaces", conn.path().display()))
+                    .join(format!("{namespace}.db")),
+            ),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn store_for_ref(&self, namespace: &str) -> Option<&RuntimeStore> {
+        let ns = self.effective_namespace(namespace);
+        if ns == self.primary_namespace {
+            Some(&self.store)
+        } else {
+            self.namespaces.get(ns)
+        }
+    }
+
+    pub(crate) fn store_for_mut(
+        &mut self,
+        namespace: &str,
+        create: bool,
+    ) -> Result<Option<&mut RuntimeStore>, Refusal> {
+        let ns = self.effective_namespace(namespace).to_owned();
+        if !is_valid_namespace(&ns) {
+            return Err(Refusal::invalid_argument(format!(
+                "Invalid namespace {ns:?}: must be 1..=128 ASCII letters, digits, '-', '_', or '.' without '..'"
+            )));
+        }
+        if ns == self.primary_namespace {
+            return Ok(Some(&mut self.store));
+        }
+        if self.namespaces.contains_key(&ns) {
+            return Ok(self.namespaces.get_mut(&ns));
+        }
+        if let Some(path) = self.namespace_db_path(&ns) {
+            if !create && !path.exists() {
+                return Ok(None);
+            }
+            if create {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent).map_err(|error| {
+                        values::internal(format!(
+                            "could not create namespace directory {}: {error}",
+                            parent.display()
+                        ))
+                    })?;
+                }
+            }
+            let conn = Conn::Sqlite(SqliteConn::open(&path)?);
+            self.mount_conn(ns.clone(), conn)?;
+            return Ok(self.namespaces.get_mut(&ns));
+        }
+        if matches!(&self.store.db, Conn::Sqlite(_)) {
+            if !create {
+                return Ok(None);
+            }
+            let conn = Conn::Sqlite(SqliteConn::open(Path::new(":memory:"))?);
+            self.mount_conn(ns.clone(), conn)?;
+            return Ok(self.namespaces.get_mut(&ns));
+        }
+        if !create {
+            return Ok(None);
+        }
+        Err(Refusal::invalid_argument(format!(
+            "namespace {ns} has no mounted database on this runtime: mount it before publishing"
+        )))
     }
 
     /// The host whose core and declarations run the declarative behaviors
@@ -291,6 +464,10 @@ impl Runtime {
         let declared = Arc::new(Declarations::ported_with(declarations).map_err(refused)?);
         self.store.core = core.clone();
         self.store.declarations = declared.clone();
+        for store in self.namespaces.values_mut() {
+            store.core = core.clone();
+            store.declarations = declared.clone();
+        }
         self.core = core;
         self.declarations = declared;
         Ok(self)
@@ -380,6 +557,9 @@ impl Runtime {
     #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
     pub fn with_jit_cache(mut self, cache: Arc<JitCache>) -> Self {
         self.store.attach_jit(Arc::clone(&cache));
+        for store in self.namespaces.values_mut() {
+            store.attach_jit(Arc::clone(&cache));
+        }
         self.jit = Some(cache);
         self
     }
@@ -427,9 +607,21 @@ impl Runtime {
         self.request_as(caller, request, &request_id)
     }
 
-    /// Runs the change queue and the deadlines due by the host's clock, as
-    /// its runner.
+    /// Runs the change queue and the deadlines due across the primary and all
+    /// mounted namespaces by the host's clock, as its runner.
     pub fn run_due(&mut self) -> Result<Vec<RanDue>, Refusal> {
+        let mut names = vec![self.primary_namespace.clone()];
+        names.extend(self.namespaces.keys().cloned());
+        let mut all = Vec::new();
+        for name in names {
+            all.extend(self.run_due_in(&name)?);
+        }
+        Ok(all)
+    }
+
+    /// Runs the change queue and the deadlines due in `namespace` by the
+    /// host's clock, as its runner.
+    pub fn run_due_in(&mut self, namespace: &str) -> Result<Vec<RanDue>, Refusal> {
         let core = self.core.clone();
         let declarations = self.declarations.clone();
         let policy = self.policy.clone();
@@ -451,7 +643,11 @@ impl Runtime {
             )
         };
         let now = (self.clock)();
-        let ran = run_due(&handler, &mut self.store, now, &self.runner, &mut fresh)?;
+        let runner = self.runner.clone();
+        let Some(store) = self.store_for_mut(namespace, false)? else {
+            return Ok(Vec::new());
+        };
+        let ran = run_due(&handler, store, now, &runner, &mut fresh)?;
         for one in &ran {
             self.publish_signals(&one.signals);
         }
@@ -481,15 +677,17 @@ impl Runtime {
         }
     }
 
-    /// The model the database recorded for a service, as its canonical
-    /// JSON, and its hash; `None` for a database no plan has taken
-    /// anywhere.
-    fn recorded_model(&mut self, service: &str) -> Result<Option<(String, String)>, Refusal> {
-        if !self.store.db.has_table("superschematic_schema_state")? {
+    /// The model a store recorded for a service, as its canonical JSON, and
+    /// its hash; `None` for a database no plan has taken anywhere.
+    fn recorded_model_on(
+        store: &mut RuntimeStore,
+        service: &str,
+    ) -> Result<Option<(String, String)>, Refusal> {
+        if !store.db.has_table("superschematic_schema_state")? {
             return Ok(None);
         }
-        let p = db::placeholder(self.dialect(), 1);
-        let rows = self.store.db.query(
+        let p = db::placeholder(store.dialect(), 1);
+        let rows = store.db.query(
             &format!(
                 "SELECT model, model_hash FROM superschematic_schema_state WHERE service = {p}"
             ),
@@ -502,24 +700,39 @@ impl Runtime {
         }))
     }
 
-    /// Plans a publish and checks the plan: its service, its `from`
-    /// against the recorded model, the hazards it does not allow, and the
-    /// types the handler would serve over it.
-    fn check(&mut self, publish: &Publish) -> Result<Checked, Refusal> {
+    /// Plans a publish and checks the plan against `store` (`None` for an
+    /// uninitialized namespace whose database has no recorded model yet).
+    fn check_on(
+        store: Option<&mut RuntimeStore>,
+        dialect: Dialect,
+        binaries: &Binaries,
+        publish: &Publish,
+    ) -> Result<Checked, Refusal> {
         let service = record::service_of(&publish.documents, publish.service.as_deref())?;
-        let recorded = self.store.read_record()?;
-        if let Some(recorded) = &recorded {
-            if recorded.service != service {
-                return Err(Refusal::invalid_argument(format!(
-                    "the database holds {}, and the documents are of {service}: a runtime database holds one DB service",
-                    recorded.service
-                )));
+        let (recorded, model) = match store {
+            Some(store) => {
+                let recorded = store.read_record()?;
+                if let Some(recorded) = &recorded {
+                    if recorded.service != service {
+                        return Err(Refusal::invalid_argument(format!(
+                            "the database holds {}, and the documents are of {service}: a runtime database holds one DB service",
+                            recorded.service
+                        )));
+                    }
+                }
+                let model = Self::recorded_model_on(store, &service)?;
+                (recorded, model)
             }
-        }
-        let model = self.recorded_model(&service)?;
+            None => (None, None),
+        };
         let (plan_value, layout_value) = match &publish.planned {
             Some(planned) => (planned.plan.clone(), planned.layout.clone()),
-            None => self.ask_planner(publish, model.as_ref().map(|(model, _)| model.as_str()))?,
+            None => Self::ask_planner_with(
+                dialect,
+                binaries,
+                publish,
+                model.as_ref().map(|(model, _)| model.as_str()),
+            )?,
         };
         let document = serde_json::to_vec(&plan_value)
             .map_err(|error| values::internal(format!("the plan is no JSON: {error}")))?;
@@ -527,11 +740,11 @@ impl Runtime {
             class: "PlanError".to_owned(),
             ..Refusal::invalid_argument(format!("the plan does not read: {error}"))
         })?;
-        if plan.dialect.to_string() != self.dialect().as_str() {
+        if plan.dialect.to_string() != dialect.as_str() {
             return Err(Refusal::invalid_argument(format!(
                 "the plan is for {}, and the database is {}",
                 plan.dialect,
-                self.dialect().as_str()
+                dialect.as_str()
             )));
         }
         if plan.service != service {
@@ -608,7 +821,7 @@ impl Runtime {
             .collect();
         let summary = json!({
             "service": service,
-            "dialect": self.dialect().as_str(),
+            "dialect": dialect.as_str(),
             "from": plan.from,
             "to": plan.to,
             "plan": plan.hash,
@@ -630,8 +843,9 @@ impl Runtime {
 
     /// Runs the planner on a publish's documents from the recorded model:
     /// the plan and the layout document it answers.
-    fn ask_planner(
-        &mut self,
+    fn ask_planner_with(
+        dialect: Dialect,
+        binaries: &Binaries,
         publish: &Publish,
         model: Option<&str>,
     ) -> Result<(Value, Value), Refusal> {
@@ -643,7 +857,7 @@ impl Runtime {
         };
         let mut request = json!({
             "version": REQUEST_VERSION,
-            "dialect": self.dialect().as_str(),
+            "dialect": dialect.as_str(),
             "documents": publish.documents,
             "from": from,
             "renames": publish.renames,
@@ -655,7 +869,7 @@ impl Runtime {
         let body = serde_json::to_vec(&request)
             .map_err(|error| values::internal(format!("the plan request is no JSON: {error}")))?;
         let (_, stdout, stderr) = run_binary(
-            &self.binaries.superschematic,
+            &binaries.superschematic,
             &["migrate", "plan", "--request", "-"],
             &body,
         )?;
@@ -689,12 +903,21 @@ impl Runtime {
         Ok((plan, layout))
     }
 
-    /// The plan a publish would apply, without applying it: its service,
-    /// the models it goes from and to, its steps in order with each one's
-    /// statements and hazards, every hazard, and the ids of those a publish
-    /// refuses unless it allows them.
+    /// The plan a publish would apply in the primary namespace, without
+    /// applying it: its service, the models it goes from and to, its steps
+    /// in order with each one's statements and hazards, every hazard, and
+    /// the ids of those a publish refuses unless it allows them.
     pub fn plan(&mut self, publish: &Publish) -> Result<Value, Refusal> {
-        let checked = self.check(publish)?;
+        let primary = self.primary_namespace.clone();
+        self.plan_in(&primary, publish)
+    }
+
+    /// The plan a publish would apply in `namespace`, without applying it.
+    pub fn plan_in(&mut self, namespace: &str, publish: &Publish) -> Result<Value, Refusal> {
+        let dialect = self.dialect();
+        let binaries = self.binaries.clone();
+        let store = self.store_for_mut(namespace, false)?;
+        let checked = Self::check_on(store, dialect, &binaries, publish)?;
         let mut summary = checked.summary;
         if let Value::Object(members) = &mut summary {
             members.insert("applies".into(), Value::Bool(checked.refused.is_empty()));
@@ -702,27 +925,53 @@ impl Runtime {
         Ok(summary)
     }
 
-    /// Publishes the database's schema documents: plans from the recorded
-    /// model, refuses what the plan does not allow, applies the plan
-    /// through the runner, records the documents and the layout next to
-    /// the model, and serves the new layout from the next request. In
-    /// process it holds every request of the database's servers off while
-    /// it runs; a job's publish holds no lock, and the plan in progress
-    /// keeps the requests off ([`JobRunner`]).
+    /// Publishes the database's schema documents in the primary namespace:
+    /// plans from the recorded model, refuses what the plan does not allow,
+    /// applies the plan through the runner, records the documents and the
+    /// layout next to the model, and serves the new layout from the next
+    /// request.
     pub fn publish(&mut self, publish: &Publish) -> Result<Value, Refusal> {
-        if self.plans.is_some() {
-            return self.publish_locked(publish);
+        let primary = self.primary_namespace.clone();
+        self.publish_in(&primary, publish)
+    }
+
+    /// Publishes the database's schema documents in `namespace`.
+    pub fn publish_in(&mut self, namespace: &str, publish: &Publish) -> Result<Value, Refusal> {
+        let ns = self.effective_namespace(namespace).to_owned();
+        // Ensure the namespace store exists (creating its isolated DB if needed).
+        let _ = self.store_for_mut(&ns, true)?;
+        let has_plan_runner = self.plans.is_some();
+        if has_plan_runner {
+            return self.publish_locked_in(&ns, publish);
         }
-        self.store.db.lock_publish()?;
-        let published = self.publish_locked(publish);
-        let unlocked = self.store.db.unlock_publish();
+        self.store_for_mut(&ns, true)?
+            .ok_or_else(|| values::internal("namespace store missing"))?
+            .db
+            .lock_publish()?;
+        let published = self.publish_locked_in(&ns, publish);
+        let unlocked = self
+            .store_for_mut(&ns, false)?
+            .map(|store| store.db.unlock_publish())
+            .transpose()
+            .map(|_| ());
         let published = published?;
         unlocked?;
         Ok(published)
     }
 
-    fn publish_locked(&mut self, publish: &Publish) -> Result<Value, Refusal> {
-        let checked = self.check(publish)?;
+    fn publish_locked_in(&mut self, namespace: &str, publish: &Publish) -> Result<Value, Refusal> {
+        let binaries = self.binaries.clone();
+        let core = self.core.clone();
+        let declarations = self.declarations.clone();
+        let store = if namespace == self.primary_namespace {
+            &mut self.store
+        } else {
+            self.namespaces
+                .get_mut(namespace)
+                .ok_or_else(|| values::internal("namespace store missing"))?
+        };
+        let dialect = store.dialect();
+        let checked = Self::check_on(Some(store), dialect, &binaries, publish)?;
         if !checked.refused.is_empty() {
             let ids: Vec<String> = checked
                 .refused
@@ -756,21 +1005,18 @@ impl Runtime {
         };
         // The handler must serve every table over the plan's layout before
         // the plan runs.
-        record::serve(&record, &self.core, &self.declarations)?;
+        record::serve(&record, &core, &declarations)?;
         // The runner writes the record in the transaction that finishes
         // the plan, so no server reads the model moved before its layout.
         match &mut self.plans {
-            None => self.store.db.apply_plan(
-                &checked.document,
-                &checked.plan,
-                &record,
-                &self.binaries,
-            )?,
+            None => store
+                .db
+                .apply_plan(&checked.document, &checked.plan, &record, &binaries)?,
             Some(runner) => {
                 let document = record.document()?;
                 let applying = Applying {
                     service: &checked.service,
-                    dialect: self.store.dialect(),
+                    dialect,
                     plan: &checked.document,
                     plan_hash: &checked.plan.hash,
                     from: &checked.plan.from,
@@ -780,12 +1026,12 @@ impl Runtime {
                 match runner.apply(&applying)? {
                     Applied::Done => {}
                     Applied::Started(started) => {
-                        self.wait(&record, &checked.plan.hash, started)?;
+                        Self::wait_on(store, &record, &checked.plan.hash, started)?;
                     }
                 }
             }
         }
-        self.store.serve_record(&record)?;
+        store.serve_record(&record)?;
         let mut answer = checked.summary;
         if let Value::Object(members) = &mut answer {
             members.insert("applied".into(), Value::Bool(true));
@@ -866,20 +1112,24 @@ impl Runtime {
         }))
     }
 
-    /// Waits for a job to land a publish: polls the model the database
-    /// records until it is the plan's `to` with no plan in progress and the
-    /// record is this publish's, or the execution reports a failure, or the
-    /// wait times out. It holds no lock: the runner's plan in progress
-    /// keeps every server's requests off meanwhile.
-    fn wait(&mut self, record: &Record, plan: &str, mut started: Started) -> Result<(), Refusal> {
+    /// Waits for a job to land a publish on `store`: polls the model the
+    /// database records until it is the plan's `to` with no plan in progress
+    /// and the record is this publish's, or the execution reports a failure,
+    /// or the wait times out.
+    fn wait_on(
+        store: &mut RuntimeStore,
+        record: &Record,
+        plan: &str,
+        mut started: Started,
+    ) -> Result<(), Refusal> {
         let deadline = Instant::now() + started.timeout;
         loop {
-            if self.store.published(record)? {
+            if store.published(record)? {
                 return Ok(());
             }
             if let Some(failure) = started.execution.failure()? {
                 // A job may fail after the transaction that finished its plan.
-                if self.store.published(record)? {
+                if store.published(record)? {
                     return Ok(());
                 }
                 return Err(conn::apply_refusal(format!(

@@ -209,7 +209,7 @@ async fn serve<S: Store + Send + 'static>(
     match served {
         Served::Response(answer) => response_of(answer),
         Served::Stream { query, caller } => stream(routes, query, caller).await,
-        Served::Mcp { caller } => {
+        Served::Mcp { namespace, caller } => {
             let mut request = http::Request::builder()
                 .method(parts.method.clone())
                 .uri(parts.uri.clone());
@@ -228,6 +228,7 @@ async fn serve<S: Store + Send + 'static>(
             let tools = DevTools {
                 dev: Arc::clone(&routes.dev),
                 caller: caller.clone(),
+                namespace,
                 request_id: request_id.clone(),
             };
             let options = McpOptions::new(routes.options.server_info.clone())
@@ -274,7 +275,8 @@ async fn stream<S: Store + Send + 'static>(
     let start = {
         let query = query.clone();
         blocking(&routes.dev, move |dev| {
-            dev.events_head().map(|head| query.start(head))
+            dev.events_head_in(query.namespace())
+                .map(|head| query.start(head))
         })
         .await
     };
@@ -309,7 +311,11 @@ async fn stream<S: Store + Send + 'static>(
                 };
                 state.cursor = next;
                 if !events.is_empty() {
-                    let text: String = events.iter().map(events::frame).collect();
+                    let ns = query.namespace();
+                    let text: String = events
+                        .iter()
+                        .map(|event| events::frame(event, ns))
+                        .collect();
                     state.beat = Instant::now();
                     return Some((Ok::<Bytes, std::io::Error>(Bytes::from(text)), state));
                 }
@@ -354,6 +360,7 @@ async fn stream<S: Store + Send + 'static>(
 struct DevTools<S> {
     dev: Shared<S>,
     caller: Caller,
+    namespace: String,
     request_id: String,
 }
 
@@ -364,8 +371,8 @@ fn failed(message: String) -> ToolError {
 #[async_trait]
 impl<S: Store + Send + 'static> ToolSet for DevTools<S> {
     async fn list(&self) -> Result<Vec<Tool>, ToolError> {
-        let caller = self.caller.clone();
-        let tools = blocking(&self.dev, move |dev| dev.tools(&caller))
+        let (caller, namespace) = (self.caller.clone(), self.namespace.clone());
+        let tools = blocking(&self.dev, move |dev| dev.tools_in(&namespace, &caller))
             .await
             .map_err(|refusal| failed(refusal.message))?;
         tools
@@ -382,9 +389,14 @@ impl<S: Store + Send + 'static> ToolSet for DevTools<S> {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<CallOutcome, ToolError> {
-        let (caller, handle, given) = (self.caller.clone(), name.to_owned(), arguments.clone());
+        let (caller, namespace, handle, given) = (
+            self.caller.clone(),
+            self.namespace.clone(),
+            name.to_owned(),
+            arguments.clone(),
+        );
         let called = blocking(&self.dev, move |dev| {
-            dev.call_tool(&caller, &handle, &given)
+            dev.call_tool_in(&namespace, &caller, &handle, &given)
         })
         .await
         .map_err(|refusal| failed(refusal.message))?;

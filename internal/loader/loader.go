@@ -35,6 +35,7 @@ import (
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/loader/schemafile"
 	"github.com/parable-work/superschematic/internal/loader/search"
+	"github.com/parable-work/superschematic/internal/loader/tenancy"
 	"github.com/parable-work/superschematic/internal/loader/triageops"
 	"github.com/parable-work/superschematic/internal/loader/tsreader"
 	"github.com/parable-work/superschematic/internal/loader/verify"
@@ -617,6 +618,10 @@ func (o *loadOptions) databaseFor(servicePath string, schema, authDB *ir.Schema,
 		why = "which keeps the keys of its @idempotent operations"
 		required = true
 	}
+	if schema.Tenancy != nil && why == "" {
+		why = "whose @tenant table its tenancy configuration reads"
+		required = true
+	}
 	if why == "" {
 		return nil, nil
 	}
@@ -955,6 +960,19 @@ func (o *loadOptions) referenceDependenciesFor(servicePath string, schema *ir.Sc
 			}
 		}
 	}
+	// When an API declares tenancy and depends on multiple DB services (so
+	// schema.Database() does not select a single DB), load its DB dependencies
+	// so verify.checkTenancy can locate the @tenant table.
+	if schema.Kind == ir.SchemaKindAPI && schema.Tenancy != nil {
+		if _, _, singleDB := schema.Database(); !singleDB {
+			for _, dep := range schema.Dependencies {
+				if dep.Kind == ir.SchemaKindDB && dep.Name != schema.Name && !slices.Contains(names, dep.Name) {
+					names = append(names, dep.Name)
+					why[dep.Name] = "whose @tenant table its tenancy configuration reads"
+				}
+			}
+		}
+	}
 	if len(names) == 0 {
 		return nil, nil
 	}
@@ -1040,6 +1058,7 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	// audience columns as the table's own (D156), and a @source view of a
 	// @teamMembers class reads its team relation (#809).
 	access.ExpandExternal(vin.ExternalTypes, vin.Database, vin.AuthDB)
+	tenancy.ExpandExternal(vin.ExternalTypes, vin.Database, vin.AuthDB)
 	notifications.ExpandExternal(vin.ExternalTypes)
 	agents.ExpandExternal(vin.ExternalTypes)
 	// The table that keeps idempotency keys gets its key and columns
@@ -1249,6 +1268,14 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 			return nil, err
 		}
 	}
+	// Row-level multi-tenancy (#923): apply defaultScoped, fill
+	// @tenantMembers, and propagate TenantScoped to companion and feature
+	// tables before verification.
+	if added := tenancy.Expand(schema); len(added) > 0 {
+		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
+			return nil, err
+		}
+	}
 	res := verify.Run(schema, vin)
 	for _, warning := range res.Warnings {
 		if o.warn != nil {
@@ -1270,6 +1297,7 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	}
 	added := versiongraph.Expand(schema)
 	added = append(added, identity.Expand(schema)...)
+	tenancy.ExpandPostVerify(schema)
 	added = append(added, identity.ExpandRoutes(schema, vin.AuthDB, vin.Naming.OrDefault().IdentityPermissionPrefix)...)
 	if len(added) > 0 {
 		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {

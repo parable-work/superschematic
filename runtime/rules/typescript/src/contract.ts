@@ -141,6 +141,8 @@ export interface Command {
   readonly now: number;
   readonly action: Action;
   readonly request?: string;
+  /** The namespace the command runs in; defaults to "default" when absent. */
+  readonly namespace?: string;
   /**
    * The caller's preconditions (D16, D104): each use's entry by its use id
    * (an implemented use's id is its behavior's name, { Lease: { token: 3 } }),

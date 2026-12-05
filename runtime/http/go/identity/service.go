@@ -13,6 +13,7 @@ import (
 	"github.com/parable-work/superschematic/runtime/http/go/apperror"
 	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
+	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
 )
 
 // The administration routes' permissions, under the naming key
@@ -812,6 +813,9 @@ func (s *Service) authenticateToken(ctx context.Context, token string, transport
 	if idle := s.cfg.IdleTimeout(); idle > 0 && now.Sub(lastSeen) >= idle {
 		return Principal{}, unauthenticated(errors.New("the session is idle"))
 	}
+	if err := s.checkTenantMembership(ctx, rec.User.ID); err != nil {
+		return Principal{}, err
+	}
 	if interval := s.cfg.TouchInterval(); sess.LastSeenAt == nil || now.Sub(*sess.LastSeenAt) >= interval {
 		if err := s.store.TouchSession(ctx, sess.ID, now, now.Add(-interval)); err != nil {
 			return Principal{}, err
@@ -819,7 +823,7 @@ func (s *Service) authenticateToken(ctx context.Context, token string, transport
 	}
 	roles, err := s.store.UserRoles(ctx, rec.User.ID)
 	if err != nil {
-		return Principal{}, err
+		return Principal{}, storeError(err, "User")
 	}
 	sessionRoles := toSessionRoles(roles)
 	signedInAt := sess.CreatedAt
@@ -876,6 +880,9 @@ func (s *Service) authenticateAPIKey(ctx context.Context, token string, req *api
 			return Principal{}, unauthenticated(errors.New("the client address is not allowed for this API key"))
 		}
 	}
+	if err := s.checkTenantMembership(ctx, rec.User.ID); err != nil {
+		return Principal{}, err
+	}
 	if interval := s.cfg.TouchInterval(); key.LastUsedAt == nil || now.Sub(*key.LastUsedAt) >= interval {
 		if err := s.store.TouchAPIKey(ctx, key.ID, now, now.Add(-interval)); err != nil {
 			return Principal{}, err
@@ -883,7 +890,7 @@ func (s *Service) authenticateAPIKey(ctx context.Context, token string, req *api
 	}
 	roles, err := s.store.UserRoles(ctx, rec.User.ID)
 	if err != nil {
-		return Principal{}, err
+		return Principal{}, storeError(err, "User")
 	}
 	sessionRoles := toSessionRoles(roles)
 	if key.Permissions != nil {
@@ -985,6 +992,9 @@ func (s *Service) authenticateOAuthToken(ctx context.Context, token string, audi
 	case user.Pending:
 		return Principal{}, unauthenticated(errors.New("the user waits for approval"))
 	}
+	if err := s.checkTenantMembership(ctx, user.ID); err != nil {
+		return Principal{}, err
+	}
 	if interval := s.cfg.TouchInterval(); grant.LastUsedAt == nil || now.Sub(*grant.LastUsedAt) >= interval {
 		if err := s.store.TouchOAuthGrant(ctx, grant.ID, now, now.Add(-interval)); err != nil {
 			return Principal{}, err
@@ -992,7 +1002,7 @@ func (s *Service) authenticateOAuthToken(ctx context.Context, token string, audi
 	}
 	roles, err := s.store.UserRoles(ctx, user.ID)
 	if err != nil {
-		return Principal{}, err
+		return Principal{}, storeError(err, "User")
 	}
 	sessionRoles := toSessionRoles(roles)
 	if grant.Permissions != nil {
@@ -1003,6 +1013,29 @@ func (s *Service) authenticateOAuthToken(ctx context.Context, token string, audi
 		Roles: sessionRoles, Permissions: EffectivePermissions(sessionRoles),
 		OAuthGrantID: grant.ID, Transport: TransportBearer,
 	}, nil
+}
+
+// checkTenantMembership verifies that userID holds an active membership in the
+// request's active tenant when the store declares a @tenantMembers table (#923).
+// Rejection returns 403 forbidden wrapping ErrTenantAccessDenied without
+// revoking the user's global session.
+func (s *Service) checkTenantMembership(ctx context.Context, userID string) error {
+	ts, ok := s.store.(TenantStore)
+	if !ok || !ts.HasTenantMembers() {
+		return nil
+	}
+	tc, hasTenant := tenancy.FromContext(ctx)
+	if !hasTenant {
+		return nil
+	}
+	member, err := ts.IsTenantMember(ctx, tc.TenantID(), userID)
+	if err != nil {
+		return err
+	}
+	if !member {
+		return problem(apperror.ErrCodeForbidden, CodeForbidden, "Tenant access denied", ErrTenantAccessDenied)
+	}
+	return nil
 }
 
 func toSessionRoles(roles []Role) []session.Role {
@@ -1268,6 +1301,10 @@ func storeError(err error, what string) error {
 		return forbidden(selfApprovalMessage, nil)
 	case errors.Is(err, ErrRoleNameTaken):
 		return conflict("The role name is taken")
+	case errors.Is(err, ErrTenantAccessDenied):
+		return problem(apperror.ErrCodeForbidden, CodeForbidden, "Tenant access denied", ErrTenantAccessDenied)
+	case errors.Is(err, ErrMissingTenant):
+		return problem(apperror.ErrCodeForbidden, CodeForbidden, "Tenant context required", ErrMissingTenant)
 	}
 	return err
 }

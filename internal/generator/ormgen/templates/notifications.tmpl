@@ -15,6 +15,9 @@ import (
 	types "{{ .TypesModule }}"
 	"{{ .Naming.SchemaRuntimeGoModule }}/access"
 	"{{ .Naming.SchemaRuntimeGoModule }}/notifications"
+{{- if .Notifications.GrantsTenantScoped }}
+	"{{ .Naming.HTTPRuntimeGoModule }}/tenancy"
+{{- end }}
 {{- if .Rules }}
 	rules "{{ .Naming.RulesGoModule }}"
 {{- end }}
@@ -442,6 +445,11 @@ func (h notifierHost) Permissions(ctx context.Context, user string) ([]string, e
 	if err != nil {
 		return nil, nil
 	}
+{{- if .Notifications.GrantsTenantScoped }}
+	if _, ok := tenancy.FromContext(ctx); !ok && !tenancy.IsSystemBypass(ctx) {
+		return nil, ErrNoTenantInContext
+	}
+{{- end }}
 	ctx = AsSystem(ctx)
 	repositories := h.repositories()
 	grants, _, err := repositories.Get{{ .Notifications.Grants }}Repository().FindMany(ctx, &{{ .Notifications.Grants }}Filter{UserID: &UUIDFilter{Eq: &id}}, &{{ .Notifications.Grants }}FindOptions{Fields: {{ .Notifications.Grants }}Fields{}.All(), Limit: 1000, SkipCount: true})
@@ -493,6 +501,11 @@ func (h notifierHost) Permissions(ctx context.Context, user string) ([]string, e
 
 func (h notifierHost) RoleHolders(ctx context.Context, role string) ([]string, error) {
 {{- if .Notifications.Grants }}
+{{- if .Notifications.GrantsTenantScoped }}
+	if _, ok := tenancy.FromContext(ctx); !ok && !tenancy.IsSystemBypass(ctx) {
+		return nil, ErrNoTenantInContext
+	}
+{{- end }}
 	ctx = AsSystem(ctx)
 	repositories := h.repositories()
 	found, err := repositories.Get{{ .Notifications.Roles }}Repository().FindOne(ctx, &{{ .Notifications.Roles }}Filter{Name: &StringFilter{Eq: &role}}, nil)

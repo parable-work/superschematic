@@ -145,6 +145,9 @@ type rustSearchable struct {
 	// FTS is the FTS5 table of the index's words on SQLite (D186), which
 	// a search there matches and ranks in place of Document.
 	FTS string `json:"fts,omitempty"`
+	// TenantScoped reports whether the searchable table or search index is
+	// @tenantScoped (#923).
+	TenantScoped bool `json:"tenantScoped,omitempty"`
 }
 
 // sqliteSearchable is a @searchable table's index on SQLite (D186), as
@@ -219,14 +222,15 @@ func searchableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel
 	}
 	key := table.KeyColumn()
 	out := &rustSearchable{
-		Index:    index.Quoted,
-		Document: ir.SearchDocumentIn(schema.SearchConfig(), searchIndexAlias),
-		Queue:    s.Queue,
-		Config:   searchConfigOf(schema),
-		Table:    table.Quoted,
-		Key:      key.Quoted,
-		KeyType:  strings.ToLower(key.Type),
-		UUID:     key.Def == nil || key.Def.TypeRef.Name == "Identity.UUID" || key.Def.TypeRef.Name == "Identity.UserID",
+		Index:        index.Quoted,
+		Document:     ir.SearchDocumentIn(schema.SearchConfig(), searchIndexAlias),
+		Queue:        s.Queue,
+		Config:       searchConfigOf(schema),
+		Table:        table.Quoted,
+		Key:          key.Quoted,
+		KeyType:      strings.ToLower(key.Type),
+		UUID:         key.Def == nil || key.Def.TypeRef.Name == "Identity.UUID" || key.Def.TypeRef.Name == "Identity.UserID",
+		TenantScoped: td.TenantScoped || table.TenantScoped || index.TenantScoped,
 	}
 	if out.KeyType == "" {
 		out.KeyType = "uuid"

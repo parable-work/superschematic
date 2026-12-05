@@ -1811,11 +1811,22 @@ impl<'a> Run<'a> {
                 Refusal::operation_params(behavior, behavior, &declared.name, issues).into(),
             );
         }
-        let cx = crate::namespace::NamespaceCx {
-            run: self,
-            behavior: &registered.declaration.name,
-            operation: &declared.name,
-            writable: declared.writes,
+        let cx = match self.command.namespace.as_deref() {
+            Some(namespace) if !namespace.is_empty() => {
+                crate::namespace::NamespaceCx::in_namespace(
+                    self,
+                    &registered.declaration.name,
+                    &declared.name,
+                    declared.writes,
+                    namespace,
+                )
+            }
+            _ => crate::namespace::NamespaceCx::new(
+                self,
+                &registered.declaration.name,
+                &declared.name,
+                declared.writes,
+            ),
         };
         let result = registered.behavior.namespace(&cx, &declared.name, params)?;
         Ok(self.changes(result))

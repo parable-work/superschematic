@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parable-work/superschematic/runtime/http/go/conformance"
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
 )
@@ -72,8 +73,18 @@ func GrantAuthenticator(authority access.GrantAuthority, inner func(http.Handler
 				other.ServeHTTP(w, r)
 				return
 			}
+			seam := conformance.Arm(r.Context(), "grant_check")
+			defer seam.Close()
 			found, err := authority.AuthenticateGrant(r.Context(), token, now())
 			if err != nil {
+				seam.Record(conformance.GrantCheckAction{
+					Type:          "GrantCheck",
+					GrantID:       conformance.HashLabel(token),
+					HolderLabel:   conformance.ActorKindAnonymous,
+					ActiveAtCheck: false,
+					TargetOK:      false,
+					Verdict:       conformance.VerdictDeny,
+				})
 				if errors.Is(err, access.ErrGrantRefused) {
 					response.Error(w, http.StatusUnauthorized, refusalMessage(err))
 					return
@@ -81,15 +92,39 @@ func GrantAuthenticator(authority access.GrantAuthority, inner func(http.Handler
 				response.Error(w, http.StatusInternalServerError, "Internal server error")
 				return
 			}
+			grantID := conformance.HashLabel(token)
+			if found.Principal.Credential != nil && found.Principal.Credential.ID != "" {
+				grantID = found.Principal.Credential.ID
+			}
+			holderLabel := conformance.HashLabel(found.Principal.Subject)
+			if holderLabel == "" {
+				holderLabel = conformance.ActorKindAnonymous
+			}
 			// A grant an agent run holds is the run's token, which the agent
 			// dispatcher's authenticator resolves (agents.Authenticator, D192):
 			// as its grant's holder it would act with the agent role's
 			// permissions, narrowed to no one it acts for and held to no
 			// autonomy.
 			if found.Principal.Kind == access.KindAgent {
+				seam.Record(conformance.GrantCheckAction{
+					Type:          "GrantCheck",
+					GrantID:       grantID,
+					HolderLabel:   holderLabel,
+					ActiveAtCheck: true,
+					TargetOK:      false,
+					Verdict:       conformance.VerdictDeny,
+				})
 				response.Error(w, http.StatusUnauthorized, "An agent run's token is authenticated by the agent dispatcher")
 				return
 			}
+			seam.Record(conformance.GrantCheckAction{
+				Type:          "GrantCheck",
+				GrantID:       grantID,
+				HolderLabel:   holderLabel,
+				ActiveAtCheck: true,
+				TargetOK:      len(found.Principal.Grants) > 0,
+				Verdict:       conformance.VerdictAllow,
+			})
 			ctx := ContextWithCaller(r.Context(), found.Principal)
 			ctx = ContextWithRoles(ctx, []Role{{Name: found.Role, Permissions: found.Permissions}})
 			next.ServeHTTP(w, r.WithContext(ctx))

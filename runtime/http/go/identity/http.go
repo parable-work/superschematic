@@ -59,9 +59,11 @@ func PrincipalFromContext(ctx context.Context) (Principal, bool) {
 
 // Middleware authenticates every request (Authenticate) and puts the
 // principal on its context (WithPrincipal). A request it cannot
-// authenticate is answered with the problem: 401 unauthorized, or 403
-// cross_origin; a refused session cookie is cleared with the 401. It is a
-// generated server's AuthMiddleware for the routes that need a caller.
+// authenticate is answered with the problem: 401 unauthorized, 403
+// cross_origin, or 403 forbidden when active tenant membership is missing or
+// revoked; a refused session cookie is cleared only with 401 so a user's
+// global session stays valid for other tenants. It is a generated server's
+// AuthMiddleware for the routes that need a caller.
 func (s *Service) Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, ok := s.principal(w, r)

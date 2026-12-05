@@ -1,6 +1,6 @@
 //! Runtime mode's routes over HTTP (D58's paths, D117): [`Runtime::http`]
-//! serves runtime-specific `POST /namespaces/default/plan` and
-//! `POST /namespaces/default/publish` alongside `rules-handler`'s
+//! serves runtime-specific `POST /namespaces/{namespace}/plan` and
+//! `POST /namespaces/{namespace}/publish` alongside `rules-handler`'s
 //! transport-free router, enforces the host's access policy, and hands back
 //! open event streams and MCP requests ([`Served`]) with [`Runtime::events_since`],
 //! [`Runtime::tools`] (combining handler tools and runtime `plan`/`publish`),
@@ -10,14 +10,14 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
 use superschematic_rules::{Caller, Refusal};
-use superschematic_rules_handler::access::{Action as AccessAction, NAMESPACE};
+use superschematic_rules_handler::access::{is_valid_namespace, Action as AccessAction};
 use superschematic_rules_handler::events::EventsQuery;
 use superschematic_rules_handler::http::{
     caller_with_acting_for, decode_segment, problem, refusal_problem, respond, route, unauthorized,
     Answer, HttpRequest, HttpResponse, Routed, JSON,
 };
 use superschematic_rules_handler::{
-    serve_publishing, tools, Context, Handler, QueuedEvent, Reading, Request, Store,
+    serve_publishing, tools, Context, Handler, MemoryStore, QueuedEvent, Reading, Request, Store,
 };
 
 use crate::{publish_of, record, Publish, Runtime};
@@ -31,8 +31,8 @@ pub enum Served {
     /// ([`Runtime::events_since`]).
     Stream { query: EventsQuery, caller: Caller },
     /// A request of the MCP endpoint, which the transport serves over the
-    /// caller's tools ([`Runtime::tools`], [`Runtime::call_tool`]).
-    Mcp { caller: Caller },
+    /// caller's tools ([`Runtime::tools_in`], [`Runtime::call_tool_in`]).
+    Mcp { namespace: String, caller: Caller },
 }
 
 /// Which runtime-only HTTP endpoint a request targets, if any.
@@ -44,7 +44,7 @@ enum RuntimeRoute {
 fn runtime_route(
     request: &HttpRequest,
     request_id: &str,
-) -> Result<Option<RuntimeRoute>, HttpResponse> {
+) -> Result<Option<(String, RuntimeRoute)>, HttpResponse> {
     if !request.method.eq_ignore_ascii_case("POST") {
         return Ok(None);
     }
@@ -62,34 +62,24 @@ fn runtime_route(
         })?);
     }
     let segments: Vec<&str> = segments.iter().map(String::as_str).collect();
-    match segments.as_slice() {
-        ["namespaces", namespace, "plan"] => {
-            if *namespace != NAMESPACE {
-                return Err(problem(
-                    404,
-                    &format!(
-                        "namespace {namespace} does not exist: runtime mode keeps one, default"
-                    ),
-                    "not_found",
-                    None,
-                    request_id,
-                ));
-            }
-            Ok(Some(RuntimeRoute::Plan))
+    let validate = |namespace: &str| -> Result<String, HttpResponse> {
+        if !is_valid_namespace(namespace) {
+            return Err(problem(
+                400,
+                &format!(
+                    "Invalid namespace {namespace:?}: must be 1..=128 ASCII letters, digits, '-', '_', or '.' without '..'"
+                ),
+                "bad_request",
+                None,
+                request_id,
+            ));
         }
+        Ok(namespace.to_owned())
+    };
+    match segments.as_slice() {
+        ["namespaces", namespace, "plan"] => Ok(Some((validate(namespace)?, RuntimeRoute::Plan))),
         ["namespaces", namespace, "publish"] => {
-            if *namespace != NAMESPACE {
-                return Err(problem(
-                    404,
-                    &format!(
-                        "namespace {namespace} does not exist: runtime mode keeps one, default"
-                    ),
-                    "not_found",
-                    None,
-                    request_id,
-                ));
-            }
-            Ok(Some(RuntimeRoute::Publish))
+            Ok(Some((validate(namespace)?, RuntimeRoute::Publish)))
         }
         _ => Ok(None),
     }
@@ -163,14 +153,22 @@ fn publish_targets(publish: &Publish) -> Vec<String> {
 }
 
 impl Runtime {
-    /// Checks the access policy for a caller's `plan` or `publish` request.
-    fn admit_publish(&self, caller: &Caller, publish: &Publish) -> Result<(), Refusal> {
+    /// Checks the access policy for a caller's `plan` or `publish` request in
+    /// `namespace`.
+    fn admit_publish(
+        &self,
+        namespace: &str,
+        caller: &Caller,
+        publish: &Publish,
+    ) -> Result<(), Refusal> {
         let handler = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
         handler.admit_caller(caller)?;
+        let ns = self.effective_namespace(namespace);
         for target in publish_targets(publish) {
             let question = superschematic_rules_handler::access::Question {
                 caller,
                 action: AccessAction::Publish,
+                namespace: ns.to_owned(),
                 schema: &target,
                 operation: None,
                 behavior: None,
@@ -180,22 +178,62 @@ impl Runtime {
         Ok(())
     }
 
-    /// Plans a publish as `caller`, checking the access policy first.
+    /// Plans a publish in the primary namespace as `caller`, checking the
+    /// access policy first.
     pub fn plan_as(&mut self, caller: &Caller, publish: &Publish) -> Result<Value, Refusal> {
-        self.admit_publish(caller, publish)?;
-        self.plan(publish)
+        let primary = self.primary_namespace.clone();
+        self.plan_as_in(&primary, caller, publish)
     }
 
-    /// Applies a publish as `caller`, checking the access policy first.
+    /// Plans a publish in `namespace` as `caller`, checking the access policy
+    /// first.
+    pub fn plan_as_in(
+        &mut self,
+        namespace: &str,
+        caller: &Caller,
+        publish: &Publish,
+    ) -> Result<Value, Refusal> {
+        self.admit_publish(namespace, caller, publish)?;
+        self.plan_in(namespace, publish)
+    }
+
+    /// Applies a publish in the primary namespace as `caller`, checking the
+    /// access policy first.
     pub fn publish_as(&mut self, caller: &Caller, publish: &Publish) -> Result<Value, Refusal> {
-        self.admit_publish(caller, publish)?;
-        self.publish(publish)
+        let primary = self.primary_namespace.clone();
+        self.publish_as_in(&primary, caller, publish)
     }
 
-    /// Serves one request as the caller with the host's id for it, then,
-    /// unless the host drains when asked, runs the queues.
+    /// Applies a publish in `namespace` as `caller`, checking the access
+    /// policy first.
+    pub fn publish_as_in(
+        &mut self,
+        namespace: &str,
+        caller: &Caller,
+        publish: &Publish,
+    ) -> Result<Value, Refusal> {
+        self.admit_publish(namespace, caller, publish)?;
+        self.publish_in(namespace, publish)
+    }
+
+    /// Serves one request in the primary namespace as the caller with the
+    /// host's id for it, then, unless the host drains when asked, runs the
+    /// queues.
     pub fn request_as(
         &mut self,
+        caller: &Caller,
+        request: &Request,
+        request_id: &str,
+    ) -> Result<Value, Refusal> {
+        let primary = self.primary_namespace.clone();
+        self.request_as_in(&primary, caller, request, request_id)
+    }
+
+    /// Serves one request in `namespace` as the caller with the host's id for
+    /// it, then, unless the host drains when asked, runs the queues.
+    pub fn request_as_in(
+        &mut self,
+        namespace: &str,
         caller: &Caller,
         request: &Request,
         request_id: &str,
@@ -205,30 +243,45 @@ impl Runtime {
                 "runtime mode defines and publishes no type on its own: a publish takes the database's schema documents whole and migrates its tables (D117)",
             ));
         }
-        let context = Context {
-            caller: caller.clone(),
-            now: (self.clock)(),
-            request: request_id.to_owned(),
-            id: uuid::Uuid::new_v4().as_u128(),
-        };
+        let ns = self.effective_namespace(namespace).to_owned();
+        let context = Context::new(
+            caller.clone(),
+            (self.clock)(),
+            request_id.to_owned(),
+            uuid::Uuid::new_v4().as_u128(),
+        )
+        .with_namespace(ns.clone());
         let core = self.core.clone();
         let declarations = self.declarations.clone();
         let policy = self.policy.clone();
-        let handler = {
-            let h = Handler::new(&core, &declarations)
-                .with_policy(&policy)
-                .with_reading(Reading::Queries);
-            #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
-            let h = match &self.jit {
-                Some(jit) => h.with_jit_cache(jit.clone()),
-                None => h,
-            };
-            h
+        #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+        let jit = self.jit.clone();
+        let published = match self.store_for_mut(&ns, false)? {
+            Some(store) => {
+                let handler = {
+                    let h = Handler::new(&core, &declarations)
+                        .with_policy(&policy)
+                        .with_reading(Reading::Queries);
+                    #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
+                    let h = match &jit {
+                        Some(jit) => h.with_jit_cache(jit.clone()),
+                        None => h,
+                    };
+                    h
+                };
+                serve_publishing(&handler, store, request, &context)?
+            }
+            None => {
+                let handler = Handler::new(&core, &declarations)
+                    .with_policy(&policy)
+                    .with_reading(Reading::Rows);
+                let mut empty = MemoryStore::new();
+                serve_publishing(&handler, &mut empty, request, &context)?
+            }
         };
-        let published = serve_publishing(&handler, &mut self.store, request, &context)?;
         self.publish_signals(&published.signals);
         if self.drain == crate::Drain::AfterEachRequest {
-            self.run_due()?;
+            self.run_due_in(&ns)?;
         }
         published.response
     }
@@ -244,7 +297,7 @@ impl Runtime {
     ) -> Served {
         match runtime_route(request, request_id) {
             Err(response) => return Served::Response(response),
-            Ok(Some(endpoint)) => {
+            Ok(Some((namespace, endpoint))) => {
                 let Some(caller) = caller else {
                     return Served::Response(unauthorized(request_id));
                 };
@@ -257,8 +310,8 @@ impl Runtime {
                     Err(response) => return Served::Response(response),
                 };
                 let outcome = match endpoint {
-                    RuntimeRoute::Plan => self.plan_as(&caller, &publish),
-                    RuntimeRoute::Publish => self.publish_as(&caller, &publish),
+                    RuntimeRoute::Plan => self.plan_as_in(&namespace, &caller, &publish),
+                    RuntimeRoute::Publish => self.publish_as_in(&namespace, &caller, &publish),
                 };
                 return Served::Response(respond(&Answer::Data, outcome, request_id));
             }
@@ -276,8 +329,12 @@ impl Runtime {
             Err(response) => return Served::Response(response),
         };
         match routed {
-            Routed::Handle { request, answer } => {
-                let outcome = self.request_as(&caller, &request, request_id);
+            Routed::Handle {
+                namespace,
+                request,
+                answer,
+            } => {
+                let outcome = self.request_as_in(&namespace, &caller, &request, request_id);
                 Served::Response(respond(&answer, outcome, request_id))
             }
             Routed::Events(query) => {
@@ -292,23 +349,39 @@ impl Runtime {
                 let page = self.events_page(&caller, &query);
                 Served::Response(respond(&Answer::Data, page, request_id))
             }
-            Routed::Mcp => Served::Mcp { caller },
+            Routed::Mcp { namespace } => Served::Mcp { namespace, caller },
             Routed::Answer(response) => Served::Response(response),
         }
     }
 
-    /// The last cursor the event queue holds; 0 for none.
+    /// The last cursor the event queue holds in the primary namespace; 0 for none.
     pub fn events_head(&mut self) -> Result<i64, Refusal> {
-        self.store.refresh()?;
-        Ok(self.store.events(0)?.last().map_or(0, |event| event.seq))
+        let primary = self.primary_namespace.clone();
+        self.events_head_in(&primary)
+    }
+
+    /// The last cursor the event queue holds in `namespace`; 0 for none.
+    pub fn events_head_in(&mut self, namespace: &str) -> Result<i64, Refusal> {
+        let Some(store) = self.store_for_mut(namespace, false)? else {
+            return Ok(0);
+        };
+        store.refresh()?;
+        Ok(store.events(0)?.last().map_or(0, |event| event.seq))
     }
 
     /// A page of the event queue as the caller may read it.
     pub fn events_page(&mut self, caller: &Caller, query: &EventsQuery) -> Result<Value, Refusal> {
-        self.store.refresh()?;
-        let head = self.events_head()?;
-        let start = query.start(head);
-        let events = self.store.events(start)?;
+        let ns = query.namespace().to_owned();
+        let (events, head) = match self.store_for_mut(&ns, false)? {
+            Some(store) => {
+                store.refresh()?;
+                let head = store.events(0)?.last().map_or(0, |event| event.seq);
+                let start = query.start(head);
+                let events = store.events(start)?;
+                (events, head)
+            }
+            None => (Vec::new(), 0),
+        };
         let handler = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
         handler.events_page(caller, query, &events, head)
     }
@@ -321,29 +394,43 @@ impl Runtime {
         query: &EventsQuery,
         cursor: i64,
     ) -> Result<(Vec<QueuedEvent>, i64), Refusal> {
-        self.store.refresh()?;
-        let events = self.store.events(cursor)?;
+        let ns = query.namespace().to_owned();
+        let events = match self.store_for_mut(&ns, false)? {
+            Some(store) => {
+                store.refresh()?;
+                store.events(cursor)?
+            }
+            None => Vec::new(),
+        };
         let handler = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
         handler.admit_events(caller, query)?;
         let (kept, next, _) = handler.events_after(caller, query, &events, usize::MAX);
         Ok((kept.into_iter().cloned().collect(), next.max(cursor)))
     }
 
-    /// The tools the caller may call, each `{tool, call}`: the handler's
-    /// live-type tools (without development mode's single-type `define_schema`
-    /// and `publish_schema`) plus runtime mode's `plan` and `publish` tools.
+    /// The tools the caller may call in the primary namespace, each `{tool, call}`:
+    /// the handler's live-type tools (without development mode's single-type
+    /// `define_schema` and `publish_schema`) plus runtime mode's `plan` and
+    /// `publish` tools.
     pub fn tools(&mut self, caller: &Caller) -> Result<Vec<Value>, Refusal> {
+        let primary = self.primary_namespace.clone();
+        self.tools_in(&primary, caller)
+    }
+
+    /// The tools the caller may call in `namespace`, each `{tool, call}`.
+    pub fn tools_in(&mut self, namespace: &str, caller: &Caller) -> Result<Vec<Value>, Refusal> {
         let request_id = uuid::Uuid::new_v4().to_string();
-        let mut offered = match self.request_as(caller, &Request::Tools, &request_id)? {
-            Value::Array(tools) => tools
-                .into_iter()
-                .filter(|entry| {
-                    !matches!(entry["call"]["kind"].as_str(), Some("define" | "publish"))
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        let can_publish = self.may_publish_any(caller);
+        let mut offered =
+            match self.request_as_in(namespace, caller, &Request::Tools, &request_id)? {
+                Value::Array(tools) => tools
+                    .into_iter()
+                    .filter(|entry| {
+                        !matches!(entry["call"]["kind"].as_str(), Some("define" | "publish"))
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+        let can_publish = self.may_publish_any_in(namespace, caller);
         if can_publish {
             for tool in crate::tools() {
                 let kind = tool["name"].as_str().unwrap_or_default();
@@ -356,9 +443,13 @@ impl Runtime {
         Ok(offered)
     }
 
-    fn may_publish_any(&self, caller: &Caller) -> bool {
+    fn may_publish_any_in(&self, namespace: &str, caller: &Caller) -> bool {
         let matcher = self.core.matcher();
-        let mut targets = self.store.live_types();
+        let ns = self.effective_namespace(namespace);
+        let mut targets = self
+            .store_for_ref(ns)
+            .map(crate::RuntimeStore::live_types)
+            .unwrap_or_default();
         if targets.is_empty() {
             targets.push(String::new());
         }
@@ -367,6 +458,7 @@ impl Runtime {
                 &superschematic_rules_handler::access::Question {
                     caller,
                     action: AccessAction::Publish,
+                    namespace: ns.to_owned(),
                     schema,
                     operation: None,
                     behavior: None,
@@ -376,15 +468,28 @@ impl Runtime {
         })
     }
 
-    /// Calls a tool by its handle with its arguments, as the caller:
-    /// `None` for a tool the caller is not offered.
+    /// Calls a tool by its handle with its arguments in the primary namespace,
+    /// as the caller: `None` for a tool the caller is not offered.
     pub fn call_tool(
         &mut self,
         caller: &Caller,
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<Option<Result<Value, Refusal>>, Refusal> {
-        let offered = self.tools(caller)?;
+        let primary = self.primary_namespace.clone();
+        self.call_tool_in(&primary, caller, name, arguments)
+    }
+
+    /// Calls a tool by its handle with its arguments in `namespace`, as the
+    /// caller: `None` for a tool the caller is not offered.
+    pub fn call_tool_in(
+        &mut self,
+        namespace: &str,
+        caller: &Caller,
+        name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<Option<Result<Value, Refusal>>, Refusal> {
+        let offered = self.tools_in(namespace, caller)?;
         let Some(call) = offered
             .iter()
             .find(|tool| tool["tool"]["name"] == name)
@@ -398,14 +503,14 @@ impl Runtime {
                     Ok(publish) => publish,
                     Err(refusal) => return Ok(Some(Err(refusal))),
                 };
-                return Ok(Some(self.plan_as(caller, &publish)));
+                return Ok(Some(self.plan_as_in(namespace, caller, &publish)));
             }
             Some("publish") => {
                 let publish = match publish_of(&Value::Object(arguments.clone())) {
                     Ok(publish) => publish,
                     Err(refusal) => return Ok(Some(Err(refusal))),
                 };
-                return Ok(Some(self.publish_as(caller, &publish)));
+                return Ok(Some(self.publish_as_in(namespace, caller, &publish)));
             }
             _ => {}
         }
@@ -414,6 +519,11 @@ impl Runtime {
             Err(refusal) => return Ok(Some(Err(refusal))),
         };
         let request_id = uuid::Uuid::new_v4().to_string();
-        Ok(Some(self.request_as(caller, &request, &request_id)))
+        Ok(Some(self.request_as_in(
+            namespace,
+            caller,
+            &request,
+            &request_id,
+        )))
     }
 }

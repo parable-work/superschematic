@@ -17,7 +17,7 @@
 //! Each operation is a JSON document in and one out:
 //!
 //! - `run`: `{"request": Request, "context": {"caller", "now", "request",
-//!   "id"}, "answers"?: {"reads": [[StoreRead, StoreAnswer]]}, "policy"?:
+//!   "id", "namespace"?}, "answers"?: {"reads": [[StoreRead, StoreAnswer]]}, "policy"?:
 //!   Policy}` to one step: `{"read": [StoreRead]}`, the reads to answer
 //!   before the request runs again with them, or `{"done": {"response",
 //!   "unit"}}` or `{"done": {"refused", "unit"}}`, the request's answer and
@@ -26,20 +26,21 @@
 //!   written as too (`"http"`), so the response's body is the handler's own
 //!   JSON. A refusal is an answer, not an error. `now` is
 //!   epoch milliseconds, `request` the host's id for the request (kept for
-//!   every run of it), and `id` a version 4 UUID the host drew, hyphenated.
+//!   every run of it), `id` a version 4 UUID the host drew, hyphenated, and
+//!   `namespace` defaults to `"default"`.
 //!   The request, the reads, the answers and the unit are the handler's
 //!   serde forms ([`Request`], [`StoreRead`], [`StoreAnswer`], [`Unit`]),
 //!   and the policy is D58's JSON (`"allowAll"` when absent).
 //! - `route`: `{"request": {"method", "path", "query"?, "headers"?:
 //!   [[name, value]], "body"?: text}, "requestId"}` to what the request
-//!   routes to: `{"handle": {"request": Request, "answer": {"kind": "data" |
-//!   "row" | "created" | "schema", "path"?}}}`, `{"events": EventsQuery}`,
-//!   `{"mcp": {}}`, or `{"response": HttpResponse}`, the router's own
-//!   answer. The path is the one after the host's prefix, still
-//!   percent-encoded. An `EventsQuery` is `{"after": cursor | "head",
-//!   "schema"?, "instanceId"?, "behaviors", "kinds", "limit", "stream"}`; an
-//!   `HttpResponse` is `{"status", "headers": [[name, value]], "body":
-//!   text}`.
+//!   routes to: `{"handle": {"namespace", "request": Request, "answer": {"kind": "data" |
+//!   "row" | "created" | "schema" | "noContent", "path"?, "namespace"?}}}`,
+//!   `{"events": EventsQuery}`, `{"mcp": {"namespace"}}`, or
+//!   `{"response": HttpResponse}`, the router's own answer. The path is the
+//!   one after the host's prefix, still percent-encoded. An `EventsQuery` is
+//!   `{"namespace", "after": cursor | "head", "schema"?, "instanceId"?,
+//!   "behaviors", "kinds", "limit", "stream", "signals"}`; an `HttpResponse`
+//!   is `{"status", "headers": [[name, value]], "body": text}`.
 //! - `respond`: `{"answer", "response" | "refused", "requestId"}` to the
 //!   `HttpResponse` the handler's answer is written as; with no `answer`, a
 //!   refusal's problem; `{"problem": {"status", "detail", "code",
@@ -71,7 +72,8 @@
 //!   lists them. A file the vocabulary does not read, one that names a
 //!   behavior the core implements, and a second file of a declared name
 //!   that differs are the error document `invalid_input` with the reason.
-//! - `layout`: no input, to what a store's tables are made from and the
+//! - `layout`: optional `{"namespace"?: text}` (or empty / `null`, defaulting
+//!   to `"default"`), to what a store's tables are made from and the
 //!   bounds of its host loop: `{"namespace", "behaviors": [{"name",
 //!   "storageKey", "rowTables", "tables": [{"name", "shared"}],
 //!   "armsDeadlines", "hearsChanges"}], "maxAttempts", "maxReadRounds",
@@ -99,7 +101,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use superschematic_rules::{Answers, Caller, Command, Core, Refusal, TypeSpec};
-use superschematic_rules_handler::access::NAMESPACE;
+use superschematic_rules_handler::access::{is_valid_namespace, DEFAULT_NAMESPACE};
 use superschematic_rules_handler::document::storage_key;
 use superschematic_rules_handler::events::{self, After, EventsQuery};
 use superschematic_rules_handler::http::{self, Answer, HttpRequest, HttpResponse, Routed};
@@ -239,7 +241,7 @@ fn output(op: Op, input: &[u8]) -> Result<Value, Failure> {
                     .run(&input.spec, &input.command, &input.answers),
             )
         }
-        Op::Layout => Ok(layout()),
+        Op::Layout => layout(op, input),
         Op::Declare => declare(&STATE, parse(op, input)?),
     }
 }
@@ -257,8 +259,29 @@ fn to_json(value: &impl Serialize) -> Result<Value, Failure> {
     serde_json::to_value(value).map_err(|error| ("internal", error.to_string()))
 }
 
+fn default_namespace() -> String {
+    DEFAULT_NAMESPACE.to_owned()
+}
+
+fn checked_namespace(op: Op, field: &str, namespace: String) -> Result<String, Failure> {
+    if namespace.is_empty() {
+        return Ok(DEFAULT_NAMESPACE.to_owned());
+    }
+    if !is_valid_namespace(&namespace) {
+        return Err((
+            "invalid_input",
+            format!(
+                "{}: {field} {namespace:?} must be 1..=128 ASCII letters, digits, '-', '_', or '.' without '..'",
+                op.name()
+            ),
+        ));
+    }
+    Ok(namespace)
+}
+
 /// A request's context as a host sends it: its caller, its time in epoch
-/// milliseconds, the host's id for it, and a fresh UUID.
+/// milliseconds, the host's id for it, a fresh UUID, and its namespace
+/// (defaulting to `"default"`).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ContextInput {
@@ -267,6 +290,8 @@ struct ContextInput {
     #[serde(default)]
     request: String,
     id: String,
+    #[serde(default = "default_namespace")]
+    namespace: String,
 }
 
 /// `run`'s input.
@@ -299,6 +324,7 @@ fn run(op: Op, input: RunInput) -> Result<Value, Failure> {
         now,
         request,
         id,
+        namespace,
     } = input.context;
     let id = uuid_of(&id).ok_or_else(|| {
         (
@@ -309,12 +335,8 @@ fn run(op: Op, input: RunInput) -> Result<Value, Failure> {
             ),
         )
     })?;
-    let context = Context {
-        caller,
-        now,
-        request,
-        id,
-    };
+    let namespace = checked_namespace(op, "context.namespace", namespace)?;
+    let context = Context::new(caller, now, request, id).with_namespace(namespace);
     let state = current();
     let handler = Handler::new(&state.core, &state.declarations).with_policy(&input.policy);
     let (response, unit) = match handler.run(&input.request, &context, &input.answers) {
@@ -376,11 +398,19 @@ fn route(input: RouteInput) -> Result<Value, Failure> {
         body: body.map(String::into_bytes),
     };
     Ok(match http::route(&request, &input.request_id) {
-        Routed::Handle { request, answer } => json!({
-            "handle": { "request": to_json(&request)?, "answer": answer_json(&answer) }
+        Routed::Handle {
+            namespace,
+            request,
+            answer,
+        } => json!({
+            "handle": {
+                "namespace": namespace,
+                "request": to_json(&request)?,
+                "answer": answer_json(&answer),
+            }
         }),
         Routed::Events(query) => json!({ "events": query_json(&query) }),
-        Routed::Mcp => json!({ "mcp": {} }),
+        Routed::Mcp { namespace } => json!({ "mcp": { "namespace": namespace } }),
         Routed::Answer(response) => json!({ "response": response_json(&response) }),
     })
 }
@@ -390,7 +420,7 @@ fn answer_json(answer: &Answer) -> Value {
         Answer::Data => json!({ "kind": "data" }),
         Answer::Row => json!({ "kind": "row" }),
         Answer::Created { path } => json!({ "kind": "created", "path": path }),
-        Answer::Schema => json!({ "kind": "schema" }),
+        Answer::Schema { namespace } => json!({ "kind": "schema", "namespace": namespace }),
         Answer::NoContent => json!({ "kind": "noContent" }),
     }
 }
@@ -406,7 +436,19 @@ fn answer_of(op: Op, value: &Value) -> Result<Answer, Failure> {
                 .unwrap_or_default()
                 .to_owned(),
         }),
-        Some("schema") => Ok(Answer::Schema),
+        Some("schema") => {
+            let namespace = match value.get("namespace") {
+                None | Some(Value::Null) => DEFAULT_NAMESPACE.to_owned(),
+                Some(Value::String(ns)) => checked_namespace(op, "answer.namespace", ns.clone())?,
+                Some(_) => {
+                    return Err((
+                        "invalid_input",
+                        format!("{}: answer.namespace must be a string", op.name()),
+                    ))
+                }
+            };
+            Ok(Answer::Schema { namespace })
+        }
         Some("noContent") => Ok(Answer::NoContent),
         _ => Err((
             "invalid_input",
@@ -430,6 +472,7 @@ fn response_json(response: &HttpResponse) -> Value {
 
 fn query_json(query: &EventsQuery) -> Value {
     json!({
+        "namespace": query.namespace(),
         "after": match query.after {
             After::Cursor(cursor) => Value::from(cursor),
             After::Head => Value::from("head"),
@@ -481,7 +524,13 @@ fn query_of(op: Op, value: &Value) -> Result<EventsQuery, Failure> {
             .and_then(|limit| usize::try_from(limit).ok())
             .ok_or_else(|| refused("limit is a whole number"))?,
     };
+    let namespace = match value.get("namespace") {
+        None | Some(Value::Null) => DEFAULT_NAMESPACE.to_owned(),
+        Some(Value::String(ns)) => checked_namespace(op, "query.namespace", ns.clone())?,
+        Some(_) => return Err(refused("namespace is a string")),
+    };
     Ok(EventsQuery {
+        namespace,
         after,
         schema: text("schema"),
         instance_id: text("instanceId"),
@@ -580,7 +629,11 @@ fn events_of(op: Op, input: EventsInput) -> Result<Value, Failure> {
             let (kept, next, _) =
                 handler.events_after(&input.caller, &query, &input.events, usize::MAX);
             let next = next.max(input.cursor);
-            let frames: String = kept.into_iter().map(events::frame).collect();
+            let ns = query.namespace();
+            let frames: String = kept
+                .into_iter()
+                .map(|event| events::frame(event, ns))
+                .collect();
             Ok(json!({ "frames": frames, "next": next, "ready": events::ready_frame(next) }))
         }
         other => Err((
@@ -619,14 +672,18 @@ struct BridgeInput {
     answers: StoreAnswers,
     #[serde(default)]
     hearing: BTreeSet<String>,
+    #[serde(default = "default_namespace")]
+    namespace: String,
 }
 
 fn bridge(input: BridgeInput) -> Result<Value, Failure> {
+    let namespace = checked_namespace(Op::Bridge, "namespace", input.namespace)?;
     let state = current();
     let bridge = Bridge {
         core: &state.core,
         specs: &input.specs,
         hearing: &input.hearing,
+        namespace: &namespace,
         own: None,
         readable: None,
         reading: Reading::Rows,
@@ -651,7 +708,32 @@ struct CoreInput {
     answers: Answers,
 }
 
-fn layout() -> Value {
+fn layout(op: Op, input: &[u8]) -> Result<Value, Failure> {
+    let namespace = if input.iter().all(u8::is_ascii_whitespace) {
+        DEFAULT_NAMESPACE.to_owned()
+    } else {
+        let document: Value = serde_json::from_slice(input)
+            .map_err(|error| ("invalid_json", format!("{}: {error}", op.name())))?;
+        match document {
+            Value::Null => DEFAULT_NAMESPACE.to_owned(),
+            Value::Object(map) => match map.get("namespace") {
+                None | Some(Value::Null) => DEFAULT_NAMESPACE.to_owned(),
+                Some(Value::String(ns)) => checked_namespace(op, "namespace", ns.clone())?,
+                Some(_) => {
+                    return Err((
+                        "invalid_input",
+                        format!("{}: namespace must be a string", op.name()),
+                    ))
+                }
+            },
+            _ => {
+                return Err((
+                    "invalid_input",
+                    format!("{}: expected null or an object", op.name()),
+                ))
+            }
+        }
+    };
     let state = current();
     let behaviors: Vec<Value> = state
         .declarations
@@ -667,14 +749,14 @@ fn layout() -> Value {
             })
         })
         .collect();
-    json!({
-        "namespace": NAMESPACE,
+    Ok(json!({
+        "namespace": namespace,
         "behaviors": behaviors,
         "maxAttempts": MAX_ATTEMPTS,
         "maxReadRounds": MAX_READ_ROUNDS,
         "maxRuns": MAX_RUNS,
         "heartbeat": events::HEARTBEAT,
-    })
+    }))
 }
 
 #[cfg(test)]
@@ -810,6 +892,7 @@ mod tests {
             json!({"request": {"method": "POST", "path": "/namespaces/default/schemas/Task/instances",
                 "headers": [["Content-Type", "application/json"]], "body": "{\"data\": {\"title\": \"a\"}}"}, "requestId": "q1"}),
         );
+        assert_eq!(routed["handle"]["namespace"], "default");
         assert_eq!(routed["handle"]["request"]["kind"], "create");
         assert_eq!(
             routed["handle"]["answer"],
@@ -827,25 +910,40 @@ mod tests {
                 "location",
                 "/namespaces/default/schemas/Task/instances/t%201"
             ])));
-        let missing = call(
+        let east = call(
             Op::Route,
             json!({"request": {"method": "GET", "path": "/namespaces/east/schemas"}, "requestId": "q2"}),
         );
-        assert_eq!(missing["response"]["status"], 404);
+        assert_eq!(east["handle"]["namespace"], "east");
+        assert_eq!(east["handle"]["request"]["kind"], "types");
+        let east_schema = call(
+            Op::Route,
+            json!({"request": {"method": "GET", "path": "/namespaces/east/schemas/Task"}, "requestId": "q2b"}),
+        );
+        assert_eq!(east_schema["handle"]["namespace"], "east");
+        assert_eq!(
+            east_schema["handle"]["answer"],
+            json!({"kind": "schema", "namespace": "east"})
+        );
+        let invalid = call(
+            Op::Route,
+            json!({"request": {"method": "GET", "path": "/namespaces/../schemas"}, "requestId": "q2c"}),
+        );
+        assert_eq!(invalid["response"]["status"], 400);
         let events = call(
             Op::Route,
-            json!({"request": {"method": "GET", "path": "/namespaces/default/events", "query": "after=head&kind=run",
+            json!({"request": {"method": "GET", "path": "/namespaces/east/events", "query": "after=head&kind=run",
                 "headers": [["Accept", "text/event-stream"]]}}),
         );
         assert_eq!(
             events["events"],
-            json!({"after": "head", "schema": null, "instanceId": null, "behaviors": [], "kinds": ["run"], "limit": 100, "stream": true, "signals": false})
+            json!({"namespace": "east", "after": "head", "schema": null, "instanceId": null, "behaviors": [], "kinds": ["run"], "limit": 100, "stream": true, "signals": false})
         );
         let mcp = call(
             Op::Route,
-            json!({"request": {"method": "POST", "path": "/namespaces/default/mcp"}}),
+            json!({"request": {"method": "POST", "path": "/namespaces/east/mcp"}}),
         );
-        assert_eq!(mcp, json!({"mcp": {}}));
+        assert_eq!(mcp, json!({"mcp": {"namespace": "east"}}));
         let unauthorized = call(
             Op::Respond,
             json!({"unauthorized": true, "requestId": "q3"}),
@@ -920,7 +1018,43 @@ mod tests {
             .and_then(|all| all.iter().find(|b| b["name"] == "Numbering"))
             .expect("Numbering");
         assert_eq!(numbering["tables"][0]["shared"], true);
+        assert_eq!(layout["namespace"], "default");
         assert_eq!(layout["maxAttempts"], 8);
+        let tenant = call(Op::Layout, json!({"namespace": "tenant-a"}));
+        assert_eq!(tenant["namespace"], "tenant-a");
+        let (out, ok) = run_json(Op::Layout, br#"{"namespace": ".."}"#);
+        assert!(!ok);
+        assert!(out.contains("invalid_input"), "{out}");
+    }
+
+    #[test]
+    fn custom_namespace_flows_through_run_policy_and_events() {
+        let mut ctx = context();
+        ctx["namespace"] = json!("tenant-a");
+        let policy =
+            json!({"rules": [{"subject": "alice", "namespace": "tenant-b", "allow": true}]});
+        let step = call(
+            Op::Run,
+            json!({"request": {"kind": "describe", "type": "Order"}, "context": ctx, "policy": policy}),
+        );
+        assert_eq!(step["done"]["refused"]["code"], "forbidden");
+        assert!(
+            step["done"]["refused"]["message"]
+                .as_str()
+                .is_some_and(|msg| msg.contains("tenant-a")),
+            "{step}"
+        );
+        let event = json!({"seq": 1, "type": "Job", "id": "r1", "useId": "Schedules", "kind": "run", "at": 1_767_225_600_000_i64, "payload": {}});
+        let since = call(
+            Op::Events,
+            json!({"mode": "since", "caller": {"subject": "a"}, "query": {"namespace": "tenant-a", "after": 0}, "events": [event], "cursor": 0}),
+        );
+        assert!(
+            since["frames"]
+                .as_str()
+                .is_some_and(|frames| frames.contains(r#""namespace":"tenant-a""#)),
+            "{since}"
+        );
     }
 
     #[test]

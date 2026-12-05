@@ -34,12 +34,12 @@ impl Host {
 
     fn context(&mut self, caller: &Caller) -> Context {
         self.requests += 1;
-        Context {
-            caller: caller.clone(),
-            now: self.now,
-            request: format!("r{}", self.requests),
-            id: u128::from(self.requests) << 64 | 0x4000_8000_0000_0000,
-        }
+        Context::new(
+            caller.clone(),
+            self.now,
+            format!("r{}", self.requests),
+            u128::from(self.requests) << 64 | 0x4000_8000_0000_0000,
+        )
     }
 
     pub fn as_(&mut self, caller: &Caller, request: &Request) -> Result<Value, Refusal> {

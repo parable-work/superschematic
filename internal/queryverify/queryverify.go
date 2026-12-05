@@ -151,7 +151,9 @@ func Describe(ctx context.Context, runner, url string, doc Document) (*Result, e
 //     join may leave out, which the query does not vouch for with notNull
 //     or a -- @notNull comment;
 //   - it reads an @audience table, or a projection's view of one, through
-//     a reference no :audience mark holds (#735, AudienceProblem).
+//     a reference no :audience mark holds (#735, AudienceProblem);
+//   - it reads a @tenantScoped table, or a projection's view of one, through
+//     a reference no :tenant mark holds (#923, TenantProblem).
 func Judge(queries []sqlutil.QueryModel, result *Result) (*Lock, []string) {
 	described := map[string]Description{}
 	for _, d := range result.Statements {
@@ -160,8 +162,15 @@ func Judge(queries []sqlutil.QueryModel, result *Result) (*Lock, []string) {
 	lock := &Lock{Version: LockVersion}
 	var problems []string
 	for _, q := range queries {
-		if problem := AudienceProblem(q); problem != "" {
-			problems = append(problems, problem)
+		audProblem := AudienceProblem(q)
+		tenantProblem := TenantProblem(q)
+		if audProblem != "" {
+			problems = append(problems, audProblem)
+		}
+		if tenantProblem != "" {
+			problems = append(problems, tenantProblem)
+		}
+		if audProblem != "" || tenantProblem != "" {
 			continue
 		}
 		var entry *LockedQuery
@@ -216,6 +225,17 @@ func AudienceProblem(q sqlutil.QueryModel) string {
 		return ""
 	}
 	return fmt.Sprintf("query %s reads the @audience rows of %s with no :audience mark; write :audience(<alias>) in its WHERE (or a JOIN's ON) for each, which the ORM replaces with the caller's audience", q.Name, strings.Join(q.Unmarked, ", "))
+}
+
+// TenantProblem is why q may not run, or "": it reads a @tenantScoped table,
+// or a projection's view of one, through a reference no :tenant mark holds
+// (#923), so it could read rows across tenants without an explicit tenant
+// filter.
+func TenantProblem(q sqlutil.QueryModel) string {
+	if len(q.TenantUnmarked) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("query %s reads the @tenantScoped rows of %s with no :tenant mark; write :tenant(<alias>) in its WHERE (or a JOIN's ON) for each, which the ORM replaces with the active tenant", q.Name, strings.Join(q.TenantUnmarked, ", "))
 }
 
 func judgeParams(where string, q sqlutil.QueryModel, args []sqlutil.QueryField, params []Type) []string {
@@ -285,8 +305,15 @@ func JudgeSQLite(queries []sqlutil.QueryModel, result *Result) (*Lock, []string)
 		if !q.RunsOn("sqlite") {
 			continue
 		}
-		if problem := AudienceProblem(q); problem != "" {
-			problems = append(problems, problem)
+		audProblem := AudienceProblem(q)
+		tenantProblem := TenantProblem(q)
+		if audProblem != "" {
+			problems = append(problems, audProblem)
+		}
+		if tenantProblem != "" {
+			problems = append(problems, tenantProblem)
+		}
+		if audProblem != "" || tenantProblem != "" {
 			continue
 		}
 		var entry *LockedQuery

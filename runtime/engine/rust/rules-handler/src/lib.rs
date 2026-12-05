@@ -44,7 +44,7 @@
 //! let declarations = Declarations::ported();
 //! let handler = Handler::new(&core, &declarations);
 //! let mut store = MemoryStore::new();
-//! let context = Context { caller: Caller::new("alice", ["orders"]), now: 1_000, request: "r1".into(), id: 7 };
+//! let context = Context::new(Caller::new("alice", ["orders"]), 1_000, "r1", 7);
 //! let order = json!({"name": "Order", "fields": [{"name": "title", "typeRef": {"name": "string"}, "required": true}],
 //!     "behaviors": [{"name": "Workflow", "field": "status", "config": {"states": ["draft", "paid"], "transitions": [{"from": "draft", "to": "paid"}]}}]});
 //! serve(&handler, &mut store, &Request::Define { document: order }, &context).unwrap();

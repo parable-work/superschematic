@@ -517,6 +517,20 @@ func SearchTables(ctx context.Context, h Host, caller Caller, request SearchRequ
 	if len(sources) == 0 {
 		return empty, nil
 	}
+	anyScoped := false
+	tenantCol := ""
+	for _, table := range sources {
+		if d := all[table]; d.TenantScoped {
+			anyScoped = true
+			if tenantCol == "" {
+				tenantCol = d.tenantCol()
+			}
+		}
+	}
+	tenantID, filterTenant, err := requireTenant(ctx, h, anyScoped, true)
+	if err != nil {
+		return empty, err
+	}
 	if onSQLite(h) {
 		// Embeddings re-rank on Postgres alone (D186).
 		if request.Vector != nil {
@@ -525,7 +539,7 @@ func SearchTables(ctx context.Context, h Host, caller Caller, request SearchRequ
 		if options.Embeddings != nil {
 			return empty, fmt.Errorf("searchTables: %w", ErrSQLiteEmbeddings)
 		}
-		return searchOnSQLite(ctx, h, caller, plan, sources, all, request.Scope, limit, offset)
+		return searchOnSQLite(ctx, h, caller, plan, sources, all, request.Scope, limit, offset, tenantID, filterTenant, tenantCol)
 	}
 	first := all[sources[0]]
 	config := first.Config
@@ -549,6 +563,9 @@ func SearchTables(ctx context.Context, h Host, caller Caller, request SearchRequ
 	case len(plan.None) > 0:
 		conditions = []string{"NOT (" + first.Document + " @@ (" + query + "))"}
 	}
+	if filterTenant {
+		conditions = append(conditions, "si."+tenantCol+" = "+param(tenantID))
+	}
 	// The tables: for a caller with grants, each through its repository's
 	// conditions for that caller, an EXISTS back to its rows.
 	if caller.Principal.Grants == nil {
@@ -563,7 +580,12 @@ func SearchTables(ctx context.Context, h Host, caller Caller, request SearchRequ
 			}
 			name := param(table)
 			match := fmt.Sprintf("%s.%s = si.source_key::%s", definition.Table, definition.Key, definition.KeyType)
-			branches = append(branches, fmt.Sprintf("(si.source_table = %s::text AND EXISTS (SELECT 1 FROM %s WHERE %s))", name, definition.Table, strings.Join(append([]string{match}, kept...), " AND ")))
+			sub := []string{match}
+			if filterTenant && definition.TenantScoped {
+				sub = append(sub, definition.Table+"."+definition.tenantCol()+" = "+param(tenantID))
+			}
+			sub = append(sub, kept...)
+			branches = append(branches, fmt.Sprintf("(si.source_table = %s::text AND EXISTS (SELECT 1 FROM %s WHERE %s))", name, definition.Table, strings.Join(sub, " AND ")))
 		}
 		if len(branches) == 0 {
 			return empty, nil

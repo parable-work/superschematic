@@ -70,7 +70,7 @@ func (db *Database) txOf(tx pgx.Tx, depth int, commit *txCommit) *Tx {
 	wrapped.{{ .TypeName }} = &{{ .Name }}{tx: tx, txDB: db{{ if .EventQueue }}, txCommit: commit{{ end }}}
 	{{- end }}
 	{{- if .HasQueries }}
-	wrapped.Queries = &Queries{runner: tx}
+	wrapped.Queries = &Queries{runner: tx{{ if .HasTenancy }}, db: db, inTx: true{{ end }}}
 	{{- end }}
 	return wrapped
 }
@@ -79,6 +79,9 @@ func (db *Database) txOf(tx pgx.Tx, depth int, commit *txCommit) *Tx {
 // at an isolation level, read only or not. It commits when fn returns nil
 // and rolls back when it returns an error.
 func (db *Database) TransactionWith(ctx context.Context, opts TxOptions, fn func(TxInterface) error) error {
+	{{- if .HasTenancy }}
+	ctx = db.tenantCtx(ctx)
+	{{- end }}
 	begin, err := opts.begin()
 	if err != nil {
 		return err
@@ -87,6 +90,12 @@ func (db *Database) TransactionWith(ctx context.Context, opts TxOptions, fn func
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
+	{{- if .HasTenancy }}
+	if err := applyTxTenant(ctx, tx); err != nil {
+		_ = tx.Rollback(ctx)
+		return err
+	}
+	{{- end }}
 	defer func() {
 		if p := recover(); p != nil {
 			_ = tx.Rollback(ctx)

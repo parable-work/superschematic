@@ -92,16 +92,18 @@ type goPlan struct {
 	Store string
 	// Example is the definition the package's doc uses, and DepsField
 	// the Deps field of an API that lists the store.
-	Example     string
-	DepsField   string
-	Package     string
-	Module      string
-	Runtime     string
-	Scalars     string
-	UsesScalars bool
-	UsesTime    bool
-	Imports     []goImport
-	Defs        []goDef
+	Example        string
+	DepsField      string
+	Package        string
+	Module         string
+	Runtime        string
+	TenancyRuntime string
+	Scalars        string
+	TenantScoped   bool
+	UsesScalars    bool
+	UsesTime       bool
+	Imports        []goImport
+	Defs           []goDef
 
 	Requires []goRequire
 	Indirect []goRequire
@@ -158,6 +160,18 @@ func (d goDef) Signature() string {
 	return strings.Join(params, ", ")
 }
 
+// CallArgs are the parameter names passed to For or ForTTL.
+func (d goDef) CallArgs() string {
+	var args []string
+	if d.PerCall() {
+		args = append(args, "ttl")
+	}
+	for _, p := range d.Params {
+		args = append(args, p.Name)
+	}
+	return strings.Join(args, ", ")
+}
+
 // Wires are the expressions of the parts' wire strings, as Name's
 // arguments.
 func (d goDef) Wires() string {
@@ -188,14 +202,22 @@ var reservedParams = map[string]bool{"ttl": true, "name": true, "err": true, "me
 
 func planGo(in Input, n naming.Naming) (*goPlan, error) {
 	g := &goPlan{
-		Store:   in.Store,
-		Package: GoPackageName(in.Store),
-		Module:  GoModule(n, in.Store),
-		Runtime: n.HTTPRuntimeGoModule + "/memorystore",
-		Scalars: n.ScalarGoModule,
+		Store:        in.Store,
+		Package:      GoPackageName(in.Store),
+		Module:       GoModule(n, in.Store),
+		Runtime:      n.HTTPRuntimeGoModule + "/memorystore",
+		Scalars:      n.ScalarGoModule,
+		TenantScoped: in.TenantScoped,
+	}
+	if in.TenantScoped {
+		g.TenancyRuntime = n.HTTPRuntimeGoModule + "/tenancy"
 	}
 	aliases := map[string]string{}
 	taken := map[string]bool{g.Package: true, "memorystore": true, "scalars": true, "time": true}
+	if in.TenantScoped {
+		taken["context"] = true
+		taken["tenancy"] = true
+	}
 	importOfService := func(service string) string {
 		if alias, ok := aliases[service]; ok {
 			return alias
@@ -210,6 +232,10 @@ func planGo(in Input, n naming.Naming) (*goPlan, error) {
 		return alias
 	}
 	vars := map[string]string{"Store": "the store's name"}
+	if in.TenantScoped {
+		vars["ForTenant"] = "tenant store scoping helper"
+		vars["ForContext"] = "tenant context store scoping helper"
+	}
 	for _, decl := range in.Declarations {
 		d := goDef{
 			Decl: decl,
@@ -244,7 +270,7 @@ func planGo(in Input, n naming.Naming) (*goPlan, error) {
 			if base, ok := strings.CutSuffix(name, "Id"); ok && base != "" {
 				name = base + "ID"
 			}
-			if reservedParams[name] || token.IsKeyword(name) || taken[name] || params[name] {
+			if reservedParams[name] || (in.TenantScoped && name == "tc") || token.IsKeyword(name) || taken[name] || params[name] {
 				name += "Part"
 			}
 			params[name] = true
@@ -441,10 +467,18 @@ var goDefinitions = template.Must(template.New(GoDefinitionsFile).Parse(`// Code
 package {{ .Package }}
 
 import (
+{{- if .TenantScoped }}
+	"context"
+{{- end }}
 {{- if .UsesTime }}
 	"time"
+{{- end }}
+{{- if or .TenantScoped .UsesTime }}
 {{ end }}
 	"{{ .Runtime }}"
+{{- if .TenantScoped }}
+	"{{ .TenancyRuntime }}"
+{{- end }}
 {{- if .UsesScalars }}
 	scalars "{{ .Scalars }}"
 {{- end }}
@@ -456,6 +490,19 @@ import (
 // Store is the memory store's name, the first segment of every name it
 // holds.
 const Store = "{{ .Store }}"
+{{- if .TenantScoped }}
+
+// ForTenant returns a tenant-isolated view over store for tc.
+func ForTenant(store memorystore.Store, tc tenancy.Context) (memorystore.Store, error) {
+	return memorystore.ForTenant(store, tc)
+}
+
+// ForContext extracts the active tenancy.Context from ctx and returns a
+// tenant-isolated view over store.
+func ForContext(ctx context.Context, store memorystore.Store) (memorystore.Store, error) {
+	return memorystore.ForContext(ctx, store)
+}
+{{- end }}
 {{ range .Defs }}
 {{- $d := . }}
 {{- if .Channel }}
@@ -504,6 +551,17 @@ func ({{ .Type }}) ForTTL({{ .Signature }}) (memorystore.Key, error) {
 	}
 	return memorystore.NewKey({{ printf "%q" .Decl.Name }}, name, ttl), nil
 }
+{{- if $.TenantScoped }}
+
+// ForTTLTenant is the tenant-scoped {{ .Decl.Kind }}{{ if .Params }} of {{ .PartList }}{{ end }} for tc.
+func (d {{ .Type }}) ForTTLTenant(tc tenancy.Context{{ if .Signature }}, {{ .Signature }}{{ end }}) (memorystore.Key, error) {
+	k, err := d.ForTTL({{ .CallArgs }})
+	if err != nil {
+		return memorystore.Key{}, err
+	}
+	return memorystore.KeyForTenant(k, tc)
+}
+{{- end }}
 {{- else if .Channel }}
 
 // For is the channel{{ if .Params }} of {{ .PartList }}{{ end }}. It refuses a part that is no
@@ -515,6 +573,17 @@ func ({{ .Type }}) For({{ .Signature }}) (memorystore.Channel[{{ .Message }}], e
 	}
 	return memorystore.NewChannel[{{ .Message }}]({{ printf "%q" .Decl.Name }}, name), nil
 }
+{{- if $.TenantScoped }}
+
+// ForTenant is the tenant-scoped channel{{ if .Params }} of {{ .PartList }}{{ end }} for tc.
+func (d {{ .Type }}) ForTenant(tc tenancy.Context{{ if .Signature }}, {{ .Signature }}{{ end }}) (memorystore.Channel[{{ .Message }}], error) {
+	ch, err := d.For({{ .CallArgs }})
+	if err != nil {
+		return memorystore.Channel[{{ .Message }}]{}, err
+	}
+	return memorystore.ChannelForTenant(ch, tc)
+}
+{{- end }}
 {{- else }}
 
 // TTL is how long a key lives from the write that creates it.
@@ -529,6 +598,17 @@ func ({{ .Type }}) For({{ .Signature }}) (memorystore.Key, error) {
 	}
 	return memorystore.NewKey({{ printf "%q" .Decl.Name }}, name, {{ .TTL }}), nil
 }
+{{- if $.TenantScoped }}
+
+// ForTenant is the tenant-scoped {{ .Decl.Kind }}{{ if .Params }} of {{ .PartList }}{{ end }} for tc.
+func (d {{ .Type }}) ForTenant(tc tenancy.Context{{ if .Signature }}, {{ .Signature }}{{ end }}) (memorystore.Key, error) {
+	k, err := d.For({{ .CallArgs }})
+	if err != nil {
+		return memorystore.Key{}, err
+	}
+	return memorystore.KeyForTenant(k, tc)
+}
+{{- end }}
 {{- end }}
 {{ end }}`))
 
