@@ -8,6 +8,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/uimodel"
 )
 
 // record is a Topcoat record mirroring an object type an operation
@@ -176,13 +177,13 @@ func (b *recordBuilder) add(name string) error {
 		return nil
 	}
 	typeDef := b.objectType(name)
-	rec := &record{Name: name + "Record", TypeName: name, Doc: firstLine(typeDef.Description)}
+	rec := &record{Name: name + "Record", TypeName: name, Doc: uimodel.FirstLine(typeDef.Description)}
 	b.records[name] = rec
 	seen := map[string]string{}
 	// A @uiHidden or secret field is left out, since everything in a record
 	// reaches the browser.
 	for _, field := range typeDef.Fields {
-		if field.UIHidden || field.Secret {
+		if !uimodel.Shown(field) {
 			continue
 		}
 		rustName := registry.RustIdentifier(field.Name, "value")
@@ -252,55 +253,26 @@ func (b *recordBuilder) element(name string) (shape, error) {
 }
 
 // leafOf is how a record holds a value of a primitive, a scalar, an enum
-// or a union, by the JSON the API sends for it.
+// or a union, by the JSON the API sends for it (uimodel's Leaf).
 func (s schemaSet) leafOf(name string) leaf {
-	switch name {
-	case "string":
+	switch s.ui().Leaf(name) {
+	case uimodel.LeafString:
 		return stringLeaf
-	case "number":
+	case uimodel.LeafInteger:
+		return integerLeaf
+	case uimodel.LeafNumber:
 		return numberLeaf
-	case "boolean":
+	case uimodel.LeafBoolean:
 		return booleanLeaf
-	}
-	for _, schema := range s {
-		if _, ok := schema.Enums[name]; ok {
-			return stringLeaf
-		}
-		if scalar, ok := schema.Scalars[name]; ok {
-			switch scalar.TypeMappings["json_schema"] {
-			case "string":
-				return stringLeaf
-			case "integer":
-				return integerLeaf
-			case "number":
-				return numberLeaf
-			case "boolean":
-				return booleanLeaf
-			case "":
-				switch scalar.LanguagePrimitive {
-				case ir.LanguageString:
-					return stringLeaf
-				case ir.LanguageNumber:
-					return numberLeaf
-				case ir.LanguageBoolean:
-					return booleanLeaf
-				}
-			}
-			return jsonLeaf
-		}
 	}
 	return jsonLeaf
 }
 
+// ui is the schemas as the shared UI model reads them.
+func (s schemaSet) ui() uimodel.Schemas { return uimodel.Schemas(s) }
+
 // objectType is the object type the schemas declare as name, or nil.
-func (s schemaSet) objectType(name string) *ir.TypeDef {
-	for _, schema := range s {
-		if typeDef := schema.Types[name]; typeDef != nil && !typeDef.IsTrait {
-			return typeDef
-		}
-	}
-	return nil
-}
+func (s schemaSet) objectType(name string) *ir.TypeDef { return s.ui().ObjectType(name) }
 
 // closure is the function that reads a value with wrap (a wire helper
 // taking a value and an element reader) around read.
@@ -318,21 +290,7 @@ func apply(read, arg string) string {
 }
 
 // enum is the enum the schemas declare as name, or nil.
-func (s schemaSet) enum(name string) *ir.EnumDef {
-	for _, schema := range s {
-		if enum := schema.Enums[name]; enum != nil {
-			return enum
-		}
-	}
-	return nil
-}
+func (s schemaSet) enum(name string) *ir.EnumDef { return s.ui().Enum(name) }
 
 // scalar is the scalar the schemas declare as name, or nil.
-func (s schemaSet) scalar(name string) *ir.ScalarDef {
-	for _, schema := range s {
-		if scalar := schema.Scalars[name]; scalar != nil {
-			return scalar
-		}
-	}
-	return nil
-}
+func (s schemaSet) scalar(name string) *ir.ScalarDef { return s.ui().Scalar(name) }

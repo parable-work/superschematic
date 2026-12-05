@@ -9,70 +9,11 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/uimodel"
 )
 
-// TestHTMLPattern keeps a pattern rule off an input when a browser, which
-// reads the attribute with the v flag, would read it otherwise or refuse
-// it.
-func TestHTMLPattern(t *testing.T) {
-	for _, tc := range []struct {
-		pattern string
-		ok      bool
-	}{
-		{`^[a-z0-9]+$`, true},
-		{`^[0-9]{5}$`, true},
-		{`^\d{3}-\d{4}$`, true},
-		{`^[A-Z][a-z]*( [A-Z][a-z]*)*$`, true},
-		{`^[a-z\-]+$`, true},
-		{"", false},
-		// A class with a trailing or leading hyphen, which the v flag refuses.
-		{`^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+$`, false},
-		{`^[-a-z]+$`, false},
-		// Characters the v flag reserves in a class, and a doubled
-		// punctuator.
-		{`^[a-z(]+$`, false},
-		{`^[a-z|]+$`, false},
-		{`^[a-z&&]+$`, false},
-		// Group syntax and an escape the v flag refuses outside a class.
-		{`^(?:ab)+$`, false},
-		{`^a\-b$`, false},
-		{`^\p{L}+$`, false},
-		// An unclosed class.
-		{`^[a-z`, false},
-	} {
-		got, ok := htmlPattern(tc.pattern)
-		if ok != tc.ok || (ok && got != tc.pattern) {
-			t.Errorf("htmlPattern(%q) = %q, %v; want ok %v", tc.pattern, got, ok, tc.ok)
-		}
-	}
-}
-
-func TestLabelsAndIDs(t *testing.T) {
-	for name, want := range map[string]string{
-		"displayName": "Display name",
-		"email":       "Email",
-		"userID":      "User ID",
-		"postal_code": "Postal code",
-		"Free":        "Free",
-		// A number that ends a word is a word of its own, unless an
-		// acronym or a single letter holds it or letters follow it.
-		"line1":        "Line 1",
-		"addressLine2": "Address line 2",
-		"line1Text":    "Line 1 text",
-		"Tier10":       "Tier 10",
-		"step_2":       "Step 2",
-		"awsS3Bucket":  "Aws S3 bucket",
-		"HTTP2Enabled": "HTTP2 enabled",
-		"userID2":      "User ID2",
-		"v2":           "V2",
-		"x509Cert":     "X509 cert",
-		"md5sum":       "Md5sum",
-		"2faCode":      "2fa code",
-	} {
-		if got := humanize(name); got != want {
-			t.Errorf("humanize(%q) = %q, want %q", name, got, want)
-		}
-	}
+// TestIDs names an input's ids in kebab case.
+func TestIDs(t *testing.T) {
 	for name, want := range map[string]string{
 		"SignupInput": "signup-input",
 		"displayName": "display-name",
@@ -241,20 +182,20 @@ func TestAnAmountIsReadByItsCurrency(t *testing.T) {
 	text := map[string]string{"json_schema": "string"}
 	schema := &ir.Schema{
 		Scalars: map[string]*ir.ScalarDef{
-			moneyScalar:       {Name: moneyScalar, TypeMappings: integer, Minimum: &zero},
-			signedMoneyScalar: {Name: signedMoneyScalar, TypeMappings: integer, Minimum: &negMin},
-			"Generic.Int64":   {Name: "Generic.Int64", TypeMappings: integer},
-			currencyScalar:    {Name: currencyScalar, TypeMappings: text},
+			uimodel.MoneyScalar:       {Name: uimodel.MoneyScalar, TypeMappings: integer, Minimum: &zero},
+			uimodel.SignedMoneyScalar: {Name: uimodel.SignedMoneyScalar, TypeMappings: integer, Minimum: &negMin},
+			"Generic.Int64":           {Name: "Generic.Int64", TypeMappings: integer},
+			uimodel.CurrencyScalar:    {Name: uimodel.CurrencyScalar, TypeMappings: text},
 		},
 		Types: map[string]*ir.TypeDef{
 			"Input": {Name: "Input", Fields: []*ir.FieldDef{
-				{Name: "price", TypeRef: ir.TypeRef{Name: moneyScalar}, Display: &ir.FieldDisplay{Currency: &ir.DisplayCurrency{Code: "GBP"}}},
+				{Name: "price", TypeRef: ir.TypeRef{Name: uimodel.MoneyScalar}, Display: &ir.FieldDisplay{Currency: &ir.DisplayCurrency{Code: "GBP"}}},
 				{Name: "refund", TypeRef: ir.TypeRef{Name: "Generic.Int64"}, Display: &ir.FieldDisplay{Currency: &ir.DisplayCurrency{Code: "GBP"}}},
-				{Name: "tip", TypeRef: ir.TypeRef{Name: moneyScalar}, Display: &ir.FieldDisplay{Currency: &ir.DisplayCurrency{Code: "JPY"}}},
-				{Name: "extra", TypeRef: ir.TypeRef{Name: moneyScalar}},
-				{Name: "adjustment", TypeRef: ir.TypeRef{Name: signedMoneyScalar}, Display: &ir.FieldDisplay{Currency: &ir.DisplayCurrency{Code: "EUR"}}},
-				{Name: "delta", TypeRef: ir.TypeRef{Name: signedMoneyScalar}},
-				{Name: "currency", TypeRef: ir.TypeRef{Name: currencyScalar}},
+				{Name: "tip", TypeRef: ir.TypeRef{Name: uimodel.MoneyScalar}, Display: &ir.FieldDisplay{Currency: &ir.DisplayCurrency{Code: "JPY"}}},
+				{Name: "extra", TypeRef: ir.TypeRef{Name: uimodel.MoneyScalar}},
+				{Name: "adjustment", TypeRef: ir.TypeRef{Name: uimodel.SignedMoneyScalar}, Display: &ir.FieldDisplay{Currency: &ir.DisplayCurrency{Code: "EUR"}}},
+				{Name: "delta", TypeRef: ir.TypeRef{Name: uimodel.SignedMoneyScalar}},
+				{Name: "currency", TypeRef: ir.TypeRef{Name: uimodel.CurrencyScalar}},
 				{Name: "count", TypeRef: ir.TypeRef{Name: "Generic.Int64"}},
 			}},
 		},
@@ -319,7 +260,7 @@ func TestAMemberIsLabeledByItsTitle(t *testing.T) {
 		{Value: "InTransit", Label: "On its way"},
 		{Value: "LostInPost", Label: "Lost in post"},
 	}
-	got := enumOptions(enum)
+	got := uimodel.EnumOptions(enum)
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Errorf("enumOptions = %v, want %v", got, want)
 	}
@@ -375,8 +316,8 @@ func TestTwoMembersOneLabelIsABuildWarning(t *testing.T) {
 	}
 	c := &crate{
 		FormStructs: []*formStruct{st},
-		ArgForms:    []argForm{{Fields: []*argField{{formField: &formField{Options: enumOptions(status), enum: status}}}}},
-		EnumLabels:  []enumLabel{{Name: "Tier", Options: enumOptions(tier), enum: tier}},
+		ArgForms:    []argForm{{Fields: []*argField{{formField: &formField{Options: uimodel.EnumOptions(status), enum: status}}}}},
+		EnumLabels:  []enumLabel{{Name: "Tier", Options: uimodel.EnumOptions(tier), enum: tier}},
 	}
 	var log strings.Builder
 	warnSharedLabels(c, func(format string, args ...any) { fmt.Fprintf(&log, format, args...) })

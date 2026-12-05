@@ -9,6 +9,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/uimodel"
 )
 
 // conversationsModel holds the Conversation UI generated in conversations.rs:
@@ -538,7 +539,7 @@ func collectCommentsThreads(api *registry.RustAPI, schemas schemaSet, pages *pag
 		if useSlug == "" {
 			useSlug = "comments"
 		}
-		title := humanize(k.use)
+		title := uimodel.Humanize(k.use)
 		if title == "" {
 			title = "Comments"
 		}
@@ -601,8 +602,8 @@ func collectCommentsThreads(api *registry.RustAPI, schemas schemaSet, pages *pag
 			}
 			takenPaths[candidatePath] = true
 			thread.UseSlug = useSlug
-			thread.ParentPlural = humanize(k.typ)
-			thread.ParentNoun = humanize(k.typ)
+			thread.ParentPlural = uimodel.Humanize(k.typ)
+			thread.ParentNoun = uimodel.Humanize(k.typ)
 			thread.BasePath = candidatePath
 			thread.Params = []string{keyParam}
 			thread.KeyParam = keyParam

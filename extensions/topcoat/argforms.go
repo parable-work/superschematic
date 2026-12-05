@@ -8,6 +8,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/uimodel"
 )
 
 // argForm is a form over an operation's arguments: a struct of each
@@ -605,7 +606,7 @@ func (s schemaSet) filterControl(field *ir.FilterField, member, shape, rustType 
 	c.JSONName, c.Hint, c.Choosable = ir.FilterParam+"["+field.Name+"]", "", false
 	plain := func() {
 		c.Kind, c.Control, c.Read, c.Attrs, c.Options = kindValue, "text", "text", "", nil
-		c.Label = humanize(field.Name)
+		c.Label = uimodel.Humanize(field.Name)
 	}
 	switch {
 	case field.Kind == ir.FilterKindString:
@@ -649,8 +650,8 @@ func (s schemaSet) argField(arg *ir.ArgumentDef, param registry.RustParam, locat
 	f := &formField{
 		Name:     param.Field,
 		JSONName: arg.Name,
-		Label:    humanize(arg.Name),
-		Hint:     firstLine(arg.Description),
+		Label:    uimodel.Humanize(arg.Name),
+		Hint:     uimodel.FirstLine(arg.Description),
 		Required: !optional && arg.Default == nil && !ref.IsArray,
 	}
 	af := &argField{
@@ -674,7 +675,7 @@ func (s schemaSet) argField(arg *ir.ArgumentDef, param registry.RustParam, locat
 	case ref.IsMap || ref.IsArrayOfArrays || s.objectType(ref.Name) != nil:
 		af.jsonText()
 	case enum != nil:
-		f.Options, f.enum = enumOptions(enum), enum
+		f.Options, f.enum = uimodel.EnumOptions(enum), enum
 		f.Kind, f.Control, f.Read = kindValue, "select", "text"
 		if ref.IsArray {
 			f.Kind = kindGroup

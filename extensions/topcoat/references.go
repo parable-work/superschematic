@@ -9,6 +9,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/uimodel"
 )
 
 // referencesModel is what references.tmpl renders (D61): for each value a
@@ -782,7 +783,7 @@ func (b *refBuilder) structSites(st *formStruct, root string, prefix []siteStep,
 		}
 		switch f.Kind {
 		case kindValue, kindValueRows:
-			field := fieldNamed(typeDef, f.JSONName)
+			field := uimodel.FieldNamed(typeDef, f.JSONName)
 			if field == nil || !f.Choosable {
 				continue
 			}
@@ -816,7 +817,7 @@ func (b *refBuilder) recordSites(typeName string, prefix []string, open map[stri
 	}
 	var sites []refSite
 	for _, field := range typeDef.Fields {
-		if field.UIHidden || field.Secret {
+		if !uimodel.Shown(field) {
 			continue
 		}
 		ref := field.TypeRef
@@ -935,7 +936,7 @@ func (b *refBuilder) pluralOf(resolved ir.ResolvedReference) string {
 	if display := resolved.Target.Display; display != nil && display.Plural != "" {
 		return display.Plural
 	}
-	return humanize(resolved.TargetName)
+	return uimodel.Humanize(resolved.TargetName)
 }
 
 // optionsOf is the options call of the operation d serves, made once, and

@@ -14,6 +14,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/uimodel"
 )
 
 //go:embed templates/*.tmpl
@@ -333,7 +334,7 @@ func operationOf(e registry.RustEndpoint) operation {
 		Name:         e.Name,
 		Method:       strings.ToUpper(e.Method),
 		Path:         e.Path,
-		Description:  firstLine(e.Description),
+		Description:  uimodel.FirstLine(e.Description),
 		SnakeName:    e.SnakeName(),
 		ConstName:    e.ConstName(),
 		Field:        e.ImplementationsField(),
@@ -564,7 +565,7 @@ func newCrate(c registry.GenerateContext, api *registry.RustAPI, cfg Config, tab
 		return nil, err
 	}
 	if site != nil {
-		title := humanize(strings.ReplaceAll(service, "-", " "))
+		title := uimodel.Humanize(strings.ReplaceAll(service, "-", " "))
 		if out.Pages, err = pagesOf(out, schemas, site, cfg.PagesPrefix(), title, cfg.PagesLive(), hasCommentsEndpoints(api), c.Logf); err != nil {
 			return nil, err
 		}
@@ -1093,7 +1094,7 @@ func parseTemplates() (*template.Template, error) {
 		"join":         strings.Join,
 		"doc":          doc,
 		"doc4":         doc4,
-		"lowerFirst":   lowerFirst,
+		"lowerFirst":   uimodel.LowerFirst,
 	}
 	for name, fn := range pageFuncs {
 		funcs[name] = fn
@@ -1119,11 +1120,6 @@ func pascalCase(name string) string {
 		}
 	}
 	return b.String()
-}
-
-func firstLine(text string) string {
-	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
-	return strings.TrimSpace(line)
 }
 
 // doc wraps text as Rust doc comment lines of at most 80 columns where its
