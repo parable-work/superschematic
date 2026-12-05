@@ -310,7 +310,7 @@ func TestStrictKeys(t *testing.T) {
 			t.Errorf("%s accepted %s", name, closed)
 		}
 	}
-	if _, err := KeyClosedFromJSON([]byte(` + "`" + `{"flag":true,"x":1}` + "`" + `)); err == nil || err.Error() != "strict decode KeyClosed from JSON: strict decode KeyClosed from map: decode KeyClosed: unknown field \"x\"" {
+	if _, err := KeyClosedFromJSON([]byte(` + "`" + `{"flag":true,"x":1}` + "`" + `)); err == nil || err.Error() != "strict decode KeyClosed from JSON: strict decode KeyClosed from map: decode KeyClosed: unknown field \"x\". Its fields are flag" {
 		t.Errorf("KeyClosedFromJSON = %v", err)
 	}
 

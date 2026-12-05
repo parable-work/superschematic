@@ -76,11 +76,13 @@ func (o *ModuleOutput) NeedsRuneCount() bool {
 // element type's zero value, which Validate cannot tell from a real one. A
 // map whose values are lists is not among them; no validator checks the
 // elements of a map value. Nor is a list whose null elements
-// go.json_list_null_elements = "keep" keeps (KeepsNullJSONElements).
+// go.json_list_null_elements = "keep" keeps (KeepsNullJSONElements), or
+// one go.list_null_elements = "zero" leaves to encoding/json
+// (ZeroesNullElements).
 func (t TypeInfo) ListFields() []FieldInfo {
 	var fields []FieldInfo
 	for _, field := range t.Fields {
-		if field.IsArray && !field.IsMap && !field.KeepsNullJSONElements {
+		if field.IsArray && !field.IsMap && !field.KeepsNullJSONElements && !field.ZeroesNullElements {
 			fields = append(fields, field)
 		}
 	}

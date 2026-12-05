@@ -2440,7 +2440,7 @@ func (t *{{.Name}}) UnmarshalJSON(data []byte) error {
 		case "{{.Name}}":
 {{- end}}
 		default:
-			return fmt.Errorf("decode {{.Name}}: unknown field %q", key)
+			return fmt.Errorf("decode {{.Name}}: unknown field %q{{if .Fields}}. Its fields are {{range $i, $f := .Fields}}{{if $i}}, {{end}}{{$f.Name}}{{end}}{{end}}", key)
 		}
 	}
 {{- end}}
