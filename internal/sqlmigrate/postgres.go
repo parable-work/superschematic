@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // postgresDialect plans for Postgres. Its ALTER TABLE makes every change
@@ -129,6 +130,33 @@ func (p postgresDialect) render(c *change) (rendered, error) {
 		return one(stepFor(c, "DROP TRIGGER "+q(c.trigger.Name)+" ON "+q(c.table), c.trigger.Definition)), nil
 	case opSeedHistory:
 		return one(p.seedHistory(c)), nil
+	case opCreatePolicy:
+		return one(stepFor(c, createPolicySQL(c.table, c.policy))), nil
+	case opReplacePolicy:
+		return one(stepFor(c,
+			"DROP POLICY "+q(c.oldPolicy.Name)+" ON "+q(c.table),
+			createPolicySQL(c.table, c.policy),
+		)), nil
+	case opEnableRLS:
+		var statements []string
+		if !c.forceOnly {
+			statements = append(statements, "ALTER TABLE "+q(c.table)+" ENABLE ROW LEVEL SECURITY")
+		}
+		if c.forceOnly || (c.tableDef != nil && c.tableDef.ForceRLS) {
+			statements = append(statements, "ALTER TABLE "+q(c.table)+" FORCE ROW LEVEL SECURITY")
+		}
+		return one(stepFor(c, statements...)), nil
+	case opDisableRLS:
+		var statements []string
+		if c.forceOnly || c.hadForce {
+			statements = append(statements, "ALTER TABLE "+q(c.table)+" NO FORCE ROW LEVEL SECURITY")
+		}
+		if !c.forceOnly {
+			statements = append(statements, "ALTER TABLE "+q(c.table)+" DISABLE ROW LEVEL SECURITY")
+		}
+		return one(stepFor(c, statements...)), nil
+	case opDropPolicy:
+		return one(stepFor(c, "DROP POLICY "+q(c.oldPolicy.Name)+" ON "+q(c.table))), nil
 	case opSeedRole:
 		return one(stepFor(c, c.role.Insert)), nil
 	case opUpdateRole:
@@ -313,11 +341,20 @@ func indexSQL(table string, idx *Index, concurrently bool) string {
 		columns[i] = q(col)
 	}
 	if idx.Expression != "" {
-		columns = []string{"(" + idx.Expression + ")"}
-	}
-	for i := range columns {
+		expr := "(" + idx.Expression + ")"
 		if idx.Opclass != "" {
-			columns[i] += " " + idx.Opclass
+			expr += " " + idx.Opclass
+		}
+		if idx.LeadTenant {
+			columns = []string{q(ir.TenantIDColumn), expr}
+		} else {
+			columns = []string{expr}
+		}
+	} else {
+		for i := range columns {
+			if idx.Opclass != "" {
+				columns[i] += " " + idx.Opclass
+			}
 		}
 	}
 	method := idx.Method
@@ -392,10 +429,18 @@ func foreignKeySQL(table string, fk *ForeignKey, notValid bool) string {
 	s := "ALTER TABLE " + q(table) + " ADD CONSTRAINT " + q(fk.Name) +
 		" FOREIGN KEY (" + quoteList(fk.Columns) + ") REFERENCES " + q(fk.RefTable) + " (" + quoteList(fk.RefColumns) + ")" +
 		" ON DELETE " + fk.OnDelete
+	if fk.OnDelete == "SET NULL" && len(fk.SetNullColumns) > 0 {
+		s += " (" + quoteList(fk.SetNullColumns) + ")"
+	}
 	if notValid {
 		s += " NOT VALID"
 	}
 	return s
+}
+
+func createPolicySQL(table string, p *Policy) string {
+	return "CREATE POLICY " + q(p.Name) + " ON " + q(table) +
+		"\n  USING (" + p.Using + ")\n  WITH CHECK (" + p.WithCheck + ")"
 }
 
 // foreignKey adds or replaces a foreign key. On a table the previous
@@ -478,9 +523,16 @@ func (postgresDialect) seedHistory(c *change) *Step {
 		}
 		image += " - ARRAY[" + strings.Join(excluded, ", ") + "]"
 	}
-	statements = append(statements, fmt.Sprintf(
-		"INSERT INTO %s (%s, _version, operation, data)\nSELECT src.%s, src._version, 'INSERT', %s\nFROM %s AS src",
-		q(s.history.Name), key, key, image, q(s.source.Name)))
+	if columnNamed(s.history, ir.TenantIDColumn) != nil {
+		tenantCol := q(ir.TenantIDColumn)
+		statements = append(statements, fmt.Sprintf(
+			"INSERT INTO %s (%s, %s, _version, operation, data)\nSELECT src.%s, src.%s, src._version, 'INSERT', %s\nFROM %s AS src",
+			q(s.history.Name), tenantCol, key, tenantCol, key, image, q(s.source.Name)))
+	} else {
+		statements = append(statements, fmt.Sprintf(
+			"INSERT INTO %s (%s, _version, operation, data)\nSELECT src.%s, src._version, 'INSERT', %s\nFROM %s AS src",
+			q(s.history.Name), key, key, image, q(s.source.Name)))
+	}
 	step := stepFor(c, statements...)
 	blocking(step, fmt.Sprintf("Seeding %s writes one image of every row of %s while the new triggers' lock blocks writes to it.",
 		s.history.Name, s.source.Name))

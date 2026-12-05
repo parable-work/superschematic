@@ -76,6 +76,11 @@ var repositoryMembers = []string{
 	"refuseOnD1", "createRows", "upsertBatchesOnSQLite", "keyRead", "keysStatement",
 	// ID-list delta updates (#814).
 	"readLiveRow", "splitListOps", "resolveListUpdateMiss", "coreListOps",
+	// Row-level multi-tenancy (#923).
+	"boundTenant", "tenantColumnRaw", "tenantColumnQuoted", "tenantColumnQualified",
+	"resolveTenantForReadOrModify", "requireTenantForInsert",
+	"tenantConditionSql", "tenantAndSql", "tenantQualifiedAndSql",
+	"withTenantTransaction", "keyRowsIncludesTenant",
 }
 
 // ORMUse is a use of a behavior on a table as orm.ts writes it: ID, the

@@ -186,11 +186,14 @@ var {{ $v }} = &sqliteTable{
 	softDelete: {{ .HasSoftDelete }},
 	deletedBy:  {{ .HasDeletedBy }},
 	hasVersion: {{ .HasVersion }},
+	{{- if .TenantScoped }}
+	tenantScoped: true,
+	{{- end }}
 	columns: []sqliteColumn{
 		{{- range .SQLite.Columns }}
 		{name: {{ printf "%q" .Name }}, quoted: {{ goRawString .Quoted }}, member: {{ printf "%q" .Member }}
 		{{- if .RelationKey }}, relationKey: {{ printf "%q" .RelationKey }}{{ end }}
-		{{- if .Probe }}, references: {{ printf "%q" .References }}, probe: {{ goRawString .Probe }}{{ end }}
+		{{- if .Probe }}, references: {{ printf "%q" .References }}, probe: {{ goRawString .Probe }}{{ if .RefTenantScoped }}, refTenantScoped: true{{ end }}{{ end }}
 		{{- if .UUID }}, uuid: true{{ end }}
 		{{- if .Timestamp }}, timestamp: true{{ end }}
 		{{- if .Boolean }}, boolean: true{{ end }}
@@ -244,6 +247,11 @@ var {{ $v }} = &sqliteTable{
 		deleteIfVersion:     {{ goRawString .SQLite.Statements.DeleteIfVersion }},
 		deleteMany:          {{ goRawString .SQLite.Statements.DeleteMany }},
 		version:             {{ goRawString .SQLite.Statements.Version }},
+		{{- if .TenantScoped }}
+		tenantColumn:        {{ goRawString .SQLite.Statements.TenantColumn }},
+		tenantCondition:     {{ goRawString .SQLite.Statements.TenantCondition }},
+		tenantAnd:           {{ goRawString .SQLite.Statements.TenantAnd }},
+		{{- end }}
 	},
 }
 {{- if not .Released }}
@@ -411,6 +419,13 @@ func (r *{{ $repo }}) hydrate(ctx context.Context, rows []*types.{{ .TypeName }}
 
 // GetOne retrieves a single {{ .TypeName }} by ID
 func (r *{{ $repo }}) GetOne(ctx context.Context, id {{ .PrimaryKeyType }}, opts *{{ .TypeName }}GetOptions) (*types.{{ .TypeName }}, error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	tenantID, hasTenant, err := {{ $v }}.requireTenant(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	{{- end }}
 	key, err := {{ $v }}.keyArg(id)
 	if err != nil {
 		return nil, err
@@ -420,7 +435,17 @@ func (r *{{ $repo }}) GetOne(ctx context.Context, id {{ .PrimaryKeyType }}, opts
 		return nil, err
 	}
 	{{- end }}
+	{{- if .TenantScoped }}
+	query := {{ $v }}.st.getOne + {{ $v }}.st.live
+	queryArgs := []any{key}
+	if hasTenant {
+		queryArgs = append(queryArgs, tenantID)
+		query += fmt.Sprintf({{ $v }}.st.tenantAnd, len(queryArgs))
+	}
+	record, err := {{ $v }}.one(ctx, r.q(), query, queryArgs...)
+	{{- else }}
 	record, err := {{ $v }}.one(ctx, r.q(), {{ $v }}.st.getOne+{{ $v }}.st.live, key)
+	{{- end }}
 	if err != nil {
 		return nil, err
 	}
@@ -439,6 +464,13 @@ func (r *{{ $repo }}) GetOne(ctx context.Context, id {{ .PrimaryKeyType }}, opts
 // at most as many keys as SQLite binds the parameters of, as many times
 // as the keys take.
 func (r *{{ $repo }}) GetManyByIDs(ctx context.Context, ids []{{ .LookupKeyType }}) (map[{{ .LookupKeyType }}]*types.{{ .TypeName }}, error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	tenantID, hasTenant, err := {{ $v }}.requireTenant(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	{{- end }}
 	out := make(map[{{ .LookupKeyType }}]*types.{{ .TypeName }}, len(ids))
 	if len(ids) == 0 {
 		return out, nil
@@ -462,12 +494,14 @@ func (r *{{ $repo }}) GetManyByIDs(ctx context.Context, ids []{{ .LookupKeyType 
 	// (D156): as many as the caller's audience and grants take.
 	var held []any
 	sqliteAccessConditions(ctx, {{ printf "%q" .TypeName }}, &held, false)
-	most := max(1, {{ sqliteMaxParameters }}-len(held))
+	most := max(1, {{ sqliteMaxParameters }}-len(held){{ if .TenantScoped }}-1{{ end }})
+	{{- else if .TenantScoped }}
+	most := {{ sqliteMaxParameters }} - 1
 	{{- else }}
 	most := {{ sqliteMaxParameters }}
 	{{- end }}
 	for start := 0; start < len(keys); start += most {
-		{{- if $.HeldByAccess }}
+		{{- if or $.HeldByAccess .TenantScoped }}
 		// A copy of the batch's keys, which the conditions' values follow.
 		args := append([]any(nil), keys[start:min(start+most, len(keys))]...)
 		{{- else }}
@@ -478,6 +512,12 @@ func (r *{{ $repo }}) GetManyByIDs(ctx context.Context, ids []{{ .LookupKeyType 
 			placeholders[i] = fmt.Sprintf("?%d", i+1)
 		}
 		query := fmt.Sprintf({{ $v }}.st.getMany, strings.Join(placeholders, ", ")) + {{ $v }}.st.live
+		{{- if .TenantScoped }}
+		if hasTenant {
+			args = append(args, tenantID)
+			query += fmt.Sprintf({{ $v }}.st.tenantAnd, len(args))
+		}
+		{{- end }}
 		{{- if $.HeldByAccess }}
 		// The rows the caller sees alone, in the same statement: a row the
 		// caller does not see is one that is not there (D156).
@@ -581,8 +621,23 @@ func (r *{{ $repo }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 	if opts == nil {
 		opts = &{{ .TypeName }}FindOptions{}
 	}
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	tenantID, hasTenant, err := {{ $v }}.requireTenant(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	var args []any
+	conditions := {{ if $.HeldByAccess }}r.accessConditions(ctx, filter, &args, false){{ else }}filter.sqliteConditions(&args){{ end }}
+	if hasTenant {
+		args = append(args, tenantID)
+		conditions = append([]string{fmt.Sprintf({{ $v }}.st.tenantCondition, len(args))}, conditions...)
+	}
+	where := {{ $v }}.where(conditions, opts.IncludeDeleted)
+	{{- else }}
 	var args []any
 	where := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, opts.IncludeDeleted, false){{ else }}r.where(filter, &args, opts.IncludeDeleted){{ end }}
+	{{- end }}
 	record, err := {{ $v }}.findOne(ctx, r.q(), where, r.orderBy(opts.OrderBy), args)
 	if err != nil {
 		return nil, err
@@ -603,8 +658,23 @@ func (r *{{ $repo }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 	if opts == nil || opts.Fields.IsZero() {
 		return nil, 0, fmt.Errorf("fields must be specified in FindOptions for performance")
 	}
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	tenantID, hasTenant, err := {{ $v }}.requireTenant(ctx, false)
+	if err != nil {
+		return nil, 0, err
+	}
+	var args []any
+	conditions := {{ if $.HeldByAccess }}r.accessConditions(ctx, filter, &args, false){{ else }}filter.sqliteConditions(&args){{ end }}
+	if hasTenant {
+		args = append(args, tenantID)
+		conditions = append([]string{fmt.Sprintf({{ $v }}.st.tenantCondition, len(args))}, conditions...)
+	}
+	where := {{ $v }}.where(conditions, opts.IncludeDeleted)
+	{{- else }}
 	var args []any
 	where := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, opts.IncludeDeleted, false){{ else }}r.where(filter, &args, opts.IncludeDeleted){{ end }}
+	{{- end }}
 	// A read with no Limit and no total reads one row past DefaultFindLimit,
 	// so it can tell "every row" from "the first rows" and refuse the second.
 	limit := opts.Limit
@@ -650,8 +720,23 @@ func (r *{{ $repo }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 	if opts == nil || opts.Fields.IsZero() {
 		return nil, 0, fmt.Errorf("fields must be specified in FindOptions for performance")
 	}
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	tenantID, hasTenant, err := {{ $v }}.requireTenant(ctx, false)
+	if err != nil {
+		return nil, 0, err
+	}
+	var args []any
+	conditions := {{ if $.HeldByAccess }}r.accessConditions(ctx, filter, &args, false){{ else }}filter.sqliteConditions(&args){{ end }}
+	if hasTenant {
+		args = append(args, tenantID)
+		conditions = append([]string{fmt.Sprintf({{ $v }}.st.tenantCondition, len(args))}, conditions...)
+	}
+	where := {{ $v }}.where(conditions, opts.IncludeDeleted)
+	{{- else }}
 	var args []any
 	where := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, opts.IncludeDeleted, false){{ else }}r.where(filter, &args, opts.IncludeDeleted){{ end }}
+	{{- end }}
 	records, total, err := {{ $v }}.findMany(ctx, r.q(), where, r.orderBy(opts.OrderBy), args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
@@ -740,7 +825,20 @@ func (r *{{ $repo }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 		after = key
 	}
 	var args []any
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	tenantID, hasTenant, tErr := {{ $v }}.requireTenant(ctx, false)
+	if tErr != nil {
+		return nil, tErr
+	}
+	{{- end }}
 	conditions := {{ if $.HeldByAccess }}r.accessConditions(ctx, filter, &args, false){{ else }}filter.sqliteConditions(&args){{ end }}
+	{{- if .TenantScoped }}
+	if hasTenant {
+		args = append(args, tenantID)
+		conditions = append([]string{fmt.Sprintf({{ $v }}.st.tenantCondition, len(args))}, conditions...)
+	}
+	{{- end }}
 	var records []sqliteRecord
 	var err error
 	if len(terms) == 1 {
@@ -769,7 +867,17 @@ func (r *{{ $repo }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 		order := pageMultiOrder(terms, hasKey, {{ goRawString .PrimaryKeySortField.SQL.Qualified }})
 		records, err = {{ $v }}.query(ctx, r.q(), fmt.Sprintf({{ $v }}.st.page, {{ $v }}.st.qualifiedColumns, where, order, limit+1), args...)
 		if err == nil && len(records) == 0 && after != nil && !firstIsKey {
+			{{- if .TenantScoped }}
+			existsQuery := {{ $v }}.st.pageKeyExists
+			existsArgs := []any{after}
+			if hasTenant {
+				existsArgs = append(existsArgs, tenantID)
+				existsQuery = strings.TrimSuffix(existsQuery, ")") + fmt.Sprintf({{ $v }}.st.tenantAnd, len(existsArgs)) + ")"
+			}
+			existsRows, existsErr := r.q().QueryContext(ctx, existsQuery, existsArgs...)
+			{{- else }}
 			existsRows, existsErr := r.q().QueryContext(ctx, {{ $v }}.st.pageKeyExists, after)
+			{{- end }}
 			if existsErr != nil {
 				return nil, sqliteFailure(existsErr)
 			}
@@ -830,6 +938,13 @@ func (r *{{ $repo }}) QueryRows(ctx context.Context, query string, args ...any) 
 // GetVersion retrieves a historical {{ .TypeName }} value by version. A delete
 // tombstone's version is not a value of the row, so it reads as ErrNotFound.
 func (r *{{ $repo }}) GetVersion(ctx context.Context, id {{ .PrimaryKeyType }}, version int64) (*types.{{ .TypeName }}, error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	tenantID, hasTenant, err := {{ $v }}.requireTenant(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	{{- end }}
 	key, err := {{ $v }}.keyArg(id)
 	if err != nil {
 		return nil, err
@@ -841,6 +956,11 @@ func (r *{{ $repo }}) GetVersion(ctx context.Context, id {{ .PrimaryKeyType }}, 
 	}
 	{{- end }}
 	query := `SELECT {{ .HistoryDataCol }} FROM {{ .QuotedHistoryTableName }} WHERE {{ .QuotedPrimaryKey }} = ?1 AND _version = ?2 AND {{ .HistoryOperationCol }} <> 'DELETE'`
+	{{- if .TenantScoped }}
+	if hasTenant {
+		return sqliteHistoryOne[types.{{ .TypeName }}](ctx, r.q(), {{ $v }}, query+fmt.Sprintf({{ $v }}.st.tenantAnd, 3), key, version, tenantID)
+	}
+	{{- end }}
 	return sqliteHistoryOne[types.{{ .TypeName }}](ctx, r.q(), {{ $v }}, query, key, version)
 }
 
@@ -849,6 +969,9 @@ func (r *{{ $repo }}) GetVersion(ctx context.Context, id {{ .PrimaryKeyType }}, 
 // keys[i].Version) returns, or nil where GetVersion returns ErrNotFound: no
 // such version, or a delete tombstone. A key named twice fills both entries.
 func (r *{{ $repo }}) GetVersions(ctx context.Context, keys []VersionKey[{{ .PrimaryKeyType }}]) ([]*types.{{ .TypeName }}, error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	{{- end }}
 	if len(keys) == 0 {
 		return make([]*types.{{ .TypeName }}, 0), nil
 	}
@@ -869,6 +992,9 @@ func (r *{{ $repo }}) GetVersions(ctx context.Context, keys []VersionKey[{{ .Pri
 // refuses an empty selection and a nested selection of a relation, which a
 // history image cannot hydrate.
 func (r *{{ $repo }}) GetVersionsWithFields(ctx context.Context, keys []VersionKey[{{ .PrimaryKeyType }}], fields {{ .TypeName }}Fields) ([]*types.{{ .TypeName }}, error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	{{- end }}
 	if len(fields.ToStringSlice()) == 0 {
 		return nil, fmt.Errorf("orm: GetVersionsWithFields of {{ .TypeName }} selects no field")
 	}
@@ -899,6 +1025,13 @@ func (r *{{ $repo }}) GetVersionsWithFields(ctx context.Context, keys []VersionK
 
 // ListVersions retrieves historical {{ .TypeName }} values ordered by version.
 func (r *{{ $repo }}) ListVersions(ctx context.Context, id {{ .PrimaryKeyType }}, opts *{{ .TypeName }}HistoryOptions) ([]types.HistoryRecord[*types.{{ .TypeName }}], error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	tenantID, hasTenant, err := {{ $v }}.requireTenant(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	{{- end }}
 	key, err := {{ $v }}.keyArg(id)
 	if err != nil {
 		return nil, err
@@ -912,6 +1045,30 @@ func (r *{{ $repo }}) ListVersions(ctx context.Context, id {{ .PrimaryKeyType }}
 	if opts == nil {
 		opts = &{{ .TypeName }}HistoryOptions{}
 	}
+	{{- if .TenantScoped }}
+	query := `SELECT _version, {{ .HistoryOperationCol }}, {{ .HistoryRecordedAtCol }}, {{ .HistoryDataCol }} FROM {{ .QuotedHistoryTableName }} WHERE {{ .QuotedPrimaryKey }} = ?1`
+	queryArgs := []any{key}
+	if hasTenant {
+		queryArgs = append(queryArgs, tenantID)
+		query += fmt.Sprintf({{ $v }}.st.tenantAnd, len(queryArgs))
+	}
+	query += ` ORDER BY _version ASC`
+	{{- if .FindWithTotal }}
+	limit, queryLimit := historyReadLimit(opts.Limit)
+	query += buildLimitOffsetClauseTyped(queryLimit, opts.Offset)
+	records, err := sqliteHistoryRecords[types.{{ .TypeName }}](ctx, r.q(), {{ $v }}, query, queryArgs...)
+	if err != nil {
+		return nil, err
+	}
+	if opts.Limit <= 0 && len(records) > limit {
+		return nil, fmt.Errorf("{{ .TypeName }}.ListVersions: %w: set Limit and page", ErrDefaultLimitExceeded)
+	}
+	return records, nil
+	{{- else }}
+	query += buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
+	return sqliteHistoryRecords[types.{{ .TypeName }}](ctx, r.q(), {{ $v }}, query, queryArgs...)
+	{{- end }}
+	{{- else }}
 	query := `SELECT _version, {{ .HistoryOperationCol }}, {{ .HistoryRecordedAtCol }}, {{ .HistoryDataCol }} FROM {{ .QuotedHistoryTableName }} WHERE {{ .QuotedPrimaryKey }} = ?1 ORDER BY _version ASC`
 	{{- if .FindWithTotal }}
 	limit, queryLimit := historyReadLimit(opts.Limit)
@@ -928,12 +1085,20 @@ func (r *{{ $repo }}) ListVersions(ctx context.Context, id {{ .PrimaryKeyType }}
 	query += buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 	return sqliteHistoryRecords[types.{{ .TypeName }}](ctx, r.q(), {{ $v }}, query, key)
 	{{- end }}
+	{{- end }}
 }
 
 // GetAsOf retrieves the latest historical {{ .TypeName }} value at or before ts.
 // It returns ErrNotFound when the row did not exist then: no history row at
 // or before ts, or the latest one is a delete tombstone{{ if .HasSoftDelete }} or a soft-deleted image{{ end }}.
 func (r *{{ $repo }}) GetAsOf(ctx context.Context, id {{ .PrimaryKeyType }}, ts time.Time) (*types.{{ .TypeName }}, error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	tenantID, hasTenant, err := {{ $v }}.requireTenant(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	{{- end }}
 	key, err := {{ $v }}.keyArg(id)
 	if err != nil {
 		return nil, err
@@ -944,6 +1109,24 @@ func (r *{{ $repo }}) GetAsOf(ctx context.Context, id {{ .PrimaryKeyType }}, ts 
 		return nil, err
 	}
 	{{- end }}
+	{{- if .TenantScoped }}
+	tenantClause := ""
+	queryArgs := []any{key, sqliteTimeText(ts)}
+	if hasTenant {
+		queryArgs = append(queryArgs, tenantID)
+		tenantClause = fmt.Sprintf({{ $v }}.st.tenantAnd, len(queryArgs))
+	}
+	query := `SELECT {{ .HistoryDataCol }}
+FROM (
+  SELECT {{ .HistoryOperationCol }}, {{ .HistoryDataCol }}
+  FROM {{ .QuotedHistoryTableName }}
+  WHERE {{ .QuotedPrimaryKey }} = ?1 AND {{ .HistoryRecordedAtCol }} <= ?2` + tenantClause + `
+  ORDER BY {{ .HistoryRecordedAtCol }} DESC, _version DESC
+  LIMIT 1
+) latest
+WHERE {{ .HistoryOperationCol }} <> 'DELETE'{{ if .HasSoftDelete }} AND json_extract({{ .HistoryDataCol }}, '$.{{ $.DeletedAtCol }}') IS NULL{{ end }}`
+	return sqliteHistoryOne[types.{{ .TypeName }}](ctx, r.q(), {{ $v }}, query, queryArgs...)
+	{{- else }}
 	query := `SELECT {{ .HistoryDataCol }}
 FROM (
   SELECT {{ .HistoryOperationCol }}, {{ .HistoryDataCol }}
@@ -954,6 +1137,7 @@ FROM (
 ) latest
 WHERE {{ .HistoryOperationCol }} <> 'DELETE'{{ if .HasSoftDelete }} AND json_extract({{ .HistoryDataCol }}, '$.{{ $.DeletedAtCol }}') IS NULL{{ end }}`
 	return sqliteHistoryOne[types.{{ .TypeName }}](ctx, r.q(), {{ $v }}, query, key, sqliteTimeText(ts))
+	{{- end }}
 }
 {{- range .Relationships }}
 {{- if not .IsArray }}
@@ -962,6 +1146,13 @@ WHERE {{ .HistoryOperationCol }} <> 'DELETE'{{ if .HasSoftDelete }} AND json_ext
 // A row whose latest history row at ts is a delete tombstone{{ if $.HasSoftDelete }} or a soft-deleted
 // image{{ end }} is left out.
 func (r *{{ $repo }}) ListAsOfBy{{ toGoName .FieldName }}ID(ctx context.Context, {{ lowerFirst .FieldName }}ID {{ $.UUIDGoType }}, ts time.Time, opts *{{ $.TypeName }}HistoryOptions) ([]types.HistoryRecord[*types.{{ $.TypeName }}], error) {
+	{{- if $.TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	tenantID, hasTenant, err := {{ $v }}.requireTenant(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+	{{- end }}
 	{{- if $.HeldByAccess }}
 	if accessHeld(ctx, {{ printf "%q" $.TypeName }}) {
 		return nil, fmt.Errorf("orm: ListAsOfBy{{ toGoName .FieldName }}ID of {{ $.TypeName }}: the table's rows keep to the operation's caller (D156), and the history of rows by their {{ .FieldName }} is read as the system actor alone so far (D180)")
@@ -970,6 +1161,39 @@ func (r *{{ $repo }}) ListAsOfBy{{ toGoName .FieldName }}ID(ctx context.Context,
 	if opts == nil {
 		opts = &{{ $.TypeName }}HistoryOptions{}
 	}
+	{{- if $.TenantScoped }}
+	tenantClause := ""
+	queryArgs := []any{sqliteTimeText(ts), sqliteUUIDText({{ lowerFirst .FieldName }}ID)}
+	if hasTenant {
+		queryArgs = append(queryArgs, tenantID)
+		tenantClause = fmt.Sprintf({{ $v }}.st.tenantAnd, len(queryArgs))
+	}
+	query := `WITH latest AS (
+  SELECT _version, {{ $.HistoryOperationCol }}, {{ $.HistoryRecordedAtCol }}, {{ $.HistoryDataCol }},
+         ROW_NUMBER() OVER (PARTITION BY {{ $.QuotedPrimaryKey }} ORDER BY {{ $.HistoryRecordedAtCol }} DESC, _version DESC) AS rn
+  FROM {{ $.QuotedHistoryTableName }}
+  WHERE {{ $.HistoryRecordedAtCol }} <= ?1` + tenantClause + `
+)
+SELECT _version, {{ $.HistoryOperationCol }}, {{ $.HistoryRecordedAtCol }}, {{ $.HistoryDataCol }}
+FROM latest
+WHERE rn = 1 AND {{ $.HistoryOperationCol }} <> 'DELETE'{{ if $.HasSoftDelete }} AND json_extract({{ $.HistoryDataCol }}, '$.{{ $.DeletedAtCol }}') IS NULL{{ end }} AND json_extract({{ $.HistoryDataCol }}, '$.{{ .DBColumnName }}') = ?2
+ORDER BY {{ $.HistoryRecordedAtCol }} ASC, _version ASC`
+	{{- if $.FindWithTotal }}
+	limit, queryLimit := historyReadLimit(opts.Limit)
+	query += buildLimitOffsetClauseTyped(queryLimit, opts.Offset)
+	records, err := sqliteHistoryRecords[types.{{ $.TypeName }}](ctx, r.q(), {{ $v }}, query, queryArgs...)
+	if err != nil {
+		return nil, err
+	}
+	if opts.Limit <= 0 && len(records) > limit {
+		return nil, fmt.Errorf("{{ $.TypeName }}.ListAsOfBy{{ toGoName .FieldName }}ID: %w: set Limit and page", ErrDefaultLimitExceeded)
+	}
+	return records, nil
+	{{- else }}
+	query += buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
+	return sqliteHistoryRecords[types.{{ $.TypeName }}](ctx, r.q(), {{ $v }}, query, queryArgs...)
+	{{- end }}
+	{{- else }}
 	query := `WITH latest AS (
   SELECT _version, {{ $.HistoryOperationCol }}, {{ $.HistoryRecordedAtCol }}, {{ $.HistoryDataCol }},
          ROW_NUMBER() OVER (PARTITION BY {{ $.QuotedPrimaryKey }} ORDER BY {{ $.HistoryRecordedAtCol }} DESC, _version DESC) AS rn
@@ -994,6 +1218,7 @@ ORDER BY {{ $.HistoryRecordedAtCol }} ASC, _version ASC`
 	{{- else }}
 	query += buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 	return sqliteHistoryRecords[types.{{ $.TypeName }}](ctx, r.q(), {{ $v }}, query, sqliteTimeText(ts), sqliteUUIDText({{ lowerFirst .FieldName }}ID))
+	{{- end }}
 	{{- end }}
 }
 {{- end }}
@@ -1041,6 +1266,9 @@ func (r *{{ $repo }}) stampCreate(ctx context.Context, input *types.{{ .TypeName
 
 // CreateOne inserts a new {{ .TypeName }} record
 func (r *{{ $repo }}) CreateOne(ctx context.Context, input *{{ .CreateInput }}) (*types.{{ .TypeName }}, error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	{{- end }}
 	if err := r.stampCreate(ctx, input); err != nil {
 		return nil, err
 	}
@@ -1073,6 +1301,9 @@ func (r *{{ $repo }}) CreateOne(ctx context.Context, input *{{ .CreateInput }}) 
 // CreateMany inserts the rows, in order, each a create of the behaviors'
 // core (D103), in one transaction.
 func (r *{{ $repo }}) CreateMany(ctx context.Context, inputs []*{{ .CreateInput }}) ([]*types.{{ .TypeName }}, error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	{{- end }}
 	out := make([]*types.{{ .TypeName }}, 0, len(inputs))
 	if len(inputs) == 0 {
 		return out, nil
@@ -1100,6 +1331,9 @@ func (r *{{ $repo }}) CreateMany(ctx context.Context, inputs []*{{ .CreateInput 
 // columns, since a VALUES list on SQLite takes no DEFAULT, of at most {{ .SQLite.BatchRows }}
 // rows, as many as SQLite binds the parameters of (sqliteTable.insertMany).
 func (r *{{ $repo }}) CreateMany(ctx context.Context, inputs []*{{ .CreateInput }}) ([]*types.{{ .TypeName }}, error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	{{- end }}
 	out := make([]*types.{{ .TypeName }}, 0, len(inputs))
 	if len(inputs) == 0 {
 		return out, nil
@@ -1330,6 +1564,9 @@ func (r *{{ $repo }}) UpdateOneIf{{ .GoField }}(ctx context.Context, id {{ $r.Pr
 {{- if .FenceCAS }}
 
 func (r *{{ $repo }}) updateOneFenced(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update, fenceCol, fenceBump, fenceWhere string, expected any) (*types.{{ .TypeName }}, error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	{{- end }}
 	var args []any
 	sets, _, _, err := r.sets(update, &args)
 	if err != nil {
@@ -1405,6 +1642,9 @@ func (r *{{ $repo }}) updateOneFenced(ctx context.Context, id {{ .PrimaryKeyType
 {{- end }}
 
 func (r *{{ $repo }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update, version *int64) (*types.{{ .TypeName }}, error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	{{- end }}
 	var args []any
 	sets, _, _, err := r.sets(update, &args)
 	if err != nil {
@@ -1476,6 +1716,13 @@ func (r *{{ $repo }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 // UpdateMany sets the members update sets on the live rows filter finds,
 // and answers how many.
 func (r *{{ $repo }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Filter, update *{{ .TypeName }}Update) (int, error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	tenantID, hasTenant, err := {{ $v }}.requireTenant(ctx, false)
+	if err != nil {
+		return 0, err
+	}
+	{{- end }}
 	{{- if .SQLite.HasUpdatableIDLists }}
 	if update != nil {
 		{{- range .SQLite.UpdatableIDLists }}
@@ -1496,7 +1743,16 @@ func (r *{{ $repo }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Fil
 	if len(sets) == 0 {
 		return 0, fmt.Errorf("no fields to update")
 	}
+	{{- if .TenantScoped }}
+	conditions := {{ if $.HeldByAccess }}r.accessConditions(ctx, filter, &args, true){{ else }}filter.sqliteConditions(&args){{ end }}
+	if hasTenant {
+		args = append(args, tenantID)
+		conditions = append([]string{fmt.Sprintf({{ $v }}.st.tenantCondition, len(args))}, conditions...)
+	}
+	where := {{ $v }}.where(conditions, false)
+	{{- else }}
 	where := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, false, true){{ else }}r.where(filter, &args, false){{ end }}
+	{{- end }}
 	n, err := {{ $v }}.exec(ctx, r.q(), fmt.Sprintf({{ $v }}.st.updateMany, strings.Join(sets, ", "), where), args...)
 	if err != nil {
 		return 0, fmt.Errorf("failed to execute update: %w", err)
@@ -1542,6 +1798,9 @@ func (r *{{ $repo }}) DeleteOneIfVersion(ctx context.Context, id {{ .PrimaryKeyT
 {{- end }}
 
 func (r *{{ $repo }}) deleteOne(ctx context.Context, id {{ .PrimaryKeyType }}, version *int64) error {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	{{- end }}
 	by, err := r.deletedBy(ctx)
 	if err != nil {
 		return err
@@ -1570,6 +1829,9 @@ func (r *{{ $repo }}) deleteOne(ctx context.Context, id {{ .PrimaryKeyType }}, v
 // DeleteMany deletes the live rows filter finds{{ if .HasSoftDelete }}, stamping them deleted{{ end }}, and
 // answers how many.
 func (r *{{ $repo }}) DeleteMany(ctx context.Context, filter *{{ .TypeName }}Filter) (int, error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	{{- end }}
 	by, err := r.deletedBy(ctx)
 	if err != nil {
 		return 0, err
@@ -1604,6 +1866,9 @@ func (r *{{ $repo }}) DeleteMany(ctx context.Context, filter *{{ .TypeName }}Fil
 
 // HardDeleteOne removes the row whose key is id, deleted or not.
 func (r *{{ $repo }}) HardDeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) error {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	{{- end }}
 	key, err := {{ $v }}.keyArg(id)
 	if err != nil {
 		return err
@@ -1643,6 +1908,9 @@ func (r *{{ $repo }}) UpsertOne(ctx context.Context, input *{{ .CreateInput }}, 
 
 // UpsertOneResult is UpsertOne, and what it did with its row (D89).
 func (r *{{ $repo }}) UpsertOneResult(ctx context.Context, input *{{ .CreateInput }}, on {{ .TypeName }}UniqueKey, update *{{ .TypeName }}Update, opts *UpsertOptions) (UpsertResult[*types.{{ .TypeName }}], error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	{{- end }}
 	{{- if $.HeldByAccess }}
 	if err := refuseHeldUpsert(ctx, "UpsertOne", {{ printf "%q" .TypeName }}); err != nil {
 		return UpsertResult[*types.{{ .TypeName }}]{}, err
@@ -1703,6 +1971,9 @@ func (r *{{ $repo }}) UpsertOneResult(ctx context.Context, input *{{ .CreateInpu
 // returns ErrNotFound.{{ end }} Two inputs of one batch that hold one key are refused,
 // with Postgres's SQLSTATE 21000, and a key over an expression is refused.
 func (r *{{ $repo }}) UpsertMany(ctx context.Context, inputs []*{{ .CreateInput }}, on {{ .TypeName }}UniqueKey, update {{ .TypeName }}Fields, opts *UpsertOptions) ([]UpsertResult[*types.{{ .TypeName }}], error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	{{- end }}
 	{{- if $.HeldByAccess }}
 	if err := refuseHeldUpsert(ctx, "UpsertMany", {{ printf "%q" .TypeName }}); err != nil {
 		return nil, err
@@ -1801,6 +2072,12 @@ func (r *{{ $repo }}) UpsertMany(ctx context.Context, inputs []*{{ .CreateInput 
 // the evaluated expression key beside each upserted row, and reads unchanged
 // rows by ordinality (D105).
 func (r *{{ $repo }}) upsertManyExpr(ctx context.Context, q sqliteQuerier, records []sqliteRecord, key sqliteUniqueKey, ek {{ $v }}ExprKey, on string, set []int, batch int, onlyIfChanged bool) ([]*sqliteUpserted, error) {
+	{{- if .TenantScoped }}
+	tenantID, hasTenant, err := {{ $v }}.requireTenant(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+	{{- end }}
 	live := ""
 	if {{ $v }}.softDelete {
 		live = {{ $v }}.st.liveCondition
@@ -1841,7 +2118,16 @@ func (r *{{ $repo }}) upsertManyExpr(ctx context.Context, q sqliteQuerier, recor
 			return out, nil
 		}
 		tuples, args := exprTuples(cellList)
+		{{- if .TenantScoped }}
+		exprQuery := fmt.Sprintf(ek.rowsSQL, tuples)
+		if hasTenant {
+			args = append(args, tenantID)
+			exprQuery += " AND " + fmt.Sprintf({{ $v }}.st.tenantCondition, len(args))
+		}
+		rows, err := q.QueryContext(ctx, exprQuery, args...)
+		{{- else }}
 		rows, err := q.QueryContext(ctx, fmt.Sprintf(ek.rowsSQL, tuples), args...)
+		{{- end }}
 		if err != nil {
 			return nil, sqliteFailure(err)
 		}
@@ -1881,6 +2167,12 @@ func (r *{{ $repo }}) upsertManyExpr(ctx context.Context, q sqliteQuerier, recor
 			if err != nil {
 				return nil, err
 			}
+			{{- if .TenantScoped }}
+			if hasTenant {
+				columns = append([]string{ {{- $v }}.st.tenantColumn}, columns...)
+				values = append([]any{tenantID}, values...)
+			}
+			{{- end }}
 			rows[i] = sqliteManyRow{columns: columns, values: values}
 			if kv, ok := extractKeyValues(rows[i]); ok {
 				keyedIdx = append(keyedIdx, i)
@@ -2331,6 +2623,9 @@ func (r *{{ $repo }}) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error
 // CreateOne creates a {{ .TypeName }} row through the behaviors' core (D103), in a
 // transaction, whose uses initialize the fields they own, and reads it back.
 func (r *{{ $repo }}) CreateOne(ctx context.Context, input *{{ .CreateInput }}{{ if .CreateBehaviors }}, opts ...CreateOptions{{ end }}) (*types.{{ .TypeName }}, error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	{{- end }}
 	{{- if .CreateBehaviors }}
 	params, err := {{ lowerFirst .TypeName }}CreateParams(opts)
 	if err != nil {
@@ -2418,6 +2713,9 @@ func (r *{{ $repo }}) UpdateOneIf{{ .GoField }}(ctx context.Context, id {{ $r.Pr
 
 func (r *{{ $repo }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyType }}, update *{{ .TypeName }}Update, fenceCol, fenceReadSQL string, expectedFence int64) (*types.{{ .TypeName }}, error) {
 	{{- end }}
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	{{- end }}
 	if update == nil {
 		update = &{{ .TypeName }}Update{}
 	}
@@ -2438,8 +2736,21 @@ func (r *{{ $repo }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyTy
 			if err != nil {
 				return err
 			}
+			{{- if .TenantScoped }}
+			var current int64
+			fenceArgs := []any{fenceKey}
+			fSQL := fenceReadSQL
+			if tid, hasTenant, tErr := {{ $v }}.requireTenant(ctx, false); tErr != nil {
+				return tErr
+			} else if hasTenant {
+				fenceArgs = append(fenceArgs, tid)
+				fSQL += fmt.Sprintf({{ $v }}.st.tenantAnd, len(fenceArgs))
+			}
+			if err := tx.QueryRowContext(ctx, fSQL, fenceArgs...).Scan(&current); err != nil {
+			{{- else }}
 			var current int64
 			if err := tx.QueryRowContext(ctx, fenceReadSQL, fenceKey).Scan(&current); err != nil {
+			{{- end }}
 				if err == sql.ErrNoRows {
 					return ErrNotFound
 				}
@@ -2492,6 +2803,9 @@ func (r *{{ $repo }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyTy
 // deleted{{ end }}. It returns ErrNotFound when no live row holds id, and any other
 // refusal of the core's as the *rules.Refusal it is.
 func (r *{{ $repo }}) DeleteOne(ctx context.Context, id {{ .PrimaryKeyType }}) error {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	{{- end }}
 	{{- if .HasSoftDelete }}
 	if !HasUserID(ctx) {
 		return ErrNoUserInContext
@@ -2543,6 +2857,9 @@ func (r *{{ $repo }}) UpsertOne(ctx context.Context, input *{{ .CreateInput }}, 
 // unchanged (D89, D104, D116).
 func (r *{{ $repo }}) UpsertOneResult(ctx context.Context, input *{{ .CreateInput }}, on {{ .TypeName }}UniqueKey, update *{{ .TypeName }}Update, opts *UpsertOptions) (UpsertResult[*types.{{ .TypeName }}], error) {
 	var none UpsertResult[*types.{{ .TypeName }}]
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	{{- end }}
 	{{- if $.HeldByAccess }}
 	if err := refuseHeldUpsert(ctx, "UpsertOne", {{ printf "%q" .TypeName }}); err != nil {
 		return none, err
@@ -2582,6 +2899,9 @@ func (r *{{ $repo }}) UpsertOneResult(ctx context.Context, input *{{ .CreateInpu
 // loop inside one SQLite transaction (D89, D104, D116). A refusal or not-found
 // on any input rolls back the entire transaction.
 func (r *{{ $repo }}) UpsertMany(ctx context.Context, inputs []*{{ .CreateInput }}, on {{ .TypeName }}UniqueKey, update {{ .TypeName }}Fields, opts *UpsertOptions) ([]UpsertResult[*types.{{ .TypeName }}], error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	{{- end }}
 	{{- if $.HeldByAccess }}
 	if err := refuseHeldUpsert(ctx, "UpsertMany", {{ printf "%q" .TypeName }}); err != nil {
 		return nil, err
@@ -2672,6 +2992,16 @@ func (r *{{ $repo }}) behaviorUpsertOneTx(ctx context.Context, tx *sql.Tx, input
 	if err != nil {
 		return none, err
 	}
+	{{- if .TenantScoped }}
+	tenantID, hasTenant, err := {{ $v }}.requireTenant(ctx, true)
+	if err != nil {
+		return none, err
+	}
+	if hasTenant {
+		columns = append([]string{ {{- $v }}.st.tenantColumn}, columns...)
+		values = append([]any{tenantID}, values...)
+	}
+	{{- end }}
 	heldRec, err := {{ $v }}.held(ctx, tx, key, columns, values)
 	if err != nil {
 		return none, err
@@ -2708,7 +3038,16 @@ func (r *{{ $repo }}) behaviorUpsertOneTx(ctx context.Context, tx *sql.Tx, input
 			if len(compare) == 0 {
 				return UpsertResult[*types.{{ .TypeName }}]{Row: held, Status: UpsertUnchanged}, nil
 			}
+			{{- if .TenantScoped }}
+			checkQuery := {{ $v }}.st.getOne + " AND " + fmt.Sprintf("(%s) IS DISTINCT FROM (%s)", strings.Join(compare, ", "), strings.Join(next, ", "))
+			if hasTenant {
+				cmpArgs = append(cmpArgs, tenantID)
+				checkQuery += fmt.Sprintf({{ $v }}.st.tenantAnd, len(cmpArgs))
+			}
+			checkQuery += " LIMIT 1"
+			{{- else }}
 			checkQuery := {{ $v }}.st.getOne + " AND " + fmt.Sprintf("(%s) IS DISTINCT FROM (%s)", strings.Join(compare, ", "), strings.Join(next, ", ")) + " LIMIT 1"
+			{{- end }}
 			changedRows, err := {{ $v }}.query(ctx, tx, checkQuery, cmpArgs...)
 			if err != nil {
 				return none, err
@@ -2750,8 +3089,14 @@ type {{ $ops }} struct{ r *{{ $repo }} }
 // repository's does.
 {{- if .Table }}
 func (o {{ $ops }}) {{ .GoName }}(ctx context.Context, params {{ .Params }}) ({{ .ResultReturn }}, error) {
+	{{- if $r.TenantScoped }}
+	ctx = o.r.db.tenantCtx(ctx)
+	{{- end }}
 {{- else }}
 func (o {{ $ops }}) {{ .GoName }}(ctx context.Context, id {{ $r.PrimaryKeyType }}, params {{ .Params }}) ({{ .ResultReturn }}, error) {
+	{{- if $r.TenantScoped }}
+	ctx = o.r.db.tenantCtx(ctx)
+	{{- end }}
 	{{- if $.HeldByAccess }}
 	// The caller's reach first, as the Postgres repository's (D156, D201).
 	if key, err := {{ $v }}.keyArg(id); err != nil {
@@ -2816,6 +3161,9 @@ func (o {{ $ops }}) {{ .GoName }}(ctx context.Context, id {{ $r.PrimaryKeyType }
 // View reads the row id names through the behaviors' core as the caller, as
 // the Postgres repository's does.
 func (o {{ $ops }}) View(ctx context.Context, id {{ $r.PrimaryKeyType }}) (map[string]json.RawMessage, error) {
+	{{- if $r.TenantScoped }}
+	ctx = o.r.db.tenantCtx(ctx)
+	{{- end }}
 	{{- if $.HeldByAccess }}
 	// The caller's reach first, as the Postgres repository's (D156, D201).
 	if key, err := {{ $v }}.keyArg(id); err != nil {

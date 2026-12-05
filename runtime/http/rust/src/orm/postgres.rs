@@ -15,6 +15,7 @@
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use deadpool_postgres::GenericClient;
@@ -38,6 +39,7 @@ use super::{
 use crate::auth::Principal;
 use crate::error::{chain, ApiError};
 use crate::queue::codec::{numeric, param_text, Column as Cell, Text};
+use crate::tenancy::TenantContext;
 use crate::uuid62::{parse_uuid, uuid_to_base62};
 
 // The Postgres clients the repositories run on, for a types crate's `orm`
@@ -181,6 +183,33 @@ pub async fn core_columns<C: GenericClient + Sync>(
     Ok(out)
 }
 
+/// Applies transaction-local Postgres RLS tenant settings (`SET LOCAL`) for
+/// `session` (#923):
+/// - If `session.tenant` is `Some(tc)`: sets `app.tenant_id` to `tc.tenant_id()`.
+/// - Else if `session.system_bypass` is true: sets `app.tenant_bypass` to `'on'`.
+/// - Otherwise: no-op.
+pub async fn apply_tenant_local<C: GenericClient + Sync>(
+    client: &C,
+    session: &Session<'_>,
+) -> Result<(), Error> {
+    if let Some(tc) = &session.tenant {
+        let sql = "SELECT set_config('app.tenant_id', $1, true)";
+        session.traced(sql);
+        client
+            .execute(sql, &[&tc.tenant_id()])
+            .await
+            .map_err(|err| failure(sql, &err))?;
+    } else if session.system_bypass {
+        let sql = "SELECT set_config('app.tenant_bypass', 'on', true)";
+        session.traced(sql);
+        client
+            .execute(sql, &[])
+            .await
+            .map_err(|err| failure(sql, &err))?;
+    }
+    Ok(())
+}
+
 /// The repositories of a database on a Postgres client, acting as a user
 /// or as no one.
 pub struct Repositories<'a, C> {
@@ -218,11 +247,20 @@ impl<'a, C: GenericClient + Sync> Repositories<'a, C> {
     }
 
     /// The repositories acting as the database's system actor (D87),
-    /// which reads every row (D156).
+    /// which reads every row (D156) and enables `app.tenant_bypass` (#923).
     #[must_use]
     pub fn as_system(mut self) -> Self {
         self.session.user = Some(self.definition.system_actor_id().to_owned());
         self.session.access = None;
+        self.session.system_bypass = true;
+        self
+    }
+
+    /// Scopes the repositories to `tenant` for `@tenantScoped` tables and
+    /// Postgres `SET LOCAL app.tenant_id` (#923).
+    #[must_use]
+    pub fn with_tenant(mut self, tenant: TenantContext) -> Self {
+        self.session.tenant = Some(tenant);
         self
     }
 
@@ -299,6 +337,8 @@ impl<'a, C: GenericClient + Sync> Repositories<'a, C> {
             client: PostgresClient {
                 client: self.client,
                 rules: self.rules,
+                session: &self.session,
+                tenant_local_applied: AtomicBool::new(false),
             },
             plan: Plan::new(self.definition, table, &self.session)?,
             table,
@@ -366,6 +406,7 @@ pub struct Tables {
     definition: fn() -> Result<&'static Definition, Error>,
     keys: Option<Arc<dyn FieldKeys>>,
     rules: Option<Arc<PoolRules>>,
+    tenant: Option<TenantContext>,
 }
 
 impl Tables {
@@ -380,7 +421,16 @@ impl Tables {
             definition,
             keys: None,
             rules: None,
+            tenant: None,
         }
+    }
+
+    /// Returns a clone of these tables scoped to `tenant` (#923).
+    #[must_use]
+    pub fn in_tenant(&self, tenant: TenantContext) -> Self {
+        let mut cloned = self.clone();
+        cloned.tenant = Some(tenant);
+        cloned
     }
 
     /// The tables with the keys of the database's `Encrypted<T>` fields.
@@ -421,6 +471,19 @@ impl Tables {
     }
 
     /// Runs `operation` for `principal` in one transaction of the pool,
+    /// scoped to `tenant` (#923).
+    pub async fn serve_in_tenant(
+        &self,
+        operation: &TableOperation,
+        principal: Option<Principal>,
+        tenant: TenantContext,
+        mut request: TableRequest,
+    ) -> Result<TableOutcome, ApiError> {
+        request.tenant = Some(tenant);
+        self.serve(operation, principal, request).await
+    }
+
+    /// Runs `operation` for `principal` in one transaction of the pool,
     /// which commits when the operation answers and rolls back when it
     /// refuses.
     pub async fn serve(
@@ -430,13 +493,15 @@ impl Tables {
         request: TableRequest,
     ) -> Result<TableOutcome, ApiError> {
         let unreachable = |err: &dyn std::error::Error| {
-            ApiError::service_unavailable(format!("the database is unreachable: {err}"))
+            tracing::error!(error = %err, "database unreachable");
+            ApiError::service_unavailable("The database is temporarily unavailable")
         };
         let mut client = self.pool.get().await.map_err(|err| unreachable(&err))?;
         let transaction = client
             .transaction()
             .await
             .map_err(|err| unreachable(&err))?;
+        let active_tenant = request.tenant.clone().or_else(|| self.tenant.clone());
         let outcome = {
             // The route's caller acts, and runs a behavior's command with
             // the permissions it holds, as the TypeScript server's table
@@ -450,20 +515,24 @@ impl Tables {
                     request.service_caller.as_ref(),
                 ))
                 .with_access(AccessCaller::of(principal.as_ref()));
+            if let Some(tenant) = active_tenant {
+                repositories = repositories.with_tenant(tenant);
+            }
             if let Some(keys) = self.keys.as_deref() {
                 repositories = repositories.with_keys(keys);
             }
             if let Some(rules) = self.rules.as_deref() {
                 repositories = repositories.with_rules(rules);
             }
+            apply_tenant_local(&transaction, repositories.session()).await?;
             repositories
                 .table_operation(operation, principal.as_ref(), &request)
                 .await?
         };
-        transaction
-            .commit()
-            .await
-            .map_err(|err| ApiError::internal(format!("commit: {}", chain(&err))))?;
+        transaction.commit().await.map_err(|err| {
+            tracing::error!(error = %chain(&err), "transaction commit failed");
+            ApiError::internal("An unexpected error occurred")
+        })?;
         Ok(outcome)
     }
 }
@@ -1076,9 +1145,21 @@ where
 struct PostgresClient<'a, C> {
     client: &'a C,
     rules: Option<&'a dyn Rules<C>>,
+    session: &'a Session<'a>,
+    tenant_local_applied: AtomicBool,
 }
 
 impl<C: GenericClient + Sync> PostgresClient<'_, C> {
+    async fn ensure_tenant_local(&self, table: &Table) -> Result<(), Error> {
+        if !table.tenant_scoped {
+            return Ok(());
+        }
+        if self.tenant_local_applied.swap(true, Ordering::Relaxed) {
+            return Ok(());
+        }
+        apply_tenant_local(self.client, self.session).await
+    }
+
     fn rules(&self, table: &str) -> Result<&dyn Rules<C>, Error> {
         self.rules.ok_or_else(|| {
             Error::Definition(format!(
@@ -1090,6 +1171,7 @@ impl<C: GenericClient + Sync> PostgresClient<'_, C> {
     /// Prepares the statement, once a connection, binds each value as the
     /// text of the type Postgres gave its parameter, and runs `run`.
     async fn bound(&self, table: &Table, statement: &Statement) -> Result<Vec<Row>, Error> {
+        self.ensure_tenant_local(table).await?;
         let context = || format!("{}: {}", table.name, statement.sql);
         let prepared = self
             .client
@@ -1180,6 +1262,7 @@ impl<C: GenericClient + Sync> Client for PostgresClient<'_, C> {
     }
 
     async fn execute(&self, table: &Table, statement: &Statement) -> Result<u64, Error> {
+        self.ensure_tenant_local(table).await?;
         let context = || format!("{}: {}", table.name, statement.sql);
         let prepared = self
             .client
@@ -1215,24 +1298,28 @@ impl<C: GenericClient + Sync> Client for PostgresClient<'_, C> {
     }
 
     async fn core_create(&self, create: CoreCreate<'_>) -> Result<String, Error> {
+        self.ensure_tenant_local(create.table).await?;
         self.rules(&create.table.name)?
             .create(self.client, create)
             .await
     }
 
     async fn core_update(&self, update: CoreUpdate<'_>) -> Result<(), Error> {
+        self.ensure_tenant_local(update.table).await?;
         self.rules(&update.table.name)?
             .update(self.client, update)
             .await
     }
 
     async fn core_delete(&self, delete: CoreDelete<'_>) -> Result<(), Error> {
+        self.ensure_tenant_local(delete.table).await?;
         self.rules(&delete.table.name)?
             .delete(self.client, delete)
             .await
     }
 
     async fn core_operation(&self, operation: CoreOperation<'_>) -> Result<Value, Error> {
+        self.ensure_tenant_local(operation.table).await?;
         self.rules(&operation.table.name)?
             .operation(self.client, operation)
             .await
@@ -1242,16 +1329,19 @@ impl<C: GenericClient + Sync> Client for PostgresClient<'_, C> {
         &self,
         operation: CoreTableOperation<'_>,
     ) -> Result<Value, Error> {
+        self.ensure_tenant_local(operation.table).await?;
         self.rules(&operation.table.name)?
             .table_operation(self.client, operation)
             .await
     }
 
     async fn core_read(&self, read: CoreRead<'_>) -> Result<Value, Error> {
+        self.ensure_tenant_local(read.table).await?;
         self.rules(&read.table.name)?.read(self.client, read).await
     }
 
     async fn core_deadline(&self, deadline: CoreDeadline<'_>) -> Result<DeadlineRun, Error> {
+        self.ensure_tenant_local(deadline.table).await?;
         self.rules(&deadline.table.name)?
             .deadline(self.client, deadline)
             .await
@@ -1324,6 +1414,9 @@ fn cell(row: &Row, i: usize, column: &Column) -> Result<Value, String> {
 /// a row, or the database's failure.
 pub fn failure(context: &str, err: &tokio_postgres::Error) -> Error {
     if let Some(refused) = err.as_db_error() {
+        if *refused.code() == SqlState::INSUFFICIENT_PRIVILEGE {
+            return Error::AccessRefused("Access denied".to_owned());
+        }
         let kind = match *refused.code() {
             SqlState::UNIQUE_VIOLATION => Some(ConstraintKind::Unique),
             SqlState::FOREIGN_KEY_VIOLATION => Some(ConstraintKind::ForeignKey),

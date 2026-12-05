@@ -197,6 +197,13 @@ func (a *RustAPI) WiredHandlersLet() string {
 // WiredRoutesLet is a server's statement that builds the parts' routes,
 // whose callers the API's Implementations establish.
 func (a *RustAPI) WiredRoutesLet() string {
+	if a.HasTenancy {
+		return rustLetChain(
+			a.Wiring.Routes,
+			a.Wiring.Wired+".routes(&"+a.Implementations+")",
+			"layer(tenancy::tenant_layer("+a.Implementations+".tenancy.clone()))",
+		)
+	}
 	return rustLet(a.Wiring.Routes, a.Wiring.Wired+".routes(&"+a.Implementations+")")
 }
 

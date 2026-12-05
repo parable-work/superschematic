@@ -55,6 +55,8 @@ pub struct ReferencesHolder {
     #[serde(default)]
     pub tables: Option<Vec<String>>,
     pub max_per_row: u64,
+    #[serde(default)]
+    pub tenant_scoped: bool,
 }
 
 /// A table a reference may point at: its table and key column, whether
@@ -113,6 +115,8 @@ pub struct AttachmentsHolder {
     #[serde(default)]
     pub media_types: Option<Vec<String>>,
     pub released: String,
+    #[serde(default)]
+    pub tenant_scoped: bool,
 }
 
 /// The attachments of a database, by holder type (D154).

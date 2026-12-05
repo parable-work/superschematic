@@ -5,7 +5,7 @@
 // and as a stream of server-sent events, the tools MCP lists and calls,
 // a prefix, a body over the limit and a request with no caller.
 import { expect, test } from 'bun:test';
-import { Dev, devCallers, RefusalError, type Caller, type DevOptions, type McpToolSet } from '../dist/index.js';
+import { Dev, MemoryStore, devCallers, RefusalError, type Caller, type DevOptions, type McpToolSet } from '../dist/index.js';
 import { handler, sqlite } from './support.ts';
 
 const BASE = 'http://dev.test/namespaces/default';
@@ -108,7 +108,7 @@ test("a row is written, read, listed and deleted over the engine's paths", async
   expect((await call(host, alice, 'GET', '/schemas/Task/describe')).json.data.mode).toBe('development');
 });
 
-test('a request with no caller is 401, the policy answers 403, and another namespace is 404', async () => {
+test('a request with no caller is 401, the policy answers 403, another valid namespace routes, and an invalid namespace is 400', async () => {
   const host = dev({ policy: 'permission' });
   const unauthorized = await call(host, undefined, 'GET', '/schemas');
   expect(unauthorized.status).toBe(401);
@@ -118,7 +118,10 @@ test('a request with no caller is 401, the policy answers 403, and another names
   expect(refused.status).toBe(403);
   expect(refused.json.detail).toBe('reader may not define Task in namespace default');
   const other = await host.http(new Request('http://dev.test/namespaces/east/schemas', { headers: as(reader) }));
-  expect(other.status).toBe(404);
+  expect(other.status).toBe(200);
+  expect(((await other.json()) as { data: unknown }).data).toEqual([]);
+  const invalid = await host.http(new Request('http://dev.test/namespaces/bad%20ns/schemas', { headers: as(reader) }));
+  expect(invalid.status).toBe(400);
   // A fallback caller stands in for a request that names none.
   const fallback = new Dev(handler, sqlite(), { authenticate: devCallers({ subject: 'developer' }) });
   expect((await call(fallback, undefined, 'GET', '/schemas')).status).toBe(200);
@@ -363,4 +366,113 @@ test('Acting-For propagates to access policy and cross-type behavior reads enfor
   const blockedRead = await call(policyHost, bob, 'POST', '/schemas/Item/instances/i1/operations/listBlockers', [JSON_TYPE, {}]);
   expect(blockedRead.status).toBe(403);
   expect(String(blockedRead.json.detail)).toContain('Blocker');
+});
+
+test('multi-namespace isolation holds across SqliteStore and MemoryStore with namespace-scoped policy', async () => {
+  expect(handler.layout().namespace).toBe('default');
+  expect(handler.layout('tenant-a').namespace).toBe('tenant-a');
+
+  const note = {
+    name: 'Note',
+    fields: [{ name: 'body', typeRef: { name: 'string' }, required: true }],
+  };
+  const policy: DevOptions['policy'] = {
+    rules: [
+      { subject: 'superadmin', allow: true },
+      { subject: 'admin-a', namespace: 'tenant-a', allow: true },
+      { subject: 'admin-b', namespace: 'tenant-b', allow: true },
+    ],
+  };
+  const superadmin: Caller = { subject: 'superadmin' };
+  const adminA: Caller = { subject: 'admin-a' };
+  const adminB: Caller = { subject: 'admin-b' };
+
+  async function callIn(host: Dev, namespace: string, caller: Caller, method: string, path: string, body?: [string, unknown]) {
+    const init: RequestInit = { method, headers: { ...as(caller), ...(body === undefined ? {} : { 'content-type': body[0] }) } };
+    if (body !== undefined) init.body = JSON.stringify(body[1]);
+    const response = await host.http(new Request(`http://dev.test/namespaces/${namespace}${path}`, init));
+    const text = await response.text();
+    return { status: response.status, headers: response.headers, json: text === '' ? null : (JSON.parse(text) as any) };
+  }
+
+  for (const store of [sqlite(), new MemoryStore()]) {
+    const host = new Dev(handler, store, { clock: () => 1_767_225_600_000, policy });
+
+    // Invalid namespaces are rejected cleanly with 400.
+    for (const bad of ['a..b', 'bad%20ns', 'a%2Fb']) {
+      const resp = await callIn(host, bad, superadmin, 'GET', '/schemas');
+      expect(resp.status).toBe(400);
+      expect(resp.json.code).toBe('bad_request');
+    }
+
+    // Policy enforces namespace scope and cites actual namespace in refusals.
+    const denied = await callIn(host, 'tenant-b', adminA, 'POST', '/schemas', [JSON_TYPE, task]);
+    expect(denied.status).toBe(403);
+    expect(String(denied.json.detail)).toContain('tenant-b');
+
+    // Publish Task in default and tenant-a; publish Task and Note in tenant-b.
+    expect((await callIn(host, 'default', superadmin, 'POST', '/schemas', [JSON_TYPE, task])).status).toBe(200);
+    expect((await callIn(host, 'default', superadmin, 'POST', '/schemas/Task/publish')).status).toBe(200);
+    expect((await callIn(host, 'tenant-a', adminA, 'POST', '/schemas', [JSON_TYPE, task])).status).toBe(200);
+    expect((await callIn(host, 'tenant-a', adminA, 'POST', '/schemas/Task/publish')).status).toBe(200);
+    expect((await callIn(host, 'tenant-b', adminB, 'POST', '/schemas', [JSON_TYPE, task])).status).toBe(200);
+    expect((await callIn(host, 'tenant-b', adminB, 'POST', '/schemas/Task/publish')).status).toBe(200);
+    expect((await callIn(host, 'tenant-b', adminB, 'POST', '/schemas', [JSON_TYPE, note])).status).toBe(200);
+    expect((await callIn(host, 'tenant-b', adminB, 'POST', '/schemas/Note/publish')).status).toBe(200);
+
+    // Schema listing and GET /schemas/{type} cite the actual namespace.
+    expect((await callIn(host, 'tenant-a', adminA, 'GET', '/schemas')).json.data).toEqual([
+      { namespace: 'tenant-a', name: 'Task', liveVersion: 1 },
+    ]);
+    expect((await callIn(host, 'tenant-a', adminA, 'GET', '/schemas/Task')).json.data.namespace).toBe('tenant-a');
+    expect((await callIn(host, 'tenant-b', adminB, 'GET', '/schemas')).json.data).toEqual([
+      { namespace: 'tenant-b', name: 'Note', liveVersion: 1 },
+      { namespace: 'tenant-b', name: 'Task', liveVersion: 1 },
+    ]);
+
+    // Write same row id "shared1" in default, tenant-a, and tenant-b without collision.
+    const cDef = await callIn(host, 'default', superadmin, 'POST', '/schemas/Task/instances', [JSON_TYPE, { id: 'shared1', data: { title: 'Default row' } }]);
+    expect(cDef.status).toBe(201);
+    expect(cDef.headers.get('location')).toBe('/namespaces/default/schemas/Task/instances/shared1');
+
+    const cA = await callIn(host, 'tenant-a', adminA, 'POST', '/schemas/Task/instances', [JSON_TYPE, { id: 'shared1', data: { title: 'Alpha row' } }]);
+    expect(cA.status).toBe(201);
+    expect(cA.headers.get('location')).toBe('/namespaces/tenant-a/schemas/Task/instances/shared1');
+
+    const cB = await callIn(host, 'tenant-b', adminB, 'POST', '/schemas/Task/instances', [JSON_TYPE, { id: 'shared1', data: { title: 'Beta row' } }]);
+    expect(cB.status).toBe(201);
+    expect(cB.headers.get('location')).toBe('/namespaces/tenant-b/schemas/Task/instances/shared1');
+
+    expect((await callIn(host, 'default', superadmin, 'GET', '/schemas/Task/instances/shared1')).json.data.title).toBe('Default row');
+    expect((await callIn(host, 'tenant-a', adminA, 'GET', '/schemas/Task/instances/shared1')).json.data.title).toBe('Alpha row');
+    expect((await callIn(host, 'tenant-b', adminB, 'GET', '/schemas/Task/instances/shared1')).json.data.title).toBe('Beta row');
+    expect((await callIn(host, 'tenant-a', adminA, 'GET', '/schemas/Note/instances')).status).toBe(404);
+
+    // Events are strictly isolated per namespace.
+    store.setNamespace('tenant-a');
+    store.begin();
+    expect(store.apply({ writes: [{ write: 'event', type: 'Task', id: 'shared1', useId: 'Schedules', kind: 'run', at: 1_767_225_600_000, payload: { who: 'a' } }] })).toBe(true);
+    store.commit();
+    store.setNamespace('tenant-b');
+    store.begin();
+    expect(store.apply({ writes: [{ write: 'event', type: 'Task', id: 'shared1', useId: 'Schedules', kind: 'run', at: 1_767_225_600_001, payload: { who: 'b' } }] })).toBe(true);
+    store.commit();
+
+    const evA = await callIn(host, 'tenant-a', adminA, 'GET', '/events');
+    expect(evA.status).toBe(200);
+    expect(evA.json.data.events).toHaveLength(1);
+    expect(evA.json.data.events[0]).toMatchObject({ namespace: 'tenant-a', payload: { who: 'a' } });
+
+    const evB = await callIn(host, 'tenant-b', adminB, 'GET', '/events');
+    expect(evB.status).toBe(200);
+    expect(evB.json.data.events).toHaveLength(1);
+    expect(evB.json.data.events[0]).toMatchObject({ namespace: 'tenant-b', payload: { who: 'b' } });
+
+    // Tools are isolated per namespace.
+    const namesA = host.tools(adminA, 'tenant-a').map(t => t.tool.name);
+    const namesB = host.tools(adminB, 'tenant-b').map(t => t.tool.name);
+    expect(namesA).toContain('task_create');
+    expect(namesA).not.toContain('note_create');
+    expect(namesB).toContain('note_create');
+  }
 });

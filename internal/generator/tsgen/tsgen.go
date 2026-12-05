@@ -501,6 +501,10 @@ type Options struct {
 
 	// Clock stamps the generated output.
 	Clock codegen.Clock
+
+	// ConformanceTrace arms ORM conformance metadata such as @stateMachine
+	// field names in TableDefinition (#928).
+	ConformanceTrace bool
 }
 
 // Generate generates TypeScript types from a v2 IR schema.

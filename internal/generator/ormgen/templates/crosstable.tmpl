@@ -13,6 +13,9 @@ import (
 
 	"{{ .Naming.SchemaRuntimeGoModule }}/access"
 	"{{ .Naming.SchemaRuntimeGoModule }}/crosstable"
+{{- if .HasTenancy }}
+	"{{ .Naming.HTTPRuntimeGoModule }}/tenancy"
+{{- end }}
 {{- if .HasEncryptedFields }}
 	"{{ .Naming.SchemaRuntimeGoModule }}/fieldcrypt"
 {{- end }}
@@ -74,6 +77,13 @@ type crossTablesHost struct {
 }
 
 func (h crossTablesHost) Query(ctx context.Context, sql string, args ...any) ([]crosstable.Row, error) {
+{{- if .HasTenancy }}
+	if h.tx == nil {
+		return inTransaction(ctx, h.db, nil, func(tx pgx.Tx) ([]crosstable.Row, error) {
+			return crossTablesHost{db: h.db, tx: tx}.Query(h.db.tenantCtx(ctx), sql, args...)
+		})
+	}
+{{- end }}
 	var rows pgx.Rows
 	var err error
 	if h.tx != nil {
@@ -102,6 +112,14 @@ func (h crossTablesHost) Query(ctx context.Context, sql string, args ...any) ([]
 }
 
 func (h crossTablesHost) Exec(ctx context.Context, sql string, args ...any) (int64, error) {
+{{- if .HasTenancy }}
+	if h.tx == nil {
+		return inTransaction(ctx, h.db, nil, func(tx pgx.Tx) (int64, error) {
+			tag, err := tx.Exec(h.db.tenantCtx(ctx), sql, args...)
+			return tag.RowsAffected(), err
+		})
+	}
+{{- end }}
 	if h.tx != nil {
 		tag, err := h.tx.Exec(ctx, sql, args...)
 		return tag.RowsAffected(), err
@@ -114,7 +132,15 @@ func (h crossTablesHost) Transaction(ctx context.Context, fn func(crosstable.Hos
 	if h.tx != nil {
 		return fn(h)
 	}
+{{- if .HasTenancy }}
+	ctx = h.db.tenantCtx(ctx)
+{{- end }}
 	return pgx.BeginFunc(ctx, h.db.pool, func(tx pgx.Tx) error {
+{{- if .HasTenancy }}
+		if err := applyTxTenant(ctx, tx); err != nil {
+			return err
+		}
+{{- end }}
 		return fn(crossTablesHost{db: h.db, tx: tx})
 	})
 }
@@ -142,6 +168,20 @@ func (h crossTablesHost) Conditions(ctx context.Context, typeName string, args *
 func (h crossTablesHost) Definitions() *crosstable.Definitions {
 	return crossTables
 }
+{{- if .HasTenancy }}
+
+func (h crossTablesHost) TenantID(ctx context.Context) (string, bool) {
+	ctx = h.db.tenantCtx(ctx)
+	if tc, ok := tenancy.FromContext(ctx); ok {
+		return tc.TenantID(), true
+	}
+	return "", false
+}
+
+func (h crossTablesHost) IsSystemBypass(ctx context.Context) bool {
+	return tenancy.IsSystemBypass(ctx)
+}
+{{- end }}
 {{- if .HasEncryptedFields }}
 
 // FieldKeys are the keys of the database's Encrypted<T> fields
@@ -443,6 +483,20 @@ func (h sqliteCrossTablesHost) Conditions(ctx context.Context, typeName string, 
 func (h sqliteCrossTablesHost) Definitions() *crosstable.Definitions {
 	return sqliteCrossTables
 }
+{{- if .HasTenancy }}
+
+func (h sqliteCrossTablesHost) TenantID(ctx context.Context) (string, bool) {
+	ctx = h.db.tenantCtx(ctx)
+	if tc, ok := tenancy.FromContext(ctx); ok {
+		return tc.TenantID(), true
+	}
+	return "", false
+}
+
+func (sqliteCrossTablesHost) IsSystemBypass(ctx context.Context) bool {
+	return tenancy.IsSystemBypass(ctx)
+}
+{{- end }}
 
 func (h sqliteCrossTablesHost) Grants() crosstable.Grants {
 {{- if and .Access .Access.Grants }}

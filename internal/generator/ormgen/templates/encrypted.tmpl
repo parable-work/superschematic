@@ -236,6 +236,17 @@ func (r *{{ .Name }}) open(row *types.{{ .TypeName }}) error {
 // before the old one leaves it. A row a write changes between the read and
 // the reseal keeps the write's envelope (D85).
 func (r *{{ .Name }}) Reencrypt(ctx context.Context, batch int) (int, error) {
+	{{- if .TenantScoped }}
+	ctx, _, _, tenantErr := r.requireTenant(ctx, false)
+	if tenantErr != nil {
+		return 0, tenantErr
+	}
+	if r.tx == nil {
+		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) (int, error) {
+			return (&{{ .Name }}{tx: tx, txDB: r.database()}).Reencrypt(ctx, batch)
+		})
+	}
+	{{- end }}
 	keys := r.keyring()
 	if keys == nil {
 		return 0, &fieldcrypt.Error{Table: {{ printf "%q" .TypeName }}, Field: {{ printf "%q" (index .EncryptedFields 0).Name }}, Err: fieldcrypt.ErrNoKeys}

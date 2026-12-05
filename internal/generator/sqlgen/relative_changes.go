@@ -66,6 +66,11 @@ type TargetChangeTrigger struct {
 	// row hears nothing.
 	HearerLive string
 
+	// TenantScoped is set when the recurring table and its change queue carry
+	// tenant_id; SameTenant is set when target and hearer are both @tenantScoped.
+	TenantScoped bool
+	SameTenant   bool
+
 	// image is the recurring row's image, built as its change trigger's.
 	image ChangeTrigger
 }
@@ -152,6 +157,8 @@ func buildTargetChangeTriggers(tableTypes []*ir.TypeDef, tables []Table, changes
 					HearerKey:    sqlutil.Unquote(hearer.PrimaryKey),
 					Live:         behaviorlayout.LiveColumn(schema, targetDef),
 					HearerLive:   change.Live,
+					TenantScoped: change.TenantScoped,
+					SameTenant:   target.TenantScoped && hearer.TenantScoped,
 					image:        change,
 				}
 				for _, name := range []string{t.FunctionName, t.TriggerName} {
@@ -219,6 +226,9 @@ func (t TargetChangeTrigger) moved(distinct string, quote func(string) string) s
 // target row.
 func (t TargetChangeTrigger) where(quote func(string) string) string {
 	out := hearerRow + "." + quote(t.Via) + " = NEW." + quote(t.TargetKey)
+	if t.SameTenant {
+		out = hearerRow + "." + quote(ir.TenantIDColumn) + " = NEW." + quote(ir.TenantIDColumn) + " AND " + out
+	}
 	if t.HearerLive != "" {
 		out += " AND " + hearerRow + "." + quote(t.HearerLive) + " IS NULL"
 	}
@@ -247,7 +257,11 @@ func (t TargetChangeTrigger) FunctionSQL() string {
 	fmt.Fprintf(&b, "  -- Writes a message of %s for each row of %s whose relation\n  -- names the row of %s whose date its relative recurrence reads,\n  -- when that date moves, whoever writes it (#626).\n", t.Queue, t.Hearer, t.Table)
 	fmt.Fprintf(&b, "  IF NOT (%s) THEN\n    RETURN NULL;\n  END IF;\n", t.moved("IS DISTINCT FROM", pgQuote))
 	image := t.image.pgImage(hearerRow)
-	fmt.Fprintf(&b, "  INSERT INTO %s (%s)\n  SELECT %s.%s, '%s', %s, %s, %s, %s, %s\n  FROM %s %s\n  WHERE %s;\n", pgQuote(t.QueueTable), changeColumns(pgQuote, true), hearerRow, pgQuote(t.HearerKey), ir.EnqueueOnUpdate, pgAt, image, image, pgWritten, pgWritten, pgQuote(t.Hearer), hearerRow, t.where(pgQuote))
+	tenantSel := ""
+	if t.TenantScoped {
+		tenantSel = hearerRow + "." + pgQuote(ir.TenantIDColumn) + ", "
+	}
+	fmt.Fprintf(&b, "  INSERT INTO %s (%s)\n  SELECT %s%s.%s, '%s', %s, %s, %s, %s, %s\n  FROM %s %s\n  WHERE %s;\n", pgQuote(t.QueueTable), changeColumns(pgQuote, true, t.TenantScoped), tenantSel, hearerRow, pgQuote(t.HearerKey), ir.EnqueueOnUpdate, pgAt, image, image, pgWritten, pgWritten, pgQuote(t.Hearer), hearerRow, t.where(pgQuote))
 	b.WriteString("  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT")
 	return b.String()
 }
@@ -259,8 +273,12 @@ func (t TargetChangeTrigger) FunctionSQL() string {
 // as the SQLite dialect does.
 func (t TargetChangeTrigger) SQLiteTrigger(quote func(string) string) SQLiteTrigger {
 	image := t.image.sqliteImage(hearerRow, quote)
+	tenantSel := ""
+	if t.TenantScoped {
+		tenantSel = hearerRow + "." + quote(ir.TenantIDColumn) + ", "
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "CREATE TRIGGER %s AFTER UPDATE ON %s FOR EACH ROW\nWHEN %s\n", quote(t.TriggerName), quote(t.Table), t.moved("IS NOT", quote))
-	fmt.Fprintf(&b, "BEGIN\n  INSERT INTO %s (%s)\n  SELECT %s.%s, '%s', %s, %s, %s\n  FROM %s %s\n  WHERE %s;\nEND", quote(t.QueueTable), changeColumns(quote, false), hearerRow, quote(t.HearerKey), ir.EnqueueOnUpdate, sqliteAt, image, image, quote(t.Hearer), hearerRow, t.where(quote))
+	fmt.Fprintf(&b, "BEGIN\n  INSERT INTO %s (%s)\n  SELECT %s%s.%s, '%s', %s, %s, %s\n  FROM %s %s\n  WHERE %s;\nEND", quote(t.QueueTable), changeColumns(quote, false, t.TenantScoped), tenantSel, hearerRow, quote(t.HearerKey), ir.EnqueueOnUpdate, sqliteAt, image, image, quote(t.Hearer), hearerRow, t.where(quote))
 	return SQLiteTrigger{Name: t.TriggerName, Table: t.Table, Definition: b.String()}
 }

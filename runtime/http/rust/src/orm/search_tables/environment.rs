@@ -1230,7 +1230,8 @@ mod pg {
         let request = environment_request_of(&parts)?;
         let definition = routes.index.definition()?;
         let client = routes.index.pool().get().await.map_err(|err| {
-            ApiError::service_unavailable(format!("the database is unreachable: {err}"))
+            tracing::error!(error = %err, "Database unreachable");
+            ApiError::service_unavailable("The database is temporarily unavailable")
         })?;
         let index = EnvironmentIndex::new(&client, definition);
         let result = search_environment(

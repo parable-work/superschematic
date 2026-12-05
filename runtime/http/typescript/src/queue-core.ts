@@ -113,6 +113,8 @@ export interface QueueDefinition<M, Enqueue = M> {
   readonly statements: QueueStatements;
   /** Its statements on SQLite, for a database whose DB service lists the sqlite dialect. */
   readonly sqliteStatements?: QueueStatements;
+  /** Whether the queue is tenant-scoped and stamps/restores tenant_id on messages (#923). */
+  readonly tenantScoped?: boolean;
   /** The type of the queue's messages, which no definition sets. */
   readonly message?: M;
   /** The type an enqueue accepts, which no definition sets. */
@@ -131,12 +133,13 @@ export class ClaimLostError extends Error {
   }
 }
 
-/** A claimed message: its ID, the token of the claim, which attempt this is, from 1, optional W3C traceparent, and the message. */
+/** A claimed message: its ID, the token of the claim, which attempt this is, from 1, optional W3C traceparent, optional tenantId, and the message. */
 export interface QueueClaim<M> {
   readonly id: string;
   readonly token: string;
   readonly attempt: number;
   readonly traceparent?: string;
+  readonly tenantId?: string;
   readonly message: M;
 }
 

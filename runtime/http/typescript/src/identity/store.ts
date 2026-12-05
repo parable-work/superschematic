@@ -365,4 +365,13 @@ export interface IdentityStore {
   approveRoleProposal?(id: string, reviewerId: string, at: Date): Promise<StoredRoleProposal>;
   /** Atomically verifies pending status and marks denied (#625). */
   denyRoleProposal?(id: string, reviewerId: string, at: Date): Promise<StoredRoleProposal>;
+
+  /** Whether the descriptor declares a @tenantMembers table (#923). */
+  hasTenantMembers?(): boolean;
+  /** Whether userId holds an active, non-revoked membership row in tenantId (#923). */
+  isTenantMember?(tenantId: string, userId: string): Promise<boolean>;
+  /** Resolves a normalized request Host to a tenant key using the descriptor's @tenant table (#923). */
+  resolveTenantByHost?(host: string): Promise<string | null>;
+  /** Resolves a tenant key directly against the descriptor's @tenant table (#923). */
+  resolveTenantByKey?(key: string): Promise<string | null>;
 }

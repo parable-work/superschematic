@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // References' and attachments' triggers on SQLite (D182), which has no
@@ -33,18 +34,27 @@ import (
 // identifier as the SQLite dialect does.
 func (c ReferencesClear) SQLiteTrigger(quote func(string) string) SQLiteTrigger {
 	q := func(s string) string { return quote(sqlutil.Unquote(s)) }
+	tenantCol := quote(ir.TenantIDColumn)
 	var b strings.Builder
 	fmt.Fprintf(&b, "CREATE TRIGGER %s AFTER DELETE ON %s FOR EACH ROW\nBEGIN\n", quote(c.TriggerName), quote(c.Table))
 	fmt.Fprintf(&b, "  -- The references to the row of %s deleted (D154, D182), cleared,\n  -- and the row that held each told on its cleared queue.\n", c.Origin)
 	for _, h := range c.Holders {
 		where := fmt.Sprintf("%s = %s AND %s = CAST(OLD.%s AS TEXT)", q(h.TargetTable), sqlutil.QuoteLiteral(c.Origin), q(h.TargetKey), q(c.Key))
+		if c.TenantScoped && h.TenantScoped {
+			where = fmt.Sprintf("%s = OLD.%s AND %s", tenantCol, tenantCol, where)
+		}
 		if h.Queue != "" {
-			columns := make([]string, len(h.Columns))
-			for i, column := range h.Columns {
-				columns[i] = q(column)
+			columns := make([]string, 0, len(h.Columns)+1)
+			selectPrefix := ""
+			if h.TenantScoped && h.QueueTenantScoped {
+				columns = append(columns, tenantCol)
+				selectPrefix = tenantCol + ", "
 			}
-			fmt.Fprintf(&b, "  INSERT INTO %s (%s)\n    SELECT %s, CAST(%s AS TEXT), %s, %s, %s FROM %s WHERE %s;\n",
-				q(h.Queue), strings.Join(columns, ", "), sqlutil.QuoteLiteral(h.Type), q(h.RowColumn), q(h.TargetTable), q(h.TargetKey), q(h.Role), q(h.QuotedTable), where)
+			for _, column := range h.Columns {
+				columns = append(columns, q(column))
+			}
+			fmt.Fprintf(&b, "  INSERT INTO %s (%s)\n    SELECT %s%s, CAST(%s AS TEXT), %s, %s, %s FROM %s WHERE %s;\n",
+				q(h.Queue), strings.Join(columns, ", "), selectPrefix, sqlutil.QuoteLiteral(h.Type), q(h.RowColumn), q(h.TargetTable), q(h.TargetKey), q(h.Role), q(h.QuotedTable), where)
 		}
 		fmt.Fprintf(&b, "  DELETE FROM %s WHERE %s;\n", q(h.QuotedTable), where)
 	}
@@ -56,15 +66,24 @@ func (c ReferencesClear) SQLiteTrigger(quote func(string) string) SQLiteTrigger 
 // identifier as the SQLite dialect does.
 func (r AttachmentsRelease) SQLiteTrigger(quote func(string) string) SQLiteTrigger {
 	q := func(s string) string { return quote(sqlutil.Unquote(s)) }
-	columns := make([]string, len(r.Columns))
-	for i, column := range r.Columns {
-		columns[i] = q(column)
+	tenantCol := quote(ir.TenantIDColumn)
+	columns := make([]string, 0, len(r.Columns)+1)
+	if r.TenantScoped && r.QueueTenantScoped {
+		columns = append(columns, tenantCol)
+	}
+	for _, column := range r.Columns {
+		columns = append(columns, q(column))
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "CREATE TRIGGER %s AFTER DELETE ON %s FOR EACH ROW\nBEGIN\n", quote(r.TriggerName), quote(r.Table))
 	fmt.Fprintf(&b, "  -- The object the file of %s deleted named (D154, D182), released\n  -- once no file of the table names it: its worker deletes it once no\n  -- file of any table does.\n", r.Origin)
-	fmt.Fprintf(&b, "  INSERT INTO %s (%s)\n    SELECT OLD.%s, OLD.%s, 'detached' WHERE NOT EXISTS (SELECT 1 FROM %s WHERE %s = OLD.%s);\n",
-		q(r.Queue), strings.Join(columns, ", "), q(r.ObjectKey), q(r.ContentHash), quote(r.Table), q(r.ObjectKey), q(r.ObjectKey))
+	if r.TenantScoped && r.QueueTenantScoped {
+		fmt.Fprintf(&b, "  INSERT INTO %s (%s)\n    SELECT OLD.%s, OLD.%s, OLD.%s, 'detached' WHERE NOT EXISTS (SELECT 1 FROM %s WHERE %s = OLD.%s AND %s = OLD.%s);\n",
+			q(r.Queue), strings.Join(columns, ", "), tenantCol, q(r.ObjectKey), q(r.ContentHash), quote(r.Table), tenantCol, tenantCol, q(r.ObjectKey), q(r.ObjectKey))
+	} else {
+		fmt.Fprintf(&b, "  INSERT INTO %s (%s)\n    SELECT OLD.%s, OLD.%s, 'detached' WHERE NOT EXISTS (SELECT 1 FROM %s WHERE %s = OLD.%s);\n",
+			q(r.Queue), strings.Join(columns, ", "), q(r.ObjectKey), q(r.ContentHash), quote(r.Table), q(r.ObjectKey), q(r.ObjectKey))
+	}
 	b.WriteString("END")
 	return SQLiteTrigger{Name: r.TriggerName, Table: r.Table, Definition: b.String()}
 }

@@ -59,7 +59,11 @@ import (
 func New(deps api.Deps) (api.Implementations, error) {
 	return api.Implementations{
 {{- range .Namespaces }}
+{{- if and $.HasTenancy ($.IsPublicNamespace .) }}
+		{{ toGoName . }}: &{{ toGoName . }}{deps: deps.Public()},
+{{- else }}
 		{{ toGoName . }}: &{{ toGoName . }}{deps: deps},
+{{- end }}
 {{- end }}
 {{- if .HasWebhookHMACEndpoints }}
 		// WebhookVerifiers verifies each @hmacVerified provider's requests:
@@ -241,7 +245,11 @@ func (noDecryptor) Decrypt(context.Context, string) ([]byte, error) {
 
 // {{ toGoName . }} implements api.{{ toGoName . }}Implementation.
 type {{ toGoName . }} struct {
+{{- if and $.HasTenancy ($.IsPublicNamespace .) }}
+	deps api.PublicDeps
+{{- else }}
 	deps api.Deps
+{{- end }}
 }
 {{- range $.Endpoints }}
 {{- if eq .Namespace $namespace }}

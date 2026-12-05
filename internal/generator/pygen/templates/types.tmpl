@@ -17,6 +17,9 @@ from datetime import datetime
 import decimal
 {{- end}}
 import json
+{{- if anyChecksFinite .Types}}
+import math
+{{- end}}
 import re
 {{- if .HasStateMachines}}
 from collections.abc import Mapping
@@ -245,6 +248,25 @@ class HistoryRecord(BaseModel, Generic[_HistoryValue]):
                 for index, item in enumerate(self.{{$fieldAttr}}):
                     if item is None:
                         errors.add_field_error(f"{{$fieldName}}[{index}]", "required", "required field")
+{{- end}}
+{{- if checksFinite $field}}
+{{- if $field.IsArrayOfArrays}}
+            if isinstance(self.{{$fieldAttr}}, list):
+                for index, row in enumerate(self.{{$fieldAttr}}):
+                    if not isinstance(row, list):
+                        continue
+                    for inner_index, item in enumerate(row):
+                        if item is not None and not math.isfinite(float(item)):
+                            errors.add_field_error(f"{{$fieldName}}[{index}][{inner_index}]", "finite", "must be a finite number")
+{{- else if $field.IsArray}}
+            if isinstance(self.{{$fieldAttr}}, list):
+                for index, item in enumerate(self.{{$fieldAttr}}):
+                    if item is not None and not math.isfinite(float(item)):
+                        errors.add_field_error(f"{{$fieldName}}[{index}]", "finite", "must be a finite number")
+{{- else}}
+            if not math.isfinite(float(self.{{$fieldAttr}})):
+                errors.add_field_error("{{$fieldName}}", "finite", "must be a finite number")
+{{- end}}
 {{- end}}
 {{- range .Validations}}
 {{- if ne .Validator "required"}}
@@ -520,7 +542,17 @@ class {{.Name}}(BaseModel):
         if self.{{.TargetName}} is not None:
             errors.add_field_error("{{snakeCase .Name}}", "invalid", "expected null")
         {{- else if and .Required (not .IsRelation)}}
-        {{- if isAnyJSONRoot .}}
+        {{- if jsonNullIsValue .}}
+        # None is JSON null, a value; any JSON value is one.
+        try:
+            TypeAdapter({{.TargetType}}).validate_python(self.{{.TargetName}})
+        except PydanticValidationError as e:
+            errors.add_field_error("{{snakeCase .Name}}", "invalid", str(e))
+        {{- if hasNonRequiredValidations .}}
+        if self.{{.TargetName}} is not None:
+{{template "ruleChecks" .}}
+        {{- end}}
+        {{- else if isAnyJSONRoot .}}
         # Any JSON value but None is a value; None is a missing one.
         if self.{{.TargetName}} is None:
             errors.add_field_error("{{snakeCase .Name}}", "required", "required field")

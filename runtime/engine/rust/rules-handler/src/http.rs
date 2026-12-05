@@ -9,23 +9,24 @@
 //!
 //! | Method | Path (after the prefix) | Request |
 //! |--------|-------------------------|---------|
-//! | GET | `/namespaces/default/schemas` | the live types the caller may read |
-//! | POST | `/namespaces/default/schemas` | define (a schema document) |
-//! | GET | `/namespaces/default/schemas/{type}` | the live version's document |
-//! | GET | `/namespaces/default/schemas/{type}/describe` | describe |
-//! | POST | `/namespaces/default/schemas/{type}/publish` | publish (`?discard=true` deletes the rows it fails) |
-//! | GET | `/namespaces/default/schemas/{type}/instances` | list |
-//! | POST | `/namespaces/default/schemas/{type}/instances` | create (`{id?, data, behaviors?}`) |
-//! | GET, PATCH, DELETE | `/namespaces/default/schemas/{type}/instances/{id}` | get, update (a merge patch), delete |
-//! | POST | `/namespaces/default/schemas/{type}/instances/{id}/operations/{operation}` | a use's operation of a row |
-//! | POST | `/namespaces/default/schemas/{type}/operations/{operation}` | a use's operation of the table |
-//! | POST | `/namespaces/default/schemas/{type}/instances/{id}/signals/{behavior}/{name}` | a caller's signal about a row (D77's primitive 2, [`crate::signals`]): its data the body, 204 |
-//! | POST | `/namespaces/default/behaviors/{behavior}/operations/{operation}` | an operation of the namespace as a whole (D77's primitive 3), over the types that compose the behavior and that the caller may read |
-//! | GET | `/namespaces/default/events` | the event queue: a page, or server-sent events ([`crate::events`]), with signals beside them on `signals=1` |
-//! | POST, GET, DELETE | `/namespaces/default/mcp` | the MCP endpoint, which the host serves |
+//! | GET | `/namespaces/{namespace}/schemas` | the live types the caller may read |
+//! | POST | `/namespaces/{namespace}/schemas` | define (a schema document) |
+//! | GET | `/namespaces/{namespace}/schemas/{type}` | the live version's document |
+//! | GET | `/namespaces/{namespace}/schemas/{type}/describe` | describe |
+//! | POST | `/namespaces/{namespace}/schemas/{type}/publish` | publish (`?discard=true` deletes the rows it fails) |
+//! | GET | `/namespaces/{namespace}/schemas/{type}/instances` | list |
+//! | POST | `/namespaces/{namespace}/schemas/{type}/instances` | create (`{id?, data, behaviors?}`) |
+//! | GET, PATCH, DELETE | `/namespaces/{namespace}/schemas/{type}/instances/{id}` | get, update (a merge patch), delete |
+//! | POST | `/namespaces/{namespace}/schemas/{type}/instances/{id}/operations/{operation}` | a use's operation of a row |
+//! | POST | `/namespaces/{namespace}/schemas/{type}/operations/{operation}` | a use's operation of the table |
+//! | POST | `/namespaces/{namespace}/schemas/{type}/instances/{id}/signals/{behavior}/{name}` | a caller's signal about a row (D77's primitive 2, [`crate::signals`]): its data the body, 204 |
+//! | POST | `/namespaces/{namespace}/behaviors/{behavior}/operations/{operation}` | an operation of the namespace as a whole (D77's primitive 3), over the types that compose the behavior and that the caller may read |
+//! | GET | `/namespaces/{namespace}/events` | the event queue: a page, or server-sent events ([`crate::events`]), with signals beside them on `signals=1` |
+//! | POST, GET, DELETE | `/namespaces/{namespace}/mcp` | the MCP endpoint, which the host serves |
 //!
-//! Development mode keeps one namespace, `default`; a path that names
-//! another is 404. An operation is named as the engine names it, by its
+//! Any valid `{namespace}` (1..=128 ASCII letters, digits, `-`, `_`, or `.`,
+//! without `.` or `..`; `default` for backward compatibility) is routed and
+//! isolated; an invalid namespace is refused with 400. An operation is named as the engine names it, by its
 //! name alone, which the type's one use that declares it answers, or as
 //! `<use>.<operation>` where two uses declare it. A list takes the engine's
 //! `where` (a JSON filter), the generated servers' bracket filters
@@ -115,7 +116,7 @@ pub enum Answer {
     Created { path: String },
     /// A describe answered as the live version's record: its namespace,
     /// name, version and document.
-    Schema,
+    Schema { namespace: String },
     /// No content, 204: a signal sent.
     NoContent,
 }
@@ -123,12 +124,16 @@ pub enum Answer {
 /// What a request routes to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Routed {
-    /// A request of the handler, and how its answer is written.
-    Handle { request: Request, answer: Answer },
+    /// A request of the handler, its namespace, and how its answer is written.
+    Handle {
+        namespace: String,
+        request: Request,
+        answer: Answer,
+    },
     /// The event queue's read ([`crate::events::EventsQuery`]).
     Events(crate::events::EventsQuery),
-    /// The MCP endpoint, which the host serves.
-    Mcp,
+    /// The MCP endpoint, which the host serves, in its namespace.
+    Mcp { namespace: String },
     /// The router's own answer: a problem, for a path no route serves or
     /// a request no route takes.
     Answer(HttpResponse),
@@ -589,14 +594,23 @@ fn route_inner(request: &HttpRequest, request_id: &str) -> Result<Routed, HttpRe
     let Some(["namespaces", namespace, rest @ ..]) = Some(segments.as_slice()) else {
         return Err(not_found("Not Found", request_id));
     };
-    if *namespace != crate::access::NAMESPACE {
-        return Err(not_found(
-            &format!("namespace {namespace} does not exist: development mode keeps one, default"),
+    if !crate::access::is_valid_namespace(namespace) {
+        return Err(bad_request(
+            format!(
+                "Invalid namespace {namespace:?}: must be 1..=128 ASCII letters, digits, '-', '_', or '.' without '..'"
+            ),
             request_id,
         ));
     }
+    let namespace = (*namespace).to_owned();
     let query = query_pairs(&request.query);
-    let handle = |request: Request, answer: Answer| Ok(Routed::Handle { request, answer });
+    let handle = |request: Request, answer: Answer| {
+        Ok(Routed::Handle {
+            namespace: namespace.clone(),
+            request,
+            answer,
+        })
+    };
     match (method.as_str(), rest) {
         ("GET", ["schemas"]) => handle(Request::Types, Answer::Data),
         ("POST", ["schemas"]) => {
@@ -613,7 +627,9 @@ fn route_inner(request: &HttpRequest, request_id: &str) -> Result<Routed, HttpRe
             Request::Describe {
                 type_name: (*name).to_owned(),
             },
-            Answer::Schema,
+            Answer::Schema {
+                namespace: namespace.clone(),
+            },
         ),
         ("GET", ["schemas", name, "describe"]) => handle(
             Request::Describe {
@@ -780,10 +796,10 @@ fn route_inner(request: &HttpRequest, request_id: &str) -> Result<Routed, HttpRe
                 Answer::Data,
             )
         }
-        ("GET", ["events"]) => crate::events::EventsQuery::read(request, &query)
+        ("GET", ["events"]) => crate::events::EventsQuery::read_in(&namespace, request, &query)
             .map(Routed::Events)
             .map_err(|detail| bad_request(detail, request_id)),
-        ("POST" | "GET" | "DELETE", ["mcp"]) => Ok(Routed::Mcp),
+        ("POST" | "GET" | "DELETE", ["mcp"]) => Ok(Routed::Mcp { namespace }),
         _ => Err(not_found("Not Found", request_id)),
     }
 }
@@ -819,9 +835,14 @@ pub fn respond(answer: &Answer, outcome: Result<Value, Refusal>, request_id: &st
             ));
             envelope(value, 201, extra, request_id)
         }
-        Answer::Schema => {
+        Answer::Schema { namespace } => {
+            let ns = if namespace.is_empty() {
+                crate::access::DEFAULT_NAMESPACE
+            } else {
+                namespace.as_str()
+            };
             let record = json!({
-                "namespace": crate::access::NAMESPACE,
+                "namespace": ns,
                 "name": value["type"],
                 "version": value["version"],
                 "document": value["document"],
@@ -856,21 +877,52 @@ mod tests {
     }
 
     #[test]
-    fn a_path_routes_to_its_request_and_another_namespace_is_404() {
+    fn a_path_routes_to_its_request_across_valid_namespaces_and_rejects_invalid() {
         assert!(matches!(
             get("/namespaces/default/schemas/Order/instances/o%3A1", ""),
-            Routed::Handle { request: Request::Get { id, .. }, answer: Answer::Row } if id == "o:1"
+            Routed::Handle { namespace, request: Request::Get { id, .. }, answer: Answer::Row }
+                if namespace == "default" && id == "o:1"
         ));
-        let Routed::Answer(missing) = get("/namespaces/east/schemas", "") else {
-            panic!("east is no namespace here");
-        };
-        assert_eq!(missing.status, 404);
-        assert_eq!(missing.json()["code"], "not_found");
+        assert!(matches!(
+            get("/namespaces/east/schemas", ""),
+            Routed::Handle { namespace, request: Request::Types, answer: Answer::Data }
+                if namespace == "east"
+        ));
+        assert!(matches!(
+            get("/namespaces/tenant-a/schemas/Order", ""),
+            Routed::Handle { namespace, request: Request::Describe { type_name }, answer: Answer::Schema { namespace: answer_ns } }
+                if namespace == "tenant-a" && type_name == "Order" && answer_ns == "tenant-a"
+        ));
+        assert!(matches!(
+            get("/namespaces/tenant-a/events", ""),
+            Routed::Events(query) if query.namespace == "tenant-a"
+        ));
+        assert!(matches!(
+            get("/namespaces/tenant-a/mcp", ""),
+            Routed::Mcp { namespace } if namespace == "tenant-a"
+        ));
+        for bad_path in [
+            "/namespaces/../schemas",
+            "/namespaces/./schemas",
+            "/namespaces/a..b/schemas",
+            "/namespaces/bad%20ns/schemas",
+            "/namespaces/a%2Fb/schemas",
+            "/namespaces//schemas",
+        ] {
+            let Routed::Answer(invalid) = get(bad_path, "") else {
+                panic!("expected invalid namespace rejection for {bad_path}");
+            };
+            assert_eq!(invalid.status, 400, "{bad_path}");
+            assert_eq!(invalid.json()["code"], "bad_request", "{bad_path}");
+        }
         let Routed::Answer(none) = get("/nothing", "") else {
             panic!("no route");
         };
         assert_eq!(none.status, 404);
-        assert!(matches!(get("/namespaces/default/mcp", ""), Routed::Mcp));
+        assert!(matches!(
+            get("/namespaces/default/mcp", ""),
+            Routed::Mcp { namespace } if namespace == "default"
+        ));
     }
 
     #[test]

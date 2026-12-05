@@ -175,7 +175,7 @@ async fn serve(State(routes): State<Routes>, request: AxumRequest) -> Response {
     match served {
         Served::Response(answer) => response_of(answer),
         Served::Stream { query, caller } => stream(routes, query, caller).await,
-        Served::Mcp { caller } => {
+        Served::Mcp { namespace, caller } => {
             let mut request = http::Request::builder()
                 .method(parts.method.clone())
                 .uri(parts.uri.clone());
@@ -194,6 +194,7 @@ async fn serve(State(routes): State<Routes>, request: AxumRequest) -> Response {
             let tools = RuntimeTools {
                 runtime: Arc::clone(&routes.runtime),
                 caller: caller.clone(),
+                namespace,
                 request_id: request_id.clone(),
             };
             let options = McpOptions::new(routes.options.server_info.clone())
@@ -232,7 +233,9 @@ async fn stream(routes: Routes, query: EventsQuery, caller: Caller) -> Response 
     let start = {
         let query = query.clone();
         blocking(&routes.runtime, move |runtime| {
-            runtime.events_head().map(|head| query.start(head))
+            runtime
+                .events_head_in(query.namespace())
+                .map(|head| query.start(head))
         })
         .await
     };
@@ -267,7 +270,11 @@ async fn stream(routes: Routes, query: EventsQuery, caller: Caller) -> Response 
                 };
                 state.cursor = next;
                 if !events.is_empty() {
-                    let text: String = events.iter().map(events::frame).collect();
+                    let ns = query.namespace();
+                    let text: String = events
+                        .iter()
+                        .map(|event| events::frame(event, ns))
+                        .collect();
                     state.beat = Instant::now();
                     return Some((Ok::<Bytes, std::io::Error>(Bytes::from(text)), state));
                 }
@@ -310,6 +317,7 @@ async fn stream(routes: Routes, query: EventsQuery, caller: Caller) -> Response 
 struct RuntimeTools {
     runtime: Shared,
     caller: Caller,
+    namespace: String,
     request_id: String,
 }
 
@@ -320,10 +328,12 @@ fn failed(message: String) -> ToolError {
 #[async_trait]
 impl ToolSet for RuntimeTools {
     async fn list(&self) -> Result<Vec<Tool>, ToolError> {
-        let caller = self.caller.clone();
-        let tools = blocking(&self.runtime, move |runtime| runtime.tools(&caller))
-            .await
-            .map_err(|refusal| failed(refusal.message))?;
+        let (caller, namespace) = (self.caller.clone(), self.namespace.clone());
+        let tools = blocking(&self.runtime, move |runtime| {
+            runtime.tools_in(&namespace, &caller)
+        })
+        .await
+        .map_err(|refusal| failed(refusal.message))?;
         tools
             .into_iter()
             .map(|entry| {
@@ -338,9 +348,14 @@ impl ToolSet for RuntimeTools {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<CallOutcome, ToolError> {
-        let (caller, handle, given) = (self.caller.clone(), name.to_owned(), arguments.clone());
+        let (caller, namespace, handle, given) = (
+            self.caller.clone(),
+            self.namespace.clone(),
+            name.to_owned(),
+            arguments.clone(),
+        );
         let called = blocking(&self.runtime, move |runtime| {
-            runtime.call_tool(&caller, &handle, &given)
+            runtime.call_tool_in(&namespace, &caller, &handle, &given)
         })
         .await
         .map_err(|refusal| failed(refusal.message))?;

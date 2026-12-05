@@ -177,6 +177,9 @@ pub struct Command {
     /// delete and an operation present them; empty for none.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub preconditions: Map<String, Value>,
+    /// The namespace the command runs in; absent or empty reads as `default`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
 }
 
 impl Command {
@@ -188,6 +191,7 @@ impl Command {
             action,
             request: String::new(),
             preconditions: Map::new(),
+            namespace: None,
         }
     }
 
@@ -200,6 +204,13 @@ impl Command {
     /// The command with the caller's preconditions, by use id.
     pub fn with_preconditions(mut self, preconditions: Map<String, Value>) -> Self {
         self.preconditions = preconditions;
+        self
+    }
+
+    /// The command scoped to a namespace.
+    pub fn with_namespace(mut self, namespace: impl Into<String>) -> Self {
+        let namespace = namespace.into();
+        self.namespace = (!namespace.is_empty()).then_some(namespace);
         self
     }
 }

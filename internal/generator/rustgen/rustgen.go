@@ -396,6 +396,10 @@ type ModuleOutput struct {
 	// arguments, written as src/argument_limits.rs under
 	// rust.limit_constants = "on". Nil writes no file.
 	ArgumentLimits []ArgumentLimitInfo
+
+	// HasTenancy is true when the schema enables multi-tenancy or declares any
+	// @tenantScoped table, projection, query mark, or queue (#923).
+	HasTenancy bool
 }
 
 // NeedsSchemaRuntime reports whether the crate depends on the schema
@@ -446,6 +450,10 @@ type Options struct {
 
 	// Clock stamps the generated output.
 	Clock codegen.Clock
+
+	// ConformanceTrace arms ORM conformance metadata such as @stateMachine
+	// field names in Table definitions (#928).
+	ConformanceTrace bool
 }
 
 // Generate generates Rust types from a v2 IR schema.
@@ -616,6 +624,22 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		return nil, err
 	}
 	attachQueueEnqueueFields(output.Queues, output.Types)
+	output.HasTenancy = schema.HasTenancy()
+	if !output.HasTenancy {
+		for _, q := range output.Queues {
+			if q.Descriptor.TenantScoped {
+				output.HasTenancy = true
+				break
+			}
+		}
+	}
+	if output.ORM != nil {
+		if output.ORM.HasTenancy {
+			output.HasTenancy = true
+		} else if output.HasTenancy {
+			output.ORM.HasTenancy = true
+		}
+	}
 	if output.Behaviors, err = behaviortypes.Build(schema, opts.Registry); err != nil {
 		return nil, err
 	}

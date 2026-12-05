@@ -294,6 +294,7 @@ type searchableDef struct {
 	// FTS and IndexAudience are the definition's on SQLite alone (D186).
 	FTS           string                  `json:"fts,omitempty"`
 	IndexAudience *searchIndexAudienceDef `json:"indexAudience,omitempty"`
+	TenantScoped  bool                    `json:"tenantScoped,omitempty"`
 }
 
 type searchAudienceDef struct {
@@ -332,14 +333,15 @@ func searchableOf(schema *ir.Schema, td *ir.TypeDef, byType map[string]*sqlutil.
 	}
 	key := table.KeyColumn()
 	out := searchableDef{
-		Index:    index.Quoted,
-		Document: ir.SearchDocumentIn(schema.SearchConfig(), "si"),
-		Queue:    s.Queue,
-		Config:   searchConfigOf(schema),
-		Table:    table.Quoted,
-		Key:      key.Quoted,
-		KeyType:  strings.ToLower(key.Type),
-		UUID:     key.Def == nil || key.Def.TypeRef.Name == "Identity.UUID" || key.Def.TypeRef.Name == "Identity.UserID",
+		Index:        index.Quoted,
+		Document:     ir.SearchDocumentIn(schema.SearchConfig(), "si"),
+		Queue:        s.Queue,
+		Config:       searchConfigOf(schema),
+		Table:        table.Quoted,
+		Key:          key.Quoted,
+		KeyType:      strings.ToLower(key.Type),
+		UUID:         key.Def == nil || key.Def.TypeRef.Name == "Identity.UUID" || key.Def.TypeRef.Name == "Identity.UserID",
+		TenantScoped: table.TenantScoped || index.TenantScoped,
 	}
 	if out.KeyType == "" {
 		out.KeyType = "uuid"
@@ -415,9 +417,10 @@ func searchConfigOf(schema *ir.Schema) string {
 // environmentSearchDef is crosstable.EnvironmentSearch (#740): the
 // environment's search index a search database holds.
 type environmentSearchDef struct {
-	Index    string `json:"index"`
-	Document string `json:"document"`
-	Config   string `json:"config,omitempty"`
+	Index        string `json:"index"`
+	Document     string `json:"document"`
+	Config       string `json:"config,omitempty"`
+	TenantScoped bool   `json:"tenantScoped,omitempty"`
 }
 
 // environmentSearchOf is the schema's EnvironmentSearch JSON, or "" for a
@@ -435,7 +438,7 @@ func environmentSearchOf(schema *ir.Schema, byType map[string]*sqlutil.TableMode
 	if td.SearchFolds {
 		config = ir.SearchFoldedConfig
 	}
-	out := environmentSearchDef{Index: index.Quoted, Document: ir.SearchDocumentIn(config, "si")}
+	out := environmentSearchDef{Index: index.Quoted, Document: ir.SearchDocumentIn(config, "si"), TenantScoped: index.TenantScoped}
 	if config != ir.SearchTextConfig {
 		out.Config = config
 	}

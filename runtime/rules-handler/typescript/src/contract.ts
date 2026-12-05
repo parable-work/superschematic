@@ -89,12 +89,13 @@ export type HandlerRequest =
   | { kind: 'types' }
   | { kind: 'tools' };
 
-/** What a request runs with beside itself: its caller, the time in epoch milliseconds, the host's id for it, and a fresh version 4 UUID, hyphenated. */
+/** What a request runs with beside itself: its caller, the time in epoch milliseconds, the host's id for it, a fresh version 4 UUID, hyphenated, and its namespace (defaulting to "default"). */
 export interface Context {
   caller: Caller;
   now: number;
   request: string;
   id: string;
+  namespace?: string;
 }
 
 /** What the handler asks a store to read. */
@@ -202,10 +203,17 @@ export type Step =
   | { done: { refused: Refusal; unit: Unit; http?: HttpResponseJson } };
 
 /** How a routed request's answer is written. */
-export type Answer = { kind: 'data' } | { kind: 'row' } | { kind: 'created'; path: string } | { kind: 'schema' };
+export type Answer =
+  | { kind: 'data' }
+  | { kind: 'row' }
+  | { kind: 'created'; path: string }
+  | { kind: 'schema'; namespace?: string }
+  | { kind: 'noContent' };
 
 /** One read of the event queue. */
 export interface EventsQuery {
+  /** The namespace whose event queue is read; defaults to "default". */
+  namespace?: string;
   /** A cursor, or "head" for only what comes next. */
   after: number | 'head';
   schema?: string | null;
@@ -215,13 +223,15 @@ export interface EventsQuery {
   limit: number;
   /** Whether the client asked for server-sent events. */
   stream: boolean;
+  /** Whether the stream also delivers ephemeral signals. */
+  signals?: boolean;
 }
 
 /** What an HTTP request routes to. */
 export type Routed =
-  | { handle: { request: HandlerRequest; answer: Answer } }
+  | { handle: { namespace?: string; request: HandlerRequest; answer: Answer } }
   | { events: EventsQuery }
-  | { mcp: Record<string, never> }
+  | { mcp: { namespace?: string } }
   | { response: HttpResponseJson };
 
 /** An event of the event queue (D104), as a store reads it. */

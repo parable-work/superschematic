@@ -132,6 +132,17 @@ The model of a `@versioned` or `@optimistic` table holds the row version,
 set to `"off"`, it holds none, and a payload's `_version` is dropped as an
 undeclared key.
 
+Four more `[python]` keys shape what a project's Python code reads:
+[`python.finite_bounded_numbers`](/superschematic/reference/naming/#pythonfinite_bounded_numbers)
+refuses NaN and infinity in a bounded number,
+[`python.required_json_null`](/superschematic/reference/naming/#pythonrequired_json_null)
+reads `None` in a required `Generic.JSON` field as JSON null,
+[`python.sdk_response_errors`](/superschematic/reference/naming/#pythonsdk_response_errors)
+makes the SDK raise a response reader's own error, and
+[`python.json_scalar_parse`](/superschematic/reference/naming/#pythonjson_scalar_parse)
+keeps a JSON object scalar that declares no parse as it is, its keys in
+their order.
+
 ## Load environment variables
 
 A schema with an `@envVars` class gets its loader in the types package,

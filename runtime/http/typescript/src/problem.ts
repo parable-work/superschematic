@@ -6,6 +6,8 @@ correlation id, and `details` structured user-safe context. Extension members
 are allowed by the RFC and kept at the top level.
 */
 
+import { recordConformanceError } from './conformance.js';
+
 /** Codes for the refusals the runtime itself raises; the Rust runtime uses the same spellings. */
 export const ErrorCode = {
   BAD_REQUEST: 'bad_request',
@@ -104,7 +106,33 @@ export class HttpProblem extends Error {
   }
 }
 
+const GENERIC_SERVER_ERROR_DETAIL = 'An unexpected error occurred';
+
+/**
+ * Private brand for the one runtime-generated static 503 message from serviceauth
+ * that existing HTTP parity tests assert verbatim. Not exported from the package root.
+ */
+const PRESERVE_RUNTIME_DETAIL = Symbol('superschematic.problem.preserveRuntimeDetail');
+
+/** @internal Static 503 produced by serviceauth when remote JWKS cannot be fetched. */
+export function runtimeServiceUnavailable(detail: string, extra: HttpProblemOptions = {}): HttpProblem {
+  const problem = serviceUnavailable(detail, extra);
+  (problem as unknown as Record<symbol, boolean>)[PRESERVE_RUNTIME_DETAIL] = true;
+  return problem;
+}
+
 export function problemBody(problem: HttpProblem, requestId: string): ProblemBody {
+  if (problem.status >= 500) {
+    const preserve = (problem as unknown as Record<symbol, unknown>)[PRESERVE_RUNTIME_DETAIL] === true;
+    return {
+      type: 'about:blank',
+      title: statusText(problem.status),
+      status: problem.status,
+      detail: preserve ? problem.message : GENERIC_SERVER_ERROR_DETAIL,
+      ...(problem.code ? { code: problem.code } : {}),
+      requestId,
+    };
+  }
   return {
     ...(problem.extensions ?? {}),
     type: 'about:blank',
@@ -118,6 +146,7 @@ export function problemBody(problem: HttpProblem, requestId: string): ProblemBod
 }
 
 export function problemResponse(problem: HttpProblem, requestId: string): Response {
+  recordConformanceError(problem.status, problem.code);
   return new Response(JSON.stringify(problemBody(problem, requestId)), {
     status: problem.status,
     headers: {

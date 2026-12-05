@@ -76,6 +76,19 @@ func (w *RustWorker) BehaviorHandlerBlock(q rustrestgen.BehaviorQueue) string {
 	argList = append(argList, "claimed")
 	args := strings.Join(argList, ", ")
 	fn := w.API + "::behaviors::" + q.Handler
+	if w.QueueTenantScoped(q) {
+		inner := indent + "    "
+		var b strings.Builder
+		b.WriteString(prefix)
+		b.WriteString(indent + "async move {\n")
+		b.WriteString(inner + "let tenant_id = claimed.tenant_id.as_deref().ok_or_else(|| -> Failure {\n")
+		b.WriteString(inner + "    \"tenant-scoped behavior queue message missing tenant_id\".into()\n")
+		b.WriteString(inner + "})?;\n")
+		b.WriteString(inner + "let tenant = tenancy::TenantContext::restore_for_worker(tenant_id)?;\n")
+		b.WriteString(inner + "tenancy::scope_tenant(tenant, " + fn + "(" + args + ")).await\n")
+		b.WriteString(indent + "}")
+		return b.String()
+	}
 	call := fn + "(" + args + ").await"
 	if line := indent + "async move { " + call + " }"; len(line) <= rustWidth {
 		return prefix + line
@@ -106,6 +119,70 @@ func (w *RustWorker) BehaviorDrainLet(api *RustAPI) string {
 		}
 	}
 	return rustLetCall("queues", w.API+"::behaviors::"+rustutil.ToSnakeCase(w.Name)+"_worker", "?", args...)
+}
+
+// BehaviorSQLiteTenantDrainLets returns the statements that build a SQLite
+// behavior worker's SqliteWorker when at least one behavior queue is
+// tenant-scoped (#923), restoring TenantContext from claimed.tenant_id and
+// running each handler inside tenancy::scope_tenant.
+func (w *RustWorker) BehaviorSQLiteTenantDrainLets(api *RustAPI) string {
+	const indent = "    "
+	needsWorkers := w.Behavior != nil && w.Behavior.NeedsWorkers()
+	notifies := w.Behavior != nil && w.Behavior.Notifies()
+	var b strings.Builder
+	if notifies {
+		if needsWorkers && api.Wiring != nil {
+			b.WriteString(indent + "let notifier = " + api.Wiring.Wired + ".notifier.clone();\n")
+		} else {
+			b.WriteString(indent + "let notifier = " + api.Deps + ".notifier;\n")
+		}
+	}
+	b.WriteString(indent + "let queues = SqliteWorker::new();\n")
+	for i, q := range w.Queues {
+		qVar := w.QueueVar(q)
+		b.WriteString(indent + "let " + qVar + " = QueueDefinition::parse(" + w.API + "::database_types::" + q.Const + ")?;\n")
+		var callArgs []string
+		callArgs = append(callArgs, "unit")
+		if q.Events() {
+			if needsWorkers {
+				b.WriteString(indent + "let workers = Arc::clone(&workers);\n")
+				callArgs = append(callArgs, "workers.as_ref()")
+			}
+			if notifies {
+				b.WriteString(indent + "let notifier = notifier.clone();\n")
+				callArgs = append(callArgs, "&notifier")
+			}
+		}
+		callArgs = append(callArgs, "claimed", "now")
+		call := w.API + "::behaviors::" + q.Handler + "(" + strings.Join(callArgs, ", ") + ")"
+		if w.QueueTenantScoped(q) {
+			b.WriteString(indent + "let queues = queues.queue_in_unit(\n")
+			b.WriteString(indent + "    " + qVar + ",\n")
+			b.WriteString(indent + "    move |unit: &Unit<'_>, claimed: Claimed<" + w.API + "::database_types::" + q.Queue + ">, now: SystemTime| {\n")
+			b.WriteString(indent + "        let tenant_id = claimed.tenant_id.as_deref().ok_or_else(|| -> Failure {\n")
+			b.WriteString(indent + "            \"tenant-scoped behavior queue message missing tenant_id\".into()\n")
+			b.WriteString(indent + "        })?;\n")
+			b.WriteString(indent + "        let tenant = tenancy::TenantContext::restore_for_worker(tenant_id)?;\n")
+			b.WriteString(indent + "        block_on(tenancy::scope_tenant(tenant, async {\n")
+			b.WriteString(indent + "            " + call + "\n")
+			b.WriteString(indent + "        }))\n")
+			b.WriteString(indent + "    },\n")
+			b.WriteString(indent + ")?;")
+		} else if q.Events() {
+			b.WriteString(indent + "let queues = queues.queue_in_unit(\n")
+			b.WriteString(indent + "    " + qVar + ",\n")
+			b.WriteString(indent + "    move |unit: &Unit<'_>, claimed: Claimed<" + w.API + "::database_types::" + q.Queue + ">, now: SystemTime| {\n")
+			b.WriteString(indent + "        " + call + "\n")
+			b.WriteString(indent + "    },\n")
+			b.WriteString(indent + ")?;")
+		} else {
+			b.WriteString(indent + "let queues = queues.queue_in_unit(" + qVar + ", " + w.API + "::behaviors::" + q.Handler + ")?;")
+		}
+		if i+1 < len(w.Queues) {
+			b.WriteString("\n")
+		}
+	}
+	return b.String()
 }
 
 // behaviorDockerIncludes are the paths, relative to the build context, of

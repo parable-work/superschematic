@@ -90,10 +90,10 @@ pub use cross_origin::{check_cross_origin, request_host, CrossOriginRefusal};
 pub use descriptor::{
     ApiKeyColumns, ChannelIdentityColumns, CredentialColumns, Descriptor, DescriptorApiKey,
     DescriptorChannelIdentity, DescriptorCredential, DescriptorOAuth, DescriptorRole,
-    DescriptorRoleGrant, DescriptorRoleProposal, DescriptorSession, DescriptorUser,
-    OAuthClientColumns, OAuthCodeColumns, OAuthGrantColumns, OAuthTable, OAuthTokenColumns,
-    RoleColumns, RoleGrantColumns, RoleProposalColumns, SessionColumns, UserColumns,
-    DESCRIPTOR_VERSION,
+    DescriptorRoleGrant, DescriptorRoleProposal, DescriptorSession, DescriptorTenantMembers,
+    DescriptorUser, OAuthClientColumns, OAuthCodeColumns, OAuthGrantColumns, OAuthTable,
+    OAuthTokenColumns, RoleColumns, RoleGrantColumns, RoleProposalColumns, SessionColumns,
+    TenancyDescriptor, TenantMembersColumns, UserColumns, DESCRIPTOR_VERSION,
 };
 pub use errors::{
     CODE_CONFLICT, CODE_CROSS_ORIGIN, CODE_FORBIDDEN, CODE_INVALID_CREDENTIALS,
@@ -172,9 +172,9 @@ pub use sql::{Client, ClientError, Conn, Dialect, SqlStore, SqlValue};
 pub use store::{
     login_address, ApiKey, ApiKeyRecord, FirstUser, LoginIdentity, LoginIdentityTrust, LoginRecord,
     NewApiKey, NewRoleProposal, NewSession, NewUser, NewUserGrants, Role, RoleProposal, Session,
-    SessionRecord, Store, StoreError, User, ROLE_PROPOSAL_KIND_GRANT_ROLE,
-    ROLE_PROPOSAL_KIND_UPDATE_ROLE, ROLE_PROPOSAL_STATUS_APPROVED, ROLE_PROPOSAL_STATUS_DENIED,
-    ROLE_PROPOSAL_STATUS_PENDING,
+    SessionRecord, Store, StoreError, StoreTenantHostLookup, StoreTenantKeyLookup, User,
+    ROLE_PROPOSAL_KIND_GRANT_ROLE, ROLE_PROPOSAL_KIND_UPDATE_ROLE, ROLE_PROPOSAL_STATUS_APPROVED,
+    ROLE_PROPOSAL_STATUS_DENIED, ROLE_PROPOSAL_STATUS_PENDING,
 };
 pub use time::{format_rfc3339, format_sqlite, parse_timestamp};
 pub use token::{

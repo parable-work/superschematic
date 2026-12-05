@@ -507,7 +507,8 @@ mod pg {
             let call = Call::of(operation, &request)?;
             let row = RowRef::new(operation.table, request.key);
             let unreachable = |err: &dyn std::error::Error| {
-                ApiError::service_unavailable(format!("the database is unreachable: {err}"))
+                tracing::error!(error = %err, "Database unreachable");
+                ApiError::service_unavailable("The database is temporarily unavailable")
             };
             let mut client = self.pool().get().await.map_err(|err| unreachable(&err))?;
             let definition = self.definition()?;

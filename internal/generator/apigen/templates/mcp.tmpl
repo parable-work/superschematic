@@ -251,6 +251,9 @@ func registerMCP(r chi.Router, cfg Config, handler gohttp.Handler) {
 		{Method: gohttp.MethodDelete, Path: "/mcp", Handler: handler},
 	}
 	var middlewares []runtimerouting.Middleware
+{{- if and .HasTenancy .IsPublic }}
+	middlewares = append(middlewares, DatabaseMiddleware(cfg.DB))
+{{- end }}
 	challenge := cfg.MCP.Challenge
 {{- if .Auth.Identity }}
 	if challenge == nil {

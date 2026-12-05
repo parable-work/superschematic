@@ -40,7 +40,11 @@
 {{ if .DepsPool }}
 import type { Pool } from 'pg';
 {{- end }}
+{{- if .HasTenancy }}
+{{ .DepsRuntimeRootImport }}
+{{- else }}
 import type { {{ if .ChecksEndUsers }}Authenticator, {{ end }}{{ if .Deps.PlainBuckets }}Bucket, {{ end }}{{ if .Deps.ContentBuckets }}ContentBucket, {{ end }}Logger{{ if .Deps.MemoryStores }}, MemoryStore{{ end }} } from '{{ .RuntimePackage }}';
+{{- end }}
 {{- if .DepsSQLite }}
 import type { SqlDatabase } from '{{ .RuntimePackage }}/d1';
 {{- end }}
@@ -68,7 +72,11 @@ import type { {{ join .WorkerEventTypes ", " }} } from '{{ .TypesPackage }}/type
 {{- if .HasEnvConfig }}
 import type { EnvConfig } from './config';
 {{- end }}
+{{- if and .HasTenancy .Namespaces }}
+import type { Implementations{{ range .Namespaces }}, {{ .InterfaceName }}{{ end }} } from './interfaces';
+{{- else }}
 import type { Implementations } from './interfaces';
+{{- end }}
 
 /** What the implementation of {{ .SchemaName }} is built from. */
 export interface Deps {
@@ -186,6 +194,176 @@ export interface Deps {
  * the API's Deps. The scaffolded implementation exports create: Constructor.
  */
 export type Constructor = (deps: Deps) => Implementations | Promise<Implementations>;
+{{- if .HasTenancy }}
+
+/**
+ * Restricted dependencies for @publicRoute operation sets (#923): omits db,
+ * orm, buckets, memory stores, and runtime services so TypeScript refuses any
+ * access to @tenantScoped tables at compile time.
+{{- if .PublicDepsGlobalORM }}
+ * Because a @publicRoute declares allowTenantGlobalDb: true, globalOrm exposes
+ * ONLY @tenantGlobal repositories (never @tenantScoped tables or raw SQL).
+{{- end }}
+ */
+export interface PublicDeps {
+{{- if .HasEnvConfig }}
+  /** The API's configuration: its @envVars settings and derived fields. */
+  readonly config: EnvConfig;
+{{- end }}
+{{- range .Deps.Calls }}
+  /** A client of {{ .Service }}, which the API calls. */
+  readonly {{ .Field }}: {{ .Client }};
+{{- end }}
+{{- if .HasProviders }}
+  /** The runtime providers the environment's config names (D159). */
+  readonly providers: Providers;
+{{- end }}
+{{- if .PublicDepsGlobalORM }}
+  /**
+   * Global-only repositories of {{ .Deps.Database }} for @publicRoute({ allowTenantGlobalDb: true })
+   * handlers (#923): restricted strictly to @tenantGlobal tables.
+   */
+  readonly globalOrm: {{ .PublicDepsGlobalORMType }};
+{{- end }}
+  /** The API's logger. */
+  readonly logger: Logger;
+}
+
+/**
+ * Narrows Deps to PublicDeps for @publicRoute operation sets (#923): drops db,
+ * orm, buckets, memory stores, and runtime services at runtime as well as
+ * compile time.
+ */
+export function publicDepsOf(deps: Deps): PublicDeps {
+  return {
+{{- if .HasEnvConfig }}
+    config: deps.config,
+{{- end }}
+{{- range .Deps.Calls }}
+    {{ .Field }}: deps.{{ .Field }},
+{{- end }}
+{{- if .HasProviders }}
+    providers: deps.providers,
+{{- end }}
+{{- if .PublicDepsGlobalORM }}
+    globalOrm: {
+{{- range .TenantGlobalTables }}
+      {{ . }}: deps.orm.{{ . }},
+{{- end }}
+    },
+{{- end }}
+    logger: deps.logger,
+  };
+}
+{{- range .Namespaces }}
+
+/**
+{{- if .AllPublic }}
+ * Factory constructor for the @publicRoute {{ .Name }} implementation (#923):
+ * takes PublicDeps so TypeScript refuses any @tenantScoped database access.
+{{- else }}
+ * Factory constructor for the {{ .Name }} implementation (#923).
+{{- end }}
+ */
+export type {{ .ConstructorName }} = (deps: {{ if .AllPublic }}PublicDeps{{ else }}Deps{{ end }}) => {{ .InterfaceName }} | Promise<{{ .InterfaceName }}>;
+{{- end }}
+
+function requireActiveTenant(tenant?: TenantContext): TenantContext {
+  const active = tenant ?? currentTenant();
+  if (!active) {
+    throw new NoTenantError('no active tenant context: pass a TenantContext or run inside tenantMiddleware / withTenant');
+  }
+  return active;
+}
+
+/**
+ * Returns a tenant-scoped view of store using tenantMemoryStore (#923),
+ * defaulting to the active ambient TenantContext when tenant is omitted.
+ */
+export function memoryStoreFor(store: MemoryStore, tenant?: TenantContext): MemoryStore {
+  return tenantMemoryStore(store, requireActiveTenant(tenant));
+}
+
+/**
+ * Returns a tenant-scoped view of bucket using tenantBucket (#923),
+ * defaulting to the active ambient TenantContext when tenant is omitted.
+ */
+export function bucketFor(bucket: Bucket, tenant?: TenantContext): Bucket {
+  return tenantBucket(bucket, requireActiveTenant(tenant));
+}
+{{- if .Deps.MemoryStores }}
+
+/** Returns tenant-scoped views of every MemoryStore on Deps (#923). */
+export function memoryStoresFor(
+  deps: Pick<Deps, {{ range $i, $m := .Deps.MemoryStores }}{{ if $i }} | {{ end }}{{ tsString $m.Field }}{{ end }}>,
+  tenant?: TenantContext
+): {
+{{- range .Deps.MemoryStores }}
+  readonly {{ .Field }}: MemoryStore;
+{{- end }}
+} {
+  const active = requireActiveTenant(tenant);
+  return {
+{{- range .Deps.MemoryStores }}
+    {{ .Field }}: tenantMemoryStore(deps.{{ .Field }}, active),
+{{- end }}
+  };
+}
+{{- end }}
+{{- if .Deps.Buckets }}
+
+/** Returns tenant-scoped views of every Bucket on Deps (#923). */
+export function bucketsFor(
+  deps: Pick<Deps, {{ range $i, $b := .Deps.Buckets }}{{ if $i }} | {{ end }}{{ tsString $b.Field }}{{ end }}>,
+  tenant?: TenantContext
+): {
+{{- range .Deps.Buckets }}
+  readonly {{ .Field }}: {{ if .ContentAddressed }}ContentBucket{{ else }}Bucket{{ end }};
+{{- end }}
+} {
+  const active = requireActiveTenant(tenant);
+  return {
+{{- range .Deps.Buckets }}
+{{- if .ContentAddressed }}
+    {{ .Field }}: contentBucket(tenantBucket(deps.{{ .Field }}.raw, active), { maxBytes: deps.{{ .Field }}.maxBytes }),
+{{- else }}
+    {{ .Field }}: tenantBucket(deps.{{ .Field }}, active),
+{{- end }}
+{{- end }}
+  };
+}
+{{- end }}
+
+/**
+ * Returns a tenant-scoped view of deps for tenant (or the active ambient
+ * TenantContext when omitted), binding orm, buckets, and memory stores to the
+ * active tenant (#923).
+ */
+export function tenantDepsOf(deps: Deps, tenant?: TenantContext): Deps {
+{{- if .HasTenantScopedDeps }}
+  const active = requireActiveTenant(tenant);
+  return {
+    ...deps,
+{{- if .DepsORM }}
+    orm: deps.orm.inTenant(active),
+{{- end }}
+{{- range .Deps.Buckets }}
+{{- if .ContentAddressed }}
+    {{ .Field }}: contentBucket(tenantBucket(deps.{{ .Field }}.raw, active), { maxBytes: deps.{{ .Field }}.maxBytes }),
+{{- else }}
+    {{ .Field }}: tenantBucket(deps.{{ .Field }}, active),
+{{- end }}
+{{- end }}
+{{- range .Deps.MemoryStores }}
+    {{ .Field }}: tenantMemoryStore(deps.{{ .Field }}, active),
+{{- end }}
+  };
+{{- else }}
+  requireActiveTenant(tenant);
+  return deps;
+{{- end }}
+}
+{{- end }}
 {{- if .HasRuntime }}
 
 /**

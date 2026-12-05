@@ -93,6 +93,10 @@ type Input struct {
 	// which the build emptied: types/<lang>/<service> under the output
 	// root.
 	Dir string
+
+	// TenantScoped enables emitting typed tenant-scoping helpers
+	// (ForTenant / forTenant / for_tenant) on the generated definitions (#923).
+	TenantScoped bool
 }
 
 // Payload is the type a channel's messages hold: an object type of a
@@ -172,6 +176,7 @@ func NewInput(c registry.GenerateContext) (Input, error) {
 		Schema:       c.Schema,
 		Payloads:     map[string]Payload{},
 		Dependencies: map[string]*ir.Schema{},
+		TenantScoped: c.Schema != nil && c.Schema.HasTenancy(),
 	}
 	for _, decl := range c.Schema.MemoryStoreDeclarations {
 		if decl != nil && !decl.Reserved {

@@ -258,29 +258,30 @@ impl Layout {
         format!(
             "CREATE TABLE IF NOT EXISTS {meta} (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS {versions} (
-               schema TEXT NOT NULL, version {int} NOT NULL, document TEXT NOT NULL,
-               PRIMARY KEY (schema, version));
+               namespace TEXT NOT NULL DEFAULT 'default', schema TEXT NOT NULL, version {int} NOT NULL, document TEXT NOT NULL,
+               PRIMARY KEY (namespace, schema, version));
              CREATE TABLE IF NOT EXISTS {drafts} (
-               schema TEXT PRIMARY KEY, document TEXT NOT NULL);
+               namespace TEXT NOT NULL DEFAULT 'default', schema TEXT NOT NULL, document TEXT NOT NULL,
+               PRIMARY KEY (namespace, schema));
              CREATE TABLE IF NOT EXISTS {instances} (
-               schema TEXT NOT NULL, id TEXT NOT NULL, version {int} NOT NULL,
+               namespace TEXT NOT NULL DEFAULT 'default', schema TEXT NOT NULL, id TEXT NOT NULL, version {int} NOT NULL,
                data TEXT NOT NULL, owned TEXT NOT NULL,
-               PRIMARY KEY (schema, id));
+               PRIMARY KEY (namespace, schema, id));
              CREATE TABLE IF NOT EXISTS {deadlines} (
-               schema TEXT NOT NULL, id TEXT NOT NULL, use_id TEXT NOT NULL, name TEXT NOT NULL,
+               namespace TEXT NOT NULL DEFAULT 'default', schema TEXT NOT NULL, id TEXT NOT NULL, use_id TEXT NOT NULL, name TEXT NOT NULL,
                at {int} NOT NULL, due {int} NOT NULL, payload TEXT NOT NULL,
-               PRIMARY KEY (schema, id, use_id, name));
-             CREATE INDEX IF NOT EXISTS dev_deadlines_due ON {deadlines} (due);
+               PRIMARY KEY (namespace, schema, id, use_id, name));
+             CREATE INDEX IF NOT EXISTS dev_deadlines_due ON {deadlines} (namespace, due);
              CREATE TABLE IF NOT EXISTS {events} (
-               seq {seq}, schema TEXT NOT NULL, id TEXT NOT NULL,
+               seq {seq}, namespace TEXT NOT NULL DEFAULT 'default', schema TEXT NOT NULL, id TEXT NOT NULL,
                use_id TEXT NOT NULL, kind TEXT NOT NULL, at {int} NOT NULL, payload TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS {changes} (
-               seq {seq}, schema TEXT NOT NULL, id TEXT NOT NULL,
+               seq {seq}, namespace TEXT NOT NULL DEFAULT 'default', schema TEXT NOT NULL, id TEXT NOT NULL,
                change TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS {shared} (
-               schema TEXT NOT NULL, use_id TEXT NOT NULL, tbl TEXT NOT NULL, key TEXT NOT NULL,
+               namespace TEXT NOT NULL DEFAULT 'default', schema TEXT NOT NULL, use_id TEXT NOT NULL, tbl TEXT NOT NULL, key TEXT NOT NULL,
                data TEXT NOT NULL, version {int} NOT NULL,
-               PRIMARY KEY (schema, use_id, tbl, key));",
+               PRIMARY KEY (namespace, schema, use_id, tbl, key));",
             meta = t("dev_meta"),
             versions = t("dev_schema_versions"),
             drafts = t("dev_schema_drafts"),
@@ -306,9 +307,9 @@ impl Layout {
         self.sub_tables.values().map(|table| {
             format!(
                 "CREATE TABLE IF NOT EXISTS {table} (
-                   schema TEXT NOT NULL, id TEXT NOT NULL, use_id TEXT NOT NULL, tbl TEXT NOT NULL,
+                   namespace TEXT NOT NULL DEFAULT 'default', schema TEXT NOT NULL, id TEXT NOT NULL, use_id TEXT NOT NULL, tbl TEXT NOT NULL,
                    key TEXT NOT NULL, data TEXT NOT NULL,
-                   PRIMARY KEY (schema, id, use_id, tbl, key));"
+                   PRIMARY KEY (namespace, schema, id, use_id, tbl, key));"
             )
         })
     }
@@ -332,17 +333,48 @@ impl Layout {
             })
     }
 
+    /// The namespaces that currently hold any state in this store.
+    pub(crate) fn namespaces(&self, db: &mut impl Db) -> Result<Vec<String>, Refusal> {
+        let sql = format!(
+            "SELECT DISTINCT namespace FROM (
+               SELECT namespace FROM {versions}
+               UNION SELECT namespace FROM {drafts}
+               UNION SELECT namespace FROM {instances}
+               UNION SELECT namespace FROM {deadlines}
+               UNION SELECT namespace FROM {changes}
+               UNION SELECT namespace FROM {events}
+             ) AS namespaces ORDER BY namespace{c}",
+            versions = self.t("dev_schema_versions"),
+            drafts = self.t("dev_schema_drafts"),
+            instances = self.t("dev_instances"),
+            deadlines = self.t("dev_deadlines"),
+            changes = self.t("dev_changes"),
+            events = self.t("dev_events"),
+            c = self.collate,
+        );
+        let mut out: Vec<String> = db
+            .query(&sql, args![])?
+            .iter()
+            .map(|row| row.text(0))
+            .collect::<Result<_, _>>()?;
+        if out.is_empty() {
+            out.push(superschematic_rules_handler::access::DEFAULT_NAMESPACE.to_owned());
+        }
+        Ok(out)
+    }
+
     fn row(
         &self,
         db: &mut impl Db,
+        namespace: &str,
         type_name: &str,
         id: &str,
     ) -> Result<Option<StoredRow>, Refusal> {
         let sql = format!(
-            "SELECT version, data, owned FROM {} WHERE schema = $1 AND id = $2",
+            "SELECT version, data, owned FROM {} WHERE namespace = $1 AND schema = $2 AND id = $3",
             self.t("dev_instances")
         );
-        db.query_opt(&sql, args![type_name, id])?
+        db.query_opt(&sql, args![namespace, type_name, id])?
             .map(|row| {
                 Ok(StoredRow {
                     id: id.to_owned(),
@@ -354,13 +386,18 @@ impl Layout {
             .transpose()
     }
 
-    fn rows(&self, db: &mut impl Db, type_name: &str) -> Result<Vec<StoredRow>, Refusal> {
+    fn rows(
+        &self,
+        db: &mut impl Db,
+        namespace: &str,
+        type_name: &str,
+    ) -> Result<Vec<StoredRow>, Refusal> {
         let sql = format!(
-            "SELECT id, version, data, owned FROM {} WHERE schema = $1 ORDER BY id{}",
+            "SELECT id, version, data, owned FROM {} WHERE namespace = $1 AND schema = $2 ORDER BY id{}",
             self.t("dev_instances"),
             self.collate
         );
-        db.query(&sql, args![type_name])?
+        db.query(&sql, args![namespace, type_name])?
             .iter()
             .map(|row| {
                 Ok(StoredRow {
@@ -377,6 +414,7 @@ impl Layout {
     pub(crate) fn sub_rows(
         &self,
         db: &mut impl Db,
+        namespace: &str,
         type_name: &str,
         id: &str,
         use_id: &str,
@@ -385,9 +423,9 @@ impl Layout {
         let mut out = Vec::new();
         for sub_table in self.sub_tables.values() {
             let sql = format!(
-                "SELECT key, data FROM {sub_table} WHERE schema = $1 AND id = $2 AND use_id = $3 AND tbl = $4"
+                "SELECT key, data FROM {sub_table} WHERE namespace = $1 AND schema = $2 AND id = $3 AND use_id = $4 AND tbl = $5"
             );
-            for row in db.query(&sql, args![type_name, id, use_id, table])? {
+            for row in db.query(&sql, args![namespace, type_name, id, use_id, table])? {
                 out.push(SubRow::new(row.text(0)?, row.json(1)?));
             }
         }
@@ -398,6 +436,7 @@ impl Layout {
     fn table_sub_rows(
         &self,
         db: &mut impl Db,
+        namespace: &str,
         type_name: &str,
         use_id: &str,
         table: &str,
@@ -405,9 +444,9 @@ impl Layout {
         let mut out = Vec::new();
         for sub_table in self.sub_tables.values() {
             let sql = format!(
-                "SELECT id, key, data FROM {sub_table} WHERE schema = $1 AND use_id = $2 AND tbl = $3"
+                "SELECT id, key, data FROM {sub_table} WHERE namespace = $1 AND schema = $2 AND use_id = $3 AND tbl = $4"
             );
-            for row in db.query(&sql, args![type_name, use_id, table])? {
+            for row in db.query(&sql, args![namespace, type_name, use_id, table])? {
                 out.push(HeldSubRow {
                     id: row.text(0)?,
                     row: SubRow::new(row.text(1)?, row.json(2)?),
@@ -422,16 +461,17 @@ impl Layout {
     pub(crate) fn shared_row(
         &self,
         db: &mut impl Db,
+        namespace: &str,
         type_name: &str,
         use_id: &str,
         table: &str,
         key: &str,
     ) -> Result<Option<SharedRow>, Refusal> {
         let sql = format!(
-            "SELECT data, version FROM {} WHERE schema = $1 AND use_id = $2 AND tbl = $3 AND key = $4",
+            "SELECT data, version FROM {} WHERE namespace = $1 AND schema = $2 AND use_id = $3 AND tbl = $4 AND key = $5",
             self.t("dev_shared")
         );
-        db.query_opt(&sql, args![type_name, use_id, table, key])?
+        db.query_opt(&sql, args![namespace, type_name, use_id, table, key])?
             .map(|row| Ok(SharedRow::new(key, row.json(0)?, row.int(1)?)))
             .transpose()
     }
@@ -441,16 +481,17 @@ impl Layout {
     pub(crate) fn armed(
         &self,
         db: &mut impl Db,
+        namespace: &str,
         type_name: &str,
         id: &str,
     ) -> Result<Vec<(String, String, i64, Value)>, Refusal> {
         let sql = format!(
-            "SELECT use_id, name, at, payload FROM {} WHERE schema = $1 AND id = $2
+            "SELECT use_id, name, at, payload FROM {} WHERE namespace = $1 AND schema = $2 AND id = $3
              ORDER BY use_id{c}, name{c}",
             self.t("dev_deadlines"),
             c = self.collate
         );
-        db.query(&sql, args![type_name, id])?
+        db.query(&sql, args![namespace, type_name, id])?
             .iter()
             .map(|row| Ok((row.text(0)?, row.text(1)?, row.int(2)?, row.json(3)?)))
             .collect()
@@ -465,23 +506,31 @@ impl Layout {
         }
     }
 
-    fn drop_row(&self, db: &mut impl Db, type_name: &str, id: &str) -> Result<(), Stop> {
+    fn drop_row(
+        &self,
+        db: &mut impl Db,
+        namespace: &str,
+        type_name: &str,
+        id: &str,
+    ) -> Result<(), Stop> {
         for sub_table in self.sub_tables.values() {
             db.execute(
-                &format!("DELETE FROM {sub_table} WHERE schema = $1 AND id = $2"),
-                args![type_name, id],
+                &format!(
+                    "DELETE FROM {sub_table} WHERE namespace = $1 AND schema = $2 AND id = $3"
+                ),
+                args![namespace, type_name, id],
             )?;
         }
         let sql = format!(
-            "DELETE FROM {} WHERE schema = $1 AND id = $2",
+            "DELETE FROM {} WHERE namespace = $1 AND schema = $2 AND id = $3",
             self.t("dev_deadlines")
         );
-        db.execute(&sql, args![type_name, id])?;
+        db.execute(&sql, args![namespace, type_name, id])?;
         Ok(())
     }
 
     #[allow(clippy::cognitive_complexity)]
-    fn apply_one(&self, db: &mut impl Db, write: &StoreWrite) -> Result<(), Stop> {
+    fn apply_one(&self, db: &mut impl Db, namespace: &str, write: &StoreWrite) -> Result<(), Stop> {
         let instances = self.t("dev_instances");
         let deadlines = self.t("dev_deadlines");
         let shared = self.t("dev_shared");
@@ -491,11 +540,11 @@ impl Layout {
                 document,
             } => {
                 let sql = format!(
-                    "INSERT INTO {} (schema, document) VALUES ($1, $2)
-                     ON CONFLICT (schema) DO UPDATE SET document = excluded.document",
+                    "INSERT INTO {} (namespace, schema, document) VALUES ($1, $2, $3)
+                     ON CONFLICT (namespace, schema) DO UPDATE SET document = excluded.document",
                     self.t("dev_schema_drafts")
                 );
-                db.execute(&sql, args![type_name, text(document)?])?;
+                db.execute(&sql, args![namespace, type_name, text(document)?])?;
             }
             StoreWrite::PutVersion {
                 type_name,
@@ -506,9 +555,9 @@ impl Layout {
                 let live = db
                     .query_opt(
                         &format!(
-                            "SELECT COALESCE(MAX(version), 0) FROM {versions} WHERE schema = $1"
+                            "SELECT COALESCE(MAX(version), 0) FROM {versions} WHERE namespace = $1 AND schema = $2"
                         ),
-                        args![type_name],
+                        args![namespace, type_name],
                     )?
                     .map_or(Ok(0), |row| row.int(0))?;
                 if live != version - 1 {
@@ -516,14 +565,14 @@ impl Layout {
                 }
                 db.execute(
                     &format!(
-                        "INSERT INTO {versions} (schema, version, document) VALUES ($1, $2, $3)"
+                        "INSERT INTO {versions} (namespace, schema, version, document) VALUES ($1, $2, $3, $4)"
                     ),
-                    args![type_name, version, text(document)?],
+                    args![namespace, type_name, version, text(document)?],
                 )?;
                 let drafts = self.t("dev_schema_drafts");
                 db.execute(
-                    &format!("DELETE FROM {drafts} WHERE schema = $1"),
-                    args![type_name],
+                    &format!("DELETE FROM {drafts} WHERE namespace = $1 AND schema = $2"),
+                    args![namespace, type_name],
                 )?;
             }
             StoreWrite::Insert {
@@ -534,8 +583,10 @@ impl Layout {
                 ..
             } => {
                 let held = db.query_opt(
-                    &format!("SELECT 1 FROM {instances} WHERE schema = $1 AND id = $2"),
-                    args![type_name, id],
+                    &format!(
+                        "SELECT 1 FROM {instances} WHERE namespace = $1 AND schema = $2 AND id = $3"
+                    ),
+                    args![namespace, type_name, id],
                 )?;
                 if held.is_some() {
                     return Err(Stop::Refused(Refusal::new(
@@ -545,9 +596,9 @@ impl Layout {
                 }
                 db.execute(
                     &format!(
-                        "INSERT INTO {instances} (schema, id, version, data, owned) VALUES ($1, $2, 1, $3, $4)"
+                        "INSERT INTO {instances} (namespace, schema, id, version, data, owned) VALUES ($1, $2, $3, 1, $4, $5)"
                     ),
-                    args![type_name, id, text(data)?, text(owned)?],
+                    args![namespace, type_name, id, text(data)?, text(owned)?],
                 )?;
             }
             StoreWrite::Update {
@@ -560,9 +611,9 @@ impl Layout {
                 db,
                 &format!(
                     "UPDATE {instances} SET data = $1, owned = $2, version = version + 1
-                     WHERE schema = $3 AND id = $4 AND version = $5"
+                     WHERE namespace = $3 AND schema = $4 AND id = $5 AND version = $6"
                 ),
-                args![text(data)?, text(owned)?, type_name, id, expected],
+                args![text(data)?, text(owned)?, namespace, type_name, id, expected],
             )?,
             StoreWrite::Rewrite {
                 type_name,
@@ -572,9 +623,9 @@ impl Layout {
             } => self.one(
                 db,
                 &format!(
-                    "UPDATE {instances} SET data = $1, owned = $2 WHERE schema = $3 AND id = $4"
+                    "UPDATE {instances} SET data = $1, owned = $2 WHERE namespace = $3 AND schema = $4 AND id = $5"
                 ),
-                args![text(data)?, text(owned)?, type_name, id],
+                args![text(data)?, text(owned)?, namespace, type_name, id],
             )?,
             StoreWrite::Delete {
                 type_name,
@@ -586,21 +637,23 @@ impl Layout {
                     Some(expected) => self.one(
                         db,
                         &format!(
-                            "DELETE FROM {instances} WHERE schema = $1 AND id = $2 AND version = $3"
+                            "DELETE FROM {instances} WHERE namespace = $1 AND schema = $2 AND id = $3 AND version = $4"
                         ),
-                        args![type_name, id, expected],
+                        args![namespace, type_name, id, expected],
                     )?,
                     None => self.one(
                         db,
-                        &format!("DELETE FROM {instances} WHERE schema = $1 AND id = $2"),
-                        args![type_name, id],
+                        &format!(
+                            "DELETE FROM {instances} WHERE namespace = $1 AND schema = $2 AND id = $3"
+                        ),
+                        args![namespace, type_name, id],
                     )?,
                 }
-                self.drop_row(db, type_name, id)?;
+                self.drop_row(db, namespace, type_name, id)?;
             }
             StoreWrite::Gone { type_name, id } => {
-                if self.row(db, type_name, id)?.is_none() {
-                    self.drop_row(db, type_name, id)?;
+                if self.row(db, namespace, type_name, id)?.is_none() {
+                    self.drop_row(db, namespace, type_name, id)?;
                 }
             }
             StoreWrite::SubRow {
@@ -623,18 +676,18 @@ impl Layout {
                         self.one(
                             db,
                             &format!(
-                                "INSERT INTO {sub_table} (schema, id, use_id, tbl, key, data)
-                                 VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING"
+                                "INSERT INTO {sub_table} (namespace, schema, id, use_id, tbl, key, data)
+                                 VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING"
                             ),
-                            args![type_name, id, use_id, table, key, text(&values)?],
+                            args![namespace, type_name, id, use_id, table, key, text(&values)?],
                         )?;
                     }
                     SubRowChange::Update { values } => {
                         let held = db.query_opt(
                             &format!(
-                                "SELECT data FROM {sub_table} WHERE schema = $1 AND id = $2 AND use_id = $3 AND tbl = $4 AND key = $5"
+                                "SELECT data FROM {sub_table} WHERE namespace = $1 AND schema = $2 AND id = $3 AND use_id = $4 AND tbl = $5 AND key = $6"
                             ),
-                            args![type_name, id, use_id, table, key],
+                            args![namespace, type_name, id, use_id, table, key],
                         )?;
                         let Some(held) = held else {
                             return Err(Stop::Moved);
@@ -643,17 +696,17 @@ impl Layout {
                         self.one(
                             db,
                             &format!(
-                                "UPDATE {sub_table} SET data = $1 WHERE schema = $2 AND id = $3 AND use_id = $4 AND tbl = $5 AND key = $6"
+                                "UPDATE {sub_table} SET data = $1 WHERE namespace = $2 AND schema = $3 AND id = $4 AND use_id = $5 AND tbl = $6 AND key = $7"
                             ),
-                            args![text(&data)?, type_name, id, use_id, table, key],
+                            args![text(&data)?, namespace, type_name, id, use_id, table, key],
                         )?;
                     }
                     SubRowChange::Delete => self.one(
                         db,
                         &format!(
-                            "DELETE FROM {sub_table} WHERE schema = $1 AND id = $2 AND use_id = $3 AND tbl = $4 AND key = $5"
+                            "DELETE FROM {sub_table} WHERE namespace = $1 AND schema = $2 AND id = $3 AND use_id = $4 AND tbl = $5 AND key = $6"
                         ),
-                        args![type_name, id, use_id, table, key],
+                        args![namespace, type_name, id, use_id, table, key],
                     )?,
                     other => {
                         return Err(Stop::Refused(Refusal::internal(format!(
@@ -672,16 +725,18 @@ impl Layout {
                 SharedRowChange::Insert { values } => self.one(
                     db,
                     &format!(
-                        "INSERT INTO {shared} (schema, use_id, tbl, key, data, version)
-                         VALUES ($1, $2, $3, $4, $5, 1) ON CONFLICT DO NOTHING"
+                        "INSERT INTO {shared} (namespace, schema, use_id, tbl, key, data, version)
+                         VALUES ($1, $2, $3, $4, $5, $6, 1) ON CONFLICT DO NOTHING"
                     ),
-                    args![type_name, use_id, table, key, text(values)?],
+                    args![namespace, type_name, use_id, table, key, text(values)?],
                 )?,
                 SharedRowChange::Update {
                     expected_version,
                     values,
                 } => {
-                    let Some(held) = self.shared_row(db, type_name, use_id, table, key)? else {
+                    let Some(held) =
+                        self.shared_row(db, namespace, type_name, use_id, table, key)?
+                    else {
                         return Err(Stop::Moved);
                     };
                     let data = merged(held.values, values);
@@ -689,9 +744,17 @@ impl Layout {
                         db,
                         &format!(
                             "UPDATE {shared} SET data = $1, version = version + 1
-                             WHERE schema = $2 AND use_id = $3 AND tbl = $4 AND key = $5 AND version = $6"
+                             WHERE namespace = $2 AND schema = $3 AND use_id = $4 AND tbl = $5 AND key = $6 AND version = $7"
                         ),
-                        args![text(&data)?, type_name, use_id, table, key, expected_version],
+                        args![
+                            text(&data)?,
+                            namespace,
+                            type_name,
+                            use_id,
+                            table,
+                            key,
+                            expected_version
+                        ],
                     )?;
                 }
                 // A delete held to its version (D147): one a writer moved or
@@ -700,9 +763,9 @@ impl Layout {
                     db,
                     &format!(
                         "DELETE FROM {shared}
-                         WHERE schema = $1 AND use_id = $2 AND tbl = $3 AND key = $4 AND version = $5"
+                         WHERE namespace = $1 AND schema = $2 AND use_id = $3 AND tbl = $4 AND key = $5 AND version = $6"
                     ),
-                    args![type_name, use_id, table, key, expected_version],
+                    args![namespace, type_name, use_id, table, key, expected_version],
                 )?,
                 other => {
                     return Err(Stop::Refused(Refusal::internal(format!(
@@ -717,13 +780,17 @@ impl Layout {
             } => {
                 if let Ok(sub_table) = self.sub_table(behavior) {
                     db.execute(
-                        &format!("DELETE FROM {sub_table} WHERE schema = $1 AND use_id = $2"),
-                        args![type_name, use_id],
+                        &format!(
+                            "DELETE FROM {sub_table} WHERE namespace = $1 AND schema = $2 AND use_id = $3"
+                        ),
+                        args![namespace, type_name, use_id],
                     )?;
                 }
                 db.execute(
-                    &format!("DELETE FROM {shared} WHERE schema = $1 AND use_id = $2"),
-                    args![type_name, use_id],
+                    &format!(
+                        "DELETE FROM {shared} WHERE namespace = $1 AND schema = $2 AND use_id = $3"
+                    ),
+                    args![namespace, type_name, use_id],
                 )?;
             }
             StoreWrite::Arm {
@@ -736,12 +803,12 @@ impl Layout {
             } => {
                 db.execute(
                     &format!(
-                        "INSERT INTO {deadlines} (schema, id, use_id, name, at, due, payload)
-                         VALUES ($1, $2, $3, $4, $5, $5, $6)
-                         ON CONFLICT (schema, id, use_id, name)
+                        "INSERT INTO {deadlines} (namespace, schema, id, use_id, name, at, due, payload)
+                         VALUES ($1, $2, $3, $4, $5, $6, $6, $7)
+                         ON CONFLICT (namespace, schema, id, use_id, name)
                          DO UPDATE SET at = excluded.at, due = excluded.due, payload = excluded.payload"
                     ),
-                    args![type_name, id, use_id, name, at, text(payload)?],
+                    args![namespace, type_name, id, use_id, name, at, text(payload)?],
                 )?;
             }
             StoreWrite::Clear {
@@ -752,15 +819,17 @@ impl Layout {
             } => {
                 db.execute(
                     &format!(
-                        "DELETE FROM {deadlines} WHERE schema = $1 AND id = $2 AND use_id = $3 AND name = $4"
+                        "DELETE FROM {deadlines} WHERE namespace = $1 AND schema = $2 AND id = $3 AND use_id = $4 AND name = $5"
                     ),
-                    args![type_name, id, use_id, name],
+                    args![namespace, type_name, id, use_id, name],
                 )?;
             }
             StoreWrite::ClearUse { type_name, use_id } => {
                 db.execute(
-                    &format!("DELETE FROM {deadlines} WHERE schema = $1 AND use_id = $2"),
-                    args![type_name, use_id],
+                    &format!(
+                        "DELETE FROM {deadlines} WHERE namespace = $1 AND schema = $2 AND use_id = $3"
+                    ),
+                    args![namespace, type_name, use_id],
                 )?;
             }
             StoreWrite::Spend {
@@ -772,9 +841,9 @@ impl Layout {
             } => self.one(
                 db,
                 &format!(
-                    "DELETE FROM {deadlines} WHERE schema = $1 AND id = $2 AND use_id = $3 AND name = $4 AND at = $5"
+                    "DELETE FROM {deadlines} WHERE namespace = $1 AND schema = $2 AND id = $3 AND use_id = $4 AND name = $5 AND at = $6"
                 ),
-                args![type_name, id, use_id, name, at],
+                args![namespace, type_name, id, use_id, name, at],
             )?,
             StoreWrite::Release {
                 type_name,
@@ -785,9 +854,9 @@ impl Layout {
             } => self.one(
                 db,
                 &format!(
-                    "UPDATE {deadlines} SET due = $1 WHERE schema = $2 AND id = $3 AND use_id = $4 AND name = $5"
+                    "UPDATE {deadlines} SET due = $1 WHERE namespace = $2 AND schema = $3 AND id = $4 AND use_id = $5 AND name = $6"
                 ),
-                args![due, type_name, id, use_id, name],
+                args![due, namespace, type_name, id, use_id, name],
             )?,
             StoreWrite::Event {
                 type_name,
@@ -798,10 +867,13 @@ impl Layout {
                 payload,
             } => {
                 let sql = format!(
-                    "INSERT INTO {} (schema, id, use_id, kind, at, payload) VALUES ($1, $2, $3, $4, $5, $6)",
+                    "INSERT INTO {} (namespace, schema, id, use_id, kind, at, payload) VALUES ($1, $2, $3, $4, $5, $6, $7)",
                     self.t("dev_events")
                 );
-                db.execute(&sql, args![type_name, id, use_id, kind, at, text(payload)?])?;
+                db.execute(
+                    &sql,
+                    args![namespace, type_name, id, use_id, kind, at, text(payload)?],
+                )?;
             }
             StoreWrite::Change {
                 type_name,
@@ -809,28 +881,36 @@ impl Layout {
                 change,
             } => {
                 let sql = format!(
-                    "INSERT INTO {} (schema, id, change) VALUES ($1, $2, $3)",
+                    "INSERT INTO {} (namespace, schema, id, change) VALUES ($1, $2, $3, $4)",
                     self.t("dev_changes")
                 );
-                db.execute(&sql, args![type_name, id, text(change)?])?;
+                db.execute(&sql, args![namespace, type_name, id, text(change)?])?;
             }
             StoreWrite::Dequeue { seq } => {
-                let sql = format!("DELETE FROM {} WHERE seq = $1", self.t("dev_changes"));
-                self.one(db, &sql, args![seq])?;
+                let sql = format!(
+                    "DELETE FROM {} WHERE namespace = $1 AND seq = $2",
+                    self.t("dev_changes")
+                );
+                self.one(db, &sql, args![namespace, seq])?;
             }
         }
         Ok(())
     }
 
-    /// The deadlines due at `now`, in the order they fell due.
-    pub(crate) fn due(&self, db: &mut impl Db, now: i64) -> Result<Vec<DueDeadline>, Refusal> {
+    /// The deadlines due at `now` in `namespace`, in the order they fell due.
+    pub(crate) fn due(
+        &self,
+        db: &mut impl Db,
+        namespace: &str,
+        now: i64,
+    ) -> Result<Vec<DueDeadline>, Refusal> {
         let sql = format!(
-            "SELECT schema, id, use_id, name, at, payload FROM {} WHERE due <= $1
+            "SELECT schema, id, use_id, name, at, payload FROM {} WHERE namespace = $1 AND due <= $2
              ORDER BY due, schema{c}, id{c}, use_id{c}, name{c}",
             self.t("dev_deadlines"),
             c = self.collate
         );
-        db.query(&sql, args![now])?
+        db.query(&sql, args![namespace, now])?
             .iter()
             .map(|row| {
                 Ok(DueDeadline {
@@ -845,13 +925,17 @@ impl Layout {
             .collect()
     }
 
-    /// The change queue, in the order written.
-    pub(crate) fn queued(&self, db: &mut impl Db) -> Result<Vec<QueuedChange>, Refusal> {
+    /// The change queue in `namespace`, in the order written.
+    pub(crate) fn queued(
+        &self,
+        db: &mut impl Db,
+        namespace: &str,
+    ) -> Result<Vec<QueuedChange>, Refusal> {
         let sql = format!(
-            "SELECT seq, schema, id, change FROM {} ORDER BY seq",
+            "SELECT seq, schema, id, change FROM {} WHERE namespace = $1 ORDER BY seq",
             self.t("dev_changes")
         );
-        db.query(&sql, args![])?
+        db.query(&sql, args![namespace])?
             .iter()
             .map(|row| {
                 Ok(QueuedChange {
@@ -864,13 +948,18 @@ impl Layout {
             .collect()
     }
 
-    /// The event queue after `after`, in the order written.
-    pub(crate) fn events(&self, db: &mut impl Db, after: i64) -> Result<Vec<QueuedEvent>, Refusal> {
+    /// The event queue in `namespace` after `after`, in the order written.
+    pub(crate) fn events(
+        &self,
+        db: &mut impl Db,
+        namespace: &str,
+        after: i64,
+    ) -> Result<Vec<QueuedEvent>, Refusal> {
         let sql = format!(
-            "SELECT seq, schema, id, use_id, kind, at, payload FROM {} WHERE seq > $1 ORDER BY seq",
+            "SELECT seq, schema, id, use_id, kind, at, payload FROM {} WHERE namespace = $1 AND seq > $2 ORDER BY seq",
             self.t("dev_events")
         );
-        db.query(&sql, args![after])?
+        db.query(&sql, args![namespace, after])?
             .iter()
             .map(|row| {
                 Ok(QueuedEvent {
@@ -886,19 +975,25 @@ impl Layout {
             .collect()
     }
 
-    /// A store's answer to a read.
-    pub(crate) fn read(&self, db: &mut impl Db, read: &StoreRead) -> Result<StoreAnswer, Refusal> {
+    /// A store's answer to a read in `namespace`.
+    pub(crate) fn read(
+        &self,
+        db: &mut impl Db,
+        namespace: &str,
+        read: &StoreRead,
+    ) -> Result<StoreAnswer, Refusal> {
         Ok(match read {
             StoreRead::Live => {
                 let versions = self.t("dev_schema_versions");
                 let sql = format!(
                     "SELECT schema, version, document FROM {versions} AS v
-                     WHERE version = (SELECT MAX(version) FROM {versions} WHERE schema = v.schema)
+                     WHERE namespace = $1
+                       AND version = (SELECT MAX(version) FROM {versions} WHERE namespace = $1 AND schema = v.schema)
                      ORDER BY schema{}",
                     self.collate
                 );
                 StoreAnswer::Live(
-                    db.query(&sql, args![])?
+                    db.query(&sql, args![namespace])?
                         .iter()
                         .map(|row| {
                             Ok(Version {
@@ -912,11 +1007,11 @@ impl Layout {
             }
             StoreRead::Draft { type_name } => {
                 let sql = format!(
-                    "SELECT document FROM {} WHERE schema = $1",
+                    "SELECT document FROM {} WHERE namespace = $1 AND schema = $2",
                     self.t("dev_schema_drafts")
                 );
                 StoreAnswer::Draft(
-                    db.query_opt(&sql, args![type_name])?
+                    db.query_opt(&sql, args![namespace, type_name])?
                         .map(|row| {
                             Ok::<_, Refusal>(Draft {
                                 type_name: type_name.clone(),
@@ -926,25 +1021,33 @@ impl Layout {
                         .transpose()?,
                 )
             }
-            StoreRead::Row { type_name, id } => StoreAnswer::Row(self.row(db, type_name, id)?),
-            StoreRead::Rows { type_name } => StoreAnswer::Rows(self.rows(db, type_name)?),
+            StoreRead::Row { type_name, id } => {
+                StoreAnswer::Row(self.row(db, namespace, type_name, id)?)
+            }
+            StoreRead::Rows { type_name } => {
+                StoreAnswer::Rows(self.rows(db, namespace, type_name)?)
+            }
             StoreRead::SubRows {
                 type_name,
                 id,
                 use_id,
                 table,
-            } => StoreAnswer::SubRows(self.sub_rows(db, type_name, id, use_id, table)?),
+            } => StoreAnswer::SubRows(self.sub_rows(db, namespace, type_name, id, use_id, table)?),
             StoreRead::TableSubRows {
                 type_name,
                 use_id,
                 table,
-            } => StoreAnswer::TableSubRows(self.table_sub_rows(db, type_name, use_id, table)?),
+            } => StoreAnswer::TableSubRows(
+                self.table_sub_rows(db, namespace, type_name, use_id, table)?,
+            ),
             StoreRead::SharedRow {
                 type_name,
                 use_id,
                 table,
                 key,
-            } => StoreAnswer::SharedRow(self.shared_row(db, type_name, use_id, table, key)?),
+            } => StoreAnswer::SharedRow(
+                self.shared_row(db, namespace, type_name, use_id, table, key)?,
+            ),
             StoreRead::Armed {
                 type_name,
                 id,
@@ -952,11 +1055,11 @@ impl Layout {
                 name,
             } => {
                 let sql = format!(
-                    "SELECT at, payload FROM {} WHERE schema = $1 AND id = $2 AND use_id = $3 AND name = $4",
+                    "SELECT at, payload FROM {} WHERE namespace = $1 AND schema = $2 AND id = $3 AND use_id = $4 AND name = $5",
                     self.t("dev_deadlines")
                 );
                 StoreAnswer::Armed(
-                    db.query_opt(&sql, args![type_name, id, use_id, name])?
+                    db.query_opt(&sql, args![namespace, type_name, id, use_id, name])?
                         .map(|row| {
                             Ok::<_, Refusal>(Armed {
                                 at: row.int(0)?,
@@ -979,10 +1082,15 @@ impl Layout {
 
     /// Applies a unit in a savepoint, whole or not at all: false when one
     /// of its fences did not hold, and nothing applied.
-    pub(crate) fn apply(&self, db: &mut impl Db, unit: &Unit) -> Result<bool, Refusal> {
+    pub(crate) fn apply(
+        &self,
+        db: &mut impl Db,
+        namespace: &str,
+        unit: &Unit,
+    ) -> Result<bool, Refusal> {
         db.batch("SAVEPOINT dev_unit")?;
         for write in &unit.writes {
-            if let Err(stop) = self.apply_one(db, write) {
+            if let Err(stop) = self.apply_one(db, namespace, write) {
                 db.batch("ROLLBACK TO SAVEPOINT dev_unit; RELEASE SAVEPOINT dev_unit")?;
                 return match stop {
                     Stop::Moved => Ok(false),

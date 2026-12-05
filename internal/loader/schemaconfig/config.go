@@ -47,6 +47,17 @@ type ServiceDependency struct {
 	Kind ir.SchemaKind `json:"kind" yaml:"kind"`
 }
 
+// TenancyConfig configures row-level multi-tenancy for a DB or API service
+// (#923). A DB service uses Table and DefaultScoped; an API service uses
+// Resolve, FailClosedOnUnknownHost, and IssuerClaim.
+type TenancyConfig struct {
+	Table                   string `json:"table,omitempty" yaml:"table,omitempty"`
+	DefaultScoped           bool   `json:"defaultScoped,omitempty" yaml:"defaultScoped,omitempty"`
+	Resolve                 string `json:"resolve,omitempty" yaml:"resolve,omitempty"`
+	FailClosedOnUnknownHost *bool  `json:"failClosedOnUnknownHost,omitempty" yaml:"failClosedOnUnknownHost,omitempty"`
+	IssuerClaim             string `json:"issuerClaim,omitempty" yaml:"issuerClaim,omitempty"`
+}
+
 // SchemaConfig is the service configuration extracted from
 // schema.config.{ts,json,yaml}. The TypeScript form is read statically off
 // the defineConfig({...}) object literal -- never executed. Every form
@@ -129,6 +140,10 @@ type SchemaConfig struct {
 	// The package's package.json declares the provider. The loader reads
 	// each into ir.Schema.Providers. It is valid on an API config only.
 	Providers []string `json:"providers,omitempty" yaml:"providers,omitempty"`
+
+	// Tenancy configures row-level multi-tenancy (#923). Valid on a DB or API
+	// config only.
+	Tenancy *TenancyConfig `json:"tenancy,omitempty" yaml:"tenancy,omitempty"`
 
 	// Outputs is the raw outputs configuration. The v2 generators
 	// own its typed interpretation.
@@ -267,6 +282,9 @@ func ValidateShapeWith(cfg *SchemaConfig, known KindSet) (*SchemaConfig, error) 
 		return nil, fmt.Errorf("schema config for %s sets clientVersions, which only an API service may set (this service is kind %s)", cfg.Name, cfg.Kind)
 	}
 	if err := validateProviders(cfg); err != nil {
+		return nil, err
+	}
+	if err := validateTenancy(cfg); err != nil {
 		return nil, err
 	}
 	if _, ok := cfg.Outputs["ci"]; ok && cfg.Kind != ir.SchemaKindStack {
@@ -437,6 +455,38 @@ func validateProviders(cfg *SchemaConfig) error {
 	return nil
 }
 
+// validateTenancy checks tenancy (#923): valid on DB and API configs only,
+// with DB options (table, defaultScoped) separated from API options (resolve,
+// failClosedOnUnknownHost, issuerClaim).
+func validateTenancy(cfg *SchemaConfig) error {
+	t := cfg.Tenancy
+	if t == nil {
+		return nil
+	}
+	switch cfg.Kind {
+	case ir.SchemaKindDB:
+		if t.Resolve != "" || t.FailClosedOnUnknownHost != nil || t.IssuerClaim != "" {
+			return fmt.Errorf("schema config for %s sets API tenancy options (resolve, failClosedOnUnknownHost, or issuerClaim) on a DB service; a DB tenancy block may set table and defaultScoped only", cfg.Name)
+		}
+	case ir.SchemaKindAPI:
+		if t.Table != "" || t.DefaultScoped {
+			return fmt.Errorf("schema config for %s sets DB tenancy options (table or defaultScoped) on an API service; an API tenancy block may set resolve, failClosedOnUnknownHost, and issuerClaim only", cfg.Name)
+		}
+		if t.Resolve != "" {
+			switch t.Resolve {
+			case ir.TenancyResolveHost, ir.TenancyResolvePathPrefix, ir.TenancyResolveIssuerClaim:
+			default:
+				return fmt.Errorf("schema config for %s sets tenancy.resolve to %q; want %q, %q, or %q",
+					cfg.Name, t.Resolve, ir.TenancyResolveHost, ir.TenancyResolvePathPrefix, ir.TenancyResolveIssuerClaim)
+			}
+		}
+	default:
+		return fmt.Errorf("schema config for %s sets tenancy, which only a %s or %s service may set (this service is kind %s)",
+			cfg.Name, ir.SchemaKindDB, ir.SchemaKindAPI, cfg.Kind)
+	}
+	return nil
+}
+
 // UsedMemoryStores are the MemoryStore services the config's API uses:
 // its memoryStores in order, then its rateLimitStore when the list leaves
 // it out (D75).
@@ -472,6 +522,19 @@ func (c *SchemaConfig) NewSchema() *ir.Schema {
 		schema.RateLimitStore = &ir.ServiceRef{Name: c.RateLimitStore.Name, Kind: c.RateLimitStore.Kind}
 	}
 	schema.ClientVersions = c.ClientVersions
+	if c.Tenancy != nil {
+		tc := &ir.TenancyConfig{
+			Table:         c.Tenancy.Table,
+			DefaultScoped: c.Tenancy.DefaultScoped,
+			Resolve:       c.Tenancy.Resolve,
+			IssuerClaim:   c.Tenancy.IssuerClaim,
+		}
+		if c.Tenancy.FailClosedOnUnknownHost != nil {
+			v := *c.Tenancy.FailClosedOnUnknownHost
+			tc.FailClosedOnUnknownHost = &v
+		}
+		schema.Tenancy = tc
+	}
 	return schema
 }
 

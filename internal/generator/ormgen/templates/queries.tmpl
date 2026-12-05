@@ -20,6 +20,9 @@ import (
 {{- if .HasPointQueries }}
 	"github.com/jackc/pgx/v5/pgtype"
 {{- end }}
+{{- if .HasTenantQueries }}
+	"{{ .Naming.HTTPRuntimeGoModule }}/tenancy"
+{{- end }}
 	types "{{ .TypesModule }}"
 )
 
@@ -39,8 +42,15 @@ type queryRunner interface {
 // Queries runs the database's declared queries.
 type Queries struct {
 	runner queryRunner
+{{- if .HasTenancy }}
+	db   *Database
+	inTx bool
+{{- end }}
 {{- if .SQLite }}
 	sqliteRunner sqliteQuerier
+{{- if .HasTenancy }}
+	sqliteDB *SQLiteDatabase
+{{- end }}
 {{- end }}
 }
 
@@ -105,6 +115,32 @@ func (q *Queries) run(ctx context.Context, name, sql string, args []any) (pgx.Ro
 	}
 	return rows, nil
 }
+{{- if .HasTenantQueries }}
+
+// runTenantQuery runs a tenant-scoped Postgres query and scans its rows. When
+// invoked on the pool (not inside an open transaction), it wraps execution in
+// a short transaction so SET LOCAL app.tenant_id is active and never leaks on
+// pgxpool (#923).
+func runTenantQuery[T any](q *Queries, ctx context.Context, name, sql string, args []any, scan func(pgx.Rows) ([]T, error)) ([]T, error) {
+	if q == nil || q.runner == nil {
+		return nil, fmt.Errorf("query %s: no database", name)
+	}
+	if !q.inTx && q.db != nil && q.db.pool != nil {
+		return inTransaction(ctx, q.db, nil, func(tx pgx.Tx) ([]T, error) {
+			rows, err := tx.Query(ctx, sql, args...)
+			if err != nil {
+				return nil, fmt.Errorf("query %s: %w", name, err)
+			}
+			return scan(rows)
+		})
+	}
+	rows, err := q.run(ctx, name, sql, args)
+	if err != nil {
+		return nil, err
+	}
+	return scan(rows)
+}
+{{- end }}
 {{- if .HasSQLiteQueries }}
 
 // runSQLite sends a query's statement on SQLite, refusing a Queries with no database.
@@ -142,6 +178,15 @@ var {{ .SQLiteColumnsVar }} = map[string]*sqliteColumn{
 var {{ .AudienceVar }} = []accessTable{
 {{- range .Audience }}
 	{effective: {{ goRawString .Effective }}, agents: {{ goRawString .Agents }}{{ if .Probe }}, probe: {{ goRawString .Probe }}{{ end }}},
+{{- end }}
+}
+{{- end }}
+{{- if .Tenant }}
+
+// {{ .TenantVar }} are the :tenant marks of the query {{ .Name }} (#923), by the n of their %T{n}.
+var {{ .TenantVar }} = []queryTenantMark{
+{{- range .Tenant }}
+	{column: {{ goRawString .Column }}{{ if .Probe }}, probe: {{ goRawString .Probe }}{{ end }}},
 {{- end }}
 }
 {{- end }}
@@ -217,6 +262,11 @@ func (q *Queries) {{ .Method }}(ctx context.Context, params {{ .Params }}) ({{ .
 {{- if not .RunsPostgres }}
 	return {{ if .Page }}nil{{ else }}{{ .Zero }}{{ end }}, fmt.Errorf("query {{ .Name }}: runs on sqlite alone")
 {{- else }}
+{{- if .Tenant }}
+	if q != nil && q.db != nil {
+		ctx = q.db.tenantCtx(ctx)
+	}
+{{- end }}
 	args := make([]any, 0, {{ len .Args }})
 {{- range .Args }}
 	{{ . }}
@@ -251,6 +301,16 @@ func (q *Queries) {{ .Method }}(ctx context.Context, params {{ .Params }}) ({{ .
 	default:
 		return nil, fmt.Errorf("query {{ .Name }} orders by {{ .Order.Values }}, not %q", order)
 	}
+{{- if .Tenant }}
+	statement, err := queryTenant(ctx, {{ if .Audience }}queryAudience(ctx, statement, {{ .AudienceVar }}, &args){{ else }}statement{{ end }}, {{ .TenantVar }}, &args)
+	if err != nil {
+		return nil, err
+	}
+	found, err := runTenantQuery(q, ctx, {{ printf "%q" .Name }}, fmt.Sprintf(statement, limit+1), args, scan{{ .Method }})
+	if err != nil {
+		return nil, err
+	}
+{{- else }}
 	rows, err := q.run(ctx, {{ printf "%q" .Name }}, fmt.Sprintf({{ if .Audience }}queryAudience(ctx, statement, {{ .AudienceVar }}, &args){{ else }}statement{{ end }}, limit+1), args)
 	if err != nil {
 		return nil, err
@@ -259,6 +319,7 @@ func (q *Queries) {{ .Method }}(ctx context.Context, params {{ .Params }}) ({{ .
 	if err != nil {
 		return nil, err
 	}
+{{- end }}
 	out := &{{ .Method }}Page{Rows: found}
 	if len(found) > limit {
 		out.Rows = found[:limit]
@@ -277,11 +338,27 @@ func (q *Queries) {{ .Method }}(ctx context.Context, params {{ .Params }}) ({{ .
 	if !ok {
 		return {{ .Zero }}, fmt.Errorf("query {{ .Name }} orders by {{ .Order.Values }}, not %q", order)
 	}
+{{- if .Tenant }}
+	statement, err := queryTenant(ctx, {{ if .Audience }}queryAudience(ctx, {{ .Const }}, {{ .AudienceVar }}, &args){{ else }}{{ .Const }}{{ end }}, {{ .TenantVar }}, &args)
+	if err != nil {
+		return {{ .Zero }}, err
+	}
+	found, err := runTenantQuery(q, ctx, {{ printf "%q" .Name }}, fmt.Sprintf(statement, fragment), args, scan{{ .Method }})
+	if err != nil {
+		return {{ .Zero }}, err
+	}
+{{- if .Answer }}
+	return {{ .Answer }}({{ printf "%q" .Name }}, found)
+{{- else }}
+	return found, nil
+{{- end }}
+{{- else }}
 	rows, err := q.run(ctx, {{ printf "%q" .Name }}, fmt.Sprintf({{ if .Audience }}queryAudience(ctx, {{ .Const }}, {{ .AudienceVar }}, &args){{ else }}{{ .Const }}{{ end }}, fragment), args)
 	if err != nil {
 		return {{ .Zero }}, err
 	}
 {{- template "queryAnswer" . }}
+{{- end }}
 {{- else if .Page }}
 	limit, statement := {{ $.DefaultLimit }}, {{ .Page.FirstConst }}
 	if page != nil && page.Limit < 0 {
@@ -297,6 +374,16 @@ func (q *Queries) {{ .Method }}(ctx context.Context, params {{ .Params }}) ({{ .
 {{- end }}
 		statement = {{ .Page.AfterConst }}
 	}
+{{- if .Tenant }}
+	statement, err := queryTenant(ctx, {{ if .Audience }}queryAudience(ctx, statement, {{ .AudienceVar }}, &args){{ else }}statement{{ end }}, {{ .TenantVar }}, &args)
+	if err != nil {
+		return nil, err
+	}
+	found, err := runTenantQuery(q, ctx, {{ printf "%q" .Name }}, fmt.Sprintf(statement, limit+1), args, scan{{ .Method }})
+	if err != nil {
+		return nil, err
+	}
+{{- else }}
 	rows, err := q.run(ctx, {{ printf "%q" .Name }}, fmt.Sprintf({{ if .Audience }}queryAudience(ctx, statement, {{ .AudienceVar }}, &args){{ else }}statement{{ end }}, limit+1), args)
 	if err != nil {
 		return nil, err
@@ -305,6 +392,7 @@ func (q *Queries) {{ .Method }}(ctx context.Context, params {{ .Params }}) ({{ .
 	if err != nil {
 		return nil, err
 	}
+{{- end }}
 	out := &{{ .Method }}Page{Rows: found}
 	if len(found) > limit {
 		out.Rows = found[:limit]
@@ -313,11 +401,27 @@ func (q *Queries) {{ .Method }}(ctx context.Context, params {{ .Params }}) ({{ .
 	}
 	return out, nil
 {{- else }}
+{{- if .Tenant }}
+	statement, err := queryTenant(ctx, {{ if .Audience }}queryAudience(ctx, {{ .Const }}, {{ .AudienceVar }}, &args){{ else }}{{ .Const }}{{ end }}, {{ .TenantVar }}, &args)
+	if err != nil {
+		return {{ .Zero }}, err
+	}
+	found, err := runTenantQuery(q, ctx, {{ printf "%q" .Name }}, strings.ReplaceAll(statement, "%%", "%"), args, scan{{ .Method }})
+	if err != nil {
+		return {{ .Zero }}, err
+	}
+{{- if .Answer }}
+	return {{ .Answer }}({{ printf "%q" .Name }}, found)
+{{- else }}
+	return found, nil
+{{- end }}
+{{- else }}
 	rows, err := q.run(ctx, {{ printf "%q" .Name }}, {{ if .Audience }}strings.ReplaceAll(queryAudience(ctx, {{ .Const }}, {{ .AudienceVar }}, &args), "%%", "%"){{ else }}{{ .Const }}{{ end }}, args)
 	if err != nil {
 		return {{ .Zero }}, err
 	}
 {{- template "queryAnswer" . }}
+{{- end }}
 {{- end }}
 {{- end }}
 }
@@ -327,6 +431,11 @@ func (q *Queries) {{ .Method }}(ctx context.Context, params {{ .Params }}) ({{ .
 func (q *Queries) {{ lowerFirst .Method }}SQLite(ctx context.Context, params {{ .Params }}, page *QueryPageOptions[{{ .Page.KeyType }}]) (*{{ .Method }}Page, error) {
 {{- else }}
 func (q *Queries) {{ lowerFirst .Method }}SQLite(ctx context.Context, params {{ .Params }}) ({{ .Result }}, error) {
+{{- end }}
+{{- if .Tenant }}
+	if q != nil && q.sqliteDB != nil {
+		ctx = q.sqliteDB.tenantCtx(ctx)
+	}
 {{- end }}
 	args := make([]any, 0, {{ len .SQLiteArgs }})
 {{- range .SQLiteArgs }}
@@ -362,7 +471,15 @@ func (q *Queries) {{ lowerFirst .Method }}SQLite(ctx context.Context, params {{ 
 	default:
 		return nil, fmt.Errorf("query {{ .Name }} orders by {{ .Order.Values }}, not %q", order)
 	}
+{{- if .Tenant }}
+	statement, err := querySQLiteTenant(ctx, {{ if .Audience }}querySQLiteAudience(ctx, statement, {{ .AudienceVar }}, &args){{ else }}statement{{ end }}, {{ .TenantVar }}, &args)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.runSQLite(ctx, {{ printf "%q" .Name }}, fmt.Sprintf(statement, limit+1), args)
+{{- else }}
 	rows, err := q.runSQLite(ctx, {{ printf "%q" .Name }}, fmt.Sprintf({{ if .Audience }}querySQLiteAudience(ctx, statement, {{ .AudienceVar }}, &args){{ else }}statement{{ end }}, limit+1), args)
+{{- end }}
 	if err != nil {
 		return nil, err
 	}
@@ -388,7 +505,15 @@ func (q *Queries) {{ lowerFirst .Method }}SQLite(ctx context.Context, params {{ 
 	if !ok {
 		return {{ .Zero }}, fmt.Errorf("query {{ .Name }} orders by {{ .Order.Values }}, not %q", order)
 	}
+{{- if .Tenant }}
+	statement, err := querySQLiteTenant(ctx, {{ if .Audience }}querySQLiteAudience(ctx, {{ .SQLiteConst }}, {{ .AudienceVar }}, &args){{ else }}{{ .SQLiteConst }}{{ end }}, {{ .TenantVar }}, &args)
+	if err != nil {
+		return {{ .Zero }}, err
+	}
+	rows, err := q.runSQLite(ctx, {{ printf "%q" .Name }}, fmt.Sprintf(statement, fragment), args)
+{{- else }}
 	rows, err := q.runSQLite(ctx, {{ printf "%q" .Name }}, fmt.Sprintf({{ if .Audience }}querySQLiteAudience(ctx, {{ .SQLiteConst }}, {{ .AudienceVar }}, &args){{ else }}{{ .SQLiteConst }}{{ end }}, fragment), args)
+{{- end }}
 	if err != nil {
 		return {{ .Zero }}, err
 	}
@@ -416,7 +541,15 @@ func (q *Queries) {{ lowerFirst .Method }}SQLite(ctx context.Context, params {{ 
 {{- end }}
 		statement = {{ .Page.SQLiteAfterConst }}
 	}
+{{- if .Tenant }}
+	statement, err := querySQLiteTenant(ctx, {{ if .Audience }}querySQLiteAudience(ctx, statement, {{ .AudienceVar }}, &args){{ else }}statement{{ end }}, {{ .TenantVar }}, &args)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := q.runSQLite(ctx, {{ printf "%q" .Name }}, fmt.Sprintf(statement, limit+1), args)
+{{- else }}
 	rows, err := q.runSQLite(ctx, {{ printf "%q" .Name }}, fmt.Sprintf({{ if .Audience }}querySQLiteAudience(ctx, statement, {{ .AudienceVar }}, &args){{ else }}statement{{ end }}, limit+1), args)
+{{- end }}
 	if err != nil {
 		return nil, err
 	}
@@ -432,7 +565,15 @@ func (q *Queries) {{ lowerFirst .Method }}SQLite(ctx context.Context, params {{ 
 	}
 	return out, nil
 {{- else }}
+{{- if .Tenant }}
+	statement, err := querySQLiteTenant(ctx, {{ if .Audience }}querySQLiteAudience(ctx, {{ .SQLiteConst }}, {{ .AudienceVar }}, &args){{ else }}{{ .SQLiteConst }}{{ end }}, {{ .TenantVar }}, &args)
+	if err != nil {
+		return {{ .Zero }}, err
+	}
+	rows, err := q.runSQLite(ctx, {{ printf "%q" .Name }}, strings.ReplaceAll(statement, "%%", "%"), args)
+{{- else }}
 	rows, err := q.runSQLite(ctx, {{ printf "%q" .Name }}, {{ if .Audience }}strings.ReplaceAll(querySQLiteAudience(ctx, {{ .SQLiteConst }}, {{ .AudienceVar }}, &args), "%%", "%"){{ else }}{{ .SQLiteConst }}{{ end }}, args)
+{{- end }}
 	if err != nil {
 		return {{ .Zero }}, err
 	}
@@ -566,6 +707,84 @@ func querySQLiteAudience(ctx context.Context, text string, marks []accessTable, 
 		b.WriteByte(text[i])
 	}
 	return b.String()
+}
+{{- end }}
+{{- end }}
+{{- if .HasTenantQueries }}
+
+type queryTenantMark struct {
+	column string
+	probe  string
+}
+
+func fillTenantQueryMarks(ctx context.Context, text string, marks []queryTenantMark, args *[]any, sqlite bool) (string, error) {
+	tc, hasTenant := tenancy.FromContext(ctx)
+	bypass := !hasTenant && tenancy.IsSystemBypass(ctx)
+	if !hasTenant && !bypass {
+		return "", ErrNoTenantInContext
+	}
+	var placeholder string
+	if hasTenant {
+		*args = append(*args, tc.TenantID())
+		if sqlite {
+			placeholder = fmt.Sprintf("?%d", len(*args))
+		} else {
+			placeholder = fmt.Sprintf("$%d", len(*args))
+		}
+	}
+	var b strings.Builder
+	for i := 0; i < len(text); i++ {
+		if text[i] != '%' || i+1 >= len(text) {
+			b.WriteByte(text[i])
+			continue
+		}
+		if text[i+1] == '%' {
+			b.WriteString("%%")
+			i++
+			continue
+		}
+		if text[i+1] == 'T' && i+2 < len(text) && text[i+2] == '{' {
+			if end := strings.IndexByte(text[i+3:], '}'); end >= 0 {
+				if n, err := strconv.Atoi(text[i+3 : i+3+end]); err == nil && n < len(marks) {
+					var condition string
+					if bypass {
+						if sqlite {
+							condition = "1 = 1"
+						} else {
+							condition = "TRUE"
+						}
+					} else {
+						m := marks[n]
+						cond := m.column + " = " + placeholder
+						if m.probe != "" {
+							condition = fmt.Sprintf(m.probe, " WHERE "+cond)
+						} else {
+							condition = "(" + cond + ")"
+						}
+					}
+					b.WriteString(strings.ReplaceAll(condition, "%", "%%"))
+					i += 3 + end
+					continue
+				}
+			}
+		}
+		b.WriteByte(text[i])
+	}
+	return b.String(), nil
+}
+
+// queryTenant replaces each %T{n} mark with Postgres tenant-scoping conditions
+// for ctx's active tenant, failing closed with ErrNoTenantInContext when
+// missing and not under system bypass (#923).
+func queryTenant(ctx context.Context, text string, marks []queryTenantMark, args *[]any) (string, error) {
+	return fillTenantQueryMarks(ctx, text, marks, args, false)
+}
+{{- if .HasSQLiteQueries }}
+
+// querySQLiteTenant replaces each %T{n} mark with SQLite tenant-scoping
+// conditions for ctx's active tenant (#923).
+func querySQLiteTenant(ctx context.Context, text string, marks []queryTenantMark, args *[]any) (string, error) {
+	return fillTenantQueryMarks(ctx, text, marks, args, true)
 }
 {{- end }}
 {{- end }}

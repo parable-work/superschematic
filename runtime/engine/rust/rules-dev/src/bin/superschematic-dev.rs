@@ -143,7 +143,7 @@ async fn run<S: Store + Send + 'static>(dev: Dev<S>, args: Args) -> Result<(), S
         .await
         .map_err(|error| format!("listen on {}: {error}", args.listen))?;
     eprintln!(
-        "superschematic-dev: serving http://{}/namespaces/default (MCP at /namespaces/default/mcp)",
+        "superschematic-dev: serving http://{}/namespaces/{{namespace}} (default: /namespaces/default, MCP at /namespaces/{{namespace}}/mcp)",
         listener
             .local_addr()
             .map_or(args.listen.clone(), |addr| addr.to_string())

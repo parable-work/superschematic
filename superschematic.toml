@@ -223,6 +223,10 @@ projection_timestamptz = "utc"
 # discriminator names when the payload reads under it, its scalars checked
 # by their validators; "tag" decodes the member the discriminator names as
 # the member decodes on its own, and Validate reports the member's errors.
+# union_member_pick is how a union with no discriminator picks among the
+# members the payload's keys and tags allow: "read" takes the first the
+# payload reads under, its required fields present; "decode" takes the
+# first it decodes into, and Validate names each required field it lacks.
 # required_keys_method, when it names an
 # exported Go identifier such as "RequiredKeys", gives each Go struct a
 # method of that name that returns the JSON keys the schema requires on
@@ -256,6 +260,7 @@ enums_package = "off"
 enum_json = "strict"
 required_enum_omitzero = "on"
 tagged_union_decode = "structural"
+union_member_pick = "read"
 required_keys_method = ""
 scalar_errors = "rule"
 
@@ -366,6 +371,18 @@ unknown_union_member = "throw"
 # is whether the model of a @versioned or @optimistic table holds the row
 # version, version_ by the wire name _version: "on", or "off", which leaves
 # it out, so a payload's _version is an unknown key the model drops.
+# finite_bounded_numbers "on" makes validate_all refuse NaN and infinity in
+# a field with a min or max rule ("finite"). required_json_null is what None
+# means in a required Generic.JSON field: "missing", or "value", JSON null.
+# sdk_response_errors is what the SDK raises for a response value its type
+# cannot read: "sdk", SDKError, or "reader", the reader's own error.
+# json_scalar_parse is which JSON object and array scalars' values the
+# scalar library parses: "always", or "declared", only a scalar whose
+# catalog declares a parse, the others kept as they are.
 [python]
 tagged_union_decode = "structural"
 version_field = "on"
+finite_bounded_numbers = "off"
+required_json_null = "missing"
+sdk_response_errors = "sdk"
+json_scalar_parse = "always"

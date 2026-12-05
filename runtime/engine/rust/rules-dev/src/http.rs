@@ -29,25 +29,44 @@ pub enum Served {
     /// ([`Dev::events_since`]).
     Stream { query: EventsQuery, caller: Caller },
     /// A request of the MCP endpoint, which the transport serves over the
-    /// caller's tools ([`Dev::tools`], [`Dev::call_tool`]).
-    Mcp { caller: Caller },
+    /// caller's tools ([`Dev::tools_in`], [`Dev::call_tool_in`]).
+    Mcp { namespace: String, caller: Caller },
 }
 
 impl<S: Store> Dev<S> {
-    /// Serves one request as the caller with the host's id for it, then,
-    /// unless the host drains when asked, runs the queues.
+    /// Serves one request in [`superschematic_rules_handler::access::DEFAULT_NAMESPACE`]
+    /// as the caller with the host's id for it, then, unless the host drains
+    /// when asked, runs the queues.
     pub fn request_as(
         &mut self,
         caller: &Caller,
         request: &Request,
         request_id: &str,
     ) -> Result<Value, Refusal> {
-        let context = Context {
-            caller: caller.clone(),
-            now: (self.clock)(),
-            request: request_id.to_owned(),
-            id: uuid::Uuid::new_v4().as_u128(),
-        };
+        self.request_as_in(
+            superschematic_rules_handler::access::DEFAULT_NAMESPACE,
+            caller,
+            request,
+            request_id,
+        )
+    }
+
+    /// Serves one request in `namespace` as the caller with the host's id for
+    /// it, then, unless the host drains when asked, runs the queues.
+    pub fn request_as_in(
+        &mut self,
+        namespace: &str,
+        caller: &Caller,
+        request: &Request,
+        request_id: &str,
+    ) -> Result<Value, Refusal> {
+        let context = Context::new(
+            caller.clone(),
+            (self.clock)(),
+            request_id.to_owned(),
+            uuid::Uuid::new_v4().as_u128(),
+        )
+        .with_namespace(namespace);
         let handler = {
             let h = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
             #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
@@ -65,7 +84,7 @@ impl<S: Store> Dev<S> {
         // The unit committed: its signals reach the streams open on them.
         self.publish(&published.signals);
         if self.drain == crate::Drain::AfterEachRequest {
-            self.run_due()?;
+            self.run_due_in(context.namespace())?;
         }
         published.response
     }
@@ -91,8 +110,12 @@ impl<S: Store> Dev<S> {
             Err(response) => return Served::Response(response),
         };
         match routed {
-            Routed::Handle { request, answer } => {
-                let outcome = self.request_as(&caller, &request, request_id);
+            Routed::Handle {
+                namespace,
+                request,
+                answer,
+            } => {
+                let outcome = self.request_as_in(&namespace, &caller, &request, request_id);
                 Served::Response(respond(&answer, outcome, request_id))
             }
             Routed::Events(query) => {
@@ -111,20 +134,27 @@ impl<S: Store> Dev<S> {
                     request_id,
                 ))
             }
-            Routed::Mcp => Served::Mcp { caller },
+            Routed::Mcp { namespace } => Served::Mcp { namespace, caller },
             Routed::Answer(response) => Served::Response(response),
         }
     }
 
-    /// The last cursor the event queue holds; 0 for none.
+    /// The last cursor the event queue holds in [`superschematic_rules_handler::access::DEFAULT_NAMESPACE`]; 0 for none.
     pub fn events_head(&mut self) -> Result<i64, Refusal> {
+        self.events_head_in(superschematic_rules_handler::access::DEFAULT_NAMESPACE)
+    }
+
+    /// The last cursor the event queue holds in `namespace`; 0 for none.
+    pub fn events_head_in(&mut self, namespace: &str) -> Result<i64, Refusal> {
+        self.store.set_namespace(namespace);
         Ok(self.store.events(0)?.last().map_or(0, |event| event.seq))
     }
 
     /// A page of the event queue as the caller may read it.
     pub fn events_page(&mut self, caller: &Caller, query: &EventsQuery) -> Result<Value, Refusal> {
-        let head = self.events_head()?;
+        let head = self.events_head_in(query.namespace())?;
         let start = query.start(head);
+        self.store.set_namespace(query.namespace());
         let events = self.store.events(start)?;
         let handler = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
         handler.events_page(caller, query, &events, head)
@@ -139,6 +169,7 @@ impl<S: Store> Dev<S> {
         query: &EventsQuery,
         cursor: i64,
     ) -> Result<(Vec<QueuedEvent>, i64), Refusal> {
+        self.store.set_namespace(query.namespace());
         let events = self.store.events(cursor)?;
         let handler = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
         handler.admit_events(caller, query)?;
@@ -146,17 +177,26 @@ impl<S: Store> Dev<S> {
         Ok((kept.into_iter().cloned().collect(), next.max(cursor)))
     }
 
-    /// The tools the caller may call, each `{tool, call}`: the tool as MCP
-    /// lists it, and the call [`Dev::call_tool`] makes of it.
+    /// The tools the caller may call in [`superschematic_rules_handler::access::DEFAULT_NAMESPACE`],
+    /// each `{tool, call}`: the tool as MCP lists it, and the call [`Dev::call_tool`] makes of it.
     pub fn tools(&mut self, caller: &Caller) -> Result<Vec<Value>, Refusal> {
+        self.tools_in(
+            superschematic_rules_handler::access::DEFAULT_NAMESPACE,
+            caller,
+        )
+    }
+
+    /// The tools the caller may call in `namespace`, each `{tool, call}`.
+    pub fn tools_in(&mut self, namespace: &str, caller: &Caller) -> Result<Vec<Value>, Refusal> {
         let request_id = uuid::Uuid::new_v4().to_string();
-        match self.request_as(caller, &Request::Tools, &request_id)? {
+        match self.request_as_in(namespace, caller, &Request::Tools, &request_id)? {
             Value::Array(tools) => Ok(tools),
             _ => Ok(Vec::new()),
         }
     }
 
-    /// Calls a tool by its handle with its arguments, as the caller:
+    /// Calls a tool by its handle with its arguments in
+    /// [`superschematic_rules_handler::access::DEFAULT_NAMESPACE`], as the caller:
     /// `None` for a tool the caller is not offered.
     pub fn call_tool(
         &mut self,
@@ -164,7 +204,24 @@ impl<S: Store> Dev<S> {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<Option<Result<Value, Refusal>>, Refusal> {
-        let offered = self.tools(caller)?;
+        self.call_tool_in(
+            superschematic_rules_handler::access::DEFAULT_NAMESPACE,
+            caller,
+            name,
+            arguments,
+        )
+    }
+
+    /// Calls a tool by its handle with its arguments in `namespace`, as the caller:
+    /// `None` for a tool the caller is not offered.
+    pub fn call_tool_in(
+        &mut self,
+        namespace: &str,
+        caller: &Caller,
+        name: &str,
+        arguments: &Map<String, Value>,
+    ) -> Result<Option<Result<Value, Refusal>>, Refusal> {
+        let offered = self.tools_in(namespace, caller)?;
         let Some(call) = offered
             .iter()
             .find(|tool| tool["tool"]["name"] == name)
@@ -177,6 +234,11 @@ impl<S: Store> Dev<S> {
             Err(refusal) => return Ok(Some(Err(refusal))),
         };
         let request_id = uuid::Uuid::new_v4().to_string();
-        Ok(Some(self.request_as(caller, &request, &request_id)))
+        Ok(Some(self.request_as_in(
+            namespace,
+            caller,
+            &request,
+            &request_id,
+        )))
     }
 }

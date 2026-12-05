@@ -6,12 +6,19 @@ import (
 {{- if $.Naming.GoAPI.AppErrorContext }}
 	"context"
 {{- end }}
+{{- if .HasTenancy }}
+	"errors"
+{{- end }}
 	"net/http"
+{{- if .HasTenancy }}
+	"strings"
+{{- end }}
 
 	runtimeapperror "{{ $.Naming.HTTPRuntimeGoModule }}/apperror"
 	"go.uber.org/zap"
 
-	types "{{ .TypesModule }}"
+{{ if .ErrorsImportsORM }}	orm "{{ .TenancyORMModule }}"
+{{ end }}	types "{{ .TypesModule }}"
 )
 
 // Error code constants define standard error types for the application.
@@ -40,11 +47,58 @@ type ValidationAppError = runtimeapperror.ValidationAppError
 // request the client canceled or whose deadline passed
 // (go_api.app_error_context).
 func RespondAppError(w http.ResponseWriter, ctx context.Context, logger *zap.Logger, err error) {
+{{- if .HasTenancy }}
+	err = sanitizeTenantError(err)
+{{- end }}
 	runtimeapperror.Respond(w, ctx, logger, err)
 }
 {{- else }}
 func RespondAppError(w http.ResponseWriter, logger *zap.Logger, err error) {
+{{- if .HasTenancy }}
+	err = sanitizeTenantError(err)
+{{- end }}
 	runtimeapperror.Respond(w, logger, err)
+}
+{{- end }}
+{{- if .HasTenancy }}
+
+// SanitizeDatabaseError converts a raw database error into a client-safe
+// AppError whose message never exposes constraint names, table or column
+// identifiers, SQLSTATE detail payloads, or conflicting tuples (#923).
+func SanitizeDatabaseError(err error) *AppError {
+	return runtimeapperror.SanitizeDatabaseError(err)
+}
+
+func sanitizeTenantError(err error) error {
+	if err == nil {
+		return nil
+	}
+{{- if .ErrorsImportsORM }}
+	if errors.Is(err, orm.ErrNoTenantInContext) {
+		return NewAppError(ErrCodeForbidden, "Tenant context is required", err).WithCode("forbidden")
+	}
+{{- end }}
+	var appErr *AppError
+	if errors.As(err, &appErr) {
+		return err
+	}
+	var valErr *ValidationAppError
+	if errors.As(err, &valErr) {
+		return err
+	}
+	var structuredErr runtimeapperror.StructuredBodyError
+	if errors.As(err, &structuredErr) {
+		return err
+	}
+	var sqlState interface{ SQLState() string }
+	if errors.As(err, &sqlState) {
+		return runtimeapperror.SanitizeDatabaseError(err)
+	}
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "constraint failed") {
+		return runtimeapperror.SanitizeDatabaseError(err)
+	}
+	return err
 }
 {{- end }}
 

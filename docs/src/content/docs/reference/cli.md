@@ -21,9 +21,9 @@ carries extensions. A binary hands the error `Execute` returns to
 that already said why, such as `superschematic-identity`, exits with that
 program's status.
 
-The core has fourteen commands: `init`, `check`, `build`, `build-all`, `migrate`,
+The core has fifteen commands: `init`, `check`, `build`, `build-all`, `migrate`,
 `json-schema`, `format`, `behaviors`, `env`, `catalog` and the
-`new`, `queries`, `stack` and `identity` groups, beside cobra's own `help` and
+`new`, `queries`, `stack`, `identity` and `conformance` groups, beside cobra's own `help` and
 `completion`. `--version` prints the binary's name and release,
 `superschematic version 1.2.3`, or `0.0.0` for a binary built from a
 checkout; a generated workflow checks the binary it installs with it. The
@@ -1988,6 +1988,47 @@ nothing of the working tree, loads no schema and runs no build.
 | `--commits` | `100` | the most commits to measure |
 | `--rev` | `HEAD` | the commit to walk back from |
 | `--json` | false | write every measured commit as one JSON document |
+
+## `conformance check <schemas> --trace <file>`
+
+Replay an NDJSON runtime conformance trace against the Schema IR using the
+independent verifier in `internal/conformance`
+([Runtime conformance tracing](/superschematic/guides/runtime-conformance/)).
+`<schemas>` may be a single service directory or a services root directory.
+
+Exits `0` when every invariant holds (`Inv_AuthSoundness`,
+`Inv_NonInterference`, `Inv_AudienceSoundness`, `Inv_StateMachine`,
+`Inv_FenceMonotonic`, `Inv_SanitizedErrors`, `Inv_NoCoverageBreach`), or `1`
+with step sequence numbers, violated invariant names, and expected vs observed
+state.
+
+```sh
+superschematic conformance check schemas/services \
+  --trace /tmp/trace.ndjson \
+  --require-actions TenantResolve,AuthCheck,AudienceRead,WriteRow,StateMachineTransition,FenceAdvance,ErrorEmit
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--trace` | *(required)* | path to the NDJSON trace file emitted by a Go, TypeScript, or Rust server |
+| `--require-actions` | *(empty)* | comma-separated action types that must each appear at least once (fails `Inv_NoCoverageBreach` if missing) |
+| `--allow-empty` | false | allow an empty trace file instead of failing `Inv_NoCoverageBreach` |
+| `--json` | false | emit the check report as structured JSON |
+
+## `conformance export-tla <schemas> --out <dir>`
+
+Export a readable TLA+ specification (`<Module>Conformance.tla`) and TLC model
+configuration (`<Module>Conformance.cfg`) derived from the Schema IR into
+`<dir>`, encoding `@stateMachine` transitions, `@fenced` monotonic counters,
+`@tenantScoped` non-interference, and `@accessGrants` revocation.
+
+```sh
+superschematic conformance export-tla schemas/services --out spec/
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--out` | *(required)* | directory to write the generated `.tla` and `.cfg` files |
 
 ## Extension commands
 

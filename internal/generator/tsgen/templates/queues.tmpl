@@ -119,6 +119,10 @@ export interface QueueDefinition<M, Enqueue = M> {
   readonly statements: QueueStatements;
   /** Its statements on SQLite, for a database whose DB service lists the sqlite dialect. */
   readonly sqliteStatements?: QueueStatements;
+{{- if .HasTenantScopedQueues}}
+  /** Whether the queue is tenant-scoped and stamps/restores tenant_id on messages (#923). */
+  readonly tenantScoped?: boolean;
+{{- end}}
   /** The type of the queue's messages, which no definition sets. */
   readonly message?: M;
   /** The type an enqueue accepts, which no definition sets. */
@@ -172,6 +176,9 @@ export const {{.Const}}: QueueDefinition<{{.Name}}{{if .DefaultNowFields}}, {{.N
     {{.Name}}: {{tsTemplateLiteral .SQL}},
 {{- end}}
   },
+{{- end}}
+{{- if .TenantScoped}}
+  tenantScoped: true,
 {{- end}}
 };
 {{- end}}

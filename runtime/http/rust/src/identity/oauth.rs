@@ -20,7 +20,7 @@ use crate::ApiError;
 use super::cimd::{default_metadata_fetcher, is_metadata_document_url, ClientMetadataFetcher};
 use super::config::ConfigError;
 use super::errors::{
-    conflict, internal, invalid_permissions, no_oauth, not_found, oauth_session_only,
+    conflict, forbidden, internal, invalid_permissions, no_oauth, not_found, oauth_session_only,
     store_failure, unauthenticated,
 };
 use super::json as idjson;
@@ -1484,6 +1484,19 @@ impl OAuthServer {
         token: &str,
         audience: Option<&OAuthAudience>,
     ) -> Result<IdentityPrincipal, ApiError> {
+        self.authenticate_in_tenant(service, token, audience, None)
+            .await
+    }
+
+    /// Resolves an `oat_` access token to its [`IdentityPrincipal`], checking
+    /// tenant membership and loading tenant-scoped roles when `tenant` is set.
+    pub async fn authenticate_in_tenant(
+        &self,
+        service: &Service,
+        token: &str,
+        audience: Option<&OAuthAudience>,
+        tenant: Option<&crate::tenancy::TenantContext>,
+    ) -> Result<IdentityPrincipal, ApiError> {
         let Some(store) = service.store().oauth() else {
             return Err(unauthenticated());
         };
@@ -1522,11 +1535,30 @@ impl OAuthServer {
                 .await
                 .map_err(store_failure)?;
         }
-        let held = service
-            .store()
-            .user_roles(&user.id)
-            .await
-            .map_err(store_failure)?;
+        let held = match tenant {
+            Some(tc) => {
+                if service.store().has_tenant_members() {
+                    let is_member = service
+                        .store()
+                        .is_tenant_member(tc.tenant_id(), &user.id)
+                        .await
+                        .map_err(store_failure)?;
+                    if !is_member {
+                        return Err(forbidden("Not a member of this tenant"));
+                    }
+                }
+                service
+                    .store()
+                    .user_roles_in_tenant(tc.tenant_id(), &user.id)
+                    .await
+                    .map_err(store_failure)?
+            }
+            None => service
+                .store()
+                .user_roles(&user.id)
+                .await
+                .map_err(store_failure)?,
+        };
         let roles = match &grant.permissions {
             None => held,
             Some(named) => narrow_roles(&held, named),

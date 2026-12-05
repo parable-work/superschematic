@@ -405,7 +405,8 @@ Each step lists the hazard classes it falls in.
 A hazard's id is `<class>:<subject>`, where the subject is the object the
 step changes as a path: `table/order`, `table/order/column/total`,
 `table/order/index/order_total_idx`, `table/order/constraint/<name>`,
-`function/<name>`, `trigger/<table>/<name>`, `view/<pool>.<name>`,
+`table/order/policy/<name>`, `rls:order`, `function/<name>`,
+`trigger/<table>/<name>`, `view/<pool>.<name>`,
 `schema/<pool>`, `extension/<name>`, `rawSql/<id>` or `role/<table>/<name>`. An `api-breaking` id also names the
 reader: `api-breaking:table/order/column/total@shop-api/OrderView.total`.
 
@@ -652,6 +653,32 @@ that a table with rows gains resolves every row's audience in the step
 that creates it (`blocking`: the trigger's lock keeps writes out while it
 runs). A table made `@searchable` with rows in it has no index rows until
 `reindexSearch` builds them.
+
+## Row-level multi-tenancy and RLS
+
+A [`@tenantScoped`](/superschematic/guides/multi-tenancy/) table carries a
+`tenant_id` column, composite unique constraints and same-tenant foreign
+keys, and on Postgres `ENABLE ROW LEVEL SECURITY`, `FORCE ROW LEVEL
+SECURITY`, and a `<table>_tenant_isolation` policy (#923). The planner
+tracks RLS flags and policies in the Postgres model and gates isolation
+changes with explicit hazards:
+
+| Change | Plan | Hazards |
+| --- | --- | --- |
+| a new `@tenantScoped` table is created | created with `tenant_id`, composite constraints/FKs, policy, and `ENABLE` / `FORCE ROW LEVEL SECURITY` in `expand` | none |
+| an existing table becomes `@tenantScoped` | creates `<table>_tenant_isolation` (`createPolicy`) in `expand`, then runs `enableRLS` (`ENABLE` + `FORCE ROW LEVEL SECURITY`) in `contract` | `data-dependent:rls:<table>`, `compat:rls:<table>` (acknowledge with `--allow` once existing rows have `tenant_id` populated) |
+| an existing table stops being `@tenantScoped` | runs `disableRLS`, then `dropPolicy`, then `dropColumn` (`tenant_id`) in `contract` | `destructive:rls:<table>`, `compat:rls:<table>` (blocked until `--allow 'destructive:rls:<table>'`) |
+| a table's RLS policy expression changes | drops and recreates the policy (`replacePolicy`) in `expand` | `compat:table/<table>/policy/<name>` |
+| a policy is dropped while RLS stays enabled | `dropPolicy` in `contract` | `destructive:rls:<table>` |
+
+SQL safety analysis also blocks raw `DISABLE ROW LEVEL SECURITY`,
+`NO FORCE ROW LEVEL SECURITY`, and `DROP POLICY` statements as
+`destructive` unless explicitly allowed. On SQLite, tables carry no native
+RLS; composite `ON DELETE SET NULL` foreign keys are migrated as
+single-column `SET NULL` foreign keys paired with same-tenant `BEFORE
+INSERT` and `BEFORE UPDATE` guard triggers. `superschematic-migrate` drift
+checks compare live Postgres RLS flags and normalized policy expressions
+against the recorded model.
 
 ## Triggers that refuse a write
 

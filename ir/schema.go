@@ -134,6 +134,10 @@ type Schema struct {
 	// version.
 	ClientVersions bool `json:"clientVersions,omitempty" yaml:"clientVersions,omitempty"`
 
+	// Tenancy is the service config's row-level multi-tenancy block (#923).
+	// Nil when the service declares no tenancy config.
+	Tenancy *TenancyConfig `json:"tenancy,omitempty" yaml:"tenancy,omitempty"`
+
 	// MemoryStoreDeclarations are a MemoryStore schema's channels and keys,
 	// each an @channel or @key class, sorted by name, with the core's
 	// reserved rate-limit declaration among them (D75). Such a class is no

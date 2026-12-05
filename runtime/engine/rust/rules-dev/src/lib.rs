@@ -61,12 +61,13 @@ pub use pg::PgStore;
 pub use superschematic_rules_handler::JitCache;
 
 /// The version of the layout this crate writes, kept in `dev_meta`.
-pub const LAYOUT_VERSION: &str = "1";
+pub const LAYOUT_VERSION: &str = "2";
 
 /// The development layout in a SQLite database.
 pub struct SqliteStore {
     conn: Connection,
     layout: Layout,
+    namespace: String,
 }
 
 fn failed(error: rusqlite::Error) -> Refusal {
@@ -169,7 +170,11 @@ impl SqliteStore {
         for table in layout.create_sub_tables() {
             conn.execute_batch(&table)?;
         }
-        Ok(SqliteStore { conn, layout })
+        Ok(SqliteStore {
+            conn,
+            layout,
+            namespace: superschematic_rules_handler::access::DEFAULT_NAMESPACE.to_owned(),
+        })
     }
 
     /// The connection, for a test's or an operator's own SQL.
@@ -185,8 +190,14 @@ impl SqliteStore {
         use_id: &str,
         table: &str,
     ) -> Result<Vec<SubRow>, Refusal> {
-        self.layout
-            .sub_rows(&mut SqliteDb(&self.conn), type_name, id, use_id, table)
+        self.layout.sub_rows(
+            &mut SqliteDb(&self.conn),
+            &self.namespace,
+            type_name,
+            id,
+            use_id,
+            table,
+        )
     }
 
     /// The row of a key of a use's shared table, with its version.
@@ -197,8 +208,14 @@ impl SqliteStore {
         table: &str,
         key: &str,
     ) -> Result<Option<SharedRow>, Refusal> {
-        self.layout
-            .shared_row(&mut SqliteDb(&self.conn), type_name, use_id, table, key)
+        self.layout.shared_row(
+            &mut SqliteDb(&self.conn),
+            &self.namespace,
+            type_name,
+            use_id,
+            table,
+            key,
+        )
     }
 
     /// A row's armed deadlines: each its use, name, time and payload, by
@@ -208,21 +225,41 @@ impl SqliteStore {
         type_name: &str,
         id: &str,
     ) -> Result<Vec<(String, String, i64, Value)>, Refusal> {
-        self.layout.armed(&mut SqliteDb(&self.conn), type_name, id)
+        self.layout
+            .armed(&mut SqliteDb(&self.conn), &self.namespace, type_name, id)
     }
 }
 
 impl Store for SqliteStore {
+    fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
+    fn set_namespace(&mut self, namespace: &str) {
+        self.namespace = if namespace.is_empty() {
+            superschematic_rules_handler::access::DEFAULT_NAMESPACE.to_owned()
+        } else {
+            namespace.to_owned()
+        };
+    }
+
+    fn namespaces(&mut self) -> Result<Vec<String>, Refusal> {
+        self.layout.namespaces(&mut SqliteDb(&self.conn))
+    }
+
     fn due(&mut self, now: i64) -> Result<Vec<DueDeadline>, Refusal> {
-        self.layout.due(&mut SqliteDb(&self.conn), now)
+        self.layout
+            .due(&mut SqliteDb(&self.conn), &self.namespace, now)
     }
 
     fn queued(&mut self) -> Result<Vec<QueuedChange>, Refusal> {
-        self.layout.queued(&mut SqliteDb(&self.conn))
+        self.layout
+            .queued(&mut SqliteDb(&self.conn), &self.namespace)
     }
 
     fn events(&mut self, after: i64) -> Result<Vec<QueuedEvent>, Refusal> {
-        self.layout.events(&mut SqliteDb(&self.conn), after)
+        self.layout
+            .events(&mut SqliteDb(&self.conn), &self.namespace, after)
     }
 
     fn begin(&mut self) -> Result<(), Refusal> {
@@ -241,11 +278,13 @@ impl Store for SqliteStore {
     }
 
     fn read(&mut self, read: &StoreRead) -> Result<StoreAnswer, Refusal> {
-        self.layout.read(&mut SqliteDb(&self.conn), read)
+        self.layout
+            .read(&mut SqliteDb(&self.conn), &self.namespace, read)
     }
 
     fn apply(&mut self, unit: &Unit) -> Result<bool, Refusal> {
-        self.layout.apply(&mut SqliteDb(&self.conn), unit)
+        self.layout
+            .apply(&mut SqliteDb(&self.conn), &self.namespace, unit)
     }
 }
 
@@ -457,9 +496,22 @@ impl<S: Store> Dev<S> {
         self.request_as(caller, request, &request_id)
     }
 
-    /// Runs the change queue and the deadlines due by the host's clock, as
-    /// its runner.
+    /// Runs the change queue and the deadlines due by the host's clock across
+    /// every namespace in the store, as its runner.
     pub fn run_due(&mut self) -> Result<Vec<RanDue>, Refusal> {
+        let previous = self.store.namespace().to_owned();
+        let namespaces = self.store.namespaces()?;
+        let mut all = Vec::new();
+        for namespace in namespaces {
+            all.extend(self.run_due_in(&namespace)?);
+        }
+        self.store.set_namespace(&previous);
+        Ok(all)
+    }
+
+    /// Runs the change queue and the deadlines due in `namespace` by the
+    /// host's clock, as its runner.
+    pub fn run_due_in(&mut self, namespace: &str) -> Result<Vec<RanDue>, Refusal> {
         let handler = {
             let h = Handler::new(&self.core, &self.declarations).with_policy(&self.policy);
             #[cfg(all(feature = "jit", not(target_arch = "wasm32")))]
@@ -475,6 +527,7 @@ impl<S: Store> Dev<S> {
                 uuid::Uuid::new_v4().as_u128(),
             )
         };
+        self.store.set_namespace(namespace);
         let ran = run_due(
             &handler,
             &mut self.store,

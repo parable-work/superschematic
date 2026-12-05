@@ -237,6 +237,7 @@ where
             token,
             attempt,
             traceparent,
+            tenant_id: _,
             message,
         } = claim;
         let started = Instant::now();
@@ -389,6 +390,7 @@ where
             token,
             attempt,
             traceparent,
+            tenant_id,
             message,
         } = claim;
         if let Err(err) = connection.execute_batch("BEGIN IMMEDIATE") {
@@ -416,6 +418,7 @@ where
         let claimed = Claimed {
             id: id.clone(),
             token: token.clone(),
+            tenant_id,
             message,
         };
         let outcome = {

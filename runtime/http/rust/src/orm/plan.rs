@@ -341,6 +341,123 @@ impl<'a> Plan<'a> {
         self.user().ok_or(Error::NoUser)
     }
 
+    /// Returns the active tenant id for `table` when `table.tenant_scoped` is
+    /// true. Fails closed with [`Error::NoTenant`] if no tenant context is
+    /// present (unless `!for_insert && self.session.system_bypass`). Inserts
+    /// and upserts (`for_insert == true`) always require an explicit tenant
+    /// context even under `system_bypass` (#923).
+    pub(crate) fn require_tenant_id(
+        &self,
+        table: &Table,
+        for_insert: bool,
+    ) -> Result<Option<&str>, Error> {
+        if !table.tenant_scoped {
+            return Ok(None);
+        }
+        if let Some(tc) = &self.session.tenant {
+            return Ok(Some(tc.tenant_id()));
+        }
+        if !for_insert && self.session.system_bypass {
+            return Ok(None);
+        }
+        Err(Error::NoTenant(format!(
+            "tenant context is required for {}",
+            table.name
+        )))
+    }
+
+    fn tenant_bound(&self, table: &Table, tenant_id: &str) -> Bound {
+        let col = table.tenant_column_name();
+        let marks = table
+            .columns
+            .iter()
+            .find(|c| c.unquoted() == col || c.name == col)
+            .map_or(Marks::TEXT, Marks::of);
+        Bound {
+            value: Value::String(tenant_id.to_owned()),
+            marks,
+        }
+    }
+
+    fn tenant_condition(
+        &self,
+        table: &Table,
+        args: &mut Vec<Bound>,
+    ) -> Result<Option<String>, Error> {
+        let Some(tid) = self.require_tenant_id(table, false)? else {
+            return Ok(None);
+        };
+        args.push(self.tenant_bound(table, tid));
+        let idx = args.len();
+        let cond = if !table.statements.tenant_condition.is_empty() {
+            fill(&table.statements.tenant_condition, &[&idx])?
+        } else {
+            let col = table.tenant_column_name();
+            let ph = self.placeholder(idx)?;
+            format!("{}.\"{col}\" = {ph}", table.table)
+        };
+        Ok(Some(cond))
+    }
+
+    fn append_tenant_and(
+        &self,
+        table: &Table,
+        sql: &mut String,
+        args: &mut Vec<Bound>,
+    ) -> Result<(), Error> {
+        let Some(tid) = self.require_tenant_id(table, false)? else {
+            return Ok(());
+        };
+        args.push(self.tenant_bound(table, tid));
+        let idx = args.len();
+        let clause = if !table.statements.tenant_and.is_empty() {
+            fill(&table.statements.tenant_and, &[&idx])?
+        } else {
+            let col = table.tenant_column_name();
+            let ph = self.placeholder(idx)?;
+            format!(" AND \"{col}\" = {ph}")
+        };
+        sql.push_str(&clause);
+        Ok(())
+    }
+
+    fn append_tenant_to_exists(
+        &self,
+        table: &Table,
+        sql: &mut String,
+        args: &mut Vec<Bound>,
+    ) -> Result<(), Error> {
+        let Some(tid) = self.require_tenant_id(table, false)? else {
+            return Ok(());
+        };
+        args.push(self.tenant_bound(table, tid));
+        let idx = args.len();
+        let clause = if !table.statements.tenant_and.is_empty() {
+            fill(&table.statements.tenant_and, &[&idx])?
+        } else {
+            let col = table.tenant_column_name();
+            let ph = self.placeholder(idx)?;
+            format!(" AND \"{col}\" = {ph}")
+        };
+        if let Some(prefix) = sql.strip_suffix(')') {
+            let mut updated = String::with_capacity(sql.len() + clause.len());
+            updated.push_str(prefix);
+            updated.push_str(&clause);
+            updated.push(')');
+            *sql = updated;
+        } else {
+            sql.push_str(&clause);
+        }
+        Ok(())
+    }
+
+    fn unique_key_has_tenant_column(&self, table: &Table, key: &UniqueKey) -> bool {
+        let col = table.tenant_column_name();
+        let quoted = format!("(\"{col}\"");
+        let bare = format!("({col},");
+        key.rows.contains(&quoted) || key.rows.contains(&bare)
+    }
+
     fn bind(&self, value: &Value, column: &Column, what: &str) -> Result<Bound, Error> {
         check(value, column).map_err(|err| {
             invalid(format!(
@@ -473,11 +590,16 @@ impl<'a> Plan<'a> {
         table: &Table,
         args: &mut Vec<Bound>,
     ) -> Result<Vec<String>, Error> {
-        self.access_conditions(table, args, false)
+        let mut conditions = Vec::new();
+        if let Some(cond) = self.tenant_condition(table, args)? {
+            conditions.push(cond);
+        }
+        conditions.extend(self.access_conditions(table, args, false)?);
+        Ok(conditions)
     }
 
-    /// The filter's conditions, then the caller's access, of a read, or
-    /// with `write` of a write.
+    /// The filter's conditions, then the tenant and caller's access, of a
+    /// read, or with `write` of a write.
     fn conditions_for(
         &self,
         table: &Table,
@@ -486,6 +608,9 @@ impl<'a> Plan<'a> {
         write: bool,
     ) -> Result<Vec<String>, Error> {
         let mut conditions = self.filter_conditions(table, filter, args, true)?;
+        if let Some(cond) = self.tenant_condition(table, args)? {
+            conditions.push(cond);
+        }
         conditions.extend(self.access_conditions(table, args, write)?);
         Ok(conditions)
     }
@@ -612,6 +737,9 @@ impl<'a> Plan<'a> {
             &self.definition.clauses.eq,
             &[&column.qualified, &args.len()],
         )?];
+        if let Some(cond) = self.tenant_condition(table, &mut args)? {
+            conditions.push(cond);
+        }
         conditions.extend(self.access_conditions(table, &mut args, write)?);
         let where_ = self.live_where(self.where_of(&conditions), false);
         let s = &table.statements;
@@ -635,6 +763,9 @@ impl<'a> Plan<'a> {
             &self.definition.clauses.in_,
             &[&column.qualified, &placeholders.join(", ")],
         )?];
+        if let Some(cond) = self.tenant_condition(table, &mut args)? {
+            conditions.push(cond);
+        }
         conditions.extend(self.access_conditions(table, &mut args, write)?);
         let where_ = self.live_where(self.where_of(&conditions), false);
         let s = &table.statements;
@@ -661,7 +792,11 @@ impl<'a> Plan<'a> {
             let mut inner = if access {
                 self.conditions(target, Some(through), args)?
             } else {
-                self.filter_conditions(target, Some(through), args, false)?
+                let mut inner = self.filter_conditions(target, Some(through), args, false)?;
+                if let Some(cond) = self.tenant_condition(target, args)? {
+                    inner.push(cond);
+                }
+                inner
             };
             if target.soft_delete {
                 inner.push(target.statements.live_condition.clone());
@@ -1380,9 +1515,12 @@ impl<'a> Plan<'a> {
                 conditions.push(after_value);
                 // A key whose row no longer exists places no row: only
                 // then is the page empty without being the last.
+                let mut ke_sql = s.page_key_exists.clone();
+                let mut ke_args = vec![bound];
+                self.append_tenant_to_exists(table, &mut ke_sql, &mut ke_args)?;
                 key_exists = Some(Statement {
-                    sql: s.page_key_exists.clone(),
-                    args: vec![bound],
+                    sql: ke_sql,
+                    args: ke_args,
                 });
             } else {
                 let pk_page_key = fill(&c.page_key, &[&key.column])?;
@@ -1449,14 +1587,24 @@ impl<'a> Plan<'a> {
                         prefixes.push(eq_term);
                     }
                 }
+                let tenant_page_key = if let Some(tid) = self.require_tenant_id(table, false)? {
+                    args.push(self.tenant_bound(table, tid));
+                    let tph = self.placeholder(args.len())?;
+                    format!(" AND page_key.\"{}\" = {tph}", table.tenant_column_name())
+                } else {
+                    String::new()
+                };
                 conditions.push(format!(
-                    "EXISTS (SELECT 1 FROM {} AS page_key WHERE {pk_page_key} = {placeholder} AND ({}))",
+                    "EXISTS (SELECT 1 FROM {} AS page_key WHERE {pk_page_key} = {placeholder}{tenant_page_key} AND ({}))",
                     table.table,
                     branches.join(" OR ")
                 ));
+                let mut ke_sql = s.page_key_exists.clone();
+                let mut ke_args = vec![bound];
+                self.append_tenant_to_exists(table, &mut ke_sql, &mut ke_args)?;
                 key_exists = Some(Statement {
-                    sql: s.page_key_exists.clone(),
-                    args: vec![bound],
+                    sql: ke_sql,
+                    args: ke_args,
                 });
             }
         }
@@ -1700,19 +1848,38 @@ impl<'a> Plan<'a> {
         let columns = std::iter::once(self.table.key_column())
             .chain(self.table.encrypted())
             .collect();
-        let statement = Statement {
-            sql: self.table.statements.stale.clone(),
-            args: vec![
-                Bound {
-                    value: Value::String(prefix),
-                    marks: Marks::TEXT,
-                },
-                Bound {
-                    value: Value::from(batch),
-                    marks: Marks::TEXT,
-                },
-            ],
-        };
+        let mut args = vec![
+            Bound {
+                value: Value::String(prefix),
+                marks: Marks::TEXT,
+            },
+            Bound {
+                value: Value::from(batch),
+                marks: Marks::TEXT,
+            },
+        ];
+        let mut sql = self.table.statements.stale.clone();
+        if let Some(tid) = self.require_tenant_id(self.table, false)? {
+            args.push(self.tenant_bound(self.table, tid));
+            let idx = args.len();
+            let clause = if !self.table.statements.tenant_and.is_empty() {
+                fill(&self.table.statements.tenant_and, &[&idx])?
+            } else {
+                let col = self.table.tenant_column_name();
+                let ph = self.placeholder(idx)?;
+                format!(" AND \"{col}\" = {ph}")
+            };
+            if let Some((head, tail)) = sql.split_once(" ORDER BY ") {
+                if let Some((before_where, cond)) = head.split_once(" WHERE ") {
+                    sql = format!("{before_where} WHERE ({cond}){clause} ORDER BY {tail}");
+                } else {
+                    sql = format!("{head}{clause} ORDER BY {tail}");
+                }
+            } else {
+                sql.push_str(&clause);
+            }
+        }
+        let statement = Statement { sql, args };
         Ok((statement, columns))
     }
 
@@ -1764,10 +1931,9 @@ impl<'a> Plan<'a> {
         let mut args = sealed;
         args.push(self.key(&key)?);
         args.extend(held);
-        Ok(Statement {
-            sql: table.statements.reseal.clone(),
-            args,
-        })
+        let mut sql = table.statements.reseal.clone();
+        self.append_tenant_and(table, &mut sql, &mut args)?;
+        Ok(Statement { sql, args })
     }
 
     /// Whether a create writes the column, and what: the member when set,
@@ -1851,10 +2017,23 @@ impl<'a> Plan<'a> {
 
     /// The insert of one row whose members are stamped and sealed.
     fn insert(&self, sealed: &Values) -> Result<Statement, Error> {
+        let tenant_id = self.require_tenant_id(self.table, true)?;
         let cells = self.insert_cells(sealed)?;
-        let mut args = Vec::with_capacity(cells.len());
-        let mut columns = Vec::with_capacity(cells.len());
-        let mut placeholders = Vec::with_capacity(cells.len());
+        let tenant_col_name = self.table.tenant_column_name();
+        let tenant_col_quoted = format!("\"{tenant_col_name}\"");
+        let prepend_tenant = tenant_id.is_some()
+            && !cells
+                .iter()
+                .any(|(column, _)| column.unquoted() == tenant_col_name);
+        let extra = usize::from(prepend_tenant);
+        let mut args = Vec::with_capacity(cells.len() + extra);
+        let mut columns: Vec<&str> = Vec::with_capacity(cells.len() + extra);
+        let mut placeholders = Vec::with_capacity(cells.len() + extra);
+        if let Some(tid) = tenant_id.filter(|_| prepend_tenant) {
+            columns.push(tenant_col_quoted.as_str());
+            args.push(self.tenant_bound(self.table, tid));
+            placeholders.push(self.placeholder(args.len())?);
+        }
         for (column, bound) in cells {
             columns.push(column.column.as_str());
             args.push(bound);
@@ -1884,6 +2063,7 @@ impl<'a> Plan<'a> {
     /// placeholders and DEFAULT, on a dialect whose VALUES take DEFAULT,
     /// and one a row, in order, on one whose do not.
     pub(crate) fn create_many(&self, inputs: &[Values]) -> Result<Vec<Statement>, Error> {
+        let tenant_id = self.require_tenant_id(self.table, true)?;
         let c = &self.definition.clauses;
         let mut sealed = Vec::with_capacity(inputs.len());
         for input in inputs {
@@ -1894,6 +2074,12 @@ impl<'a> Plan<'a> {
             return sealed.iter().map(|row| self.insert(row)).collect();
         }
         let order = self.insert_order();
+        let tenant_col_name = self.table.tenant_column_name();
+        let tenant_col_quoted = format!("\"{tenant_col_name}\"");
+        let prepend_tenant = tenant_id.is_some()
+            && !order
+                .iter()
+                .any(|column| column.unquoted() == tenant_col_name);
         let mut rows = Vec::with_capacity(sealed.len());
         for row in &sealed {
             let mut cells = Vec::with_capacity(order.len());
@@ -1907,23 +2093,34 @@ impl<'a> Plan<'a> {
         } else {
             self.definition.max_parameters
         };
-        let batch = (max_params / order.len().max(1)).max(1);
+        let per_row = order.len() + usize::from(prepend_tenant);
+        let batch = (max_params / per_row.max(1)).max(1);
         let s = &self.table.statements;
         let mut statements = Vec::with_capacity(rows.len().div_ceil(batch));
         for chunk in rows.chunks(batch) {
             let inserted: Vec<bool> = (0..order.len())
                 .map(|i| chunk.iter().any(|row| row[i].is_some()))
                 .collect();
-            let columns: Vec<&str> = order
-                .iter()
-                .zip(&inserted)
-                .filter(|(_, inserted)| **inserted)
-                .map(|(column, _)| column.column.as_str())
-                .collect();
+            let mut columns: Vec<&str> =
+                Vec::with_capacity(order.len() + usize::from(prepend_tenant));
+            if prepend_tenant {
+                columns.push(tenant_col_quoted.as_str());
+            }
+            columns.extend(
+                order
+                    .iter()
+                    .zip(&inserted)
+                    .filter(|(_, inserted)| **inserted)
+                    .map(|(column, _)| column.column.as_str()),
+            );
             let mut args = Vec::new();
             let mut tuples = Vec::with_capacity(chunk.len());
             for row in chunk {
                 let mut cells = Vec::with_capacity(columns.len());
+                if let Some(tid) = tenant_id.filter(|_| prepend_tenant) {
+                    args.push(self.tenant_bound(self.table, tid));
+                    cells.push(self.placeholder(args.len())?);
+                }
                 for (cell, inserted) in row.iter().zip(&inserted) {
                     if !inserted {
                         continue;
@@ -2405,6 +2602,7 @@ impl<'a> Plan<'a> {
             sql.push_str(&fill(&c.group, &[&changed_guards.join(&c.or)])?);
         }
         sql.push_str(&s.live);
+        self.append_tenant_and(table, &mut sql, &mut args)?;
         sql.push_str(&s.returning);
         Ok(UpdatePlan::Execute {
             statement: Statement { sql, args },
@@ -2419,14 +2617,13 @@ impl<'a> Plan<'a> {
     pub(crate) fn fence_exists(&self, key: &Value) -> Result<Statement, Error> {
         let key_col = self.table.key_column();
         let placeholder = self.placeholder(1)?;
-        let sql = format!(
+        let mut sql = format!(
             "SELECT 1 FROM {} WHERE {} = {placeholder}{}",
             self.table.table, key_col.column, self.table.statements.live
         );
-        Ok(Statement {
-            sql,
-            args: vec![self.key(key)?],
-        })
+        let mut args = vec![self.key(key)?];
+        self.append_tenant_and(self.table, &mut sql, &mut args)?;
+        Ok(Statement { sql, args })
     }
 
     /// Reads the current values of `columns` for a live behavior-table row
@@ -2444,26 +2641,26 @@ impl<'a> Plan<'a> {
             Dialect::Postgres => " FOR UPDATE",
             Dialect::Sqlite => "",
         };
-        let sql = format!(
-            "SELECT {} FROM {} WHERE {} = {placeholder}{}{lock}",
+        let mut sql = format!(
+            "SELECT {} FROM {} WHERE {} = {placeholder}{}",
             cols.join(", "),
             self.table.table,
             key_col.column,
             self.table.statements.live
         );
-        Ok(Statement {
-            sql,
-            args: vec![self.key(key)?],
-        })
+        let mut args = vec![self.key(key)?];
+        self.append_tenant_and(self.table, &mut sql, &mut args)?;
+        sql.push_str(lock);
+        Ok(Statement { sql, args })
     }
 
     /// The read of the live row's `_version`, which tells a fenced
     /// write's miss from a conflict.
     pub(crate) fn version_of(&self, key: &Value) -> Result<Statement, Error> {
-        Ok(Statement {
-            sql: self.table.statements.version.clone(),
-            args: vec![self.key(key)?],
-        })
+        let mut sql = self.table.statements.version.clone();
+        let mut args = vec![self.key(key)?];
+        self.append_tenant_and(self.table, &mut sql, &mut args)?;
+        Ok(Statement { sql, args })
     }
 
     pub(crate) fn update_many(
@@ -2539,6 +2736,7 @@ impl<'a> Plan<'a> {
         key: &UniqueKey,
         sealed: &Values,
     ) -> Result<Option<Statement>, Error> {
+        let tenant_id = self.require_tenant_id(self.table, false)?;
         let mut args = Vec::new();
         for column in self.key_columns(name)? {
             match self.insert_value(sealed, column)? {
@@ -2553,20 +2751,24 @@ impl<'a> Plan<'a> {
                     self.table.name
                 )));
             }
-            return Ok(Some(Statement {
-                sql: key.held.clone(),
-                args,
-            }));
+            let mut sql = key.held.clone();
+            self.append_tenant_and(self.table, &mut sql, &mut args)?;
+            return Ok(Some(Statement { sql, args }));
+        }
+        let in_tuple = tenant_id.is_some() && self.unique_key_has_tenant_column(self.table, key);
+        if let Some(tid) = tenant_id.filter(|_| in_tuple) {
+            args.insert(0, self.tenant_bound(self.table, tid));
         }
         let mut placeholders = Vec::with_capacity(args.len());
         for n in 1..=args.len() {
             placeholders.push(self.placeholder(n)?);
         }
         let tuple = format!("({})", placeholders.join(", "));
-        Ok(Some(Statement {
-            sql: fill(&key.rows, &[&tuple])?,
-            args,
-        }))
+        let mut sql = fill(&key.rows, &[&tuple])?;
+        if !in_tuple {
+            self.append_tenant_and(self.table, &mut sql, &mut args)?;
+        }
+        Ok(Some(Statement { sql, args }))
     }
 
     pub(crate) fn upsert_one(
@@ -2583,14 +2785,27 @@ impl<'a> Plan<'a> {
                 table.name
             )));
         }
+        let tenant_id = self.require_tenant_id(table, true)?;
         self.known_members(input, "upsert")?;
         let name = on.join(",");
         let key = self.unique_key(&name)?;
         let sealed = self.sealed(self.stamped(input)?, "upsert")?;
         let cells = self.insert_cells(&sealed)?;
-        let mut args = Vec::with_capacity(cells.len());
-        let mut columns = Vec::with_capacity(cells.len());
-        let mut placeholders = Vec::with_capacity(cells.len());
+        let tenant_col_name = table.tenant_column_name();
+        let tenant_col_quoted = format!("\"{tenant_col_name}\"");
+        let prepend_tenant = tenant_id.is_some()
+            && !cells
+                .iter()
+                .any(|(column, _)| column.unquoted() == tenant_col_name);
+        let extra = usize::from(prepend_tenant);
+        let mut args = Vec::with_capacity(cells.len() + extra);
+        let mut columns: Vec<&str> = Vec::with_capacity(cells.len() + extra);
+        let mut placeholders = Vec::with_capacity(cells.len() + extra);
+        if let Some(tid) = tenant_id.filter(|_| prepend_tenant) {
+            columns.push(tenant_col_quoted.as_str());
+            args.push(self.tenant_bound(table, tid));
+            placeholders.push(self.placeholder(args.len())?);
+        }
         for (column, bound) in cells {
             columns.push(column.column.as_str());
             args.push(bound);
@@ -2617,12 +2832,15 @@ impl<'a> Plan<'a> {
             self.stamp(&mut assignments, update, &mut args)?;
             self.advance(&mut assignments);
         }
-        // The WHERE of the update: the live rows, and, only if changed or
-        // for an update that sets nothing, the rows whose columns differ
-        // from the values it sets, none when it compares none.
+        // The WHERE of the update: the live rows, the tenant predicate, and,
+        // only if changed or for an update that sets nothing, the rows whose
+        // columns differ from the values it sets, none when it compares none.
         let mut conditions = Vec::new();
         if table.soft_delete {
             conditions.push(s.live_condition.clone());
+        }
+        if let Some(cond) = self.tenant_condition(table, &mut args)? {
+            conditions.push(cond);
         }
         if only_if_changed || sets.is_empty() {
             conditions.push(if compared.0.is_empty() {
@@ -2683,6 +2901,7 @@ impl<'a> Plan<'a> {
                 table.name
             )));
         }
+        let tenant_id = self.require_tenant_id(table, true)?;
         let c = &self.definition.clauses;
         if c.set_excluded.is_empty() || c.excluded.is_empty() || self.definition.max_parameters == 0
         {
@@ -2741,7 +2960,15 @@ impl<'a> Plan<'a> {
             )));
         }
         let order = self.insert_order();
-        let most = ((self.definition.max_parameters - UPSERT_STAMPS) / order.len().max(1)).max(1);
+        let extra_tenant = usize::from(
+            tenant_id.is_some()
+                && !order
+                    .iter()
+                    .any(|column| column.unquoted() == table.tenant_column_name()),
+        );
+        let most = ((self.definition.max_parameters - UPSERT_STAMPS)
+            / (order.len() + extra_tenant).max(1))
+        .max(1);
         let batch = options.batch.unwrap_or(most).min(most);
 
         let mut rows = Vec::with_capacity(inputs.len());
@@ -3094,7 +3321,15 @@ impl<'a> Plan<'a> {
         expr: &ParsedExpressionKey,
         keys: impl Iterator<Item = &'k Vec<Bound>>,
     ) -> Result<Option<Statement>, Error> {
-        self.expr_keys_statement(&expr.rows_sql, expr.col_types.as_deref(), keys)
+        let Some(mut stmt) =
+            self.expr_keys_statement(&expr.rows_sql, expr.col_types.as_deref(), keys)?
+        else {
+            return Ok(None);
+        };
+        if let Some(cond) = self.tenant_condition(self.table, &mut stmt.args)? {
+            stmt.sql.push_str(&format!(" AND {cond}"));
+        }
+        Ok(Some(stmt))
     }
 
     /// Plans batched `UPDATE ... FROM (VALUES ...) RETURNING ...` statements
@@ -3295,9 +3530,13 @@ impl<'a> Plan<'a> {
         }
         self.stamp(&mut set_clauses, &Values::new(), &mut args)?;
         self.advance(&mut set_clauses);
+        let tenant_and = match self.tenant_condition(self.table, &mut args)? {
+            Some(cond) => format!(" AND {cond}"),
+            None => String::new(),
+        };
         let sql = if sqlite {
             format!(
-                "WITH _v({}) AS (VALUES {}) UPDATE {} SET {} FROM _v WHERE {} = _v._ss_key{} RETURNING {}",
+                "WITH _v({}) AS (VALUES {}) UPDATE {} SET {} FROM _v WHERE {} = _v._ss_key{}{tenant_and} RETURNING {}",
                 v_cols.join(", "),
                 tuples.join(", "),
                 self.table.table,
@@ -3308,7 +3547,7 @@ impl<'a> Plan<'a> {
             )
         } else {
             format!(
-                "UPDATE {} SET {} FROM (VALUES {}) AS _v({}) WHERE {} = _v._ss_key{} RETURNING {}",
+                "UPDATE {} SET {} FROM (VALUES {}) AS _v({}) WHERE {} = _v._ss_key{}{tenant_and} RETURNING {}",
                 self.table.table,
                 set_clauses.join(", "),
                 tuples.join(", "),
@@ -3340,20 +3579,37 @@ impl<'a> Plan<'a> {
         only_if_changed: bool,
         expr_sql: Option<&str>,
     ) -> Result<Statement, Error> {
+        let tenant_id = self.require_tenant_id(self.table, true)?;
         let c = &self.definition.clauses;
         let inserted: Vec<bool> = (0..order.len())
             .map(|i| rows.iter().any(|row| row[i].is_some()))
             .collect();
-        let columns: Vec<&str> = order
-            .iter()
-            .zip(&inserted)
-            .filter(|(_, inserted)| **inserted)
-            .map(|(column, _)| column.column.as_str())
-            .collect();
+        let tenant_col_name = self.table.tenant_column_name();
+        let tenant_col_quoted = format!("\"{tenant_col_name}\"");
+        let prepend_tenant = tenant_id.is_some()
+            && !order
+                .iter()
+                .zip(&inserted)
+                .any(|(column, ins)| *ins && column.unquoted() == tenant_col_name);
+        let mut columns: Vec<&str> = Vec::with_capacity(order.len() + usize::from(prepend_tenant));
+        if prepend_tenant {
+            columns.push(tenant_col_quoted.as_str());
+        }
+        columns.extend(
+            order
+                .iter()
+                .zip(&inserted)
+                .filter(|(_, inserted)| **inserted)
+                .map(|(column, _)| column.column.as_str()),
+        );
         let mut args = Vec::new();
         let mut tuples = Vec::with_capacity(rows.len());
         for row in rows {
             let mut cells = Vec::with_capacity(columns.len());
+            if let Some(tid) = tenant_id.filter(|_| prepend_tenant) {
+                args.push(self.tenant_bound(self.table, tid));
+                cells.push(self.placeholder(args.len())?);
+            }
             for (cell, inserted) in row.iter().zip(&inserted) {
                 if !inserted {
                     continue;
@@ -3380,6 +3636,9 @@ impl<'a> Plan<'a> {
         let mut conditions = Vec::new();
         if self.table.soft_delete {
             conditions.push(s.live_condition.clone());
+        }
+        if let Some(cond) = self.tenant_condition(self.table, &mut args)? {
+            conditions.push(cond);
         }
         if assignments.is_empty() {
             assignments.push(key.keep.clone());
@@ -3415,10 +3674,16 @@ impl<'a> Plan<'a> {
         key: &UniqueKey,
         keys: impl Iterator<Item = &'k Vec<Bound>>,
     ) -> Result<Option<Statement>, Error> {
+        let tenant_id = self.require_tenant_id(self.table, false)?;
+        let in_tuple = tenant_id.is_some() && self.unique_key_has_tenant_column(self.table, key);
         let mut args = Vec::new();
         let mut tuples = Vec::new();
         for cells in keys {
-            let mut placeholders = Vec::with_capacity(cells.len());
+            let mut placeholders = Vec::with_capacity(cells.len() + usize::from(in_tuple));
+            if let Some(tid) = tenant_id.filter(|_| in_tuple) {
+                args.push(self.tenant_bound(self.table, tid));
+                placeholders.push(self.placeholder(args.len())?);
+            }
             for cell in cells {
                 args.push(cell.clone());
                 placeholders.push(self.placeholder(args.len())?);
@@ -3428,10 +3693,11 @@ impl<'a> Plan<'a> {
         if tuples.is_empty() {
             return Ok(None);
         }
-        Ok(Some(Statement {
-            sql: fill(&key.rows, &[&tuples.join(", ")])?,
-            args,
-        }))
+        let mut sql = fill(&key.rows, &[&tuples.join(", ")])?;
+        if !in_tuple {
+            self.append_tenant_and(self.table, &mut sql, &mut args)?;
+        }
+        Ok(Some(Statement { sql, args }))
     }
 
     /// A delete of the live row whose key is `key`: a soft-deletable
@@ -3442,6 +3708,7 @@ impl<'a> Plan<'a> {
         options: &WriteOptions,
     ) -> Result<DeletePlan, Error> {
         self.refuse_expected_fences(options, "delete_one")?;
+        let _ = self.require_tenant_id(self.table, false)?;
         if !self.table.soft_delete {
             return self.hard_delete_one(key, options);
         }
@@ -3456,13 +3723,14 @@ impl<'a> Plan<'a> {
             args.push(self.bind(&Value::String(user), deleted_by, "deletedBy")?);
         }
         args.push(key);
-        let sql = match self.version(options)? {
+        let mut sql = match self.version(options)? {
             Some(version) => {
                 args.push(version);
                 s.soft_delete_if_version.clone()
             }
             None => s.soft_delete.clone(),
         };
+        self.append_tenant_and(self.table, &mut sql, &mut args)?;
         Ok(DeletePlan {
             statement: Statement { sql, args },
             clear: None,
@@ -3502,11 +3770,10 @@ impl<'a> Plan<'a> {
             }
             None => &s.delete,
         };
+        let mut sql = format!("{prefix}{delete}");
+        self.append_tenant_and(self.table, &mut sql, &mut args)?;
         Ok(DeletePlan {
-            statement: Statement {
-                sql: format!("{prefix}{delete}"),
-                args,
-            },
+            statement: Statement { sql, args },
             clear,
         })
     }
@@ -3514,10 +3781,10 @@ impl<'a> Plan<'a> {
     /// The read of the live row whose key is `key`.
     pub(crate) fn get_one(&self, key: &Value) -> Result<Statement, Error> {
         let s = &self.table.statements;
-        Ok(Statement {
-            sql: format!("{}{}", s.get_one, s.live),
-            args: vec![self.key(key)?],
-        })
+        let mut sql = format!("{}{}", s.get_one, s.live);
+        let mut args = vec![self.key(key)?];
+        self.append_tenant_and(self.table, &mut sql, &mut args)?;
+        Ok(Statement { sql, args })
     }
 
     // ---- Behaviors (D103) ----
@@ -3576,13 +3843,16 @@ impl<'a> Plan<'a> {
         if compared.0.is_empty() {
             return Ok(None);
         }
-        let conditions = [
+        let mut conditions = vec![
             fill(&c.eq, &[&key_column.qualified, &1])?,
             fill(
                 &c.changed,
                 &[&compared.0.join(", "), &compared.1.join(", ")],
             )?,
         ];
+        if let Some(cond) = self.tenant_condition(self.table, &mut args)? {
+            conditions.push(cond);
+        }
         let where_ = self.live_where(self.where_of(&conditions), false);
         let s = &self.table.statements;
         Ok(Some(Statement {
@@ -3634,11 +3904,18 @@ impl<'a> Plan<'a> {
     /// the key, which the command names, and the owned columns, which the
     /// core sets.
     pub(crate) fn core_create(&self, input: &Values) -> Result<CoreCreate<'a>, Error> {
+        let tenant_id = self.require_tenant_id(self.table, true)?;
         self.known_members(input, "create")?;
         let sealed = self.sealed(self.stamped(input)?, "create")?;
         let table = self.table;
         let owned = self.owned();
         let mut columns = Vec::new();
+        if let Some(tid) = tenant_id {
+            let tenant_col = table.tenant_column_name();
+            if !table.columns.iter().any(|c| c.unquoted() == tenant_col) {
+                columns.push((tenant_col.to_owned(), Some(self.tenant_bound(table, tid))));
+            }
+        }
         for column in &table.columns {
             if column.key || !Self::insertable(column) || owned.contains(&column.name) {
                 continue;
@@ -3676,6 +3953,7 @@ impl<'a> Plan<'a> {
         'a: 'p,
     {
         let table = self.table;
+        let _ = self.require_tenant_id(table, false)?;
         let expected_fences = self.resolve_expected_fences(options, update)?;
         let sealed = self.sealed_update(update.clone(), key, "update")?;
         let owned = self.owned();
@@ -3782,6 +4060,7 @@ impl<'a> Plan<'a> {
     {
         self.refuse_expected_fences(options, "delete_one")?;
         let table = self.table;
+        let _ = self.require_tenant_id(table, false)?;
         let soft_delete = if table.soft_delete && !hard {
             let user = self.require_user()?;
             let mut stamps = Vec::new();
@@ -3830,6 +4109,7 @@ impl<'a> Plan<'a> {
     {
         self.refuse_expected_fences(options, "operation")?;
         let table = self.table;
+        let _ = self.require_tenant_id(table, false)?;
         if table.behaviors.is_none() {
             return Err(invalid(format!(
                 "{} composes no behaviors (D103), so it has no operation {member}.{operation}",
@@ -3875,6 +4155,7 @@ impl<'a> Plan<'a> {
         'a: 'p,
     {
         let table = self.table;
+        let _ = self.require_tenant_id(table, false)?;
         if table.behaviors.is_none() {
             return Err(invalid(format!(
                 "{} composes no behaviors (D103), so it has no view under {member}",
@@ -3901,6 +4182,7 @@ impl<'a> Plan<'a> {
         'a: 'p,
     {
         let table = self.table;
+        let _ = self.require_tenant_id(table, false)?;
         if table.behaviors.is_none() {
             return Err(invalid(format!(
                 "{} composes no behaviors (D103), so it has no operation {member}.{operation}",
@@ -3926,6 +4208,7 @@ impl<'a> Plan<'a> {
         claim: Option<DeadlineClaim>,
     ) -> Result<CoreDeadline<'a>, Error> {
         let table = self.table;
+        let _ = self.require_tenant_id(table, false)?;
         if table.behaviors.is_none() {
             return Err(invalid(format!(
                 "{} composes no behaviors (D103), so it has no deadlines",

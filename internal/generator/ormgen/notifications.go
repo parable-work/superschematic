@@ -39,7 +39,8 @@ type NotificationsModel struct {
 	// Roles is the UserRole table's type and Grants the UserRoleGrant
 	// table's, whose rows a user's permissions and a role's holders are
 	// read from; each empty without one.
-	Roles, Grants string
+	Roles, Grants      string
+	GrantsTenantScoped bool
 
 	// Seats is a database one of whose Tables implements Seats, whose
 	// seated subjects a route's { seat } recipient reaches (#825).
@@ -201,6 +202,9 @@ func notificationsOf(schema *ir.Schema, tables []sqlutil.TableModel, repositorie
 	}
 	if _, ok := defs.Tables[ir.IdentityRoleGrantTable]; ok && model.Roles != "" {
 		model.Grants = ir.IdentityRoleGrantTable
+		if g := schema.Types[ir.IdentityRoleGrantTable]; g != nil && g.TenantScoped && schema.HasTenancy() {
+			model.GrantsTenantScoped = true
+		}
 	}
 	data, err := json.Marshal(defs)
 	if err != nil {

@@ -24,8 +24,11 @@ BEGIN
 {{- if $history.ExcludeArray }}
     -- Every image leaves out {{ join $history.ExcludedColumns ", " }}.
 {{- end }}
-    INSERT INTO {{ $history.QuotedName }} ({{ $history.QuotedKeyColumn }}, _version, operation, data)
+    INSERT INTO {{ $history.QuotedName }} ({{ if $history.TenantScoped }}"tenant_id", {{ end }}{{ $history.QuotedKeyColumn }}, _version, operation, data)
     VALUES (
+{{- if $history.TenantScoped }}
+      OLD."tenant_id",
+{{- end }}
       OLD.{{ $history.QuotedKeyColumn }},
       OLD._version + 1,
       'DELETE',
@@ -43,8 +46,8 @@ BEGIN
   END IF;
   -- AFTER INSERT OR UPDATE: record the row as stored, so an INSERT ... ON
   -- CONFLICT DO UPDATE records the one UPDATE it made.
-  INSERT INTO {{ $history.QuotedName }} ({{ $history.QuotedKeyColumn }}, _version, operation, data)
-  VALUES (NEW.{{ $history.QuotedKeyColumn }}, NEW._version, TG_OP, to_jsonb(NEW){{ if $history.ExcludeArray }} - {{ $history.ExcludeArray }}{{ end }});
+  INSERT INTO {{ $history.QuotedName }} ({{ if $history.TenantScoped }}"tenant_id", {{ end }}{{ $history.QuotedKeyColumn }}, _version, operation, data)
+  VALUES ({{ if $history.TenantScoped }}NEW."tenant_id", {{ end }}NEW.{{ $history.QuotedKeyColumn }}, NEW._version, TG_OP, to_jsonb(NEW){{ if $history.ExcludeArray }} - {{ $history.ExcludeArray }}{{ end }});
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql
@@ -62,7 +65,8 @@ BEGIN
       AND EXISTS (
         SELECT 1
         FROM {{ $history.QuotedName }} newer
-        WHERE newer.{{ $history.QuotedKeyColumn }} = h.{{ $history.QuotedKeyColumn }}
+        WHERE {{ if $history.TenantScoped }}newer."tenant_id" = h."tenant_id"
+          AND {{ end }}newer.{{ $history.QuotedKeyColumn }} = h.{{ $history.QuotedKeyColumn }}
           AND newer._version > h._version
       )
 {{- range $pin := $history.PruneKeep }}

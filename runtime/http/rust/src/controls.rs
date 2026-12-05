@@ -457,6 +457,8 @@ struct Gate {
 impl Gate {
     async fn run(self, request: Request, next: Next) -> Response {
         let (mut parts, body) = request.into_parts();
+        let route = format!("{} {}", parts.method, parts.uri.path());
+        crate::conformance::set_route(&route, self.operation.as_deref());
         let mut admitted = false;
         if let Some(step) = &self.service {
             let caller = match step.authenticator.authenticate(&parts).await {
@@ -465,8 +467,37 @@ impl Gate {
             };
             if let Some(rule) = &step.rule {
                 match rule.admit(caller.as_ref(), self.authorization.is_some()) {
-                    Ok(listed) => admitted = listed,
-                    Err(err) => return error_response(err).into_response(),
+                    Ok(listed) => {
+                        admitted = listed;
+                        if listed {
+                            let mut seam = crate::conformance::arm_seam("auth_gate");
+                            if let Some(ref c) = caller {
+                                crate::conformance::set_actor(Some(&c.subject), "service", None);
+                            }
+                            crate::conformance::set_auth_verdict(
+                                crate::conformance::AUTH_VERDICT_ALLOW,
+                            );
+                            seam.record(crate::conformance::TraceAction::AuthCheck {
+                                route: route.clone(),
+                                operation: self.operation.as_deref().map(str::to_owned),
+                                required_permissions: Vec::new(),
+                                granted_permissions: None,
+                                verdict: crate::conformance::VERDICT_ALLOW.to_owned(),
+                            });
+                        }
+                    }
+                    Err(err) => {
+                        let mut seam = crate::conformance::arm_seam("auth_gate");
+                        crate::conformance::set_auth_verdict(crate::conformance::AUTH_VERDICT_DENY);
+                        seam.record(crate::conformance::TraceAction::AuthCheck {
+                            route: route.clone(),
+                            operation: self.operation.as_deref().map(str::to_owned),
+                            required_permissions: Vec::new(),
+                            granted_permissions: None,
+                            verdict: crate::conformance::VERDICT_DENY.to_owned(),
+                        });
+                        return error_response(err).into_response();
+                    }
                 }
             }
             if let Some(caller) = caller {
@@ -474,8 +505,9 @@ impl Gate {
             }
         }
         if let (Some(authorization), false) = (&self.authorization, admitted) {
+            let mut seam = crate::conformance::arm_seam("auth_gate");
             match authorization
-                .principal(&parts, self.operation.as_deref())
+                .principal(&parts, self.operation.as_deref(), &route, &mut seam)
                 .await
             {
                 Ok(principal) => {
@@ -510,14 +542,76 @@ impl Authorization {
         &self,
         parts: &Parts,
         operation: Option<&str>,
+        route: &str,
+        seam: &mut crate::conformance::SeamGuard,
     ) -> Result<Principal, ApiError> {
-        let principal = self.authenticator.authenticate(parts).await?;
-        if let Some(operation) = operation {
-            self.authenticator
-                .called(principal.as_ref(), operation, &parts.method)
-                .await?;
+        let required = self.permissions.to_vec();
+        let principal = match self.authenticator.authenticate(parts).await {
+            Ok(principal) => principal,
+            Err(err) => {
+                crate::conformance::set_actor(None, crate::conformance::ACTOR_KIND_ANONYMOUS, None);
+                crate::conformance::set_auth_verdict(crate::conformance::AUTH_VERDICT_DENY);
+                seam.record(crate::conformance::TraceAction::AuthCheck {
+                    route: route.to_owned(),
+                    operation: operation.map(str::to_owned),
+                    required_permissions: required,
+                    granted_permissions: None,
+                    verdict: crate::conformance::VERDICT_DENY.to_owned(),
+                });
+                return Err(err);
+            }
+        };
+        if let Some(ref p) = principal {
+            crate::conformance::set_actor(
+                Some(&p.subject),
+                p.kind.as_str(),
+                p.acting_for.as_ref().map(|a| a.subject.as_str()),
+            );
+        } else {
+            crate::conformance::set_actor(None, crate::conformance::ACTOR_KIND_ANONYMOUS, None);
         }
-        crate::auth::admit(self.authenticator.as_ref(), principal, &self.permissions)
+        let granted = principal.as_ref().map(|p| p.permissions.clone());
+        if let Some(operation) = operation {
+            if let Err(err) = self
+                .authenticator
+                .called(principal.as_ref(), operation, &parts.method)
+                .await
+            {
+                crate::conformance::set_auth_verdict(crate::conformance::AUTH_VERDICT_DENY);
+                seam.record(crate::conformance::TraceAction::AuthCheck {
+                    route: route.to_owned(),
+                    operation: Some(operation.to_owned()),
+                    required_permissions: required,
+                    granted_permissions: granted,
+                    verdict: crate::conformance::VERDICT_DENY.to_owned(),
+                });
+                return Err(err);
+            }
+        }
+        match crate::auth::admit(self.authenticator.as_ref(), principal, &required) {
+            Ok(p) => {
+                crate::conformance::set_auth_verdict(crate::conformance::AUTH_VERDICT_ALLOW);
+                seam.record(crate::conformance::TraceAction::AuthCheck {
+                    route: route.to_owned(),
+                    operation: operation.map(str::to_owned),
+                    required_permissions: required,
+                    granted_permissions: granted,
+                    verdict: crate::conformance::VERDICT_ALLOW.to_owned(),
+                });
+                Ok(p)
+            }
+            Err(err) => {
+                crate::conformance::set_auth_verdict(crate::conformance::AUTH_VERDICT_DENY);
+                seam.record(crate::conformance::TraceAction::AuthCheck {
+                    route: route.to_owned(),
+                    operation: operation.map(str::to_owned),
+                    required_permissions: required,
+                    granted_permissions: granted,
+                    verdict: crate::conformance::VERDICT_DENY.to_owned(),
+                });
+                Err(err)
+            }
+        }
     }
 }
 

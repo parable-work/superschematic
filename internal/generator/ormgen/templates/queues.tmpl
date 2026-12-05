@@ -39,6 +39,9 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 {{- end }}
 	"github.com/jackc/pgx/v5/pgxpool"
+{{- if .HasTenantQueues }}
+	"{{ .Naming.HTTPRuntimeGoModule }}/tenancy"
+{{- end }}
 	types "{{ .TypesModule }}"
 )
 
@@ -97,6 +100,9 @@ type queueTable struct {
 	maxBackoff time.Duration
 	// retain is how long a done message stays before a prune removes it.
 	retain     time.Duration
+{{- if .HasTenantQueues }}
+	tenantScoped bool
+{{- end }}
 	statements queueStatements
 }
 
@@ -130,6 +136,16 @@ func (t queueTable) insert(ctx context.Context, tx TxInterface, columns []string
 		columns = append([]string{"due_at"}, columns...)
 		values = append([]any{delay.Seconds()}, values...)
 	}
+{{- if .HasTenantQueues }}
+	if t.tenantScoped {
+		tc, ok := tenancy.FromContext(ctx)
+		if !ok {
+			return fmt.Errorf("enqueue on %s: %w", t.name, ErrNoTenantInContext)
+		}
+		columns = append(columns, `"tenant_id"`)
+		values = append(values, tc.TenantID())
+	}
+{{- end }}
 	if tp := enqueueTraceparent(ctx); tp != "" {
 		columns = append(columns, "traceparent")
 		values = append(values, tp)
@@ -252,6 +268,20 @@ func (t queueTable) slot(ctx context.Context, pool *pgxpool.Pool, slots int) (re
 // waits (D145).
 func (t queueTable) nextDue(ctx context.Context, pool *pgxpool.Pool) (time.Duration, bool, error) {
 	var seconds *float64
+{{- if .HasTenantQueues }}
+	if t.tenantScoped {
+		err := t.withTenantTx(ctx, pool, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, t.statements.nextDue).Scan(&seconds)
+		})
+		if err != nil {
+			return 0, false, fmt.Errorf("read when the next message of %s is due: %w", t.name, err)
+		}
+		if seconds == nil {
+			return 0, false, nil
+		}
+		return time.Duration(*seconds * float64(time.Second)), true, nil
+	}
+{{- end }}
 	if err := pool.QueryRow(ctx, t.statements.nextDue).Scan(&seconds); err != nil {
 		return 0, false, fmt.Errorf("read when the next message of %s is due: %w", t.name, err)
 	}
@@ -260,6 +290,34 @@ func (t queueTable) nextDue(ctx context.Context, pool *pgxpool.Pool) (time.Durat
 	}
 	return time.Duration(*seconds * float64(time.Second)), true, nil
 }
+{{- if .HasTenantQueues }}
+
+// withTenantTx runs a worker queue operation on a @tenantScoped Postgres queue
+// inside a short transaction setting SET LOCAL app.tenant_id (when active in
+// ctx) or app.tenant_bypass = 'on' (for cross-tenant worker claiming and
+// lifecycle updates) so RLS permits the worker operation without leaking on
+// pgxpool (#923).
+func (t queueTable) withTenantTx(ctx context.Context, pool *pgxpool.Pool, fn func(pgx.Tx) error) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if tc, ok := tenancy.FromContext(ctx); ok {
+		if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", tc.TenantID()); err != nil {
+			return err
+		}
+	} else {
+		if _, err := tx.Exec(ctx, "SELECT set_config('app.tenant_bypass', 'on', true)"); err != nil {
+			return err
+		}
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+{{- end }}
 
 // claim marks dead each message whose last attempt's claim expired, then
 // claims up to n due messages for lease and scans each claimed row: its
@@ -268,6 +326,45 @@ func (t queueTable) claim(ctx context.Context, pool *pgxpool.Pool, n int, lease 
 	if n <= 0 {
 		return nil
 	}
+{{- if .HasTenantQueues }}
+	if t.tenantScoped {
+		var unreadable []*queueUnreadable
+		err := t.withTenantTx(ctx, pool, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, t.statements.expire, t.retries); err != nil {
+				return fmt.Errorf("claim on %s: %w", t.name, err)
+			}
+			rows, err := tx.Query(ctx, t.statements.claim, n, lease.Seconds())
+			if err != nil {
+				return fmt.Errorf("claim on %s: %w", t.name, err)
+			}
+			defer rows.Close()
+			for rows.Next() {
+				if err := scan(rows); err != nil {
+					var u *queueUnreadable
+					if errors.As(err, &u) {
+						unreadable = append(unreadable, u)
+						continue
+					}
+					return fmt.Errorf("claim on %s: %w", t.name, err)
+				}
+			}
+			if err := rows.Err(); err != nil {
+				if keyHeld(err) {
+					return errKeyHeld
+				}
+				return fmt.Errorf("claim on %s: %w", t.name, err)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		for _, u := range unreadable {
+			_, _ = t.fail(ctx, pool, u.id, u.token, Unreadable+": "+u.err.Error())
+		}
+		return nil
+	}
+{{- end }}
 	if _, err := pool.Exec(ctx, t.statements.expire, t.retries); err != nil {
 		return fmt.Errorf("claim on %s: %w", t.name, err)
 	}
@@ -313,10 +410,30 @@ func (t queueTable) complete(ctx context.Context, pool *pgxpool.Pool, id, token 
 // the message is dead.
 func (t queueTable) fail(ctx context.Context, pool *pgxpool.Pool, id, token, cause string) (bool, error) {
 	var state string
+{{- if .HasTenantQueues }}
+	var err error
+	if t.tenantScoped {
+		run := func() error {
+			return t.withTenantTx(ctx, pool, func(tx pgx.Tx) error {
+				return tx.QueryRow(ctx, t.statements.fail, id, token, t.retries, t.backoff.Seconds(), cause, t.maxBackoff.Seconds()).Scan(&state)
+			})
+		}
+		err = run()
+		if keyHeld(err) {
+			err = run()
+		}
+	} else {
+		err = pool.QueryRow(ctx, t.statements.fail, id, token, t.retries, t.backoff.Seconds(), cause, t.maxBackoff.Seconds()).Scan(&state)
+		if keyHeld(err) {
+			err = pool.QueryRow(ctx, t.statements.fail, id, token, t.retries, t.backoff.Seconds(), cause, t.maxBackoff.Seconds()).Scan(&state)
+		}
+	}
+{{- else }}
 	err := pool.QueryRow(ctx, t.statements.fail, id, token, t.retries, t.backoff.Seconds(), cause, t.maxBackoff.Seconds()).Scan(&state)
 	if keyHeld(err) {
 		err = pool.QueryRow(ctx, t.statements.fail, id, token, t.retries, t.backoff.Seconds(), cause, t.maxBackoff.Seconds()).Scan(&state)
 	}
+{{- end }}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, fmt.Errorf("fail message %s on %s: %w", id, t.name, ErrClaimLost)
 	}
@@ -343,6 +460,22 @@ func (t queueTable) prune(ctx context.Context, pool *pgxpool.Pool, limit int) (i
 	if limit <= 0 {
 		return 0, nil
 	}
+{{- if .HasTenantQueues }}
+	if t.tenantScoped {
+		var pruned int
+		if err := t.withTenantTx(ctx, pool, func(tx pgx.Tx) error {
+			tag, err := tx.Exec(ctx, t.statements.prune, t.retain.Seconds(), limit)
+			if err != nil {
+				return err
+			}
+			pruned = int(tag.RowsAffected())
+			return nil
+		}); err != nil {
+			return 0, fmt.Errorf("prune %s: %w", t.name, err)
+		}
+		return pruned, nil
+	}
+{{- end }}
 	tag, err := pool.Exec(ctx, t.statements.prune, t.retain.Seconds(), limit)
 	if err != nil {
 		return 0, fmt.Errorf("prune %s: %w", t.name, err)
@@ -353,10 +486,33 @@ func (t queueTable) prune(ctx context.Context, pool *pgxpool.Pool, limit int) (i
 // update runs statement, which changes the message id while token claims
 // it.
 func (t queueTable) update(ctx context.Context, pool *pgxpool.Pool, what, statement, id, token string, args ...any) error {
+{{- if .HasTenantQueues }}
+	var tag pgconn.CommandTag
+	var err error
+	if t.tenantScoped {
+		run := func() error {
+			return t.withTenantTx(ctx, pool, func(tx pgx.Tx) error {
+				var txErr error
+				tag, txErr = tx.Exec(ctx, statement, append([]any{id, token}, args...)...)
+				return txErr
+			})
+		}
+		err = run()
+		if keyHeld(err) {
+			err = run()
+		}
+	} else {
+		tag, err = pool.Exec(ctx, statement, append([]any{id, token}, args...)...)
+		if keyHeld(err) {
+			tag, err = pool.Exec(ctx, statement, append([]any{id, token}, args...)...)
+		}
+	}
+{{- else }}
 	tag, err := pool.Exec(ctx, statement, append([]any{id, token}, args...)...)
 	if keyHeld(err) {
 		tag, err = pool.Exec(ctx, statement, append([]any{id, token}, args...)...)
 	}
+{{- end }}
 	if err != nil {
 		return fmt.Errorf("%s message %s on %s: %w", what, id, t.name, err)
 	}
@@ -376,6 +532,9 @@ var {{ lowerFirst .Name }}Queue = queueTable{
 	backoff:    {{ .BackoffSeconds }} * time.Second,
 	maxBackoff: {{ .MaxBackoffSeconds }} * time.Second,
 	retain:     {{ .RetainSeconds }} * time.Second,
+{{- if .TenantScoped }}
+	tenantScoped: true,
+{{- end }}
 	statements: queueStatements{
 {{- range .Statements.All }}
 		{{ .Name }}: {{ goRawString .SQL }},
@@ -534,6 +693,9 @@ type {{ .Name }}Claim struct {
 	Token       string
 	Attempt     int
 	Traceparent string
+{{- if .TenantScoped }}
+	TenantID    string
+{{- end }}
 	Message     types.{{ .Name }}
 }
 
@@ -554,13 +716,21 @@ func (q *{{ .Name }}Queue) Claim(ctx context.Context, n int, lease time.Duration
 		{{- end }}
 		{{- end }}
 		var traceparent *string
+		{{- if .TenantScoped }}
+		var tenantID *string
+		{{- end }}
 		if err := rows.Scan(&claim.ID, &claim.Token, &claim.Attempt
-			{{- range .Fields }}, {{ if .QueueScanTemp }}&temp{{ toGoName .Name }}{{ else if .IsVector }}{{ if .IsNullableScalar }}vectorPtrScanner{{ else }}vectorScanner{{ end }}{&msg.{{ toGoName .Name }}}{{ else if .IsVectorList }}vectorListScanner{field: {{ printf "%q" .Name }}, dst: &msg.{{ toGoName .Name }}}{{ else }}&msg.{{ toGoName .Name }}{{ end }}{{ end }}, &traceparent); err != nil {
+			{{- range .Fields }}, {{ if .QueueScanTemp }}&temp{{ toGoName .Name }}{{ else if .IsVector }}{{ if .IsNullableScalar }}vectorPtrScanner{{ else }}vectorScanner{{ end }}{&msg.{{ toGoName .Name }}}{{ else if .IsVectorList }}vectorListScanner{field: {{ printf "%q" .Name }}, dst: &msg.{{ toGoName .Name }}}{{ else }}&msg.{{ toGoName .Name }}{{ end }}{{ end }}, &traceparent{{ if .TenantScoped }}, &tenantID{{ end }}); err != nil {
 			return err
 		}
 		if traceparent != nil {
 			claim.Traceparent = *traceparent
 		}
+		{{- if .TenantScoped }}
+		if tenantID != nil {
+			claim.TenantID = *tenantID
+		}
+		{{- end }}
 		{{- range .Fields }}
 		{{- if .IsJSONField }}
 		if len(temp{{ toGoName .Name }}) > 0 {

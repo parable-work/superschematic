@@ -181,6 +181,7 @@ fn command() -> Command {
     )
     .with_request("r1")
     .with_preconditions(object(json!({"Lease": {"token": 3}})))
+    .with_namespace("tenant-a")
 }
 
 fn table_ref() -> TableRef {

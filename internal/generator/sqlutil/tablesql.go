@@ -3,6 +3,8 @@ package sqlutil
 import (
 	"fmt"
 	"strings"
+
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // TableStatements are the statements of a table on Postgres (D79), written
@@ -154,6 +156,18 @@ type TableStatements struct {
 	// parameter, the vector, follows the WHERE's. Empty for a table
 	// without a vector column.
 	Nearest string
+
+	// Tenancy helper clauses (#923), non-empty only on a @tenantScoped table:
+	// TenantColumn is ir.TenantIDColumn ("tenant_id"), TenantCondition is a
+	// qualified equality predicate ("table"."tenant_id" = $%d or ?%d),
+	// TenantAnd appends an unqualified tenant predicate ( AND "tenant_id" =
+	// $%d or ?%d), and TenantSetLocal / TenantBypassLocal set the Postgres
+	// transaction-local RLS GUCs (empty on SQLite).
+	TenantColumn      string
+	TenantCondition   string
+	TenantAnd         string
+	TenantSetLocal    string
+	TenantBypassLocal string
 }
 
 // NearestDistance is the alias Nearest selects a row's distance as.
@@ -604,6 +618,19 @@ func tableStatements(table *TableModel, d tableDialect) TableStatements {
 		s.DeleteIfVersion = "DELETE FROM " + t + " WHERE " + key + " = " + p(1) + " AND _version = " + p(2)
 		s.DeleteMany = "DELETE FROM " + t + "%s"
 	}
+	if table.TenantScoped {
+		col := table.TenantColumn
+		if col == "" {
+			col = ir.TenantIDColumn
+		}
+		s.TenantColumn = col
+		s.TenantCondition = `"` + table.Name + `"."` + col + `" = ` + n
+		s.TenantAnd = ` AND "` + col + `" = ` + n
+		if !d.sqlite {
+			s.TenantSetLocal = "SELECT set_config('app.tenant_id', $1, true)"
+			s.TenantBypassLocal = "SELECT set_config('app.tenant_bypass', 'on', true)"
+		}
+	}
 	return s
 }
 
@@ -712,7 +739,7 @@ func SearchConditionOf(table *TableModel) string {
 // AllStatements are the table's statements by name, sorted, for the tests
 // that hold the two ORMs to them.
 func (s TableStatements) AllStatements() []NamedStatement {
-	return []NamedStatement{
+	all := []NamedStatement{
 		{"columns", s.Columns}, {"qualifiedColumns", s.QualifiedColumns}, {"selectColumn", s.SelectColumn},
 		{"getOne", s.GetOne}, {"getOneFields", s.GetOneFields}, {"getMany", s.GetMany},
 		{"live", s.Live}, {"liveWhere", s.LiveWhere}, {"liveCondition", s.LiveCondition},
@@ -728,6 +755,20 @@ func (s TableStatements) AllStatements() []NamedStatement {
 		{"version", s.Version}, {"nearest", s.Nearest},
 		{"stale", s.Stale}, {"reseal", s.Reseal},
 	}
+	if s.TenantColumn != "" {
+		all = append(all,
+			NamedStatement{"tenantColumn", s.TenantColumn},
+			NamedStatement{"tenantCondition", s.TenantCondition},
+			NamedStatement{"tenantAnd", s.TenantAnd},
+		)
+		if s.TenantSetLocal != "" {
+			all = append(all, NamedStatement{"tenantSetLocal", s.TenantSetLocal})
+		}
+		if s.TenantBypassLocal != "" {
+			all = append(all, NamedStatement{"tenantBypassLocal", s.TenantBypassLocal})
+		}
+	}
+	return all
 }
 
 // Filled is statement, one that takes no argument, as a runtime fills it:

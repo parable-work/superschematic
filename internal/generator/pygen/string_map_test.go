@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -275,5 +276,89 @@ for invalid in ({"k": 1}, 1.5, True, ["a"], "not json", "{}", None):
 	command.Env = append(os.Environ(), "PYTHONPATH="+outDir+string(os.PathListSeparator)+os.Getenv("PYTHONPATH"))
 	if result, err := command.CombinedOutput(); err != nil {
 		t.Fatalf("generated Embedding.Vector model failed: %v\n%s", err, result)
+	}
+}
+
+// TestJSONScalarParseDeclared pins python.json_scalar_parse: a JSON object
+// scalar that declares no parse (Acme.Shape, Generic.StringMap's mapping
+// without its parse) is handed to the scalar library's parse under
+// "always", the default, and kept as it is under "declared", its keys in
+// their order, while Generic.StringMap, which declares one, is parsed under
+// either value.
+func TestJSONScalarParseDeclared(t *testing.T) {
+	generate := func(value string) (string, *ModuleOutput) {
+		schema := loadStringMapService(t)
+		shape := *schema.Scalars["Generic.StringMap"]
+		shape.Name = "Acme.Shape"
+		shape.HasCustomParse = false
+		schema.Scalars[shape.Name] = &shape
+		fixture := schema.Types["StringMapFixture"]
+		fixture.Fields = append(fixture.Fields, &ir.FieldDef{Name: "shape", TypeRef: ir.TypeRef{Name: shape.Name}})
+		names := naming.Default()
+		names.Python.JSONScalarParse = value
+		output, err := Generate(schema, Options{SchemaName: "string-map-fixture", Naming: names})
+		if err != nil {
+			t.Fatal(err)
+		}
+		outDir := t.TempDir()
+		if err := WriteTypes(output, outDir); err != nil {
+			t.Fatal(err)
+		}
+		return outDir, output
+	}
+	read := func(dir string, output *ModuleOutput) string {
+		source, err := os.ReadFile(filepath.Join(dir, output.PythonModuleName, "scalars.py"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(source)
+	}
+	alwaysDir, alwaysOutput := generate(naming.PythonJSONScalarParseAlways)
+	always := read(alwaysDir, alwaysOutput)
+	if !strings.Contains(always, "parse_acme_shape(json.dumps(v))") {
+		t.Errorf("json_scalar_parse = always: Acme.Shape is not handed to the library's parse:\n%s", always)
+	}
+	declaredDir, declaredOutput := generate(naming.PythonJSONScalarParseDeclared)
+	declared := read(declaredDir, declaredOutput)
+	if strings.Contains(declared, "= parse_acme_shape(") || strings.Contains(declared, " parse_acme_shape,") {
+		t.Errorf("json_scalar_parse = declared: Acme.Shape still calls or imports the library's parse:\n%s", declared)
+	}
+	for _, want := range []string{"def _custom_parse_acme_shape(v: Any) -> Any:", "parse_generic_string_map,", "parse_generic_string_map(json.dumps(v))"} {
+		if !strings.Contains(declared, want) {
+			t.Errorf("json_scalar_parse = declared: scalars.py lacks %q", want)
+		}
+	}
+
+	if testing.Short() {
+		t.Skip("skipping generated-package run in -short mode")
+	}
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 unavailable")
+	}
+	if err := exec.Command(python, "-c", "import pydantic").Run(); err != nil {
+		t.Skip("pydantic unavailable")
+	}
+	command := exec.Command(python, "-B", "-c", `
+import importlib
+import sys
+
+scalars = importlib.import_module(sys.argv[1] + ".scalars")
+module = importlib.import_module(sys.argv[1])
+assert list(scalars._custom_parse_acme_shape({"b": "1", "a": "2"})) == ["b", "a"]
+assert list(scalars._custom_parse_acme_shape('{"b": "1", "a": "2"}')) == ["b", "a"]
+assert scalars._custom_parse_acme_shape(None) is None
+try:
+    scalars._custom_parse_acme_shape("{")
+except ValueError as err:
+    assert "expected JSON text" in str(err), err
+else:
+    raise AssertionError("text that is not JSON was read")
+model = module.StringMapFixture(values={}, payload=1, shape={"z": "1", "a": "2"})
+assert list(model.shape) == ["z", "a"], model.shape
+`, declaredOutput.PythonModuleName)
+	command.Env = append(os.Environ(), "PYTHONPATH="+declaredDir+string(os.PathListSeparator)+os.Getenv("PYTHONPATH"))
+	if result, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("json_scalar_parse = declared probe: %v\n%s", err, result)
 	}
 }

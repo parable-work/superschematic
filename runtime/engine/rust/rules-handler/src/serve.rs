@@ -56,6 +56,7 @@ pub fn serve_publishing<S: Store>(
     request: &Request,
     context: &Context,
 ) -> Result<Published, Refusal> {
+    store.set_namespace(context.namespace());
     for _ in 0..MAX_ATTEMPTS {
         store.begin()?;
         match attempt(handler, store, request, context) {
@@ -158,6 +159,7 @@ pub fn run_due<S: Store>(
     fresh: &mut dyn FnMut() -> (String, u128),
 ) -> Result<Vec<Ran>, Refusal> {
     let mut ran: Vec<Ran> = Vec::new();
+    let namespace = store.namespace().to_owned();
     let context = |fresh: &mut dyn FnMut() -> (String, u128)| {
         let (request, id) = fresh();
         Context {
@@ -165,6 +167,7 @@ pub fn run_due<S: Store>(
             now,
             request,
             id,
+            namespace: namespace.clone(),
         }
     };
     loop {

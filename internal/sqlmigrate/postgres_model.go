@@ -305,7 +305,11 @@ func queueKeyOf(schema *ir.Schema, t *sqlgen.Table) *QueueKey {
 	q := &QueueKey{OnDuplicate: td.Queue.OnDuplicate, Serialize: td.Queue.Serialize}
 	// A key of one field is written as it always was, so the model of a
 	// queue that has one, and its hash, stay as they were.
-	if columns := sqlutil.QueueKeyColumnNames(td); len(columns) == 1 {
+	columns := sqlutil.QueueKeyColumnNames(td)
+	if t.TenantScoped && (len(columns) == 0 || columns[0] != ir.TenantIDColumn) {
+		columns = append([]string{ir.TenantIDColumn}, columns...)
+	}
+	if len(columns) == 1 {
 		q.Key = columns[0]
 	} else {
 		q.Keys = columns
@@ -386,10 +390,20 @@ func entityTable(t *sqlgen.Table, ns *pgNamespace) (*Table, error) {
 	}
 
 	ns.relation(t.Name)
-	if key == "" {
+	var pkCols []string
+	if len(t.PrimaryKeyColumns) > 0 {
+		var err error
+		pkCols, err = unquote(t.PrimaryKeyColumns)
+		if err != nil {
+			return nil, err
+		}
+	} else if key != "" {
+		pkCols = []string{key}
+	}
+	if len(pkCols) == 0 {
 		return nil, fmt.Errorf("sqlmigrate: table %s has no primary key", t.Name)
 	}
-	table.PrimaryKey = &Constraint{Name: ns.chooseConstraintIndexName(t.Name, []string{key}, true), Columns: []string{key}}
+	table.PrimaryKey = &Constraint{Name: ns.chooseConstraintIndexName(t.Name, pkCols, true), Columns: pkCols}
 	// Postgres drops a UNIQUE clause that repeats an earlier one.
 	seen := map[string]bool{}
 	for _, quoted := range t.Unique {
@@ -412,8 +426,12 @@ func entityTable(t *sqlgen.Table, ns *pgNamespace) (*Table, error) {
 			onDelete = "CASCADE"
 		}
 		table.ForeignKeys = append(table.ForeignKeys, &ForeignKey{
-			Name: fk.ConstraintName, Columns: []string{fk.Column},
-			RefTable: fk.RefTable, RefColumns: []string{fk.RefColumn}, OnDelete: onDelete,
+			Name:           fk.ConstraintName,
+			Columns:        append([]string(nil), fk.AllColumns()...),
+			RefTable:       fk.RefTable,
+			RefColumns:     append([]string(nil), fk.AllRefColumns()...),
+			OnDelete:       onDelete,
+			SetNullColumns: append([]string(nil), fk.SetNullColumns...),
 		})
 	}
 	for _, idx := range t.Indexes {
@@ -423,7 +441,7 @@ func entityTable(t *sqlgen.Table, ns *pgNamespace) (*Table, error) {
 		}
 		table.Indexes = append(table.Indexes, &Index{
 			Name: idx.Name, Columns: columns, Method: idx.Type, Opclass: idx.Opclass, Unique: idx.Unique, NullsNotDistinct: idx.NullsNotDistinct, Where: idx.Where,
-			Expression: idx.Expression, InTransaction: idx.InTransaction, With: idx.With,
+			Expression: idx.Expression, InTransaction: idx.InTransaction, With: idx.With, LeadTenant: idx.LeadTenant,
 		})
 	}
 	for _, check := range t.Checks {
@@ -442,29 +460,90 @@ func entityTable(t *sqlgen.Table, ns *pgNamespace) (*Table, error) {
 			Method: "GIN", Opclass: "gin_trgm_ops",
 		})
 	}
+	if t.RLS != nil {
+		table.RLS = true
+		table.ForceRLS = true
+		table.Policies = []*Policy{{
+			Name:      t.RLS.PolicyName,
+			Using:     t.RLS.UsingExpr,
+			WithCheck: t.RLS.WithCheckExpr,
+		}}
+	}
 	return table, nil
 }
 
 // joinTable is a @manyToMany join table. leftType is the type that declares
 // the relation.
 func joinTable(jt sqlgen.JoinTable, leftType string, ns *pgNamespace) *Table {
-	columns := []string{jt.LeftColumn, jt.RightColumn}
-	ns.relation(jt.Name)
-	return &Table{
-		Name:    jt.Name,
-		Kind:    TableJoin,
-		Origin:  leftType + "." + jt.OriginalField,
-		Comment: "Join table for " + jt.LeftTable + "." + jt.OriginalField,
-		Columns: []*Column{
-			{Name: jt.LeftColumn, Type: jt.LeftColumnType},
-			{Name: jt.RightColumn, Type: jt.RightColumnType},
-		},
-		PrimaryKey: &Constraint{Name: ns.chooseConstraintIndexName(jt.Name, columns, true), Columns: columns},
-		ForeignKeys: []*ForeignKey{
-			{Name: jt.LeftConstraintName, Columns: []string{jt.LeftColumn}, RefTable: jt.LeftTable, RefColumns: []string{"id"}, OnDelete: "CASCADE"},
-			{Name: jt.RightConstraintName, Columns: []string{jt.RightColumn}, RefTable: jt.RightTable, RefColumns: []string{"id"}, OnDelete: "CASCADE"},
-		},
+	leftRef := jt.LeftRef
+	if leftRef == "" {
+		leftRef = sqlutil.Unquote(jt.QuotedLeftRef)
 	}
+	if leftRef == "" {
+		leftRef = "id"
+	}
+	rightRef := jt.RightRef
+	if rightRef == "" {
+		rightRef = sqlutil.Unquote(jt.QuotedRightRef)
+	}
+	if rightRef == "" {
+		rightRef = "id"
+	}
+	var cols []*Column
+	var pkCols []string
+	var fks []*ForeignKey
+	if jt.TenantScoped {
+		cols = append(cols, &Column{Name: ir.TenantIDColumn, Type: "UUID"})
+		pkCols = append(pkCols, ir.TenantIDColumn)
+		fks = append(fks, &ForeignKey{
+			Name:       jt.TenantConstraintName,
+			Columns:    []string{ir.TenantIDColumn},
+			RefTable:   jt.TenantTable,
+			RefColumns: []string{jt.TenantRef},
+			OnDelete:   "CASCADE",
+		})
+	}
+	cols = append(cols,
+		&Column{Name: jt.LeftColumn, Type: jt.LeftColumnType},
+		&Column{Name: jt.RightColumn, Type: jt.RightColumnType},
+	)
+	pkCols = append(pkCols, jt.LeftColumn, jt.RightColumn)
+
+	leftCols, leftRefCols := []string{jt.LeftColumn}, []string{leftRef}
+	if jt.LeftTenantScoped {
+		leftCols = []string{ir.TenantIDColumn, jt.LeftColumn}
+		leftRefCols = []string{ir.TenantIDColumn, leftRef}
+	}
+	rightCols, rightRefCols := []string{jt.RightColumn}, []string{rightRef}
+	if jt.RightTenantScoped {
+		rightCols = []string{ir.TenantIDColumn, jt.RightColumn}
+		rightRefCols = []string{ir.TenantIDColumn, rightRef}
+	}
+	fks = append(fks,
+		&ForeignKey{Name: jt.LeftConstraintName, Columns: leftCols, RefTable: jt.LeftTable, RefColumns: leftRefCols, OnDelete: "CASCADE"},
+		&ForeignKey{Name: jt.RightConstraintName, Columns: rightCols, RefTable: jt.RightTable, RefColumns: rightRefCols, OnDelete: "CASCADE"},
+	)
+
+	ns.relation(jt.Name)
+	table := &Table{
+		Name:        jt.Name,
+		Kind:        TableJoin,
+		Origin:      leftType + "." + jt.OriginalField,
+		Comment:     "Join table for " + jt.LeftTable + "." + jt.OriginalField,
+		Columns:     cols,
+		PrimaryKey:  &Constraint{Name: ns.chooseConstraintIndexName(jt.Name, pkCols, true), Columns: pkCols},
+		ForeignKeys: fks,
+	}
+	if jt.RLS != nil {
+		table.RLS = true
+		table.ForceRLS = true
+		table.Policies = []*Policy{{
+			Name:      jt.RLS.PolicyName,
+			Using:     jt.RLS.UsingExpr,
+			WithCheck: jt.RLS.WithCheckExpr,
+		}}
+	}
+	return table
 }
 
 // historyTable is a @versioned table's history table, with its indexes and
@@ -483,23 +562,38 @@ func historyTable(h sqlgen.HistoryTable, sourceType string, ns *pgNamespace) (*T
 		})
 	}
 	ns.relation(h.Name)
+	versionCols := []string{h.KeyColumn, "_version"}
+	recordedCols := []string{h.KeyColumn, "recorded_at"}
+	if h.TenantScoped {
+		versionCols = append([]string{ir.TenantIDColumn}, versionCols...)
+		recordedCols = append([]string{ir.TenantIDColumn}, recordedCols...)
+	}
 	if h.Partitioned() {
 		table.PartitionBy = h.PartitionClause()
 		table.Partitions = []*Partition{{Name: h.DefaultPartitionName, Bound: "DEFAULT"}}
 		ns.relation(h.DefaultPartitionName)
-		table.Indexes = append(table.Indexes, &Index{Name: h.VersionIndexName, Columns: []string{h.KeyColumn, "_version"}, Method: "BTREE"})
+		table.Indexes = append(table.Indexes, &Index{Name: h.VersionIndexName, Columns: versionCols, Method: "BTREE"})
 	} else {
 		table.PrimaryKey = &Constraint{
 			Name: ns.chooseConstraintIndexName(h.Name, []string{"history_id"}, true), Columns: []string{"history_id"},
 		}
-		table.Indexes = append(table.Indexes, &Index{Name: h.UniqueIndexName, Columns: []string{h.KeyColumn, "_version"}, Method: "BTREE", Unique: true})
+		table.Indexes = append(table.Indexes, &Index{Name: h.UniqueIndexName, Columns: versionCols, Method: "BTREE", Unique: true})
 	}
-	table.Indexes = append(table.Indexes, &Index{Name: h.RecordedIndexName, Columns: []string{h.KeyColumn, "recorded_at"}, Method: "BTREE"})
+	table.Indexes = append(table.Indexes, &Index{Name: h.RecordedIndexName, Columns: recordedCols, Method: "BTREE"})
 	if h.RetentionDays > 0 {
 		table.Indexes = append(table.Indexes, &Index{Name: h.RetentionIndexName, Columns: []string{"recorded_at"}, Method: "BTREE"})
 	}
 	for _, idx := range table.Indexes {
 		ns.relation(idx.Name)
+	}
+	if h.RLS != nil {
+		table.RLS = true
+		table.ForceRLS = true
+		table.Policies = []*Policy{{
+			Name:      h.RLS.PolicyName,
+			Using:     h.RLS.UsingExpr,
+			WithCheck: h.RLS.WithCheckExpr,
+		}}
 	}
 	return table, nil
 }
@@ -555,6 +649,9 @@ func modelGraphs(schema *ir.Schema, m *Model) ([]*Graph, error) {
 				kind.Key: true, kind.ID: true, kind.Ref: true, kind.Tombstone: true,
 				kind.Version: true, kind.Root: true, kind.Author: true,
 			}
+			if td := schema.Types[table.Origin]; td != nil && td.TenantScoped {
+				notContent[ir.TenantIDColumn] = true
+			}
 			for _, column := range kind.Excluded {
 				notContent[column] = true
 			}
@@ -583,6 +680,7 @@ func (m *Model) sort() {
 		sort.Slice(t.Indexes, func(i, j int) bool { return t.Indexes[i].Name < t.Indexes[j].Name })
 		sort.Slice(t.Checks, func(i, j int) bool { return t.Checks[i].Name < t.Checks[j].Name })
 		sort.Slice(t.Partitions, func(i, j int) bool { return t.Partitions[i].Name < t.Partitions[j].Name })
+		sort.Slice(t.Policies, func(i, j int) bool { return t.Policies[i].Name < t.Policies[j].Name })
 	}
 	sort.Slice(m.Functions, func(i, j int) bool { return m.Functions[i].Name < m.Functions[j].Name })
 	sort.Slice(m.Triggers, func(i, j int) bool {

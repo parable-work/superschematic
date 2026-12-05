@@ -200,14 +200,50 @@ pub enum Request {
 }
 
 /// What a request runs with beside itself: its caller, the time in epoch
-/// milliseconds, the host's id for it (kept for every run of it), and a
-/// version 4 UUID the host drew, the key of a create that names none.
+/// milliseconds, the host's id for it (kept for every run of it), a
+/// version 4 UUID the host drew, the key of a create that names none, and
+/// the namespace the request targets (defaulting to `default`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Context {
     pub caller: Caller,
     pub now: i64,
     pub request: String,
     pub id: u128,
+    pub namespace: String,
+}
+
+impl Context {
+    /// Creates a request context scoped to [`crate::access::DEFAULT_NAMESPACE`].
+    pub fn new(caller: Caller, now: i64, request: impl Into<String>, id: u128) -> Self {
+        Context {
+            caller,
+            now,
+            request: request.into(),
+            id,
+            namespace: crate::access::DEFAULT_NAMESPACE.to_owned(),
+        }
+    }
+
+    /// Sets the namespace on this context, falling back to
+    /// [`crate::access::DEFAULT_NAMESPACE`] when empty.
+    pub fn with_namespace(mut self, namespace: impl Into<String>) -> Self {
+        let namespace = namespace.into();
+        self.namespace = if namespace.is_empty() {
+            crate::access::DEFAULT_NAMESPACE.to_owned()
+        } else {
+            namespace
+        };
+        self
+    }
+
+    /// The effective namespace for this context (`default` when empty).
+    pub fn namespace(&self) -> &str {
+        if self.namespace.is_empty() {
+            crate::access::DEFAULT_NAMESPACE
+        } else {
+            &self.namespace
+        }
+    }
 }
 
 /// What a run of a request came to.
@@ -815,7 +851,8 @@ impl<'a> Handler<'a> {
 
     /// The core's define check of a type's uses and configs.
     pub(crate) fn define_check(&self, model: &Model, context: &Context) -> Result<(), Refusal> {
-        let command = Command::new(context.caller.clone(), context.now, Action::Define);
+        let command = Command::new(context.caller.clone(), context.now, Action::Define)
+            .with_namespace(context.namespace());
         match self.core.run(
             &model.spec(),
             &command,
@@ -832,7 +869,13 @@ impl<'a> Handler<'a> {
 
     fn define(&self, document: &Value, context: &Context) -> Result<HandlerStep, Refusal> {
         let model = document::read(document, self.declarations)?;
-        self.ask(&context.caller, AccessAction::Define, &model.name, None)?;
+        self.ask(
+            context.namespace(),
+            &context.caller,
+            AccessAction::Define,
+            &model.name,
+            None,
+        )?;
         self.define_check(&model, context)?;
         Ok(done(
             json!({"type": model.name, "defined": true}),
@@ -1413,7 +1456,7 @@ impl<'a> Handler<'a> {
         };
         let model = live.model(type_name)?;
         let action = self.resolve_use(model, action)?;
-        self.ask_operation(model, &action, &context.caller)?;
+        self.ask_operation(context.namespace(), model, &action, &context.caller)?;
         if expected_version.is_some() {
             if let Action::Operation { key, .. } = &action {
                 let Some(row) = reads.row(type_name, key) else {
@@ -1460,7 +1503,8 @@ impl<'a> Handler<'a> {
         } else {
             AccessAction::Read
         };
-        self.ask_behavior(&context.caller, asked, behavior, operation)?;
+        let namespace = context.namespace();
+        self.ask_behavior(namespace, &context.caller, asked, behavior, operation)?;
         let command = Command::new(
             context.caller.clone(),
             context.now,
@@ -1470,12 +1514,14 @@ impl<'a> Handler<'a> {
                 params: object_or_empty(params),
             },
         )
-        .with_request(context.request.clone());
+        .with_request(context.request.clone())
+        .with_namespace(namespace);
         let schema_read_op = self.namespace_schema_read_operation(behavior);
         let readable = |schema: &str| {
-            self.allows(&context.caller, AccessAction::Read, schema)
+            self.allows_in(namespace, &context.caller, AccessAction::Read, schema)
                 && schema_read_op.is_none_or(|read_op| {
-                    self.allows_behavior_operation(
+                    self.allows_behavior_operation_in(
+                        namespace,
                         &context.caller,
                         AccessAction::Read,
                         schema,
@@ -1484,7 +1530,8 @@ impl<'a> Handler<'a> {
                     )
                 })
                 && (schema_read_op == Some(operation)
-                    || self.allows_behavior_operation(
+                    || self.allows_behavior_operation_in(
+                        namespace,
                         &context.caller,
                         AccessAction::Read,
                         schema,
@@ -1499,6 +1546,7 @@ impl<'a> Handler<'a> {
             own: None,
             readable: Some(&readable),
             reading: self.reading,
+            namespace,
         };
         Ok(
             match bridge.run(&TypeSpec::new(""), &command, reads.answers) {
@@ -1591,7 +1639,13 @@ impl<'a> Handler<'a> {
             now: context.now.max(at),
             ..system_context(context)
         };
-        if let Err(refusal) = self.ask(&context.caller, AccessAction::Write, type_name, None) {
+        if let Err(refusal) = self.ask(
+            context.namespace(),
+            &context.caller,
+            AccessAction::Write,
+            type_name,
+            None,
+        ) {
             let read = StoreRead::Armed {
                 type_name: type_name.to_owned(),
                 id: id.to_owned(),
@@ -1691,7 +1745,13 @@ impl<'a> Handler<'a> {
     ) -> Result<HandlerStep, Refusal> {
         let context = system_context(context);
         let dequeue = seq.map(|seq| StoreWrite::Dequeue { seq });
-        if let Err(refusal) = self.ask(&context.caller, AccessAction::Write, type_name, None) {
+        if let Err(refusal) = self.ask(
+            context.namespace(),
+            &context.caller,
+            AccessAction::Write,
+            type_name,
+            None,
+        ) {
             return Ok(HandlerStep::Done(Done {
                 response: Err(refusal),
                 unit: Unit::of(dequeue.into_iter().collect()),
@@ -1742,9 +1802,11 @@ impl<'a> Handler<'a> {
             .get(&model.name)
             .cloned()
             .unwrap_or_else(|| model.spec());
+        let namespace = context.namespace();
         let command = Command::new(context.caller.clone(), context.now, action)
             .with_request(context.request.clone())
-            .with_preconditions(preconditions.clone());
+            .with_preconditions(preconditions.clone())
+            .with_namespace(namespace);
         // A row write's own fields are held to their type as a create's or
         // an update's are, a child row created by Cx::create_row (D149) and
         // an operation's write of its row's own fields (Cx::update, D103's
@@ -1754,7 +1816,13 @@ impl<'a> Handler<'a> {
                    before: Option<&Map<String, Value>>,
                    fields: &Map<String, Value>| {
             if before.is_none() {
-                self.ask(&context.caller, AccessAction::Write, type_name, None)?;
+                self.ask(
+                    namespace,
+                    &context.caller,
+                    AccessAction::Write,
+                    type_name,
+                    None,
+                )?;
             }
             let model = live.model(type_name)?;
             match before {
@@ -1772,7 +1840,8 @@ impl<'a> Handler<'a> {
                 }
             }
         };
-        let readable = |schema: &str| self.allows(&context.caller, AccessAction::Read, schema);
+        let readable =
+            |schema: &str| self.allows_in(namespace, &context.caller, AccessAction::Read, schema);
         let bridge = Bridge {
             core: self.core,
             specs: &live.specs,
@@ -1780,6 +1849,7 @@ impl<'a> Handler<'a> {
             own: Some(&own),
             readable: Some(&readable),
             reading: self.reading,
+            namespace,
         };
         Ok(match bridge.run(&spec, &command, reads.answers) {
             Ran::Read(need) => {

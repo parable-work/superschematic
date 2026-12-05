@@ -147,9 +147,10 @@ caller from headers with the library's `devCallers()`, as
 
 ## Serve it
 
-`dev.http(request)` serves the routes under `/namespaces/default`. The
-example hands it to `@hono/node-server`, and the MCP endpoint to the HTTP
-runtime's transport:
+`dev.http(request)` serves the routes under `/namespaces/{namespace}`, isolating
+each valid namespace (such as a tenant ID; `default` is used in the examples
+below). The example hands it to `@hono/node-server`, and the MCP endpoint to
+the HTTP runtime's transport:
 
 <Snippet example="engine-notes" file="src/dev.ts" symbol={['mcp', 'listen']} />
 
@@ -160,9 +161,9 @@ keep deadlines calls `dev.runDue()` on a timer as well.
 
 ## Instances
 
-The routes of a type are under `/namespaces/default/schemas/{type}`. A
-success is the envelope `{ "data", "meta": { "requestId" } }`, and a
-refusal an RFC 9457 problem with the refusal's `code`:
+The routes of a type are under `/namespaces/{namespace}/schemas/{type}` (here
+using `default`). A success is the envelope `{ "data", "meta": { "requestId" } }`,
+and a refusal an RFC 9457 problem with the refusal's `code`:
 
 ```sh
 TOKEN='authorization: Bearer alice-token'
@@ -250,11 +251,12 @@ revision, and alice's is `403`. `listRevisions` lists them.
 
 ## The event stream
 
-`GET /namespaces/default/events` reads the events the behaviors emit, in
-order, as a page or, with `Accept: text/event-stream`, as a stream of
-server-sent events, which sends a `ready` event once it has caught up.
-Workflow, Comments and Revisions emit none, so the notes' stream is
-quiet; a behavior such as Schedules writes its runs there
+`GET /namespaces/{namespace}/events` (such as `/namespaces/default/events`)
+reads the events the behaviors emit in that namespace, in order, as a page or,
+with `Accept: text/event-stream`, as a stream of server-sent events, which
+sends a `ready` event once it has caught up. Workflow, Comments and Revisions
+emit none, so the notes' stream is quiet; a behavior such as Schedules writes
+its runs there
 ([The event stream](/superschematic/guides/development-mode/#the-event-stream)).
 
 ### Signals
@@ -273,9 +275,9 @@ on `superschematic-dev`, over the file the TypeScript host wrote:
 
 ## Call it from TypeScript
 
-In the server's own process, `dev.request(caller, request)` runs a request
-as a caller, typed by its kind, and rejects with a `RefusalError` whose
-`refusal` carries the code:
+In the server's own process, `dev.request(caller, request, namespace?)` runs a
+request as a caller in `namespace` (`'default'` when omitted), typed by its
+kind, and rejects with a `RefusalError` whose `refusal` carries the code:
 
 ```ts
 const alice = callers.get('alice-token')!;
@@ -288,8 +290,9 @@ token, as the example's test does with `fetch`.
 
 ## MCP tools
 
-`POST /namespaces/default/mcp` is an MCP endpoint over the streamable HTTP
-transport, stateless. The handler makes its tools from the live types:
+`POST /namespaces/{namespace}/mcp` (such as `/namespaces/default/mcp`) is an
+MCP endpoint over the streamable HTTP transport, stateless and isolated to that
+namespace. The handler makes its tools from the namespace's live types:
 `note_create`, `note_get`, `note_list`, `note_update` and `note_delete`,
 one per operation the behaviors declare, such as `note_transition` and
 `note_propose`, and `list_schemas`, `describe_schema`, `define_schema` and

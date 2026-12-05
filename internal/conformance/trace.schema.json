@@ -1,0 +1,264 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "superschematic://conformance-trace.schema.json",
+  "title": "Superschematic Runtime Conformance Trace Step (v1)",
+  "description": "Schema for one NDJSON line emitted by a Superschematic Go, TypeScript, or Rust runtime conformance tracer (#928). Every identifier is opaque and secret-free.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "seq",
+    "request_id",
+    "service",
+    "runtime_lang",
+    "abstract_state",
+    "action"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Trace format schema version."
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Monotonically increasing sequence number within the trace."
+    },
+    "request_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Opaque request or execution correlation identifier."
+    },
+    "service": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Schema service name that emitted this step."
+    },
+    "runtime_lang": {
+      "type": "string",
+      "enum": ["go", "ts", "rust"],
+      "description": "Runtime language of the emitting server or ORM."
+    },
+    "abstract_state": {
+      "$ref": "#/$defs/AbstractState"
+    },
+    "action": {
+      "$ref": "#/$defs/TraceAction"
+    }
+  },
+  "$defs": {
+    "Verdict": {
+      "type": "string",
+      "enum": ["allow", "deny"]
+    },
+    "AuthVerdict": {
+      "type": "string",
+      "enum": ["none", "allow", "deny"]
+    },
+    "ActorKind": {
+      "type": "string",
+      "enum": ["anonymous", "user", "party", "agent", "extension", "service", "system"]
+    },
+    "SanitizedReason": {
+      "type": "string",
+      "enum": [
+        "bad_request",
+        "invalid_input",
+        "unauthorized",
+        "forbidden",
+        "not_found",
+        "method_not_allowed",
+        "conflict",
+        "precondition_failed",
+        "payload_too_large",
+        "unsupported_media_type",
+        "unprocessable_entity",
+        "too_many_requests",
+        "internal",
+        "not_implemented",
+        "service_unavailable",
+        "gateway_timeout",
+        "tenant_denied",
+        "grant_denied",
+        "state_machine_rejected",
+        "fence_rejected",
+        "domain_error"
+      ]
+    },
+    "AbstractState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["actor_label", "actor_kind", "auth_verdict"],
+      "properties": {
+        "resolved_tenant": {
+          "type": "string",
+          "description": "Opaque tenant label resolved at the transport seam."
+        },
+        "actor_label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Opaque hashed principal label (never raw PII or credentials)."
+        },
+        "actor_kind": {
+          "$ref": "#/$defs/ActorKind"
+        },
+        "acting_for": {
+          "type": "string",
+          "description": "Opaque hashed principal label that an agent or delegate acts for."
+        },
+        "auth_verdict": {
+          "$ref": "#/$defs/AuthVerdict"
+        }
+      }
+    },
+    "RowLabel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["row_id", "effective_audience_ok"],
+      "properties": {
+        "row_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Opaque row identifier."
+        },
+        "tenant_label": {
+          "type": "string",
+          "description": "Opaque tenant label carried by the row."
+        },
+        "effective_audience_ok": {
+          "type": "boolean",
+          "description": "Whether the row's effective audience and grant reach admit the active caller."
+        }
+      }
+    },
+    "TraceAction": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "route", "required_permissions", "verdict"],
+          "properties": {
+            "type": { "const": "AuthCheck" },
+            "route": { "type": "string", "minLength": 1 },
+            "operation": { "type": "string" },
+            "required_permissions": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "granted_permissions": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "verdict": { "$ref": "#/$defs/Verdict" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "bound_host_label", "resolved_tenant", "verdict"],
+          "properties": {
+            "type": { "const": "TenantResolve" },
+            "bound_host_label": { "type": "string" },
+            "claimed_tenant": { "type": "string" },
+            "resolved_tenant": { "type": "string" },
+            "verdict": { "$ref": "#/$defs/Verdict" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "table", "row_labels", "count"],
+          "properties": {
+            "type": { "const": "AudienceRead" },
+            "table": { "type": "string", "minLength": 1 },
+            "row_labels": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/RowLabel" }
+            },
+            "count": { "type": "integer", "minimum": 0 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "table", "row_id", "created_or_updated"],
+          "properties": {
+            "type": { "const": "WriteRow" },
+            "table": { "type": "string", "minLength": 1 },
+            "row_id": { "type": "string", "minLength": 1 },
+            "tenant_label": { "type": "string" },
+            "claimed_tenant": { "type": "string" },
+            "created_or_updated": {
+              "type": "string",
+              "enum": ["created", "updated", "deleted"]
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "table", "row_id", "field", "from_state", "to_state", "accepted"],
+          "properties": {
+            "type": { "const": "StateMachineTransition" },
+            "table": { "type": "string", "minLength": 1 },
+            "row_id": { "type": "string", "minLength": 1 },
+            "field": { "type": "string", "minLength": 1 },
+            "from_state": { "type": "string" },
+            "to_state": { "type": "string" },
+            "accepted": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "table", "row_id", "field", "prev_value", "next_value", "accepted"],
+          "properties": {
+            "type": { "const": "FenceAdvance" },
+            "table": { "type": "string", "minLength": 1 },
+            "row_id": { "type": "string", "minLength": 1 },
+            "field": { "type": "string", "minLength": 1 },
+            "prev_value": { "type": "integer" },
+            "next_value": { "type": "integer" },
+            "accepted": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "grant_id", "holder_label", "active_at_check", "target_ok", "verdict"],
+          "properties": {
+            "type": { "const": "GrantCheck" },
+            "grant_id": { "type": "string", "minLength": 1 },
+            "holder_label": { "type": "string", "minLength": 1 },
+            "active_at_check": { "type": "boolean" },
+            "target_ok": { "type": "boolean" },
+            "verdict": { "$ref": "#/$defs/Verdict" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "status", "code", "in_sanitized_alphabet"],
+          "properties": {
+            "type": { "const": "ErrorEmit" },
+            "status": { "type": "integer", "minimum": 400, "maximum": 599 },
+            "code": { "type": "string" },
+            "reason": { "$ref": "#/$defs/SanitizedReason" },
+            "in_sanitized_alphabet": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "seam", "detail"],
+          "properties": {
+            "type": { "const": "ImplBug" },
+            "seam": { "type": "string", "minLength": 1 },
+            "detail": { "type": "string" }
+          }
+        }
+      ]
+    }
+  }
+}

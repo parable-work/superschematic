@@ -39,7 +39,7 @@
 package {{ toPackageName .SchemaName }}
 
 import (
-{{- if or .HasBackgroundWork .HasDerivers }}
+{{- if .DepsNeedsContext }}
 	"context"
 
 {{ end }}
@@ -157,6 +157,86 @@ type Deps struct {
 	// Logger is the API's logger.
 	Logger *zap.Logger
 }
+{{- if .HasTenancy }}
+{{- range .Deps.Buckets }}
+
+// {{ .Field }}For returns {{ .Field }} scoped to the active tenant in ctx (#923).
+// It fails closed if ctx carries no tenant context.
+{{- if .ContentAddressed }}
+func (d Deps) {{ .Field }}For(ctx context.Context) (*bucket.ContentBucket, error) {
+	return bucket.ForContextContent(ctx, d.{{ .Field }})
+}
+{{- else }}
+func (d Deps) {{ .Field }}For(ctx context.Context) (bucket.Bucket, error) {
+	return bucket.ForContext(ctx, d.{{ .Field }})
+}
+{{- end }}
+{{- end }}
+{{- range .Deps.MemoryStores }}
+
+// {{ .Field }}For returns {{ .Field }} scoped to the active tenant in ctx (#923).
+// It fails closed if ctx carries no tenant context.
+func (d Deps) {{ .Field }}For(ctx context.Context) (memorystore.Store, error) {
+	return memorystore.ForContext(ctx, d.{{ .Field }})
+}
+{{- end }}
+{{- if and .HasPublicAllowTenantGlobalDB .Deps.Database }}
+
+// GlobalDB exposes strictly @tenantGlobal table repositories from {{ .Deps.Database }}
+// for @publicRoute handlers declared with allowTenantGlobalDb (#923).
+// It intentionally omits every @tenantScoped repository so public handlers
+// cannot compile against tenant-scoped data.
+type GlobalDB interface {
+{{- range .TenantGlobalTables }}
+	Get{{ .TypeName }}Repository() orm.{{ .TypeName }}RepositoryInterface
+{{- end }}
+}
+{{- end }}
+
+// PublicDeps is the dependency bundle for @publicRoute operation sets in a
+// multi-tenant API (#923). It intentionally omits DB (and tenant-scoped
+// buckets and memory stores) so public handlers cannot accidentally touch
+// tenant-scoped data.
+type PublicDeps struct {
+{{- if .HasEnvConfig }}
+	// Config is the API's configuration.
+	Config EnvConfig
+{{ end }}
+{{- if and .HasPublicAllowTenantGlobalDB .Deps.Database }}
+	// GlobalDB exposes strictly @tenantGlobal table repositories.
+	GlobalDB GlobalDB
+{{ end }}
+{{- range .Deps.Calls }}
+	// {{ .Field }} is a client of {{ .Service }}, which the API calls.
+	{{ .Field }} *{{ .Alias }}.{{ .Client }}
+{{ end }}
+{{- if .Deps.Providers }}
+	// Providers are the runtime providers for the API's provider slots.
+	Providers *providers.Providers
+{{ end }}
+	// Logger is the API's logger.
+	Logger *zap.Logger
+}
+
+// Public returns the restricted PublicDeps view of d (#923).
+func (d Deps) Public() PublicDeps {
+	return PublicDeps{
+{{- if .HasEnvConfig }}
+		Config: d.Config,
+{{- end }}
+{{- if and .HasPublicAllowTenantGlobalDB .Deps.Database }}
+		GlobalDB: d.DB,
+{{- end }}
+{{- range .Deps.Calls }}
+		{{ .Field }}: d.{{ .Field }},
+{{- end }}
+{{- if .Deps.Providers }}
+		Providers: d.Providers,
+{{- end }}
+		Logger: d.Logger,
+	}
+}
+{{- end }}
 
 // Constructor is the signature of the implementation's constructor,
 // New(deps Deps) (Implementations, error), which the entrypoint calls. The

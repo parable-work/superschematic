@@ -40,6 +40,9 @@ use crate::runtime::orm::rowfeatures::AttachmentBucket;
 {{- if ne .DatabaseDialect "sqlite" }}
 use crate::runtime::postgres::Pool;
 {{- end }}
+{{- if .HasTenancy }}
+use crate::runtime::tenancy::TenantContext;
+{{- end }}
 use crate::runtime::{ApiError, Principal};
 {{- if .RowFeaturesUseTypes }}
 use crate::types;
@@ -98,10 +101,21 @@ impl RowFeatures {
         &self,
         operation: RowFeatureOperation,
         principal: Option<Principal>,
+{{- if .HasTenancy }}
+        tenant: Option<TenantContext>,
+{{- end }}
         request: RowFeatureRequest,
     ) -> Result<T, ApiError> {
+{{- if .HasTenancy }}
+        let tables = match tenant {
+            Some(tenant) => self.tables.in_tenant(tenant),
+            None => self.tables.clone(),
+        };
+        let answered = tables
+{{- else }}
         let answered = self
             .tables
+{{- end }}
 {{- if .RowFeatureBucket }}
             .row_feature(operation, principal, request, Some(self.bucket.clone()))
 {{- else }}
@@ -118,6 +132,9 @@ impl RowFeatures {
 pub(crate) async fn {{ .SnakeName }}(
     row_features: &RowFeatures,
     principal: Option<Principal>,
+{{- if $.HasTenancy }}
+    tenant: Option<TenantContext>,
+{{- end }}
     args: {{ .ArgsName }},
 ) -> Result<{{ .OutputRustType }}, ApiError> {
     let operation = RowFeatureOperation::new("{{ $r.Type }}", RowFeatureOp::{{ $r.Variant }});
@@ -128,6 +145,6 @@ pub(crate) async fn {{ .SnakeName }}(
 {{- else }}
     let request = RowFeatureRequest::new(&args.{{ $r.KeyField }})?{{ if $r.FileField }}.with_file(args.{{ $r.FileField }}){{ end }}{{ if $r.LimitField }}.with_limit(args.{{ $r.LimitField }}){{ end }}{{ if $r.Input }}.with_body(&args.input)?{{ end }};
 {{- end }}
-    row_features.serve(operation, principal, request).await
+    row_features.serve(operation, principal, {{ if $.HasTenancy }}tenant, {{ end }}request).await
 }
 {{- end }}

@@ -1,5 +1,5 @@
 import type { OperationServiceCallers, RequestContext } from './operation.js';
-import { serviceForbidden, serviceUnauthorized, serviceUnavailable } from './problem.js';
+import { runtimeServiceUnavailable, serviceForbidden, serviceUnauthorized } from './problem.js';
 import { readCapped } from './read-capped.js';
 import { sha256 } from './sha256.js';
 
@@ -369,7 +369,7 @@ class KeySource {
   }
 
   private unavailable(remote: RemoteKeys) {
-    return serviceUnavailable('Service credential could not be checked', { cause: remote.error });
+    return runtimeServiceUnavailable('Service credential could not be checked', { cause: remote.error });
   }
 
   private async refresh(remote: RemoteKeys, issuer: ServiceAuthIssuer, now: number): Promise<void> {

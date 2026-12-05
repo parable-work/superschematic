@@ -5322,6 +5322,10 @@
           "default": false,
           "type": "boolean"
         },
+        "publicAllowTenantGlobalDb": {
+          "default": false,
+          "type": "boolean"
+        },
         "purpose": {
           "default": "",
           "type": "string"
@@ -6468,6 +6472,10 @@
           "default": false,
           "type": "boolean"
         },
+        "publicAllowTenantGlobalDb": {
+          "default": false,
+          "type": "boolean"
+        },
         "rowFeatureOperations": {
           "$ref": "#/$defs/RowFeatureOperationsConfig"
         },
@@ -6549,6 +6557,10 @@
           "type": "array"
         },
         "public": {
+          "default": false,
+          "type": "boolean"
+        },
+        "publicAllowTenantGlobalDb": {
           "default": false,
           "type": "boolean"
         },
@@ -8215,6 +8227,21 @@
       "properties": {},
       "type": "object"
     },
+    "TenantDef": {
+      "additionalProperties": false,
+      "properties": {
+        "hostField": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "TenantMembersDef": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
     "TraitConfigSchema": {
       "additionalProperties": false,
       "properties": {
@@ -8526,6 +8553,20 @@
         },
         "teamMembers": {
           "$ref": "#/$defs/TeamMembersDef"
+        },
+        "tenant": {
+          "$ref": "#/$defs/TenantDef"
+        },
+        "tenantGlobal": {
+          "default": false,
+          "type": "boolean"
+        },
+        "tenantMembers": {
+          "$ref": "#/$defs/TenantMembersDef"
+        },
+        "tenantScoped": {
+          "default": false,
+          "type": "boolean"
         },
         "traitConfig": {
           "$ref": "#/$defs/TraitConfigSchema"

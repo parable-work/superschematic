@@ -48,6 +48,9 @@ import (
 	rules "{{ .Naming.RulesGoModule }}"
 	rulessqlite "{{ .Naming.RulesGoModule }}/sqlite"
 {{- end }}
+{{- if .HasTenancy }}
+	"{{ .Naming.HTTPRuntimeGoModule }}/tenancy"
+{{- end }}
 	types "{{ .TypesModule }}"
 )
 {{- if .Rules }}
@@ -58,7 +61,11 @@ import (
 // Postgres. tx begins IMMEDIATE (SQLiteDSN), so two commands on one file
 // run one after the other.
 func sqliteRulesHost(tx *sql.Tx) rules.Host {
+{{- if and .HasTenancy .Rules.TenantTables }}
+	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewTenantStore(tx, rulesTenantTables, rulesTenantResolver){{ if .Queues }}, Wake: wakeQueue{{ end }}}
+{{- else }}
 	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewStore(tx){{ if .Queues }}, Wake: wakeQueue{{ end }}}
+{{- end }}
 }
 
 // sqliteBehaviorError maps an error from the behaviors' core on SQLite: a
@@ -113,6 +120,9 @@ type sqliteQuerier interface {
 // SQLiteDatabase is the ORM of {{ .SchemaName }} on a SQLite file (D116).
 type SQLiteDatabase struct {
 	db *sql.DB
+{{- if .HasTenancy }}
+	boundTenant *tenancy.Context
+{{- end }}
 	{{- range .Repositories }}
 	{{ .TypeName }} *{{ .TypeName }}SQLiteRepository
 	{{- end }}
@@ -271,6 +281,33 @@ func (db *SQLiteDatabase) ReadReplica() DatabaseInterface { return db }
 
 // ReadOnly is the database's reads.
 func (db *SQLiteDatabase) ReadOnly() ReadOnlyDatabaseInterface { return db }
+{{- if .HasTenancy }}
+
+// InTenant returns a shallow view of db bound to tc (#923): repository calls,
+// declared queries, and transactions opened through it apply tc automatically
+// whenever ctx does not already carry a tenant context.
+func (db *SQLiteDatabase) InTenant(tc tenancy.Context) DatabaseInterface {
+	if db == nil {
+		return nil
+	}
+	bound := tc
+	scoped := &SQLiteDatabase{db: db.db, boundTenant: &bound}
+	{{- range .Repositories }}
+	scoped.{{ .TypeName }} = &{{ .TypeName }}SQLiteRepository{db: scoped}
+	{{- end }}
+	return scoped
+}
+
+// tenantCtx returns ctx with db.boundTenant applied when ctx carries no tenant.
+func (db *SQLiteDatabase) tenantCtx(ctx context.Context) context.Context {
+	if db != nil && db.boundTenant != nil && !db.boundTenant.IsZero() {
+		if _, ok := tenancy.FromContext(ctx); !ok {
+			return tenancy.WithContext(ctx, *db.boundTenant)
+		}
+	}
+	return ctx
+}
+{{- end }}
 
 // Ping checks that the file is open.
 func (db *SQLiteDatabase) Ping(ctx context.Context) error { return db.db.PingContext(ctx) }
@@ -304,13 +341,13 @@ func (db *SQLiteDatabase) ExecContext(ctx context.Context, query string, args ..
 
 // GetQueries returns the database's declared queries, run on SQLite (D86).
 func (db *SQLiteDatabase) GetQueries() *Queries {
-	return &Queries{sqliteRunner: db}
+	return &Queries{sqliteRunner: db{{ if .HasTenancy }}, sqliteDB: db{{ end }}}
 }
 
 // GetQueries returns the database's declared queries, run in the SQLite
 // transaction (D86).
 func (tx *SQLiteTx) GetQueries() *Queries {
-	return &Queries{sqliteRunner: tx}
+	return &Queries{sqliteRunner: tx{{ if .HasTenancy }}, sqliteDB: tx.db{{ end }}}
 }
 {{- end }}
 
@@ -412,6 +449,9 @@ type sqliteColumn struct {
 	// references is the table a to-one relation's column points at, and
 	// probe the read of whether a row of it holds a key.
 	references, probe string
+{{- if .HasTenancy }}
+	refTenantScoped bool
+{{- end }}
 }
 
 // sqliteStatements are a table's statements on SQLite (sqlutil). updatedAt
@@ -423,6 +463,9 @@ type sqliteStatements struct {
 	insert, insertMany, update, versionFence, returning, updateMany, updatedAt, updatedBy string
 	upsert, softDelete, softDeleteIfVersion, softDeleteMany, delete, deleteIfVersion      string
 	deleteMany, version                                                                   string
+{{- if .HasTenancy }}
+	tenantColumn, tenantCondition, tenantAnd string
+{{- end }}
 }
 
 // sqliteUniqueKey is a key an upsert is keyed by on SQLite.
@@ -442,8 +485,29 @@ type sqliteTable struct {
 	softDelete bool
 	deletedBy  bool
 	hasVersion bool
+{{- if .HasTenancy }}
+	tenantScoped bool
+{{- end }}
 	st         sqliteStatements
 }
+{{- if .HasTenancy }}
+
+// requireTenant extracts the active tenant ID from ctx for a @tenantScoped
+// SQLite table, failing closed with ErrNoTenantInContext when missing (or
+// permitting unscoped non-insert access under tenancy.IsSystemBypass) (#923).
+func (t *sqliteTable) requireTenant(ctx context.Context, forWrite bool) (string, bool, error) {
+	if !t.tenantScoped {
+		return "", false, nil
+	}
+	if tc, ok := tenancy.FromContext(ctx); ok {
+		return tc.TenantID(), true, nil
+	}
+	if !forWrite && tenancy.IsSystemBypass(ctx) {
+		return "", false, nil
+	}
+	return "", false, ErrNoTenantInContext
+}
+{{- end }}
 
 // sqliteRecord is a row as the members of its JSON, which the typed row is
 // read from and written to.
@@ -980,10 +1044,22 @@ func (t *sqliteTable) exec(ctx context.Context, q sqliteQuerier, query string, a
 
 // insert writes the row record holds, and answers it as written.
 func (t *sqliteTable) insert(ctx context.Context, q sqliteQuerier, record sqliteRecord) (sqliteRecord, error) {
+{{- if .HasTenancy }}
+	tenantID, hasTenant, err := t.requireTenant(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+{{- end }}
 	columns, values, err := t.cellsOf(record)
 	if err != nil {
 		return nil, err
 	}
+{{- if .HasTenancy }}
+	if hasTenant {
+		columns = append([]string{t.st.tenantColumn}, columns...)
+		values = append([]any{tenantID}, values...)
+	}
+{{- end }}
 	if len(columns) == 0 {
 		return t.one(ctx, q, "INSERT INTO "+t.quoted+" DEFAULT VALUES RETURNING "+t.st.columns)
 	}
@@ -1005,6 +1081,12 @@ func (t *sqliteTable) insert(ctx context.Context, q sqliteQuerier, record sqlite
 // the database gives them follow it, and each statement's returned rows
 // are its records' in the order of its VALUES.
 func (t *sqliteTable) insertMany(ctx context.Context, q sqliteQuerier, records []sqliteRecord, batch int) ([]sqliteRecord, error) {
+{{- if .HasTenancy }}
+	tenantID, hasTenant, err := t.requireTenant(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+{{- end }}
 	out := make([]sqliteRecord, 0, len(records))
 	rows := make([]sqliteManyRow, len(records))
 	for i, record := range records {
@@ -1012,6 +1094,12 @@ func (t *sqliteTable) insertMany(ctx context.Context, q sqliteQuerier, records [
 		if err != nil {
 			return nil, err
 		}
+{{- if .HasTenancy }}
+		if hasTenant {
+			columns = append([]string{t.st.tenantColumn}, columns...)
+			values = append([]any{tenantID}, values...)
+		}
+{{- end }}
 		rows[i] = sqliteManyRow{columns: columns, values: values}
 	}
 	for start := 0; start < len(rows); {
@@ -1185,7 +1273,19 @@ func (t *sqliteTable) page(ctx context.Context, q sqliteQuerier, conditions []st
 		// A key whose row no longer exists places no row: its value is
 		// null, which no row comes after. Only then is the page empty
 		// without being the last.
+{{- if .HasTenancy }}
+		existsQuery := t.st.pageKeyExists
+		existsArgs := []any{after}
+		if tenantID, hasTenant, tErr := t.requireTenant(ctx, false); tErr != nil {
+			return nil, tErr
+		} else if hasTenant {
+			existsArgs = append(existsArgs, tenantID)
+			existsQuery = strings.TrimSuffix(existsQuery, ")") + fmt.Sprintf(t.st.tenantAnd, len(existsArgs)) + ")"
+		}
+		rows, err := q.QueryContext(ctx, existsQuery, existsArgs...)
+{{- else }}
 		rows, err := q.QueryContext(ctx, t.st.pageKeyExists, after)
+{{- end }}
 		if err != nil {
 			return nil, sqliteFailure(err)
 		}
@@ -1211,12 +1311,24 @@ func (t *sqliteTable) page(ctx context.Context, q sqliteQuerier, conditions []st
 // ErrNotFound when no row is set, or ErrVersionConflict when a live row at
 // another version holds the key.
 func (t *sqliteTable) update(ctx context.Context, q sqliteQuerier, key any, sets []string, args []any, version *int64, extraWhere string) (sqliteRecord, error) {
+{{- if .HasTenancy }}
+	tenantID, hasTenant, err := t.requireTenant(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+{{- end }}
 	args = append(args, key)
 	query := fmt.Sprintf(t.st.update, strings.Join(sets, ", "), len(args))
 	if version != nil {
 		args = append(args, *version)
 		query += fmt.Sprintf(t.st.versionFence, len(args))
 	}
+{{- if .HasTenancy }}
+	if hasTenant {
+		args = append(args, tenantID)
+		query += fmt.Sprintf(t.st.tenantAnd, len(args))
+	}
+{{- end }}
 	query += t.st.live + extraWhere + t.st.returning
 	record, err := t.one(ctx, q, query, args...)
 	if err == ErrNotFound && extraWhere == "" && version != nil {
@@ -1233,7 +1345,19 @@ func (t *sqliteTable) update(ctx context.Context, q sqliteQuerier, key any, sets
 // ErrVersionConflict when a live row holds the key, ErrNotFound when none
 // does.
 func (t *sqliteTable) versionMiss(ctx context.Context, q sqliteQuerier, key any) error {
+{{- if .HasTenancy }}
+	query := t.st.version
+	args := []any{key}
+	if tenantID, hasTenant, err := t.requireTenant(ctx, false); err != nil {
+		return err
+	} else if hasTenant {
+		args = append(args, tenantID)
+		query += fmt.Sprintf(t.st.tenantAnd, len(args))
+	}
+	rows, err := q.QueryContext(ctx, query, args...)
+{{- else }}
 	rows, err := q.QueryContext(ctx, t.st.version, key)
+{{- end }}
 	if err != nil {
 		return sqliteFailure(err)
 	}
@@ -1251,10 +1375,22 @@ func (t *sqliteTable) versionMiss(ctx context.Context, q sqliteQuerier, key any)
 // ErrVersionConflict when a live row holds the key at another counter value
 // and ErrNotFound when no live row holds the key.
 func (t *sqliteTable) updateFenced(ctx context.Context, q sqliteQuerier, key any, sets []string, args []any, where string, expected any, extraWhere string) (sqliteRecord, error) {
+{{- if .HasTenancy }}
+	tenantID, hasTenant, err := t.requireTenant(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+{{- end }}
 	args = append(args, key)
 	query := fmt.Sprintf(t.st.update, strings.Join(sets, ", "), len(args))
 	args = append(args, expected)
 	query += fmt.Sprintf(where, len(args))
+{{- if .HasTenancy }}
+	if hasTenant {
+		args = append(args, tenantID)
+		query += fmt.Sprintf(t.st.tenantAnd, len(args))
+	}
+{{- end }}
 	query += t.st.live + extraWhere + t.st.returning
 	record, err := t.one(ctx, q, query, args...)
 	if err == ErrNotFound && extraWhere == "" {
@@ -1271,7 +1407,19 @@ func (t *sqliteTable) updateFenced(ctx context.Context, q sqliteQuerier, key any
 // row: ErrVersionConflict when a live row holds key, ErrNotFound when none
 // does.
 func (t *sqliteTable) fenceMiss(ctx context.Context, q sqliteQuerier, key any) error {
+{{- if .HasTenancy }}
+	query := "SELECT 1 FROM " + t.quoted + " WHERE " + t.columns[t.key].quoted + " = ?1" + t.st.live
+	args := []any{key}
+	if tenantID, hasTenant, err := t.requireTenant(ctx, false); err != nil {
+		return err
+	} else if hasTenant {
+		args = append(args, tenantID)
+		query += fmt.Sprintf(t.st.tenantAnd, len(args))
+	}
+	rows, err := q.QueryContext(ctx, query, args...)
+{{- else }}
 	rows, err := q.QueryContext(ctx, "SELECT 1 FROM "+t.quoted+" WHERE "+t.columns[t.key].quoted+" = ?1"+t.st.live, key)
+{{- end }}
 	if err != nil {
 		return sqliteFailure(err)
 	}
@@ -1302,6 +1450,12 @@ func (t *sqliteTable) stamp(sets []string, args []any, updatedBy any) ([]string,
 // version when it is not nil, stamping it on a soft-deletable table with
 // now and by, the acting user.
 func (t *sqliteTable) deleteOne(ctx context.Context, q sqliteQuerier, key any, by any, version *int64) error {
+{{- if .HasTenancy }}
+	tenantID, hasTenant, err := t.requireTenant(ctx, false)
+	if err != nil {
+		return err
+	}
+{{- end }}
 	var query string
 	var args []any
 	switch {
@@ -1327,6 +1481,12 @@ func (t *sqliteTable) deleteOne(ctx context.Context, q sqliteQuerier, key any, b
 	if version != nil {
 		args = append(args, *version)
 	}
+{{- if .HasTenancy }}
+	if hasTenant {
+		args = append(args, tenantID)
+		query += fmt.Sprintf(t.st.tenantAnd, len(args))
+	}
+{{- end }}
 	n, err := t.exec(ctx, q, query, args...)
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)
@@ -1344,6 +1504,12 @@ func (t *sqliteTable) deleteOne(ctx context.Context, q sqliteQuerier, key any, b
 // soft-deletable table, and answers how many. args are the conditions'
 // values, numbered after the stamps' own.
 func (t *sqliteTable) deleteMany(ctx context.Context, q sqliteQuerier, conditions func(args *[]any) []string, by any) (int, error) {
+{{- if .HasTenancy }}
+	tenantID, hasTenant, err := t.requireTenant(ctx, false)
+	if err != nil {
+		return 0, err
+	}
+{{- end }}
 	var args []any
 	query := t.st.deleteMany
 	switch {
@@ -1354,7 +1520,16 @@ func (t *sqliteTable) deleteMany(ctx context.Context, q sqliteQuerier, condition
 		args = []any{sqliteTimeText(time.Now())}
 		query = t.st.softDeleteMany
 	}
+{{- if .HasTenancy }}
+	conds := conditions(&args)
+	if hasTenant {
+		args = append(args, tenantID)
+		conds = append([]string{fmt.Sprintf(t.st.tenantCondition, len(args))}, conds...)
+	}
+	where := t.where(conds, false)
+{{- else }}
 	where := t.where(conditions(&args), false)
+{{- end }}
 	n, err := t.exec(ctx, q, fmt.Sprintf(query, where), args...)
 	if err != nil {
 		return 0, fmt.Errorf("failed to delete records: %w", err)
@@ -1364,7 +1539,19 @@ func (t *sqliteTable) deleteMany(ctx context.Context, q sqliteQuerier, condition
 
 // hardDelete removes the row whose key binds as key, deleted or not.
 func (t *sqliteTable) hardDelete(ctx context.Context, q sqliteQuerier, key any) error {
+{{- if .HasTenancy }}
+	query := t.st.delete
+	args := []any{key}
+	if tenantID, hasTenant, err := t.requireTenant(ctx, false); err != nil {
+		return err
+	} else if hasTenant {
+		args = append(args, tenantID)
+		query += fmt.Sprintf(t.st.tenantAnd, len(args))
+	}
+	n, err := t.exec(ctx, q, query, args...)
+{{- else }}
 	n, err := t.exec(ctx, q, t.st.delete, key)
+{{- end }}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)
 	}
@@ -1387,10 +1574,22 @@ type sqliteUpserted struct {
 // holds the key before the statement, in the transaction q is, since a
 // statement on SQLite cannot say which rows it inserted (D116).
 func (t *sqliteTable) upsert(ctx context.Context, q sqliteQuerier, record sqliteRecord, key sqliteUniqueKey, sets []string, setArgs []any, compare, next []string, onlyIfChanged bool) (*sqliteUpserted, error) {
+{{- if .HasTenancy }}
+	tenantID, hasTenant, err := t.requireTenant(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+{{- end }}
 	columns, values, err := t.cellsOf(record)
 	if err != nil {
 		return nil, err
 	}
+{{- if .HasTenancy }}
+	if hasTenant {
+		columns = append([]string{t.st.tenantColumn}, columns...)
+		values = append([]any{tenantID}, values...)
+	}
+{{- end }}
 	held, err := t.held(ctx, q, key, columns, values)
 	if err != nil {
 		return nil, err
@@ -1464,6 +1663,11 @@ type sqliteManyRow struct {
 func (t *sqliteTable) keyText(record sqliteRecord, key sqliteUniqueKey) (string, bool, error) {
 	parts := make([]any, 0, len(key.columns))
 	for _, column := range key.columns {
+{{- if .HasTenancy }}
+		if t.tenantScoped && strings.Trim(column, `"`) == "tenant_id" {
+			continue
+		}
+{{- end }}
 		var c *sqliteColumn
 		for i := range t.columns {
 			if t.columns[i].quoted == column || t.columns[i].name == strings.Trim(column, `"`) {
@@ -1547,6 +1751,12 @@ func (t *sqliteTable) rowsOfKeys(ctx context.Context, q sqliteQuerier, key sqlit
 // Postgres's SQLSTATE, as Postgres refuses to change a row twice in one
 // statement; on names the key in the refusal.
 func (t *sqliteTable) upsertMany(ctx context.Context, q sqliteQuerier, records []sqliteRecord, key sqliteUniqueKey, on string, set []int, batch int, onlyIfChanged bool, stamped func(sets []string, args []any) ([]string, []any, error)) ([]*sqliteUpserted, error) {
+{{- if .HasTenancy }}
+	tenantID, hasTenant, err := t.requireTenant(ctx, true)
+	if err != nil {
+		return nil, err
+	}
+{{- end }}
 	out := make([]*sqliteUpserted, len(records))
 	live := ""
 	if t.softDelete {
@@ -1562,6 +1772,12 @@ func (t *sqliteTable) upsertMany(ctx context.Context, q sqliteQuerier, records [
 			if err != nil {
 				return nil, err
 			}
+{{- if .HasTenancy }}
+			if hasTenant {
+				columns = append([]string{t.st.tenantColumn}, columns...)
+				values = append([]any{tenantID}, values...)
+			}
+{{- end }}
 			rows[i] = sqliteManyRow{columns: columns, values: values}
 			text, ok, err := t.keyText(record, key)
 			if err != nil {
@@ -1725,6 +1941,18 @@ func (t *sqliteTable) held(ctx context.Context, q sqliteQuerier, key sqliteUniqu
 		}
 		query = fmt.Sprintf(key.rows, "("+strings.Join(placeholders, ", ")+")")
 	}
+{{- if .HasTenancy }}
+	if key.expression && t.tenantScoped {
+		tenantID, hasTenant, err := t.requireTenant(ctx, false)
+		if err != nil {
+			return nil, err
+		}
+		if hasTenant {
+			keyValues = append(keyValues, tenantID)
+			query += fmt.Sprintf(t.st.tenantAnd, len(keyValues))
+		}
+	}
+{{- end }}
 	records, err := t.query(ctx, q, query, keyValues...)
 	if err != nil || len(records) == 0 {
 		return nil, err
@@ -1912,7 +2140,19 @@ func (t *sqliteTable) reference(ctx context.Context, q sqliteQuerier, err error,
 			if column != c.quoted && column != c.name || values[j] == nil {
 				continue
 			}
+{{- if .HasTenancy }}
+			probeArgs := []any{values[j]}
+			if c.refTenantScoped {
+				if tc, ok := tenancy.FromContext(ctx); ok {
+					probeArgs = append(probeArgs, tc.TenantID())
+				} else {
+					continue
+				}
+			}
+			rows, probeErr := q.QueryContext(ctx, c.probe, probeArgs...)
+{{- else }}
 			rows, probeErr := q.QueryContext(ctx, c.probe, values[j])
+{{- end }}
 			if probeErr != nil {
 				return err
 			}
@@ -2117,6 +2357,12 @@ type sqliteVersionKey struct {
 // stay under SQLite's parameter limit (3 parameters per key in the VALUES
 // CTE). When keep is non-nil, only the selected members are decoded.
 func sqliteReadVersions[T any](ctx context.Context, q sqliteQuerier, t *sqliteTable, historyTable, primaryKey, opCol, dataCol string, keys []sqliteVersionKey, keep map[string]bool) ([]*T, error) {
+{{- if .HasTenancy }}
+	tenantID, hasTenant, err := t.requireTenant(ctx, false)
+	if err != nil {
+		return nil, err
+	}
+{{- end }}
 	values := make([]*T, len(keys))
 	if len(keys) == 0 {
 		return values, nil
@@ -2125,7 +2371,7 @@ func sqliteReadVersions[T any](ctx context.Context, q sqliteQuerier, t *sqliteTa
 	for start := 0; start < len(keys); start += batch {
 		chunk := keys[start:min(start+batch, len(keys))]
 		tuples := make([]string, len(chunk))
-		args := make([]any, 0, len(chunk)*3)
+		args := make([]any, 0, len(chunk)*3{{ if .HasTenancy }}+1{{ end }})
 		for i, k := range chunk {
 			base := len(args)
 			args = append(args, k.key, k.version, start+i+1)
@@ -2134,6 +2380,12 @@ func sqliteReadVersions[T any](ctx context.Context, q sqliteQuerier, t *sqliteTa
 		query := "WITH k(key_value, key_version, position) AS (VALUES " + strings.Join(tuples, ", ") +
 			") SELECT k.position, h." + dataCol + " FROM k JOIN " + historyTable + " h ON h." + primaryKey +
 			" = k.key_value AND h._version = k.key_version WHERE h." + opCol + " <> 'DELETE'"
+{{- if .HasTenancy }}
+		if hasTenant {
+			args = append(args, tenantID)
+			query += fmt.Sprintf(" AND h."+t.st.tenantColumn+" = ?%d", len(args))
+		}
+{{- end }}
 		rows, err := q.QueryContext(ctx, query, args...)
 		if err != nil {
 			return nil, fmt.Errorf("failed to query %s history versions: %w", t.typeName, sqliteFailure(err))

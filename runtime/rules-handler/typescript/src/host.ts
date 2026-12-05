@@ -54,6 +54,12 @@ export class RefusalError extends Error {
  * internal for any other.
  */
 export interface Store {
+  /** The active namespace this store reads and writes; defaults to "default". */
+  namespace?(): string;
+  /** Selects the active namespace for subsequent reads, writes, and queue queries. */
+  setNamespace?(namespace: string): void;
+  /** Every namespace holding state in this store, for draining queues across namespaces. */
+  namespaces?(): string[];
   /** The deadlines due at a time, earliest first: what the runner runs. */
   due(now: number): DueDeadline[];
   /** The change queue's messages, first in first out. */
@@ -83,6 +89,12 @@ export interface Store {
  * satisfies AsyncStore.
  */
 export interface AsyncStore {
+  /** The active namespace this store reads and writes; defaults to "default". */
+  namespace?(): string | Promise<string>;
+  /** Selects the active namespace for subsequent reads, writes, and queue queries. */
+  setNamespace?(namespace: string): void | Promise<void>;
+  /** Every namespace holding state in this store, for draining queues across namespaces. */
+  namespaces?(): string[] | Promise<string[]>;
   /** The deadlines due at a time, earliest first: what the runner runs. */
   due(now: number): DueDeadline[] | Promise<DueDeadline[]>;
   /** The change queue's messages, first in first out. */
@@ -127,6 +139,7 @@ const MOVED = Symbol('moved');
 export function serve(handler: HandlerModule, store: Store, request: HandlerRequest, context: Context, options: ServeOptions = {}): Outcome {
   const codec = options.codec ?? JSON_CODEC;
   const { maxAttempts, maxReadRounds } = handler.layout();
+  store.setNamespace?.(context.namespace ?? 'default');
   const head =
     `{"request":${encode(request, codec)},"context":${encode(context, codec)},"policy":${encode(options.policy ?? 'allowAll', codec)}` +
     (options.respond === undefined ? '' : `,"respond":${encode(options.respond, codec)}`);
@@ -201,7 +214,8 @@ export type Fresh = () => { request: string; id: string };
 export function runDue(handler: HandlerModule, store: Store, now: number, caller: Caller, fresh: Fresh, options: ServeOptions = {}): Ran[] {
   const { maxRuns } = handler.layout();
   const ran: Ran[] = [];
-  const context = (): Context => ({ caller, now, ...fresh() });
+  const namespace = store.namespace?.() ?? 'default';
+  const context = (): Context => ({ caller, now, namespace, ...fresh() });
   for (;;) {
     let progressed = false;
     for (;;) {
@@ -243,6 +257,7 @@ export async function serveAsync(
 ): Promise<Outcome> {
   const codec = options.codec ?? JSON_CODEC;
   const { maxAttempts, maxReadRounds } = handler.layout();
+  await store.setNamespace?.(context.namespace ?? 'default');
   const head =
     `{"request":${encode(request, codec)},"context":${encode(context, codec)},"policy":${encode(options.policy ?? 'allowAll', codec)}` +
     (options.respond === undefined ? '' : `,"respond":${encode(options.respond, codec)}`);
@@ -317,7 +332,8 @@ export async function runDueAsync(
 ): Promise<Ran[]> {
   const { maxRuns } = handler.layout();
   const ran: Ran[] = [];
-  const context = (): Context => ({ caller, now, ...fresh() });
+  const namespace = (await store.namespace?.()) ?? 'default';
+  const context = (): Context => ({ caller, now, namespace, ...fresh() });
   for (;;) {
     let progressed = false;
     for (;;) {

@@ -1,5 +1,6 @@
 import { readCapped } from './read-capped.js';
 import { subtleSha256Hex } from './sha256.js';
+import { checkTenantId, isTenantContext, type TenantContext } from './tenancy.js';
 
 /*
 The provider-neutral interface of a bucket an API lists in its config's
@@ -275,4 +276,228 @@ export function checkObjectName(name: string): void {
   const bytes = new TextEncoder().encode(name).length;
   if (bytes > 1024) throw new Error(`an object's name is ${bytes} bytes; at most 1024`);
   if (/[\r\n\0]/u.test(name)) throw new Error(`object name ${JSON.stringify(name)} holds a carriage return, a line feed or a NUL`);
+}
+
+function checkTenantRelativePath(value: string, label: string, allowEmpty: boolean): void {
+  if (typeof value !== 'string') {
+    throw new Error(`${label} must be a string`);
+  }
+  if (!allowEmpty && value === '') {
+    throw new Error(`${label} must not be empty`);
+  }
+  if (/[\r\n\0]/u.test(value)) {
+    throw new Error(`${label} holds a carriage return, a line feed, or a NUL`);
+  }
+  if (value.startsWith('/')) {
+    throw new Error(`${label} must not start with "/"`);
+  }
+  if (value.includes('\\')) {
+    throw new Error(`${label} must not contain "\\"`);
+  }
+  if (value.split('/').some(segment => segment === '.' || segment === '..')) {
+    throw new Error(`${label} must not contain "." or ".." path segments`);
+  }
+}
+
+/**
+ * Returns a tenant-isolated Bucket view over bucket (#923).
+ * Every object name is prefixed with `tenants/<tenantId>/`, traversal paths
+ * (`..`, leading `/`, `\`, NUL) are rejected, and the prefix is stripped from
+ * returned BucketObject names and ObjectNotFoundError messages.
+ */
+export function tenantBucket(bucket: Bucket, tenant: TenantContext): Bucket {
+  if (!isTenantContext(tenant)) {
+    throw new TypeError('tenantBucket requires a valid TenantContext');
+  }
+  checkTenantId(tenant.tenantId);
+  const basePrefix = `tenants/${tenant.tenantId}/`;
+
+  const qualify = (name: string): string => {
+    checkTenantRelativePath(name, 'object name', false);
+    const full = `${basePrefix}${name}`;
+    checkObjectName(full);
+    return full;
+  };
+
+  const qualifyPrefix = (prefix: string | undefined): string => {
+    if (prefix === undefined || prefix === '') return basePrefix;
+    checkTenantRelativePath(prefix, 'list prefix', true);
+    return `${basePrefix}${prefix}`;
+  };
+
+  const strip = (fullName: string): string => {
+    if (!fullName.startsWith(basePrefix)) {
+      throw new Error(`bucket ${bucket.name} returned object outside tenant prefix`);
+    }
+    return fullName.slice(basePrefix.length);
+  };
+
+  return {
+    name: bucket.name,
+    async put(name, body, options) {
+      const full = qualify(name);
+      const res = await bucket.put(full, body, options);
+      return { ...res, name: strip(res.name) };
+    },
+    async head(name) {
+      const full = qualify(name);
+      const res = await bucket.head(full);
+      return res === undefined ? undefined : { ...res, name: strip(res.name) };
+    },
+    async get(name) {
+      const full = qualify(name);
+      try {
+        const res = await bucket.get(full);
+        return { object: { ...res.object, name: strip(res.object.name) }, body: res.body };
+      } catch (error) {
+        if (error instanceof ObjectNotFoundError) {
+          throw new ObjectNotFoundError(bucket.name, name, { cause: error });
+        }
+        throw error;
+      }
+    },
+    async delete(name) {
+      const full = qualify(name);
+      try {
+        await bucket.delete(full);
+      } catch (error) {
+        if (error instanceof ObjectNotFoundError) {
+          throw new ObjectNotFoundError(bucket.name, name, { cause: error });
+        }
+        throw error;
+      }
+    },
+    async list(options) {
+      const fullPrefix = qualifyPrefix(options?.prefix);
+      const page = await bucket.list({ ...options, prefix: fullPrefix });
+      const objects: BucketObject[] = [];
+      for (const obj of page.objects) {
+        if (!obj.name.startsWith(basePrefix)) continue;
+        objects.push({ ...obj, name: obj.name.slice(basePrefix.length) });
+      }
+      return {
+        objects,
+        ...(page.nextPageToken !== undefined ? { nextPageToken: page.nextPageToken } : {}),
+      };
+    },
+    signedUrl(name, options) {
+      const full = qualify(name);
+      return bucket.signedUrl(full, options);
+    },
+  };
+}
+
+async function readBodyBytes(body: BucketBody): Promise<Uint8Array> {
+  if (typeof body === 'string') return new TextEncoder().encode(body);
+  if (body instanceof Uint8Array) return body.slice();
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+/**
+ * Deterministic in-process Bucket implementation for tests and local isolation
+ * verification (#923).
+ */
+export function inMemoryBucket(name: string): Bucket {
+  interface StoredObject {
+    readonly bytes: Uint8Array;
+    readonly contentType?: string;
+    readonly updated: Date;
+  }
+  const objects = new Map<string, StoredObject>();
+
+  const toMeta = (objectName: string, stored: StoredObject): BucketObject => ({
+    name: objectName,
+    size: stored.bytes.byteLength,
+    ...(stored.contentType !== undefined ? { contentType: stored.contentType } : {}),
+    updated: stored.updated,
+  });
+
+  return {
+    name,
+    async put(objectName, body, options) {
+      checkObjectName(objectName);
+      const existing = objects.get(objectName);
+      if (options?.ifAbsent && existing !== undefined) {
+        return { ...toMeta(objectName, existing), created: false };
+      }
+      const bytes = await readBodyBytes(body);
+      const stored: StoredObject = {
+        bytes,
+        ...(options?.contentType !== undefined ? { contentType: options.contentType } : {}),
+        updated: new Date(),
+      };
+      objects.set(objectName, stored);
+      return { ...toMeta(objectName, stored), created: true };
+    },
+    async head(objectName) {
+      checkObjectName(objectName);
+      const stored = objects.get(objectName);
+      return stored === undefined ? undefined : toMeta(objectName, stored);
+    },
+    async get(objectName) {
+      checkObjectName(objectName);
+      const stored = objects.get(objectName);
+      if (stored === undefined) throw new ObjectNotFoundError(name, objectName);
+      const copy = stored.bytes.slice();
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (copy.byteLength > 0) controller.enqueue(copy);
+          controller.close();
+        },
+      });
+      return { object: toMeta(objectName, stored), body };
+    },
+    async delete(objectName) {
+      checkObjectName(objectName);
+      if (!objects.delete(objectName)) throw new ObjectNotFoundError(name, objectName);
+    },
+    async list(options = {}) {
+      const prefix = options.prefix ?? '';
+      const pageSize = options.pageSize ?? DEFAULT_PAGE_SIZE;
+      if (!Number.isInteger(pageSize) || pageSize < 1) {
+        throw new Error(`list pageSize must be a positive integer, not ${pageSize}`);
+      }
+      const keys = [...objects.keys()]
+        .filter(k => k.startsWith(prefix))
+        .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      let start = 0;
+      if (options.pageToken !== undefined && options.pageToken !== '') {
+        start = keys.findIndex(k => k > options.pageToken!);
+        if (start < 0) return { objects: [] };
+      }
+      const slice = keys.slice(start, start + pageSize);
+      const hasMore = start + pageSize < keys.length;
+      const nextPageToken = hasMore && slice.length > 0 ? slice[slice.length - 1] : undefined;
+      return {
+        objects: slice.map(k => toMeta(k, objects.get(k)!)),
+        ...(nextPageToken !== undefined ? { nextPageToken } : {}),
+      };
+    },
+    async signedUrl(objectName, options) {
+      checkObjectName(objectName);
+      checkSignedUrlOptions(options);
+      const encoded = objectName.split('/').map(encodeURIComponent).join('/');
+      const ct = options.contentType ? `&contentType=${encodeURIComponent(options.contentType)}` : '';
+      return `https://memory.bucket.local/${encodeURIComponent(name)}/${encoded}?method=${options.method}&expires=${options.expiresInSeconds}${ct}`;
+    },
+  };
 }

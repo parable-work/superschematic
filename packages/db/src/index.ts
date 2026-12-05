@@ -169,6 +169,8 @@ export { seedRows } from "./seed";
 export type { SeedRow, SeedRowsOptions, SeedValue } from "./seed";
 export { accessGrants, accessLog, audience, calendarSource, team, teamMembers } from "./access";
 export type { AgentAccessValue, AudienceOptions, AudienceValue, CalendarSourceOptions } from "./access";
+export { tenant, tenantGlobal, tenantMembers, tenantScoped } from "./tenancy";
+export type { TenantOptions } from "./tenancy";
 export { attachments, references } from "./rowrefs";
 export { channelIdentities, event, notifier } from "./notifications";
 export type { EventOptions, EventRaise, NotifierPart, Urgency } from "./notifications";

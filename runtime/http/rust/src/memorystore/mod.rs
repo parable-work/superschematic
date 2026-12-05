@@ -44,6 +44,8 @@ use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::tenancy::TenantContext;
+
 mod metrics;
 #[cfg(feature = "memorystore-redis")]
 pub mod redis;
@@ -257,6 +259,70 @@ pub trait MemoryStore: Send + Sync {
     #[doc(hidden)]
     fn decode_failure_recorder(&self) -> Option<DecodeFailureRecorder> {
         None
+    }
+
+    /// Returns a shared handle to the same backing store using `prefix` as its
+    /// key and channel prefix (`<prefix>:<ref.name>`). Built-in stores
+    /// override this so [`TenantMemoryStore`] namespaces keys as
+    /// `{store}@{tenant}:<ref.name>` without duplicating connections or state.
+    #[doc(hidden)]
+    fn with_name_prefix(&self, _prefix: String) -> Option<Arc<dyn MemoryStore>> {
+        None
+    }
+}
+
+#[async_trait]
+impl<S: MemoryStore + ?Sized> MemoryStore for Arc<S> {
+    fn name(&self) -> &str {
+        (**self).name()
+    }
+
+    fn available(&self) -> bool {
+        (**self).available()
+    }
+
+    async fn publish(&self, channel: &Ref, data: &[u8]) -> Result<(), MemoryStoreError> {
+        (**self).publish(channel, data).await
+    }
+
+    async fn subscribe(
+        &self,
+        channel: &Ref,
+        handler: Handler,
+    ) -> Result<Subscription, MemoryStoreError> {
+        (**self).subscribe(channel, handler).await
+    }
+
+    async fn increment(&self, key: &Ref, ttl: Duration) -> Result<i64, MemoryStoreError> {
+        (**self).increment(key, ttl).await
+    }
+
+    async fn count(&self, key: &Ref) -> Result<i64, MemoryStoreError> {
+        (**self).count(key).await
+    }
+
+    async fn claim(&self, key: &Ref, ttl: Duration) -> Result<bool, MemoryStoreError> {
+        (**self).claim(key, ttl).await
+    }
+
+    async fn delete(&self, key: &Ref) -> Result<(), MemoryStoreError> {
+        (**self).delete(key).await
+    }
+
+    async fn close(&self) {
+        (**self).close().await;
+    }
+
+    fn record_decode_failure(&self, declaration: &str) {
+        (**self).record_decode_failure(declaration);
+    }
+
+    fn decode_failure_recorder(&self) -> Option<DecodeFailureRecorder> {
+        (**self).decode_failure_recorder()
+    }
+
+    fn with_name_prefix(&self, prefix: String) -> Option<Arc<dyn MemoryStore>> {
+        (**self).with_name_prefix(prefix)
     }
 }
 
@@ -802,6 +868,10 @@ impl MemoryStore for DisabledMemoryStore {
     }
 
     async fn close(&self) {}
+
+    fn with_name_prefix(&self, prefix: String) -> Option<Arc<dyn MemoryStore>> {
+        Some(Arc::new(DisabledMemoryStore::new(prefix)))
+    }
 }
 
 // --- An in-process store -------------------------------------------------
@@ -817,7 +887,7 @@ pub struct InProcessMemoryStore {
     name: String,
     clock: Clock,
     status: Arc<InProcessStatus>,
-    next_id: AtomicU64,
+    next_id: Arc<AtomicU64>,
     state: Arc<Mutex<InProcessState>>,
     metrics: Arc<metrics::Metrics>,
 }
@@ -869,7 +939,7 @@ impl InProcessMemoryStore {
             name,
             clock: Arc::new(clock),
             status,
-            next_id: AtomicU64::new(1),
+            next_id: Arc::new(AtomicU64::new(1)),
             state: Arc::new(Mutex::new(InProcessState::default())),
             metrics,
         }
@@ -1086,5 +1156,179 @@ impl MemoryStore for InProcessMemoryStore {
         Some(Arc::new(move |declaration: &str| {
             metrics.decode_failure(declaration);
         }))
+    }
+
+    fn with_name_prefix(&self, prefix: String) -> Option<Arc<dyn MemoryStore>> {
+        Some(Arc::new(Self {
+            name: prefix,
+            clock: Arc::clone(&self.clock),
+            status: Arc::clone(&self.status),
+            next_id: Arc::clone(&self.next_id),
+            state: Arc::clone(&self.state),
+            metrics: Arc::clone(&self.metrics),
+        }))
+    }
+}
+
+// --- Tenant-scoped memory store ------------------------------------------
+
+/// A [`MemoryStore`] view scoped to a single [`TenantContext`].
+///
+/// Every key and pub/sub channel is namespaced as
+/// `{store}@{tenant}:<ref.name>` on built-in stores ([`InProcessMemoryStore`],
+/// [`DisabledMemoryStore`], and Redis/Valkey stores). Custom stores that do
+/// not override prefix scoping receive a tenant-prefixed [`Ref::name`]
+/// (`tenant:<tenant>:<ref.name>`).
+pub struct TenantMemoryStore<S: MemoryStore> {
+    inner: S,
+    scoped: Option<Arc<dyn MemoryStore>>,
+    tenant: TenantContext,
+    prefixed_name: String,
+}
+
+impl<S: MemoryStore> TenantMemoryStore<S> {
+    /// Wraps `store` so every key and channel is scoped to `tenant`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryStoreError::Name`] if `tenant.tenant_id()` fails
+    /// [`check_segment`].
+    pub fn new(store: S, tenant: TenantContext) -> Result<Self, MemoryStoreError> {
+        check_segment(tenant.tenant_id())
+            .map_err(|err| MemoryStoreError::Name(format!("tenant id: {err}")))?;
+        let prefixed_name = format!("{}@{}", store.name(), tenant.tenant_id());
+        let scoped = store.with_name_prefix(prefixed_name.clone());
+        Ok(Self {
+            inner: store,
+            scoped,
+            tenant,
+            prefixed_name,
+        })
+    }
+
+    /// Returns the tenant context this store is scoped to.
+    pub fn tenant(&self) -> &TenantContext {
+        &self.tenant
+    }
+
+    /// Returns a reference to the underlying store.
+    pub fn inner(&self) -> &S {
+        &self.inner
+    }
+
+    /// Returns the full namespaced key or channel (`{store}@{tenant}:<ref.name>`)
+    /// for `reference`.
+    pub fn full_key(&self, reference: &Ref) -> String {
+        format!("{}:{}", self.prefixed_name, reference.name)
+    }
+
+    fn fallback_ref(&self, reference: &Ref) -> Ref {
+        Ref {
+            declaration: reference.declaration.clone(),
+            name: format!("tenant:{}:{}", self.tenant.tenant_id(), reference.name),
+        }
+    }
+}
+
+/// Returns a tenant-scoped [`TenantMemoryStore`] view over `store`.
+///
+/// # Errors
+///
+/// Returns [`MemoryStoreError::Name`] if `tenant.tenant_id()` fails
+/// [`check_segment`].
+pub fn for_tenant<S: MemoryStore>(
+    store: S,
+    tenant: TenantContext,
+) -> Result<TenantMemoryStore<S>, MemoryStoreError> {
+    TenantMemoryStore::new(store, tenant)
+}
+
+impl<S: MemoryStore> fmt::Debug for TenantMemoryStore<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TenantMemoryStore")
+            .field("name", &self.prefixed_name)
+            .field("tenant_id", &self.tenant.tenant_id())
+            .field("available", &self.available())
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl<S: MemoryStore> MemoryStore for TenantMemoryStore<S> {
+    fn name(&self) -> &str {
+        &self.prefixed_name
+    }
+
+    fn available(&self) -> bool {
+        match &self.scoped {
+            Some(store) => store.available(),
+            None => self.inner.available(),
+        }
+    }
+
+    async fn publish(&self, channel: &Ref, data: &[u8]) -> Result<(), MemoryStoreError> {
+        match &self.scoped {
+            Some(store) => store.publish(channel, data).await,
+            None => self.inner.publish(&self.fallback_ref(channel), data).await,
+        }
+    }
+
+    async fn subscribe(
+        &self,
+        channel: &Ref,
+        handler: Handler,
+    ) -> Result<Subscription, MemoryStoreError> {
+        match &self.scoped {
+            Some(store) => store.subscribe(channel, handler).await,
+            None => {
+                self.inner
+                    .subscribe(&self.fallback_ref(channel), handler)
+                    .await
+            }
+        }
+    }
+
+    async fn increment(&self, key: &Ref, ttl: Duration) -> Result<i64, MemoryStoreError> {
+        match &self.scoped {
+            Some(store) => store.increment(key, ttl).await,
+            None => self.inner.increment(&self.fallback_ref(key), ttl).await,
+        }
+    }
+
+    async fn count(&self, key: &Ref) -> Result<i64, MemoryStoreError> {
+        match &self.scoped {
+            Some(store) => store.count(key).await,
+            None => self.inner.count(&self.fallback_ref(key)).await,
+        }
+    }
+
+    async fn claim(&self, key: &Ref, ttl: Duration) -> Result<bool, MemoryStoreError> {
+        match &self.scoped {
+            Some(store) => store.claim(key, ttl).await,
+            None => self.inner.claim(&self.fallback_ref(key), ttl).await,
+        }
+    }
+
+    async fn delete(&self, key: &Ref) -> Result<(), MemoryStoreError> {
+        match &self.scoped {
+            Some(store) => store.delete(key).await,
+            None => self.inner.delete(&self.fallback_ref(key)).await,
+        }
+    }
+
+    async fn close(&self) {
+        self.inner.close().await;
+    }
+
+    fn record_decode_failure(&self, declaration: &str) {
+        self.inner.record_decode_failure(declaration);
+    }
+
+    fn decode_failure_recorder(&self) -> Option<DecodeFailureRecorder> {
+        self.inner.decode_failure_recorder()
+    }
+
+    fn with_name_prefix(&self, prefix: String) -> Option<Arc<dyn MemoryStore>> {
+        self.inner.with_name_prefix(prefix)
     }
 }

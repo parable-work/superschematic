@@ -1,7 +1,14 @@
 package servergen
 
 import (
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // The runtime pieces a TypeScript entrypoint wires itself (#702; D159, D153,
@@ -182,13 +189,15 @@ func (s *TypeScriptServer) AccessEntry() string {
 }
 
 // AccessImports are the names an entrypoint imports from the HTTP
-// runtime's AccessEntry for its APIs' grants and access log (D156).
+// runtime's AccessEntry for its APIs' grants, access log, and DB-backed
+// UUID tenant lookups (D156, #923).
 func (s *TypeScriptServer) AccessImports() []string {
-	var grants, log, teams bool
+	var grants, log, teams, uuid bool
 	for _, a := range s.APIs {
 		grants = grants || a.Grants
 		teams = teams || a.Teams
 		log = log || a.AccessLog
+		uuid = uuid || a.NeedsTenantUUIDToDb()
 	}
 	var out []string
 	if log {
@@ -200,7 +209,148 @@ func (s *TypeScriptServer) AccessImports() []string {
 	if teams {
 		out = append(out, "teamAuthenticator")
 	}
+	if uuid {
+		out = append(out, "uuidToDb")
+	}
 	return out
+}
+
+// planTenancy copies multi-tenancy configuration (#923) from the TypeScript
+// API output and shared apigen routes onto api. Called after Identity,
+// Database, ORM, and RuntimeRoutes are planned on api.
+func (api *TypeScriptAPI) planTenancy(o *tsrestgen.APIOutput, r *apigen.APIOutput, stem string, taken names) {
+	hasTenancy := (o != nil && o.HasTenancy) || (r != nil && r.HasTenancy)
+	if !hasTenancy {
+		return
+	}
+	api.HasTenancy = true
+	api.TenancyMode = ir.TenancyResolveHost
+	api.FailClosedOnUnknownHost = true
+	if r != nil && r.HasTenancy {
+		if r.TenancyMode != "" {
+			api.TenancyMode = r.TenancyMode
+		}
+		api.FailClosedOnUnknownHost = r.FailClosedOnUnknownHost
+		api.TenancyIssuerClaim = r.TenancyIssuerClaim
+	}
+	if o != nil && o.HasTenancy {
+		if o.TenancyMode != "" {
+			api.TenancyMode = o.TenancyMode
+		}
+		api.FailClosedOnUnknownHost = o.FailClosedOnUnknownHost
+		if o.TenancyIssuerClaim != "" {
+			api.TenancyIssuerClaim = o.TenancyIssuerClaim
+		}
+	}
+	if api.TenancyMode == ir.TenancyResolveIssuerClaim && api.TenancyIssuerClaim == "" {
+		api.TenancyIssuerClaim = "tenant_id"
+	}
+	if r != nil && r.TenantTable != "" {
+		api.TenantTable = r.TenantTable
+		api.TenantRepository = tsgen.RepositoryMember(r.TenantTable)
+		api.TenantHostField = r.TenantHostField
+		api.TenantHostColumn = r.TenantHostColumn
+		api.TenantKeyField = r.TenantKeyField
+		if api.TenantKeyField == "" {
+			api.TenantKeyField = "id"
+		}
+		api.TenantKeyColumn = r.TenantKeyColumn
+		if api.TenantKeyColumn == "" {
+			api.TenantKeyColumn = "id"
+		}
+		api.TenantKeyIsUUID = r.TenantKeyIsUUID
+	}
+	if api.Identity == "" && api.ORM && api.TenantRepository != "" {
+		switch api.TenancyMode {
+		case "", ir.TenancyResolveHost:
+			api.DefaultTenantLookupFromDB = api.TenantHostField != ""
+		case ir.TenancyResolvePathPrefix:
+			api.DefaultTenantLookupFromDB = api.TenantKeyField != ""
+		}
+	}
+	if api.RuntimeRoutes != "" {
+		api.TenancyOptionsVar = taken.take(stem + "Tenancy")
+	}
+}
+
+// NeedsTenantUUIDToDb reports whether main.ts / fetch.ts calls uuidToDb in
+// its ORM-backed tenant lookup helper (#923).
+func (a *TypeScriptAPI) NeedsTenantUUIDToDb() bool {
+	return a.HasTenancy && a.Identity == "" && a.DefaultTenantLookupFromDB && a.TenantKeyIsUUID
+}
+
+// HasTenancyRuntimeRoutes reports whether any served API has both HasTenancy
+// and wired runtime routes, so main.ts / fetch.ts imports tenantMiddleware
+// and runs it ahead of runtimeRoutes (#923).
+func (s *TypeScriptServer) HasTenancyRuntimeRoutes() bool {
+	return slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool {
+		return a.HasTenancy && a.RuntimeRoutes != ""
+	})
+}
+
+// TenancyOptionsLiteral returns the TypeScript TenantMiddlewareOptions object
+// literal for an API with HasTenancy enabled (#923).
+func (a *TypeScriptAPI) TenancyOptionsLiteral() string {
+	mode := a.TenancyMode
+	if mode == "" {
+		mode = ir.TenancyResolveHost
+	}
+	parts := []string{
+		"mode: " + tsQuote(mode),
+		fmt.Sprintf("failClosedOnUnknownHost: %t", a.FailClosedOnUnknownHost),
+	}
+	if a.TenancyIssuerClaim != "" {
+		parts = append(parts, "issuerClaim: "+tsQuote(a.TenancyIssuerClaim))
+	}
+	parts = append(parts, "skipPaths: ['/healthz', '/readyz']")
+	switch {
+	case a.Identity != "" && a.Database != nil && a.Database.Store != "":
+		parts = append(parts,
+			fmt.Sprintf("lookupHost: host => %s.resolveTenantByHost(host)", a.Database.Store),
+			fmt.Sprintf("lookupKey: key => %s.resolveTenantByKey(key)", a.Database.Store),
+		)
+	case a.DefaultTenantLookupFromDB && a.ORM && a.TenantRepository != "":
+		keyExpr := fmt.Sprintf("String(row.%s)", a.TenantKeyField)
+		if a.TenantKeyIsUUID {
+			keyExpr = fmt.Sprintf("uuidToDb(row.%s)", a.TenantKeyField)
+		}
+		switch mode {
+		case ir.TenancyResolveHost:
+			if a.TenantHostField != "" {
+				parts = append(parts, fmt.Sprintf(
+					"lookupHost: async host => { const found = await %s.orm.asSystem().%s.findMany({ %s: { eq: host as never } }, { limit: 1, count: false }); const row = found.rows[0]; return row ? %s : null; }",
+					a.Deps, a.TenantRepository, a.TenantHostField, keyExpr,
+				))
+			}
+		case ir.TenancyResolvePathPrefix:
+			if a.TenantKeyField != "" {
+				if a.TenantKeyIsUUID {
+					parts = append(parts, fmt.Sprintf(
+						"lookupKey: async key => { let dbKey: string; try { dbKey = uuidToDb(key); } catch { return null; } const found = await %s.orm.asSystem().%s.findMany({ %s: { eq: dbKey as never } }, { limit: 1, count: false }); const row = found.rows[0]; return row ? %s : null; }",
+						a.Deps, a.TenantRepository, a.TenantKeyField, keyExpr,
+					))
+				} else {
+					parts = append(parts, fmt.Sprintf(
+						"lookupKey: async key => { const found = await %s.orm.asSystem().%s.findMany({ %s: { eq: key as never } }, { limit: 1, count: false }); const row = found.rows[0]; return row ? %s : null; }",
+						a.Deps, a.TenantRepository, a.TenantKeyField, keyExpr,
+					))
+				}
+			}
+		}
+	}
+	return "{ " + strings.Join(parts, ", ") + " }"
+}
+
+// tenancyRouterOption returns the RouterOptions.tenancy property for an API
+// with HasTenancy enabled (#923), or empty when tenancy is off.
+func (a *TypeScriptAPI) tenancyRouterOption() string {
+	if !a.HasTenancy {
+		return ""
+	}
+	if a.TenancyOptionsVar != "" {
+		return "tenancy: " + a.TenancyOptionsVar
+	}
+	return "tenancy: " + a.TenancyOptionsLiteral()
 }
 
 // routesAuthenticate reports whether an API's runtime routes authenticate

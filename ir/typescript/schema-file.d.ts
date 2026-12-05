@@ -404,6 +404,7 @@ export interface FieldDef {
   projectedFrom?: string;
   projectedFunction?: ProjectionFunctionCall;
   public?: boolean;
+  publicAllowTenantGlobalDb?: boolean;
   purpose?: string;
   references?: ReferenceDef;
   relation?: RelationDef;
@@ -720,6 +721,7 @@ export interface OperationSet {
   operations: FieldDef[];
   permissions?: string[];
   public?: boolean;
+  publicAllowTenantGlobalDb?: boolean;
   rowFeatureOperations?: RowFeatureOperationsConfig;
   serviceCallers?: ServiceCallers;
   triageOperations?: TriageOperationsConfig;
@@ -743,6 +745,7 @@ export interface OperationSetFile {
   operations: FieldDef[];
   permissions?: string[];
   public?: boolean;
+  publicAllowTenantGlobalDb?: boolean;
   rowFeatureOperations?: RowFeatureOperationsConfig;
   serviceCallers?: ServiceCallers;
   triageOperations?: TriageOperationsConfig;
@@ -1165,6 +1168,13 @@ export interface TeamDef {
 export interface TeamMembersDef {
 }
 
+export interface TenantDef {
+  hostField?: string;
+}
+
+export interface TenantMembersDef {
+}
+
 export interface TraitConfigSchema {
   fields?: FieldDef[];
 }
@@ -1246,6 +1256,10 @@ export interface TypeDef {
   tasks?: TasksDecl;
   team?: TeamDef;
   teamMembers?: TeamMembersDef;
+  tenant?: TenantDef;
+  tenantGlobal?: boolean;
+  tenantMembers?: TenantMembersDef;
+  tenantScoped?: boolean;
   traitConfig?: TraitConfigSchema;
   user?: UserTrait;
   userRole?: UserRoleTrait;

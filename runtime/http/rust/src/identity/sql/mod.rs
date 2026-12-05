@@ -86,6 +86,7 @@ struct Names {
     grant_user: String,
     grant_role: String,
     granted_at: String,
+    grant_tenant: Option<String>,
     api_key: String,
     api_key_id: String,
     api_key_user: String,
@@ -111,6 +112,14 @@ struct Names {
     proposal_proposed_at: String,
     proposal_decided_by: String,
     proposal_decided_at: String,
+    proposal_tenant: Option<String>,
+    tenant_table: Option<String>,
+    tenant_key: Option<String>,
+    tenant_host: Option<String>,
+    members_table: Option<String>,
+    members_tenant: Option<String>,
+    members_user: Option<String>,
+    members_revoked_at: Option<String>,
     identity: String,
     identity_id: String,
     identity_kind: String,
@@ -320,6 +329,7 @@ impl SqlStore {
             t.grant_user = quote(&g.columns.user);
             t.grant_role = quote(&g.columns.role);
             t.granted_at = quote(&g.columns.granted_at);
+            t.grant_tenant = g.columns.tenant.as_deref().map(quote);
         }
         if let Some(k) = &descriptor.api_key {
             t.api_key = quote(&k.table);
@@ -349,6 +359,7 @@ impl SqlStore {
             t.proposal_proposed_at = quote(&p.columns.proposed_at);
             t.proposal_decided_by = quote(&p.columns.decided_by);
             t.proposal_decided_at = quote(&p.columns.decided_at);
+            t.proposal_tenant = p.columns.tenant.as_deref().map(quote);
         }
         if let Some(ci) = &descriptor.channel_identity {
             t.identity = quote(&ci.table);
@@ -362,6 +373,17 @@ impl SqlStore {
             t.identity_created_at = quote(&ci.columns.created_at);
             t.identity_revoked_at = quote(&ci.columns.revoked_at);
             t.identity_login_owned = ci.columns.login_owned.as_deref().map(quote);
+        }
+        if let Some(tenancy) = &descriptor.tenancy {
+            t.tenant_table = Some(quote(&tenancy.tenant_table));
+            t.tenant_key = Some(quote(&tenancy.tenant_key));
+            t.tenant_host = tenancy.host_column.as_deref().map(quote);
+            if let Some(members) = &tenancy.members {
+                t.members_table = Some(quote(&members.table));
+                t.members_tenant = Some(quote(&members.columns.tenant));
+                t.members_user = Some(quote(&members.columns.user));
+                t.members_revoked_at = Some(quote(&members.columns.revoked_at));
+            }
         }
         let oauth = descriptor
             .oauth
@@ -617,6 +639,132 @@ impl SqlStore {
             .collect();
         sort_roles(&mut roles);
         Ok(roles)
+    }
+
+    async fn user_roles_in_tenant_in(
+        &self,
+        q: &mut dyn Run,
+        tenant_id: &str,
+        key: &str,
+    ) -> Result<Vec<Role>, StoreError> {
+        if !self.has_roles() {
+            return Ok(Vec::new());
+        }
+        let Some(grant_tenant) = &self.t.grant_tenant else {
+            return self.user_roles_in(q, key).await;
+        };
+        let t = &self.t;
+        let query = format!(
+            "SELECT r.{}, r.{}, r.{} FROM {} g JOIN {} r ON r.{} = g.{} WHERE g.{grant_tenant} = ? AND g.{} = ?",
+            t.role_key,
+            t.role_name,
+            t.role_permissions,
+            t.grant,
+            t.role,
+            t.role_key,
+            t.grant_role,
+            t.grant_user
+        );
+        let rows = q
+            .rows(&self.sql(&query), &[tenant_id.into(), key.into()])
+            .await?;
+        let mut roles: Vec<Role> = self
+            .scan_roles(&rows, false)?
+            .into_iter()
+            .map(|(_, role)| role)
+            .collect();
+        sort_roles(&mut roles);
+        Ok(roles)
+    }
+
+    fn has_rls_identity_tables(&self) -> bool {
+        self.dialect == Dialect::Postgres
+            && (self.t.grant_tenant.is_some() || self.t.proposal_tenant.is_some())
+    }
+
+    async fn set_tenant_local(&self, q: &mut dyn Run, tenant_id: &str) -> Result<(), StoreError> {
+        if self.has_rls_identity_tables() {
+            q.rows(
+                "SELECT set_config('app.tenant_id', $1, true)",
+                &[tenant_id.into()],
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn set_tenant_bypass(&self, q: &mut dyn Run) -> Result<(), StoreError> {
+        if self.has_rls_identity_tables() {
+            q.rows("SELECT set_config('app.tenant_bypass', 'on', true)", &[])
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn change_grant_in_tenant(
+        &self,
+        tenant_id: &str,
+        user_id: &str,
+        role_id: &str,
+        grant: Option<SystemTime>,
+    ) -> Result<(), StoreError> {
+        let Some(grant_tenant) = self.t.grant_tenant.clone() else {
+            return self.change_grant(user_id, role_id, grant).await;
+        };
+        let user = self.user_key(user_id)?;
+        let role = self.role_key(role_id)?;
+        let mut tx = self.begin().await?;
+        let result = async {
+            self.set_tenant_local(&mut tx, tenant_id).await?;
+            self.change_grant_in_tenant_tx(&mut tx, &grant_tenant, tenant_id, &user, &role, grant)
+                .await
+        }
+        .await;
+        finish(tx, result).await
+    }
+
+    async fn change_grant_in_tenant_tx(
+        &self,
+        q: &mut dyn Run,
+        grant_tenant: &str,
+        tenant_id: &str,
+        user: &str,
+        role: &str,
+        grant: Option<SystemTime>,
+    ) -> Result<(), StoreError> {
+        let t = &self.t;
+        self.require(q, &t.user, &t.user_key, user).await?;
+        self.require(q, &t.role, &t.role_key, role).await?;
+        match grant {
+            Some(at) => {
+                let query = format!(
+                    "INSERT INTO {} ({grant_tenant}, {}, {}, {}) VALUES (?, ?, ?, ?) ON CONFLICT ({grant_tenant}, {}, {}) DO NOTHING",
+                    t.grant, t.grant_user, t.grant_role, t.granted_at, t.grant_user, t.grant_role
+                );
+                q.run(
+                    &self.sql(&query),
+                    &[
+                        tenant_id.into(),
+                        user.into(),
+                        role.into(),
+                        self.time_arg(at),
+                    ],
+                )
+                .await?;
+            }
+            None => {
+                let query = format!(
+                    "DELETE FROM {} WHERE {grant_tenant} = ? AND {} = ? AND {} = ?",
+                    t.grant, t.grant_user, t.grant_role
+                );
+                q.run(
+                    &self.sql(&query),
+                    &[tenant_id.into(), user.into(), role.into()],
+                )
+                .await?;
+            }
+        }
+        Ok(())
     }
 
     fn role_select(&self) -> String {
@@ -1304,6 +1452,7 @@ impl SqlStore {
     }
 
     async fn delete_role_in(&self, q: &mut dyn Run, key: &str) -> Result<(), StoreError> {
+        self.set_tenant_bypass(q).await?;
         let t = &self.t;
         let grants = format!("DELETE FROM {} WHERE {} = ?", t.grant, t.grant_role);
         q.run(&self.sql(&grants), &[key.into()]).await?;
@@ -1645,7 +1794,21 @@ impl Store for SqlStore {
                 t.role_key,
                 t.grant_role
             );
-            let rows = self.direct().rows(&query, &[]).await?;
+            let rows = if self.has_rls_identity_tables() {
+                let mut tx = self.begin().await?;
+                let res = async {
+                    if let Some(tc) = crate::tenancy::current_tenant() {
+                        self.set_tenant_local(&mut tx, tc.tenant_id()).await?;
+                    } else {
+                        self.set_tenant_bypass(&mut tx).await?;
+                    }
+                    tx.rows(&query, &[]).await
+                }
+                .await;
+                finish(tx, res).await?
+            } else {
+                self.direct().rows(&query, &[]).await?
+            };
             let grants = self.scan_roles(&rows, true)?;
             for user in &mut users {
                 user.roles = grants
@@ -2407,7 +2570,22 @@ impl Store for SqlStore {
             " ORDER BY p.{} DESC, p.{} DESC",
             t.proposal_proposed_at, t.proposal_id
         ));
-        let rows = self.direct().rows(&self.sql(&query), &args).await?;
+        let sql = self.sql(&query);
+        let rows = if self.has_rls_identity_tables() {
+            let mut tx = self.begin().await?;
+            let res = async {
+                if let Some(tc) = crate::tenancy::current_tenant() {
+                    self.set_tenant_local(&mut tx, tc.tenant_id()).await?;
+                } else {
+                    self.set_tenant_bypass(&mut tx).await?;
+                }
+                tx.rows(&sql, &args).await
+            }
+            .await;
+            finish(tx, res).await?
+        } else {
+            self.direct().rows(&sql, &args).await?
+        };
         rows.iter()
             .map(|row| self.scan_role_proposal(row))
             .collect()
@@ -2453,5 +2631,109 @@ impl Store for SqlStore {
         self.oauth
             .as_ref()
             .map(|_| self as &dyn super::oauth_store::OAuthStore)
+    }
+
+    fn has_tenancy(&self) -> bool {
+        self.descriptor.tenancy.is_some()
+    }
+
+    fn has_tenant_members(&self) -> bool {
+        self.t.members_table.is_some()
+    }
+
+    fn has_tenant_role_grants(&self) -> bool {
+        self.t.grant_tenant.is_some()
+    }
+
+    async fn is_tenant_member(&self, tenant_id: &str, user_id: &str) -> Result<bool, StoreError> {
+        let (Some(table), Some(tenant_col), Some(user_col), Some(revoked_col)) = (
+            &self.t.members_table,
+            &self.t.members_tenant,
+            &self.t.members_user,
+            &self.t.members_revoked_at,
+        ) else {
+            return Ok(true);
+        };
+        let user = self.user_key(user_id)?;
+        let query = format!(
+            "SELECT 1 FROM {table} WHERE {tenant_col} = ? AND {user_col} = ? AND {revoked_col} IS NULL LIMIT 1"
+        );
+        let rows = self
+            .direct()
+            .rows(&self.sql(&query), &[tenant_id.into(), user.into()])
+            .await?;
+        Ok(!rows.is_empty())
+    }
+
+    async fn user_roles_in_tenant(
+        &self,
+        tenant_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<Role>, StoreError> {
+        if !self.has_roles() {
+            return Ok(Vec::new());
+        }
+        let key = self.user_key(user_id)?;
+        if self.has_rls_identity_tables() {
+            let mut tx = self.begin().await?;
+            let result = async {
+                self.set_tenant_local(&mut tx, tenant_id).await?;
+                self.user_roles_in_tenant_in(&mut tx, tenant_id, &key).await
+            }
+            .await;
+            return finish(tx, result).await;
+        }
+        self.user_roles_in_tenant_in(&mut self.direct(), tenant_id, &key)
+            .await
+    }
+
+    async fn grant_role_in_tenant(
+        &self,
+        tenant_id: &str,
+        user_id: &str,
+        role_id: &str,
+        at: SystemTime,
+    ) -> Result<(), StoreError> {
+        self.change_grant_in_tenant(tenant_id, user_id, role_id, Some(at))
+            .await
+    }
+
+    async fn revoke_role_in_tenant(
+        &self,
+        tenant_id: &str,
+        user_id: &str,
+        role_id: &str,
+    ) -> Result<(), StoreError> {
+        self.change_grant_in_tenant(tenant_id, user_id, role_id, None)
+            .await
+    }
+
+    async fn resolve_tenant_by_host(&self, host: &str) -> Result<Option<String>, StoreError> {
+        let (Some(table), Some(key_col), Some(host_col)) = (
+            &self.t.tenant_table,
+            &self.t.tenant_key,
+            &self.t.tenant_host,
+        ) else {
+            return Ok(None);
+        };
+        let Ok(normalized) = crate::tenancy::normalize_host(host) else {
+            return Ok(None);
+        };
+        let query =
+            format!("SELECT {key_col} FROM {table} WHERE LOWER({host_col}) = LOWER(?) LIMIT 1");
+        let rows = self
+            .direct()
+            .rows(&self.sql(&query), &[normalized.into()])
+            .await?;
+        rows.first().map(|row| text(row, 0)).transpose()
+    }
+
+    async fn resolve_tenant_by_key(&self, key: &str) -> Result<Option<String>, StoreError> {
+        let (Some(table), Some(key_col)) = (&self.t.tenant_table, &self.t.tenant_key) else {
+            return Ok(None);
+        };
+        let query = format!("SELECT {key_col} FROM {table} WHERE {key_col} = ? LIMIT 1");
+        let rows = self.direct().rows(&self.sql(&query), &[key.into()]).await?;
+        rows.first().map(|row| text(row, 0)).transpose()
     }
 }

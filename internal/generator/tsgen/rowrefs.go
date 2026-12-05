@@ -21,10 +21,12 @@ import (
 // ormRowTable is a sub-table of a row: the holder's repository member, the
 // sub-table, its column of the row's key, and whether that key is a UUID.
 type ormRowTable struct {
-	Member string `json:"member"`
-	Table  string `json:"table"`
-	Row    string `json:"row"`
-	UUID   bool   `json:"uuid,omitempty"`
+	Member       string `json:"member"`
+	Table        string `json:"table"`
+	Row          string `json:"row"`
+	UUID         bool   `json:"uuid,omitempty"`
+	TenantScoped bool   `json:"tenantScoped,omitempty"`
+	TenantColumn string `json:"tenantColumn,omitempty"`
 }
 
 // ormReferencesHolder is a @references table's sub-table, with the tables
@@ -40,12 +42,14 @@ type ormReferencesHolder struct {
 // table its owner's and its resolved audience's columns, which tell its
 // owner how many rows they cannot see point at a private row.
 type ormReferenceTarget struct {
-	Member     string `json:"member"`
-	Table      string `json:"table"`
-	Key        string `json:"key"`
-	UUID       bool   `json:"uuid,omitempty"`
-	Owner      string `json:"owner,omitempty"`
-	Restricted string `json:"restricted,omitempty"`
+	Member       string `json:"member"`
+	Table        string `json:"table"`
+	Key          string `json:"key"`
+	UUID         bool   `json:"uuid,omitempty"`
+	Owner        string `json:"owner,omitempty"`
+	Restricted   string `json:"restricted,omitempty"`
+	TenantScoped bool   `json:"tenantScoped,omitempty"`
+	TenantColumn string `json:"tenantColumn,omitempty"`
 }
 
 // ormCommentsSource is a table's Comments messages sub-table, whose ref
@@ -119,7 +123,12 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, members map[s
 		if err != nil {
 			return ormRowTable{}, err
 		}
-		return ormRowTable{Member: members[row], Table: t.Quoted, Row: rowColumn, UUID: uuidKey(row)}, nil
+		rt := ormRowTable{Member: members[row], Table: t.Quoted, Row: rowColumn, UUID: uuidKey(row)}
+		if t.TenantScoped {
+			rt.TenantScoped = true
+			rt.TenantColumn = t.TenantColumn
+		}
+		return rt, nil
 	}
 
 	var refsJSON, attsJSON string
@@ -161,6 +170,10 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, members map[s
 				continue
 			}
 			target := ormReferenceTarget{Member: members[name], Table: t.Quoted, Key: t.KeyColumn().Quoted, UUID: uuidKey(name)}
+			if t.TenantScoped {
+				target.TenantScoped = true
+				target.TenantColumn = t.TenantColumn
+			}
 			if a := td.Audience; a != nil {
 				owner := a.Owner
 				if owner == "" {

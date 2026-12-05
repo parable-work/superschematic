@@ -38,6 +38,53 @@ over an R2 binding.
 export { ErrorCode, HttpProblem, problemBody, problemResponse, statusText } from './problem.js';
 export type { HttpProblemOptions, ProblemBody } from './problem.js';
 export {
+  NoTenantError,
+  TenantContext,
+  checkTenantId,
+  createTestTenantContext,
+  currentTenant,
+  isSystemBypass,
+  isTenantContext,
+  normalizeTenantHost,
+  restoreWorkerTenantContext,
+  tenantMiddleware,
+  withSystemBypass,
+  withTenant,
+} from './tenancy.js';
+export type { TenantMiddlewareOptions, TenantResolvedFrom } from './tenancy.js';
+export {
+  CONFORMANCE_ENV_VAR,
+  CONFORMANCE_SCHEMA_VERSION,
+  FileConformanceSink,
+  MemoryConformanceSink,
+  armSeam,
+  conformanceMiddleware,
+  conformanceSinkFromEnv,
+  currentConformance,
+  defaultCodeForStatus,
+  hashConformanceLabel,
+  isSanitizedErrorCode,
+  recordConformanceAction,
+  recordConformanceError,
+  setConformanceActor,
+  setConformanceAuthVerdict,
+  setConformanceRoute,
+  setConformanceTenant,
+  withConformanceContext,
+} from './conformance.js';
+export type {
+  ConformanceAbstractState,
+  ConformanceAction,
+  ConformanceActorKind,
+  ConformanceAuthVerdict,
+  ConformanceRequestState,
+  ConformanceRowLabel,
+  ConformanceSink,
+  ConformanceTraceStep,
+  ConformanceVerdict,
+  SeamGuard,
+} from './conformance.js';
+export {
   badRequest,
   conflict,
   forbidden,
@@ -79,6 +126,7 @@ export {
   checkMessage,
   checkTtl,
   disabledMemoryStore,
+  formatMemoryStoreKey,
   integerPart,
   jsonCodec,
   memoryStoreName,
@@ -87,6 +135,7 @@ export {
   signal,
   signalChannel,
   signalCodec,
+  tenantMemoryStore,
 } from './memorystore.js';
 export type {
   ChannelSubscribeOptions,
@@ -396,6 +445,8 @@ export {
   checkSignedUrlOptions,
   contentBucket,
   contentObjectName,
+  inMemoryBucket,
+  tenantBucket,
 } from './bucket.js';
 // A stream's SHA-256 as it is read, which an attachment's upload is
 // checked against (D154): workerd's native digest on Workers.

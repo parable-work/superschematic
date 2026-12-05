@@ -28,6 +28,7 @@ type ScaffoldNamespaceOutput struct {
 	Namespace      NamespaceInfo
 	FactoryName    string
 	Endpoints      []ScaffoldEndpointEntry
+	HasTenancy     bool
 }
 
 // ScaffoldEndpointEntry pairs an endpoint with its generated scaffold file stem
@@ -47,6 +48,7 @@ type ScaffoldEndpointOutput struct {
 	Endpoint       EndpointInfo
 	FunctionName   string
 	AllowsService  bool
+	HasTenancy     bool
 }
 
 // WriteScaffolds writes per-route TypeScript implementation scaffold files into
@@ -85,6 +87,7 @@ func WriteScaffolds(output *APIOutput, scaffoldsDir string) (*codegen.ScaffoldRe
 			Namespace:      ns,
 			FactoryName:    "create" + codegen.ToPascalCase(ns.Name) + "Implementation",
 			Endpoints:      entries,
+			HasTenancy:     output.HasTenancy,
 		}
 		namespaces = append(namespaces, ns.Name)
 		nsByName[ns.Name] = nsOut
@@ -123,6 +126,7 @@ func WriteScaffolds(output *APIOutput, scaffoldsDir string) (*codegen.ScaffoldRe
 				Endpoint:       ep,
 				FunctionName:   scaffoldFunctionName(ep.Name),
 				AllowsService:  ep.ServiceCallers != nil && ep.ServiceCallers.Mode == ir.ServiceCallersAllow,
+				HasTenancy:     output.HasTenancy,
 			}
 		},
 		EndpointFileName: func(ep EndpointInfo) string {

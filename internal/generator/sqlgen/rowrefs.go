@@ -61,6 +61,9 @@ type ReferencesClear struct {
 	// Holders are the references sub-tables that may hold a reference to
 	// the table's rows, by table.
 	Holders []ReferencesHolder
+
+	// TenantScoped records whether the deleted target table carries tenant_id (#923).
+	TenantScoped bool
 }
 
 // ReferencesHolder is one references sub-table a target's delete clears,
@@ -76,6 +79,11 @@ type ReferencesHolder struct {
 	// declaration that names none.
 	Queue   string
 	Columns []string
+
+	// TenantScoped and QueueTenantScoped record whether the sub-table and
+	// cleared queue carry tenant_id (#923).
+	TenantScoped      bool
+	QueueTenantScoped bool
 }
 
 // AttachmentsRelease is the release trigger of one attachments sub-table.
@@ -93,6 +101,11 @@ type AttachmentsRelease struct {
 	// columns, quoted, in ir.AttachmentsReleasedFields' order.
 	Queue   string
 	Columns []string
+
+	// TenantScoped and QueueTenantScoped record whether the attachments
+	// sub-table and released queue carry tenant_id (#923).
+	TenantScoped      bool
+	QueueTenantScoped bool
 }
 
 // buildRowFeatures builds the triggers of the schema's @references and
@@ -117,10 +130,10 @@ func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 		}
 		return "", fmt.Errorf("sqlgen: table %s has no column of field %s", table.Name, field)
 	}
-	queueOf := func(name string, fields []string) (string, []string, error) {
+	queueOf := func(name string, fields []string) (string, []string, bool, error) {
 		td := schema.Types[name]
 		if td == nil || td.Queue == nil {
-			return "", nil, fmt.Errorf("sqlgen: %s is no queue of %s", name, schema.Name)
+			return "", nil, false, fmt.Errorf("sqlgen: %s is no queue of %s", name, schema.Name)
 		}
 		var columns []string
 		for _, field := range fields {
@@ -131,11 +144,11 @@ func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 				}
 			}
 			if fd == nil {
-				return "", nil, fmt.Errorf("sqlgen: queue %s has no field %s", name, field)
+				return "", nil, false, fmt.Errorf("sqlgen: queue %s has no field %s", name, field)
 			}
 			columns = append(columns, sqlutil.QuoteIdentifier(sqlutil.ColumnName(fd)))
 		}
-		return sqlutil.QuoteIdentifier(QueueTableName(td)), columns, nil
+		return sqlutil.QuoteIdentifier(QueueTableName(td)), columns, td.TenantScoped && schema.TenantTable() != nil, nil
 	}
 
 	// The targets each holder may point at: the tables it lists, or every
@@ -149,6 +162,7 @@ func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 			return nil, nil, fmt.Errorf("sqlgen: @references on %s: its sub-table %s has no table", holder.Name, sub)
 		}
 		h.QuotedTable = subTable.QuotedName
+		h.TenantScoped = subTable.TenantScoped
 		var err error
 		for _, c := range []struct {
 			field string
@@ -164,7 +178,7 @@ func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 			}
 		}
 		if cleared := holder.RowReferences.Cleared; cleared != "" {
-			if h.Queue, h.Columns, err = queueOf(cleared, ir.RowReferencesClearedFields); err != nil {
+			if h.Queue, h.Columns, h.QueueTenantScoped, err = queueOf(cleared, ir.RowReferencesClearedFields); err != nil {
 				return nil, nil, err
 			}
 		}
@@ -196,6 +210,7 @@ func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 			FunctionName: table.Name + referencesClearSuffix,
 			TriggerName:  "trg_" + table.Name + referencesClearSuffix,
 			Holders:      holders,
+			TenantScoped: table.TenantScoped,
 		}
 		if len(c.TriggerName) > sqlutil.PostgresIdentifierLimit {
 			return nil, nil, fmt.Errorf("sqlgen: a reference may point at %s, and the trigger that clears its references is %s, %d bytes, over PostgreSQL's %d-byte limit; give the table a shorter name (D154)",
@@ -218,6 +233,7 @@ func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 			QuotedTable:  table.QuotedName,
 			FunctionName: table.Name + attachmentsReleaseSuffix,
 			TriggerName:  "trg_" + table.Name + attachmentsReleaseSuffix,
+			TenantScoped: table.TenantScoped,
 		}
 		var err error
 		if r.ObjectKey, err = column(sub, ir.AttObjectKeyField); err != nil {
@@ -226,7 +242,7 @@ func buildRowFeatures(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 		if r.ContentHash, err = column(sub, ir.AttContentHashField); err != nil {
 			return nil, nil, err
 		}
-		if r.Queue, r.Columns, err = queueOf(holder.Attachments.Released, ir.AttachmentsReleasedFields); err != nil {
+		if r.Queue, r.Columns, r.QueueTenantScoped, err = queueOf(holder.Attachments.Released, ir.AttachmentsReleasedFields); err != nil {
 			return nil, nil, err
 		}
 		if len(r.TriggerName) > sqlutil.PostgresIdentifierLimit {
@@ -268,8 +284,19 @@ func (c ReferencesClear) FunctionSQL() string {
 	fmt.Fprintf(&b, "BEGIN\n  -- The references to the rows of %s a statement deleted (D154),\n  -- cleared, and the row that held each told on its cleared queue.\n", c.Origin)
 	for _, h := range c.Holders {
 		where := fmt.Sprintf("r.%s = %s AND r.%s = o.%s::text", h.TargetTable, sqlutil.QuoteLiteral(c.Origin), h.TargetKey, c.Key)
+		if c.TenantScoped && h.TenantScoped {
+			where = fmt.Sprintf("r.%s = o.%s AND %s", tenantIDQuoted, tenantIDQuoted, where)
+		}
 		if h.Queue == "" {
 			fmt.Fprintf(&b, "  DELETE FROM %s AS r USING old_rows AS o WHERE %s;\n", h.QuotedTable, where)
+			continue
+		}
+		if h.TenantScoped && h.QueueTenantScoped {
+			cols := append([]string{tenantIDQuoted}, h.Columns...)
+			fmt.Fprintf(&b, "  WITH cleared AS (\n    DELETE FROM %s AS r USING old_rows AS o WHERE %s\n    RETURNING r.%s AS tenant_id, r.%s::text AS holder_key, r.%s AS target_table, r.%s AS target_key, r.%s AS reference_role\n  )\n",
+				h.QuotedTable, where, tenantIDQuoted, h.RowColumn, h.TargetTable, h.TargetKey, h.Role)
+			fmt.Fprintf(&b, "  INSERT INTO %s (%s)\n  SELECT tenant_id, %s, holder_key, target_table, target_key, reference_role FROM cleared;\n",
+				h.Queue, strings.Join(cols, ", "), sqlutil.QuoteLiteral(h.Type))
 			continue
 		}
 		fmt.Fprintf(&b, "  WITH cleared AS (\n    DELETE FROM %s AS r USING old_rows AS o WHERE %s\n    RETURNING r.%s::text AS holder_key, r.%s AS target_table, r.%s AS target_key, r.%s AS reference_role\n  )\n",
@@ -294,8 +321,14 @@ func (r AttachmentsRelease) Trigger() Trigger {
 func (r AttachmentsRelease) FunctionSQL() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "BEGIN\n  -- The objects the files of %s a statement deleted named (D154),\n  -- each released once: its worker deletes it once no file names it.\n", r.Origin)
-	fmt.Fprintf(&b, "  INSERT INTO %s (%s)\n  SELECT DISTINCT ON (o.%s) o.%s, o.%s, 'detached' FROM old_rows AS o;\n",
-		r.Queue, strings.Join(r.Columns, ", "), r.ObjectKey, r.ObjectKey, r.ContentHash)
+	if r.TenantScoped && r.QueueTenantScoped {
+		cols := append([]string{tenantIDQuoted}, r.Columns...)
+		fmt.Fprintf(&b, "  INSERT INTO %s (%s)\n  SELECT DISTINCT ON (o.%s, o.%s) o.%s, o.%s, o.%s, 'detached' FROM old_rows AS o;\n",
+			r.Queue, strings.Join(cols, ", "), tenantIDQuoted, r.ObjectKey, tenantIDQuoted, r.ObjectKey, r.ContentHash)
+	} else {
+		fmt.Fprintf(&b, "  INSERT INTO %s (%s)\n  SELECT DISTINCT ON (o.%s) o.%s, o.%s, 'detached' FROM old_rows AS o;\n",
+			r.Queue, strings.Join(r.Columns, ", "), r.ObjectKey, r.ObjectKey, r.ContentHash)
+	}
 	b.WriteString("  RETURN NULL;\nEND;\n")
 	body := b.String()
 	tag := dollarQuote(body)

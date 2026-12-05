@@ -5,7 +5,7 @@
 # maintainer lines in the contributor docs; when it carries an identifier
 # or id shape from the source tree's planning, names one of the source
 # tree's schema kinds or carries a field directive D18 moved out of the core
-# IR; or when core source uses tenancy vocabulary.
+# IR.
 # Everything else is a leftover from the source tree.
 #
 # The search runs with ripgrep when it is installed and with git grep
@@ -205,15 +205,4 @@ if [ -n "$fielddirectives" ]; then
   exit 1
 fi
 
-# The generic core models scope, not tenancy. Fixture schemas under testdata
-# and the tests that read them may keep a Tenant table; generator, runtime and
-# CLI source may not.
-tenancy="$(scan -i 'tenant' cli internal loader registry runtime schemadeps \
-  -- '**/testdata/**' '*_test.go' '**/test/**' '**/tests/**' node_modules target '*.lock')"
-
-if [ -n "$tenancy" ]; then
-  echo "scrub: tenancy vocabulary in core source:" >&2
-  echo "$tenancy" >&2
-  exit 1
-fi
 echo "scrub: clean ($engine)"

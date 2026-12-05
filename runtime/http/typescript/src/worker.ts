@@ -1,4 +1,5 @@
 import type { Logger } from './logger.js';
+import { restoreWorkerTenantContext, withTenant } from './tenancy.js';
 
 /*
 The claim loop of a stack's TypeScript worker (D53, section 8.8 of
@@ -178,13 +179,15 @@ export function setWorkerMetricsRecorder(recorder: WorkerMetricsRecorder | undef
   workerMetricsRecorder = recorder;
 }
 
-/** A message a worker claimed: its ID, the claim's token, the attempt this is, from 1, optional traceparent, and the handler of it. */
+/** A message a worker claimed: its ID, the claim's token, the attempt this is, from 1, optional traceparent, optional tenantId, and the handler of it. */
 export interface WorkerMessage {
   readonly id: string;
   readonly token: string;
   readonly attempt: number;
   /** Optional W3C traceparent captured when the message was enqueued. */
   readonly traceparent?: string;
+  /** Optional tenantId captured when a tenant-scoped message was enqueued (#923). */
+  readonly tenantId?: string;
   /** Runs the worker's handler on the message; signal aborts when the worker stops and its grace is over. */
   handle(signal: AbortSignal): Promise<void>;
 }
@@ -524,7 +527,11 @@ async function runQueue(queue: WorkerQueue, options: WorkerOptions, quiet: Quiet
       let error: unknown;
       let failed = false;
       try {
-        await message.handle(handlers.signal);
+        if (message.tenantId !== undefined && message.tenantId !== '') {
+          await withTenant(restoreWorkerTenantContext(message.tenantId), () => message.handle(handlers.signal));
+        } else {
+          await message.handle(handlers.signal);
+        }
       } catch (err) {
         failed = true;
         error = err;

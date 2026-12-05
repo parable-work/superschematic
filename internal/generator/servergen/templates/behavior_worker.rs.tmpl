@@ -153,7 +153,7 @@ async fn run() -> Result<(), Failure> {
 {{- if and .Events $w.Behavior.Notifies }}
     let notifier = {{ if $w.Behavior.NeedsWorkers }}{{ $api.Wiring.Wired }}.notifier.clone(){{ else }}{{ $api.Deps }}.notifier{{ end }};
 {{- end }}
-    let {{ $w.HandlerVar . }} = move |claimed| {
+    let {{ $w.HandlerVar . }} = move |claimed{{ if $w.QueueTenantScoped . }}: Claimed<{{ $w.API }}::database_types::{{ .Queue }}>{{ end }}| {
         let pool = pool.clone();
 {{ $w.BehaviorHandlerBlock . }}
     };

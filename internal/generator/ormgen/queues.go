@@ -56,6 +56,31 @@ type Queue struct {
 	SQLiteFields      []SQLiteQueueField
 	SQLiteStatements  *sqlutil.QueueStatements
 	SQLiteUnsupported string
+
+	// TenantScoped reports whether this queue carries a tenant_id column
+	// (#923): Enqueue requires a tenant in ctx and stamps tenant_id, and
+	// Claim returns tenant_id on <Queue>Claim.
+	TenantScoped bool
+}
+
+// HasTenantQueues reports whether any generated queue is tenant-scoped (#923).
+func (o *ORMOutput) HasTenantQueues() bool {
+	for _, q := range o.Queues {
+		if q.TenantScoped {
+			return true
+		}
+	}
+	return false
+}
+
+// HasTenantSQLiteQueues reports whether any generated SQLite queue is tenant-scoped (#923).
+func (o *ORMOutput) HasTenantSQLiteQueues() bool {
+	for _, q := range o.SQLiteQueues() {
+		if q.TenantScoped {
+			return true
+		}
+	}
+	return false
 }
 
 // SQLiteQueueField is a field of a queue's message as the SQLite queue
@@ -102,6 +127,7 @@ func queuesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames, en
 			MaxBackoffSeconds: settings.MaxBackoffSeconds,
 			LeaseSeconds:      settings.LeaseSeconds,
 			RetainSeconds:     settings.RetainSeconds,
+			TenantScoped:      td.TenantScoped && schema.HasTenancy(),
 		}
 		for _, f := range td.Fields {
 			if f == nil {

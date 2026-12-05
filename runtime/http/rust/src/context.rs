@@ -1,3 +1,4 @@
+use crate::tenancy::TenantContext;
 use crate::{Principal, ServiceCaller};
 use http::Method;
 use std::collections::HashMap;
@@ -24,6 +25,9 @@ pub struct RequestContext {
     /// (D37). On an `@allowService` route that admitted it, no end user was
     /// authenticated and `principal` is `None`.
     pub service_caller: Option<ServiceCaller>,
+    /// The active tenant resolved by the tenant middleware for this request,
+    /// or `None` for non-tenant requests (#923).
+    pub tenant: Option<TenantContext>,
 }
 
 impl RequestContext {
@@ -36,7 +40,19 @@ impl RequestContext {
             headers: HashMap::new(),
             principal: None,
             service_caller: None,
+            tenant: None,
         }
+    }
+
+    /// Returns the resolved [`TenantContext`] for this request, if any.
+    pub fn tenant(&self) -> Option<&TenantContext> {
+        self.tenant.as_ref()
+    }
+
+    /// Attaches a resolved [`TenantContext`] to this request context.
+    pub fn with_tenant(mut self, tenant: TenantContext) -> Self {
+        self.tenant = Some(tenant);
+        self
     }
 
     /// Look up a header value by name. Header names are compared

@@ -101,6 +101,42 @@ async fn run() -> Result<(), Failure> {
 {{ rustLetChain "workers" (printf "%s::create_workers(%s)" $api.ImplAlias $api.Deps) "await" (printf "map_err(|err| format!(\"workers of %s: {err}\"))?" $api.Service) }}
     let concurrency = worker::concurrency_from_env(CONCURRENCY)?;
 {{ rustLetChain "definition" (printf "QueueDefinition::parse(%s)" .Worker.Descriptor) (printf "map_err(|err| format!(\"queue %s of %s: {err}\"))?" .Worker.Queue $db.Service) }}
+{{- if .Worker.TenantScoped }}
+    // Claim through SqliteQueue so claim.tenant_id is restored via
+    // TenantContext::restore_for_worker and scoped around each handler (#923).
+    let queue = SqliteQueue::<Message>::open({{ $db.Var }}.path(), definition)
+        .map_err(|err| format!("database {{ $db.Service }}: {err}"))?;
+    let handle = move |message: Message| {
+        let workers = Arc::clone(&workers);
+        async move {
+            let tenant = tenancy::current_tenant().ok_or_else(|| -> Failure {
+                "tenant-scoped worker message missing tenant_id".into()
+            })?;
+            tenancy::scope_tenant(tenant, workers.{{ .Worker.Method }}(message)).await
+        }
+    };
+{{ rustMacro "tracing::info" (printf "api = %s" (rustString $api.Service)) (printf "class = %s" (rustString .Worker.Name)) (printf "queue = %s" (rustString .Worker.Queue)) "concurrency" (rustString "worker started") }}
+    let drain = worker::drain_from_env()?;
+    let options = Options {
+        concurrency,
+        grace: GRACE,
+        idle: worker::DEFAULT_IDLE,
+        prune_every: worker::DEFAULT_PRUNE_EVERY,
+        drain,
+    };
+{{- if .Closes }}
+    let worked = worker::run_worker(queue, handle, options, shutdown).await;
+{{- if .MemoryStores }}
+    // Each memory store closes once the worker stops.
+{{- range .MemoryStores }}
+    {{ .Var }}.close().await;
+{{- end }}
+{{- end }}
+    worked?;
+{{- else }}
+    worker::run_worker(queue, handle, options, shutdown).await?;
+{{- end }}
+{{- else }}
     // The method's future is driven where the drain runs, on tokio's
     // blocking pool.
     let handle = move |message: Message| block_on(workers.{{ .Worker.Method }}(message));
@@ -131,6 +167,7 @@ async fn run() -> Result<(), Failure> {
     worked?;
 {{- else }}
     worker::run_drain(Arc::new(queue), connections, Some(wake), options, shutdown).await?;
+{{- end }}
 {{- end }}
     Ok(())
 }

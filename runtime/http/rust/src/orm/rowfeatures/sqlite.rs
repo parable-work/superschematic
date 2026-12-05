@@ -150,6 +150,18 @@ impl RowHost for SqliteHost<'_, '_> {
             .as_ref()
             .and_then(|a| a.subject.as_deref())
     }
+
+    fn tenant(&self) -> Option<&str> {
+        self.repositories
+            .session()
+            .tenant
+            .as_ref()
+            .map(crate::tenancy::TenantContext::tenant_id)
+    }
+
+    fn system_bypass(&self) -> bool {
+        self.repositories.session().system_bypass
+    }
 }
 
 /// Runs work whose statements run on a SQLite connection, which never

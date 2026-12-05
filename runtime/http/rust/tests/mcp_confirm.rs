@@ -1419,10 +1419,7 @@ fn a_tool_set_that_asks_with_no_confirmations_refuses_the_call_and_runs_nothing(
         (&json!(500), &json!("internal_error"))
     );
     assert_eq!(problem["requestId"], "req-1");
-    assert_eq!(
-        problem["detail"],
-        "rename_item runs only once the person confirms it, and this endpoint has no confirmation key"
-    );
+    assert_eq!(problem["detail"], "An unexpected error occurred");
     assert!(tools.runs().is_empty());
 }
 
