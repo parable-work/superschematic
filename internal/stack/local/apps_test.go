@@ -344,3 +344,71 @@ func TestAppProcessLanguages(t *testing.T) {
 		})
 	}
 }
+
+// TestAppReadinessPath: an app whose `@app` declares a readiness path
+// (#654) lowers to a process ready once a GET of that path answers 200, as
+// a server's is once its /readyz does, and not once its port accepts a
+// connection: the provisioner asks the path until the program says it is
+// ready, a 503 first, and never dials the port for readiness; stack run
+// asks the path again before it runs a job.
+func TestAppReadinessPath(t *testing.T) {
+	const path = "/stock/readyz"
+	services := appShop()
+	for i := range services {
+		if services[i].Name == stacktest.ShopOrders.Name {
+			services[i].Apps[0].Readiness = path
+		}
+	}
+	env := resolve(t, assemble(t), rustOrdersStack(), services, "Dev")
+	if got := env.Resources.Resource(backofficeApp + ".process").Properties["readiness"]; got != path {
+		t.Errorf("the app's process has readiness %v, want %s", got, path)
+	}
+	prog, err := local.ProgramOf(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range prog.Servers {
+		if s.Deployable == backofficeApp && s.Readiness != path {
+			t.Errorf("the program reads the app's readiness as %q, want %s", s.Readiness, path)
+		}
+	}
+
+	f := newFixtureWith(t, rustOrdersStack(), services, "Dev")
+	f.writeRustOrders(t)
+	f.writeCrate(t, backofficeApp, binCrate("rust-orders-stack-"+backofficeApp+"-app", backofficeApp))
+	f.runner.notReady = 1
+	f.runner.rules = append(f.runningContainers("postgres:16-alpine"),
+		rule{prefix: migrateStatus, stderr: "superschematic-migrate: service shop-db has no applied model"},
+		rule{prefix: "/bin/superschematic-migrate apply", out: "applied 2 steps\n"},
+	)
+	if err := f.applyAll(t); err != nil {
+		t.Fatalf("%v\n%s", err, f.out)
+	}
+	defer func() { _ = f.prov.Destroy(context.Background(), f.req) }()
+	port := local.ServerPort(f.senv(), *f.env.Deployable(backofficeApp))
+	url := local.ServerURL(port) + path
+	f.runner.mu.Lock()
+	probes, dials := f.runner.probes[url], slices.Clone(f.runner.dials)
+	f.runner.mu.Unlock()
+	if probes != 2 {
+		t.Errorf("the provisioner asked %s %d times, want twice: a 503, then a 200", url, probes)
+	}
+	if slices.Contains(dials, port) {
+		t.Errorf("the provisioner dialed the app's port %d, whose readiness is %s", port, path)
+	}
+	if want := backofficeApp + " is ready at " + local.ServerURL(port); !strings.Contains(f.out.String(), want) {
+		t.Errorf("output lacks %q:\n%s", want, f.out)
+	}
+
+	f.runner.exits = map[string][]error{shipOrders: {nil}}
+	run := &local.Provisioner{Runner: f.runner, Out: f.out, ReadyTimeout: time.Second, PollInterval: time.Millisecond}
+	if err := run.RunJob(context.Background(), f.req, shipOrders); err != nil {
+		t.Fatalf("RunJob with the app ready = %v\n%s", err, f.out)
+	}
+	f.runner.mu.Lock()
+	probes = f.runner.probes[url]
+	f.runner.mu.Unlock()
+	if probes != 3 {
+		t.Errorf("stack run asked %s %d times in all, want once more than the rollout's two", url, probes)
+	}
+}

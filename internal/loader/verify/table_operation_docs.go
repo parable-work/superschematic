@@ -117,7 +117,7 @@ func documentTableOperations(schema *ir.Schema, policy registry.ToolInvocationPo
 // @tableOperation, and its policy key and values must fit the registry's
 // ToolInvocationPolicy.
 func checkOperationSetMCP(set *ir.OperationSet, hasTableOp bool, policy registry.ToolInvocationPolicy, r *Result) {
-	if set.IsIdentityRoutes() || set.IsBehaviorOperations() || set.IsGraphOperations() || set.IsRowFeatureOperations() || set.IsTriageOperations() || set.IsAccessGrantsOperations() {
+	if set.IsIdentityRoutes() || set.IsBehaviorOperations() || set.IsGraphOperations() || set.IsRowFeatureOperations() || set.IsTriageOperations() || set.IsAccessGrantsOperations() || set.IsModerationOperations() {
 		r.errorf("", "%s: set-level @mcp applies only to an operation set of @tableOperation methods; generated operation sets configure MCP through their own decorator options", set.Name)
 		return
 	}

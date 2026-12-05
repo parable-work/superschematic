@@ -3,10 +3,12 @@ import { Hono } from 'hono';
 import { createLogger } from './logger';
 import { wakeRunId } from './queue-wake';
 import { loadBucket, loadDatabase, loadService } from './stackconfig';
-import { WORKER_SELF_WAKE_VARIABLE, type Firing } from './worker';
+import { WORKER_INSTANCES_VARIABLE, WORKER_SELF_WAKE_VARIABLE, type Firing } from './worker';
 import {
   WorkersBindingError,
   binding,
+  fanOutFiring,
+  fanOutRunId,
   loadSecrets,
   perIsolate,
   requestIP,
@@ -214,5 +216,59 @@ describe('scheduleSelfWake', () => {
 
     await scheduleSelfWake({ [WORKER_SELF_WAKE_VARIABLE]: 'WAKE_SELF', WAKE_SELF: relay('network down') }, firing, 900_000, logger);
     expect(lines.at(-1)?.msg).toBe('self-wake failed: the fallback cron finds the message');
+  });
+});
+
+describe('fanOutFiring (#670)', () => {
+  function relay(fail?: (id: string) => string | undefined) {
+    const runs: { id: string; dueAt: number }[] = [];
+    return {
+      runs,
+      create: async (options: { id: string; params: { dueAt: number } }) => {
+        const failWith = fail?.(options.id);
+        if (failWith) throw new Error(failWith);
+        runs.push({ id: options.id, dueAt: options.params.dueAt });
+        return {};
+      },
+    };
+  }
+
+  function makeLogger() {
+    const lines: Record<string, unknown>[] = [];
+    return { lines, logger: createLogger({}, { write: line => lines.push(JSON.parse(line)) }) };
+  }
+
+  const scheduledTime = Date.UTC(2026, 11, 5, 12, 34, 0);
+
+  test("starts one run of the worker's Workflow per instance past the firing's own, due at the firing", async () => {
+    const r = relay();
+    const e: WorkersEnv = { [WORKER_SELF_WAKE_VARIABLE]: 'WAKE_SELF', [WORKER_INSTANCES_VARIABLE]: '3', WAKE_SELF: r };
+    expect(await fanOutFiring(e, 3, scheduledTime)).toBe(2);
+    expect([...r.runs].sort((a, b) => a.id.localeCompare(b.id))).toEqual([
+      { id: fanOutRunId(scheduledTime, 1), dueAt: scheduledTime },
+      { id: fanOutRunId(scheduledTime, 2), dueAt: scheduledTime },
+    ]);
+    expect(fanOutRunId(scheduledTime, 1)).toBe(`firing-${scheduledTime / 1000}-1`);
+    expect(fanOutRunId(scheduledTime, 1)).not.toBe(wakeRunId(scheduledTime));
+  });
+
+  test('one instance starts nothing and needs no relay', async () => {
+    const { lines, logger } = makeLogger();
+    expect(await fanOutFiring({}, 1, scheduledTime, logger)).toBe(0);
+    expect(lines).toEqual([]);
+  });
+
+  test("a retried firing's existing runs are not counted or warned of, and other failures and a missing relay are warned of without throwing", async () => {
+    const { lines, logger } = makeLogger();
+    const retried = relay(id => (id.endsWith('-1') ? 'instance.already_exists' : undefined));
+    expect(await fanOutFiring({ [WORKER_SELF_WAKE_VARIABLE]: 'WAKE_SELF', WAKE_SELF: retried }, 3, scheduledTime, logger)).toBe(1);
+    expect(lines).toEqual([]);
+
+    const down = relay(() => 'network down');
+    expect(await fanOutFiring({ [WORKER_SELF_WAKE_VARIABLE]: 'WAKE_SELF', WAKE_SELF: down }, 2, scheduledTime, logger)).toBe(0);
+    expect(lines.at(-1)?.msg).toBe('fan-out run failed: this firing runs one claim loop fewer');
+
+    expect(await fanOutFiring({ [WORKER_SELF_WAKE_VARIABLE]: 'WAKE_SELF' }, 2, scheduledTime, logger)).toBe(0);
+    expect(lines.at(-1)?.msg).toBe('fan-out skipped: the drainer holds no self-wake binding, so this firing runs one claim loop');
   });
 });

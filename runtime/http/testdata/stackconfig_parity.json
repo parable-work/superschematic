@@ -391,6 +391,222 @@
       "refusals": null
     },
     {
+      "name": "service: key slots sign with b's key when b rotates later",
+      "reader": "service",
+      "field": "SHOP_API_SERVICE",
+      "value": {
+        "credential": {
+          "audience": "shop-api",
+          "issuer": "Orders",
+          "slots": {
+            "a": {
+              "key": "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"orders-key\",\"x\":\"6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw\",\"d\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\"}",
+              "rotates": "2027-06-03T12:00:00Z"
+            },
+            "b": {
+              "key": "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\n-----END PRIVATE KEY-----\n",
+              "rotates": "2027-09-01T12:00:00Z"
+            }
+          },
+          "source": "signed-token"
+        },
+        "url": "https://shop-api.acme.dev"
+      },
+      "variables": {
+        "SHOP_API_SERVICE_CREDENTIAL_AUDIENCE": "shop-api",
+        "SHOP_API_SERVICE_CREDENTIAL_ISSUER": "Orders",
+        "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY": "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"orders-key\",\"x\":\"6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw\",\"d\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\"}",
+        "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_ROTATES": "2027-06-03T12:00:00Z",
+        "SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY": "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\n-----END PRIVATE KEY-----\n",
+        "SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_ROTATES": "2027-09-01T12:00:00Z",
+        "SHOP_API_SERVICE_CREDENTIAL_SOURCE": "signed-token",
+        "SHOP_API_SERVICE_URL": "https://shop-api.acme.dev"
+      },
+      "want": {
+        "credential": {
+          "audience": "shop-api",
+          "issuer": "Orders",
+          "key": "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\n-----END PRIVATE KEY-----\n",
+          "source": "signed-token"
+        },
+        "url": "https://shop-api.acme.dev"
+      },
+      "refusals": null
+    },
+    {
+      "name": "service: key slots sign with a's key when a rotates later",
+      "reader": "service",
+      "field": "SHOP_API_SERVICE",
+      "value": {
+        "credential": {
+          "audience": "shop-api",
+          "issuer": "Orders",
+          "slots": {
+            "a": {
+              "key": "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"orders-key\",\"x\":\"6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw\",\"d\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\"}",
+              "rotates": "2027-11-30T12:00:00Z"
+            },
+            "b": {
+              "key": "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\n-----END PRIVATE KEY-----\n",
+              "rotates": "2027-09-01T12:00:00Z"
+            }
+          },
+          "source": "signed-token"
+        },
+        "url": "https://shop-api.acme.dev"
+      },
+      "variables": {
+        "SHOP_API_SERVICE_CREDENTIAL_AUDIENCE": "shop-api",
+        "SHOP_API_SERVICE_CREDENTIAL_ISSUER": "Orders",
+        "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY": "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"orders-key\",\"x\":\"6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw\",\"d\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\"}",
+        "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_ROTATES": "2027-11-30T12:00:00Z",
+        "SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY": "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\n-----END PRIVATE KEY-----\n",
+        "SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_ROTATES": "2027-09-01T12:00:00Z",
+        "SHOP_API_SERVICE_CREDENTIAL_SOURCE": "signed-token",
+        "SHOP_API_SERVICE_URL": "https://shop-api.acme.dev"
+      },
+      "want": {
+        "credential": {
+          "audience": "shop-api",
+          "issuer": "Orders",
+          "key": "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"orders-key\",\"x\":\"6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw\",\"d\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\"}",
+          "source": "signed-token"
+        },
+        "url": "https://shop-api.acme.dev"
+      },
+      "refusals": null
+    },
+    {
+      "name": "service: key slots that rotate at once sign with a's key",
+      "reader": "service",
+      "field": "SHOP_API_SERVICE",
+      "value": {
+        "credential": {
+          "audience": "shop-api",
+          "issuer": "Orders",
+          "slots": {
+            "a": {
+              "key": "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"orders-key\",\"x\":\"6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw\",\"d\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\"}",
+              "rotates": "2027-09-01T12:00:00Z"
+            },
+            "b": {
+              "key": "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\n-----END PRIVATE KEY-----\n",
+              "rotates": "2027-09-01T12:00:00Z"
+            }
+          },
+          "source": "signed-token"
+        },
+        "url": "https://shop-api.acme.dev"
+      },
+      "variables": {
+        "SHOP_API_SERVICE_CREDENTIAL_AUDIENCE": "shop-api",
+        "SHOP_API_SERVICE_CREDENTIAL_ISSUER": "Orders",
+        "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY": "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"orders-key\",\"x\":\"6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw\",\"d\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\"}",
+        "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_ROTATES": "2027-09-01T12:00:00Z",
+        "SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY": "-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\n-----END PRIVATE KEY-----\n",
+        "SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_ROTATES": "2027-09-01T12:00:00Z",
+        "SHOP_API_SERVICE_CREDENTIAL_SOURCE": "signed-token",
+        "SHOP_API_SERVICE_URL": "https://shop-api.acme.dev"
+      },
+      "want": {
+        "credential": {
+          "audience": "shop-api",
+          "issuer": "Orders",
+          "key": "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"orders-key\",\"x\":\"6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw\",\"d\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\"}",
+          "source": "signed-token"
+        },
+        "url": "https://shop-api.acme.dev"
+      },
+      "refusals": null
+    },
+    {
+      "name": "service: key slots beside a key, one unset and one time not in UTC",
+      "reader": "service",
+      "field": "SHOP_API_SERVICE",
+      "value": {
+        "credential": {
+          "audience": "shop-api",
+          "issuer": "Orders",
+          "key": "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"orders-key\",\"x\":\"6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw\",\"d\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\"}",
+          "slots": {
+            "a": {
+              "key": "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"orders-key\",\"x\":\"6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw\",\"d\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\"}",
+              "rotates": "2027-06-03T14:00:00+02:00"
+            },
+            "b": {
+              "rotates": "2027-09-01T12:00:00Z"
+            }
+          },
+          "source": "signed-token"
+        },
+        "url": "https://shop-api.acme.dev"
+      },
+      "variables": {
+        "SHOP_API_SERVICE_CREDENTIAL_AUDIENCE": "shop-api",
+        "SHOP_API_SERVICE_CREDENTIAL_ISSUER": "Orders",
+        "SHOP_API_SERVICE_CREDENTIAL_KEY": "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"orders-key\",\"x\":\"6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw\",\"d\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\"}",
+        "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY": "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"orders-key\",\"x\":\"6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw\",\"d\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\"}",
+        "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_ROTATES": "2027-06-03T14:00:00+02:00",
+        "SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_ROTATES": "2027-09-01T12:00:00Z",
+        "SHOP_API_SERVICE_CREDENTIAL_SOURCE": "signed-token",
+        "SHOP_API_SERVICE_URL": "https://shop-api.acme.dev"
+      },
+      "want": null,
+      "refusals": [
+        "environment variable SHOP_API_SERVICE_CREDENTIAL_KEY is set beside SHOP_API_SERVICE_CREDENTIAL_SLOTS_; a signed-token credential reads one key or two slots",
+        "environment variable SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_ROTATES is \"2027-06-03T14:00:00+02:00\"; want an RFC 3339 time in UTC and whole seconds, such as 2027-06-03T12:00:00Z",
+        "required environment variable SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY is not set: a signed-token credential with slots reads it"
+      ]
+    },
+    {
+      "name": "service: key slots on a token-file credential",
+      "reader": "service",
+      "field": "SHOP_API_SERVICE",
+      "value": {
+        "credential": {
+          "slots": {
+            "a": {
+              "key": "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"orders-key\",\"x\":\"6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw\",\"d\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\"}",
+              "rotates": "2027-06-03T12:00:00Z"
+            }
+          },
+          "source": "token-file",
+          "tokenFile": "/var/run/token"
+        },
+        "url": "http://127.0.0.1:8081"
+      },
+      "variables": {
+        "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY": "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"orders-key\",\"x\":\"6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw\",\"d\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\"}",
+        "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_ROTATES": "2027-06-03T12:00:00Z",
+        "SHOP_API_SERVICE_CREDENTIAL_SOURCE": "token-file",
+        "SHOP_API_SERVICE_CREDENTIAL_TOKEN_FILE": "/var/run/token",
+        "SHOP_API_SERVICE_URL": "http://127.0.0.1:8081"
+      },
+      "want": null,
+      "refusals": [
+        "environment variable SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY is set, which a token-file credential does not read",
+        "environment variable SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_ROTATES is set, which a token-file credential does not read"
+      ]
+    },
+    {
+      "name": "service: a key slot without a source",
+      "reader": "service",
+      "field": "SHOP_API_SERVICE",
+      "value": {
+        "url": "http://127.0.0.1:8081"
+      },
+      "variables": {
+        "SHOP_API_SERVICE_URL": "http://127.0.0.1:8081"
+      },
+      "edits": {
+        "SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY": "{\"kty\":\"OKP\",\"crv\":\"Ed25519\",\"kid\":\"orders-key\",\"x\":\"6kpsY-KcUgq-9VB7Ey7F-ZVHdq6-vnuSQh7qaRRG0iw\",\"d\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\"}"
+      },
+      "want": null,
+      "refusals": [
+        "environment variable SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY is set and SHOP_API_SERVICE_CREDENTIAL_SOURCE is not"
+      ]
+    },
+    {
       "name": "service: a service binding with a signed token",
       "reader": "service",
       "field": "SHOP_API_SERVICE",

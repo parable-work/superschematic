@@ -713,7 +713,7 @@ func TestGenerateReferencedByAndAuditTimestampFilters(t *testing.T) {
 		// createdAt/updatedAt are filterable; the rest of the audit set is not.
 		"CreatedAt *DateTimeFilter",
 		"UpdatedAt *DateTimeFilter",
-		"conditions = append(conditions, fmt.Sprintf(`tenant.updated_at < $%d`, paramNum))",
+		"conditions = appendFilterValue(conditions, args, &paramNum, `tenant.updated_at < $%d`, f.UpdatedAt.Lt)",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("query.go missing %q", want)

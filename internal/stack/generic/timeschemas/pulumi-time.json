@@ -1,0 +1,20 @@
+{
+  "package": "time",
+  "version": "0.1.1",
+  "repository": "pulumiverse/pulumi-time",
+  "sources": [
+    {
+      "name": "schema.json",
+      "url": "https://raw.githubusercontent.com/pulumiverse/pulumi-time/v0.1.1/provider/cmd/pulumi-resource-time/schema.json",
+      "sha256": "f6561e6feb1d05b52b97c08cd71ad6fc2c921d0623d8d588017301736b737928"
+    },
+    {
+      "name": "bridge-metadata.json",
+      "url": "https://raw.githubusercontent.com/pulumiverse/pulumi-time/v0.1.1/provider/cmd/pulumi-resource-time/bridge-metadata.json",
+      "sha256": "63ae877de2794ec50cc59d4a2bd14ebdd0ad5fd7570b8971f99eff906b7b7440"
+    }
+  ],
+  "types": [
+    "time:index/rotating:Rotating"
+  ]
+}

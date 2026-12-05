@@ -9,10 +9,11 @@
 //      swaps a node: module named alone for an empty one), into
 //      test/workerd/out/<fixture>/, beside superscalar's module and the
 //      fixture's .js files;
-//   2. writes its config.capnp there, with a fresh Ed25519 key pair for the
-//      edge in place of $CALLER_KEY_PEM (its PKCS#8 PEM) and
-//      $CALLER_PUBLIC_PEM (its SubjectPublicKeyInfo PEM), as the generic
-//      connector's key node gives them (D63);
+//   2. writes its config.capnp there, with a fresh Ed25519 key pair for
+//      each of the edge's two key slots in place of $CALLER_KEY_PEM (its
+//      PKCS#8 PEM) and $CALLER_PUBLIC_PEM (its SubjectPublicKeyInfo PEM),
+//      and of $CALLER_KEY_B_PEM and $CALLER_PUBLIC_B_PEM, as the generic
+//      connector's key nodes give them (D63, section 9.2);
 //   3. runs `workerd test` on it, which runs each Worker's test handler.
 // A fixture with an expected-failure.txt passes when workerd fails and
 // prints that text. The fixtures import the runtime's dist/, so run it
@@ -54,10 +55,14 @@ function capnpText(value) {
   return value.replace(/\\/gu, '\\\\').replace(/"/gu, '\\"').replace(/\n/gu, '\\n');
 }
 
-const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+// The edge's two rotating key slots (section 9.2), a's and b's.
+const slotA = generateKeyPairSync('ed25519');
+const slotB = generateKeyPairSync('ed25519');
 const placeholders = {
-  $CALLER_KEY_PEM: capnpText(privateKey.export({ type: 'pkcs8', format: 'pem' })),
-  $CALLER_PUBLIC_PEM: capnpText(publicKey.export({ type: 'spki', format: 'pem' })),
+  $CALLER_KEY_B_PEM: capnpText(slotB.privateKey.export({ type: 'pkcs8', format: 'pem' })),
+  $CALLER_PUBLIC_B_PEM: capnpText(slotB.publicKey.export({ type: 'spki', format: 'pem' })),
+  $CALLER_KEY_PEM: capnpText(slotA.privateKey.export({ type: 'pkcs8', format: 'pem' })),
+  $CALLER_PUBLIC_PEM: capnpText(slotA.publicKey.export({ type: 'spki', format: 'pem' })),
 };
 
 const superscalarWasm = join(root, 'node_modules', 'superscalar', 'dist', 'workerd', SUPERSCALAR_WASM);

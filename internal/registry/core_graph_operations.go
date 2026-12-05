@@ -45,6 +45,8 @@ func applyGraphOperations(args []any, set *ir.OperationSet) error {
 		return fmt.Errorf("@graphOperations contradicts @userAdministration on the same class: a class takes one of them")
 	case set.ErasureOperations != nil:
 		return fmt.Errorf("@graphOperations contradicts @erasureOperations on the same class: a class takes one of them")
+	case set.ModerationOperations != nil:
+		return fmt.Errorf("@graphOperations contradicts @moderationOperations on the same class: a class takes one of them")
 	}
 	if len(args) != 1 && len(args) != 2 {
 		return fmt.Errorf("@graphOperations takes the root of the version graph the set serves, imported from the API's database, and its options: @graphOperations(Recipe, { by: [\"createdBy\"] })")

@@ -44,6 +44,8 @@ func applyBehaviorOperations(args []any, set *ir.OperationSet, invocation ToolIn
 		return fmt.Errorf("@behaviorOperations contradicts @accessGrantsOperations on the same class: a class takes one of them")
 	case set.ErasureOperations != nil:
 		return fmt.Errorf("@behaviorOperations contradicts @erasureOperations on the same class: a class takes one of them")
+	case set.ModerationOperations != nil:
+		return fmt.Errorf("@behaviorOperations contradicts @moderationOperations on the same class: a class takes one of them")
 	}
 	if len(args) != 1 && len(args) != 2 {
 		return fmt.Errorf("@behaviorOperations takes the table whose behaviors' operations the set serves, imported from the API's database, and optional options: @behaviorOperations(Order, { mcp: { writeInvocationPolicy: \"ask\" } })")

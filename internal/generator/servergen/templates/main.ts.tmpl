@@ -311,6 +311,9 @@ async function main(): Promise<void> {
 {{- if .Teams }}
   // The caller's teams, read on every call, go on its principal (#735).
 {{- end }}
+{{- if .Moderation }}
+  // Active bans and timeouts are enforced at the identity seam (#931).
+{{- end }}
 {{- if .CallerKeys }}
   // A provider that calls the app with its key, its slot's CALLER_KEY,
   // runs as the provider with its role alone, before any other (#744).
@@ -331,6 +334,9 @@ async function main(): Promise<void> {
 {{- end }}
 {{- if .Teams }}
   // The caller's teams, read on every call, go on its principal (#735).
+{{- end }}
+{{- if .Moderation }}
+  // Active bans and timeouts are enforced at the identity seam (#931).
 {{- end }}
 {{- if .CallerKeys }}
   // A provider that calls the app with its key, its slot's CALLER_KEY,

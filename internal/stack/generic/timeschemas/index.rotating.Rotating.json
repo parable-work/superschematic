@@ -1,0 +1,43 @@
+{
+  "token": "time:index/rotating:Rotating",
+  "terraform": {
+    "type": "time_rotating",
+    "renames": {
+      "rotationDays": "rotation_days",
+      "rotationHours": "rotation_hours",
+      "rotationMinutes": "rotation_minutes",
+      "rotationMonths": "rotation_months",
+      "rotationRfc3339": "rotation_rfc3339",
+      "rotationYears": "rotation_years"
+    }
+  },
+  "inputProperties": {
+    "rfc3339": {
+      "type": "string"
+    },
+    "rotationDays": {
+      "type": "integer"
+    },
+    "rotationHours": {
+      "type": "integer"
+    },
+    "rotationMinutes": {
+      "type": "integer"
+    },
+    "rotationMonths": {
+      "type": "integer"
+    },
+    "rotationRfc3339": {
+      "type": "string"
+    },
+    "rotationYears": {
+      "type": "integer"
+    },
+    "triggers": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    }
+  }
+}

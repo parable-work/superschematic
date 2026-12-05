@@ -52,7 +52,7 @@ func TestDefinitionForComposesBehaviors(t *testing.T) {
 	}
 	compact, _ := json.Marshal(def)
 	for _, want := range []string{
-		`"name":{"enum":["Aliased","Approvals","Assignment","Blueprint","Budget","Calendar","Comments","Constants","Dependencies","Derived","Holds","Lease","Numbering","Payments","Pool","Presence","Provenance","Reactions","Reconcile","Recurrence","Retries","Revisions","Rollups","Schedules","Seats","StateRules","Stock","Timers","Workflow","acme.Flag","acme.Rating"],"type":"string"}`,
+		`"name":{"enum":["Aliased","Approvals","Assignment","Blueprint","Budget","Calendar","Comments","Constants","Dependencies","Derived","Holds","Lease","Moderation","Numbering","Payments","Pool","Presence","Provenance","Reactions","Reconcile","Recurrence","Retries","Revisions","Rollups","Schedules","Seats","StateRules","Stock","Timers","Workflow","acme.Flag","acme.Rating"],"type":"string"}`,
 		`{"if":{"properties":{"name":{"const":"acme.Flag"}}},"then":{"properties":{"config":{"additionalProperties":false,"type":"object"}}}}`,
 		`{"if":{"properties":{"name":{"const":"acme.Rating"}}},"then":{"properties":{"config":{"additionalProperties":false,"properties":{"maxStars":{"maximum":10,"minimum":3,"type":"integer"}},"required":["maxStars"],"type":"object"}},"required":["config"]}}`,
 	} {
@@ -125,8 +125,8 @@ func TestDecodeBehaviors(t *testing.T) {
 		behaviors string
 		want      string
 	}{
-		{reg, `[{"name": "acme.Ghost"}]`, `product.schema.json: behavior "acme.Ghost" on type "Product" is not a registered behavior (registered: Aliased, Approvals, Assignment, Blueprint, Budget, Calendar, Comments, Constants, Dependencies, Derived, Holds, Lease, Numbering, Payments, Pool, Presence, Provenance, Reactions, Reconcile, Recurrence, Retries, Revisions, Rollups, Schedules, Seats, StateRules, Stock, Timers, Workflow, acme.Flag, acme.Rating)`},
-		{core(), `[{"name": "acme.Flag"}]`, `product.schema.json: behavior "acme.Flag" on type "Product" is not a registered behavior (registered: Aliased, Approvals, Assignment, Blueprint, Budget, Calendar, Comments, Constants, Dependencies, Derived, Holds, Lease, Numbering, Payments, Pool, Presence, Provenance, Reactions, Reconcile, Recurrence, Retries, Revisions, Rollups, Schedules, Seats, StateRules, Stock, Timers, Workflow)`},
+		{reg, `[{"name": "acme.Ghost"}]`, `product.schema.json: behavior "acme.Ghost" on type "Product" is not a registered behavior (registered: Aliased, Approvals, Assignment, Blueprint, Budget, Calendar, Comments, Constants, Dependencies, Derived, Holds, Lease, Moderation, Numbering, Payments, Pool, Presence, Provenance, Reactions, Reconcile, Recurrence, Retries, Revisions, Rollups, Schedules, Seats, StateRules, Stock, Timers, Workflow, acme.Flag, acme.Rating)`},
+		{core(), `[{"name": "acme.Flag"}]`, `product.schema.json: behavior "acme.Flag" on type "Product" is not a registered behavior (registered: Aliased, Approvals, Assignment, Blueprint, Budget, Calendar, Comments, Constants, Dependencies, Derived, Holds, Lease, Moderation, Numbering, Payments, Pool, Presence, Provenance, Reactions, Reconcile, Recurrence, Retries, Revisions, Rollups, Schedules, Seats, StateRules, Stock, Timers, Workflow)`},
 		{reg, `[{"name": "acme.Rating", "config": {"maxStars": 12}}]`, `product.schema.json: type "Product": behavior acme.Rating config: `},
 		{reg, `[{"name": "acme.Rating"}]`, `product.schema.json: type "Product": behavior acme.Rating config: `},
 		{reg, `[{"name": "acme.Flag", "config": {"on": true}}]`, `product.schema.json: type "Product": behavior acme.Flag takes no config`},
