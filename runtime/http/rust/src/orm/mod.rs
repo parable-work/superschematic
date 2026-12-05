@@ -943,6 +943,9 @@ pub struct Column {
     pub interval: bool,
     /// The column, or each element, holds a boolean.
     pub boolean: bool,
+    /// The column, or each element, holds a BYTEA (BLOB on SQLite), canonical
+    /// standard base64 text in JSON.
+    pub binary: bool,
     /// The primary key.
     pub key: bool,
     /// A column the database fills unless a write sets it.
@@ -2130,6 +2133,7 @@ pub struct Marks {
     pub interval: bool,
     pub boolean: bool,
     pub numeric: bool,
+    pub binary: bool,
 }
 
 impl Marks {
@@ -2142,6 +2146,7 @@ impl Marks {
         interval: false,
         boolean: false,
         numeric: false,
+        binary: false,
     };
 
     /// A timestamp.
@@ -2159,6 +2164,7 @@ impl Marks {
             interval: column.interval,
             boolean: column.boolean,
             numeric: column.numeric,
+            binary: column.binary,
         }
     }
 }

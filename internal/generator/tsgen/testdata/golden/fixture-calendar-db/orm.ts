@@ -55,7 +55,7 @@ takes no preconditions.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { DateTimeFilter, JsonFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, TableOperations, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { DateTimeFilter, JsonFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, TableOperations, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -193,7 +193,7 @@ export type BookingRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   BookingPageKey,
   BookingRelations
->> & BookingUses;
+>> & OptimisticRepository<BookingRow, BookingUpdate, T.IdentityUUID> & BookingUses;
 
 /** The booking table, as the runtime reads and writes it. */
 export const bookingTable: TableDefinition = {
@@ -245,7 +245,11 @@ export const bookingTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM booking WHERE id = $1",
     deleteMany: "DELETE FROM booking%s",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM booking WHERE id = $1 AND _version = $2",
+    version: "SELECT _version FROM booking WHERE id = $1",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = booking.id", rows: "SELECT \"id\", \"title\", \"slot_start\", \"slot_end\", \"desk_id\", \"holds_state\", \"holds_total\", \"status\", \"status_entered_at\", \"_version\" FROM booking WHERE (id) IN (%s)" },
   },
@@ -438,7 +442,7 @@ export type DeskRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   DeskPageKey,
   DeskRelations
->> & DeskUses;
+>> & OptimisticRepository<DeskRow, DeskUpdate, T.IdentityUUID> & DeskUses;
 
 /** The desk table, as the runtime reads and writes it. */
 export const deskTable: TableDefinition = {
@@ -483,7 +487,11 @@ export const deskTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM desk WHERE id = $1",
     deleteMany: "DELETE FROM desk%s",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM desk WHERE id = $1 AND _version = $2",
+    version: "SELECT _version FROM desk WHERE id = $1",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = desk.id", rows: "SELECT \"id\", \"title\", \"_version\" FROM desk WHERE (id) IN (%s)" },
   },

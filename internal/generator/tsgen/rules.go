@@ -53,8 +53,9 @@ import (
 // first. TestRepositoryMembersAreTheRuntimes holds the list to orm.ts.
 var repositoryMembers = []string{
 	"getOne", "getManyByIds", "findOne", "findMany", "findPage",
-	"createOne", "createMany", "updateOne", "updateMany", "upsertOne", "upsertOneResult", "upsertMany",
-	"deleteOne", "deleteMany", "hardDeleteOne", "mergeInto", "nearest", "reencrypt",
+	"createOne", "createMany", "updateOne", "updateOneIfVersion", "updateMany", "upsertOne", "upsertOneResult", "upsertMany",
+	"deleteOne", "deleteOneIfVersion", "deleteMany", "hardDeleteOne", "mergeInto", "nearest", "reencrypt",
+	"getVersion", "getVersions", "listVersions", "getAsOf", "listAsOfBy", "pruneHistory",
 
 	"constructor", "encrypted", "behaviors", "createParams", "peers", "orm", "def", "runner", "acting", "keys", "rules", "behaviorCaller", "user",
 	"peer", "selects", "selection", "selectText", "strip", "related", "hydrate", "joinPairs", "clauses", "column",
@@ -79,6 +80,8 @@ var repositoryMembers = []string{
 	"readLiveRow", "splitListOps", "resolveListUpdateMiss", "coreListOps",
 	// Row-level multi-tenancy (#923).
 	"boundTenant", "tenantColumnRaw", "tenantColumnQuoted", "tenantColumnQualified",
+	// Version fences and @versioned history readers (#655, D106).
+	"assertExpectedVersion", "throwVersionOrNotFound", "requireHistory", "historyColumns", "decodeHistoryImage", "historyTimestamp", "historyLimitOffset", "parseHistoryRecordedAt",
 	"resolveTenantForReadOrModify", "requireTenantForInsert",
 	"tenantConditionSql", "tenantAndSql", "tenantQualifiedAndSql",
 	"withTenantTransaction", "keyRowsIncludesTenant",

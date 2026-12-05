@@ -83,6 +83,8 @@ export interface RowField {
   readonly interval?: boolean;
   /** The column, or each element, is a boolean. */
   readonly boolean?: boolean;
+  /** The column, or each element, is a BYTEA (BLOB on SQLite), canonical standard base64 text on the wire. */
+  readonly binary?: boolean;
 }
 
 /** What a value of a field is, for encodeParam: a RowField without its member and column. */
@@ -232,7 +234,51 @@ function decodeScalar(value: unknown, codec: ValueCodec): unknown {
   if (codec.localDateTime) return value instanceof Date ? localDateTimeOfDate(value) : localDateTimeText(String(value));
   if (codec.timestamp) return value instanceof Date ? value : timestampOf(String(value));
   if (codec.boolean) return value === 1 || value === '1' || value === 't' ? true : value === 0 || value === '0' || value === 'f' ? false : value;
+  if (codec.binary) return decodeBinary(value);
   return value;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]!);
+  return btoa(binary);
+}
+
+function base64ToBytes(text: string): Uint8Array {
+  const binary = atob(text);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+  return out;
+}
+
+function decodeBinary(value: unknown): string {
+  if (value instanceof Uint8Array) return bytesToBase64(value);
+  if (value instanceof ArrayBuffer) return bytesToBase64(new Uint8Array(value));
+  if (Array.isArray(value)) return bytesToBase64(Uint8Array.from(value as number[]));
+  if (typeof value === 'string') {
+    if (value.startsWith('\\x') || value.startsWith('\\X')) {
+      const hex = value.slice(2);
+      if (hex.length % 2 !== 0) throw new Error(`${JSON.stringify(value)} is no hex bytea`);
+      const bytes = new Uint8Array(hex.length / 2);
+      for (let i = 0; i < bytes.length; i++) {
+        const byte = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+        if (Number.isNaN(byte)) throw new Error(`${JSON.stringify(value)} is no hex bytea`);
+        bytes[i] = byte;
+      }
+      return bytesToBase64(bytes);
+    }
+    return bytesToBase64(base64ToBytes(value));
+  }
+  throw new Error(`${JSON.stringify(value)} is no binary value`);
+}
+
+function encodeBinary(value: unknown, asBase64Text: boolean): Uint8Array | string {
+  let bytes: Uint8Array;
+  if (value instanceof Uint8Array) bytes = value;
+  else if (value instanceof ArrayBuffer) bytes = new Uint8Array(value);
+  else if (typeof value === 'string') bytes = base64ToBytes(value);
+  else throw new Error(`${JSON.stringify(value)} is no binary value`);
+  return asBase64Text ? bytesToBase64(bytes) : bytes;
 }
 
 /**
@@ -393,17 +439,18 @@ export function encodeParam(value: unknown, codec: ValueCodec): unknown {
   }
   if (value === null) return null;
   if (codec.list) {
-    if (Array.isArray(value)) return value.map(element => (element === null || element === undefined ? null : encodeScalar(element, codec)));
+    if (Array.isArray(value)) return value.map(element => (element === null || element === undefined ? null : encodeScalar(element, codec, true)));
     if (codec.vector) throw new Error(`${JSON.stringify(value)} is no list`);
   }
-  return encodeScalar(value, codec);
+  return encodeScalar(value, codec, false);
 }
 
-function encodeScalar(value: unknown, codec: ValueCodec): unknown {
+function encodeScalar(value: unknown, codec: ValueCodec, inList: boolean): unknown {
   if (codec.vector) return vectorText(value);
   if (codec.point) return pointText(value);
   if (codec.interval) return intervalText(value);
   if (codec.uuid) return uuidToDb(value);
+  if (codec.binary) return encodeBinary(value, inList);
   if (codec.int64 && typeof value === 'bigint') {
     if (value > BigInt(Number.MAX_SAFE_INTEGER) || value < BigInt(Number.MIN_SAFE_INTEGER)) return value.toString();
     return Number(value);

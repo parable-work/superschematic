@@ -528,6 +528,7 @@ type ormColumn struct {
 	Point     bool            `json:"point,omitempty"`
 	Interval  bool            `json:"interval,omitempty"`
 	Boolean   bool            `json:"boolean,omitempty"`
+	Binary    bool            `json:"binary,omitempty"`
 	Key       bool            `json:"key,omitempty"`
 	Auto      bool            `json:"auto,omitempty"`
 	Required  bool            `json:"required,omitempty"`
@@ -1361,6 +1362,7 @@ func rustORMColumn(c sqlutil.ColumnModel, info *TypeInfo, uuidType string, keyTy
 		Point:     cl.Point,
 		Interval:  cl.Interval,
 		Boolean:   cl.BoolLike && !cl.JSON,
+		Binary:    cl.Binary || sqlutil.IsBinaryType(c.SQLType()),
 		Key:       c.Key,
 		// A field with a schema default is one the database fills too: its
 		// column carries the default, which an insert that leaves the

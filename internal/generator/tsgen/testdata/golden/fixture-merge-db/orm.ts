@@ -49,7 +49,7 @@ column or a sub-table row is never refused, and arms or clears no deadline.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { BoolFilter, DateTimeFilter, MergeableRepository, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, SoftDeleteRepository, StringFilter, TableDefinition, UseOperations, UuidFilter } from '@superschematic/http-runtime/postgres';
+import type { BoolFilter, DateTimeFilter, MergeableRepository, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, SoftDeleteRepository, StringFilter, TableDefinition, UseOperations, UuidFilter } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -372,7 +372,7 @@ export type CustomerRepository = Repository<
   T.IdentityUUID,
   CustomerPageKey,
   CustomerRelations
-> & MergeableRepository<T.IdentityUUID> & CustomerUses;
+> & MergeableRepository<T.IdentityUUID> & OptimisticRepository<CustomerRow, CustomerUpdate, T.IdentityUUID> & CustomerUses;
 
 /** The customer table, as the runtime reads and writes it. */
 export const customerTable: TableDefinition = {
@@ -419,7 +419,11 @@ export const customerTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM customer WHERE id = $1",
     deleteMany: "DELETE FROM customer%s",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM customer WHERE id = $1 AND _version = $2",
+    version: "SELECT _version FROM customer WHERE id = $1",
   },
+  hasVersion: true,
   merge: {
     lock: "SELECT (id = $1) FROM customer WHERE id IN ($1, $2) ORDER BY id FOR UPDATE",
     steps: [

@@ -236,8 +236,8 @@ func TestSQLiteTableRefusal(t *testing.T) {
 		t.Errorf("a table named insert is refused with %q", got)
 	}
 	table = &TableModel{Name: "blob", Quoted: "blob", Columns: []ColumnModel{{Name: "id"}, {Name: "body", Type: "BYTEA"}}}
-	if got := SQLiteTableRefusal(table); !strings.Contains(got, "its column body is a BYTEA column") {
-		t.Errorf("a column of bytes is refused with %q", got)
+	if got := SQLiteTableRefusal(table); got != "" {
+		t.Errorf("a column of bytes is refused with %q, want allowed", got)
 	}
 	// A name Postgres's quoting quotes is one SQLite reads too.
 	table = &TableModel{Name: "order", Quoted: `"order"`, Columns: []ColumnModel{{Name: "id"}, {Name: "index"}}}

@@ -145,7 +145,11 @@ export const ticketTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM ticket WHERE id = ?1",
     deleteMany: "DELETE FROM ticket%s",
+    versionFence: " AND _version = ?%d",
+    deleteIfVersion: "DELETE FROM ticket WHERE id = ?1 AND _version = ?2",
+    version: "SELECT _version FROM ticket WHERE id = ?1",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = ticket.id", rows: "SELECT \"id\", \"title\", \"_version\" FROM ticket WHERE (id) IN (VALUES %s)" },
   },

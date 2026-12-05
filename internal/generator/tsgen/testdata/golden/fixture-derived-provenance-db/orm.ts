@@ -55,7 +55,7 @@ takes no preconditions.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { BoolFilter, DateTimeFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, TableOperations, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { BoolFilter, DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, TableOperations, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -192,7 +192,7 @@ export type ArticleRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   ArticlePageKey,
   ArticleRelations
->> & ArticleUses;
+>> & OptimisticRepository<ArticleRow, ArticleUpdate, T.IdentityUUID> & ArticleUses;
 
 /** The article table, as the runtime reads and writes it. */
 export const articleTable: TableDefinition = {
@@ -241,7 +241,11 @@ export const articleTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM article WHERE id = $1",
     deleteMany: "DELETE FROM article%s",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM article WHERE id = $1 AND _version = $2",
+    version: "SELECT _version FROM article WHERE id = $1",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = article.id", rows: "SELECT \"id\", \"title\", \"body\", \"summary\", \"derived_has_stale\", \"derived_has_failed\", \"_version\" FROM article WHERE (id) IN (%s)" },
   },
@@ -433,7 +437,7 @@ export type TicketRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   TicketPageKey,
   TicketRelations
->> & TicketUses;
+>> & OptimisticRepository<TicketRow, TicketUpdate, T.IdentityUUID> & TicketUses;
 
 /** The ticket table, as the runtime reads and writes it. */
 export const ticketTable: TableDefinition = {
@@ -486,7 +490,11 @@ export const ticketTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM ticket WHERE id = $1",
     deleteMany: "DELETE FROM ticket%s",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM ticket WHERE id = $1 AND _version = $2",
+    version: "SELECT _version FROM ticket WHERE id = $1",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = ticket.id", rows: "SELECT \"id\", \"subject\", \"body\", \"category\", \"priority\", \"derived_has_stale\", \"derived_has_failed\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\" FROM ticket WHERE (id) IN (%s)" },
   },

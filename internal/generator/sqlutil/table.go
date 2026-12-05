@@ -239,6 +239,9 @@ type ColumnClass struct {
 	// Generic.Decimal whose text reads back canonical.
 	Vector  bool
 	Decimal bool
+	// Binary is a BYTEA column, or each element of a BYTEA[] column, which
+	// crosses the wire as standard base64 text and stores as BLOB on SQLite.
+	Binary bool
 	// AnyJSON is a scalar that holds any JSON value (Generic.JSON).
 	AnyJSON bool
 	// Enum and Union are an enum and a union type, local or imported.
@@ -282,6 +285,7 @@ func ClassifyColumn(f *ir.FieldDef, schema *ir.Schema, scalar ScalarClass, isSca
 		Interval:          stored && strings.EqualFold(scalar.SQLType, "INTERVAL"),
 		Vector:            stored && ref.Name == ir.VectorScalarName && f.ValidateDimensions != nil,
 		Decimal:           stored && strings.EqualFold(scalar.SQLType, "NUMERIC"),
+		Binary:            stored && strings.EqualFold(scalar.SQLType, "BYTEA"),
 		AnyJSON:           isScalar && traits.IsAnyJSON,
 		Enum:              isEnum,
 		Union:             isUnion,

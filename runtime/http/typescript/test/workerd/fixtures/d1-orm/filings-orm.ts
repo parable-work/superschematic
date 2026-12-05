@@ -152,7 +152,11 @@ export const filingTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM filing WHERE id = ?1",
     deleteMany: "DELETE FROM filing%s",
+    versionFence: " AND _version = ?%d",
+    deleteIfVersion: "DELETE FROM filing WHERE id = ?1 AND _version = ?2",
+    version: "SELECT _version FROM filing WHERE id = ?1",
   },
+  hasVersion: true,
   calendar: [
     { name: "filing", kind: "deadline", title: "title", color: "filing", permission: "filings.work", occurrences: { table: "filing_recurrence_occurrences", row: "filing_id", key: "key", due: "due", dueAt: "due_at", state: "state" } },
   ],

@@ -55,7 +55,7 @@ write commits.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { BehaviorChanges, BehaviorDeadlines, DateTimeFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { BehaviorChanges, BehaviorDeadlines, DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -182,7 +182,7 @@ export type InvoiceRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   InvoicePageKey,
   InvoiceRelations
->> & InvoiceUses & BehaviorDeadlines<T.IdentityUUID> & BehaviorChanges<T.IdentityUUID>;
+>> & OptimisticRepository<InvoiceRow, InvoiceUpdate, T.IdentityUUID> & InvoiceUses & BehaviorDeadlines<T.IdentityUUID> & BehaviorChanges<T.IdentityUUID>;
 
 /** The invoice table, as the runtime reads and writes it. */
 export const invoiceTable: TableDefinition = {
@@ -231,7 +231,11 @@ export const invoiceTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM invoice WHERE id = $1",
     deleteMany: "DELETE FROM invoice%s",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM invoice WHERE id = $1 AND _version = $2",
+    version: "SELECT _version FROM invoice WHERE id = $1",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = invoice.id", rows: "SELECT \"id\", \"number\", \"status\", \"status_entered_at\", \"payment\", \"payment_entered_at\", \"_version\" FROM invoice WHERE (id) IN (%s)" },
   },
@@ -353,7 +357,7 @@ export type TicketRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   TicketPageKey,
   TicketRelations
->> & TicketUses & BehaviorDeadlines<T.IdentityUUID> & BehaviorChanges<T.IdentityUUID>;
+>> & OptimisticRepository<TicketRow, TicketUpdate, T.IdentityUUID> & TicketUses & BehaviorDeadlines<T.IdentityUUID> & BehaviorChanges<T.IdentityUUID>;
 
 /** The ticket table, as the runtime reads and writes it. */
 export const ticketTable: TableDefinition = {
@@ -401,7 +405,11 @@ export const ticketTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM ticket WHERE id = $1",
     deleteMany: "DELETE FROM ticket%s",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM ticket WHERE id = $1 AND _version = $2",
+    version: "SELECT _version FROM ticket WHERE id = $1",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = ticket.id", rows: "SELECT \"id\", \"title\", \"visit_at\", \"status\", \"status_entered_at\", \"_version\" FROM ticket WHERE (id) IN (%s)" },
   },

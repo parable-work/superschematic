@@ -141,6 +141,7 @@ impl QueryField {
                 boolean: self.boolean,
                 interval: self.interval,
                 numeric: self.numeric,
+                binary: false,
             },
             Dialect::Sqlite => Marks {
                 // On SQLite, POINT, POINT[] and vector values are stored as JSON text.
@@ -151,6 +152,7 @@ impl QueryField {
                 boolean: self.boolean,
                 interval: self.interval,
                 numeric: self.numeric,
+                binary: false,
             },
         }
     }

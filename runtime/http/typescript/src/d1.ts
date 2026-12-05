@@ -57,6 +57,14 @@ export { enqueueSqlite, enqueueStatement } from './queue-sqlite.js';
 // ./orm/sqlite entry's createOrm calls sqliteOrm, and the predicates and
 // members a read across tables applies on SQLite as on Postgres.
 export { SQLITE_ORM_RUNTIME, sqliteOrm, sqliteOrmPool, type TransactionalSqlDatabase } from './orm-sqlite.js';
+export type {
+  HistoryOptions,
+  HistoryRecord,
+  OptimisticRepository,
+  TableHistoryDefinition,
+  VersionKey,
+  VersionedRepository,
+} from './orm.js';
 export { AccessRefusedError, ListLimitError, MergeError, NoUserError, NotFoundError, PageKeyError, TooManyRowsError, VersionConflictError, audienceConditions, isIdListUpdate, ormDialect, ormOfRuntime, ormTenantScope } from './orm.js';
 export { queriesOf } from './queries.js';
 export type { QueryDefinition, QueryOrderDefinition, QueryPageDefinition, QueryPageOptions, QueryRun, QueryTenant, QueryTenantMark, QueryTenantScope } from './queries.js';

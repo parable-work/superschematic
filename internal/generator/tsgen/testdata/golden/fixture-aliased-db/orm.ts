@@ -55,7 +55,7 @@ takes no preconditions.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { MergeableRepository, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, TableOperations, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { MergeableRepository, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, TableOperations, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -161,7 +161,7 @@ export type CompanyRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   CompanyPageKey,
   CompanyRelations
->> & MergeableRepository<T.IdentityUUID> & CompanyUses;
+>> & MergeableRepository<T.IdentityUUID> & OptimisticRepository<CompanyRow, CompanyUpdate, T.IdentityUUID> & CompanyUses;
 
 /** The company table, as the runtime reads and writes it. */
 export const companyTable: TableDefinition = {
@@ -207,7 +207,11 @@ export const companyTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM company WHERE id = $1",
     deleteMany: "DELETE FROM company%s",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM company WHERE id = $1 AND _version = $2",
+    version: "SELECT _version FROM company WHERE id = $1",
   },
+  hasVersion: true,
   merge: {
     lock: "SELECT (id = $1) FROM company WHERE id IN ($1, $2) ORDER BY id FOR UPDATE",
     steps: [
@@ -456,7 +460,7 @@ export type TagRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   TagPageKey,
   TagRelations
->> & TagUses;
+>> & OptimisticRepository<TagRow, TagUpdate, T.IdentityUUID> & TagUses;
 
 /** The tag table, as the runtime reads and writes it. */
 export const tagTable: TableDefinition = {
@@ -501,7 +505,11 @@ export const tagTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM tag WHERE id = $1",
     deleteMany: "DELETE FROM tag%s",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM tag WHERE id = $1 AND _version = $2",
+    version: "SELECT _version FROM tag WHERE id = $1",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = tag.id", rows: "SELECT \"id\", \"label\", \"_version\" FROM tag WHERE (id) IN (%s)" },
   },

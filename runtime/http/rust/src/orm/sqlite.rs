@@ -1220,6 +1220,19 @@ pub fn param(bound: &Bound) -> Result<SqlValue, String> {
             other => Err(format!("{other} is no decimal")),
         };
     }
+    if marks.binary && !marks.json && !marks.list {
+        return match &bound.value {
+            Value::Null => Ok(SqlValue::Null),
+            Value::String(text) => {
+                use base64::Engine as _;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(text)
+                    .map_err(|err| format!("{text:?} is no base64 bytes: {err}"))?;
+                Ok(SqlValue::Blob(bytes))
+            }
+            other => Err(format!("{other} is no base64 bytes")),
+        };
+    }
     column_value(&bound.value, &field(marks))
 }
 
@@ -1241,8 +1254,9 @@ pub fn core_columns(table: &Table, columns: &[(String, Option<Bound>)]) -> Resul
                     .map(Value::Number)
                     .ok_or_else(|| refused(format!("{x} is no number a column holds")))?,
                 SqlValue::Text(text) => Value::String(text),
-                SqlValue::Blob(_) => {
-                    return Err(refused("a blob is no value of a table's column".to_owned()))
+                SqlValue::Blob(bytes) => {
+                    use base64::Engine as _;
+                    Value::String(base64::engine::general_purpose::STANDARD.encode(bytes))
                 }
             },
         };
@@ -1279,6 +1293,20 @@ fn member(cell: ValueRef<'_>, column: &Column) -> Result<Value, String> {
                 .map(|text| Value::String(text.to_owned()))
                 .map_err(|err| err.to_string()),
             ValueRef::Blob(_) | ValueRef::Null => Err("the column holds no decimal".to_owned()),
+        };
+    }
+    if column.binary && scalar {
+        return match cell {
+            ValueRef::Blob(bytes) => {
+                use base64::Engine as _;
+                Ok(Value::String(
+                    base64::engine::general_purpose::STANDARD.encode(bytes),
+                ))
+            }
+            ValueRef::Text(bytes) => std::str::from_utf8(bytes)
+                .map(|text| Value::String(text.to_owned()))
+                .map_err(|err| err.to_string()),
+            _ => Err("the column holds no bytes".to_owned()),
         };
     }
     let value = member_value(cell, &field(Marks::of(column)))?.unwrap_or(Value::Null);
@@ -2693,5 +2721,94 @@ mod tests {
                 r#"INSERT INTO "note_search_fts" ("note_search_fts") VALUES ('integrity-check');"#,
             )
             .unwrap();
+    }
+
+    #[test]
+    fn bytea_column_round_trips_base64_through_sqlite_blob() {
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch("CREATE TABLE blob_item (id TEXT PRIMARY KEY, payload BLOB);")
+            .unwrap();
+        let def: Definition = serde_json::from_str(
+            r#"{
+            "dialect": "sqlite",
+            "clauses": {
+                "eq": "%s = ?%d", "ne": "%s IS NOT ?%d", "gt": "%s > ?%d", "gte": "%s >= ?%d",
+                "lt": "%s < ?%d", "lte": "%s <= ?%d", "ilike": "%s LIKE ?%d ESCAPE '\\'",
+                "in": "%s IN (%s)", "noneOf": "(%s IS NULL OR %s NOT IN (%s))",
+                "isNull": "%s IS NULL", "isNotNull": "%s IS NOT NULL",
+                "search": "%s LIKE ?%d ESCAPE '\\'", "exists": "EXISTS (%s)", "notExists": "NOT EXISTS (%s)",
+                "set": "%s = ?%d", "setNull": "%s = NULL", "pageKey": "%s = ?%d",
+                "placeholder": "?%d", "default": "DEFAULT", "where": " WHERE ", "and": " AND ",
+                "or": " OR ", "group": "(%s)", "orderBy": " ORDER BY ", "orderTerm": "%s %s",
+                "limit": " LIMIT %d", "offset": " OFFSET %d",
+                "setExcluded": "%s = excluded.%s", "excluded": "excluded.%s",
+                "changed": "(%s) IS NOT (%s)", "never": "0", "null": "NULL", "notIn": "%s NOT IN (%s)"
+            },
+            "defaultLimit": 100,
+            "manyLimit": 100,
+            "tables": [
+                {
+                    "name": "BlobItem",
+                    "table": "blob_item",
+                    "key": "id",
+                    "columns": [
+                        {"name": "id", "column": "\"id\"", "field": "id", "qualified": "blob_item.id", "key": true, "required": true},
+                        {"name": "payload", "column": "\"payload\"", "field": "payload", "qualified": "blob_item.payload", "binary": true}
+                    ],
+                    "statements": {
+                        "columns": "\"id\", \"payload\"",
+                        "qualifiedColumns": "blob_item.id, blob_item.payload",
+                        "selectColumn": "%s",
+                        "getOne": "SELECT \"id\", \"payload\" FROM blob_item WHERE \"id\" = ?1",
+                        "getOneFields": "SELECT %s FROM blob_item WHERE \"id\" = ?1",
+                        "getMany": "SELECT \"id\", \"payload\" FROM blob_item WHERE \"id\" IN (%s)",
+                        "live": "", "liveWhere": "", "liveCondition": "",
+                        "findOne": "SELECT %s FROM blob_item%s%s LIMIT 1",
+                        "findMany": "SELECT %s FROM blob_item%s%s%s",
+                        "count": "SELECT COUNT(*) FROM blob_item%s",
+                        "page": "SELECT %s FROM blob_item%s ORDER BY %s LIMIT %d",
+                        "pageAfterKey": "blob_item.id > ?%d",
+                        "pageAfter": "blob_item.id > ?%d",
+                        "pageAfterNulls": "blob_item.id > ?%d",
+                        "pageOrder": "blob_item.id ASC",
+                        "pageOrderNulls": "blob_item.id ASC",
+                        "pageTiebreak": "blob_item.id ASC",
+                        "pageKeyExists": "SELECT 1 FROM blob_item WHERE \"id\" = ?1",
+                        "insert": "INSERT INTO blob_item (%s) VALUES (%s) RETURNING \"id\", \"payload\"",
+                        "insertMany": "INSERT INTO blob_item (%s) VALUES %s RETURNING \"id\", \"payload\"",
+                        "update": "UPDATE blob_item SET %s WHERE \"id\" = ?%d",
+                        "returning": " RETURNING \"id\", \"payload\"",
+                        "updateMany": "UPDATE blob_item SET %s%s",
+                        "updatedAt": "", "updatedBy": "",
+                        "upsert": "INSERT INTO blob_item (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"payload\"",
+                        "softDelete": "", "softDeleteMany": "",
+                        "delete": "DELETE FROM blob_item WHERE \"id\" = ?1",
+                        "deleteMany": "DELETE FROM blob_item%s"
+                    },
+                    "uniqueKeys": {"id": {"conflict": "(\"id\")", "keep": "\"id\" = blob_item.\"id\""}}
+                }
+            ]
+        }"#,
+        )
+        .unwrap();
+        let orm = Repositories::new(&connection, &def).unwrap();
+        let repo = orm.table("BlobItem").unwrap();
+        let b64 = "AAH+/0I=";
+        let mut input = Values::new();
+        input.insert("id".to_owned(), Value::from("b1"));
+        input.insert("payload".to_owned(), Value::from(b64));
+        let created = repo.create_one(&input).unwrap();
+        assert_eq!(created.get("payload").and_then(Value::as_str), Some(b64));
+        let kind: String = connection
+            .query_row(
+                "SELECT typeof(payload) FROM blob_item WHERE id = 'b1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kind, "blob");
+        let got = repo.get_one(&Value::from("b1")).unwrap();
+        assert_eq!(got.get("payload").and_then(Value::as_str), Some(b64));
     }
 }
