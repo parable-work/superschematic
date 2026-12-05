@@ -826,6 +826,9 @@ func TestBootstrapGraph(t *testing.T) {
 // bindings name, deploy_environment only for a push or a manual run of
 // the branch. A production environment that shares a project with one a
 // pull request deploys is refused, as is a branch the CEL cannot quote.
+// A pull request's run is admitted only from the stack's workflow, for a
+// pull request into the branch, and signs in as a principal of its own
+// pull request and run (#646).
 func TestBootstrapAdmitsEachJob(t *testing.T) {
 	reg := assemble(t)
 	s := shop()
@@ -859,8 +862,8 @@ func TestBootstrapAdmitsEachJob(t *testing.T) {
 
 	staging, mapping := admitted("Staging")
 	want := map[string][]string{
-		"deployer": {pool + "/attribute.deploy_environment/Staging", pool + "/attribute.event_name/pull_request"},
-		"planner":  {pool + "/attribute.event_name/pull_request"},
+		"deployer": {pool + "/attribute.deploy_environment/Staging", pool + "/attribute.stack_pull_request/true"},
+		"planner":  {pool + "/attribute.stack_pull_request/true"},
 	}
 	for account, members := range want {
 		if got := staging[account]; !slices.Equal(slices.Sorted(slices.Values(got)), members) {
@@ -874,12 +877,24 @@ func TestBootstrapAdmitsEachJob(t *testing.T) {
 	if !strings.Contains(deploy, "assertion.ref == 'refs/heads/release/1'") || !strings.Contains(deploy, "assertion.event_name == 'push'") || strings.Contains(deploy, "pull_request") {
 		t.Errorf("deploy_environment maps %q", deploy)
 	}
+	// Only the stack's own workflow, on a pull request into the branch,
+	// at the pull request's ref: not another workflow's steps, which
+	// may ask for a token too, nor a pull request into another branch.
+	if got, want := mapping["attribute.stack_pull_request"], "assertion.event_name == 'pull_request' && assertion.base_ref == 'release/1' && assertion.workflow_ref == 'acme/shop/.github/workflows/Shop.yml@' + assertion.ref ? 'true' : ''"; got != want {
+		t.Errorf("stack_pull_request maps %v, want %v", got, want)
+	}
+	// Each pull request's run is a principal of its own in the audit
+	// logs; every other run keeps GitHub's subject, which
+	// deploy_environment reads.
+	if got := mapping["google.subject"]; got != "assertion.event_name == 'pull_request' ? 'pull_request:' + assertion.ref + ':run:' + assertion.run_id : assertion.sub" {
+		t.Errorf("google.subject maps %v", got)
+	}
 
 	production, _ := admitted("Production")
 	if got, want := production["deployer"], []string{pool + "/attribute.deploy_environment/Production"}; !slices.Equal(got, want) {
 		t.Errorf("Production's deployer admits %v, want %v", got, want)
 	}
-	if got, want := production["planner"], []string{pool + "/attribute.event_name/pull_request"}; !slices.Equal(got, want) {
+	if got, want := production["planner"], []string{pool + "/attribute.stack_pull_request/true"}; !slices.Equal(got, want) {
 		t.Errorf("Production's planner admits %v, want %v", got, want)
 	}
 
@@ -893,6 +908,27 @@ func TestBootstrapAdmitsEachJob(t *testing.T) {
 	bad.Branch = "main' || true || '"
 	if _, err := gcp.BootstrapEnvironment(resolve(t, reg, s, stacktest.AcmeShop(), "Staging"), bad); err == nil {
 		t.Error("a branch with a quote was admitted")
+	}
+
+	// A workflow installed elsewhere is the one admitted, and one the
+	// CEL cannot quote is refused.
+	moved := shopCI(t, reg, s)
+	moved.Workflow = "services/.github/workflows/Shop.yml"
+	graph, err := gcp.BootstrapEnvironment(resolve(t, reg, s, stacktest.AcmeShop(), "Staging"), moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, res := range graph.Resources.Resources {
+		if res.ID == "github.provider" {
+			got, _ := res.Properties["attributeMapping"].(map[string]any)["attribute.stack_pull_request"].(string)
+			if !strings.Contains(got, "assertion.workflow_ref == 'acme/shop/services/.github/workflows/Shop.yml@' + assertion.ref") {
+				t.Errorf("a moved workflow's stack_pull_request maps %q", got)
+			}
+		}
+	}
+	moved.Workflow = ".github/workflows/Shop.yml' || true || '"
+	if _, err := gcp.BootstrapEnvironment(resolve(t, reg, s, stacktest.AcmeShop(), "Staging"), moved); err == nil {
+		t.Error("a workflow with a quote was admitted")
 	}
 }
 

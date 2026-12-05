@@ -241,6 +241,14 @@ type BootstrapRequest struct {
 	// outputs.ci branch, DefaultCIBranch when it names none.
 	Branch string
 
+	// Workflow is the path of the generated CI's workflow, relative to the
+	// repository root and slash-separated: its outputs.ci install
+	// directory and the file the renderer names after the stack
+	// (`.github/workflows/Shop.yml`). A target admits a pull request's run
+	// only from this workflow (#646). Empty is the stack's file in
+	// `.github/workflows`.
+	Workflow string
+
 	// Environments are the stack's environments on Environment's target,
 	// resolved, Environment among them, in declaration order. A target
 	// whose bootstrap is the project's, which environments share, admits
