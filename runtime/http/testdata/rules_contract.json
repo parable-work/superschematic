@@ -830,6 +830,28 @@
               }
             }
           ],
+          "receipts": [
+            {
+              "table": "DecisionReceipt",
+              "signingKeyEnv": "RECEIPT_SIGNING_KEY",
+              "scopeId": "tenant-a",
+              "targetType": "Order",
+              "targetId": "o1",
+              "operation": "Workflow.transition:approved",
+              "outcome": "accepted",
+              "ruleSnapshot": {
+                "floor": []
+              },
+              "evidenceSnapshot": {
+                "signOffs": [
+                  "alice"
+                ]
+              },
+              "actorId": "alice",
+              "actingForId": "bob",
+              "createdAtMs": 1000
+            }
+          ],
           "result": {
             "ok": true
           }
@@ -1041,6 +1063,28 @@
         }
       }
     ],
+    "CoreDecisionReceipt": [
+      {
+        "table": "DecisionReceipt",
+        "signingKeyEnv": "RECEIPT_SIGNING_KEY",
+        "scopeId": "tenant-a",
+        "targetType": "Order",
+        "targetId": "o1",
+        "operation": "Workflow.transition:approved",
+        "outcome": "accepted",
+        "ruleSnapshot": {
+          "floor": []
+        },
+        "evidenceSnapshot": {
+          "signOffs": [
+            "alice"
+          ]
+        },
+        "actorId": "alice",
+        "actingForId": "bob",
+        "createdAtMs": 1000
+      }
+    ],
     "CoreChangeSet": [
       {
         "rows": [
@@ -1130,6 +1174,28 @@
             "data": {
               "draft": true
             }
+          }
+        ],
+        "receipts": [
+          {
+            "table": "DecisionReceipt",
+            "signingKeyEnv": "RECEIPT_SIGNING_KEY",
+            "scopeId": "tenant-a",
+            "targetType": "Order",
+            "targetId": "o1",
+            "operation": "Workflow.transition:approved",
+            "outcome": "accepted",
+            "ruleSnapshot": {
+              "floor": []
+            },
+            "evidenceSnapshot": {
+              "signOffs": [
+                "alice"
+              ]
+            },
+            "actorId": "alice",
+            "actingForId": "bob",
+            "createdAtMs": 1000
           }
         ],
         "result": {
