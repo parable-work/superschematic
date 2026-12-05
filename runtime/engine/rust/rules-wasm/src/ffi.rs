@@ -236,6 +236,27 @@ macro_rules! export_rules_abi {
             )
         }
 
+        /// `ifc`: information-flow control lattice and egress evaluation (#924).
+        ///
+        /// # Safety
+        /// As [`rules_run`].
+        #[no_mangle]
+        pub unsafe extern "C" fn rules_ifc(
+            in_ptr: *const u8,
+            in_len: usize,
+            out_ptr: *mut *mut u8,
+            out_len: *mut usize,
+        ) -> i32 {
+            $crate::ffi::call_with(
+                __rules_run,
+                $crate::Op::Ifc,
+                in_ptr,
+                in_len,
+                out_ptr,
+                out_len,
+            )
+        }
+
         /// Releases an output document.
         ///
         /// # Safety
@@ -270,7 +291,7 @@ macro_rules! export_rules_abi {
 #[cfg(all(test, feature = "abi"))]
 mod tests {
     use super::*;
-    use crate::{rules_check, rules_declarations, rules_expand, rules_free, rules_run};
+    use crate::{rules_check, rules_declarations, rules_expand, rules_free, rules_ifc, rules_run};
 
     type Export = unsafe extern "C" fn(*const u8, usize, *mut *mut u8, *mut usize) -> i32;
 
@@ -312,6 +333,12 @@ mod tests {
         let (code, text) = invoke(rules_expand, br#"{"anchor": "weekly"}"#);
         assert_eq!(code, RULES_ERROR, "{text}");
         assert!(text.contains("invalid_input"), "{text}");
+        let (code, text) = invoke(
+            rules_ifc,
+            br#"{"op":"check_egress","state":{"version":1,"universe":"default","readers":{"kind":"only","principals":["alice"]},"clearances":{},"sources":[]},"destination":{"universe":"default","readers":{"kind":"everyone"},"clearances":{}}}"#,
+        );
+        assert_eq!(code, RULES_OK, "{text}");
+        assert!(text.contains("egress_widens_readers"), "{text}");
     }
 
     #[test]

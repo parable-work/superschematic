@@ -211,6 +211,10 @@ name = "agents_resilience"
 required-features = ["server", "sqlite"]
 
 [[test]]
+name = "agents_ifc"
+required-features = ["server", "sqlite"]
+
+[[test]]
 name = "serviceauth_parity"
 required-features = ["server"]
 

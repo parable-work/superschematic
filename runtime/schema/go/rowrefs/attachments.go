@@ -806,15 +806,15 @@ func (a *Attachments) CompleteWithOptions(ctx context.Context, ref FileRef, buck
 		var out Attachment
 		err := a.writeGuard(ctx, ref.Table, ref.ID, "attachments.completeUpload", func(gctx context.Context) error {
 			var innerErr error
-			out, innerErr = a.completeUnwrapped(gctx, ref, bucket)
+			out, innerErr = a.completeUnwrapped(gctx, ref, bucket, opts)
 			return innerErr
 		})
 		return out, err
 	}
-	return a.completeUnwrapped(ctx, ref, bucket)
+	return a.completeUnwrapped(ctx, ref, bucket, opts)
 }
 
-func (a *Attachments) completeUnwrapped(ctx context.Context, ref FileRef, bucket Bucket) (Attachment, error) {
+func (a *Attachments) completeUnwrapped(ctx context.Context, ref FileRef, bucket Bucket, opts CompleteOptions) (Attachment, error) {
 	holder, file, err := a.read(ctx, a.host, ref, "")
 	if err != nil {
 		return Attachment{}, err

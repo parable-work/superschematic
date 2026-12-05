@@ -211,6 +211,21 @@ export interface CalendarSourceDef {
 export interface ChannelIdentitiesDef {
 }
 
+export interface ClassificationDef {
+  field?: string;
+  level?: string;
+  monotonic?: boolean;
+  overridePermission?: string;
+  policy: string;
+}
+
+export interface ClassificationPolicyDef {
+  className?: string;
+  comment?: string;
+  levels: string[];
+  name: string;
+}
+
 export interface ConversationsDef {
   part: string;
 }
@@ -291,6 +306,7 @@ export interface DisplayState {
 
 export interface Document {
   apps?: App[];
+  classificationPolicies?: ClassificationPolicyDef[];
   comment?: string;
   derivers?: Deriver[];
   description?: string;
@@ -1265,6 +1281,7 @@ export interface TypeDef {
   bundles?: BundleRef[];
   calendarSources?: CalendarSourceDef[];
   channelIdentities?: ChannelIdentitiesDef;
+  classification?: ClassificationDef;
   comment?: string;
   conversations?: ConversationsDef;
   database?: DatabaseDecl;

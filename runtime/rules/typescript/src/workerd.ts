@@ -60,6 +60,7 @@ export interface RulesCore {
   check(specs: readonly TypeSpec[], options?: CheckOptions): (Refusal | null)[];
   expand(input: ExpandInput): Expansion;
   declare(declarations: readonly BehaviorDeclaration[]): string[];
+  ifc(command: Record<string, unknown>): Record<string, unknown>;
 }
 
 function defaultWasmModule(): WebAssembly.Module {
@@ -113,11 +114,12 @@ interface Exports {
   rules_check: Export;
   rules_expand: Export;
   rules_declare: Export;
+  rules_ifc: Export;
 }
 
-const EXPORTS = ['memory', 'rules_alloc', 'rules_dealloc', 'rules_free', 'rules_run', 'rules_declarations', 'rules_check', 'rules_expand', 'rules_declare'] as const;
+const EXPORTS = ['memory', 'rules_alloc', 'rules_dealloc', 'rules_free', 'rules_run', 'rules_declarations', 'rules_check', 'rules_expand', 'rules_declare', 'rules_ifc'] as const;
 
-type Operation = 'run' | 'declarations' | 'check' | 'expand' | 'declare';
+type Operation = 'run' | 'declarations' | 'check' | 'expand' | 'declare' | 'ifc';
 
 const RULES_OK = 0;
 const RULES_ERROR = 1;
@@ -204,6 +206,10 @@ class Core implements RulesCore {
     return declared;
   }
 
+  ifc(command: Record<string, unknown>): Record<string, unknown> {
+    return this.#typed('ifc', command) as Record<string, unknown>;
+  }
+
   #typed(operation: Operation, input: unknown): unknown {
     return this.#parse(this.#run(operation, this.#stringify(input)));
   }
@@ -240,6 +246,7 @@ class Core implements RulesCore {
       check: core.rules_check,
       expand: core.rules_expand,
       declare: core.rules_declare,
+      ifc: core.rules_ifc,
     };
     const call = calls[operation];
     const inPtr = core.rules_alloc(bytes.length);

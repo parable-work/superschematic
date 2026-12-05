@@ -966,7 +966,7 @@ func (w *walker) walkStructClass(node *astNode, name string, decorators []decora
 	// (D74), nor an @app class: @app's Apply recorded it in Schema.Apps
 	// (D78). Nor is an @channel or @key class of a MemoryStore schema,
 	// which their Apply recorded in Schema.MemoryStoreDeclarations (D75).
-	if findDecorator(decorators, "job") != nil || findDecorator(decorators, "worker") != nil || findDecorator(decorators, "behaviorWorker") != nil || findDecorator(decorators, "deriver") != nil || findDecorator(decorators, "app") != nil || hasMemoryStoreDecorator(decorators) {
+	if findDecorator(decorators, "job") != nil || findDecorator(decorators, "worker") != nil || findDecorator(decorators, "behaviorWorker") != nil || findDecorator(decorators, "deriver") != nil || findDecorator(decorators, "app") != nil || findDecorator(decorators, "classificationPolicy") != nil || hasMemoryStoreDecorator(decorators) {
 		return
 	}
 

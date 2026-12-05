@@ -353,6 +353,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkStateMachines(schema, in, r)
 	checkFences(schema, in, r)
 	checkAccess(schema, in, r)
+	checkIFC(schema, r)
 	checkTenancy(schema, in, r)
 	checkAudit(schema, in, r)
 	checkErasure(schema, in, r)

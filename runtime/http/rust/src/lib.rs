@@ -62,6 +62,8 @@ pub mod identity;
 /// Idempotency keys (D140): the route step of an `@idempotent` operation
 /// and the stores of its keys.
 pub mod idempotency;
+// Information-flow control (IFC) confidentiality lattice and egress checker (#924).
+pub mod ifc;
 #[cfg(feature = "http-client")]
 pub mod in_process;
 mod jws;

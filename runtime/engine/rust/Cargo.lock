@@ -1943,6 +1943,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "superschematic-ifc"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "superschematic-migrate"
 version = "0.0.0"
 dependencies = [
@@ -2081,6 +2089,7 @@ version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",
+ "superschematic-ifc",
  "superschematic-rules",
  "superschematic-rules-behaviors",
 ]

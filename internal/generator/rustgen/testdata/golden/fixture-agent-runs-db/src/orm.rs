@@ -363,6 +363,12 @@ pub struct AgentRow {
     pub max_subagent_depth: GenericInt64,
     /// Maximum total child runs a single run may spawn; 0 disables delegation (D158).
     pub max_subagents_per_run: GenericInt64,
+    /// IFC egress enforcement mode: enforce, ask-declassify, or audit-only (#924).
+    pub ifc_mode: Option<String>,
+    /// Optional maximum classification clearance map per policy, e.g. { personnel: 'confidential' } (#924).
+    pub ifc_max_clearance: Option<GenericJSON>,
+    /// Explicit audited opt-in allowing enableInternet: true when the agent may read confidential rows (#924).
+    pub allow_untrusted_internet_with_confidential_reads: bool,
     /// Whether the agent answers inbound messages from parties (D157) that name no agent.
     pub inbound: bool,
     pub created_at: TemporalDateTime,
@@ -375,7 +381,7 @@ impl Serialize for AgentRow {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct as _;
-        let mut state = serializer.serialize_struct("AgentRow", 24)?;
+        let mut state = serializer.serialize_struct("AgentRow", 27)?;
         state.serialize_field("id", &self.id)?;
         state.serialize_field("name", &self.name)?;
         state.serialize_field("purpose", &self.purpose)?;
@@ -397,6 +403,9 @@ impl Serialize for AgentRow {
         state.serialize_field("canDelegateTo", &self.can_delegate_to)?;
         state.serialize_field("maxSubagentDepth", &self.max_subagent_depth)?;
         state.serialize_field("maxSubagentsPerRun", &self.max_subagents_per_run)?;
+        state.serialize_field("ifcMode", &self.ifc_mode)?;
+        state.serialize_field("ifcMaxClearance", &self.ifc_max_clearance)?;
+        state.serialize_field("allowUntrustedInternetWithConfidentialReads", &self.allow_untrusted_internet_with_confidential_reads)?;
         state.serialize_field("inbound", &self.inbound)?;
         state.serialize_field("createdAt", &self.created_at)?;
         state.serialize_field("_version", &self.version)?;
@@ -409,7 +418,7 @@ impl<'de> Deserialize<'de> for AgentRow {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "executionMode", "idleShutdownSeconds", "maxLifetimeSeconds", "singleInstance", "image", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "inbound", "createdAt", "_version"];
+        const FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "executionMode", "idleShutdownSeconds", "maxLifetimeSeconds", "singleInstance", "image", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "ifcMode", "ifcMaxClearance", "allowUntrustedInternetWithConfidentialReads", "inbound", "createdAt", "_version"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -437,6 +446,9 @@ impl<'de> Deserialize<'de> for AgentRow {
             F21,
             F22,
             F23,
+            F24,
+            F25,
+            F26,
             Ignore,
         }
 
@@ -474,9 +486,12 @@ impl<'de> Deserialize<'de> for AgentRow {
                     "canDelegateTo" => Ok(Field::F18),
                     "maxSubagentDepth" => Ok(Field::F19),
                     "maxSubagentsPerRun" => Ok(Field::F20),
-                    "inbound" => Ok(Field::F21),
-                    "createdAt" => Ok(Field::F22),
-                    "_version" => Ok(Field::F23),
+                    "ifcMode" => Ok(Field::F21),
+                    "ifcMaxClearance" => Ok(Field::F22),
+                    "allowUntrustedInternetWithConfidentialReads" => Ok(Field::F23),
+                    "inbound" => Ok(Field::F24),
+                    "createdAt" => Ok(Field::F25),
+                    "_version" => Ok(Field::F26),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -525,9 +540,12 @@ impl<'de> Deserialize<'de> for AgentRow {
                 let mut f_18: Option<Option<GenericJSON>> = None;
                 let mut f_19: Option<GenericInt64> = None;
                 let mut f_20: Option<GenericInt64> = None;
-                let mut f_21: Option<bool> = None;
-                let mut f_22: Option<TemporalDateTime> = None;
-                let mut f_23: Option<i64> = None;
+                let mut f_21: Option<Option<String>> = None;
+                let mut f_22: Option<Option<GenericJSON>> = None;
+                let mut f_23: Option<bool> = None;
+                let mut f_24: Option<bool> = None;
+                let mut f_25: Option<TemporalDateTime> = None;
+                let mut f_26: Option<i64> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -658,21 +676,39 @@ impl<'de> Deserialize<'de> for AgentRow {
                         }
                         Field::F21 => {
                             if f_21.is_some() {
-                                return Err(serde::de::Error::duplicate_field("inbound"));
+                                return Err(serde::de::Error::duplicate_field("ifcMode"));
                             }
                             f_21 = Some(map.next_value()?);
                         }
                         Field::F22 => {
                             if f_22.is_some() {
-                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                                return Err(serde::de::Error::duplicate_field("ifcMaxClearance"));
                             }
                             f_22 = Some(map.next_value()?);
                         }
                         Field::F23 => {
                             if f_23.is_some() {
-                                return Err(serde::de::Error::duplicate_field("_version"));
+                                return Err(serde::de::Error::duplicate_field("allowUntrustedInternetWithConfidentialReads"));
                             }
                             f_23 = Some(map.next_value()?);
+                        }
+                        Field::F24 => {
+                            if f_24.is_some() {
+                                return Err(serde::de::Error::duplicate_field("inbound"));
+                            }
+                            f_24 = Some(map.next_value()?);
+                        }
+                        Field::F25 => {
+                            if f_25.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_25 = Some(map.next_value()?);
+                        }
+                        Field::F26 => {
+                            if f_26.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_26 = Some(map.next_value()?);
                         }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
@@ -700,9 +736,12 @@ impl<'de> Deserialize<'de> for AgentRow {
                 let f_18 = f_18.unwrap_or_default();
                 let f_19 = f_19.ok_or_else(|| serde::de::Error::missing_field("maxSubagentDepth"))?;
                 let f_20 = f_20.ok_or_else(|| serde::de::Error::missing_field("maxSubagentsPerRun"))?;
-                let f_21 = f_21.ok_or_else(|| serde::de::Error::missing_field("inbound"))?;
-                let f_22 = f_22.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
-                let f_23 = f_23.unwrap_or_default();
+                let f_21 = f_21.unwrap_or_default();
+                let f_22 = f_22.unwrap_or_default();
+                let f_23 = f_23.ok_or_else(|| serde::de::Error::missing_field("allowUntrustedInternetWithConfidentialReads"))?;
+                let f_24 = f_24.ok_or_else(|| serde::de::Error::missing_field("inbound"))?;
+                let f_25 = f_25.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_26 = f_26.unwrap_or_default();
                 Ok(AgentRow {
                     id: f_0,
                     name: f_1,
@@ -725,9 +764,12 @@ impl<'de> Deserialize<'de> for AgentRow {
                     can_delegate_to: f_18,
                     max_subagent_depth: f_19,
                     max_subagents_per_run: f_20,
-                    inbound: f_21,
-                    created_at: f_22,
-                    version: f_23,
+                    ifc_mode: f_21,
+                    ifc_max_clearance: f_22,
+                    allow_untrusted_internet_with_confidential_reads: f_23,
+                    inbound: f_24,
+                    created_at: f_25,
+                    version: f_26,
                 })
             }
         }
@@ -781,6 +823,12 @@ pub struct AgentCreate {
     pub max_subagent_depth: Option<GenericInt64>,
     /// Maximum total child runs a single run may spawn; 0 disables delegation (D158).
     pub max_subagents_per_run: Option<GenericInt64>,
+    /// IFC egress enforcement mode: enforce, ask-declassify, or audit-only (#924).
+    pub ifc_mode: Option<String>,
+    /// Optional maximum classification clearance map per policy, e.g. { personnel: 'confidential' } (#924).
+    pub ifc_max_clearance: Option<GenericJSON>,
+    /// Explicit audited opt-in allowing enableInternet: true when the agent may read confidential rows (#924).
+    pub allow_untrusted_internet_with_confidential_reads: Option<bool>,
     /// Whether the agent answers inbound messages from parties (D157) that name no agent.
     pub inbound: Option<bool>,
 }
@@ -849,6 +897,15 @@ impl Serialize for AgentCreate {
         if self.max_subagents_per_run.is_some() {
             len += 1;
         }
+        if self.ifc_mode.is_some() {
+            len += 1;
+        }
+        if self.ifc_max_clearance.is_some() {
+            len += 1;
+        }
+        if self.allow_untrusted_internet_with_confidential_reads.is_some() {
+            len += 1;
+        }
         if self.inbound.is_some() {
             len += 1;
         }
@@ -912,6 +969,15 @@ impl Serialize for AgentCreate {
         if let Some(ref value) = self.max_subagents_per_run {
             state.serialize_field("maxSubagentsPerRun", value)?;
         }
+        if let Some(ref value) = self.ifc_mode {
+            state.serialize_field("ifcMode", value)?;
+        }
+        if let Some(ref value) = self.ifc_max_clearance {
+            state.serialize_field("ifcMaxClearance", value)?;
+        }
+        if let Some(ref value) = self.allow_untrusted_internet_with_confidential_reads {
+            state.serialize_field("allowUntrustedInternetWithConfidentialReads", value)?;
+        }
         if let Some(ref value) = self.inbound {
             state.serialize_field("inbound", value)?;
         }
@@ -962,6 +1028,12 @@ pub struct AgentUpdate {
     pub max_subagent_depth: Option<GenericInt64>,
     /// Maximum total child runs a single run may spawn; 0 disables delegation (D158).
     pub max_subagents_per_run: Option<GenericInt64>,
+    /// IFC egress enforcement mode: enforce, ask-declassify, or audit-only (#924). `Some(None)` sets the column NULL.
+    pub ifc_mode: Option<Option<String>>,
+    /// Optional maximum classification clearance map per policy, e.g. { personnel: 'confidential' } (#924). `Some(None)` sets the column NULL.
+    pub ifc_max_clearance: Option<Option<GenericJSON>>,
+    /// Explicit audited opt-in allowing enableInternet: true when the agent may read confidential rows (#924).
+    pub allow_untrusted_internet_with_confidential_reads: Option<bool>,
     /// Whether the agent answers inbound messages from parties (D157) that name no agent.
     pub inbound: Option<bool>,
 }
@@ -1033,6 +1105,15 @@ impl Serialize for AgentUpdate {
         if self.max_subagents_per_run.is_some() {
             len += 1;
         }
+        if self.ifc_mode.is_some() {
+            len += 1;
+        }
+        if self.ifc_max_clearance.is_some() {
+            len += 1;
+        }
+        if self.allow_untrusted_internet_with_confidential_reads.is_some() {
+            len += 1;
+        }
         if self.inbound.is_some() {
             len += 1;
         }
@@ -1097,6 +1178,15 @@ impl Serialize for AgentUpdate {
         if let Some(ref value) = self.max_subagents_per_run {
             state.serialize_field("maxSubagentsPerRun", value)?;
         }
+        if let Some(ref value) = self.ifc_mode {
+            state.serialize_field("ifcMode", value)?;
+        }
+        if let Some(ref value) = self.ifc_max_clearance {
+            state.serialize_field("ifcMaxClearance", value)?;
+        }
+        if let Some(ref value) = self.allow_untrusted_internet_with_confidential_reads {
+            state.serialize_field("allowUntrustedInternetWithConfidentialReads", value)?;
+        }
         if let Some(ref value) = self.inbound {
             state.serialize_field("inbound", value)?;
         }
@@ -1129,6 +1219,9 @@ pub struct AgentFilter {
     pub can_delegate_to: Option<orm::Equals<GenericJSON>>,
     pub max_subagent_depth: Option<orm::Ordered<GenericInt64>>,
     pub max_subagents_per_run: Option<orm::Ordered<GenericInt64>>,
+    pub ifc_mode: Option<orm::Text<String>>,
+    pub ifc_max_clearance: Option<orm::Equals<GenericJSON>>,
+    pub allow_untrusted_internet_with_confidential_reads: Option<orm::Equals<bool>>,
     pub inbound: Option<orm::Equals<bool>>,
     pub created_at: Option<orm::Ordered<TemporalDateTime>>,
     pub version: Option<orm::Ordered<i64>>,
@@ -1208,6 +1301,15 @@ impl Serialize for AgentFilter {
             len += 1;
         }
         if self.max_subagents_per_run.is_some() {
+            len += 1;
+        }
+        if self.ifc_mode.is_some() {
+            len += 1;
+        }
+        if self.ifc_max_clearance.is_some() {
+            len += 1;
+        }
+        if self.allow_untrusted_internet_with_confidential_reads.is_some() {
             len += 1;
         }
         if self.inbound.is_some() {
@@ -1292,6 +1394,15 @@ impl Serialize for AgentFilter {
         if let Some(ref value) = self.max_subagents_per_run {
             state.serialize_field("maxSubagentsPerRun", value)?;
         }
+        if let Some(ref value) = self.ifc_mode {
+            state.serialize_field("ifcMode", value)?;
+        }
+        if let Some(ref value) = self.ifc_max_clearance {
+            state.serialize_field("ifcMaxClearance", value)?;
+        }
+        if let Some(ref value) = self.allow_untrusted_internet_with_confidential_reads {
+            state.serialize_field("allowUntrustedInternetWithConfidentialReads", value)?;
+        }
         if let Some(ref value) = self.inbound {
             state.serialize_field("inbound", value)?;
         }
@@ -1352,6 +1463,8 @@ pub struct AgentApprovalRow {
     pub expires_at: Option<TemporalDateTime>,
     /// What the approval releases once approved, or refuses once denied: a message to a party held awaiting it (D157), by its row's key.
     pub holds: Option<String>,
+    /// IFC declassification metadata: observed sources, required reader set, required clearances, and eligible approvers (#924).
+    pub ifc_declassification: Option<GenericJSON>,
 }
 
 impl Serialize for AgentApprovalRow {
@@ -1360,7 +1473,7 @@ impl Serialize for AgentApprovalRow {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct as _;
-        let mut state = serializer.serialize_struct("AgentApprovalRow", 17)?;
+        let mut state = serializer.serialize_struct("AgentApprovalRow", 18)?;
         state.serialize_field("id", &self.id)?;
         state.serialize_field("summary", &self.summary)?;
         state.serialize_field("agent", &self.agent)?;
@@ -1378,6 +1491,7 @@ impl Serialize for AgentApprovalRow {
         state.serialize_field("usedAt", &self.used_at)?;
         state.serialize_field("expiresAt", &self.expires_at)?;
         state.serialize_field("holds", &self.holds)?;
+        state.serialize_field("ifcDeclassification", &self.ifc_declassification)?;
         state.end()
     }
 }
@@ -1387,7 +1501,7 @@ impl<'de> Deserialize<'de> for AgentApprovalRow {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["id", "summary", "agent", "run", "operation", "operationClass", "params", "paramsHash", "permission", "state", "requestedAt", "decidedBy", "decidedVia", "decidedAt", "usedAt", "expiresAt", "holds"];
+        const FIELDS: &[&str] = &["id", "summary", "agent", "run", "operation", "operationClass", "params", "paramsHash", "permission", "state", "requestedAt", "decidedBy", "decidedVia", "decidedAt", "usedAt", "expiresAt", "holds", "ifcDeclassification"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -1408,6 +1522,7 @@ impl<'de> Deserialize<'de> for AgentApprovalRow {
             F14,
             F15,
             F16,
+            F17,
             Ignore,
         }
 
@@ -1441,6 +1556,7 @@ impl<'de> Deserialize<'de> for AgentApprovalRow {
                     "usedAt" => Ok(Field::F14),
                     "expiresAt" => Ok(Field::F15),
                     "holds" => Ok(Field::F16),
+                    "ifcDeclassification" => Ok(Field::F17),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -1485,6 +1601,7 @@ impl<'de> Deserialize<'de> for AgentApprovalRow {
                 let mut f_14: Option<Option<TemporalDateTime>> = None;
                 let mut f_15: Option<Option<TemporalDateTime>> = None;
                 let mut f_16: Option<Option<String>> = None;
+                let mut f_17: Option<Option<GenericJSON>> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -1589,6 +1706,12 @@ impl<'de> Deserialize<'de> for AgentApprovalRow {
                             }
                             f_16 = Some(map.next_value()?);
                         }
+                        Field::F17 => {
+                            if f_17.is_some() {
+                                return Err(serde::de::Error::duplicate_field("ifcDeclassification"));
+                            }
+                            f_17 = Some(map.next_value()?);
+                        }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
                         }
@@ -1611,6 +1734,7 @@ impl<'de> Deserialize<'de> for AgentApprovalRow {
                 let f_14 = f_14.unwrap_or_default();
                 let f_15 = f_15.unwrap_or_default();
                 let f_16 = f_16.unwrap_or_default();
+                let f_17 = f_17.unwrap_or_default();
                 Ok(AgentApprovalRow {
                     id: f_0,
                     summary: f_1,
@@ -1629,6 +1753,7 @@ impl<'de> Deserialize<'de> for AgentApprovalRow {
                     used_at: f_14,
                     expires_at: f_15,
                     holds: f_16,
+                    ifc_declassification: f_17,
                 })
             }
         }
@@ -1673,6 +1798,8 @@ pub struct AgentApprovalCreate {
     pub expires_at: Option<TemporalDateTime>,
     /// What the approval releases once approved, or refuses once denied: a message to a party held awaiting it (D157), by its row's key.
     pub holds: Option<String>,
+    /// IFC declassification metadata: observed sources, required reader set, required clearances, and eligible approvers (#924).
+    pub ifc_declassification: Option<GenericJSON>,
 }
 
 impl Serialize for AgentApprovalCreate {
@@ -1710,6 +1837,9 @@ impl Serialize for AgentApprovalCreate {
             len += 1;
         }
         if self.holds.is_some() {
+            len += 1;
+        }
+        if self.ifc_declassification.is_some() {
             len += 1;
         }
         let mut state = serializer.serialize_struct("AgentApprovalCreate", len)?;
@@ -1750,6 +1880,9 @@ impl Serialize for AgentApprovalCreate {
         if let Some(ref value) = self.holds {
             state.serialize_field("holds", value)?;
         }
+        if let Some(ref value) = self.ifc_declassification {
+            state.serialize_field("ifcDeclassification", value)?;
+        }
         state.end()
     }
 }
@@ -1789,6 +1922,8 @@ pub struct AgentApprovalUpdate {
     pub expires_at: Option<Option<TemporalDateTime>>,
     /// What the approval releases once approved, or refuses once denied: a message to a party held awaiting it (D157), by its row's key. `Some(None)` sets the column NULL.
     pub holds: Option<Option<String>>,
+    /// IFC declassification metadata: observed sources, required reader set, required clearances, and eligible approvers (#924). `Some(None)` sets the column NULL.
+    pub ifc_declassification: Option<Option<GenericJSON>>,
 }
 
 impl Serialize for AgentApprovalUpdate {
@@ -1846,6 +1981,9 @@ impl Serialize for AgentApprovalUpdate {
         if self.holds.is_some() {
             len += 1;
         }
+        if self.ifc_declassification.is_some() {
+            len += 1;
+        }
         let mut state = serializer.serialize_struct("AgentApprovalUpdate", len)?;
         if let Some(ref value) = self.summary {
             state.serialize_field("summary", value)?;
@@ -1895,6 +2033,9 @@ impl Serialize for AgentApprovalUpdate {
         if let Some(ref value) = self.holds {
             state.serialize_field("holds", value)?;
         }
+        if let Some(ref value) = self.ifc_declassification {
+            state.serialize_field("ifcDeclassification", value)?;
+        }
         state.end()
     }
 }
@@ -1920,6 +2061,7 @@ pub struct AgentApprovalFilter {
     pub used_at: Option<orm::Ordered<TemporalDateTime>>,
     pub expires_at: Option<orm::Ordered<TemporalDateTime>>,
     pub holds: Option<orm::Text<String>>,
+    pub ifc_declassification: Option<orm::Equals<GenericJSON>>,
     /// The rows every one of the filters finds, beside the other members (D99).
     pub all_of: Vec<AgentApprovalFilter>,
     /// The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row.
@@ -1986,6 +2128,9 @@ impl Serialize for AgentApprovalFilter {
         if self.holds.is_some() {
             len += 1;
         }
+        if self.ifc_declassification.is_some() {
+            len += 1;
+        }
         if !self.all_of.is_empty() {
             len += 1;
         }
@@ -2046,6 +2191,9 @@ impl Serialize for AgentApprovalFilter {
         }
         if let Some(ref value) = self.holds {
             state.serialize_field("holds", value)?;
+        }
+        if let Some(ref value) = self.ifc_declassification {
+            state.serialize_field("ifcDeclassification", value)?;
         }
         if !self.all_of.is_empty() {
             state.serialize_field("allOf", &self.all_of)?;
@@ -2961,6 +3109,12 @@ pub struct AgentRunRow {
     pub approvals: GenericInt64,
     /// How many tool results it read that carried outside content, marked untrusted.
     pub untrusted: GenericInt64,
+    /// Monotonic IFC FlowState JSON snapshot persisted after every read and turn (#924).
+    pub ifc_flow_state: Option<GenericJSON>,
+    /// Count of egress attempts blocked by IFC enforcement (#924).
+    pub ifc_egress_blocks: GenericInt64,
+    /// Count of IFC declassification approvals used during this run (#924).
+    pub ifc_declassifications: GenericInt64,
     /// The model's input tokens.
     pub input_tokens: GenericInt64,
     /// The model's output tokens.
@@ -3005,7 +3159,7 @@ impl Serialize for AgentRunRow {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct as _;
-        let mut state = serializer.serialize_struct("AgentRunRow", 70)?;
+        let mut state = serializer.serialize_struct("AgentRunRow", 73)?;
         state.serialize_field("id", &self.id)?;
         state.serialize_field("leaseHolder", &self.lease_holder)?;
         state.serialize_field("leaseToken", &self.lease_token)?;
@@ -3057,6 +3211,9 @@ impl Serialize for AgentRunRow {
         state.serialize_field("messagesSent", &self.messages_sent)?;
         state.serialize_field("approvals", &self.approvals)?;
         state.serialize_field("untrusted", &self.untrusted)?;
+        state.serialize_field("ifcFlowState", &self.ifc_flow_state)?;
+        state.serialize_field("ifcEgressBlocks", &self.ifc_egress_blocks)?;
+        state.serialize_field("ifcDeclassifications", &self.ifc_declassifications)?;
         state.serialize_field("inputTokens", &self.input_tokens)?;
         state.serialize_field("outputTokens", &self.output_tokens)?;
         state.serialize_field("cacheReadTokens", &self.cache_read_tokens)?;
@@ -3085,7 +3242,7 @@ impl<'de> Deserialize<'de> for AgentRunRow {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "executionMode", "idleShutdownSeconds", "maxLifetimeSeconds", "singleInstance", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "usageIntegrity", "pricingIdentity", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "parentRunId", "rootRunId", "depth", "createdAt", "startedAt", "endedAt", "_version"];
+        const FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "executionMode", "idleShutdownSeconds", "maxLifetimeSeconds", "singleInstance", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "ifcFlowState", "ifcEgressBlocks", "ifcDeclassifications", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "usageIntegrity", "pricingIdentity", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "parentRunId", "rootRunId", "depth", "createdAt", "startedAt", "endedAt", "_version"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -3159,6 +3316,9 @@ impl<'de> Deserialize<'de> for AgentRunRow {
             F67,
             F68,
             F69,
+            F70,
+            F71,
+            F72,
             Ignore,
         }
 
@@ -3226,25 +3386,28 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                     "messagesSent" => Ok(Field::F48),
                     "approvals" => Ok(Field::F49),
                     "untrusted" => Ok(Field::F50),
-                    "inputTokens" => Ok(Field::F51),
-                    "outputTokens" => Ok(Field::F52),
-                    "cacheReadTokens" => Ok(Field::F53),
-                    "cacheWriteTokens" => Ok(Field::F54),
-                    "usageIntegrity" => Ok(Field::F55),
-                    "pricingIdentity" => Ok(Field::F56),
-                    "cost" => Ok(Field::F57),
-                    "credentialUses" => Ok(Field::F58),
-                    "untrustedCalls" => Ok(Field::F59),
-                    "transcript" => Ok(Field::F60),
-                    "transcriptObject" => Ok(Field::F61),
-                    "transcriptPrunedAt" => Ok(Field::F62),
-                    "parentRunId" => Ok(Field::F63),
-                    "rootRunId" => Ok(Field::F64),
-                    "depth" => Ok(Field::F65),
-                    "createdAt" => Ok(Field::F66),
-                    "startedAt" => Ok(Field::F67),
-                    "endedAt" => Ok(Field::F68),
-                    "_version" => Ok(Field::F69),
+                    "ifcFlowState" => Ok(Field::F51),
+                    "ifcEgressBlocks" => Ok(Field::F52),
+                    "ifcDeclassifications" => Ok(Field::F53),
+                    "inputTokens" => Ok(Field::F54),
+                    "outputTokens" => Ok(Field::F55),
+                    "cacheReadTokens" => Ok(Field::F56),
+                    "cacheWriteTokens" => Ok(Field::F57),
+                    "usageIntegrity" => Ok(Field::F58),
+                    "pricingIdentity" => Ok(Field::F59),
+                    "cost" => Ok(Field::F60),
+                    "credentialUses" => Ok(Field::F61),
+                    "untrustedCalls" => Ok(Field::F62),
+                    "transcript" => Ok(Field::F63),
+                    "transcriptObject" => Ok(Field::F64),
+                    "transcriptPrunedAt" => Ok(Field::F65),
+                    "parentRunId" => Ok(Field::F66),
+                    "rootRunId" => Ok(Field::F67),
+                    "depth" => Ok(Field::F68),
+                    "createdAt" => Ok(Field::F69),
+                    "startedAt" => Ok(Field::F70),
+                    "endedAt" => Ok(Field::F71),
+                    "_version" => Ok(Field::F72),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -3323,25 +3486,28 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                 let mut f_48: Option<GenericInt64> = None;
                 let mut f_49: Option<GenericInt64> = None;
                 let mut f_50: Option<GenericInt64> = None;
-                let mut f_51: Option<GenericInt64> = None;
+                let mut f_51: Option<Option<GenericJSON>> = None;
                 let mut f_52: Option<GenericInt64> = None;
-                let mut f_53: Option<Option<GenericInt64>> = None;
-                let mut f_54: Option<Option<GenericInt64>> = None;
-                let mut f_55: Option<Option<String>> = None;
-                let mut f_56: Option<Option<GenericJSON>> = None;
-                let mut f_57: Option<GenericInt64> = None;
-                let mut f_58: Option<Option<GenericJSON>> = None;
+                let mut f_53: Option<GenericInt64> = None;
+                let mut f_54: Option<GenericInt64> = None;
+                let mut f_55: Option<GenericInt64> = None;
+                let mut f_56: Option<Option<GenericInt64>> = None;
+                let mut f_57: Option<Option<GenericInt64>> = None;
+                let mut f_58: Option<Option<String>> = None;
                 let mut f_59: Option<Option<GenericJSON>> = None;
-                let mut f_60: Option<Option<GenericJSON>> = None;
-                let mut f_61: Option<Option<String>> = None;
-                let mut f_62: Option<Option<TemporalDateTime>> = None;
-                let mut f_63: Option<Option<IdentityUUID>> = None;
-                let mut f_64: Option<Option<IdentityUUID>> = None;
-                let mut f_65: Option<GenericInt64> = None;
-                let mut f_66: Option<TemporalDateTime> = None;
-                let mut f_67: Option<Option<TemporalDateTime>> = None;
-                let mut f_68: Option<Option<TemporalDateTime>> = None;
-                let mut f_69: Option<i64> = None;
+                let mut f_60: Option<GenericInt64> = None;
+                let mut f_61: Option<Option<GenericJSON>> = None;
+                let mut f_62: Option<Option<GenericJSON>> = None;
+                let mut f_63: Option<Option<GenericJSON>> = None;
+                let mut f_64: Option<Option<String>> = None;
+                let mut f_65: Option<Option<TemporalDateTime>> = None;
+                let mut f_66: Option<Option<IdentityUUID>> = None;
+                let mut f_67: Option<Option<IdentityUUID>> = None;
+                let mut f_68: Option<GenericInt64> = None;
+                let mut f_69: Option<TemporalDateTime> = None;
+                let mut f_70: Option<Option<TemporalDateTime>> = None;
+                let mut f_71: Option<Option<TemporalDateTime>> = None;
+                let mut f_72: Option<i64> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -3652,117 +3818,135 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                         }
                         Field::F51 => {
                             if f_51.is_some() {
-                                return Err(serde::de::Error::duplicate_field("inputTokens"));
+                                return Err(serde::de::Error::duplicate_field("ifcFlowState"));
                             }
                             f_51 = Some(map.next_value()?);
                         }
                         Field::F52 => {
                             if f_52.is_some() {
-                                return Err(serde::de::Error::duplicate_field("outputTokens"));
+                                return Err(serde::de::Error::duplicate_field("ifcEgressBlocks"));
                             }
                             f_52 = Some(map.next_value()?);
                         }
                         Field::F53 => {
                             if f_53.is_some() {
-                                return Err(serde::de::Error::duplicate_field("cacheReadTokens"));
+                                return Err(serde::de::Error::duplicate_field("ifcDeclassifications"));
                             }
                             f_53 = Some(map.next_value()?);
                         }
                         Field::F54 => {
                             if f_54.is_some() {
-                                return Err(serde::de::Error::duplicate_field("cacheWriteTokens"));
+                                return Err(serde::de::Error::duplicate_field("inputTokens"));
                             }
                             f_54 = Some(map.next_value()?);
                         }
                         Field::F55 => {
                             if f_55.is_some() {
-                                return Err(serde::de::Error::duplicate_field("usageIntegrity"));
+                                return Err(serde::de::Error::duplicate_field("outputTokens"));
                             }
                             f_55 = Some(map.next_value()?);
                         }
                         Field::F56 => {
                             if f_56.is_some() {
-                                return Err(serde::de::Error::duplicate_field("pricingIdentity"));
+                                return Err(serde::de::Error::duplicate_field("cacheReadTokens"));
                             }
                             f_56 = Some(map.next_value()?);
                         }
                         Field::F57 => {
                             if f_57.is_some() {
-                                return Err(serde::de::Error::duplicate_field("cost"));
+                                return Err(serde::de::Error::duplicate_field("cacheWriteTokens"));
                             }
                             f_57 = Some(map.next_value()?);
                         }
                         Field::F58 => {
                             if f_58.is_some() {
-                                return Err(serde::de::Error::duplicate_field("credentialUses"));
+                                return Err(serde::de::Error::duplicate_field("usageIntegrity"));
                             }
                             f_58 = Some(map.next_value()?);
                         }
                         Field::F59 => {
                             if f_59.is_some() {
-                                return Err(serde::de::Error::duplicate_field("untrustedCalls"));
+                                return Err(serde::de::Error::duplicate_field("pricingIdentity"));
                             }
                             f_59 = Some(map.next_value()?);
                         }
                         Field::F60 => {
                             if f_60.is_some() {
-                                return Err(serde::de::Error::duplicate_field("transcript"));
+                                return Err(serde::de::Error::duplicate_field("cost"));
                             }
                             f_60 = Some(map.next_value()?);
                         }
                         Field::F61 => {
                             if f_61.is_some() {
-                                return Err(serde::de::Error::duplicate_field("transcriptObject"));
+                                return Err(serde::de::Error::duplicate_field("credentialUses"));
                             }
                             f_61 = Some(map.next_value()?);
                         }
                         Field::F62 => {
                             if f_62.is_some() {
-                                return Err(serde::de::Error::duplicate_field("transcriptPrunedAt"));
+                                return Err(serde::de::Error::duplicate_field("untrustedCalls"));
                             }
                             f_62 = Some(map.next_value()?);
                         }
                         Field::F63 => {
                             if f_63.is_some() {
-                                return Err(serde::de::Error::duplicate_field("parentRunId"));
+                                return Err(serde::de::Error::duplicate_field("transcript"));
                             }
                             f_63 = Some(map.next_value()?);
                         }
                         Field::F64 => {
                             if f_64.is_some() {
-                                return Err(serde::de::Error::duplicate_field("rootRunId"));
+                                return Err(serde::de::Error::duplicate_field("transcriptObject"));
                             }
                             f_64 = Some(map.next_value()?);
                         }
                         Field::F65 => {
                             if f_65.is_some() {
-                                return Err(serde::de::Error::duplicate_field("depth"));
+                                return Err(serde::de::Error::duplicate_field("transcriptPrunedAt"));
                             }
                             f_65 = Some(map.next_value()?);
                         }
                         Field::F66 => {
                             if f_66.is_some() {
-                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                                return Err(serde::de::Error::duplicate_field("parentRunId"));
                             }
                             f_66 = Some(map.next_value()?);
                         }
                         Field::F67 => {
                             if f_67.is_some() {
-                                return Err(serde::de::Error::duplicate_field("startedAt"));
+                                return Err(serde::de::Error::duplicate_field("rootRunId"));
                             }
                             f_67 = Some(map.next_value()?);
                         }
                         Field::F68 => {
                             if f_68.is_some() {
-                                return Err(serde::de::Error::duplicate_field("endedAt"));
+                                return Err(serde::de::Error::duplicate_field("depth"));
                             }
                             f_68 = Some(map.next_value()?);
                         }
                         Field::F69 => {
                             if f_69.is_some() {
-                                return Err(serde::de::Error::duplicate_field("_version"));
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
                             }
                             f_69 = Some(map.next_value()?);
+                        }
+                        Field::F70 => {
+                            if f_70.is_some() {
+                                return Err(serde::de::Error::duplicate_field("startedAt"));
+                            }
+                            f_70 = Some(map.next_value()?);
+                        }
+                        Field::F71 => {
+                            if f_71.is_some() {
+                                return Err(serde::de::Error::duplicate_field("endedAt"));
+                            }
+                            f_71 = Some(map.next_value()?);
+                        }
+                        Field::F72 => {
+                            if f_72.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_72 = Some(map.next_value()?);
                         }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
@@ -3820,25 +4004,28 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                 let f_48 = f_48.ok_or_else(|| serde::de::Error::missing_field("messagesSent"))?;
                 let f_49 = f_49.ok_or_else(|| serde::de::Error::missing_field("approvals"))?;
                 let f_50 = f_50.ok_or_else(|| serde::de::Error::missing_field("untrusted"))?;
-                let f_51 = f_51.ok_or_else(|| serde::de::Error::missing_field("inputTokens"))?;
-                let f_52 = f_52.ok_or_else(|| serde::de::Error::missing_field("outputTokens"))?;
-                let f_53 = f_53.unwrap_or_default();
-                let f_54 = f_54.unwrap_or_default();
-                let f_55 = f_55.unwrap_or_default();
+                let f_51 = f_51.unwrap_or_default();
+                let f_52 = f_52.ok_or_else(|| serde::de::Error::missing_field("ifcEgressBlocks"))?;
+                let f_53 = f_53.ok_or_else(|| serde::de::Error::missing_field("ifcDeclassifications"))?;
+                let f_54 = f_54.ok_or_else(|| serde::de::Error::missing_field("inputTokens"))?;
+                let f_55 = f_55.ok_or_else(|| serde::de::Error::missing_field("outputTokens"))?;
                 let f_56 = f_56.unwrap_or_default();
-                let f_57 = f_57.ok_or_else(|| serde::de::Error::missing_field("cost"))?;
+                let f_57 = f_57.unwrap_or_default();
                 let f_58 = f_58.unwrap_or_default();
                 let f_59 = f_59.unwrap_or_default();
-                let f_60 = f_60.unwrap_or_default();
+                let f_60 = f_60.ok_or_else(|| serde::de::Error::missing_field("cost"))?;
                 let f_61 = f_61.unwrap_or_default();
                 let f_62 = f_62.unwrap_or_default();
                 let f_63 = f_63.unwrap_or_default();
                 let f_64 = f_64.unwrap_or_default();
-                let f_65 = f_65.ok_or_else(|| serde::de::Error::missing_field("depth"))?;
-                let f_66 = f_66.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_65 = f_65.unwrap_or_default();
+                let f_66 = f_66.unwrap_or_default();
                 let f_67 = f_67.unwrap_or_default();
-                let f_68 = f_68.unwrap_or_default();
-                let f_69 = f_69.unwrap_or_default();
+                let f_68 = f_68.ok_or_else(|| serde::de::Error::missing_field("depth"))?;
+                let f_69 = f_69.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_70 = f_70.unwrap_or_default();
+                let f_71 = f_71.unwrap_or_default();
+                let f_72 = f_72.unwrap_or_default();
                 Ok(AgentRunRow {
                     id: f_0,
                     lease_holder: f_1,
@@ -3891,25 +4078,28 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                     messages_sent: f_48,
                     approvals: f_49,
                     untrusted: f_50,
-                    input_tokens: f_51,
-                    output_tokens: f_52,
-                    cache_read_tokens: f_53,
-                    cache_write_tokens: f_54,
-                    usage_integrity: f_55,
-                    pricing_identity: f_56,
-                    cost: f_57,
-                    credential_uses: f_58,
-                    untrusted_calls: f_59,
-                    transcript: f_60,
-                    transcript_object: f_61,
-                    transcript_pruned_at: f_62,
-                    parent_run_id: f_63,
-                    root_run_id: f_64,
-                    depth: f_65,
-                    created_at: f_66,
-                    started_at: f_67,
-                    ended_at: f_68,
-                    version: f_69,
+                    ifc_flow_state: f_51,
+                    ifc_egress_blocks: f_52,
+                    ifc_declassifications: f_53,
+                    input_tokens: f_54,
+                    output_tokens: f_55,
+                    cache_read_tokens: f_56,
+                    cache_write_tokens: f_57,
+                    usage_integrity: f_58,
+                    pricing_identity: f_59,
+                    cost: f_60,
+                    credential_uses: f_61,
+                    untrusted_calls: f_62,
+                    transcript: f_63,
+                    transcript_object: f_64,
+                    transcript_pruned_at: f_65,
+                    parent_run_id: f_66,
+                    root_run_id: f_67,
+                    depth: f_68,
+                    created_at: f_69,
+                    started_at: f_70,
+                    ended_at: f_71,
+                    version: f_72,
                 })
             }
         }
@@ -3987,6 +4177,12 @@ pub struct AgentRunCreate {
     pub approvals: Option<GenericInt64>,
     /// How many tool results it read that carried outside content, marked untrusted.
     pub untrusted: Option<GenericInt64>,
+    /// Monotonic IFC FlowState JSON snapshot persisted after every read and turn (#924).
+    pub ifc_flow_state: Option<GenericJSON>,
+    /// Count of egress attempts blocked by IFC enforcement (#924).
+    pub ifc_egress_blocks: Option<GenericInt64>,
+    /// Count of IFC declassification approvals used during this run (#924).
+    pub ifc_declassifications: Option<GenericInt64>,
     /// The model's input tokens.
     pub input_tokens: Option<GenericInt64>,
     /// The model's output tokens.
@@ -4112,6 +4308,15 @@ impl Serialize for AgentRunCreate {
             len += 1;
         }
         if self.untrusted.is_some() {
+            len += 1;
+        }
+        if self.ifc_flow_state.is_some() {
+            len += 1;
+        }
+        if self.ifc_egress_blocks.is_some() {
+            len += 1;
+        }
+        if self.ifc_declassifications.is_some() {
             len += 1;
         }
         if self.input_tokens.is_some() {
@@ -4255,6 +4460,15 @@ impl Serialize for AgentRunCreate {
         if let Some(ref value) = self.untrusted {
             state.serialize_field("untrusted", value)?;
         }
+        if let Some(ref value) = self.ifc_flow_state {
+            state.serialize_field("ifcFlowState", value)?;
+        }
+        if let Some(ref value) = self.ifc_egress_blocks {
+            state.serialize_field("ifcEgressBlocks", value)?;
+        }
+        if let Some(ref value) = self.ifc_declassifications {
+            state.serialize_field("ifcDeclassifications", value)?;
+        }
         if let Some(ref value) = self.input_tokens {
             state.serialize_field("inputTokens", value)?;
         }
@@ -4377,6 +4591,12 @@ pub struct AgentRunUpdate {
     pub approvals: Option<GenericInt64>,
     /// How many tool results it read that carried outside content, marked untrusted.
     pub untrusted: Option<GenericInt64>,
+    /// Monotonic IFC FlowState JSON snapshot persisted after every read and turn (#924). `Some(None)` sets the column NULL.
+    pub ifc_flow_state: Option<Option<GenericJSON>>,
+    /// Count of egress attempts blocked by IFC enforcement (#924).
+    pub ifc_egress_blocks: Option<GenericInt64>,
+    /// Count of IFC declassification approvals used during this run (#924).
+    pub ifc_declassifications: Option<GenericInt64>,
     /// The model's input tokens.
     pub input_tokens: Option<GenericInt64>,
     /// The model's output tokens.
@@ -4514,6 +4734,15 @@ impl Serialize for AgentRunUpdate {
             len += 1;
         }
         if self.untrusted.is_some() {
+            len += 1;
+        }
+        if self.ifc_flow_state.is_some() {
+            len += 1;
+        }
+        if self.ifc_egress_blocks.is_some() {
+            len += 1;
+        }
+        if self.ifc_declassifications.is_some() {
             len += 1;
         }
         if self.input_tokens.is_some() {
@@ -4664,6 +4893,15 @@ impl Serialize for AgentRunUpdate {
         if let Some(ref value) = self.untrusted {
             state.serialize_field("untrusted", value)?;
         }
+        if let Some(ref value) = self.ifc_flow_state {
+            state.serialize_field("ifcFlowState", value)?;
+        }
+        if let Some(ref value) = self.ifc_egress_blocks {
+            state.serialize_field("ifcEgressBlocks", value)?;
+        }
+        if let Some(ref value) = self.ifc_declassifications {
+            state.serialize_field("ifcDeclassifications", value)?;
+        }
         if let Some(ref value) = self.input_tokens {
             state.serialize_field("inputTokens", value)?;
         }
@@ -4774,6 +5012,9 @@ pub struct AgentRunFilter {
     pub messages_sent: Option<orm::Ordered<GenericInt64>>,
     pub approvals: Option<orm::Ordered<GenericInt64>>,
     pub untrusted: Option<orm::Ordered<GenericInt64>>,
+    pub ifc_flow_state: Option<orm::Equals<GenericJSON>>,
+    pub ifc_egress_blocks: Option<orm::Ordered<GenericInt64>>,
+    pub ifc_declassifications: Option<orm::Ordered<GenericInt64>>,
     pub input_tokens: Option<orm::Ordered<GenericInt64>>,
     pub output_tokens: Option<orm::Ordered<GenericInt64>>,
     pub cache_read_tokens: Option<orm::Ordered<GenericInt64>>,
@@ -4959,6 +5200,15 @@ impl Serialize for AgentRunFilter {
             len += 1;
         }
         if self.untrusted.is_some() {
+            len += 1;
+        }
+        if self.ifc_flow_state.is_some() {
+            len += 1;
+        }
+        if self.ifc_egress_blocks.is_some() {
+            len += 1;
+        }
+        if self.ifc_declassifications.is_some() {
             len += 1;
         }
         if self.input_tokens.is_some() {
@@ -5180,6 +5430,15 @@ impl Serialize for AgentRunFilter {
         }
         if let Some(ref value) = self.untrusted {
             state.serialize_field("untrusted", value)?;
+        }
+        if let Some(ref value) = self.ifc_flow_state {
+            state.serialize_field("ifcFlowState", value)?;
+        }
+        if let Some(ref value) = self.ifc_egress_blocks {
+            state.serialize_field("ifcEgressBlocks", value)?;
+        }
+        if let Some(ref value) = self.ifc_declassifications {
+            state.serialize_field("ifcDeclassifications", value)?;
         }
         if let Some(ref value) = self.input_tokens {
             state.serialize_field("inputTokens", value)?;
@@ -32983,6 +33242,51 @@ pub const POSTGRES: &str = r#"{
           "sortable": true
         },
         {
+          "name": "ifcMode",
+          "column": "ifc_mode",
+          "field": "ifcMode",
+          "qualified": "agent.ifc_mode",
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "ifcMaxClearance",
+          "column": "ifc_max_clearance",
+          "field": "ifcMaxClearance",
+          "qualified": "agent.ifc_max_clearance",
+          "json": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
+          "name": "allowUntrustedInternetWithConfidentialReads",
+          "column": "allow_untrusted_internet_with_confidential_reads",
+          "field": "allowUntrustedInternetWithConfidentialReads",
+          "qualified": "agent.allow_untrusted_internet_with_confidential_reads",
+          "boolean": true,
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
           "name": "inbound",
           "column": "inbound",
           "field": "inbound",
@@ -33044,9 +33348,9 @@ pub const POSTGRES: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\"",
-        "qualifiedColumns": "\"agent\".\"id\", \"agent\".\"name\", \"agent\".\"purpose\", \"agent\".\"instructions\", \"agent\".\"task\", \"agent\".\"role\", \"agent\".\"tools\", \"agent\".\"credentials\", \"agent\".\"model\", \"agent\".\"model_slot\", \"agent\".\"sandbox_slot\", \"agent\".\"execution_mode\", \"agent\".\"idle_shutdown_seconds\", \"agent\".\"max_lifetime_seconds\", \"agent\".\"single_instance\", \"agent\".\"image\", \"agent\".\"command\", \"agent\".\"limits\", \"agent\".\"can_delegate_to\", \"agent\".\"max_subagent_depth\", \"agent\".\"max_subagents_per_run\", \"agent\".\"inbound\", \"agent\".\"created_at\", \"agent\".\"_version\"",
-        "getOne": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE id = $1",
+        "columns": "\"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\"",
+        "qualifiedColumns": "\"agent\".\"id\", \"agent\".\"name\", \"agent\".\"purpose\", \"agent\".\"instructions\", \"agent\".\"task\", \"agent\".\"role\", \"agent\".\"tools\", \"agent\".\"credentials\", \"agent\".\"model\", \"agent\".\"model_slot\", \"agent\".\"sandbox_slot\", \"agent\".\"execution_mode\", \"agent\".\"idle_shutdown_seconds\", \"agent\".\"max_lifetime_seconds\", \"agent\".\"single_instance\", \"agent\".\"image\", \"agent\".\"command\", \"agent\".\"limits\", \"agent\".\"can_delegate_to\", \"agent\".\"max_subagent_depth\", \"agent\".\"max_subagents_per_run\", \"agent\".\"ifc_mode\", \"agent\".\"ifc_max_clearance\", \"agent\".\"allow_untrusted_internet_with_confidential_reads\", \"agent\".\"inbound\", \"agent\".\"created_at\", \"agent\".\"_version\"",
+        "getOne": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE id = $1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -33065,11 +33369,11 @@ pub const POSTGRES: &str = r#"{
         "insertMany": "INSERT INTO agent (%s) VALUES %s RETURNING %s",
         "update": "UPDATE agent SET %s WHERE id = $%d",
         "versionFence": " AND _version = $%d",
-        "returning": " RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\"",
+        "returning": " RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\"",
         "updateMany": "UPDATE agent SET %s%s",
         "updatedAt": "updated_at = statement_timestamp()",
         "updatedBy": "updated_by = $%d",
-        "upsert": "INSERT INTO agent (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\", (xmax = 0) AS _inserted",
+        "upsert": "INSERT INTO agent (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\", (xmax = 0) AS _inserted",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM agent WHERE id = $1",
@@ -33080,12 +33384,12 @@ pub const POSTGRES: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = agent.id",
-          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (id) IN (%s)"
+          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (id) IN (%s)"
         },
         "name": {
           "conflict": "(\"name\")",
           "keep": "\"name\" = agent.\"name\"",
-          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (\"name\") IN (%s)"
+          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (\"name\") IN (%s)"
         }
       },
       "agents": "definitions"
@@ -33382,12 +33686,26 @@ pub const POSTGRES: &str = r#"{
             "isNull"
           ],
           "sortable": true
+        },
+        {
+          "name": "ifcDeclassification",
+          "column": "ifc_declassification",
+          "field": "ifcDeclassification",
+          "qualified": "agent_approval.ifc_declassification",
+          "json": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
         }
       ],
       "statements": {
-        "columns": "\"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\"",
-        "qualifiedColumns": "\"agent_approval\".\"id\", \"agent_approval\".\"summary\", \"agent_approval\".\"agent\", \"agent_approval\".\"run\", \"agent_approval\".\"operation\", \"agent_approval\".\"operation_class\", \"agent_approval\".\"params\", \"agent_approval\".\"params_hash\", \"agent_approval\".\"permission\", \"agent_approval\".\"state\", \"agent_approval\".\"requested_at\", \"agent_approval\".\"decided_by\", \"agent_approval\".\"decided_via\", \"agent_approval\".\"decided_at\", \"agent_approval\".\"used_at\", \"agent_approval\".\"expires_at\", \"agent_approval\".\"holds\"",
-        "getOne": "SELECT \"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\" FROM agent_approval WHERE id = $1",
+        "columns": "\"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\", \"ifc_declassification\"",
+        "qualifiedColumns": "\"agent_approval\".\"id\", \"agent_approval\".\"summary\", \"agent_approval\".\"agent\", \"agent_approval\".\"run\", \"agent_approval\".\"operation\", \"agent_approval\".\"operation_class\", \"agent_approval\".\"params\", \"agent_approval\".\"params_hash\", \"agent_approval\".\"permission\", \"agent_approval\".\"state\", \"agent_approval\".\"requested_at\", \"agent_approval\".\"decided_by\", \"agent_approval\".\"decided_via\", \"agent_approval\".\"decided_at\", \"agent_approval\".\"used_at\", \"agent_approval\".\"expires_at\", \"agent_approval\".\"holds\", \"agent_approval\".\"ifc_declassification\"",
+        "getOne": "SELECT \"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\", \"ifc_declassification\" FROM agent_approval WHERE id = $1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -33406,11 +33724,11 @@ pub const POSTGRES: &str = r#"{
         "insertMany": "INSERT INTO agent_approval (%s) VALUES %s RETURNING %s",
         "update": "UPDATE agent_approval SET %s WHERE id = $%d",
         "versionFence": " AND _version = $%d",
-        "returning": " RETURNING \"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\"",
+        "returning": " RETURNING \"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\", \"ifc_declassification\"",
         "updateMany": "UPDATE agent_approval SET %s%s",
         "updatedAt": "updated_at = statement_timestamp()",
         "updatedBy": "updated_by = $%d",
-        "upsert": "INSERT INTO agent_approval (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\", (xmax = 0) AS _inserted",
+        "upsert": "INSERT INTO agent_approval (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\", \"ifc_declassification\", (xmax = 0) AS _inserted",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM agent_approval WHERE id = $1",
@@ -33421,7 +33739,7 @@ pub const POSTGRES: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = agent_approval.id",
-          "rows": "SELECT \"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\" FROM agent_approval WHERE (id) IN (%s)"
+          "rows": "SELECT \"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\", \"ifc_declassification\" FROM agent_approval WHERE (id) IN (%s)"
         }
       },
       "events": [
@@ -34701,6 +35019,62 @@ pub const POSTGRES: &str = r#"{
           "sortable": true
         },
         {
+          "name": "ifcFlowState",
+          "column": "ifc_flow_state",
+          "field": "ifcFlowState",
+          "qualified": "agent_run.ifc_flow_state",
+          "json": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
+          "name": "ifcEgressBlocks",
+          "column": "ifc_egress_blocks",
+          "field": "ifcEgressBlocks",
+          "qualified": "agent_run.ifc_egress_blocks",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "ifcDeclassifications",
+          "column": "ifc_declassifications",
+          "field": "ifcDeclassifications",
+          "qualified": "agent_run.ifc_declassifications",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
           "name": "inputTokens",
           "column": "input_tokens",
           "field": "inputTokens",
@@ -35044,9 +35418,9 @@ pub const POSTGRES: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
-        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_ttl_ms\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"execution_mode\", \"agent_run\".\"idle_shutdown_seconds\", \"agent_run\".\"max_lifetime_seconds\", \"agent_run\".\"single_instance\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cache_read_tokens\", \"agent_run\".\"cache_write_tokens\", \"agent_run\".\"usage_integrity\", \"agent_run\".\"pricing_identity\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"parent_run_id\", \"agent_run\".\"root_run_id\", \"agent_run\".\"depth\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
-        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = $1",
+        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_ttl_ms\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"execution_mode\", \"agent_run\".\"idle_shutdown_seconds\", \"agent_run\".\"max_lifetime_seconds\", \"agent_run\".\"single_instance\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"ifc_flow_state\", \"agent_run\".\"ifc_egress_blocks\", \"agent_run\".\"ifc_declassifications\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cache_read_tokens\", \"agent_run\".\"cache_write_tokens\", \"agent_run\".\"usage_integrity\", \"agent_run\".\"pricing_identity\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"parent_run_id\", \"agent_run\".\"root_run_id\", \"agent_run\".\"depth\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
+        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = $1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -35065,11 +35439,11 @@ pub const POSTGRES: &str = r#"{
         "insertMany": "INSERT INTO agent_run (%s) VALUES %s RETURNING %s",
         "update": "UPDATE agent_run SET %s WHERE id = $%d",
         "versionFence": " AND _version = $%d",
-        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
         "updateMany": "UPDATE agent_run SET %s%s",
         "updatedAt": "updated_at = statement_timestamp()",
         "updatedBy": "updated_by = $%d",
-        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\", (xmax = 0) AS _inserted",
+        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\", (xmax = 0) AS _inserted",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM agent_run WHERE id = $1",
@@ -35080,7 +35454,7 @@ pub const POSTGRES: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = agent_run.id",
-          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (%s)"
+          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (%s)"
         }
       },
       "behaviors": {
@@ -42515,6 +42889,51 @@ pub const SQLITE: &str = r#"{
           "sortable": true
         },
         {
+          "name": "ifcMode",
+          "column": "ifc_mode",
+          "field": "ifcMode",
+          "qualified": "agent.ifc_mode",
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "ifcMaxClearance",
+          "column": "ifc_max_clearance",
+          "field": "ifcMaxClearance",
+          "qualified": "agent.ifc_max_clearance",
+          "json": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
+          "name": "allowUntrustedInternetWithConfidentialReads",
+          "column": "allow_untrusted_internet_with_confidential_reads",
+          "field": "allowUntrustedInternetWithConfidentialReads",
+          "qualified": "agent.allow_untrusted_internet_with_confidential_reads",
+          "boolean": true,
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
           "name": "inbound",
           "column": "inbound",
           "field": "inbound",
@@ -42576,9 +42995,9 @@ pub const SQLITE: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\"",
-        "qualifiedColumns": "\"agent\".\"id\", \"agent\".\"name\", \"agent\".\"purpose\", \"agent\".\"instructions\", \"agent\".\"task\", \"agent\".\"role\", \"agent\".\"tools\", \"agent\".\"credentials\", \"agent\".\"model\", \"agent\".\"model_slot\", \"agent\".\"sandbox_slot\", \"agent\".\"execution_mode\", \"agent\".\"idle_shutdown_seconds\", \"agent\".\"max_lifetime_seconds\", \"agent\".\"single_instance\", \"agent\".\"image\", \"agent\".\"command\", \"agent\".\"limits\", \"agent\".\"can_delegate_to\", \"agent\".\"max_subagent_depth\", \"agent\".\"max_subagents_per_run\", \"agent\".\"inbound\", \"agent\".\"created_at\", \"agent\".\"_version\"",
-        "getOne": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE id = ?1",
+        "columns": "\"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\"",
+        "qualifiedColumns": "\"agent\".\"id\", \"agent\".\"name\", \"agent\".\"purpose\", \"agent\".\"instructions\", \"agent\".\"task\", \"agent\".\"role\", \"agent\".\"tools\", \"agent\".\"credentials\", \"agent\".\"model\", \"agent\".\"model_slot\", \"agent\".\"sandbox_slot\", \"agent\".\"execution_mode\", \"agent\".\"idle_shutdown_seconds\", \"agent\".\"max_lifetime_seconds\", \"agent\".\"single_instance\", \"agent\".\"image\", \"agent\".\"command\", \"agent\".\"limits\", \"agent\".\"can_delegate_to\", \"agent\".\"max_subagent_depth\", \"agent\".\"max_subagents_per_run\", \"agent\".\"ifc_mode\", \"agent\".\"ifc_max_clearance\", \"agent\".\"allow_untrusted_internet_with_confidential_reads\", \"agent\".\"inbound\", \"agent\".\"created_at\", \"agent\".\"_version\"",
+        "getOne": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE id = ?1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -42597,11 +43016,11 @@ pub const SQLITE: &str = r#"{
         "insertMany": "INSERT INTO agent (%s) VALUES %s RETURNING %s",
         "update": "UPDATE agent SET %s, _version = _version + 1 WHERE id = ?%d",
         "versionFence": " AND _version = ?%d",
-        "returning": " RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\"",
+        "returning": " RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\"",
         "updateMany": "UPDATE agent SET %s%s",
         "updatedAt": "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
         "updatedBy": "updated_by = ?%d",
-        "upsert": "INSERT INTO agent (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\"",
+        "upsert": "INSERT INTO agent (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\"",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM agent WHERE id = ?1",
@@ -42612,12 +43031,12 @@ pub const SQLITE: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = agent.id",
-          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (id) IN (VALUES %s)"
+          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (id) IN (VALUES %s)"
         },
         "name": {
           "conflict": "(\"name\")",
           "keep": "\"name\" = agent.\"name\"",
-          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (\"name\") IN (VALUES %s)"
+          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (\"name\") IN (VALUES %s)"
         }
       },
       "agents": "definitions"
@@ -42914,12 +43333,26 @@ pub const SQLITE: &str = r#"{
             "isNull"
           ],
           "sortable": true
+        },
+        {
+          "name": "ifcDeclassification",
+          "column": "ifc_declassification",
+          "field": "ifcDeclassification",
+          "qualified": "agent_approval.ifc_declassification",
+          "json": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
         }
       ],
       "statements": {
-        "columns": "\"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\"",
-        "qualifiedColumns": "\"agent_approval\".\"id\", \"agent_approval\".\"summary\", \"agent_approval\".\"agent\", \"agent_approval\".\"run\", \"agent_approval\".\"operation\", \"agent_approval\".\"operation_class\", \"agent_approval\".\"params\", \"agent_approval\".\"params_hash\", \"agent_approval\".\"permission\", \"agent_approval\".\"state\", \"agent_approval\".\"requested_at\", \"agent_approval\".\"decided_by\", \"agent_approval\".\"decided_via\", \"agent_approval\".\"decided_at\", \"agent_approval\".\"used_at\", \"agent_approval\".\"expires_at\", \"agent_approval\".\"holds\"",
-        "getOne": "SELECT \"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\" FROM agent_approval WHERE id = ?1",
+        "columns": "\"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\", \"ifc_declassification\"",
+        "qualifiedColumns": "\"agent_approval\".\"id\", \"agent_approval\".\"summary\", \"agent_approval\".\"agent\", \"agent_approval\".\"run\", \"agent_approval\".\"operation\", \"agent_approval\".\"operation_class\", \"agent_approval\".\"params\", \"agent_approval\".\"params_hash\", \"agent_approval\".\"permission\", \"agent_approval\".\"state\", \"agent_approval\".\"requested_at\", \"agent_approval\".\"decided_by\", \"agent_approval\".\"decided_via\", \"agent_approval\".\"decided_at\", \"agent_approval\".\"used_at\", \"agent_approval\".\"expires_at\", \"agent_approval\".\"holds\", \"agent_approval\".\"ifc_declassification\"",
+        "getOne": "SELECT \"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\", \"ifc_declassification\" FROM agent_approval WHERE id = ?1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -42938,11 +43371,11 @@ pub const SQLITE: &str = r#"{
         "insertMany": "INSERT INTO agent_approval (%s) VALUES %s RETURNING %s",
         "update": "UPDATE agent_approval SET %s WHERE id = ?%d",
         "versionFence": " AND _version = ?%d",
-        "returning": " RETURNING \"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\"",
+        "returning": " RETURNING \"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\", \"ifc_declassification\"",
         "updateMany": "UPDATE agent_approval SET %s%s",
         "updatedAt": "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
         "updatedBy": "updated_by = ?%d",
-        "upsert": "INSERT INTO agent_approval (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\"",
+        "upsert": "INSERT INTO agent_approval (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\", \"ifc_declassification\"",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM agent_approval WHERE id = ?1",
@@ -42953,7 +43386,7 @@ pub const SQLITE: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = agent_approval.id",
-          "rows": "SELECT \"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\" FROM agent_approval WHERE (id) IN (VALUES %s)"
+          "rows": "SELECT \"id\", \"summary\", \"agent\", \"run\", \"operation\", \"operation_class\", \"params\", \"params_hash\", \"permission\", \"state\", \"requested_at\", \"decided_by\", \"decided_via\", \"decided_at\", \"used_at\", \"expires_at\", \"holds\", \"ifc_declassification\" FROM agent_approval WHERE (id) IN (VALUES %s)"
         }
       },
       "events": [
@@ -44233,6 +44666,62 @@ pub const SQLITE: &str = r#"{
           "sortable": true
         },
         {
+          "name": "ifcFlowState",
+          "column": "ifc_flow_state",
+          "field": "ifcFlowState",
+          "qualified": "agent_run.ifc_flow_state",
+          "json": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
+          "name": "ifcEgressBlocks",
+          "column": "ifc_egress_blocks",
+          "field": "ifcEgressBlocks",
+          "qualified": "agent_run.ifc_egress_blocks",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "ifcDeclassifications",
+          "column": "ifc_declassifications",
+          "field": "ifcDeclassifications",
+          "qualified": "agent_run.ifc_declassifications",
+          "auto": true,
+          "required": true,
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
           "name": "inputTokens",
           "column": "input_tokens",
           "field": "inputTokens",
@@ -44576,9 +45065,9 @@ pub const SQLITE: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
-        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_ttl_ms\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"execution_mode\", \"agent_run\".\"idle_shutdown_seconds\", \"agent_run\".\"max_lifetime_seconds\", \"agent_run\".\"single_instance\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cache_read_tokens\", \"agent_run\".\"cache_write_tokens\", \"agent_run\".\"usage_integrity\", \"agent_run\".\"pricing_identity\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"parent_run_id\", \"agent_run\".\"root_run_id\", \"agent_run\".\"depth\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
-        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = ?1",
+        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_ttl_ms\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"execution_mode\", \"agent_run\".\"idle_shutdown_seconds\", \"agent_run\".\"max_lifetime_seconds\", \"agent_run\".\"single_instance\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"ifc_flow_state\", \"agent_run\".\"ifc_egress_blocks\", \"agent_run\".\"ifc_declassifications\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cache_read_tokens\", \"agent_run\".\"cache_write_tokens\", \"agent_run\".\"usage_integrity\", \"agent_run\".\"pricing_identity\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"parent_run_id\", \"agent_run\".\"root_run_id\", \"agent_run\".\"depth\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
+        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = ?1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -44597,11 +45086,11 @@ pub const SQLITE: &str = r#"{
         "insertMany": "INSERT INTO agent_run (%s) VALUES %s RETURNING %s",
         "update": "UPDATE agent_run SET %s, _version = _version + 1 WHERE id = ?%d",
         "versionFence": " AND _version = ?%d",
-        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
         "updateMany": "UPDATE agent_run SET %s%s",
         "updatedAt": "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
         "updatedBy": "updated_by = ?%d",
-        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM agent_run WHERE id = ?1",
@@ -44612,7 +45101,7 @@ pub const SQLITE: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = agent_run.id",
-          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (VALUES %s)"
+          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (VALUES %s)"
         }
       },
       "behaviors": {

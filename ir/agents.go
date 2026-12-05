@@ -94,10 +94,13 @@ const (
 	// else: the loader refuses another on an operation, and the runtime
 	// a policy row that says another.
 	AgentClassMoneyMovement = "moneyMovement"
+	// AgentClassExternalEgress crosses an external egress trust boundary (#924).
+	// Treated as ReaderSet::Everyone / level none by IFC egress checks; defaults to ask.
+	AgentClassExternalEgress = "externalEgress"
 )
 
 // AgentClasses are the operation classes, from the least consequential.
-var AgentClasses = []string{AgentClassRead, AgentClassInternalWrite, AgentClassMessageParty, AgentClassMoneyMovement}
+var AgentClasses = []string{AgentClassRead, AgentClassInternalWrite, AgentClassMessageParty, AgentClassMoneyMovement, AgentClassExternalEgress}
 
 // The autonomy an agent has over an operation (D158).
 const (

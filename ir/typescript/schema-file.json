@@ -4508,6 +4508,61 @@
       "properties": {},
       "type": "object"
     },
+    "ClassificationDef": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "default": "",
+          "type": "string"
+        },
+        "level": {
+          "default": "",
+          "type": "string"
+        },
+        "monotonic": {
+          "default": false,
+          "type": "boolean"
+        },
+        "overridePermission": {
+          "default": "",
+          "type": "string"
+        },
+        "policy": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "policy"
+      ],
+      "type": "object"
+    },
+    "ClassificationPolicyDef": {
+      "additionalProperties": false,
+      "properties": {
+        "className": {
+          "default": "",
+          "type": "string"
+        },
+        "comment": {
+          "default": "",
+          "type": "string"
+        },
+        "levels": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "levels"
+      ],
+      "type": "object"
+    },
     "ConversationsDef": {
       "additionalProperties": false,
       "properties": {
@@ -4767,6 +4822,13 @@
           "default": [],
           "items": {
             "$ref": "#/$defs/App"
+          },
+          "type": "array"
+        },
+        "classificationPolicies": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ClassificationPolicyDef"
           },
           "type": "array"
         },
@@ -8593,6 +8655,9 @@
         },
         "channelIdentities": {
           "$ref": "#/$defs/ChannelIdentitiesDef"
+        },
+        "classification": {
+          "$ref": "#/$defs/ClassificationDef"
         },
         "comment": {
           "default": "",
