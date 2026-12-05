@@ -157,6 +157,7 @@ func (r run) typeScriptNeedsORM() bool {
 			set.IsGraphOperations() ||
 			set.IsRowFeatureOperations() ||
 			set.IsAccessGrantsOperations() ||
+			set.IsErasureOperations() ||
 			set.IsTriageOperations())
 	})
 }
@@ -213,7 +214,7 @@ func (r run) checkRustQueuesOutputs(db string) error {
 func (r run) checkRustTableTypesOutputs(db string) (bool, error) {
 	graphs := slices.ContainsFunc(r.Schema.OperationSets, func(set *ir.OperationSet) bool { return set != nil && set.IsGraphOperations() })
 	rows := slices.ContainsFunc(r.Schema.OperationSets, func(set *ir.OperationSet) bool {
-		return set != nil && (set.IsRowFeatureOperations() || set.IsAccessGrantsOperations() || set.IsTriageOperations())
+		return set != nil && (set.IsRowFeatureOperations() || set.IsAccessGrantsOperations() || set.IsErasureOperations() || set.IsTriageOperations())
 	})
 	files := r.rustFiles(db)
 	held := false

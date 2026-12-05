@@ -173,6 +173,8 @@ export { accessGrants, accessLog, audience, auditChain, calendarSource, team, te
 export type { AccessLogOptions, AgentAccessValue, AudienceOptions, AudienceValue, AuditChainOptions, CalendarSourceOptions } from "./access";
 export { tenant, tenantGlobal, tenantMembers, tenantScoped } from "./tenancy";
 export type { TenantOptions } from "./tenancy";
+export { erasure, erasureRoot } from "./erasure";
+export type { ErasureApproval, ErasurePart, ErasureRetentionEntry, ErasureRootOptions } from "./erasure";
 export { attachments, references } from "./rowrefs";
 export { channelIdentities, event, notifier } from "./notifications";
 export type { EventOptions, EventRaise, NotifierPart, Urgency } from "./notifications";

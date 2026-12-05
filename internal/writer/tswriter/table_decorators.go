@@ -15,6 +15,9 @@ func init() {
 	symbolPackages["tenantMembers"] = "@superschematic/db"
 	symbolPackages["tenantScoped"] = "@superschematic/db"
 	symbolPackages["tenantGlobal"] = "@superschematic/db"
+	symbolPackages["erasureRoot"] = "@superschematic/db"
+	symbolPackages["erasure"] = "@superschematic/db"
+	symbolPackages["erasureOperations"] = "@superschematic/api"
 }
 
 // emitTableFeatureDecorators writes the declarations of a DB class that
@@ -78,6 +81,34 @@ func (e *emitter) emitTableFeatureDecorators(def *ir.TypeDef) {
 	}
 	if def.TenantGlobal {
 		e.decorator("tenantGlobal", "", "")
+	}
+	if root := def.ErasureRoot; root != nil {
+		var parts []string
+		if root.Approval != "" {
+			parts = append(parts, "approval: "+quote(root.Approval))
+		}
+		if root.SettleDelaySeconds != nil {
+			parts = append(parts, "settleDelaySeconds: "+strconv.Itoa(*root.SettleDelaySeconds))
+		}
+		if len(root.RetentionExempt) > 0 {
+			entries := make([]string, 0, len(root.RetentionExempt))
+			for _, ex := range root.RetentionExempt {
+				if len(ex.Anonymize) == 0 {
+					entries = append(entries, ex.Table)
+				} else {
+					fields := make([]string, len(ex.Anonymize))
+					for i, f := range ex.Anonymize {
+						fields[i] = quote(f)
+					}
+					entries = append(entries, "{ table: "+ex.Table+", anonymize: ["+strings.Join(fields, ", ")+"] }")
+				}
+			}
+			parts = append(parts, "retentionExempt: ["+strings.Join(entries, ", ")+"]")
+		}
+		e.decorator("erasureRoot", "", optionalObject(parts))
+	}
+	if def.Erasure != nil {
+		e.decorator("erasure", "", quote(def.Erasure.Part))
 	}
 	if party := def.Party; party != nil {
 		var parts []string

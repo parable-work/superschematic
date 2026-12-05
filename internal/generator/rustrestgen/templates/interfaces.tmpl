@@ -257,6 +257,10 @@ pub struct Implementations {
     /// runs it, so no namespace trait has a method for it.
     pub inbound: crate::runtime::orm::inbound::Inbound,
 {{- end }}
+{{- if .HasErasureOperations }}
+    /// Cross-store erasure handler (#926) serving `@erasureOperations` routes.
+    pub erasure: Arc<dyn crate::erasure::ErasureHandler>,
+{{- end }}
 {{- if .HasTenancy }}
     /// Multi-tenancy resolution configuration (#923), mounted outermost
     /// before authentication, route dispatch, rate limiting, and `/api/mcp`.

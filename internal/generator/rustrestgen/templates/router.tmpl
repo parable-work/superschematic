@@ -890,6 +890,15 @@ async fn run_{{ .SnakeName }}(
         args,
     )
     .await;
+{{- else if .Erasure }}
+    // {{ .Namespace }}.{{ .Name }} (#926): run through the erasure executor of
+    // {{ .Erasure.Root }}.
+    let result = crate::erasure::{{ .SnakeName }}(
+        &state.implementations.erasure,
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
 {{- else }}
 {{- if and .Page .Page.Sort }}
     // The page's next names the sort it was read in (D60, amended).

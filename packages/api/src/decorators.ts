@@ -991,6 +991,22 @@ export function accessGrantsOperations(_options?: AccessGrantsOperationsOptions)
   return noopClassDecorator;
 }
 
+/**
+ * Serves the operator and owner routes of an @erasureRoot table (#926), on a
+ * class with no members: submit, status, inventory, approve, abort, and drain
+ * under /api/erasure/<root_snake>. The class's @requirePermission, service
+ * clause, rate limit, and timeout apply to every route.
+ *
+ * ```ts
+ * @erasureOperations(Workspace)
+ * @requirePermission(["erasure.admin"])
+ * export abstract class WorkspaceErasure {}
+ * ```
+ */
+export function erasureOperations(_root: abstract new (...args: never[]) => unknown): ClassDecorator {
+  return noopClassDecorator;
+}
+
 /** The options of a behavior worker (D103). */
 export type BehaviorWorkerOptions = {
   /** How many messages of each of the table's behavior queues an instance handles at a time; one unless set. An environment's settings change it. */

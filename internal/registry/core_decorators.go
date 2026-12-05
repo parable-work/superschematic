@@ -182,6 +182,9 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	// per-table scoping markers (core_tenancy.go, #923).
 	specs = append(specs, tenancyDecorators()...)
 
+	// Cross-store erasure: @erasureRoot and @erasure("<part>") (core_erasure.go, #926).
+	specs = append(specs, erasureDecorators()...)
+
 	// An API's provider slots, each a config field that names a runtime
 	// provider per environment (core_providers.go, D159).
 	specs = append(specs, providersDecorator())
@@ -417,6 +420,9 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	// The active grants (#735), on a class with no members
 	// (core_access_grants_operations.go), which takes the same clause.
 	specs = append(specs, accessGrantsOperationsDecorator())
+	// Cross-store erasure routes (#926), on a class with no members
+	// (core_erasure.go), which takes the same clause.
+	specs = append(specs, erasureOperationsDecorator())
 	flag(TargetOperationSet, "auth", []string{pkgAPI}, func(n Node) { n.OperationSet.Auth = true })
 	specs = append(specs, DecoratorSpec{
 		Name: "publicRoute", Packages: []string{pkgAPI}, Target: TargetOperationSet,

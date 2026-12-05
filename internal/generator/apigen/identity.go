@@ -42,7 +42,7 @@ import (
 // (UnservedTableOperations); one the loader did not fill is an error that
 // names it.
 func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
-	identity, behavior, table, graph, rowFeature, grants, triage := false, false, false, false, false, false, false
+	identity, behavior, table, graph, rowFeature, grants, triage, erasureOps := false, false, false, false, false, false, false, false
 	for _, endpoint := range output.Endpoints {
 		identity = identity || endpoint.IdentityOperation != ""
 		behavior = behavior || endpoint.BehaviorOperation() != nil
@@ -51,8 +51,9 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 		rowFeature = rowFeature || endpoint.RowFeatureOperation() != nil
 		grants = grants || endpoint.AccessGrantsOperation() != nil
 		triage = triage || endpoint.TriageOperation() != nil
+		erasureOps = erasureOps || endpoint.ErasureOperation() != nil
 	}
-	if !identity && !behavior && !table && !graph && !rowFeature && !grants && !triage {
+	if !identity && !behavior && !table && !graph && !rowFeature && !grants && !triage && !erasureOps {
 		return output, nil
 	}
 	// The row feature operations go to RowFeatureEndpoints, and
@@ -73,6 +74,11 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 	// them (#746).
 	if triage {
 		if err := output.checkTriage(); err != nil {
+			return nil, err
+		}
+	}
+	if erasureOps {
+		if err := output.checkErasure(); err != nil {
 			return nil, err
 		}
 	}
@@ -102,6 +108,7 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 	view.RowFeatureEndpoints = nil
 	view.AccessGrantEndpoints = nil
 	view.TriageEndpoints = nil
+	view.ErasureEndpoints = nil
 	view.Graphs = graphs
 	if graphs != nil && graphs.DBTypesModule != "" {
 		view.AddIndirectModules([]string{graphs.DBTypesModule})
@@ -120,6 +127,8 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 			view.AccessGrantEndpoints = append(view.AccessGrantEndpoints, endpoint)
 		case endpoint.TriageOperation() != nil:
 			view.TriageEndpoints = append(view.TriageEndpoints, endpoint)
+		case endpoint.ErasureOperation() != nil:
+			view.ErasureEndpoints = append(view.ErasureEndpoints, endpoint)
 		case endpoint.BehaviorOperation() != nil:
 			view.BehaviorEndpoints = append(view.BehaviorEndpoints, endpoint)
 		case endpoint.ServedTable() != nil && tables.byHand[endpoint.Operation]:
@@ -167,6 +176,10 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 	}
 	// And the triage operations' (#746).
 	for _, endpoint := range view.TriageEndpoints {
+		view.summarizeRoute(endpoint)
+	}
+	// And the erasure operations' (#926).
+	for _, endpoint := range view.ErasureEndpoints {
 		view.summarizeRoute(endpoint)
 	}
 	if table {

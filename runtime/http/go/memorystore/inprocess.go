@@ -3,6 +3,8 @@ package memorystore
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -334,6 +336,46 @@ func (s *InProcess) ttl(prefix string, ref Ref) (time.Duration, bool) {
 		return 0, false
 	}
 	return k.expires.Sub(s.now()), true
+}
+
+// ListKeysWithPrefix returns all unexpired full key names whose prefix matches
+// prefix, in sorted order (#926).
+func (s *InProcess) ListKeysWithPrefix(ctx context.Context, prefix string) ([]string, error) {
+	if !s.Available() {
+		return nil, ErrUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for k := range s.keys {
+		if !strings.HasPrefix(k, prefix) {
+			continue
+		}
+		if _, ok := s.live(k); ok {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// DeleteRawKeys deletes the exact full key names from the in-process store (#926).
+func (s *InProcess) DeleteRawKeys(ctx context.Context, keys []string) error {
+	if !s.Available() {
+		return ErrUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, k := range keys {
+		delete(s.keys, k)
+	}
+	return nil
 }
 
 // Close closes the store: every call after it returns ErrUnavailable, and

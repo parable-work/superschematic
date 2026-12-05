@@ -59,6 +59,15 @@ DROP TRIGGER IF EXISTS {{ quote $guard.TriggerName }} ON {{ $guard.QuotedTable }
 DROP FUNCTION IF EXISTS {{ quote $guard.FunctionName }}();
 {{- end }}
 {{- end }}
+{{- if .ErasureFenceHelper }}
+
+-- Drop the erasure fence triggers and fenced-root check helper (#926)
+{{- range $ef := .ErasureFenceTriggers }}
+DROP TRIGGER IF EXISTS {{ quote $ef.TriggerName }} ON {{ $ef.QuotedTable }};
+DROP FUNCTION IF EXISTS {{ quote $ef.FunctionName }}();
+{{- end }}
+DROP FUNCTION IF EXISTS {{ quote .ErasureFenceHelper.FunctionName }}(TEXT, UUID);
+{{- end }}
 {{- if or .SearchTriggers .SearchChildTriggers }}
 
 -- Drop the triggers and functions of the search index

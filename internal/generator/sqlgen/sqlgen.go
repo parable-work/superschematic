@@ -399,6 +399,11 @@ type DDLOutput struct {
 	// Fences are the triggers of the tables' @fenced declarations, by table
 	// and column (fence.go, D119).
 	Fences []Fence
+	// ErasureFenceHelper is the Postgres fenced-root check function
+	// erasure_is_root_fenced(root_type, root_id), and ErasureFenceTriggers
+	// are the triggers that fail writes against fenced roots (#926).
+	ErasureFenceHelper   *ErasureFenceHelper
+	ErasureFenceTriggers []ErasureFenceTrigger
 	// AudienceTriggers resolve each @audience table's effective audience,
 	// and AudienceCascades resolve a parent's children's again when it
 	// changes, by table (audience.go, D156).
@@ -773,6 +778,10 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 	if err != nil {
 		return nil, err
 	}
+	erasureFenceHelper, erasureFenceTriggers, err := buildErasureFences(schema, tables)
+	if err != nil {
+		return nil, err
+	}
 	audienceTriggers, audienceCascades, err := buildAudience(schema, tableTypes, tables)
 	if err != nil {
 		return nil, err
@@ -863,6 +872,8 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 		ChangeTriggers:       changeTriggers,
 		StateGuards:          stateGuards,
 		Fences:               fences,
+		ErasureFenceHelper:   erasureFenceHelper,
+		ErasureFenceTriggers: erasureFenceTriggers,
 		AudienceTriggers:     audienceTriggers,
 		AudienceCascades:     audienceCascades,
 		TeamMemberChecks:     teamMemberChecks,

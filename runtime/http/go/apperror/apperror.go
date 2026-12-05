@@ -3,7 +3,10 @@ package apperror
 import (
 	"errors"
 	"net/http"
+	"strings"
 
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 	"github.com/parable-work/superschematic/runtime/schema/go/validate"
@@ -174,6 +177,16 @@ func Respond(w http.ResponseWriter, logger *zap.Logger, err error) {
 			return
 		}
 		response.Error(w, status, appErr.Message, appErr.ErrorCode)
+		return
+	}
+
+	var pgErr *pgconn.PgError
+	if (errors.As(err, &pgErr) && pgErr.Code == ir.ErasureFencedSQLState) || strings.Contains(err.Error(), "root_fenced") {
+		if ec, ok := w.(errorCodeRecorder); ok {
+			ec.SetErrorCode(ir.ErasureCodeRootFenced)
+		}
+		logger.Warn("write refused: erasure root is fenced", zap.Error(err))
+		response.Error(w, http.StatusForbidden, "root is fenced for erasure", ir.ErasureCodeRootFenced)
 		return
 	}
 

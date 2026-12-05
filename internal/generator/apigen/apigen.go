@@ -478,6 +478,8 @@ type APIOutput struct {
 	// mounts them on its handlers and implements none of them. Nil in the
 	// output Generate returns.
 	AccessGrantEndpoints []EndpointInfo
+	// ErasureEndpoints are the operations of the API's @erasureOperations sets (#926).
+	ErasureEndpoints []EndpointInfo
 
 	// TriageEndpoints are the operations of the API's @triageOperations set
 	// (#746), which triage.go serves through Config.Inbound:
@@ -680,10 +682,10 @@ func (o *APIOutput) TypesModuleReplaces() []string {
 // TableEndpoints, in Generate's order (by path, then method). Without the
 // last three they are Endpoints.
 func (o *APIOutput) RoutedEndpoints() []EndpointInfo {
-	if len(o.IdentityEndpoints) == 0 && len(o.BehaviorEndpoints) == 0 && len(o.TableEndpoints) == 0 && len(o.GraphEndpoints) == 0 && len(o.RowFeatureEndpoints) == 0 && len(o.AccessGrantEndpoints) == 0 && len(o.TriageEndpoints) == 0 {
+	if len(o.IdentityEndpoints) == 0 && len(o.BehaviorEndpoints) == 0 && len(o.TableEndpoints) == 0 && len(o.GraphEndpoints) == 0 && len(o.RowFeatureEndpoints) == 0 && len(o.AccessGrantEndpoints) == 0 && len(o.TriageEndpoints) == 0 && len(o.ErasureEndpoints) == 0 {
 		return o.Endpoints
 	}
-	return sortedEndpoints(o.Endpoints, o.IdentityEndpoints, o.BehaviorEndpoints, o.TableEndpoints, o.GraphEndpoints, o.RowFeatureEndpoints, o.AccessGrantEndpoints, o.TriageEndpoints)
+	return sortedEndpoints(o.Endpoints, o.IdentityEndpoints, o.BehaviorEndpoints, o.TableEndpoints, o.GraphEndpoints, o.RowFeatureEndpoints, o.AccessGrantEndpoints, o.TriageEndpoints, o.ErasureEndpoints)
 }
 
 // ManualEndpoints are the @manualRouteRegistration endpoints among

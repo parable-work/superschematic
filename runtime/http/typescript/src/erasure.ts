@@ -1,0 +1,880 @@
+/*
+Durable staged cross-store erasure pipeline (@erasureRoot) and heartbeated
+ServingWriteGuard runtime primitive (#926).
+
+No node: imports so this module runs identically on Node.js, Bun, and
+Cloudflare Workers.
+*/
+
+import { ObjectNotFoundError, type Bucket, type BucketBody, type BucketObject, type BucketRead, type ListOptions, type ListPage, type PutOptions, type PutResult, type SignedUrlOptions } from './bucket.js';
+import { HttpProblem, conflict, forbidden, notFound } from './problem.js';
+import { sha256Hex } from './sha256.js';
+
+export type ErasureStage =
+  | 'submitted'
+  | 'inventoried'
+  | 'approved'
+  | 'fenced'
+  | 'drained'
+  | 'purging'
+  | 'verifying'
+  | 'deleted'
+  | 'aborted';
+
+export type ErasureStoreKind = 'bucket' | 'search' | 'memoryStore' | 'db';
+
+export type ErasureApprovalMode = 'required' | 'owner-automatic';
+
+export const ERASURE_FENCED_SQLSTATE = 'SSE01';
+export const ERASURE_DEFAULT_LEASE_TTL_MS = 30_000;
+export const ERASURE_DEFAULT_HEARTBEAT_MS = 10_000;
+export const ERASURE_DEFAULT_CHUNK_SIZE = 1000;
+export const ERASURE_MAX_CHUNK_SIZE = 10_000;
+export const ERASURE_DEFAULT_WORK_LEASE_TTL_MS = 60_000;
+
+export const ErasureErrorCode = {
+  ROOT_FENCED: 'root_fenced',
+  IRREVERSIBLE: 'erasure_irreversible',
+  CONFLICT: 'conflict',
+  DIGEST_MISMATCH: 'digest_mismatch',
+  LEASE_LOST: 'serving_lease_lost',
+  WORK_LEASE_LOST: 'work_lease_lost',
+} as const;
+
+export class ErasureError extends Error {
+  readonly code: string;
+  readonly status: number;
+
+  constructor(code: string, status: number, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'ErasureError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export function rootFencedError(detail = 'root is fenced for erasure', cause?: unknown): ErasureError {
+  return new ErasureError(ErasureErrorCode.ROOT_FENCED, 403, detail, cause !== undefined ? { cause } : undefined);
+}
+
+export function erasureIrreversibleError(detail = 'erasure has passed the point of no return and cannot be aborted'): ErasureError {
+  return new ErasureError(ErasureErrorCode.IRREVERSIBLE, 409, detail);
+}
+
+export function erasureConflictError(detail = 'root already has an active erasure request'): ErasureError {
+  return new ErasureError(ErasureErrorCode.CONFLICT, 409, detail);
+}
+
+export function erasureDigestMismatchError(detail = 'approval inventory digest does not match frozen manifest'): ErasureError {
+  return new ErasureError(ErasureErrorCode.DIGEST_MISMATCH, 409, detail);
+}
+
+export function servingLeaseLostError(detail = 'serving-write lease lost or expired', cause?: unknown): ErasureError {
+  return new ErasureError(ErasureErrorCode.LEASE_LOST, 503, detail, cause !== undefined ? { cause } : undefined);
+}
+
+/** Reports whether err is a root_fenced refusal or a Postgres/SQLite SSE01 trigger error. */
+export function isRootFencedError(err: unknown): boolean {
+  if (err instanceof ErasureError && err.code === ErasureErrorCode.ROOT_FENCED) return true;
+  if (err instanceof HttpProblem && err.code === ErasureErrorCode.ROOT_FENCED) return true;
+  if (err && typeof err === 'object') {
+    const rec = err as Record<string, unknown>;
+    if (rec['code'] === ERASURE_FENCED_SQLSTATE || rec['code'] === ErasureErrorCode.ROOT_FENCED) return true;
+    const msg = typeof rec['message'] === 'string' ? rec['message'] : '';
+    if (msg.includes(ERASURE_FENCED_SQLSTATE) || msg.includes('root_fenced')) return true;
+  }
+  return false;
+}
+
+/** Converts an ErasureError or SSE01 DB error into an RFC 9457 HttpProblem. */
+export function toErasureProblem(err: unknown): HttpProblem {
+  if (err instanceof HttpProblem) return err;
+  if (isRootFencedError(err)) {
+    return forbidden('root is fenced for erasure', { code: ErasureErrorCode.ROOT_FENCED, cause: err });
+  }
+  if (err instanceof ErasureError) {
+    if (err.status === 404) return notFound(err.message, { code: err.code, cause: err });
+    if (err.status === 409) return conflict(err.message, { code: err.code, cause: err });
+    return new HttpProblem(err.status, err.message, { code: err.code, cause: err });
+  }
+  return new HttpProblem(500, 'erasure operation failed', { cause: err });
+}
+
+export interface ErasureRootRef {
+  readonly rootType: string;
+  readonly rootId: string;
+}
+
+export interface ServingWriteLease {
+  readonly id: string;
+  readonly rootType: string;
+  readonly rootId: string;
+  readonly operation: string;
+  readonly holder: string;
+  readonly expiresAt: Date;
+  readonly releasedAt?: Date;
+  readonly createdAt: Date;
+}
+
+export interface ErasureRequest {
+  readonly id: string;
+  readonly rootType: string;
+  readonly rootId: string;
+  readonly stage: ErasureStage;
+  readonly requestedBy?: string;
+  readonly mediatingActor?: string;
+  readonly inventoryDigest?: string;
+  readonly approvedBy?: string;
+  readonly approvedAt?: Date;
+  readonly leaseHolder?: string;
+  readonly leaseGeneration: number;
+  readonly leaseExpiresAt?: Date;
+  readonly diagnostic?: string;
+  readonly createdAt: Date;
+  readonly updatedAt: Date;
+  readonly abortedAt?: Date;
+  readonly completedAt?: Date;
+}
+
+export interface ErasureManifestChunk {
+  readonly id: string;
+  readonly requestId: string;
+  readonly storeKind: ErasureStoreKind;
+  readonly chunkSeq: number;
+  readonly payload: unknown;
+  readonly chunkDigest: string;
+  readonly purgedAt?: Date;
+  readonly createdAt: Date;
+}
+
+export interface ErasureInventory {
+  readonly requestId: string;
+  readonly rootType: string;
+  readonly rootId: string;
+  readonly stage: ErasureStage;
+  readonly inventoryDigest?: string;
+  readonly chunks: readonly ErasureManifestChunk[];
+}
+
+export interface WorkLease {
+  readonly requestId: string;
+  readonly holder: string;
+  readonly generation: number;
+  readonly expiresAt: Date;
+}
+
+export interface ErasureTablePlan {
+  readonly typeName: string;
+  readonly tableName: string;
+  readonly pkColumn?: string;
+  readonly retain?: boolean;
+  readonly clearColumn?: string;
+  readonly anonymizeCols?: readonly string[];
+  readonly detachCols?: readonly string[];
+  readonly versioned?: boolean;
+  readonly historyTable?: string;
+  readonly searchable?: boolean;
+}
+
+export interface ErasureRootConfig {
+  readonly rootType: string;
+  readonly approval?: ErasureApprovalMode;
+  readonly settleDelaySeconds?: number;
+  readonly tenant?: boolean;
+  readonly tables: readonly ErasureTablePlan[];
+  readonly referenceTables?: readonly string[];
+  readonly bucketPrefix?: (rootId: string) => string;
+  readonly memoryStorePrefix?: (rootId: string) => string;
+  readonly maxChunkSize?: number;
+}
+
+export interface DBChunkPayload {
+  readonly typeName: string;
+  readonly tableName: string;
+  readonly pkColumn: string;
+  readonly keys: readonly string[];
+  readonly retain?: boolean;
+  readonly clearColumn?: string;
+  readonly anonymizeCols?: readonly string[];
+  readonly detachCols?: readonly string[];
+  readonly versioned?: boolean;
+  readonly historyTable?: string;
+}
+
+export interface KeysChunkPayload {
+  readonly keys: readonly string[];
+}
+
+export interface LeaseStore {
+  acquireServingLease(root: ErasureRootRef, operation: string, holder: string, ttlMs: number): Promise<ServingWriteLease>;
+  renewServingLease(leaseId: string, root: ErasureRootRef, ttlMs: number): Promise<Date>;
+  releaseServingLease(leaseId: string): Promise<void>;
+  isServingLeaseAlive(leaseId: string, root: ErasureRootRef): Promise<boolean>;
+  isRootFenced(root: ErasureRootRef): Promise<boolean>;
+  reapExpiredServingLeases(root: ErasureRootRef): Promise<number>;
+}
+
+export interface DeletionStore extends LeaseStore {
+  submitRequest(requestId: string, root: ErasureRootRef, requestedBy?: string, mediatingActor?: string): Promise<{ request: ErasureRequest; created: boolean }>;
+  getRequest(requestId: string): Promise<ErasureRequest | undefined>;
+  claimWorkLease(requestId: string, holder: string, ttlMs: number): Promise<WorkLease>;
+  transitionStage(lease: WorkLease, fromStage: ErasureStage, toStage: ErasureStage, opts?: { inventoryDigest?: string; diagnostic?: string }): Promise<ErasureRequest>;
+  writeManifestChunks(lease: WorkLease, chunks: readonly ErasureManifestChunk[]): Promise<void>;
+  listManifestChunks(requestId: string): Promise<ErasureManifestChunk[]>;
+  markChunkPurged(lease: WorkLease, chunkId: string): Promise<void>;
+  recordDiagnostic(lease: WorkLease, diagnostic: string): Promise<void>;
+  approveRequest(requestId: string, inventoryDigest: string, approvedBy?: string): Promise<ErasureRequest>;
+  abortRequest(requestId: string): Promise<ErasureRequest>;
+  snapshotTableKeys(table: ErasureTablePlan, rootId: string): Promise<string[]>;
+  purgeDBChunk(payload: DBChunkPayload, referenceTables: readonly string[]): Promise<void>;
+  countRemainingTableRows(table: ErasureTablePlan, rootId: string): Promise<number>;
+}
+
+export interface ObjectPurger {
+  listObjects(root: ErasureRootRef, prefix: string): Promise<string[]>;
+  deleteObjects(root: ErasureRootRef, keys: readonly string[]): Promise<void>;
+}
+
+export interface SearchPurger {
+  listSearchDocs(root: ErasureRootRef, searchableTables: readonly string[]): Promise<string[]>;
+  deleteSearchDocs(root: ErasureRootRef, docIds: readonly string[]): Promise<void>;
+}
+
+export interface MemoryStorePurger {
+  listKeys(root: ErasureRootRef, prefix: string): Promise<string[]>;
+  deleteKeys(root: ErasureRootRef, keys: readonly string[]): Promise<void>;
+}
+
+export function storeOrder(kind: ErasureStoreKind): number {
+  switch (kind) {
+    case 'bucket': return 0;
+    case 'search': return 1;
+    case 'memoryStore': return 2;
+    case 'db': return 3;
+  }
+}
+
+export function normalizeChunkSize(size?: number): number {
+  if (!size || size <= 0) return ERASURE_DEFAULT_CHUNK_SIZE;
+  return Math.min(size, ERASURE_MAX_CHUNK_SIZE);
+}
+
+export function chunkArray<T>(items: readonly T[], chunkSize?: number): T[][] {
+  const size = normalizeChunkSize(chunkSize);
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    out.push(items.slice(i, i + size));
+  }
+  return out;
+}
+
+/** Deterministic SHA-256 hex digest for one manifest chunk (matches Go and Rust). */
+export function computeChunkDigest(storeKind: ErasureStoreKind, chunkSeq: number, canonicalPayloadJson: string): string {
+  return sha256Hex(`chunk:v1\x00${storeKind}\x00${chunkSeq}\x00${canonicalPayloadJson}`);
+}
+
+/** Deterministic SHA-256 hex digest over all chunks of a frozen inventory (matches Go and Rust). */
+export function computeInventoryDigest(chunks: readonly Pick<ErasureManifestChunk, 'storeKind' | 'chunkSeq' | 'chunkDigest'>[]): string {
+  const sorted = [...chunks].sort((a, b) => {
+    const d = storeOrder(a.storeKind) - storeOrder(b.storeKind);
+    return d !== 0 ? d : a.chunkSeq - b.chunkSeq;
+  });
+  let buf = 'inventory:v1\n';
+  for (const c of sorted) {
+    buf += `${c.storeKind}:${c.chunkSeq}:${c.chunkDigest}\n`;
+  }
+  return sha256Hex(buf);
+}
+
+export interface ServingWriteOptions {
+  readonly ttlMs?: number;
+  readonly heartbeatMs?: number;
+  readonly holder?: string;
+}
+
+/**
+ * Heartbeated ServingWriteGuard (#926): checks root is not fenced, acquires a
+ * short-TTL lease row in a single quick DB call, runs a background heartbeat
+ * extending expiresAt, fires AbortSignal on heartbeat loss or root fencing, and
+ * releases the lease on finish.
+ */
+export class ServingWriteGuard {
+  private readonly store: LeaseStore;
+  readonly lease: ServingWriteLease;
+  readonly root: ErasureRootRef;
+  private readonly ttlMs: number;
+  private readonly controller = new AbortController();
+  private timer: ReturnType<typeof setInterval> | undefined;
+  private lostErr: Error | undefined;
+  private released = false;
+
+  private constructor(store: LeaseStore, lease: ServingWriteLease, root: ErasureRootRef, ttlMs: number, heartbeatMs: number) {
+    this.store = store;
+    this.lease = lease;
+    this.root = root;
+    this.ttlMs = ttlMs;
+    this.timer = setInterval(() => {
+      void this.tickHeartbeat();
+    }, heartbeatMs);
+    if (this.timer && typeof (this.timer as { unref?: () => void }).unref === 'function') {
+      (this.timer as { unref: () => void }).unref();
+    }
+  }
+
+  static async acquire(store: LeaseStore, root: ErasureRootRef, operation: string, opts: ServingWriteOptions = {}): Promise<ServingWriteGuard> {
+    const ttlMs = opts.ttlMs && opts.ttlMs > 0 ? opts.ttlMs : ERASURE_DEFAULT_LEASE_TTL_MS;
+    let heartbeatMs = opts.heartbeatMs && opts.heartbeatMs > 0 ? opts.heartbeatMs : ERASURE_DEFAULT_HEARTBEAT_MS;
+    if (heartbeatMs >= ttlMs) {
+      heartbeatMs = Math.max(1, Math.floor(ttlMs / 3));
+    }
+    const holder = opts.holder ?? `replica:${crypto.randomUUID().slice(0, 8)}`;
+    const lease = await store.acquireServingLease(root, operation, holder, ttlMs);
+    return new ServingWriteGuard(store, lease, root, ttlMs, heartbeatMs);
+  }
+
+  get signal(): AbortSignal {
+    return this.controller.signal;
+  }
+
+  get lost(): boolean {
+    return this.lostErr !== undefined;
+  }
+
+  private markLost(err: Error): void {
+    if (!this.lostErr) this.lostErr = err;
+    this.stopTimer();
+    if (!this.controller.signal.aborted) {
+      this.controller.abort(err);
+    }
+  }
+
+  private stopTimer(): void {
+    if (this.timer !== undefined) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+    }
+  }
+
+  private async tickHeartbeat(): Promise<void> {
+    if (this.released || this.lostErr) return;
+    try {
+      await this.store.renewServingLease(this.lease.id, this.root, this.ttlMs);
+    } catch (err) {
+      if (isRootFencedError(err)) {
+        this.markLost(rootFencedError('root entered fenced during serving write', err));
+      } else {
+        this.markLost(servingLeaseLostError('heartbeat renewal failed', err));
+      }
+    }
+  }
+
+  async verify(): Promise<void> {
+    if (this.lostErr) throw this.lostErr;
+    const alive = await this.store.isServingLeaseAlive(this.lease.id, this.root);
+    if (!alive) {
+      const err = servingLeaseLostError();
+      this.markLost(err);
+      throw err;
+    }
+  }
+
+  /**
+   * Protects an external side effect: verifies lease validity before I/O, races
+   * the async function against heartbeat loss via AbortSignal, verifies post-
+   * condition, and releases the lease on finish.
+   */
+  async protect<T>(fn: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    try {
+      await this.verify();
+
+      const lossPromise = new Promise<never>((_, reject) => {
+        if (this.controller.signal.aborted) {
+          reject(this.lostErr ?? servingLeaseLostError());
+          return;
+        }
+        this.controller.signal.addEventListener(
+          'abort',
+          () => reject(this.lostErr ?? servingLeaseLostError()),
+          { once: true },
+        );
+      });
+
+      const result = await Promise.race([fn(this.controller.signal), lossPromise]);
+      await this.verify();
+      return result;
+    } finally {
+      await this.release();
+    }
+  }
+
+  async release(): Promise<void> {
+    if (this.released) return;
+    this.released = true;
+    this.stopTimer();
+    await this.store.releaseServingLease(this.lease.id);
+  }
+}
+
+/** Acquires a heartbeated ServingWriteGuard for root and operation. */
+export function acquireServingWrite(
+  store: LeaseStore,
+  root: ErasureRootRef,
+  operation: string,
+  opts?: ServingWriteOptions,
+): Promise<ServingWriteGuard> {
+  return ServingWriteGuard.acquire(store, root, operation, opts);
+}
+
+/** Wraps a Bucket so mutating calls (put, delete, PUT/POST signedUrl) acquire ServingWriteGuard. */
+export function wrapBucketWithServingWriteGuard(
+  base: Bucket,
+  store: LeaseStore,
+  root: ErasureRootRef,
+  opts?: ServingWriteOptions,
+): Bucket {
+  return {
+    get name(): string {
+      return base.name;
+    },
+    async put(name: string, body: BucketBody, options?: PutOptions): Promise<PutResult> {
+      const guard = await acquireServingWrite(store, root, `bucket.put:${name}`, opts);
+      return guard.protect(() => base.put(name, body, options));
+    },
+    head(name: string): Promise<BucketObject | undefined> {
+      return base.head(name);
+    },
+    get(name: string): Promise<BucketRead> {
+      return base.get(name);
+    },
+    async delete(name: string): Promise<void> {
+      const guard = await acquireServingWrite(store, root, `bucket.delete:${name}`, opts);
+      return guard.protect(() => base.delete(name));
+    },
+    list(options?: ListOptions): Promise<ListPage> {
+      return base.list(options);
+    },
+    async signedUrl(name: string, options: SignedUrlOptions): Promise<string> {
+      if (options.method === 'PUT') {
+        const guard = await acquireServingWrite(store, root, `bucket.signed_put:${name}`, opts);
+        return guard.protect(() => base.signedUrl(name, options));
+      }
+      return base.signedUrl(name, options);
+    },
+  };
+}
+
+/** Adapts a Bucket to ObjectPurger using paginated list() calls so unlinked uploads are captured. */
+export function bucketObjectPurger(bucket: Bucket, pageSize?: number): ObjectPurger {
+  return {
+    async listObjects(_root: ErasureRootRef, prefix: string): Promise<string[]> {
+      const keys: string[] = [];
+      let pageToken: string | undefined;
+      for (;;) {
+        const page = await bucket.list({ prefix, pageToken, pageSize });
+        for (const obj of page.objects) {
+          keys.push(obj.name);
+        }
+        if (!page.nextPageToken) break;
+        pageToken = page.nextPageToken;
+      }
+      return keys;
+    },
+    async deleteObjects(_root: ErasureRootRef, keys: readonly string[]): Promise<void> {
+      for (const key of keys) {
+        try {
+          await bucket.delete(key);
+        } catch (err) {
+          if (!(err instanceof ObjectNotFoundError)) throw err;
+        }
+      }
+    },
+  };
+}
+
+export interface ErasureExecutorOptions {
+  readonly objects?: ObjectPurger;
+  readonly search?: SearchPurger;
+  readonly memory?: MemoryStorePurger;
+  readonly holder?: string;
+  readonly workLeaseTtlMs?: number;
+  readonly now?: () => Date;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly afterChunk?: (chunk: ErasureManifestChunk) => Promise<void> | void;
+}
+
+export interface StepResult {
+  readonly request: ErasureRequest;
+  readonly advanced: boolean;
+  readonly waitingDrain?: boolean;
+  readonly activeLeases?: number;
+  readonly waitingSettle?: boolean;
+}
+
+/** Crash-resumable, generation-fenced staged cross-store erasure executor (#926). */
+export class ErasureExecutor {
+  private readonly store: DeletionStore;
+  private readonly roots: Map<string, ErasureRootConfig>;
+  private readonly objects?: ObjectPurger;
+  private readonly search?: SearchPurger;
+  private readonly memory?: MemoryStorePurger;
+  private readonly holder: string;
+  private readonly workLeaseTtlMs: number;
+  private readonly now: () => Date;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly afterChunk?: (chunk: ErasureManifestChunk) => Promise<void> | void;
+
+  constructor(store: DeletionStore, roots: readonly ErasureRootConfig[], opts: ErasureExecutorOptions = {}) {
+    this.store = store;
+    this.roots = new Map(roots.map((r) => [r.rootType, r]));
+    this.objects = opts.objects;
+    this.search = opts.search;
+    this.memory = opts.memory;
+    this.holder = opts.holder ?? `executor:${crypto.randomUUID().slice(0, 8)}`;
+    this.workLeaseTtlMs = opts.workLeaseTtlMs ?? ERASURE_DEFAULT_WORK_LEASE_TTL_MS;
+    this.now = opts.now ?? (() => new Date());
+    this.sleep = opts.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+    this.afterChunk = opts.afterChunk;
+  }
+
+  async submit(requestId: string, root: ErasureRootRef, requestedBy?: string, mediatingActor?: string): Promise<{ request: ErasureRequest; created: boolean }> {
+    if (!this.roots.has(root.rootType)) {
+      throw new ErasureError('bad_request', 400, `unknown erasure root type: ${root.rootType}`);
+    }
+    return this.store.submitRequest(requestId || crypto.randomUUID(), root, requestedBy, mediatingActor);
+  }
+
+  async status(requestId: string): Promise<ErasureRequest> {
+    const req = await this.store.getRequest(requestId);
+    if (!req) throw new ErasureError('not_found', 404, `erasure request ${requestId} not found`);
+    return req;
+  }
+
+  async inventory(requestId: string): Promise<ErasureInventory> {
+    const req = await this.status(requestId);
+    const chunks = await this.store.listManifestChunks(requestId);
+    return {
+      requestId: req.id,
+      rootType: req.rootType,
+      rootId: req.rootId,
+      stage: req.stage,
+      inventoryDigest: req.inventoryDigest,
+      chunks,
+    };
+  }
+
+  approve(requestId: string, inventoryDigest: string, approvedBy?: string): Promise<ErasureRequest> {
+    return this.store.approveRequest(requestId, inventoryDigest, approvedBy);
+  }
+
+  abort(requestId: string): Promise<ErasureRequest> {
+    return this.store.abortRequest(requestId);
+  }
+
+  async step(requestId: string): Promise<StepResult> {
+    const initial = await this.status(requestId);
+    if (initial.stage === 'deleted' || initial.stage === 'aborted') {
+      return { request: initial, advanced: false };
+    }
+    const cfg = this.roots.get(initial.rootType);
+    if (!cfg) {
+      throw new ErasureError('bad_request', 400, `unknown erasure root type: ${initial.rootType}`);
+    }
+    const lease = await this.store.claimWorkLease(requestId, this.holder, this.workLeaseTtlMs);
+    const req = await this.status(requestId);
+
+    switch (req.stage) {
+      case 'submitted':
+        return this.stepInventory(lease, req, cfg);
+      case 'inventoried':
+        if (cfg.approval === 'owner-automatic' && req.inventoryDigest) {
+          const approved = await this.store.approveRequest(req.id, req.inventoryDigest, req.requestedBy);
+          return { request: approved, advanced: true };
+        }
+        return { request: req, advanced: false };
+      case 'approved': {
+        const fenced = await this.store.transitionStage(lease, 'approved', 'fenced');
+        return { request: fenced, advanced: true };
+      }
+      case 'fenced':
+        return this.stepDrain(lease, req);
+      case 'drained': {
+        const purging = await this.store.transitionStage(lease, 'drained', 'purging');
+        return this.stepPurge(lease, purging, cfg);
+      }
+      case 'purging':
+        return this.stepPurge(lease, req, cfg);
+      case 'verifying':
+        return this.stepVerify(lease, req, cfg);
+      default:
+        return { request: req, advanced: false };
+    }
+  }
+
+  async advanceAll(requestId: string): Promise<StepResult> {
+    let last: StepResult | undefined;
+    for (let i = 0; i < 32; i++) {
+      const res = await this.step(requestId);
+      last = res;
+      if (!res.advanced || res.waitingDrain || res.waitingSettle) return res;
+      if (res.request.stage === 'deleted' || res.request.stage === 'aborted' || res.request.stage === 'inventoried') {
+        return res;
+      }
+    }
+    return last!;
+  }
+
+  private bucketPrefix(cfg: ErasureRootConfig, rootId: string): string {
+    if (cfg.bucketPrefix) return cfg.bucketPrefix(rootId);
+    if (cfg.tenant) return `tenants/${rootId}/`;
+    return `${cfg.rootType.toLowerCase()}/${rootId}/`;
+  }
+
+  private memoryPrefix(cfg: ErasureRootConfig, rootId: string): string {
+    if (cfg.memoryStorePrefix) return cfg.memoryStorePrefix(rootId);
+    return `${rootId}:`;
+  }
+
+  private async stepInventory(lease: WorkLease, req: ErasureRequest, cfg: ErasureRootConfig): Promise<StepResult> {
+    const root: ErasureRootRef = { rootType: req.rootType, rootId: req.rootId };
+    const chunkSize = normalizeChunkSize(cfg.maxChunkSize);
+    const createdAt = this.now();
+    const chunks: ErasureManifestChunk[] = [];
+
+    const addKeyChunks = (storeKind: 'bucket' | 'search' | 'memoryStore', keys: string[]): void => {
+      const unique = Array.from(new Set(keys)).sort();
+      const batches = chunkArray(unique, chunkSize);
+      batches.forEach((batch, seq) => {
+        const payload: KeysChunkPayload = { keys: batch };
+        const raw = JSON.stringify(payload);
+        chunks.push({
+          id: crypto.randomUUID(),
+          requestId: req.id,
+          storeKind,
+          chunkSeq: seq,
+          payload,
+          chunkDigest: computeChunkDigest(storeKind, seq, raw),
+          createdAt,
+        });
+      });
+    };
+
+    if (this.objects) {
+      addKeyChunks('bucket', await this.objects.listObjects(root, this.bucketPrefix(cfg, req.rootId)));
+    }
+    if (this.search) {
+      const searchable = cfg.tables.filter((t) => t.searchable && !t.retain).map((t) => t.typeName);
+      if (searchable.length > 0) {
+        addKeyChunks('search', await this.search.listSearchDocs(root, searchable));
+      }
+    }
+    if (this.memory) {
+      addKeyChunks('memoryStore', await this.memory.listKeys(root, this.memoryPrefix(cfg, req.rootId)));
+    }
+
+    let dbSeq = 0;
+    for (const table of cfg.tables) {
+      const pks = Array.from(new Set(await this.store.snapshotTableKeys(table, req.rootId))).sort();
+      for (const batch of chunkArray(pks, chunkSize)) {
+        const payload: DBChunkPayload = {
+          typeName: table.typeName,
+          tableName: table.tableName,
+          pkColumn: table.pkColumn ?? 'id',
+          keys: batch,
+          retain: table.retain,
+          clearColumn: table.clearColumn,
+          anonymizeCols: table.anonymizeCols,
+          detachCols: table.detachCols,
+          versioned: table.versioned,
+          historyTable: table.historyTable,
+        };
+        const raw = JSON.stringify(payload);
+        chunks.push({
+          id: crypto.randomUUID(),
+          requestId: req.id,
+          storeKind: 'db',
+          chunkSeq: dbSeq,
+          payload,
+          chunkDigest: computeChunkDigest('db', dbSeq, raw),
+          createdAt,
+        });
+        dbSeq++;
+      }
+    }
+
+    await this.store.writeManifestChunks(lease, chunks);
+    const persisted = await this.store.listManifestChunks(req.id);
+    const digest = computeInventoryDigest(persisted);
+    const updated = await this.store.transitionStage(lease, 'submitted', 'inventoried', { inventoryDigest: digest });
+    if (cfg.approval === 'owner-automatic') {
+      const approved = await this.store.approveRequest(updated.id, digest, updated.requestedBy);
+      return { request: approved, advanced: true };
+    }
+    return { request: updated, advanced: true };
+  }
+
+  private async stepDrain(lease: WorkLease, req: ErasureRequest): Promise<StepResult> {
+    const root: ErasureRootRef = { rootType: req.rootType, rootId: req.rootId };
+    const active = await this.store.reapExpiredServingLeases(root);
+    if (active > 0) {
+      await this.store.recordDiagnostic(lease, `waiting for ${active} active serving-write lease(s) to finish or expire`);
+      const fresh = await this.status(req.id);
+      return { request: fresh, advanced: false, waitingDrain: true, activeLeases: active };
+    }
+    const drained = await this.store.transitionStage(lease, 'fenced', 'drained');
+    return { request: drained, advanced: true };
+  }
+
+  private async stepPurge(lease: WorkLease, req: ErasureRequest, cfg: ErasureRootConfig): Promise<StepResult> {
+    const root: ErasureRootRef = { rootType: req.rootType, rootId: req.rootId };
+    const chunks = (await this.store.listManifestChunks(req.id)).sort((a, b) => {
+      const d = storeOrder(a.storeKind) - storeOrder(b.storeKind);
+      return d !== 0 ? d : a.chunkSeq - b.chunkSeq;
+    });
+
+    for (const ch of chunks) {
+      if (ch.purgedAt) continue;
+      if (ch.storeKind === 'bucket' && this.objects) {
+        const p = ch.payload as KeysChunkPayload;
+        if (p.keys.length > 0) await this.objects.deleteObjects(root, p.keys);
+      } else if (ch.storeKind === 'search' && this.search) {
+        const p = ch.payload as KeysChunkPayload;
+        if (p.keys.length > 0) await this.search.deleteSearchDocs(root, p.keys);
+      } else if (ch.storeKind === 'memoryStore' && this.memory) {
+        const p = ch.payload as KeysChunkPayload;
+        if (p.keys.length > 0) await this.memory.deleteKeys(root, p.keys);
+      } else if (ch.storeKind === 'db') {
+        const p = ch.payload as DBChunkPayload;
+        if (p.keys.length > 0) await this.store.purgeDBChunk(p, cfg.referenceTables ?? []);
+      }
+      await this.store.markChunkPurged(lease, ch.id);
+      if (this.afterChunk) await this.afterChunk(ch);
+    }
+
+    const verifying = await this.store.transitionStage(lease, 'purging', 'verifying');
+    return { request: verifying, advanced: true };
+  }
+
+  private async stepVerify(lease: WorkLease, req: ErasureRequest, cfg: ErasureRootConfig): Promise<StepResult> {
+    const settleSec = cfg.settleDelaySeconds ?? 30;
+    if (settleSec > 0) {
+      const remaining = req.updatedAt.getTime() + settleSec * 1000 - this.now().getTime();
+      if (remaining > 0) await this.sleep(remaining);
+    }
+
+    const root: ErasureRootRef = { rootType: req.rootType, rootId: req.rootId };
+    const stragglers: string[] = [];
+
+    if (this.objects) {
+      const rem = await this.objects.listObjects(root, this.bucketPrefix(cfg, req.rootId));
+      if (rem.length > 0) {
+        stragglers.push(`bucket:${rem.length}`);
+        await this.objects.deleteObjects(root, rem);
+      }
+    }
+    if (this.search) {
+      const searchable = cfg.tables.filter((t) => t.searchable && !t.retain).map((t) => t.typeName);
+      if (searchable.length > 0) {
+        const rem = await this.search.listSearchDocs(root, searchable);
+        if (rem.length > 0) {
+          stragglers.push(`search:${rem.length}`);
+          await this.search.deleteSearchDocs(root, rem);
+        }
+      }
+    }
+    if (this.memory) {
+      const rem = await this.memory.listKeys(root, this.memoryPrefix(cfg, req.rootId));
+      if (rem.length > 0) {
+        stragglers.push(`memoryStore:${rem.length}`);
+        await this.memory.deleteKeys(root, rem);
+      }
+    }
+    for (const table of cfg.tables) {
+      if (table.retain) continue;
+      const cnt = await this.store.countRemainingTableRows(table, req.rootId);
+      if (cnt > 0) {
+        stragglers.push(`db.${table.tableName}:${cnt}`);
+        const keys = await this.store.snapshotTableKeys(table, req.rootId);
+        if (keys.length > 0) {
+          await this.store.purgeDBChunk(
+            {
+              typeName: table.typeName,
+              tableName: table.tableName,
+              pkColumn: table.pkColumn ?? 'id',
+              keys,
+              detachCols: table.detachCols,
+              versioned: table.versioned,
+              historyTable: table.historyTable,
+            },
+            cfg.referenceTables ?? [],
+          );
+        }
+      }
+    }
+
+    if (stragglers.length > 0) {
+      await this.store.recordDiagnostic(lease, `verification found stragglers (${stragglers.join(', ')}); purged and scheduled retry`);
+      const fresh = await this.status(req.id);
+      return { request: fresh, advanced: false, waitingSettle: true };
+    }
+
+    const deleted = await this.store.transitionStage(lease, 'verifying', 'deleted');
+    return { request: deleted, advanced: true };
+  }
+}
+
+export type ErasureOperationKind =
+  | 'submitErasure'
+  | 'erasureStatus'
+  | 'erasureInventory'
+  | 'approveErasure'
+  | 'abortErasure'
+  | 'drainErasure';
+
+/** Route descriptor emitted by tsrestgen for @erasureOperations(Root) endpoints. */
+export interface ErasureOperationDescriptor {
+  readonly op: ErasureOperationKind;
+  readonly root: string;
+}
+
+/** Dispatches one @erasureOperations endpoint against executor, returning status + JSON payload. */
+export async function dispatchErasureOperation(
+  executor: ErasureExecutor,
+  desc: ErasureOperationDescriptor,
+  params: { request?: string },
+  body: Record<string, unknown> | undefined,
+  actorId?: string,
+): Promise<{ status: number; data: unknown }> {
+  try {
+    switch (desc.op) {
+      case 'submitErasure': {
+        const requestId = String(body?.['requestId'] ?? '');
+        const rootId = String(body?.['rootId'] ?? '');
+        const mediatingActor = typeof body?.['mediatingActor'] === 'string' ? body['mediatingActor'] : undefined;
+        if (!requestId || !rootId) {
+          throw new HttpProblem(400, 'requestId and rootId are required', { code: 'bad_request' });
+        }
+        const { request } = await executor.submit(requestId, { rootType: desc.root, rootId }, actorId, mediatingActor);
+        return { status: 202, data: request };
+      }
+      case 'erasureStatus':
+        return { status: 200, data: await executor.status(params.request ?? '') };
+      case 'erasureInventory':
+        return { status: 200, data: await executor.inventory(params.request ?? '') };
+      case 'approveErasure': {
+        const digest = String(body?.['inventoryDigest'] ?? '');
+        if (!digest) {
+          throw new HttpProblem(400, 'inventoryDigest is required', { code: 'bad_request' });
+        }
+        return { status: 200, data: await executor.approve(params.request ?? '', digest, actorId) };
+      }
+      case 'abortErasure':
+        return { status: 200, data: await executor.abort(params.request ?? '') };
+      case 'drainErasure': {
+        const res = await executor.advanceAll(params.request ?? '');
+        return { status: 200, data: res.request };
+      }
+    }
+  } catch (err) {
+    throw toErasureProblem(err);
+  }
+}

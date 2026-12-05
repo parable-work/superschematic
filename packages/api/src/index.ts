@@ -13,6 +13,7 @@ export {
   deriver,
   docs,
   encrypted,
+  erasureOperations,
   graphOperations,
   hmacVerified,
   httpBinaryStream,

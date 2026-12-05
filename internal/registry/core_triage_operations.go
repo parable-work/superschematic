@@ -41,6 +41,8 @@ func applyTriageOperations(args []any, set *ir.OperationSet) error {
 		return fmt.Errorf("@triageOperations contradicts @userSessions on the same class: a class takes one of them")
 	case set.UserAdministration != nil:
 		return fmt.Errorf("@triageOperations contradicts @userAdministration on the same class: a class takes one of them")
+	case set.ErasureOperations != nil:
+		return fmt.Errorf("@triageOperations contradicts @erasureOperations on the same class: a class takes one of them")
 	}
 	if len(args) != 1 && len(args) != 2 {
 		return fmt.Errorf("@triageOperations takes the @party table a held message is settled onto, imported from the API's database, and its options: @triageOperations(Contact, { refersTo: ContactView })")

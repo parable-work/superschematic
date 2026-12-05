@@ -269,6 +269,22 @@ path for when the store is unavailable.
   persisted atomically on accept and in an independent audit tx on refusal.
   Verify exports and receipts offline with `superschematic audit verify
   <export.json> --pubkey <key>` (`guides/audit-chain/`).
+- **Cross-store erasure is declared.** Mark the root table (single UUID key)
+  `@erasureRoot({ approval?, settleDelaySeconds?, retentionExempt? })`, declare
+  four empty control classes `@erasure("requests" | "manifests" |
+  "servingLeases" | "work")` in the DB schema, and expose routes with
+  `@erasureOperations(Root)` on an API class (never `@publicRoute`) (#926).
+  The build derives a deterministic leaf-to-root `ErasureGraph` across FKs,
+  `@tenantScoped`, `@attachments`, `@references`, `@versioned`, `@versionGraph`,
+  `@searchable` and `@queue`, refuses any reachable retention-bound table
+  (`RequiresRetention()`: `@accessLog` and `@auditChain`) not listed in
+  `retentionExempt` with an anonymization map, generates
+  `erasure_is_root_fenced` and `SSE01` (`403 root_fenced`) triggers, and
+  provides `ServingWriteGuard` short-TTL leases plus a crash-resumable
+  generation-fenced staged executor (`submitted -> inventoried -> approved ->
+  fenced -> drained -> purging -> verifying -> deleted`; abort reversible
+  through `fenced`, `409 erasure_irreversible` from `drained` onward) across
+  Go, TypeScript and Rust (`guides/cross-store-erasure/`).
 - **Who may see a row is declared on its table.** A private folder, a
   shared page, a document that inherits its folder's readers:
   `@audience<Doc>({ owner: "ownerId", inheritFrom: "folder", agents:

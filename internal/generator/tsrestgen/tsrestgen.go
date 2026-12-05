@@ -234,6 +234,9 @@ type EndpointInfo struct {
 	// accessGrantsOperation over RouterOptions.orm, and the implementation
 	// has no method for it.
 	AccessGrants *AccessGrantsRoute
+	// Erasure is the cross-store erasure operation the endpoint runs (#926),
+	// nil for every other.
+	Erasure *ErasureRoute
 }
 
 // TableRoute is a table operation (D106) as the router mounts it: the
@@ -1302,9 +1305,15 @@ func (o *APIOutput) RuntimeImport() string {
 	if o.HasTriage() {
 		values = append(values, "triageOperation")
 	}
+	if o.HasErasure() {
+		values = append(values, "dispatchErasureOperation")
+	}
 	var types []string
 	if o.HasAccessGrants() {
 		types = append(types, "AccessGrantsOperation")
+	}
+	if o.HasErasure() {
+		types = append(types, "ErasureExecutor", "ErasureOperationDescriptor")
 	}
 	if o.Identity != nil {
 		types = append(types, "Authenticator")
@@ -1537,6 +1546,15 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 			endpoint.Key = keyOf(ep)
 			output.Endpoints = append(output.Endpoints, endpoint)
 			output.HasPages = output.HasPages || endpoint.Page != nil
+			continue
+		}
+		if ep.Operation != nil && ep.Operation.ErasureOperation != nil {
+			endpoint, err := b.erasureEndpoint(ep, ep.Operation.ErasureOperation)
+			if err != nil {
+				return nil, err
+			}
+			endpoint.Key = keyOf(ep)
+			output.Endpoints = append(output.Endpoints, endpoint)
 			continue
 		}
 		if ep.Operation != nil && ep.Operation.TableOperation != nil {

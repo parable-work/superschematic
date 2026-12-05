@@ -280,6 +280,18 @@ type Attachments struct {
 	def        *AttachmentsDefinition
 	references *ReferencesDefinition
 	now        func() time.Time
+	writeGuard func(ctx context.Context, table, key, operation string, fn func(context.Context) error) error
+}
+
+// WithWriteGuard returns a shallow copy of Attachments that runs Begin
+// (beginUpload) and Complete (completeUpload) inside guard (#926).
+func (a *Attachments) WithWriteGuard(guard func(ctx context.Context, table, key, operation string, fn func(context.Context) error) error) *Attachments {
+	if a == nil {
+		return nil
+	}
+	copied := *a
+	copied.writeGuard = guard
+	return &copied
 }
 
 // NewAttachments is the attachments of def over host; references, the
@@ -435,6 +447,19 @@ func (a *Attachments) Begin(ctx context.Context, in BeginInput, bucket Bucket, e
 	if a == nil {
 		return Begun{}, ErrNoDatabase
 	}
+	if a.writeGuard != nil {
+		var out Begun
+		err := a.writeGuard(ctx, in.To.Table, in.To.Key, "attachments.beginUpload", func(gctx context.Context) error {
+			var innerErr error
+			out, innerErr = a.beginUnwrapped(gctx, in, bucket, expiresInSeconds)
+			return innerErr
+		})
+		return out, err
+	}
+	return a.beginUnwrapped(ctx, in, bucket, expiresInSeconds)
+}
+
+func (a *Attachments) beginUnwrapped(ctx context.Context, in BeginInput, bucket Bucket, expiresInSeconds int) (Begun, error) {
 	holder, err := a.holderOf(in.To.Table)
 	if err != nil {
 		return Begun{}, err
@@ -585,6 +610,19 @@ func (a *Attachments) Complete(ctx context.Context, ref FileRef, bucket Bucket) 
 	if a == nil {
 		return Attachment{}, ErrNoDatabase
 	}
+	if a.writeGuard != nil {
+		var out Attachment
+		err := a.writeGuard(ctx, ref.Table, ref.ID, "attachments.completeUpload", func(gctx context.Context) error {
+			var innerErr error
+			out, innerErr = a.completeUnwrapped(gctx, ref, bucket)
+			return innerErr
+		})
+		return out, err
+	}
+	return a.completeUnwrapped(ctx, ref, bucket)
+}
+
+func (a *Attachments) completeUnwrapped(ctx context.Context, ref FileRef, bucket Bucket) (Attachment, error) {
 	holder, file, err := a.read(ctx, a.host, ref, "")
 	if err != nil {
 		return Attachment{}, err

@@ -26,6 +26,8 @@ import (
 	"github.com/parable-work/superschematic/internal/loader/behaviorops"
 	"github.com/parable-work/superschematic/internal/loader/bundles"
 	"github.com/parable-work/superschematic/internal/loader/conversations"
+	"github.com/parable-work/superschematic/internal/loader/erasure"
+	"github.com/parable-work/superschematic/internal/loader/erasureops"
 	"github.com/parable-work/superschematic/internal/loader/graphops"
 	"github.com/parable-work/superschematic/internal/loader/idempotency"
 	"github.com/parable-work/superschematic/internal/loader/identity"
@@ -606,6 +608,10 @@ func (o *loadOptions) databaseFor(servicePath string, schema, authDB *ir.Schema,
 			why = "whose active grants its @accessGrantsOperations set lists"
 			required = true
 		}
+		if set.IsErasureOperations() {
+			why = "whose @erasureRoot tables its @erasureOperations sets erase"
+			required = true
+		}
 	}
 	if schema.HasTableOperations() {
 		why = "whose tables its @tableOperation operations read and write"
@@ -1063,6 +1069,7 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	audit.ExpandExternal(vin.ExternalTypes, vin.Database, vin.AuthDB)
 	notifications.ExpandExternal(vin.ExternalTypes)
 	agents.ExpandExternal(vin.ExternalTypes)
+	erasure.ExpandExternal(vin.ExternalTypes)
 	// The table that keeps idempotency keys gets its key and columns
 	// before the pass, which checks it as any other table (D140).
 	keyScalars, err := idempotency.Expand(schema)
@@ -1203,6 +1210,20 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 			}
 		}
 	}
+	// Cross-store erasure routes join their @erasureOperations sets (#926).
+	if err := verify.CheckErasureOperations(schema, vin).Err(); err != nil {
+		refused = append(refused, err)
+	} else {
+		added, err := erasureops.Expand(schema, vin.Database, reg)
+		if err != nil {
+			return nil, err
+		}
+		if len(added) > 0 {
+			if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
+				return nil, err
+			}
+		}
+	}
 	// A @behaviorWorker runs its table's behavior queues, which the
 	// database's load added (D103): it becomes an ordinary worker of those
 	// queues before the pass, once its checks hold that they are there,
@@ -1270,6 +1291,13 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 			return nil, err
 		}
 	}
+	// Cross-store erasure (#926): fill @erasure("requests"|"manifests"|
+	// "servingLeases"|"work") before tenancy and verification.
+	if added := erasure.Expand(schema); len(added) > 0 {
+		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
+			return nil, err
+		}
+	}
 	// Row-level multi-tenancy (#923): apply defaultScoped, fill
 	// @tenantMembers, and propagate TenantScoped to companion and feature
 	// tables before verification.
@@ -1308,6 +1336,9 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	added := versiongraph.Expand(schema)
 	added = append(added, identity.Expand(schema)...)
 	tenancy.ExpandPostVerify(schema)
+	if err := erasure.BuildGraphs(schema); err != nil {
+		return nil, err
+	}
 	added = append(added, identity.ExpandRoutes(schema, vin.AuthDB, vin.Naming.OrDefault().IdentityPermissionPrefix)...)
 	if len(added) > 0 {
 		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
