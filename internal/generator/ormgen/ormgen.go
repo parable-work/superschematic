@@ -117,6 +117,10 @@ type ORMOutput struct {
 	// has FindPage (Repository.OmitFindPage).
 	OmitFindPage       bool
 	HasUUIDListFilters bool
+	// HasUUIDArrayIn is true when a UUID filter's In and NotIn bind one
+	// uuid[] parameter (go.orm_uuid_in = "array"): query.go then declares
+	// uuidArrayText.
+	HasUUIDArrayIn bool
 	// HasSeats is true when a repository's table implements Seats (D104,
 	// D108): query.go then emits the internal seatOccupantFilter and
 	// seatCanonicalSubject helpers used by <Type>SeatedIn.
@@ -982,7 +986,7 @@ func uuidArrayIn(conditions []FilterCondition, qualified string) {
 			in = "(" + in + ") IS NOT TRUE"
 		}
 		conditions[i].Op, conditions[i].SQL, conditions[i].Loop = filterUUIDArray, in, ""
-		conditions[i].Value = "uuidListArgs(" + c.Field + "." + c.Member + ")"
+		conditions[i].Value = "uuidArrayText(" + c.Field + "." + c.Member + ")"
 	}
 }
 
@@ -1849,7 +1853,8 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		HasVectorHistory:         hasVectorHistory,
 		HasDecimalHistory:        hasDecimalHistory,
 		HasDecimalFilters:        hasDecimalFilters,
-		HasUUIDListFilters:       hasUUIDListFilters || hasUUIDArrayIn,
+		HasUUIDListFilters:       hasUUIDListFilters,
+		HasUUIDArrayIn:           hasUUIDArrayIn,
 		OmitFindPage:             opts.Naming.Go.OmitsFindPage(),
 		HasSeats:                 slices.ContainsFunc(repositories, func(repo Repository) bool { return repo.Seats != nil }),
 		NearestMetrics:           sqlutil.NearestMetrics(),

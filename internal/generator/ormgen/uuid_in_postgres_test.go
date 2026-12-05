@@ -43,11 +43,11 @@ func TestORMUUIDInChangesOnlyUUIDSets(t *testing.T) {
 	}
 	array := queryOf(uuidInArray)
 	for _, want := range []string{
-		"conditions = appendFilterArg(conditions, args, &paramNum, `book.id = ANY($%d::uuid[])`, uuidListArgs(f.Id.In))",
-		"conditions = appendFilterArg(conditions, args, &paramNum, `(book.id = ANY($%d::uuid[])) IS NOT TRUE`, uuidListArgs(f.Id.NotIn))",
-		"conditions = appendFilterArg(conditions, args, &paramNum, `book.shelf_id = ANY($%d::uuid[])`, uuidListArgs(f.ShelfID.In))",
-		"conditions = appendFilterArg(conditions, args, &paramNum, `(book.shelf_id = ANY($%d::uuid[])) IS NOT TRUE`, uuidListArgs(f.ShelfID.NotIn))",
-		"func uuidListArgs(",
+		"conditions = appendFilterArg(conditions, args, &paramNum, `book.id = ANY($%d::uuid[])`, uuidArrayText(f.Id.In))",
+		"conditions = appendFilterArg(conditions, args, &paramNum, `(book.id = ANY($%d::uuid[])) IS NOT TRUE`, uuidArrayText(f.Id.NotIn))",
+		"conditions = appendFilterArg(conditions, args, &paramNum, `book.shelf_id = ANY($%d::uuid[])`, uuidArrayText(f.ShelfID.In))",
+		"conditions = appendFilterArg(conditions, args, &paramNum, `(book.shelf_id = ANY($%d::uuid[])) IS NOT TRUE`, uuidArrayText(f.ShelfID.NotIn))",
+		"func uuidArrayText(",
 	} {
 		if !strings.Contains(array, want) {
 			t.Errorf(`go.orm_uuid_in = "array": query.go lacks %q`, want)
@@ -65,7 +65,9 @@ func TestORMUUIDInChangesOnlyUUIDSets(t *testing.T) {
 // go.orm_uuid_in = "array" and runs uuidInORMTest in it against the
 // Postgres at SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL: a UUID field's and a
 // relation's In and NotIn over 200 ids each send one parameter and keep the
-// rows the placeholders keep, and an empty list adds no condition.
+// rows the placeholders keep, and an empty list adds no condition, over
+// the extended query protocol and the simple one, in which pgx sends each
+// argument as text: the ids bind as their text, which the statement casts.
 func TestORMUUIDInArrayOnPostgres(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping the generated ORM's UUID sets in -short mode")
@@ -97,12 +99,16 @@ func TestORMUUIDInArrayOnPostgres(t *testing.T) {
 const uuidInORMTest = `package orm
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 
 	types "example.com/schemas/types/go/find-total"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // absentIDs are n ids no row holds.
@@ -129,6 +135,27 @@ func TestUUIDSetsBindOneParameter(t *testing.T) {
 	}
 	shelf := *shelves[0].Id
 	some := append(absentIDs(t, 197), *books[0].Id, *books[1].Id, *books[2].Id)
+	// The same database over the simple query protocol, as a pool behind
+	// PgBouncer or a test's fake server uses it.
+	var schema string
+	if err := db.QueryRow(ctx, "SELECT current_schema()").Scan(&schema); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := pgxpool.ParseConfig(os.Getenv("SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
+	cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
+	simplePool, err := pgxpool.NewWithConfig(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(simplePool.Close)
+	simple, err := ConnectWithPool(simplePool)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name   string
 		filter *BookFilter
@@ -148,6 +175,9 @@ func TestUUIDSetsBindOneParameter(t *testing.T) {
 			}
 			if len(got) != tc.want {
 				t.Fatalf("FindMany = %d books, want %d", len(got), tc.want)
+			}
+			if got, _, err := simple.Book.FindMany(ctx, tc.filter, &BookFindOptions{Fields: BookFields{Id: true}}); err != nil || len(got) != tc.want {
+				t.Fatalf("FindMany over the simple protocol = %d books, %v; want %d", len(got), err, tc.want)
 			}
 			sent.mu.Lock()
 			defer sent.mu.Unlock()

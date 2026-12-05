@@ -1380,7 +1380,9 @@ statements the TypeScript and Rust repositories send.
 `array` binds the ids as one `uuid[]` parameter, `column =
 ANY($1::uuid[])` and `(column = ANY($1::uuid[])) IS NOT TRUE`, so a
 statement's parameters do not grow with the ids it filters by, and 200 ids
-are one parameter:
+are one parameter. The ids bind as their text, which the statement casts,
+so the parameter encodes over pgx's simple query protocol (a pool behind
+PgBouncer, say) as well as the extended one:
 
 ```toml
 [go]

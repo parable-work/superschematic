@@ -403,6 +403,22 @@ func uuidListArgs(ids []{{ .UUIDGoType }}) [][16]byte {
 	return out
 }
 {{- end }}
+{{- if .HasUUIDArrayIn }}
+
+// uuidArrayText is the text of each id, the lowercase hyphenated form, as
+// a UUID filter's In and NotIn bind them under go.orm_uuid_in = "array":
+// one parameter that the statement casts to uuid[]. Text encodes in the
+// simple query protocol as well as the extended one, which a
+// [][16]byte does not.
+func uuidArrayText(ids []{{ .UUIDGoType }}) []string {
+	out := make([]string, len(ids))
+	for i, id := range ids {
+		b := [16]byte(id.ToUUID())
+		out[i] = fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+	}
+	return out
+}
+{{- end }}
 {{- if .HasSeats }}
 
 // seatOccupantFilter is the internal row-rule filter condition for a table's
