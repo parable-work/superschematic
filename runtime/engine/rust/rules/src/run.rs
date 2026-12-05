@@ -74,8 +74,8 @@ use crate::behavior::{
     Listen, OperationDecl, Stop, TableDecl, ValidationRequest,
 };
 use crate::changes::{
-    ChangeSet, DeadlineChange, OutboxEvent, RowChange, RowRef, RowWrite, SharedRowChange,
-    SharedRowWrite, Signal, SubRowChange, SubRowWrite, MAX_SIGNAL_DATA_BYTES,
+    ChangeSet, DeadlineChange, DecisionReceiptRecord, OutboxEvent, RowChange, RowRef, RowWrite,
+    SharedRowChange, SharedRowWrite, Signal, SubRowChange, SubRowWrite, MAX_SIGNAL_DATA_BYTES,
 };
 use crate::command::{Action, Command, ListOp};
 use crate::context::{listed, ConfigCx};
@@ -279,6 +279,7 @@ pub(crate) struct Pending {
     pub events: Vec<OutboxEvent>,
     pub deadlines: Vec<DeadlineChange>,
     pub signals: Vec<Signal>,
+    pub receipts: Vec<DecisionReceiptRecord>,
 }
 
 /// The reads and locks the run asked for that the host has not answered.
@@ -2333,6 +2334,7 @@ impl<'a> Run<'a> {
             events: pending.events,
             deadlines: pending.deadlines,
             signals: pending.signals,
+            receipts: pending.receipts,
             result,
         }
     }

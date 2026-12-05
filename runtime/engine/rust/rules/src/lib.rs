@@ -98,8 +98,9 @@ pub use behavior::{
     Hook, Listen, OperationDecl, SignalAccess, SignalDecl, Stop, TableDecl, ValidationRequest,
 };
 pub use changes::{
-    ChangeSet, DeadlineChange, OutboxEvent, RowChange, RowImage, RowRef, RowWrite, SharedRowChange,
-    SharedRowWrite, Signal, SubRowChange, SubRowWrite, WriteKind, MAX_SIGNAL_DATA_BYTES,
+    ChangeSet, DeadlineChange, DecisionReceiptRecord, OutboxEvent, RowChange, RowImage, RowRef,
+    RowWrite, SharedRowChange, SharedRowWrite, Signal, SubRowChange, SubRowWrite, WriteKind,
+    MAX_SIGNAL_DATA_BYTES,
 };
 pub use command::{Action, Assurance, Caller, Command, ListOp};
 pub use context::{ConfigCx, Cx, View};

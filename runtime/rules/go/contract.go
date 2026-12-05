@@ -1197,8 +1197,45 @@ type ChangeSet struct {
 	// 2): stored nowhere, the caller publishes them to its event streams
 	// once its transaction commits and drops them when it rolls back. Absent
 	// in JSON for none.
-	Signals []Signal        `json:"signals,omitempty"`
-	Result  json.RawMessage `json:"result"`
+	Signals []Signal `json:"signals,omitempty"`
+	// Receipts are structured governance decision receipts emitted by behaviors
+	// (such as Approvals on gated transitions, #925). Absent in JSON for none.
+	Receipts []DecisionReceiptRecord `json:"receipts,omitempty"`
+	Result   json.RawMessage         `json:"result"`
+}
+
+// DecisionReceiptRecord is a governance decision receipt emitted by a behavior
+// (e.g. Approvals on gated transitions, #925) for host signing and persistence.
+type DecisionReceiptRecord struct {
+	Table            string          `json:"table"`
+	SigningKeyEnv    string          `json:"signingKeyEnv,omitempty"`
+	ScopeID          string          `json:"scopeId,omitempty"`
+	TargetType       string          `json:"targetType"`
+	TargetID         string          `json:"targetId"`
+	Operation        string          `json:"operation"`
+	Outcome          string          `json:"outcome"`
+	RuleSnapshot     json.RawMessage `json:"ruleSnapshot"`
+	EvidenceSnapshot json.RawMessage `json:"evidenceSnapshot"`
+	ActorID          string          `json:"actorId"`
+	ActingForID      *string         `json:"actingForId,omitempty"`
+	CreatedAtMs      int64           `json:"createdAtMs"`
+}
+
+// ExtractRefusalReceipt extracts a decision receipt attached to a veto refusal
+// when the gate configured receipts.recordRefusals (#925).
+func ExtractRefusalReceipt(ref *Refusal) (*DecisionReceiptRecord, bool) {
+	if ref == nil || len(ref.Details) == 0 {
+		return nil, false
+	}
+	var wrapper struct {
+		VetoDetails struct {
+			DecisionReceipt *DecisionReceiptRecord `json:"decisionReceipt"`
+		} `json:"vetoDetails"`
+	}
+	if err := json.Unmarshal(ref.Details, &wrapper); err != nil || wrapper.VetoDetails.DecisionReceipt == nil {
+		return nil, false
+	}
+	return wrapper.VetoDetails.DecisionReceipt, true
 }
 
 // Signal is a signal a command sends about a row (D77's primitive 2): the

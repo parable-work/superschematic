@@ -820,6 +820,13 @@ impl<'r, C> Cx<'r, C> {
         Ok(())
     }
 
+    /// Records a structured governance decision receipt on the change set
+    /// (#925). The host signs and persists it inside the change set's
+    /// transaction.
+    pub fn record_receipt(&self, receipt: crate::changes::DecisionReceiptRecord) {
+        self.view.run.pending.borrow_mut().receipts.push(receipt);
+    }
+
     /// Arms one of the use's deadlines on the row, at a time in epoch
     /// milliseconds, with a payload the deadline's command carries back.
     /// Arming one that is armed moves it. A behavior whose declaration

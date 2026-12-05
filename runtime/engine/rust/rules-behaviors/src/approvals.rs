@@ -174,8 +174,8 @@ use std::sync::OnceLock;
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
     has_any_permission, key_of, Behavior, Caller, Change, ConfigCx, ConfigError, ConfigTarget, Cx,
-    Declaration, GuardRequest, Hook, KeyedRow, Refusal, Row, SchemaIssue, Stop, SubRow,
-    ValidationIssue, ValidationRequest, Veto, View,
+    DecisionReceiptRecord, Declaration, GuardRequest, Hook, KeyedRow, Refusal, Row, SchemaIssue,
+    Stop, SubRow, ValidationIssue, ValidationRequest, Veto, View,
 };
 
 use crate::ajv;
@@ -298,6 +298,14 @@ impl Proof {
             _ => None,
         }
     }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Proof::None => "none",
+            Proof::RecentSignIn => "recent-sign-in",
+            Proof::UserVerification => "user-verification",
+        }
+    }
 }
 
 /// How a condition tests a field (D200).
@@ -380,10 +388,26 @@ pub enum Requirements {
     Rows(RequirementsFrom),
 }
 
+/// Signed decision receipt configuration on an Approvals gate (#925).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiptsConfig {
+    /// Append-only table receiving signed decision receipts.
+    pub table: String,
+    /// When true, refused transitions also emit decision receipts.
+    pub record_refusals: bool,
+    /// Optional env var holding the Ed25519 signing seed.
+    pub signing_key_env: Option<String>,
+}
+
 /// One gate of an Approvals config, parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovalsGate {
-    pub requirements: Requirements,
+    /// Static or row-based requirements; `None` only when `floor_from` supplies
+    /// all requirements on its own (#925).
+    pub requirements: Option<Requirements>,
+    /// Higher-scope mandatory floor rules (#925), evaluated conjunctively
+    /// alongside `requirements`; lower scopes can never weaken the floor.
+    pub floor_from: Option<RequirementsFrom>,
     /// The states a transition from is gated; every state when `None`.
     pub from: Option<Vec<String>>,
     /// The own fields whose change consumes the gate's sign-offs; None
@@ -394,6 +418,16 @@ pub struct ApprovalsGate {
     /// The own fields a sign-off names the values of as its signer read
     /// them (D200).
     pub pin_on: Vec<String>,
+    /// Optional signed decision receipts configuration (#925).
+    pub receipts: Option<ReceiptsConfig>,
+}
+
+impl ApprovalsGate {
+    /// Whether this gate reads any requirements from rows (via
+    /// `requirementsFrom` or `floorFrom`).
+    pub fn reads_rows(&self) -> bool {
+        matches!(self.requirements, Some(Requirements::Rows(_))) || self.floor_from.is_some()
+    }
 }
 
 /// Approvals' config, parsed: the defaults filled in, and the Workflow its
@@ -491,6 +525,34 @@ impl ApprovalsConfig {
                 }
             }
             let members = gate.as_object().unwrap_or(&empty);
+            let floor_from = match gate.get("floorFrom") {
+                Some(rows) => {
+                    let schema = text(rows.get("schema"));
+                    let within = rows.get("in").and_then(Value::as_str).map(str::to_owned);
+                    if let Some(field) = within.as_deref().filter(|field| !own.has(field)) {
+                        return Err(format!(
+                            "gate \"{state}\": floorFrom names in \"{field}\", which is not a field of {type_name} (its fields: {})",
+                            own.listed()
+                        )
+                        .into());
+                    }
+                    Some(RequirementsFrom {
+                        schema,
+                        link: text(rows.get("link")),
+                        within,
+                    })
+                }
+                None => None,
+            };
+            let receipts = gate.get("receipts").map(|rc| ReceiptsConfig {
+                table: text(rc.get("table")),
+                record_refusals: rc.get("recordRefusals") == Some(&Value::Bool(true)),
+                signing_key_env: rc
+                    .get("signingKeyEnv")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
+            });
             let requirements = match gate.get("requirementsFrom") {
                 Some(rows) => {
                     let schema = text(rows.get("schema"));
@@ -517,39 +579,48 @@ impl ApprovalsConfig {
                         )
                         .into());
                     }
-                    Requirements::Rows(RequirementsFrom {
+                    Some(Requirements::Rows(RequirementsFrom {
                         schema,
                         link: text(rows.get("link")),
                         within,
-                    })
+                    }))
                 }
                 None => {
-                    let requirement = requirement_of(
-                        state,
-                        members,
-                        &own,
-                        creator_type.is_some(),
-                        Source::Config,
-                    )
-                    .map_err(|why| match why {
-                        Broken::Creator => ConfigError::from(format!(
-                            "gate \"{state}\" excludes the creator (excludeCreator is true when absent), and {type_name} has no field createdBy to read the creator from: give {type_name} a createdBy field, or set excludeCreator to false"
-                        )),
-                        Broken::Reason(reason) => {
-                            ConfigError::from(format!("gate \"{state}\": {reason}"))
-                        }
-                    })?;
-                    Requirements::Config(requirement)
+                    let has_static = ROW_MEMBERS
+                        .iter()
+                        .any(|member| members.contains_key(*member));
+                    if floor_from.is_some() && !has_static {
+                        None
+                    } else {
+                        let requirement = requirement_of(
+                            state,
+                            members,
+                            &own,
+                            creator_type.is_some(),
+                            Source::Config,
+                        )
+                        .map_err(|why| match why {
+                            Broken::Creator => ConfigError::from(format!(
+                                "gate \"{state}\" excludes the creator (excludeCreator is true when absent), and {type_name} has no field createdBy to read the creator from: give {type_name} a createdBy field, or set excludeCreator to false"
+                            )),
+                            Broken::Reason(reason) => {
+                                ConfigError::from(format!("gate \"{state}\": {reason}"))
+                            }
+                        })?;
+                        Some(Requirements::Config(requirement))
+                    }
                 }
             };
             parsed.push((
                 state.clone(),
                 ApprovalsGate {
                     requirements,
+                    floor_from,
                     from,
                     reset_on,
                     pinned: gate.get("pinned") == Some(&Value::Bool(true)),
                     pin_on,
+                    receipts,
                 },
             ));
         }
@@ -1272,6 +1343,24 @@ impl Behavior for Approvals {
                 let mut details = Map::new();
                 details.insert("state".into(), Value::from(to));
                 details.insert("reason".into(), Value::from(reason.as_str()));
+                if let Some(rc) = gate.receipts.as_ref().filter(|rc| rc.record_refusals) {
+                    let receipt = build_decision_receipt(
+                        view,
+                        config,
+                        gate,
+                        rc,
+                        &from,
+                        to,
+                        "refused",
+                        &[],
+                        &[],
+                        &[],
+                        Some(&reason),
+                    );
+                    if let Ok(val) = serde_json::to_value(&receipt) {
+                        details.insert("decisionReceipt".into(), val);
+                    }
+                }
                 return Ok(Some(
                     Veto::new(format!("{} cannot move to {to}: {reason}", row(view)))
                         .with_code("approvals_missing")
@@ -1294,12 +1383,12 @@ impl Behavior for Approvals {
             })
             .collect();
         let held_now = rechecked(view, &applying, &signers)?;
-        let rows = matches!(gate.requirements, Requirements::Rows(_));
+        let rows = gate.reads_rows();
         let mut missing: Vec<(&ReadRequirement, i64)> = Vec::new();
         for found in &applying {
             let counted = match &found.requirement {
                 Ok(requirement) => {
-                    let met = met_by(view, requirement, rows, &signers, &own, held_now);
+                    let met = met_by(view, requirement, found.is_row(), &signers, &own, held_now);
                     if met >= requirement.count {
                         continue;
                     }
@@ -1320,14 +1409,40 @@ impl Behavior for Approvals {
         details.insert("state".into(), Value::from(to));
         details.insert("required".into(), Value::from(required));
         details.insert("count".into(), Value::from(*counted));
+        let missing_json: Vec<Value> = missing
+            .iter()
+            .map(|(found, counted)| missing_of(found, *counted))
+            .collect();
+        let attach_refusal_receipt = |details: &mut Map<String, Value>, reason: &str| {
+            if let Some(rc) = gate.receipts.as_ref().filter(|rc| rc.record_refusals) {
+                let receipt = build_decision_receipt(
+                    view,
+                    config,
+                    gate,
+                    rc,
+                    &from,
+                    to,
+                    "refused",
+                    &applying,
+                    &signers,
+                    &missing_json,
+                    Some(reason),
+                );
+                if let Ok(val) = serde_json::to_value(&receipt) {
+                    details.insert("decisionReceipt".into(), val);
+                }
+            }
+        };
         if !rows {
+            let msg = format!(
+                "{} cannot move to {to} with {counted} of the {required} sign-offs it needs",
+                row(view)
+            );
+            attach_refusal_receipt(&mut details, &msg);
             return Ok(Some(
-                Veto::new(format!(
-                    "{} cannot move to {to} with {counted} of the {required} sign-offs it needs",
-                    row(view)
-                ))
-                .with_code("approvals_missing")
-                .with_details(details),
+                Veto::new(msg)
+                    .with_code("approvals_missing")
+                    .with_details(details),
             ));
         }
         let named: Vec<String> = missing
@@ -1339,30 +1454,25 @@ impl Behavior for Approvals {
                 Err(reason) => format!("{} (broken: {reason})", found.name),
             })
             .collect();
-        details.insert(
-            "missing".into(),
-            Value::Array(
-                missing
-                    .iter()
-                    .map(|(found, counted)| missing_of(found, *counted))
-                    .collect(),
-            ),
+        details.insert("missing".into(), Value::Array(missing_json.clone()));
+        let msg = format!(
+            "{} cannot move to {to}: it still needs {}",
+            row(view),
+            named.join(", ")
         );
+        attach_refusal_receipt(&mut details, &msg);
         Ok(Some(
-            Veto::new(format!(
-                "{} cannot move to {to}: it still needs {}",
-                row(view),
-                named.join(", ")
-            ))
-            .with_code("approvals_missing")
-            .with_details(details),
+            Veto::new(msg)
+                .with_code("approvals_missing")
+                .with_details(details),
         ))
     }
 
     // validate_referenced refuses malformed requirement rows at write time
-    // when a table targeted by a gate's `requirementsFrom` creates or
-    // updates a row (#625), rather than letting them become broken only
-    // at gate evaluation. Archived rows ask for nothing and are skipped.
+    // when a table targeted by a gate's `requirementsFrom` or `floorFrom`
+    // creates or updates a row (#625, #925), rather than letting them become
+    // broken only at gate evaluation. Archived rows ask for nothing and are
+    // skipped.
     fn validate_referenced(
         &self,
         config: &ApprovalsConfig,
@@ -1371,7 +1481,11 @@ impl Behavior for Approvals {
         request: &ValidationRequest<'_>,
     ) -> Vec<ValidationIssue> {
         let targets_type = config.gates.iter().any(|(_, gate)| {
-            matches!(&gate.requirements, Requirements::Rows(from) if from.schema == referenced_type)
+            matches!(&gate.requirements, Some(Requirements::Rows(from)) if from.schema == referenced_type)
+                || gate
+                    .floor_from
+                    .as_ref()
+                    .is_some_and(|from| from.schema == referenced_type)
         });
         if !targets_type {
             return Vec::new();
@@ -1411,12 +1525,71 @@ impl Behavior for Approvals {
         }
         let rows = cx.sub_rows(SIGN_OFFS)?;
         let live: Vec<&SubRow> = rows.iter().filter(|row| is_live(row)).collect();
-        if live.is_empty() {
-            return Ok(());
-        }
         let config = cx.config();
         let now = cx.own();
         let status = status_of(cx);
+        // Emit an accepted decision receipt (#925) when a gated Workflow
+        // transition enters its target state and receipts are configured.
+        // Captured before sign-offs are marked consumed so evidence reflects
+        // the exact live sign-offs that authorized the move.
+        if let Change::Operation {
+            use_id,
+            operation,
+            params,
+            ..
+        } = change
+        {
+            if *use_id == config.status && *operation == workflow::TRANSITION {
+                let to = params.get("to").and_then(Value::as_str).unwrap_or_default();
+                if status.as_deref() == Some(to) {
+                    if let Some(gate) = config.gate(to) {
+                        if let Some(rc) = &gate.receipts {
+                            let from = params
+                                .get("from")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            let from_matches = gate.from.as_ref().is_none_or(|states| {
+                                from.is_empty() || states.iter().any(|s| s == from)
+                            });
+                            if from_matches {
+                                let read = requirements_of(cx, gate)?.unwrap_or_default();
+                                let applying: Vec<&ReadRequirement> = read
+                                    .iter()
+                                    .filter(|found| match &found.requirement {
+                                        Ok(requirement) => applies(requirement, &now),
+                                        Err(_) => true,
+                                    })
+                                    .collect();
+                                let signers: Vec<Signer> = live
+                                    .iter()
+                                    .filter(|row| {
+                                        row.value("state").and_then(Value::as_str) == Some(to)
+                                    })
+                                    .filter_map(|row| Signer::of_row(row))
+                                    .collect();
+                                let receipt = build_decision_receipt(
+                                    cx,
+                                    config,
+                                    gate,
+                                    rc,
+                                    from,
+                                    to,
+                                    "accepted",
+                                    &applying,
+                                    &signers,
+                                    &[],
+                                    None,
+                                );
+                                cx.record_receipt(receipt);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if live.is_empty() {
+            return Ok(());
+        }
         for row in live {
             let state = row
                 .value("state")
@@ -1493,30 +1666,58 @@ impl Behavior for Approvals {
 // ---- requirements ----
 
 // ReadRequirement is one requirement as a gate read it: its row's key and
-// name, and the requirement, or why its row is broken.
+// name, its source ("floor", "requirements", or "config"), and the
+// requirement, or why its row is broken.
 struct ReadRequirement {
     key: Option<String>,
     name: String,
+    source: &'static str,
     requirement: Result<Requirement, String>,
 }
 
-// requirements_of reads a gate's requirements: the config's one, or its
-// type's rows, every linked page of each key, the archived left out; the
-// reason the gate cannot read them when it cannot (D200).
+impl ReadRequirement {
+    fn is_row(&self) -> bool {
+        self.source != "config"
+    }
+}
+
+// requirements_of reads all of a gate's requirements conjunctively: any
+// higher-scope `floorFrom` rows first, followed by the gate's own
+// `requirementsFrom` rows or static config requirement (D200, #925).
 fn requirements_of(
     view: &View<'_, ApprovalsConfig>,
     gate: &ApprovalsGate,
 ) -> Hook<Result<Vec<ReadRequirement>, String>> {
-    let from = match &gate.requirements {
-        Requirements::Config(requirement) => {
-            return Ok(Ok(vec![ReadRequirement {
+    let mut out = Vec::new();
+    if let Some(floor) = &gate.floor_from {
+        match read_rows_from(view, floor, "floor")? {
+            Ok(mut floor_reqs) => out.append(&mut floor_reqs),
+            Err(reason) => return Ok(Err(reason)),
+        }
+    }
+    match &gate.requirements {
+        Some(Requirements::Config(requirement)) => {
+            out.push(ReadRequirement {
                 key: None,
                 name: requirement.name.clone(),
+                source: "config",
                 requirement: Ok(requirement.clone()),
-            }]))
+            });
         }
-        Requirements::Rows(from) => from,
-    };
+        Some(Requirements::Rows(from)) => match read_rows_from(view, from, "requirements")? {
+            Ok(mut row_reqs) => out.append(&mut row_reqs),
+            Err(reason) => return Ok(Err(reason)),
+        },
+        None => {}
+    }
+    Ok(Ok(out))
+}
+
+fn read_rows_from(
+    view: &View<'_, ApprovalsConfig>,
+    from: &RequirementsFrom,
+    source_tag: &'static str,
+) -> Hook<Result<Vec<ReadRequirement>, String>> {
     let type_name = view.type_name();
     let Some(linking) = view.read_spec(&from.schema)? else {
         return Ok(Err(format!(
@@ -1552,10 +1753,6 @@ fn requirements_of(
                 )))
             }
             Some(Value::Array(items)) => {
-                // A list's UUIDs reach the core as the column holds them,
-                // hyphenated, where a relation's key reaches it in base62,
-                // its wire form: each key is read in that form, as the
-                // row's own key is, so a key in either form finds its rows.
                 let mut keys: Vec<String> = Vec::new();
                 for item in &items {
                     let Some(key) = key_of(item).map(|key| canonical_subject(&key)) else {
@@ -1618,10 +1815,142 @@ fn requirements_of(
             ReadRequirement {
                 key: Some(found.key.clone()),
                 name,
+                source: source_tag,
                 requirement,
             }
         })
         .collect()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_decision_receipt(
+    view: &View<'_, ApprovalsConfig>,
+    config: &ApprovalsConfig,
+    gate: &ApprovalsGate,
+    rc: &ReceiptsConfig,
+    from: &str,
+    to: &str,
+    outcome: &str,
+    applying: &[&ReadRequirement],
+    signers: &[Signer],
+    missing: &[Value],
+    reason: Option<&str>,
+) -> DecisionReceiptRecord {
+    let own = view.own();
+    let mut pinned_values = Map::new();
+    for field in &gate.pin_on {
+        pinned_values.insert(
+            field.clone(),
+            own.get(field).cloned().unwrap_or(Value::Null),
+        );
+    }
+    let rules_json: Vec<Value> = applying
+        .iter()
+        .map(|found| {
+            let mut m = Map::new();
+            m.insert("source".into(), Value::from(found.source));
+            if let Some(key) = &found.key {
+                m.insert("key".into(), Value::from(key.as_str()));
+            }
+            m.insert("name".into(), Value::from(found.name.as_str()));
+            match &found.requirement {
+                Ok(req) => {
+                    m.insert("count".into(), Value::from(req.count));
+                    m.insert("permission".into(), Value::from(req.permission.as_str()));
+                    if let Some(callers) = &req.callers {
+                        m.insert(
+                            "callers".into(),
+                            Value::Array(callers.iter().map(|c| Value::from(c.name())).collect()),
+                        );
+                    }
+                    m.insert("proof".into(), Value::from(req.proof.name()));
+                    if let Some(ms) = req.proof_within_ms {
+                        m.insert("proofWithinMs".into(), Value::from(ms));
+                    }
+                    m.insert("excludeCreator".into(), Value::from(req.exclude_creator));
+                    m.insert(
+                        "recheckPermission".into(),
+                        Value::from(req.recheck_permission),
+                    );
+                }
+                Err(why) => {
+                    m.insert("broken".into(), Value::from(why.as_str()));
+                }
+            }
+            Value::Object(m)
+        })
+        .collect();
+    let mut rule_snapshot = Map::new();
+    rule_snapshot.insert("state".into(), Value::from(to));
+    if !from.is_empty() {
+        rule_snapshot.insert("from".into(), Value::from(from));
+    }
+    rule_snapshot.insert("pinned".into(), Value::from(gate.pinned));
+    if let Some(ver) = view.version() {
+        rule_snapshot.insert("version".into(), Value::from(ver));
+    }
+    if !gate.pin_on.is_empty() {
+        rule_snapshot.insert(
+            "pinOn".into(),
+            Value::Array(
+                gate.pin_on
+                    .iter()
+                    .map(|f| Value::from(f.as_str()))
+                    .collect(),
+            ),
+        );
+        rule_snapshot.insert("pinnedValues".into(), Value::Object(pinned_values));
+    }
+    rule_snapshot.insert("rules".into(), Value::Array(rules_json));
+
+    let sign_offs_json: Vec<Value> = signers
+        .iter()
+        .map(|s| {
+            let mut m = Map::new();
+            m.insert("subject".into(), Value::from(s.subject.as_str()));
+            if let Some(af) = &s.acting_for {
+                m.insert("actingFor".into(), Value::from(af.as_str()));
+            }
+            if let Some(agent) = &s.agent {
+                m.insert("agent".into(), Value::from(agent.as_str()));
+            }
+            m.insert("userVerified".into(), Value::from(s.user_verified));
+            if let Some(si) = s.signed_in_at {
+                m.insert("signedInAt".into(), Value::from(si));
+            }
+            m.insert("at".into(), Value::from(s.at));
+            Value::Object(m)
+        })
+        .collect();
+    let mut evidence_snapshot = Map::new();
+    evidence_snapshot.insert("signOffs".into(), Value::Array(sign_offs_json));
+    if !missing.is_empty() {
+        evidence_snapshot.insert("missing".into(), Value::Array(missing.to_vec()));
+    }
+    if let Some(r) = reason {
+        evidence_snapshot.insert("reason".into(), Value::from(r));
+    }
+
+    let scope_id = own
+        .get("tenantId")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let caller = view.caller();
+    DecisionReceiptRecord {
+        table: rc.table.clone(),
+        signing_key_env: rc.signing_key_env.clone(),
+        scope_id,
+        target_type: view.type_name().to_owned(),
+        target_id: view.key().unwrap_or_default().to_owned(),
+        operation: format!("{}.{}:{to}", config.status, workflow::TRANSITION),
+        outcome: outcome.to_owned(),
+        rule_snapshot: Value::Object(rule_snapshot),
+        evidence_snapshot: Value::Object(evidence_snapshot),
+        actor_id: caller.subject.clone(),
+        acting_for_id: caller.acting_for.clone(),
+        created_at_ms: view.now(),
+    }
 }
 
 // missing_of is a requirement a veto names as missing.
@@ -1631,6 +1960,9 @@ fn missing_of(found: &ReadRequirement, counted: i64) -> Value {
         out.insert("requirement".into(), Value::from(key.as_str()));
     }
     out.insert("name".into(), Value::from(found.name.as_str()));
+    if found.source == "floor" {
+        out.insert("source".into(), Value::from("floor"));
+    }
     match &found.requirement {
         Ok(requirement) => {
             out.insert("required".into(), Value::from(requirement.count));
@@ -2056,7 +2388,7 @@ fn sign_off(cx: &Cx<'_, ApprovalsConfig>, params: &Value) -> Hook<Value> {
     let state = state_param(params);
     let gate = gate_of(cx, state)?;
     let subject = cx.caller().subject.as_str();
-    let rows = matches!(gate.requirements, Requirements::Rows(_));
+    let rows = gate.reads_rows();
     let read = match requirements_of(cx, gate)? {
         Ok(read) => read,
         Err(reason) => {
