@@ -185,11 +185,14 @@ const (
 	// file's sqlite: URL.
 	TypeSQLiteDatabase = "local:sqlite/database:Database"
 
-	// TypeKeyPair is an http edge's Ed25519 key pair. The provisioner
-	// generates it into the environment's state directory, never the
-	// output root, and the caller signs its service credential with the
-	// private key. Its public key is an output the callee's callers field
-	// references.
+	// TypeKeyPair is one of an http edge's two Ed25519 key slots (section
+	// 9.2). The provisioner generates it into the environment's state
+	// directory, never the output root, and replaces it every
+	// rotationDays, its first key after firstRotationDays when set. The
+	// caller signs its service credential with the younger slot's private
+	// key, the one that rotates later. Its public key is an output the
+	// callee's callers field references, and when it rotates its rotates
+	// output, an RFC 3339 UTC timestamp.
 	TypeKeyPair = "local:serviceauth/keyPair:KeyPair"
 
 	// TypeProcess is a process run from its entrypoint: built from its
@@ -531,11 +534,14 @@ var resourceTypes = map[string]string{
 	}`,
 	TypeKeyPair: `{
 	  "type": "object",
-	  "required": ["caller", "callee", "algorithm"],
+	  "required": ["caller", "callee", "algorithm", "slot", "rotationDays"],
 	  "properties": {
 	    "caller": {"type": "string", "minLength": 1},
 	    "callee": {"type": "string", "minLength": 1},
-	    "algorithm": {"enum": ["Ed25519"]}
+	    "algorithm": {"enum": ["Ed25519"]},
+	    "slot": {"enum": ["a", "b"]},
+	    "rotationDays": {"type": "integer", "minimum": 1},
+	    "firstRotationDays": {"type": "integer", "minimum": 1}
 	  },
 	  "additionalProperties": false
 	}`,

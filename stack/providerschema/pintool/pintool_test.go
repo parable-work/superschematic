@@ -280,6 +280,34 @@ func TestPinNamesItsPackage(t *testing.T) {
 	}
 }
 
+// TestRepository: a pin that names its repository fetches from it, as the
+// `time` provider's does from pulumiverse, and keeps the name.
+func TestRepository(t *testing.T) {
+	dir, fetch := fixture(t, fixtureSchema, fixtureMetadata)
+	pin := `{"package": "gcp", "version": "1.0.0", "repository": "pulumiverse/pulumi-gcp", "sources": [], "types": ["gcp:test/widget:Widget"]}`
+	if err := os.WriteFile(filepath.Join(dir, pinFile), []byte(pin), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var fetched []string
+	elsewhere := func(url string) ([]byte, error) {
+		fetched = append(fetched, url)
+		return fetch(strings.Replace(url, "/pulumiverse/", "/pulumi/", 1))
+	}
+	if err := Run(dir, pinFile, "", false, elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	if len(fetched) != 2 || !strings.HasPrefix(fetched[0], "https://raw.githubusercontent.com/pulumiverse/pulumi-gcp/v1.0.0/") {
+		t.Errorf("fetched %v, want both files from pulumiverse/pulumi-gcp", fetched)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, pinFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"repository": "pulumiverse/pulumi-gcp"`) {
+		t.Errorf("the pin lost its repository:\n%s", data)
+	}
+}
+
 func TestVersionMovesThePin(t *testing.T) {
 	dir, fetch := fixture(t, fixtureSchema, fixtureMetadata)
 	if err := Run(dir, pinFile, "", false, fetch); err != nil {

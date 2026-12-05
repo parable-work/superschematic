@@ -907,15 +907,21 @@ Hyperdrive to another cloud's Postgres (section 6.8).
   connector does (`ir.SiteEndpoint`, D55), with no resource.
 - **An http edge** needs the callee exposed (`cross-provider-unexposed`,
   section 3.3) with a public address its platform gives (`lowering`
-  without one). It adds the edge's key node,
-  `<caller>.calls.<callee>.key`, a `tls:index/privateKey:PrivateKey` of
-  the Pulumi `tls` provider with the algorithm `ED25519`, which two edges
-  from one caller to two APIs of one callee share. The caller's value is
-  the callee's public address and a `signed-token` credential, `issuer`
-  the caller's deployable and `audience` the callee's, whose `key`
-  references the node's `privateKeyPemPkcs8`, a secret member (section
-  3.4). The callee's issuer is the caller, with the node's `publicKeyPem`
-  as its one key (`pem`), EdDSA and tokens of at most 300 seconds.
+  without one). It adds the edge's two key slots, a and b (section 9.2),
+  which two edges from one caller to two APIs of one callee share. Each
+  slot is a key node, `<caller>.calls.<callee>.key.<slot>`, a
+  `tls:index/privateKey:PrivateKey` of the Pulumi `tls` provider with the
+  algorithm `ED25519`, and a rotation node,
+  `<caller>.calls.<callee>.key.<slot>.rotation`, a
+  `time:index/rotating:Rotating` of the Pulumi `time` provider, whose
+  `rotationRfc3339` replaces the key node (`ir.Resource.ReplacedBy`). The
+  caller's value is the callee's public address and a `signed-token`
+  credential, `issuer` the caller's deployable and `audience` the
+  callee's, whose `slots` hold each slot's `key`, a reference to its key
+  node's `privateKeyPemPkcs8` and a secret member (section 3.4), and
+  `rotates`, its rotation node's `rotationRfc3339`. The callee's issuer is
+  the caller, with both key nodes' `publicKeyPem` as its keys (`pem`),
+  EdDSA and tokens of at most 300 seconds.
 
 The provider generates the key, keeps it in the provisioner's state and
 writes it as PEM, the private key PKCS#8 and the public key
@@ -926,13 +932,20 @@ type's schema at pulumi-tls 5.6.2 (`internal/stack/generic/schemas`,
 `internal/tools/providerschemas`), and the connector registers it
 (`ConnectorSpec.ResourceTypes`), so a key node validates in an
 environment of any target; a distribution passes the version to the
-provisioner (`stack.GenericKeyProviderVersion`).
+provisioner (`stack.GenericKeyProviderVersion`). The rotation node's
+type is pinned the same way at pulumi-time 0.1.1, which pulumiverse
+releases (`internal/stack/generic/timeschemas`, whose pin names the
+repository), and a distribution passes its version and its plugin's
+download URL, `github://api.github.com/pulumiverse`
+(`stack.GenericRotationProviderVersion`,
+`stack.GenericRotationPluginDownloadURL`), which the Pulumi program writes
+as each rotation node's `version` and `pluginDownloadURL`.
 
 The local target's connector names its two process platforms, so the
-generic one never serves a local edge, and its own key pair, whose
-`privateJwk` the provisioner resolves from the state directory, stays the
-local one. Each edge has one key slot: rotation (section 9.2) is not
-built.
+generic one never serves a local edge, and its own key pairs, whose
+`privateJwk` and `rotates` the provisioner resolves from the state
+directory, stay the local ones. They have the same two slots per edge,
+which the provisioner rotates itself (section 9.2).
 
 One environment still has one target and one provisioner, and the deploy
 seams follow the environment's target (`internal/stackdeploy`): its state,
@@ -2176,7 +2189,6 @@ workers (D57, D65).
 
 Not built:
 
-- Key rotation: a local key pair lasts until its file is removed.
 - Restarting a server or a worker that exits: `stack dev` stops the
   environment.
 - More than one process of a worker, whatever its `instances`.
@@ -4321,9 +4333,9 @@ and refuses every service credential.
 
 | Connector | Issuer | Keys | Audience | Caller |
 | --- | --- | --- | --- | --- |
-| local | the caller's deployable | the edge's key pair's `publicJwk` output | the callee's deployable | the caller's deployable in `sub`; a token lives at most 300 seconds |
+| local | the caller's deployable | the `publicJwk` outputs of the edge's two key slots' key pairs | the callee's deployable | the caller's deployable in `sub`; a token lives at most 300 seconds |
 | gcp | `https://accounts.google.com`, alias `accounts.google.com` | `https://www.googleapis.com/oauth2/v3/certs` | the callee's custom audience | the caller's service account, `<service>@<project>.iam.gserviceaccount.com`, in `email` |
-| generic (D63) | the caller's deployable | the edge's key node's `publicKeyPem` output, a SubjectPublicKeyInfo PEM (`pem`) | the callee's deployable | the caller's deployable in `sub`; a token lives at most 300 seconds |
+| generic (D63) | the caller's deployable | the `publicKeyPem` outputs of the edge's two key slots' key nodes, SubjectPublicKeyInfo PEMs (`pem`) | the callee's deployable | the caller's deployable in `sub`; a token lives at most 300 seconds |
 
 In environment variables the field follows section 3.4's encoding, with
 two rules it adds: a list of objects is a variable that holds the list's
@@ -4414,22 +4426,55 @@ the graph. Only an Ed25519 key's RFC 8410 encodings are read, one PEM
 block with nothing but whitespace around it; the `signing` section of the
 parity vectors (section 9.8) holds the three runtimes to one token.
 
-Each edge has two key slots. Each slot is replaced every 180 days, the two
-offset by 90 days, by a `Rotating` node of the `time` provider in the
-resource graph; the period is a connector setting. The callee accepts both
+Each edge has two key slots, a and b. Each slot is replaced every 180
+days, the two offset by 90 days, by a `Rotating` node of the `time`
+provider in the resource graph (`generic.KeySlots`); the period is the
+connector's constant, `generic.RotationDays`. The callee accepts both
 public keys and the caller signs with the younger private key. Callees
 deploy before callers (section 5.3), so a callee holds a new public key
 before any caller signs with it. A key pair is a credential the platform
 generates, not a secret a person enters (section 4.2): the private key goes
 into the caller's secret store, the public key into the callee's config.
-Rotation is not built: the generic connector and the local target give
-each edge one key slot today, and a key changes only when its node is
-replaced.
+
+- **The offset.** a's Rotating node rotates every 180 days from when it
+  is made. b's takes as its base timestamp a's rotation time and rotates
+  90 days after it, so its first key lasts until half a period after a's.
+  b's node ignores later changes of its base (`ir.Resource.IgnoreChanges`),
+  so a's rotation does not replace it; when its own time passes it is
+  made again from a's rotation time then, so from then on each slot
+  rotates every 180 days, 90 days after the other.
+- **The replacement.** A key node is replaced whenever its slot's
+  `rotationRfc3339` changes (`ir.Resource.ReplacedBy`, the Pulumi option
+  `replacementTrigger`). The `time` provider notices that a Rotating node's
+  time has passed only when it reads the node, so the pulumi provisioner
+  refreshes the rotation nodes of a step (`ir.Resource.Expires`) before
+  the step's `up`, which then makes an expired one again, and its key.
+- **The younger.** The caller's credential holds both private keys, each
+  with the time its slot next rotates (`ir.ServiceCredentialSlots`,
+  `<field>_CREDENTIAL_SLOTS_A_KEY`, `_SLOTS_A_ROTATES` and the same for
+  B). The HTTP runtimes' readers (Go `stackconfig.LoadService`, TypeScript
+  `loadService`, Rust `load_service`) sign with the key of the slot that
+  rotates later, a's on a tie: the key that is not the next to go. A time
+  is RFC 3339 in UTC and whole seconds, as the `time` provider writes it,
+  so the readers compare two as strings. A single `key` stays a credential
+  of its own, for a deployment outside a stack and the loopback key.
+- **A late deploy.** A stack that deploys less often than every 90 days
+  may find both slots expired in one deploy, which replaces both keys:
+  calls fail between the callee's rollout and the caller's, as the caller
+  still signs with a key the callee no longer holds.
+
+The local target rotates its key pairs itself: each slot's key pair is a
+`local:serviceauth/keyPair:KeyPair` with its `slot`, its `rotationDays`
+and, for b, `firstRotationDays` 90, and the provisioner keeps, beside each
+key's JWK in the state directory, the time it rotates. Applying the
+environment's infrastructure makes a missing key pair, and a key pair whose
+time has passed again, a period from then; the key pair's `rotates`
+output is that time.
 
 The `local` target uses the same tokens. `stack dev` generates a key pair
-per edge into the gitignored local file, and the callee's callers field
-references its public key, so a local stack runs the code path a deployed
-one does.
+per key slot of each edge into the gitignored state directory, and the
+callee's callers field references both public keys, so a local stack runs
+the code path a deployed one does.
 
 **A call within one server.** When an API's implementation calls another
 API the same server serves, the call goes through the callee's SDK client
@@ -4864,7 +4909,7 @@ The callers field has its own tests:
 - A credential the callee config cannot express, such as a service mesh's
   mTLS identity in `X-Forwarded-Client-Cert`. A deployment can pass its
   own service authenticator today; a platform kind of credential can come
-  with the first platform that needs it.
+  with the first platform that needs it (#635).
 - Workers service bindings, settled by D64: a service binding admits a
   caller, and Workers callers sign key-pair tokens like the generic
   connector's (section 18.10). No runtime reads `ctx.props`.
@@ -5697,7 +5742,7 @@ app runs (`TargetSpec.Unplaced`, section 18.15, D78).
 | sql edge | `cloudflare.workers-d1` derives `d1: { binding: "<FIELD>", database: <uuid output> }`, the uuid an output of the database's node. The platform writes `{type: "d1", name: <binding>, id: <database>}` beside the field's two `plain_text` variables, and the binding is the grant: D1 has no roles, so a Worker bound to a database reads and writes all of it, and the edge has no node. To a database on Hyperdrive, `cloudflare.workers-hyperdrive`, `cloudflare.cron-hyperdrive` and `cloudflare.drainer-hyperdrive` derive `hyperdrive: { binding: "<FIELD>", config: <the settings' id> }`, and the Worker connects as the config's user. |
 | migration | The runner on the deploying machine, against `d1://<accountId>/<uuid>`, each uuid read from the applied graph's outputs, with the run's token and no privileges (section 18.6). A database on Hyperdrive is migrated on its origin, the connection string in the shell's `HYPERDRIVE_ORIGIN_<DB>`, once the runner has read the config and found it names that database (D92). |
 | queue operation | `stack queue` on a database on Hyperdrive: the runner on the deploying machine, `superschematic-migrate queue`, on its origin, with the connection string and the check a migration has (section 18.6, D96); on a D1 database, the runner there too, at its `d1://` URL, the uuid the deploy's outputs hold, with the shell's token (D68). |
-| http edge | A service binding `{type: "service", name: <binding>, service: <callee's Worker>}`, and D37's signed token with the edge's key, the generic connector's `tls:index/privateKey:PrivateKey` node `<caller>.calls.<callee>.key` (D63), in infrastructure. The value is `{url: "https://<callee's Worker>", binding: {name, worker}, credential: {source: signed-token, issuer, audience, key}}`: the binding's name is the derived field's, its worker the output `name` of the callee's `worker` node, the issuer the caller's deployable, the audience the callee's, and the key the node's `privateKeyPemPkcs8`, a secret member. The callee's callers field gets the edge's issuer: the caller, the node's `publicKeyPem`, EdDSA, at most 300 seconds. A call between two APIs one server serves derives the server's own address alone (section 18.10). |
+| http edge | A service binding `{type: "service", name: <binding>, service: <callee's Worker>}`, and D37's signed token with the younger of the edge's two rotating key slots, the generic connector's (section 9.2): per slot a `tls:index/privateKey:PrivateKey` node `<caller>.calls.<callee>.key.<slot>` (D63) and the `time:index/rotating:Rotating` node that replaces it, in infrastructure. The value is `{url: "https://<callee's Worker>", binding: {name, worker}, credential: {source: signed-token, issuer, audience, slots: {a, b}}}`: the binding's name is the derived field's, its worker the output `name` of the callee's `worker` node, the issuer the caller's deployable, the audience the callee's, and each slot's key its node's `privateKeyPemPkcs8`, a secret member, beside the time it rotates. The callee's callers field gets the edge's issuer: the caller, both nodes' `publicKeyPem`, EdDSA, at most 300 seconds. A call between two APIs one server serves derives the server's own address alone (section 18.10). |
 | internal server | No workers.dev, no custom domain and no route: only a service binding reaches it. |
 | bucket | An `r2Bucket` (`<bucket>.bucket`, in infrastructure), `<stack>-<env>-<bucket>`, with a suffix under a parameter, its `location` the settings' `locationHint`, its `storageClass` theirs, and its `jurisdiction`, `eu` or `fedramp`, theirs, which a location hint beside it is refused with. `deleteAfterDays` becomes an `r2BucketLifecycle` (`<bucket>.lifecycle`) whose one rule deletes each object that many days after it was written, and `cors` an `r2BucketCors` (`<bucket>.cors`) with a rule per element, `cors-1`, `cors-2` (D148). Its address is the node's output `name`. A name R2 refuses, outside 3 to 63 lowercase letters, digits and hyphens, and the name of either bucket bootstrap makes, are refused as unrealizable. |
 | bucket edge | An `r2_bucket` binding named after the field, and an `accountToken` (`<caller>.r2.<bucket>.token`, in infrastructure), `<stack>-<env>-<caller>-<bucket>` with a suffix under a parameter, whose one policy allows Workers R2 Storage Bucket Item Write on `com.cloudflare.edge.r2.bucket.<account>_<jurisdiction>_<bucket>`, `default` for a bucket in no jurisdiction: the bucket's objects alone. The value is `{name, binding, r2: {account, jurisdiction?, accessKeyId: <token id>, token: <token value, secret>}}`. |
@@ -6617,12 +6662,13 @@ program. This settles section 9.9's Workers question: callers sign
 key-pair tokens, and no runtime reads `ctx.props`.
 
 The connector is `cloudflare.workers-workers`, between two Workers. The
-core registers the key node's type with the generic connector, so the
-extension pins no `tls` type, and a distribution pins the provider for
-the provisioner as it does for the generic connector
-(`stack.GenericKeyProviderVersion`). Each edge has its own key, which two
-edges from one caller to two APIs of one callee share, as the generic
-connector's do. `fetch.ts` builds each client over the binding its
+core registers the key and rotation nodes' types with the generic
+connector, so the extension pins no `tls` or `time` type, and a
+distribution pins the providers for the provisioner as it does for the
+generic connector (`stack.GenericKeyProviderVersion`,
+`stack.GenericRotationProviderVersion`). Each edge has its own two
+rotating key slots (section 9.2), which two edges from one caller to two
+APIs of one callee share, as the generic connector's do. `fetch.ts` builds each client over the binding its
 endpoint names (`serviceFetch`) with the credential's token source
 (`serviceCredentialFor`). A call to an API the server serves itself has
 no binding to name: its endpoint is the server's own address with no

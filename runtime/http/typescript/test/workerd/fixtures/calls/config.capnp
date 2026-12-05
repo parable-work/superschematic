@@ -5,13 +5,15 @@
 # calls-stack-staging-<deployable>, and each output the graph holds in
 # place of its value:
 # shop-storefront reaches the internal shop-pricing through a service
-# binding alone, signing a token with the edge's key (section 18.10), and
+# binding alone, signing a token with the younger of the edge's two
+# rotating key slots, b's, which rotates later (sections 9.2 and 18.10), and
 # the bucket shop-media through an r2_bucket binding, here a stand-in
 # (standins.js), with the edge's R2 credential. extensions/cloudflare's
 # TestWorkerdCallsFixtureHoldsTheGoldenBindings holds these bindings to
 # the golden's. scripts/workerd-test.mjs writes the bundles beside this
-# file in out/calls/, and puts the edge's key pair, which it generates, in
-# place of $CALLER_KEY_PEM and $CALLER_PUBLIC_PEM.
+# file in out/calls/, and puts the edge's two key pairs, which it generates,
+# in place of $CALLER_KEY_PEM and $CALLER_PUBLIC_PEM (slot a) and
+# $CALLER_KEY_B_PEM and $CALLER_PUBLIC_B_PEM (slot b).
 using Workerd = import "/workerd/workerd.capnp";
 
 const config :Workerd.Config = (
@@ -42,7 +44,10 @@ const storefront :Workerd.Worker = (
     (name = "SHOP_PRICING_SERVICE_BINDING_WORKER", text = "calls-stack-staging-shop-pricing"),
     (name = "SHOP_PRICING_SERVICE_CREDENTIAL_AUDIENCE", text = "shop-pricing"),
     (name = "SHOP_PRICING_SERVICE_CREDENTIAL_ISSUER", text = "shop-storefront"),
-    (name = "SHOP_PRICING_SERVICE_CREDENTIAL_KEY", text = "$CALLER_KEY_PEM"),
+    (name = "SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY", text = "$CALLER_KEY_PEM"),
+    (name = "SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_ROTATES", text = "2027-03-31T12:00:00Z"),
+    (name = "SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY", text = "$CALLER_KEY_B_PEM"),
+    (name = "SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_ROTATES", text = "2027-06-29T12:00:00Z"),
     (name = "SHOP_PRICING_SERVICE_CREDENTIAL_SOURCE", text = "signed-token"),
     (name = "SHOP_PRICING_SERVICE_URL", text = "https://calls-stack-staging-shop-pricing"),
   ],
@@ -63,8 +68,9 @@ const pricing :Workerd.Worker = (
     (name = "SHOP_PRICING_CALLERS_ISSUERS_0_CALLERS_0_SERVES", text = "shop-storefront"),
     (name = "SHOP_PRICING_CALLERS_ISSUERS_0_CALLERS_0_SUBJECT", text = "shop-storefront"),
     (name = "SHOP_PRICING_CALLERS_ISSUERS_0_ISSUER", text = "shop-storefront"),
-    (name = "SHOP_PRICING_CALLERS_ISSUERS_0_KEYS", text = "1"),
+    (name = "SHOP_PRICING_CALLERS_ISSUERS_0_KEYS", text = "2"),
     (name = "SHOP_PRICING_CALLERS_ISSUERS_0_KEYS_0_PEM", text = "$CALLER_PUBLIC_PEM"),
+    (name = "SHOP_PRICING_CALLERS_ISSUERS_0_KEYS_1_PEM", text = "$CALLER_PUBLIC_B_PEM"),
     (name = "SHOP_PRICING_CALLERS_ISSUERS_0_MAX_LIFETIME_SECONDS", text = "300"),
   ],
   compatibilityDate = "2026-09-15",

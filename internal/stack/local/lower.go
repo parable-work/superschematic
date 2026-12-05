@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/internal/stack/generic"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -1042,15 +1043,19 @@ func connectSQL(ctx registry.ConnectorContext) (registry.Connected, error) {
 }
 
 // connectHTTP derives the callee's loopback URL and the service
-// credential the caller sends it (D37): a token signed with the edge's
-// Ed25519 key, whose iss and sub are the caller's deployable and whose aud
-// is the callee's. The edge's key pair is a node the provisioner generates
-// into the environment's state directory, so the derived key is a
-// reference to its private key, which the provisioner resolves when it
-// starts the caller and which no file under the output root holds.
+// credential the caller sends it (D37): a token signed with one of the
+// edge's two Ed25519 key slots, whose iss and sub are the caller's
+// deployable and whose aud is the callee's. Each slot's key pair is a node
+// the provisioner generates into the environment's state directory and
+// replaces every RotationDays, b's first key after half of that, so the
+// two rotate half a period apart (section 9.2). The derived slots are
+// references to each key pair's private key and the time it rotates, which
+// the provisioner resolves when it starts the caller, and which no file
+// under the output root holds; the caller signs with the slot that rotates
+// later, the younger key.
 //
-// The callee gets the edge's public key, a reference to the node's
-// publicJwk output: the caller is an issuer of its own, named by its
+// The callee gets both slots' public keys, references to the nodes'
+// publicJwk outputs: the caller is an issuer of its own, named by its
 // deployable, whose tokens carry the callee's deployable as their audience
 // and live at most SignedTokenLifetime seconds.
 //
@@ -1068,40 +1073,52 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 	for i, ref := range from.Services {
 		serves[i] = ref.Name
 	}
+	var resources []*ir.Resource
+	var public []ir.ServiceAuthKey
+	slot := func(name string, first int) ir.ServiceCredentialSlot {
+		id := generic.KeySlotID(key, name)
+		properties := map[string]any{
+			"caller":       from.Name,
+			"callee":       to.Name,
+			"algorithm":    KeyAlgorithm,
+			"slot":         name,
+			"rotationDays": generic.RotationDays,
+		}
+		if first > 0 {
+			properties["firstRotationDays"] = first
+		}
+		resources = append(resources, &ir.Resource{ID: id, Type: TypeKeyPair, Properties: properties, Phase: ir.PhaseInfrastructure})
+		public = append(public, ir.ServiceAuthKey{JWK: ir.Output{Resource: id, Name: "publicJwk"}})
+		return ir.ServiceCredentialSlot{Key: ir.Output{Resource: id, Name: "privateJwk"}, Rotates: ir.Output{Resource: id, Name: "rotates"}}
+	}
+	a := slot(generic.SlotA, 0)
+	b := slot(generic.SlotB, generic.RotationDays/2)
 	return registry.Connected{
-		Resources: []*ir.Resource{{
-			ID:   key,
-			Type: TypeKeyPair,
-			Properties: map[string]any{
-				"caller":    from.Name,
-				"callee":    to.Name,
-				"algorithm": KeyAlgorithm,
-			},
-			Phase: ir.PhaseInfrastructure,
-		}},
+		Resources: resources,
 		Value: ir.ServiceEndpoint{
 			URL: to.Address,
 			Credential: &ir.ServiceCredential{
 				Source:   ir.CredentialSignedToken,
 				Audience: to.Name,
 				Issuer:   from.Name,
-				Key:      ir.Output{Resource: key, Name: "privateJwk"},
+				Slots:    &ir.ServiceCredentialSlots{A: a, B: b},
 			},
 		},
 		Callee: ir.ServiceAuthIssuer{
 			Issuer:             from.Name,
 			Audience:           to.Name,
 			Algorithms:         []string{ir.AlgorithmEdDSA},
-			Keys:               []ir.ServiceAuthKey{{JWK: ir.Output{Resource: key, Name: "publicJwk"}}},
+			Keys:               public,
 			MaxLifetimeSeconds: SignedTokenLifetime,
 			Callers:            []ir.ServiceAuthCaller{{Subject: from.Name, Deployable: from.Name, Serves: serves}},
 		},
 	}, nil
 }
 
-// keyPairID is the ID of the key pair of the http edges from one server to
-// another. Two edges between the same servers, to two APIs the callee
-// serves, share it: the caller is one issuer to the callee.
+// keyPairID is the prefix of the IDs of the key slots of the http edges
+// from one server to another, `<caller>.calls.<callee>.key.<slot>`. Two
+// edges between the same servers, to two APIs the callee serves, share
+// them: the caller is one issuer to the callee.
 func keyPairID(caller, callee string) string { return caller + ".calls." + callee + ".key" }
 
 // checkNoDomain refuses a domain: a local server is reached on loopback,
