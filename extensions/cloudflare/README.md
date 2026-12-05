@@ -340,7 +340,10 @@ port or database is not the connection string's. It writes the queue
 document to a file of its own and runs `superschematic-migrate queue --queue <file>`
 with the connection string in `DATABASE_URL` alone, and returns the
 runner's stdout, which no log holds. A config that caches reads is no
-reason to refuse it.
+reason to refuse it. The generated queue workflow's queue job (#673) runs
+it on the runner, with the deployer's token and passphrase and the origin
+from the same GitHub secrets the deploy job reads, so the refusal of a
+missing variable names the secret as the migrations' does.
 
 ## Queue workers on Cron Triggers
 

@@ -29,7 +29,11 @@ import (
 // HYPERDRIVE_ORIGIN_FINANCES_DB_LEDGER_STACK_STAGING, in its GitHub
 // environment, beside the deployer's token, and install
 // superschematic-migrate; the plan job reads no origin; the check job
-// bundles the server, the job and both workers.
+// bundles the server, the job and both workers. finances-db's queues give
+// it a queue workflow (#673), ledger-stack-queue.yml, whose queue job
+// reads the deployer's token, the passphrase and the origin, installs
+// superschematic-migrate, which runs the operation on the origin from the
+// runner (D96), and asks GitHub for no identity token.
 func TestHyperdriveCIGolden(t *testing.T) {
 	reg := assemble(t)
 	renderer, ok := reg.CIRenderer("github")
@@ -53,6 +57,7 @@ func TestHyperdriveCIGolden(t *testing.T) {
 			SchemasRoot:    "schemas",
 			OutputRoot:     "schemas/dist",
 			PackageManager: registry.PackageManagerBun,
+			Queues:         []string{"finances-db.EmbedLineItem", "finances-db.PlaidSyncRequested"},
 		},
 		Environments: []registry.CIEnvironment{env},
 		Options:      registry.CIOptions{}.WithDefaults(renderer),
@@ -61,33 +66,62 @@ func TestHyperdriveCIGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 1 {
+	if !env.Queues {
+		t.Error("Staging's CI runs no queue operation")
+	}
+	if len(files) != 2 || files[1].Path != "ledger-stack-queue.yml" {
 		t.Fatalf("files = %+v", files)
 	}
-	golden := filepath.Join(goldenRoot, "ci", files[0].Path)
-	if *update {
-		if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
-			t.Fatal(err)
+	var goldens [][]byte
+	for _, f := range files {
+		golden := filepath.Join(goldenRoot, "ci", f.Path)
+		if *update {
+			if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(golden, f.Data, 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if err := os.WriteFile(golden, files[0].Data, 0o644); err != nil {
-			t.Fatal(err)
+		want, err := os.ReadFile(golden)
+		if err != nil {
+			t.Fatalf("%v (run with -update to write it)", err)
 		}
+		if !bytes.Equal(f.Data, want) {
+			t.Errorf("the workflow differs from %s; run with -update and review the diff", golden)
+		}
+		if bin, err := exec.LookPath("actionlint"); err == nil {
+			if out, err := exec.Command(bin, "-no-color", golden).CombinedOutput(); err != nil {
+				t.Errorf("actionlint %s: %v\n%s", golden, err, out)
+			}
+		}
+		goldens = append(goldens, want)
 	}
-	want, err := os.ReadFile(golden)
-	if err != nil {
-		t.Fatalf("%v (run with -update to write it)", err)
-	}
-	if !bytes.Equal(files[0].Data, want) {
-		t.Errorf("the workflow differs from %s; run with -update and review the diff", golden)
-	}
+	want, queue := string(goldens[0]), string(goldens[1])
 	origin := "HYPERDRIVE_ORIGIN_FINANCES_DB: ${{ secrets.HYPERDRIVE_ORIGIN_FINANCES_DB_LEDGER_STACK_STAGING }}"
-	if n := strings.Count(string(want), origin); n != 1 {
+	if n := strings.Count(want, origin); n != 1 {
 		t.Errorf("%d steps read the origin, want the deploy job's stack command alone", n)
 	}
-	if bin, err := exec.LookPath("actionlint"); err == nil {
-		if out, err := exec.Command(bin, "-no-color", golden).CombinedOutput(); err != nil {
-			t.Errorf("actionlint %s: %v\n%s", golden, err, out)
+	// The queue job: one step per operation reads the deployer's
+	// secrets, each a stack queue command, after the runner's install.
+	if n := strings.Count(queue, origin); n != 4 {
+		t.Errorf("%d steps of the queue workflow read the origin, want its four stack queue commands", n)
+	}
+	for _, s := range []string{
+		"CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOYER_TOKEN_LEDGER_STACK_STAGING }}",
+		"PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE_LEDGER_STACK_STAGING }}",
+	} {
+		if n := strings.Count(queue, s); n != 4 {
+			t.Errorf("%d steps of the queue workflow read %s, want its four stack queue commands", n, s)
 		}
+	}
+	for _, s := range []string{"- name: Install superschematic-migrate 1.2.3", "    environment: Staging\n", "          - finances-db.EmbedLineItem\n          - finances-db.PlaidSyncRequested\n"} {
+		if !strings.Contains(queue, s) {
+			t.Errorf("the queue workflow lacks %q", s)
+		}
+	}
+	if strings.Contains(queue, "id-token") || strings.Contains(queue, "PLANNER") {
+		t.Error("the queue workflow asks for an identity token or reads the planner's token")
 	}
 	for field := range env.Planner.Fields {
 		if strings.HasPrefix(field, "env.") {

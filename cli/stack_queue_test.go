@@ -199,6 +199,19 @@ func TestStackQueueRefuses(t *testing.T) {
 		"limit":         {[]string{"dead", "Dev", "qops-db.Reminder", "--limit", "0"}, "--limit 0: list one or more"},
 		"format":        {[]string{"dead", "Dev", "qops-db.Reminder", "--format", "yaml"}, `--format "yaml": want text or json`},
 		"no queue args": {[]string{"dead", "Dev"}, "accepts 2 arg(s), received 1"},
+		// The dispatch's forms (#673): --ids beside --all, an --ids that
+		// is no UUID, and IDs, all or --ids where the command takes none.
+		"ids flag and all":     {[]string{"drop", "Staging", "qops-db.Reminder", "--ids", id, "--all", "--yes", "--check"}, "drop --all drops every dead message; name no ID with it"},
+		"bad ids flag":         {[]string{"retry", "Staging", "qops-db.Reminder", "--ids", id + ", 42", "--check"}, `"42" is not a message's ID`},
+		"empty ids flag":       {[]string{"retry", "Staging", "qops-db.Reminder", "--ids", " , ", "--all=false", "--check"}, "name the IDs of the dead messages to retry"},
+		"drop all, no yes":     {[]string{"drop", "Staging", "qops-db.Reminder", "--ids", "", "--all=true", "--yes=false", "--check"}, "pass --yes with it to confirm"},
+		"ids for dead":         {[]string{"dead", "Staging", "qops-db.Reminder", "--ids", id}, "unknown flag: --ids"},
+		"all for backfill":     {[]string{"backfill", "Staging", "qops-db.Reminder", "--all", "--check"}, "unknown flag: --all"},
+		"redact for retry":     {[]string{"retry", "Staging", "qops-db.Reminder", "--all", "--redact"}, "unknown flag: --redact"},
+		"check, no queue":      {[]string{"dead", "Staging", "qops-db.Nudge", "--check"}, "qops-db declares no queue Nudge"},
+		"check, no env":        {[]string{"retry", "Prod", "qops-db.Reminder", "--all", "--check"}, "stack qops-stack has no environment Prod"},
+		"check, no trigger":    {[]string{"backfill", "Staging", "qops-db.Digest", "--check"}, "no @enqueueOnChange of qops-db enqueues Digest"},
+		"prepared, none there": {[]string{"dead", "Staging", "qops-db.Reminder", "--prepared", filepath.Join(t.TempDir(), "none")}, "run `superschematic stack prepare`"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, err := runQueue(t, stackDir, tc.args...)
@@ -249,6 +262,114 @@ func TestStackQueueOnACloudEnvironment(t *testing.T) {
 	none := &stacktest.Extension{State: ext.State, NoQueueRunner: true}
 	_, _, err = runQueueWith(t, none, stackDir, "dead", "Staging", "qops-db.Reminder")
 	require.EqualError(t, err, "target fake runs no queue operation, so `stack queue` does not reach the databases of environment Staging")
+}
+
+// TestStackQueueCheck: --check, which the generated queue workflow's
+// prepare job runs with no credentials (#673), resolves the environment,
+// checks the queue and the operation, says what it would run and runs
+// nothing, on a cloud run that was never deployed too: it reads no state
+// and reaches no runner. --ids takes IDs separated by commas or white
+// space, beside the arguments', each once, and --all=false and --yes=false
+// are what a dispatch without all passes.
+func TestStackQueueCheck(t *testing.T) {
+	stackDir := qopsTree(t, 5432, 5433)
+	const (
+		first  = "00000000-0000-4000-8000-0000000000a1"
+		second = "00000000-0000-4000-8000-0000000000a2"
+	)
+	ext := &stacktest.Extension{State: &stacktest.FakeState{}}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"dead", "Staging", "qops-db.Reminder", "--redact"},
+			"Checked: stack queue dead would list up to 100 dead messages of queue qops-db.Reminder of Staging, in database qops-db. --check ran nothing.\n"},
+		{[]string{"retry", "Staging", "qops-db.Reminder", "--ids", first + ", " + strings.ToUpper(second) + "\n" + first, "--all=false"},
+			"Checked: stack queue retry would make ready again 2 dead messages (" + first + ", " + second + ") of queue qops-db.Reminder of Staging, in database qops-db. --check ran nothing.\n"},
+		{[]string{"drop", "Staging", "qops-db.Reminder", second, "--ids", first, "--all=false", "--yes=false"},
+			"Checked: stack queue drop would delete 2 dead messages (" + second + ", " + first + ") of queue qops-db.Reminder of Staging, in database qops-db. --check ran nothing.\n"},
+		{[]string{"drop", "Staging", "qops-db.Reminder", "--ids", "", "--all=true", "--yes=true"},
+			"Checked: stack queue drop would delete every dead message of queue qops-db.Reminder of Staging, in database qops-db. --check ran nothing.\n"},
+		{[]string{"backfill", "Staging", "qops-db.Reminder"},
+			"Checked: stack queue backfill would enqueue a message for each row its triggers would enqueue one for in queue qops-db.Reminder of Staging, in database qops-db. --check ran nothing.\n"},
+	} {
+		stdout, stderr, err := runQueueWith(t, ext, stackDir, append(tc.args, "--check")...)
+		require.NoError(t, err, stdout+stderr)
+		assert.Equal(t, tc.want, stdout)
+		assert.Empty(t, stderr)
+	}
+	assert.Empty(t, ext.Queues.Documents(), "--check ran an operation")
+	assert.Empty(t, ext.Provisioner.Calls(), "--check reached the target")
+}
+
+// TestStackQueueRedacted: dead's --redact, which the generated queue job
+// passes (#673), prints each dead message's ID, attempts and death and the
+// count, in text and in JSON, and neither the message nor its last error,
+// which may hold personal data.
+func TestStackQueueRedacted(t *testing.T) {
+	stackDir := qopsTree(t, 5432, 5433)
+	const first, second = "00000000-0000-4000-8000-0000000000a1", "00000000-0000-4000-8000-0000000000a2"
+	ext := &stacktest.Extension{State: &stacktest.FakeState{}, Queues: &stacktest.FakeQueues{Results: map[string][]byte{
+		"dead": []byte(`{"version": 1, "service": "qops-db", "queue": "Reminder", "operation": "dead", "total": 3, "messages": [
+  {"id": "` + first + `", "attempts": 3, "lastError": "no cart for jane@example.com", "diedAt": "2026-10-20T09:00:00Z", "message": {"cart": "c-1", "note": "a private note"}},
+  {"id": "` + second + `", "attempts": 2, "lastError": "", "diedAt": "2026-10-21T09:00:00Z", "message": {"cart": "c-2", "note": "another private note"}}]}`),
+	}}}
+	manifest, err := json.Marshal(map[string]any{"version": stackdeploy.ManifestVersion, "stack": "qops-stack", "run": "Staging"})
+	require.NoError(t, err)
+	staging := registry.Run{Environment: &ir.ResolvedEnvironment{Stack: "qops-stack", Environment: "Staging"}}
+	require.NoError(t, ext.State.WriteManifest(context.Background(), staging, manifest))
+
+	stdout, stderr, err := runQueueWith(t, ext, stackDir, "dead", "Staging", "qops-db.Reminder", "--limit", "2", "--redact")
+	require.NoError(t, err, stdout+stderr)
+	assert.Equal(t, "Queue qops-db.Reminder of Staging: 3 dead messages, the oldest death first.\n\n"+
+		first+"\n  attempts:   3\n  died at:    2026-10-20T09:00:00Z\n\n"+
+		second+"\n  attempts:   2\n  died at:    2026-10-21T09:00:00Z\n\n"+
+		"Showing 2 of 3; --limit shows more.\n\n"+
+		"--redact left out each message and its last error: stack queue dead without it prints them, from a machine whose terminal no one else reads.\n", stdout)
+
+	stdout, stderr, err = runQueueWith(t, ext, stackDir, "dead", "Staging", "qops-db.Reminder", "--limit", "2", "--redact", "--format", "json")
+	require.NoError(t, err, stdout+stderr)
+	assert.JSONEq(t, `{"version": 1, "service": "qops-db", "queue": "Reminder", "operation": "dead", "redacted": true, "total": 3, "messages": [
+  {"id": "`+first+`", "attempts": 3, "diedAt": "2026-10-20T09:00:00Z"},
+  {"id": "`+second+`", "attempts": 2, "diedAt": "2026-10-21T09:00:00Z"}]}`, stdout)
+	for _, secret := range []string{"private", "jane@example.com", "c-1"} {
+		assert.NotContains(t, stdout+stderr, secret)
+	}
+}
+
+// TestStackQueuePrepared: --prepared reads the documents stack prepare
+// wrote, as the generated queue job does (#673), and refuses a directory
+// prepared for another environment, as the other stack commands do.
+func TestStackQueuePrepared(t *testing.T) {
+	stackDir := qopsTree(t, 5432, 5433)
+	ext := &stacktest.Extension{State: &stacktest.FakeState{}, Queues: &stacktest.FakeQueues{Results: map[string][]byte{
+		"dead": []byte(`{"version": 1, "service": "qops-db", "queue": "Reminder", "operation": "dead", "total": 0, "messages": []}`),
+	}}}
+	manifest, err := json.Marshal(map[string]any{"version": stackdeploy.ManifestVersion, "stack": "qops-stack", "run": "Staging"})
+	require.NoError(t, err)
+	staging := registry.Run{Environment: &ir.ResolvedEnvironment{Stack: "qops-stack", Environment: "Staging"}}
+	require.NoError(t, ext.State.WriteManifest(context.Background(), staging, manifest))
+	prepare := func(environment, dir string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		root := New(Config{}, ext)
+		root.SetOut(&stdout)
+		root.SetErr(&stderr)
+		root.SetIn(strings.NewReader(""))
+		root.SetArgs([]string{"stack", "prepare", environment, "--no-build", "--dir", dir, "--stack", stackDir})
+		require.NoError(t, root.Execute(), stdout.String()+stderr.String())
+	}
+
+	dir := filepath.Join(t.TempDir(), "prepared")
+	prepare("Staging", dir)
+	stdout, stderr, err := runQueueWith(t, ext, stackDir, "dead", "Staging", "qops-db.Reminder", "--prepared", dir, "--redact")
+	require.NoError(t, err, stdout+stderr)
+	assert.Equal(t, "Queue qops-db.Reminder of Staging has no dead messages.\n", stdout)
+
+	other := filepath.Join(t.TempDir(), "prepared")
+	prepare("Dev", other)
+	_, _, err = runQueueWith(t, ext, stackDir, "dead", "Staging", "qops-db.Reminder", "--prepared", other)
+	require.ErrorContains(t, err, "was prepared for Dev, not Staging")
 }
 
 // TestStackQueueBackfillOnACloudEnvironment runs `stack queue backfill`

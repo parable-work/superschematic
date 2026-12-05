@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -56,6 +57,18 @@ type queueFlags struct {
 	limit      int
 	all        bool
 	yes        bool
+	// prepared is --prepared, the directory `stack prepare` wrote, whose
+	// sidecar documents the command reads in place of running them, as a
+	// generated CI job's does (D47, amended; #673).
+	prepared string
+	// check is --check: resolve the environment, check the queue and the
+	// operation, write the document, and run nothing.
+	check bool
+	// redact is dead's --redact: print no message and no last error.
+	redact bool
+	// ids is retry's and drop's --ids: the IDs of the messages, separated
+	// by commas or white space, beside those the arguments name.
+	ids string
 }
 
 // defaultQueueTimeout is how long a queue command waits for its operation:
@@ -69,6 +82,14 @@ func (f *queueFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.format, "format", "text", "print what the command did as text or json")
 	cmd.Flags().StringArrayVar(&f.params, "param", nil, "a parameter's value for this run of a parameterized environment: <name>=<value> (repeatable)")
 	cmd.Flags().DurationVar(&f.timeout, "timeout", defaultQueueTimeout, "give up waiting for the operation after this long")
+	cmd.Flags().StringVar(&f.prepared, "prepared", "", "the directory stack prepare wrote: read the sidecar documents from it, and run no project code")
+	cmd.Flags().BoolVar(&f.check, "check", false, "check the environment, the queue and the operation, and run nothing: needs no credentials")
+}
+
+// registerIDs adds retry's and drop's --ids, the form a generated CI
+// job's dispatch hands the IDs in (#673).
+func (f *queueFlags) registerIDs(cmd *cobra.Command) {
+	cmd.Flags().StringVar(&f.ids, "ids", "", "the IDs of the dead messages, separated by commas or spaces, as well as or in place of the arguments")
 }
 
 const stackQueueLong = `The queue commands read and repair the dead messages of a queue a DB
@@ -114,7 +135,15 @@ machine too, on the run's D1 database through Cloudflare's API, with the
 token in $CLOUDFLARE_API_TOKEN, as the deploy's migrations do. A target
 with no queue runner is refused, as is a run that was never deployed.
 --timeout bounds the wait; an execution it stops waiting for may still
-finish.`
+finish.
+
+--check resolves the environment, checks the queue, the operation and the
+IDs, writes the document, says what it would run and runs nothing: it
+reads no state and needs no credentials. --prepared reads the sidecar
+documents stack prepare wrote, as the other stack commands do in CI, so the
+command runs no project code. A stack whose outputs.ci names github gets a
+workflow that runs the queue commands on dispatch, <stack>-queue.yml
+(docs/stack-model.md, section 11.3).`
 
 func newStackQueueCmd(a *app) *cobra.Command {
 	cmd := &cobra.Command{
@@ -139,9 +168,15 @@ dead lists the queue's dead messages, the oldest death first, up to
 error its last try failed with, and the message, as a JSON object of its
 columns. It says how many there are in all.
 
+--redact leaves out each message and its last error, which may hold
+personal data, and prints the IDs, attempts, deaths and count alone: what
+the generated CI job prints, since a workflow's log is read by everyone
+who reads the repository.
+
 Examples:
   superschematic stack queue dead Dev shop-db.OrderPlaced
-  superschematic stack queue dead Dev shop-db.OrderPlaced --limit 10 --format json`,
+  superschematic stack queue dead Dev shop-db.OrderPlaced --limit 10 --format json
+  superschematic stack queue dead Staging shop-db.OrderPlaced --redact`,
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if flags.limit < 1 {
@@ -154,6 +189,7 @@ Examples:
 	}
 	flags.register(cmd)
 	cmd.Flags().IntVar(&flags.limit, "limit", queueops.DefaultLimit, "list at most this many dead messages")
+	cmd.Flags().BoolVar(&flags.redact, "redact", false, "print no message and no last error: the IDs, attempts, deaths and count alone")
 	return cmd
 }
 
@@ -172,10 +208,11 @@ no dead message, retry changes none of them and says what each such ID is.
 
 Examples:
   superschematic stack queue retry Dev shop-db.OrderPlaced 3f2c8a10-5b1e-4c7a-9d2e-8f6b4a1c0e93
-  superschematic stack queue retry Dev shop-db.OrderPlaced --all`,
+  superschematic stack queue retry Dev shop-db.OrderPlaced --all
+  superschematic stack queue retry Staging shop-db.OrderPlaced --ids "$IDS" --check`,
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ids, err := queueIDs(args[2:], flags.all, "retry", "retries")
+			ids, err := queueIDs(args[2:], flags.ids, flags.all, "retry", "retries")
 			if err != nil {
 				return err
 			}
@@ -186,6 +223,7 @@ Examples:
 	}
 	flags.register(cmd)
 	cmd.Flags().BoolVar(&flags.all, "all", false, "retry every dead message of the queue")
+	flags.registerIDs(cmd)
 	return cmd
 }
 
@@ -206,7 +244,7 @@ Examples:
   superschematic stack queue drop Dev shop-db.OrderPlaced --all --yes`,
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			ids, err := queueIDs(args[2:], flags.all, "drop", "drops")
+			ids, err := queueIDs(args[2:], flags.ids, flags.all, "drop", "drops")
 			if err != nil {
 				return err
 			}
@@ -221,12 +259,15 @@ Examples:
 	flags.register(cmd)
 	cmd.Flags().BoolVar(&flags.all, "all", false, "drop every dead message of the queue (with --yes)")
 	cmd.Flags().BoolVar(&flags.yes, "yes", false, "confirm --all")
+	flags.registerIDs(cmd)
 	return cmd
 }
 
-// queueIDs reads the IDs a retry or a drop names, in lower case and each
-// once: some IDs, or none with --all.
-func queueIDs(args []string, all bool, verb, verbs string) ([]string, error) {
+// queueIDs reads the IDs a retry or a drop names, in its arguments and in
+// --ids, separated by commas or white space, in lower case and each once:
+// some IDs, or none with --all.
+func queueIDs(args []string, idsFlag string, all bool, verb, verbs string) ([]string, error) {
+	args = append(slices.Clone(args), strings.FieldsFunc(idsFlag, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })...)
 	switch {
 	case all && len(args) > 0:
 		return nil, fmt.Errorf("%s --all %s every dead message; name no ID with it", verb, verbs)
@@ -273,7 +314,7 @@ func runStackQueue(cmd *cobra.Command, a *app, flags *queueFlags, environment, r
 	if err != nil {
 		return err
 	}
-	c, err := openDeployContext(cmd, a, &stackFlags{stackDir: flags.stackDir, namingPath: flags.namingPath}, environment, true)
+	c, err := openDeployContext(cmd, a, &stackFlags{stackDir: flags.stackDir, namingPath: flags.namingPath, prepared: flags.prepared}, environment, true)
 	if err != nil {
 		return err
 	}
@@ -304,6 +345,10 @@ func runStackQueue(cmd *cobra.Command, a *app, flags *queueFlags, environment, r
 	if err != nil {
 		return err
 	}
+	if flags.check {
+		_, err := io.WriteString(cmd.OutOrStdout(), queueCheckText(environment, ref, database, req))
+		return err
+	}
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	ctx, cancel := context.WithTimeout(ctx, flags.timeout)
@@ -330,11 +375,76 @@ func runStackQueue(cmd *cobra.Command, a *app, flags *queueFlags, environment, r
 		return err
 	}
 	w := cmd.OutOrStdout()
+	if flags.redact {
+		redact(result)
+	}
 	if flags.format == "json" {
+		if flags.redact {
+			return writeRedactedJSON(w, result)
+		}
 		_, err = w.Write(out)
 		return err
 	}
-	return writeQueueText(w, environment, ref, result)
+	return writeQueueText(w, environment, ref, result, flags.redact)
+}
+
+// redact empties each listed message and its last error, which may hold
+// personal data (#673).
+func redact(r *queueops.Result) {
+	for i := range r.Messages {
+		r.Messages[i].LastError, r.Messages[i].Message = "", nil
+	}
+}
+
+// writeRedactedJSON writes a redacted result as JSON: the result's members,
+// each message's ID, attempts and death alone, and "redacted": true.
+func writeRedactedJSON(w io.Writer, r *queueops.Result) error {
+	type message struct {
+		ID       string `json:"id"`
+		Attempts int64  `json:"attempts"`
+		DiedAt   string `json:"diedAt"`
+	}
+	out := struct {
+		Version   int                `json:"version"`
+		Service   string             `json:"service"`
+		Queue     string             `json:"queue"`
+		Operation queueops.Operation `json:"operation"`
+		Redacted  bool               `json:"redacted"`
+		Total     int64              `json:"total"`
+		Messages  []message          `json:"messages"`
+	}{Version: r.Version, Service: r.Service, Queue: r.Queue, Operation: r.Operation, Redacted: true, Total: r.Total, Messages: []message{}}
+	for _, m := range r.Messages {
+		out.Messages = append(out.Messages, message{ID: m.ID, Attempts: m.Attempts, DiedAt: m.DiedAt})
+	}
+	data, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return err
+	}
+	_, err = w.Write(append(data, '\n'))
+	return err
+}
+
+// queueCheckText says what --check found the operation would do, and that
+// it ran nothing.
+func queueCheckText(environment, ref, database string, req queueops.Request) string {
+	var what string
+	switch req.Operation {
+	case queueops.Dead:
+		what = fmt.Sprintf("list up to %d dead messages of", req.Limit)
+	case queueops.Retry, queueops.Drop:
+		verb := "make ready again"
+		if req.Operation == queueops.Drop {
+			verb = "delete"
+		}
+		if req.All {
+			what = verb + " every dead message of"
+		} else {
+			what = verb + " " + messages(len(req.IDs), "dead") + " (" + strings.Join(req.IDs, ", ") + ") of"
+		}
+	case queueops.Backfill:
+		what = "enqueue a message for each row its triggers would enqueue one for in"
+	}
+	return fmt.Sprintf("Checked: stack queue %s would %s queue %s of %s, in database %s. --check ran nothing.\n", req.Operation, what, ref, environment, database)
 }
 
 // runLocalQueue runs a queue document with the local provisioner, against
@@ -430,7 +540,9 @@ func (c *deployContext) queueTable(service, queue string) string {
 }
 
 // writeQueueText prints what a queue operation did for a person.
-func writeQueueText(w io.Writer, environment, ref string, r *queueops.Result) error {
+// With redacted, a listing names each message's ID, attempts and death
+// alone.
+func writeQueueText(w io.Writer, environment, ref string, r *queueops.Result, redacted bool) error {
 	var b strings.Builder
 	switch r.Operation {
 	case queueops.Dead:
@@ -443,6 +555,9 @@ func writeQueueText(w io.Writer, environment, ref string, r *queueops.Result) er
 			fmt.Fprintf(&b, "\n%s\n", m.ID)
 			fmt.Fprintf(&b, "  attempts:   %d\n", m.Attempts)
 			fmt.Fprintf(&b, "  died at:    %s\n", m.DiedAt)
+			if redacted {
+				continue
+			}
 			lastError := m.LastError
 			if lastError == "" {
 				lastError = "(none)"
@@ -456,6 +571,9 @@ func writeQueueText(w io.Writer, environment, ref string, r *queueops.Result) er
 		}
 		if shown := len(r.Messages); int64(shown) < r.Total {
 			fmt.Fprintf(&b, "\nShowing %d of %d; --limit shows more.\n", shown, r.Total)
+		}
+		if redacted {
+			b.WriteString("\n--redact left out each message and its last error: stack queue dead without it prints them, from a machine whose terminal no one else reads.\n")
 		}
 	case queueops.Retry, queueops.Drop:
 		if len(r.IDs) == 0 {

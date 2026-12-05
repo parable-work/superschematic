@@ -74,6 +74,7 @@ func Generate(c registry.GenerateContext) error {
 	if err != nil {
 		return err
 	}
+	ciStack.Queues = queuesOf(services)
 	envs := make([]registry.CIEnvironment, 0, len(resolved))
 	for _, env := range resolved {
 		envs = append(envs, c.Registry.CIEnvironment(env))
@@ -399,6 +400,23 @@ func queryServicesOf(c registry.GenerateContext, st *registry.CIStack, envs []*i
 			NeedsVectors: hasPG && queryverify.NeedsVectors(schema),
 		})
 	}
+}
+
+// queuesOf is the queues the stack's DB services declare, each
+// <db>.<Queue> as `stack queue` names it, sorted: the queue workflow's
+// dispatch offers these alone (#673).
+func queuesOf(services []stack.Service) []string {
+	var out []string
+	for _, svc := range services {
+		if svc.Kind != ir.SchemaKindDB {
+			continue
+		}
+		for _, q := range svc.Queues {
+			out = append(out, svc.Name+"."+q)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // packageManager names the package manager of the schemas root by its

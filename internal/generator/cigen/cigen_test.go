@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -355,7 +356,13 @@ func TestGoldenWorkflow(t *testing.T) {
 	compiles := []struct{ kind, name string }{
 		{"server", "Orders"}, {"server", "shop-api"}, {"job", "shop-orders-ship-orders"}, {"worker", "shop-orders-fulfil-orders"},
 	}
-	previous := check.index(workflowCheck)
+	// shop-db declares a queue, so check holds the queue workflow current
+	// too, right after the stack's (#673).
+	queueCheck := "Check the workflow .github/workflows/shop-stack-queue.yml"
+	if i, j := check.index(workflowCheck), check.index(queueCheck); j != i+1 {
+		t.Errorf("check checks the queue workflow at step %d, want %d, after the stack's", j, i+1)
+	}
+	previous := check.index(queueCheck)
 	for _, c := range compiles {
 		name := "Compile " + c.kind + " " + c.name
 		s := check.step(name)
@@ -1160,7 +1167,12 @@ func TestCloudJobsSignInLast(t *testing.T) {
 			if (at >= 0) != (j.Permissions["id-token"] == "write") {
 				t.Errorf("%s: %s signs in at step %d with permissions %v", path, id, at, j.Permissions)
 			}
-			cloud := at >= 0 || slices.ContainsFunc(j.Steps, func(s parsedStep) bool { return len(s.Env) > 0 })
+			// A step's env may hold a dispatch's inputs (#673); a cloud
+			// job is one that signs in or reads a secret.
+			readsSecret := func(s parsedStep) bool {
+				return slices.ContainsFunc(slices.Collect(maps.Values(s.Env)), func(v string) bool { return strings.Contains(v, "secrets.") })
+			}
+			cloud := at >= 0 || slices.ContainsFunc(j.Steps, readsSecret)
 			if at >= 0 {
 				commands := j.Steps[at+1:]
 				if len(commands) == 0 {
@@ -1203,7 +1215,7 @@ func TestCloudJobsSignInLast(t *testing.T) {
 					t.Errorf("%s: prepare uploads with %+v, not for a day", path, upload)
 				}
 			}
-			if id == "prepare" && (j.Permissions["id-token"] != "" || len(j.Env) > 0 || slices.ContainsFunc(j.Steps, func(s parsedStep) bool { return len(s.Env) > 0 })) {
+			if id == "prepare" && (j.Permissions["id-token"] != "" || len(j.Env) > 0 || slices.ContainsFunc(j.Steps, readsSecret)) {
 				t.Errorf("%s: prepare holds an identity token or a secret", path)
 			}
 			for k, v := range j.Env {

@@ -3750,7 +3750,12 @@ export abstract class FulfilOrders {}
   error from Cloud Logging, as a failed migration does (D68, amended).
   On cloudflare the runner runs on the deploying machine against the
   origin of a database on Hyperdrive, as its migrations do (section 18.6,
-  D96).
+  D96). The generated CI runs the same commands from a workflow of their
+  own that someone dispatches, `<stack>-queue.yml` (section 11.3, #673):
+  `--check` resolves and checks an operation and runs nothing,
+  `--prepared` reads the sidecar documents `stack prepare` wrote, `dead
+  --redact` prints no message and no last error, and `retry` and `drop`
+  take IDs in `--ids` too.
 
 Not built:
 
@@ -5584,6 +5589,50 @@ The GitHub workflow:
   runs again.
 - Local environments have no job. Level 4 runs on an engineer's machine.
   The workflow's header names each environment that has no job and why.
+- **The queue workflow (#673).** A stack whose DB services declare a
+  queue (`CIStack.Queues`) gets `<stack>-queue.yml` beside its workflow,
+  which `check` holds current as it holds the stack's. It runs on
+  `workflow_dispatch` alone, from the branch, and takes the environment,
+  a choice of the cloud environments without parameters whose target
+  runs queue operations (`CIEnvironment.Queues`) and whose deployer has
+  an identity; the queue, a choice of the stack's `<db>.<Queue>`; the
+  operation, `dead`, `retry`, `drop` or `backfill`; `ids`, a string; and
+  `all`, a boolean. Its `prepare` job, with no credentials, refuses IDs
+  or `all` for `dead` and `backfill`, runs `stack queue <operation>
+  --check`, which resolves the environment and checks the queue and the
+  IDs, and prepares the documents (`stack prepare --no-build`). A
+  `queue-<environment>` job then runs in the GitHub environment of its
+  name, signs in through `cloudSetup` as the `deployer` the deploy job
+  signs in as, and runs the operation with `--prepared`; `dead` runs with
+  `--redact`. Every input reaches a command through the step's `env`.
+  One operation runs at a time per environment, in a concurrency group
+  apart from the deploy's, which a pending queue job would otherwise
+  cancel. The four points D96 left open are settled so:
+  - *The log* holds each dead message's ID, attempts and death and the
+    counts, never a message or its last error, which may hold personal
+    data: a workflow's log is read by everyone who reads the repository,
+    the world for a public one. No input turns `--redact` off; an
+    operator reads a message from their own machine.
+  - *Approval*: every operation, a listing too, runs from the dispatch's
+    inputs once the GitHub environment's required reviewers approve the
+    run, whose `run-name` holds the operation, the queue, the
+    environment and the IDs. No operation is committed and reviewed in a
+    pull request first: a dead message's ID is the run's data, not the
+    project's, and a committed operation would wait for a merge and stay
+    in the tree. The job holds the deployer's credentials whatever it
+    runs, so a listing is approved as a retry is.
+  - *Inputs* are validated twice before anything signs in: GitHub refuses
+    a choice outside the options the build wrote from the stack, and
+    `--check` refuses the rest, before anyone is asked to approve.
+  - *Credentials* are the deployer's, in the same GitHub environment: on
+    gcp Workload Identity Federation as `<stack>-deployer`, which admits
+    a dispatch of the branch in the environment's GitHub environment
+    (D69); on cloudflare the deployer's token, the state's passphrase,
+    which a D1 queue's outputs need, and each Hyperdrive database's
+    origin connection string (D96). Only the steps that run `stack queue`
+    read them. A narrower operator account, which could run the
+    migration job and read the manifest alone, is a bootstrap change on
+    each target, and is not built.
 
 Each cloud job signs in through the target's CI identity (`TargetSpec.CI`):
 on gcp, Workload Identity Federation through the pool bootstrap creates,

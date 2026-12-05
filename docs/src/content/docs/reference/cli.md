@@ -1289,6 +1289,13 @@ deploy's migrations do.
 
 It refuses a queue no DB service of the stack declares.
 
+A stack whose `outputs.ci` names `github` also gets a workflow that runs
+these commands when someone dispatches it, `<stack>-queue.yml`
+([Queue operations from CI](/superschematic/guides/stacks/#queue-operations-from-ci)).
+It runs them with the flags below that a CI job needs: `--check` in a job
+with no credentials, then `--prepared`, `--redact` and `--ids` in the
+job that signs in.
+
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--stack` | the working directory when it is a Stack service, else the one Stack service under `./services` when the working directory holds `superschematic.toml`, else under `./schemas/services` | the Stack service directory |
@@ -1296,8 +1303,12 @@ It refuses a queue no DB service of the stack declares.
 | `--format` | `text` | `text`, or `json` for the runner's result: the operation, and the `total` and `messages` it listed or the `ids` it changed |
 | `--param` | none | `<name>=<value>`, repeatable: a parameter's value, for a member of a parameterized environment on a cloud target |
 | `--timeout` | `30m` | give up waiting for the operation after this long; on gcp an execution it stops waiting for may still finish, and its result is deleted a day later |
+| `--check` | off | resolve the environment, check the queue, the operation and the IDs, say what would run, and run nothing: it reads no state and needs no credentials |
+| `--prepared` | none | the directory `stack prepare` wrote: read the sidecar documents from it and run no project code, as the other stack commands do in CI |
 | `--limit` | `100` | `dead`: list at most this many |
+| `--redact` | off | `dead`: print each message's ID, attempts and death and the total, never the message or its last error, which may hold personal data; with `--format json`, the same members and `"redacted": true` |
 | `--all` | off | `retry` and `drop`: every dead message, in place of IDs |
+| `--ids` | none | `retry` and `drop`: IDs separated by commas or white space, beside or in place of the arguments |
 | `--yes` | off | `drop`: confirm `--all` |
 
 ## `stack bootstrap`, `secrets set`, `prepare`, `plan`, `build`, `deploy`, `destroy`, `outputs` and `unlock`

@@ -119,11 +119,20 @@ func renderGitHub(req registry.CIRequest) ([]registry.CIFile, error) {
 	if g.cli, g.why, err = cliOf(req); err != nil {
 		return nil, err
 	}
+	queue, err := g.renderQueue()
+	if err != nil {
+		return nil, err
+	}
+	g.queue = queue != nil
 	data, err := g.render()
 	if err != nil {
 		return nil, err
 	}
-	return []registry.CIFile{{Path: GitHubWorkflow(req.Stack.Name), Data: data}}, nil
+	files := []registry.CIFile{{Path: GitHubWorkflow(req.Stack.Name), Data: data}}
+	if queue != nil {
+		files = append(files, registry.CIFile{Path: GitHubQueueWorkflow(req.Stack.Name), Data: queue})
+	}
+	return files, nil
 }
 
 // GitHubWorkflow is the file name of stack's workflow in its install
@@ -138,6 +147,9 @@ type github struct {
 	// why is the header's sentence that says why, when it is not
 	// superschematic (cliOf).
 	cli, why string
+	// queue is whether the stack has a queue workflow (renderQueue), which
+	// check holds current beside the stack's.
+	queue bool
 }
 
 // installDir is the directory, relative to the repository root, the
@@ -472,7 +484,10 @@ func (g github) check() job {
 		packages = append([]step{setupBun()}, packages...)
 	}
 	steps = append(steps, packages...)
-	steps = append(steps, g.build(), g.workflowCurrent())
+	steps = append(steps, g.build(), g.workflowCurrent(GitHubWorkflow(st.Name)))
+	if g.queue {
+		steps = append(steps, g.workflowCurrent(GitHubQueueWorkflow(st.Name)))
+	}
 	for _, qs := range st.QueryServices {
 		steps = append(steps, g.verifyQueries(qs))
 	}
@@ -635,16 +650,17 @@ func setupRustCranelift() step {
 	}
 }
 
-// workflowCurrent checks that the committed workflow matches what the
-// build wrote (D47). The build writes a copy under the output root and
-// installs it into installDir when that directory exists, so a workflow
-// git does not track is not committed, one the build changed is stale,
-// and one whose build copy is missing or differs was left behind when
-// outputs.ci.github was removed or moved.
-func (g github) workflowCurrent() step {
+// workflowCurrent checks that the committed workflow file matches what
+// the build wrote (D47): the stack's, or its queue workflow (#673). The
+// build writes a copy under the output root and installs it into
+// installDir when that directory exists, so a workflow git does not track
+// is not committed, one the build changed is stale, and one whose build
+// copy is missing or differs was left behind when outputs.ci.github was
+// removed or moved.
+func (g github) workflowCurrent(file string) step {
 	st := g.req.Stack
-	installed := path.Join(g.installDir(), st.Name+".yml")
-	generated := path.Join(st.OutputRoot, "ci", st.Name, GitHubRenderer, st.Name+".yml")
+	installed := path.Join(g.installDir(), file)
+	generated := path.Join(st.OutputRoot, "ci", st.Name, GitHubRenderer, file)
 	qInstalled := shellWord(installed)
 	qGenerated := shellWord(generated)
 	buildCmd := g.cli + " build-all"
@@ -1458,6 +1474,12 @@ func scalar(s string) string {
 	if s != "" && !plainUnsafe.MatchString(s) && !slices.Contains(yamlKeywords, strings.ToLower(s)) {
 		return s
 	}
+	return quoted(s)
+}
+
+// quoted writes s as a double-quoted YAML scalar, which JSON's string
+// syntax is.
+func quoted(s string) string {
 	var b bytes.Buffer
 	enc := json.NewEncoder(&b)
 	enc.SetEscapeHTML(false)

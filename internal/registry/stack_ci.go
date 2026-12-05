@@ -121,6 +121,11 @@ type CIStack struct {
 	// statements, sorted by name, which CI verifies with
 	// `superschematic queries verify` (D86).
 	QueryServices []CIQueryService
+
+	// Queues are the queues the stack's DB services declare, each
+	// <db>.<Queue> as `stack queue` names it, sorted: the queues the
+	// generated queue workflow's dispatch chooses among (#673).
+	Queues []string
 }
 
 // CIQueryService is a DB service of the stack that declares @query
@@ -169,6 +174,11 @@ type CIEnvironment struct {
 	// (DeployingMachineMigrations), so the job installs
 	// superschematic-migrate (D64).
 	Migrate bool
+
+	// Queues is whether the environment's target runs an operator's queue
+	// operation (TargetSpec.Queues, D68), so a CI job can run `stack
+	// queue` on it (#673).
+	Queues bool
 }
 
 // Identity returns the environment's identity for role.
@@ -351,6 +361,7 @@ func (r *Registry) CIEnvironment(env *ir.ResolvedEnvironment) CIEnvironment {
 		out.Deployer = target.CI.Identity(env, CIDeployer)
 	}
 	if target, ok := r.stack.targets[env.Target]; ok {
+		out.Queues = target.Queues != nil
 		if _, local := target.Migrations.(DeployingMachineMigrations); local {
 			for _, d := range env.Deployables {
 				if d.Kind == ir.DeployableDatabase {

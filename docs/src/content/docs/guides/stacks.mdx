@@ -42,7 +42,7 @@ on the embedded target builds as one binary.
 | [the embedded target](#build-one-binary): an environment that is one binary, with every Rust server and worker of it in one process, each database a SQLite file under one data directory and the site compiled in; `stack build` with the plans a release records (`--release`), which the binary migrates its files with as it starts; calls between its APIs in the process, with the loopback credential; an API over the user model, its identity store on the database's file; `stack dev` | jobs, buckets, memory stores and derivers in the binary; installing, signing and updating it |
 | `@requireService` and `@allowService`, the stack's check that every `calls` edge reaches an operation, and each server's check of its callers' credentials against its API's callers field ([service callers](#service-callers)) | |
 | [runtime providers](/superschematic/guides/runtime-providers/): a provider slot per environment in the deployable's `env`, checked against the providers its API lists, each deployable's `providers` in `environment.json`, and the refusal of an environment that runs a feature with no provider of the interface it needs, [notifications](/superschematic/guides/notifications/) and [agent runs](/superschematic/guides/agent-runs/) among them ([Environments](#environments)) | a generated server that builds the providers into `Deps` |
-| [generated CI](#generated-ci): `outputs.ci` writes a GitHub Actions workflow that checks, plans, previews and deploys the stack, signing in to gcp through Workload Identity Federation | other CI systems; a check that the committed workflow is current |
+| [generated CI](#generated-ci): `outputs.ci` writes a GitHub Actions workflow that checks, plans, previews and deploys the stack, signing in to gcp through Workload Identity Federation, and, for a stack with a queue, a workflow you dispatch that runs [`stack queue`](#queue-operations-from-ci) once the environment's reviewers approve it | other CI systems; a check that the committed workflow is current |
 | [buckets](/superschematic/guides/buckets/): the `Bucket` kind, `buckets` in an API's config, the `bucket` deployable and edge, a provider-neutral bucket in `Deps` with signed URLs, over GCS in Go, TypeScript and Rust and over R2 in TypeScript, fake-gcs-server under `stack dev`, on gcp a private Cloud Storage bucket, and on cloudflare a private R2 bucket from TypeScript | |
 | [packages and a Dockerfile of your own in a deployable's image](#add-to-an-image): `images` in `@stack`, the three generated Dockerfiles, the image's identity, `stack dev`'s notice and the refusal on a platform that builds no image | a build of the extended image by `docker build` alone: the deploy runs the second build |
 | [memory stores](/superschematic/guides/memory-stores/): the `MemoryStore` kind with its `@channel` and `@key` declarations, `memoryStores` and `rateLimitStore` in an API's config, the `memoryStore` deployable and edge, `enabled: false`, typed definitions and a store in `Deps` in Go, TypeScript and Rust, a rate limit the replicas share, Valkey under `stack dev`, and on gcp a Memorystore for Valkey instance | a memory store on cloudflare; a run on gcp |
@@ -3127,6 +3127,62 @@ the service's schema changes again. The pull request that changes it then
 removes the acknowledgment, since the plan job refuses it. A file per
 environment lets `CODEOWNERS` require a reviewer for production's
 acknowledgments alone.
+
+### Queue operations from CI
+
+A stack whose DB services declare a [queue](/superschematic/guides/queues/)
+gets a second workflow beside its own, `<stack>-queue.yml`, which runs
+[`stack queue`](/superschematic/guides/queues/#dead-messages) on a cloud
+environment's deployed run when you dispatch it, from the Actions tab or
+with `gh`:
+
+```sh
+gh workflow run shop-stack-queue.yml -f environment=Staging -f queue=shop-db.OrderPlaced -f operation=dead
+gh workflow run shop-stack-queue.yml -f environment=Staging -f queue=shop-db.OrderPlaced -f operation=retry \
+  -f ids=3f2c8a10-5b1e-4c7a-9d2e-8f6b4a1c0e93,8a41c6e2-7d3b-4f19-a0c5-2b9e6d4f1a37
+```
+
+| Input | What it takes |
+| --- | --- |
+| `environment` | a choice of the cloud environments without parameters whose target runs queue operations and whose deployer has a CI identity |
+| `queue` | a choice of the stack's queues, `<db>.<Queue>` |
+| `operation` | `dead`, `retry`, `drop` or `backfill`; `dead` unless set |
+| `ids` | `retry` and `drop`: the dead messages' IDs, as `dead` lists them, separated by commas or spaces |
+| `all` | `retry` and `drop`: every dead message, in place of IDs |
+
+It runs from the CI branch alone, in two jobs:
+
+- `prepare`, with no credentials, refuses IDs or `all` for `dead` and
+  `backfill`, checks the operation against the stack with `stack queue
+  --check`, which resolves the environment and refuses a queue its
+  databases do not host, an ID that is no UUID, and a retry or a drop
+  with neither IDs nor `all` or with both, and then prepares the sidecar
+  documents (`stack prepare --no-build`). A dispatch it refuses never
+  asks anyone to approve it.
+- `queue-<environment>` runs in the GitHub environment of the
+  environment's name, as the deploy job does, so that environment's
+  required reviewers approve every operation before the job signs in. The
+  run's name, which the approval page shows, is the operation, the queue,
+  the environment and the IDs. It signs in as the deployer the deploy
+  job signs in as, and runs the operation with `--prepared`, so it runs
+  none of your project's code. One operation runs at a time per
+  environment, in a concurrency group apart from the deploy's.
+
+The workflow's design, as [#673](https://github.com/parable-work/superschematic/issues/673)
+settled it:
+
+| Decision | Alternatives not taken |
+| --- | --- |
+| The log shows each dead message's ID, attempts and death, and the counts: `dead` runs with `--redact`, and no input turns it off. Read a message, or its last error, from your own machine with `stack queue dead`, which prints it to your terminal alone. | Payloads on an explicit input, which puts personal data in a log everyone who reads the repository reads, the world for a public one, for 90 days. Payloads in an artifact, readable by the same people. |
+| Every operation, `dead` too, runs from the dispatch's inputs once the GitHub environment's reviewers approve the run, as a deploy is approved. | A committed, reviewed operation file for `retry`, `drop` and `backfill`: a dead message's ID is the run's data, not the project's, a retry would wait for a pull request's review and merge, and the file would stay in the tree after it ran. A `dead` with no approval: the job holds the deployer's credentials whatever it runs. |
+| The dispatch's environment and queue are choices the build writes from the stack, and `stack queue --check` checks the rest in `prepare`, with no credentials, before anyone is asked. Each input reaches its command through the step's `env`, never its text. | Free-text environment and queue, checked only once the job has signed in. |
+| The job reads the credentials the deploy job reads, in the same GitHub environment: on gcp Workload Identity Federation as `<stack>-deployer`, whose bindings admit a dispatch of the CI branch there; on Cloudflare the deployer's token, the state's passphrase, which a D1 queue's outputs need, and each database's origin connection string, which an operation on Hyperdrive runs on. Only the steps that run `stack queue` read them. | The planner, which admits pull requests alone and runs no job. A narrower operator account, which needs a bootstrap change on each target and is left for later. |
+
+The `check` job holds `<stack>-queue.yml` current as it holds the stack's
+workflow. A stack with no queue, or with no environment a queue job runs
+on, gets no queue workflow. A local environment, one with parameters and
+one whose deployer has no identity yet have no queue job, and the
+workflow's header says why. Run `stack queue` on them from your machine.
 
 ## DNS
 
