@@ -21,9 +21,9 @@ export abstract class Doc {
   wide: Validate<Embedding.Vector, { dimensions: 4096 }>;
 }
 
-// Encrypted<T> seals text alone (D85): a decimal, whose column is
-// NUMERIC(p,s), is no string, though its TypeScript type is one. (An
-// Encrypted<T> vector fails TypeScript's own check, as no string.)
+// Encrypted<T> takes no @index (D85, #661): even typed Encrypted<T> fields
+// (like Generic.Decimal) cannot be indexed directly; use @blindIndex instead.
+@index<Sealed>(["rate"])
 export abstract class Sealed {
   @key
   id: AutoGenerate<Identity.UUID>;

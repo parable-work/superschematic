@@ -14,7 +14,7 @@
 
 -- Drop projection views first (they read the tables below)
 {{- range $view := .Projections }}
-DROP VIEW IF EXISTS {{ $view.QualifiedView }};
+DROP {{ if $view.Materialized }}MATERIALIZED {{ end }}VIEW IF EXISTS {{ $view.QualifiedView }};
 {{- end }}
 {{- end }}
 

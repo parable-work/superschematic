@@ -16,7 +16,7 @@ CREATE SCHEMA IF NOT EXISTS {{ .QuotedPool }};
 SET ROLE {{ .QuotedViewOwner }};
 {{- end }}
 
-DROP VIEW IF EXISTS {{ .QualifiedView }};
+DROP {{ if .Materialized }}MATERIALIZED {{ end }}VIEW IF EXISTS {{ .QualifiedView }};
 
 {{ projectionViewDDL . }}
 {{- if .QuotedViewOwner }}

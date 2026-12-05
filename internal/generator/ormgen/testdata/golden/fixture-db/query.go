@@ -471,6 +471,12 @@ type TenantFields struct {
 	Version   bool
 	// UsersNested selects fields for related TenantUser records
 	UsersNested *TenantUserFields
+	// UsersIncludeDeleted includes soft-deleted TenantUser rows when hydrating users (#664)
+	UsersIncludeDeleted bool
+	// UsersOrderBy orders the hydrated TenantUser rows per parent (#664)
+	UsersOrderBy []TenantUserOrderBy
+	// UsersLimit caps the hydrated TenantUser rows per parent when > 0 (#664)
+	UsersLimit int
 }
 
 // ToStringSlice converts TenantFields to []string for internal use.
@@ -583,7 +589,9 @@ const (
 	TenantOrderByVersion   TenantOrderByField = "_version"
 )
 
-// TenantOrderBy specifies ordering for Tenant queries
+// TenantOrderBy specifies ordering for Tenant queries.
+// Set Field to order by a column of Tenant, or set a to-one relation
+// field to order through that relation (#664).
 type TenantOrderBy struct {
 	Field TenantOrderByField
 	Desc  bool
@@ -752,6 +760,8 @@ type TenantUserFields struct {
 	Tenant bool
 	// TenantNested selects fields for the related Tenant
 	TenantNested TenantFields
+	// TenantIncludeDeleted includes soft-deleted Tenant rows when hydrating tenant (#664)
+	TenantIncludeDeleted bool
 }
 
 // ToStringSlice converts TenantUserFields to []string for internal use.
@@ -839,10 +849,13 @@ const (
 	TenantUserOrderByVersion     TenantUserOrderByField = "_version"
 )
 
-// TenantUserOrderBy specifies ordering for TenantUser queries
+// TenantUserOrderBy specifies ordering for TenantUser queries.
+// Set Field to order by a column of TenantUser, or set a to-one relation
+// field to order through that relation (#664).
 type TenantUserOrderBy struct {
-	Field TenantUserOrderByField
-	Desc  bool
+	Field  TenantUserOrderByField
+	Desc   bool
+	Tenant *TenantOrderBy
 }
 
 // TenantUserGetOptions contains options for TenantUser GetOne operations

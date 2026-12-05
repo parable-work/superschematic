@@ -376,7 +376,9 @@ func writeJSONService(t *testing.T, servicesRoot, name, configJSON, schemaJSON s
 //   - a @worker referencing a non-@queue class of its DB,
 //   - a @deriver referencing a non-Derived table of its DB,
 //   - a missing dependency outputs.types.<lang> switch (both imported types
-//     and a TypeScript worker/deriver DB).
+//     and a TypeScript worker/deriver DB),
+//   - a DB with Encrypted<T> fields whose config names no key, and an API
+//     on it whose @envVars lacks the secret the DB's config names (D85).
 func TestCheckCatchesGeneratorOnlyMistakes(t *testing.T) {
 	assertCheckFails := func(t *testing.T, servicesRoot, failingService, wantSubstring string) {
 		t.Helper()
@@ -566,6 +568,63 @@ func TestCheckCatchesGeneratorOnlyMistakes(t *testing.T) {
 				"workers": [{"name": "FulfilOrders", "queue": "OrderPlaced"}]
 			}`)
 		assertCheckFails(t, servicesRoot, "shop-api", "enable outputs.types.typescript in shop-db's config")
+	})
+
+	vaultDB := `{
+		"types": {
+			"PlaidItem": {
+				"name": "PlaidItem",
+				"role": "DBTable",
+				"fields": [
+					{"name": "id", "typeRef": {"name": "string"}, "required": true, "key": true},
+					{"name": "accessToken", "typeRef": {"name": "string"}, "required": true, "encryptedAtRest": true}
+				]
+			}
+		}
+	}`
+
+	t.Run("Encrypted<T> fields without outputs.sql.encryption.key", func(t *testing.T) {
+		servicesRoot := filepath.Join(t.TempDir(), "schemas", "services")
+		writeJSONService(t, servicesRoot, "vault-db",
+			`{"name": "vault-db", "kind": "DB", "outputs": {"types": {"go": {"enabled": true}}}}`, vaultDB)
+		assertCheckFails(t, servicesRoot, "vault-db", "vault-db has Encrypted<T> fields, whose keys come from an @envVars Secret<string> its config names; set outputs.sql.encryption.key in vault-db's config")
+	})
+
+	t.Run("API on an encrypted database without the key in its @envVars", func(t *testing.T) {
+		servicesRoot := filepath.Join(t.TempDir(), "schemas", "services")
+		writeJSONService(t, servicesRoot, "vault-db",
+			`{"name": "vault-db", "kind": "DB", "outputs": {"types": {"go": {"enabled": true}}, "sql": {"encryption": {"key": "VaultKeys.VAULT_DB_FIELD_KEYS"}}}}`, vaultDB)
+		writeJSONService(t, servicesRoot, "vault-api",
+			`{"name": "vault-api", "kind": "API", "dependencies": [{"name": "vault-db", "kind": "DB"}], "outputs": {"types": {"go": {"enabled": true}}, "api": {"enabled": true}}}`,
+			`{
+				"operationSets": [{
+					"name": "VaultQueries",
+					"operations": [{"name": "ping", "typeRef": {"name": "string"}, "required": true, "httpMethod": "GET", "restPath": "ping"}]
+				}]
+			}`)
+		assertCheckFails(t, servicesRoot, "vault-api", "vault-api opens the ORM of vault-db, whose Encrypted<T> fields take their keys from the secret VaultKeys.VAULT_DB_FIELD_KEYS (outputs.sql.encryption.key in vault-db's config), and its @envVars class holds no field VAULT_DB_FIELD_KEYS")
+
+		// Declaring the secret the database's config names is the fix the
+		// error names, and the check passes.
+		writeJSONService(t, servicesRoot, "vault-api",
+			`{"name": "vault-api", "kind": "API", "dependencies": [{"name": "vault-db", "kind": "DB"}], "outputs": {"types": {"go": {"enabled": true}}, "api": {"enabled": true}}}`,
+			`{
+				"types": {
+					"VaultKeys": {
+						"name": "VaultKeys",
+						"role": "EmbeddedStruct",
+						"envVars": true,
+						"fields": [{"name": "VAULT_DB_FIELD_KEYS", "typeRef": {"name": "string"}, "required": true, "secret": true}]
+					}
+				},
+				"operationSets": [{
+					"name": "VaultQueries",
+					"operations": [{"name": "ping", "typeRef": {"name": "string"}, "required": true, "httpMethod": "GET", "restPath": "ping"}]
+				}]
+			}`)
+		report, err := checkJSON(t, servicesRoot)
+		require.NoError(t, err, "%+v", report.Diagnostics)
+		assert.True(t, report.OK)
 	})
 }
 

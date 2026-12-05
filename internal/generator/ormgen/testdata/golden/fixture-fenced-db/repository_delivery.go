@@ -76,19 +76,15 @@ var deliverySortColumns = map[DeliverySortField]struct {
 	DeliverySortByUpdatedAt:   {`delivery.updated_at`, `page_key.updated_at`, false},
 }
 
-// buildDeliveryOrderByClause builds an ORDER BY clause for Delivery.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildDeliveryOrderByClause(orderBy []DeliveryOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveDeliveryOrderBy resolves a single DeliveryOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveDeliveryOrderBy(order DeliveryOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -96,14 +92,44 @@ func buildDeliveryOrderByClause(orderBy []DeliveryOrderBy, quotedTable string) s
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.Courier != nil {
+		nextPath := "courier"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `courier_id`, `courier`, `id`, ``)
+		return resolveCourierOrderBy(*order.Courier, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildDeliveryOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for Delivery (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildDeliveryOrderByPlan(orderBy []DeliveryOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveDeliveryOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildDeliveryOrderByClause builds an ORDER BY clause for Delivery.
+func buildDeliveryOrderByClause(orderBy []DeliveryOrderBy, quotedTable string) string {
+	_, clause := buildDeliveryOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func deliveryUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -389,8 +415,9 @@ func (r *DeliveryRepository) GetOne(ctx context.Context, id types.IdentityUUID, 
 			}
 
 			relMap, err := r.batchCourierByIDs(ctx, []types.IdentityUUID{*tempRelCourier}, &CourierFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.CourierIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch courier: %w", err)
@@ -587,11 +614,14 @@ func (r *DeliveryRepository) FindOne(ctx context.Context, filter *DeliveryFilter
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildDeliveryOrderByClause(opts.OrderBy, `delivery`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildDeliveryOrderByPlan(opts.OrderBy, `delivery`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"delivery"."id", "delivery"."address", "delivery"."courier_id", "delivery"."plan_version", "delivery"."attempts", "delivery"."proof", "delivery"."run_version", "delivery"."note", "delivery"."updated_at"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM delivery%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM delivery%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -727,8 +757,9 @@ func (r *DeliveryRepository) FindOne(ctx context.Context, filter *DeliveryFilter
 			}
 
 			relMap, err := r.batchCourierByIDs(ctx, []types.IdentityUUID{*tempRelCourier}, &CourierFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.CourierIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch courier: %w", err)
@@ -774,14 +805,14 @@ func (r *DeliveryRepository) FindMany(ctx context.Context, filter *DeliveryFilte
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildDeliveryOrderByClause(opts.OrderBy, `delivery`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildDeliveryOrderByPlan(opts.OrderBy, `delivery`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM delivery%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM delivery%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -824,9 +855,47 @@ func (r *DeliveryRepository) findRelated(ctx context.Context, filter *DeliveryFi
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildDeliveryOrderByClause(opts.OrderBy, `delivery`)
+	orderJoins, orderByClause := buildDeliveryOrderByPlan(opts.OrderBy, `delivery`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM delivery%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM delivery%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *DeliveryRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *DeliveryFilter, opts *DeliveryFindOptions) ([]*types.Delivery, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for Delivery must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.Delivery{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := deliveryFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, DeliveryAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "delivery")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildDeliveryOrderByPlan(opts.OrderBy, `delivery`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `delivery.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM delivery%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -986,8 +1055,9 @@ func (r *DeliveryRepository) findRows(ctx context.Context, method, query string,
 		}
 
 		courierMap, err := r.batchCourierByIDs(ctx, courierIDs, &CourierFindOptions{
-			Fields: childFields,
-			Limit:  len(courierIDs),
+			Fields:         childFields,
+			Limit:          len(courierIDs),
+			IncludeDeleted: fields.CourierIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch courier: %w", err)
@@ -1763,7 +1833,7 @@ func (r *DeliveryRepository) UpsertMany(ctx context.Context, inputs []*types.Del
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Delivery]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (DeliveryFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Delivery], error) {

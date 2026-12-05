@@ -1,6 +1,7 @@
 package identitydesc_test
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -624,4 +625,90 @@ func TestDescribeWithTenancy(t *testing.T) {
 			t.Fatalf("optional tenancy fields should be omitted:\n%s", text)
 		}
 	})
+}
+
+func TestIdentityExpandedTableNamingOverrides(t *testing.T) {
+	schema := ir.NewSchema("custom-auth-db", ir.SchemaKindDB)
+	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
+	schema.Scalars["Contact.Email"] = &ir.ScalarDef{Name: "Contact.Email", LanguagePrimitive: ir.LanguageString, CaseInsensitive: true, TypeMappings: map[string]string{"sql": "CITEXT"}}
+	schema.Types["Account"] = &ir.TypeDef{
+		Name: "Account",
+		Role: ir.RoleDBTable,
+		User: &ir.UserTrait{
+			Login: "email",
+			Session: &ir.IdentityTableNaming{
+				Table: "auth_sessions",
+				Columns: map[string]string{
+					"user":      "account_id",
+					"tokenHash": "session_token_hash",
+					"revokedAt": "invalidated_at",
+				},
+			},
+			Credential: &ir.IdentityTableNaming{
+				Table: "auth_credentials",
+				Columns: map[string]string{
+					"user":         "account_id",
+					"passwordHash": "pw_hash",
+				},
+			},
+		},
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+			{Name: "email", TypeRef: ir.TypeRef{Name: "Contact.Email"}, Required: true, Unique: true},
+		},
+	}
+	schema.Types["Role"] = &ir.TypeDef{
+		Name: "Role",
+		Role: ir.RoleDBTable,
+		UserRole: &ir.UserRoleTrait{
+			Grant: &ir.IdentityTableNaming{
+				Table: "auth_role_grants",
+				Columns: map[string]string{
+					"user":      "account_id",
+					"role":      "role_ref",
+					"grantedAt": "assigned_at",
+				},
+			},
+		},
+		Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+			{Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Unique: true},
+			{Name: "permissions", TypeRef: ir.TypeRef{Name: "string", IsArray: true}, Required: true},
+		},
+	}
+	identity.Expand(schema)
+
+	d := describe(t, schema)
+	if d.Session.Table != "auth_sessions" || d.Session.Columns.User != "account_id" || d.Session.Columns.TokenHash != "session_token_hash" || d.Session.Columns.RevokedAt != "invalidated_at" {
+		t.Fatalf("Session descriptor = %+v", d.Session)
+	}
+	if d.Credential.Table != "auth_credentials" || d.Credential.Columns.User != "account_id" || d.Credential.Columns.PasswordHash != "pw_hash" {
+		t.Fatalf("Credential descriptor = %+v", d.Credential)
+	}
+	if d.RoleGrant == nil || d.RoleGrant.Table != "auth_role_grants" || d.RoleGrant.Columns.User != "account_id" || d.RoleGrant.Columns.Role != "role_ref" || d.RoleGrant.Columns.GrantedAt != "assigned_at" {
+		t.Fatalf("RoleGrant descriptor = %+v", d.RoleGrant)
+	}
+
+	ddl, err := sqlgen.Generate(schema, sqlgen.Options{SchemaName: "custom-auth-db"})
+	if err != nil {
+		t.Fatalf("sqlgen: %v", err)
+	}
+	dir := t.TempDir()
+	if err := sqlgen.WriteDDL(ddl, dir); err != nil {
+		t.Fatalf("WriteDDL: %v", err)
+	}
+	createBytes, err := os.ReadFile(filepath.Join(dir, "create.sql"))
+	if err != nil {
+		t.Fatalf("read create.sql: %v", err)
+	}
+	createSQL := string(createBytes)
+	for _, want := range []string{
+		"auth_sessions", "session_token_hash", "invalidated_at",
+		"auth_credentials", "pw_hash",
+		"auth_role_grants", "role_ref", "assigned_at",
+	} {
+		if !strings.Contains(createSQL, want) {
+			t.Errorf("DDL missing %q:\n%s", want, createSQL)
+		}
+	}
 }

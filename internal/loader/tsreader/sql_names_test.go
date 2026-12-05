@@ -3,6 +3,8 @@ package tsreader
 import (
 	"strings"
 	"testing"
+
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // TestEncryptedAndNamedFieldsLoad: @superschematic/db's Encrypted<string>
@@ -110,21 +112,42 @@ export abstract class LineItem {
 	}
 }
 
-// TestAnEncryptedVectorIsNoString: Encrypted<T> takes a string (D85), so
-// TypeScript refuses an Encrypted<T> Embedding.Vector, a number[], at its
-// own check (D84).
-func TestAnEncryptedVectorIsNoString(t *testing.T) {
+// TestTypedEncryptedAndBlindIndexTS: Encrypted<T> accepts non-string types
+// (vectors, numbers, booleans, arrays) and @blindIndex in TypeScript schemas (#661).
+func TestTypedEncryptedAndBlindIndexTS(t *testing.T) {
 	dir := decoratorTestService(t, "DB", map[string]string{"src/a.schema.ts": `import { Embedding, Identity } from "superscalar";
 import { Validate } from "@superschematic/schema";
-import { AutoGenerate, Encrypted, key } from "@superschematic/db";
+import { AutoGenerate, Encrypted, blindIndex, key } from "@superschematic/db";
 export abstract class Sealed {
   @key
   id: AutoGenerate<Identity.UUID>;
   embedding: Encrypted<Validate<Embedding.Vector, { dimensions: 3 }>>;
+  @blindIndex
+  ssn: Encrypted<string>;
+  @blindIndex
+  score: Encrypted<number>;
+  active: Encrypted<boolean>;
+  tags: Encrypted<string[]>;
 }
 `})
-	_, _, err := LoadService(dir)
-	if err == nil || !strings.Contains(err.Error(), "does not satisfy the constraint 'string'") {
-		t.Fatalf("err = %v, want TypeScript to refuse an Encrypted<T> vector", err)
+	schema, _, err := LoadService(dir)
+	if err != nil {
+		t.Fatalf("LoadService: %v", err)
+	}
+	sealed := schema.Types["Sealed"]
+	if sealed == nil {
+		t.Fatal("missing Sealed type")
+	}
+	byName := map[string]*ir.FieldDef{}
+	for _, f := range sealed.Fields {
+		byName[f.Name] = f
+	}
+	for _, name := range []string{"embedding", "ssn", "score", "active", "tags"} {
+		if !byName[name].EncryptedAtRest {
+			t.Errorf("%s not EncryptedAtRest", name)
+		}
+	}
+	if !byName["ssn"].BlindIndex || !byName["score"].BlindIndex || byName["active"].BlindIndex {
+		t.Errorf("unexpected BlindIndex flags: ssn=%v score=%v active=%v", byName["ssn"].BlindIndex, byName["score"].BlindIndex, byName["active"].BlindIndex)
 	}
 }

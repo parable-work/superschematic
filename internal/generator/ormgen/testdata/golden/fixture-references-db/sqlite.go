@@ -1093,10 +1093,10 @@ func (t *sqliteTable) orderBy(fields []string, desc []bool, quoted map[string]st
 	return " ORDER BY " + strings.Join(terms, ", ")
 }
 
-// findMany reads the rows of where, in order, a limit of them after
-// offset, and how many it finds in all unless skipCount, when it answers
-// -1.
-func (t *sqliteTable) findMany(ctx context.Context, q sqliteQuerier, where, order string, args []any, limit, offset int, skipCount bool) ([]sqliteRecord, int, error) {
+// findMany reads the rows of where, in order (with optional relation sort
+// joins), a limit of them after offset, and how many it finds in all unless
+// skipCount, when it answers -1 (#664).
+func (t *sqliteTable) findMany(ctx context.Context, q sqliteQuerier, joins, where, order string, args []any, limit, offset int, skipCount bool) ([]sqliteRecord, int, error) {
 	total := -1
 	if !skipCount {
 		countQuery, countArgs := sqliteRewriteSearch(ctx, q, fmt.Sprintf(t.st.count, where), args)
@@ -1114,17 +1114,17 @@ func (t *sqliteTable) findMany(ctx context.Context, q sqliteQuerier, where, orde
 			return nil, 0, sqliteFailure(err)
 		}
 	}
-	records, err := t.query(ctx, q, fmt.Sprintf(t.st.findMany, t.st.qualifiedColumns, where, order, buildLimitOffsetClauseTyped(limit, offset)), args...)
+	records, err := t.query(ctx, q, fmt.Sprintf(t.st.findMany, t.st.qualifiedColumns, joins+where, order, buildLimitOffsetClauseTyped(limit, offset)), args...)
 	if err != nil {
 		return nil, 0, err
 	}
 	return records, total, nil
 }
 
-// findOne reads the first row of where, in order: ErrNotFound when there
-// is none.
-func (t *sqliteTable) findOne(ctx context.Context, q sqliteQuerier, where, order string, args []any) (sqliteRecord, error) {
-	return t.one(ctx, q, fmt.Sprintf(t.st.findOne, t.st.qualifiedColumns, where, order), args...)
+// findOne reads the first row of where, in order (with optional relation sort
+// joins): ErrNotFound when there is none (#664).
+func (t *sqliteTable) findOne(ctx context.Context, q sqliteQuerier, joins, where, order string, args []any) (sqliteRecord, error) {
+	return t.one(ctx, q, fmt.Sprintf(t.st.findOne, t.st.qualifiedColumns, joins+where, order), args...)
 }
 
 // sqliteSort is the column a page is ordered by, as a FindPage's sort

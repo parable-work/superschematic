@@ -97,19 +97,15 @@ var entrySortColumns = map[EntrySortField]struct {
 	EntrySortByUpdatedAt:   {`entry.updated_at`, `page_key.updated_at`, false},
 }
 
-// buildEntryOrderByClause builds an ORDER BY clause for Entry.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildEntryOrderByClause(orderBy []EntryOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveEntryOrderBy resolves a single EntryOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveEntryOrderBy(order EntryOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -117,14 +113,52 @@ func buildEntryOrderByClause(orderBy []EntryOrderBy, quotedTable string) string 
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.Account != nil {
+		nextPath := "account"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `account_id`, `account`, `id`, ``)
+		return resolveAccountOrderBy(*order.Account, alias, nextPath, desc, state)
+	}
+	if order.Transfer != nil {
+		nextPath := "transfer"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `transfer_id`, `account`, `id`, ``)
+		return resolveAccountOrderBy(*order.Transfer, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildEntryOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for Entry (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildEntryOrderByPlan(orderBy []EntryOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveEntryOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildEntryOrderByClause builds an ORDER BY clause for Entry.
+func buildEntryOrderByClause(orderBy []EntryOrderBy, quotedTable string) string {
+	_, clause := buildEntryOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func entryUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -617,8 +651,9 @@ func (r *EntryRepository) GetOne(ctx context.Context, id types.IdentityUUID, opt
 			}
 
 			relMap, err := r.batchAccountByIDs(ctx, []types.IdentityUUID{*tempRelAccount}, &AccountFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.AccountIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch account: %w", err)
@@ -645,8 +680,9 @@ func (r *EntryRepository) GetOne(ctx context.Context, id types.IdentityUUID, opt
 			}
 
 			relMap, err := r.batchTransferByIDs(ctx, []types.IdentityUUID{*tempRelTransfer}, &AccountFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.TransferIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch transfer: %w", err)
@@ -916,20 +952,19 @@ func (r *EntryRepository) FindOne(ctx context.Context, filter *EntryFilter, opts
 	// Build WHERE clause
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
+
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildEntryOrderByPlan(opts.OrderBy, `entry`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"entry"."id", "entry"."account_id", "entry"."transfer_id", "entry"."amount_cents", "entry"."booked_on", "entry"."kind", "entry"."memo", "entry"."external_id", "entry"."tags", "entry"."metadata", "entry"."reviewed_at", "entry"."settles_at", "entry"."created_at", "entry"."created_by", "entry"."updated_at", "entry"."updated_by", "entry"."deleted_at", "entry"."deleted_by"`
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
-			whereClause = " WHERE deleted_at IS NULL"
-		} else {
-			whereClause += " AND deleted_at IS NULL"
-		}
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `entry.deleted_at IS NULL`, orderJoins != "")
 	}
 
-	// Build ORDER BY clause
-	orderByClause := buildEntryOrderByClause(opts.OrderBy, `entry`)
-
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM entry%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM entry%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -1158,8 +1193,9 @@ func (r *EntryRepository) FindOne(ctx context.Context, filter *EntryFilter, opts
 			}
 
 			relMap, err := r.batchAccountByIDs(ctx, []types.IdentityUUID{*tempRelAccount}, &AccountFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.AccountIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch account: %w", err)
@@ -1186,8 +1222,9 @@ func (r *EntryRepository) FindOne(ctx context.Context, filter *EntryFilter, opts
 			}
 
 			relMap, err := r.batchTransferByIDs(ctx, []types.IdentityUUID{*tempRelTransfer}, &AccountFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.TransferIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch transfer: %w", err)
@@ -1232,23 +1269,19 @@ func (r *EntryRepository) FindMany(ctx context.Context, filter *EntryFilter, opt
 	// Build WHERE clause
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
+
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildEntryOrderByPlan(opts.OrderBy, `entry`)
 	// Apply soft-delete filter unless IncludeDeleted is set
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
-			whereClause = " WHERE deleted_at IS NULL"
-		} else {
-			whereClause += " AND deleted_at IS NULL"
-		}
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `entry.deleted_at IS NULL`, orderJoins != "")
 	}
-
-	// Build ORDER BY clause
-	orderByClause := buildEntryOrderByClause(opts.OrderBy, `entry`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM entry%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM entry%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -1291,16 +1324,53 @@ func (r *EntryRepository) findRelated(ctx context.Context, filter *EntryFilter, 
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildEntryOrderByPlan(opts.OrderBy, `entry`)
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
-			whereClause = " WHERE deleted_at IS NULL"
-		} else {
-			whereClause += " AND deleted_at IS NULL"
-		}
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `entry.deleted_at IS NULL`, orderJoins != "")
 	}
-	orderByClause := buildEntryOrderByClause(opts.OrderBy, `entry`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM entry%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM entry%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *EntryRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *EntryFilter, opts *EntryFindOptions) ([]*types.Entry, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for Entry must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.Entry{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := entryFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, EntryAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "entry")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildEntryOrderByPlan(opts.OrderBy, `entry`)
+	if !opts.IncludeDeleted {
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `entry.deleted_at IS NULL`, orderJoins != "")
+	}
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `entry.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM entry%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -1539,8 +1609,9 @@ func (r *EntryRepository) findRows(ctx context.Context, method, query string, ar
 		}
 
 		accountMap, err := r.batchAccountByIDs(ctx, accountIDs, &AccountFindOptions{
-			Fields: childFields,
-			Limit:  len(accountIDs),
+			Fields:         childFields,
+			Limit:          len(accountIDs),
+			IncludeDeleted: fields.AccountIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch account: %w", err)
@@ -1581,8 +1652,9 @@ func (r *EntryRepository) findRows(ctx context.Context, method, query string, ar
 		}
 
 		transferMap, err := r.batchTransferByIDs(ctx, transferIDs, &AccountFindOptions{
-			Fields: childFields,
-			Limit:  len(transferIDs),
+			Fields:         childFields,
+			Limit:          len(transferIDs),
+			IncludeDeleted: fields.TransferIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch transfer: %w", err)
@@ -2695,7 +2767,7 @@ func (r *EntryRepository) UpsertMany(ctx context.Context, inputs []*types.Entry,
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Entry]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (EntryFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Entry], error) {

@@ -553,7 +553,9 @@ const (
 	ChunkOrderByDeletedAt ChunkOrderByField = "removedAt"
 )
 
-// ChunkOrderBy specifies ordering for Chunk queries
+// ChunkOrderBy specifies ordering for Chunk queries.
+// Set Field to order by a column of Chunk, or set a to-one relation
+// field to order through that relation (#664).
 type ChunkOrderBy struct {
 	Field ChunkOrderByField
 	Desc  bool
@@ -788,7 +790,9 @@ const (
 	LedgerLineOrderByBookedAt   LedgerLineOrderByField = "booked_at"
 )
 
-// LedgerLineOrderBy specifies ordering for LedgerLine queries
+// LedgerLineOrderBy specifies ordering for LedgerLine queries.
+// Set Field to order by a column of LedgerLine, or set a to-one relation
+// field to order through that relation (#664).
 type LedgerLineOrderBy struct {
 	Field LedgerLineOrderByField
 	Desc  bool
@@ -1027,7 +1031,9 @@ const (
 	PassageOrderByDeletedAt      PassageOrderByField = "deleted_at"
 )
 
-// PassageOrderBy specifies ordering for Passage queries
+// PassageOrderBy specifies ordering for Passage queries.
+// Set Field to order by a column of Passage, or set a to-one relation
+// field to order through that relation (#664).
 type PassageOrderBy struct {
 	Field PassageOrderByField
 	Desc  bool
@@ -1235,7 +1241,9 @@ const (
 	TextEmbeddingOrderByEmbedding TextEmbeddingOrderByField = "embedding"
 )
 
-// TextEmbeddingOrderBy specifies ordering for TextEmbedding queries
+// TextEmbeddingOrderBy specifies ordering for TextEmbedding queries.
+// Set Field to order by a column of TextEmbedding, or set a to-one relation
+// field to order through that relation (#664).
 type TextEmbeddingOrderBy struct {
 	Field TextEmbeddingOrderByField
 	Desc  bool

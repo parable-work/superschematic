@@ -24,6 +24,14 @@ import (
 // traits that produce them instead.
 const OriginIdentity = "identity"
 
+// IdentityTableNaming holds optional SQL table and column name overrides for
+// an identity table added by the user model (Session, UserCredential,
+// UserRoleGrant) (#661). Keys in Columns are schema field names.
+type IdentityTableNaming struct {
+	Table   string            `json:"table,omitempty" yaml:"table,omitempty"`
+	Columns map[string]string `json:"columns,omitempty" yaml:"columns,omitempty"`
+}
+
 // UserTrait is the User trait's configuration on the table whose rows are
 // the project's users.
 type UserTrait struct {
@@ -36,6 +44,12 @@ type UserTrait struct {
 	// Name names the field a principal's display name comes from: a string,
 	// or a scalar whose values are strings. Empty means the login.
 	Name string `json:"name,omitempty" yaml:"name,omitempty"`
+
+	// Session overrides the SQL table and column names of the added Session table (#661).
+	Session *IdentityTableNaming `json:"session,omitempty" yaml:"session,omitempty"`
+
+	// Credential overrides the SQL table and column names of the added UserCredential table (#661).
+	Credential *IdentityTableNaming `json:"credential,omitempty" yaml:"credential,omitempty"`
 }
 
 // NameField returns the field a principal's display name comes from: Name,
@@ -58,9 +72,11 @@ type RoleReviewConfig struct {
 // a @unique text field named IdentityRoleNameField and a list-of-strings
 // field named IdentityRolePermissionsField. Review, when set, turns
 // reviewed role edits on (#625) and adds UserRoleProposal beside
-// UserRoleGrant.
+// UserRoleGrant. Grant overrides the SQL table and column names of the added
+// UserRoleGrant table (#661).
 type UserRoleTrait struct {
-	Review *RoleReviewConfig `json:"review,omitempty" yaml:"review,omitempty"`
+	Review *RoleReviewConfig    `json:"review,omitempty" yaml:"review,omitempty"`
+	Grant  *IdentityTableNaming `json:"grant,omitempty" yaml:"grant,omitempty"`
 }
 
 // The fields a UserRole table declares.

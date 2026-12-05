@@ -528,7 +528,9 @@ const (
 	BoardOrderByScores BoardOrderByField = "scores"
 )
 
-// BoardOrderBy specifies ordering for Board queries
+// BoardOrderBy specifies ordering for Board queries.
+// Set Field to order by a column of Board, or set a to-one relation
+// field to order through that relation (#664).
 type BoardOrderBy struct {
 	Field BoardOrderByField
 	Desc  bool

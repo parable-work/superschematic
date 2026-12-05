@@ -520,7 +520,9 @@ const (
 	ApiCredentialOrderByRotatedAt ApiCredentialOrderByField = "rotated_at"
 )
 
-// ApiCredentialOrderBy specifies ordering for ApiCredential queries
+// ApiCredentialOrderBy specifies ordering for ApiCredential queries.
+// Set Field to order by a column of ApiCredential, or set a to-one relation
+// field to order through that relation (#664).
 type ApiCredentialOrderBy struct {
 	Field ApiCredentialOrderByField
 	Desc  bool
@@ -757,7 +759,9 @@ const (
 	PlaidItemOrderByDeletedAt   PlaidItemOrderByField = "deleted_at"
 )
 
-// PlaidItemOrderBy specifies ordering for PlaidItem queries
+// PlaidItemOrderBy specifies ordering for PlaidItem queries.
+// Set Field to order by a column of PlaidItem, or set a to-one relation
+// field to order through that relation (#664).
 type PlaidItemOrderBy struct {
 	Field PlaidItemOrderByField
 	Desc  bool

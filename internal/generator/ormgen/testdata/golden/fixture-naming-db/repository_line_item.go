@@ -77,19 +77,15 @@ var lineItemSortColumns = map[LineItemSortField]struct {
 	LineItemSortByUpdatedAt:   {`"lineItem"."updatedAt"`, `page_key."updatedAt"`, false},
 }
 
-// buildLineItemOrderByClause builds an ORDER BY clause for LineItem.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildLineItemOrderByClause(orderBy []LineItemOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveLineItemOrderBy resolves a single LineItemOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveLineItemOrderBy(order LineItemOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -97,14 +93,44 @@ func buildLineItemOrderByClause(orderBy []LineItemOrderBy, quotedTable string) s
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.Category != nil {
+		nextPath := "category"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `"categoryId"`, `"budgetCategory"`, `id`, ``)
+		return resolveCategoryOrderBy(*order.Category, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildLineItemOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for LineItem (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildLineItemOrderByPlan(orderBy []LineItemOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveLineItemOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildLineItemOrderByClause builds an ORDER BY clause for LineItem.
+func buildLineItemOrderByClause(orderBy []LineItemOrderBy, quotedTable string) string {
+	_, clause := buildLineItemOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func lineItemUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -400,8 +426,9 @@ func (r *LineItemRepository) GetOne(ctx context.Context, id types.IdentityUUID, 
 			}
 
 			relMap, err := r.batchCategoryByIDs(ctx, []types.IdentityUUID{*tempRelCategory}, &CategoryFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.CategoryIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch category: %w", err)
@@ -602,20 +629,19 @@ func (r *LineItemRepository) FindOne(ctx context.Context, filter *LineItemFilter
 	// Build WHERE clause
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
+
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildLineItemOrderByPlan(opts.OrderBy, `"lineItem"`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"lineItem"."id", "lineItem"."amountCents", "lineItem"."postedOn", "lineItem"."memo", "lineItem"."externalId", "lineItem"."categoryId", "lineItem"."createdAt", "lineItem"."updatedAt", "lineItem"."deletedAt"`
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
-			whereClause = " WHERE \"deletedAt\" IS NULL"
-		} else {
-			whereClause += " AND \"deletedAt\" IS NULL"
-		}
+		whereClause = appendLiveWhere(whereClause, " WHERE \"deletedAt\" IS NULL", " AND \"deletedAt\" IS NULL", `"lineItem"."deletedAt" IS NULL`, orderJoins != "")
 	}
 
-	// Build ORDER BY clause
-	orderByClause := buildLineItemOrderByClause(opts.OrderBy, `"lineItem"`)
-
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM "lineItem"%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM "lineItem"%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -760,8 +786,9 @@ func (r *LineItemRepository) FindOne(ctx context.Context, filter *LineItemFilter
 			}
 
 			relMap, err := r.batchCategoryByIDs(ctx, []types.IdentityUUID{*tempRelCategory}, &CategoryFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.CategoryIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch category: %w", err)
@@ -806,23 +833,19 @@ func (r *LineItemRepository) FindMany(ctx context.Context, filter *LineItemFilte
 	// Build WHERE clause
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
+
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildLineItemOrderByPlan(opts.OrderBy, `"lineItem"`)
 	// Apply soft-delete filter unless IncludeDeleted is set
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
-			whereClause = " WHERE \"deletedAt\" IS NULL"
-		} else {
-			whereClause += " AND \"deletedAt\" IS NULL"
-		}
+		whereClause = appendLiveWhere(whereClause, " WHERE \"deletedAt\" IS NULL", " AND \"deletedAt\" IS NULL", `"lineItem"."deletedAt" IS NULL`, orderJoins != "")
 	}
-
-	// Build ORDER BY clause
-	orderByClause := buildLineItemOrderByClause(opts.OrderBy, `"lineItem"`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM "lineItem"%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM "lineItem"%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -865,16 +888,53 @@ func (r *LineItemRepository) findRelated(ctx context.Context, filter *LineItemFi
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildLineItemOrderByPlan(opts.OrderBy, `"lineItem"`)
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
-			whereClause = " WHERE \"deletedAt\" IS NULL"
-		} else {
-			whereClause += " AND \"deletedAt\" IS NULL"
-		}
+		whereClause = appendLiveWhere(whereClause, " WHERE \"deletedAt\" IS NULL", " AND \"deletedAt\" IS NULL", `"lineItem"."deletedAt" IS NULL`, orderJoins != "")
 	}
-	orderByClause := buildLineItemOrderByClause(opts.OrderBy, `"lineItem"`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM "lineItem"%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM "lineItem"%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *LineItemRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *LineItemFilter, opts *LineItemFindOptions) ([]*types.LineItem, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for LineItem must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.LineItem{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := lineItemFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, LineItemAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "lineItem")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildLineItemOrderByPlan(opts.OrderBy, `"lineItem"`)
+	if !opts.IncludeDeleted {
+		whereClause = appendLiveWhere(whereClause, " WHERE \"deletedAt\" IS NULL", " AND \"deletedAt\" IS NULL", `"lineItem"."deletedAt" IS NULL`, orderJoins != "")
+	}
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `"lineItem".id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM "lineItem"%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -1040,8 +1100,9 @@ func (r *LineItemRepository) findRows(ctx context.Context, method, query string,
 		}
 
 		categoryMap, err := r.batchCategoryByIDs(ctx, categoryIDs, &CategoryFindOptions{
-			Fields: childFields,
-			Limit:  len(categoryIDs),
+			Fields:         childFields,
+			Limit:          len(categoryIDs),
+			IncludeDeleted: fields.CategoryIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch category: %w", err)
@@ -1833,7 +1894,7 @@ func (r *LineItemRepository) UpsertMany(ctx context.Context, inputs []*types.Lin
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.LineItem]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (LineItemFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.LineItem], error) {

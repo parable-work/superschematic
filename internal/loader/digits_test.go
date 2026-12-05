@@ -23,7 +23,7 @@ func TestVerifyVectorsTS(t *testing.T) {
 		`uses the ivfflat method, which indexes one vector column; list one key`,
 		`efConstruction is 8; pgvector takes 4 to 1000, and at least twice m (16)`,
 		`Doc.wide, a vector(4096); pgvector indexes vectors of at most 2000 dimensions`,
-		`Sealed.rate: Encrypted<T> takes string for now, and this one is Generic.Decimal; encode the value as text (support for other types follows)`,
+		`Sealed.rate: an Encrypted<T> field cannot be an @index key`,
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q is missing %q", err.Error(), want)
@@ -31,10 +31,9 @@ func TestVerifyVectorsTS(t *testing.T) {
 	}
 }
 
-// TestVerifyEncryptedVectorsAndDecimalsJSON: Encrypted<T> seals text alone
-// (D85), so an encrypted Embedding.Vector or Generic.Decimal fails the
-// load as one, naming the fix, with no second error about the vector's
-// column, whose type the encryption would have made TEXT (D84).
+// TestVerifyEncryptedVectorsAndDecimalsJSON: typed Encrypted<T> fields (#661)
+// including Embedding.Vector and Generic.Decimal load cleanly, storing their
+// typed v2 ciphertext envelope in a TEXT column.
 func TestVerifyEncryptedVectorsAndDecimalsJSON(t *testing.T) {
 	dir := writeService(t, map[string]string{
 		"schema.config.json": `{"name": "temp-db", "kind": "DB", "outputs": {}}`,
@@ -45,20 +44,8 @@ func TestVerifyEncryptedVectorsAndDecimalsJSON(t *testing.T) {
 			{"name": "rate", "typeRef": {"name": "Generic.Decimal"}, "validatePrecision": 5, "validateScale": 2, "encryptedAtRest": true}
 		]}}}`,
 	})
-	_, err := LoadService(dir)
-	if err == nil {
-		t.Fatal("expected schema errors")
-	}
-	for _, want := range []string{
-		`Sealed.embedding: Encrypted<T> takes string for now, and this one is Embedding.Vector; encode the value as text (support for other types follows)`,
-		`Sealed.rate: Encrypted<T> takes string for now, and this one is Generic.Decimal; encode the value as text (support for other types follows)`,
-	} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("error %q is missing %q", err.Error(), want)
-		}
-	}
-	if strings.Contains(err.Error(), "with no dimensions") {
-		t.Errorf("an encrypted vector is refused as encrypted alone: %v", err)
+	if _, err := LoadService(dir); err != nil {
+		t.Fatalf("expected typed encrypted vector and decimal to load, got %v", err)
 	}
 }
 

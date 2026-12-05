@@ -545,7 +545,9 @@ const (
 	OrderOrderByVersion         OrderOrderByField = "_version"
 )
 
-// OrderOrderBy specifies ordering for Order queries
+// OrderOrderBy specifies ordering for Order queries.
+// Set Field to order by a column of Order, or set a to-one relation
+// field to order through that relation (#664).
 type OrderOrderBy struct {
 	Field OrderOrderByField
 	Desc  bool
@@ -783,7 +785,9 @@ const (
 	ShipmentOrderByVersion                ShipmentOrderByField = "_version"
 )
 
-// ShipmentOrderBy specifies ordering for Shipment queries
+// ShipmentOrderBy specifies ordering for Shipment queries.
+// Set Field to order by a column of Shipment, or set a to-one relation
+// field to order through that relation (#664).
 type ShipmentOrderBy struct {
 	Field ShipmentOrderByField
 	Desc  bool

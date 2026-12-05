@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -15,8 +16,9 @@ import (
 // update rewrites the parity vectors from this package's sealing.
 var update = flag.Bool("update", false, "rewrite runtime/schema/testdata/fieldcrypt_parity.json")
 
-// vectorsPath holds the envelopes both runtimes read (D85): this package,
-// and the TypeScript HTTP runtime's fieldcrypt.test.ts.
+// vectorsPath holds the envelopes all runtimes read (D85, #661): this
+// package, the TypeScript HTTP runtime's fieldcrypt.test.ts and
+// fieldcrypt-web.test.ts, and the Rust HTTP runtime's orm::fieldcrypt.
 var vectorsPath = filepath.Join("..", "..", "testdata", "fieldcrypt_parity.json")
 
 type sealVector struct {
@@ -41,6 +43,41 @@ type openVector struct {
 	Error     string  `json:"error,omitempty"`
 }
 
+type typedSealVector struct {
+	Name     string `json:"name"`
+	Keyring  string `json:"keyring"`
+	Table    string `json:"table"`
+	Field    string `json:"field"`
+	Row      string `json:"row"`
+	TypeTag  string `json:"typeTag"`
+	Payload  string `json:"payload"`
+	Nonce    string `json:"nonce"`
+	Envelope string `json:"envelope"`
+}
+
+type typedOpenVector struct {
+	Name            string  `json:"name"`
+	Keyring         *string `json:"keyring"`
+	Table           string  `json:"table"`
+	Field           string  `json:"field"`
+	Row             string  `json:"row"`
+	ExpectedTypeTag string  `json:"expectedTypeTag"`
+	Envelope        string  `json:"envelope"`
+	Payload         string  `json:"payload,omitempty"`
+	Error           string  `json:"error,omitempty"`
+}
+
+type blindIndexVector struct {
+	Name    string   `json:"name"`
+	Keyring string   `json:"keyring"`
+	Table   string   `json:"table"`
+	Field   string   `json:"field"`
+	TypeTag string   `json:"typeTag,omitempty"`
+	Value   string   `json:"value"`
+	Current string   `json:"current"`
+	All     []string `json:"all"`
+}
+
 type keyringVector struct {
 	Keyring string   `json:"keyring"`
 	IDs     []string `json:"ids,omitempty"`
@@ -48,10 +85,13 @@ type keyringVector struct {
 }
 
 type vectors struct {
-	Comment  string          `json:"comment"`
-	Keyrings []keyringVector `json:"keyrings"`
-	Seals    []sealVector    `json:"seals"`
-	Opens    []openVector    `json:"opens"`
+	Comment      string             `json:"comment"`
+	Keyrings     []keyringVector    `json:"keyrings"`
+	Seals        []sealVector       `json:"seals"`
+	Opens        []openVector       `json:"opens"`
+	TypedSeals   []typedSealVector  `json:"typedSeals"`
+	TypedOpens   []typedOpenVector  `json:"typedOpens"`
+	BlindIndexes []blindIndexVector `json:"blindIndexes"`
 }
 
 func fixedKey(start byte) string {
@@ -85,6 +125,8 @@ func errorKind(err error) string {
 		return "decrypt"
 	case errors.Is(err, ErrMalformed):
 		return "malformed"
+	case errors.Is(err, ErrTypeMismatch):
+		return "type-mismatch"
 	}
 	return "other: " + err.Error()
 }
@@ -108,6 +150,36 @@ func buildVectors(t *testing.T) vectors {
 		}
 		return sealVector{name, secret, table, field, row, plaintext, base64.RawURLEncoding.EncodeToString(nonce), envelope}
 	}
+	sealTyped := func(name, secret, table, field, row, typeTag, payload string, nonce []byte) typedSealVector {
+		envelope, err := ring(secret).sealValue(Cell{table, field, row}, typeTag, payload, nonce)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return typedSealVector{name, secret, table, field, row, typeTag, payload, base64.RawURLEncoding.EncodeToString(nonce), envelope}
+	}
+	bidx := func(name, secret, table, field, typeTag, value string) blindIndexVector {
+		r := ring(secret)
+		var cur string
+		var all []string
+		var err error
+		if typeTag == "" {
+			cur, err = r.BlindIndex(table, field, value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all, err = r.BlindIndexAll(table, field, value)
+		} else {
+			cur, err = r.BlindIndexValue(table, field, typeTag, value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all, err = r.BlindIndexValueAll(table, field, typeTag, value)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return blindIndexVector{name, secret, table, field, typeTag, value, cur, all}
+	}
 	token := seal("a Plaid access token", both, "PlaidItem", "accessToken", row, "access-sandbox-8ab976e3-8c64-4ff1-9f71-a3e5f9d1b2c0", fixedNonce(7))
 	empty := seal("the empty text", current, "PlaidItem", "accessToken", row, "", fixedNonce(30))
 	unicode := seal("text past ASCII", current, "Note", "body", "42", "caf\u00e9 \u2603 \U0001f511", fixedNonce(60))
@@ -119,10 +191,19 @@ func buildVectors(t *testing.T) vectors {
 	} else {
 		tampered[last] = 'A'
 	}
+
+	numEnv := sealTyped("a number", both, "Account", "balance", row, "number", "42.5", fixedNonce(110))
+	boolEnv := sealTyped("a boolean", current, "Account", "active", row, "boolean", "true", fixedNonce(120))
+	listEnv := sealTyped("a string list", current, "Account", "tags", row, "list.string", `["alpha","beta"]`, fixedNonce(130))
+	objEnv := sealTyped("an object", both, "Account", "address", row, "Address", `{"city":"NYC","zip":"10001"}`, fixedNonce(140))
+	oldNumEnv := sealTyped("a typed value under the previous key", previous, "Account", "balance", row, "number", "99", fixedNonce(150))
+	// Rewrite the type tag in the envelope header from "number" to "boolean" to verify AAD binding.
+	forgedTag := strings.Replace(numEnv.Envelope, ":number:", ":boolean:", 1)
+
 	none := (*string)(nil)
 	str := func(s string) *string { return &s }
 	return vectors{
-		Comment: "Encrypted<T> envelopes (D85): runtime/schema/go/fieldcrypt writes them (go test -run TestParityVectors -update) and runtime/http/typescript/src/fieldcrypt.test.ts reads them.",
+		Comment: "Encrypted<T> envelopes and blind indexes (D85, #661): runtime/schema/go/fieldcrypt writes them (go test -run TestParityVectors -update) and Go, TypeScript (node and web) and Rust read them.",
 		Keyrings: []keyringVector{
 			{Keyring: current, IDs: []string{ring(current).CurrentID()}},
 			{Keyring: both, IDs: []string{ring(current).CurrentID(), ring(previous).CurrentID()}},
@@ -147,10 +228,29 @@ func buildVectors(t *testing.T) vectors {
 			{Name: "a short nonce", Keyring: str(both), Table: "PlaidItem", Field: "accessToken", Row: row, Envelope: "v1:" + ring(current).CurrentID() + ":AAAA:" + strings.Split(token.Envelope, ":")[3], Error: "malformed"},
 			{Name: "no keyring", Keyring: none, Table: "PlaidItem", Field: "accessToken", Row: row, Envelope: token.Envelope, Error: "no-keys"},
 		},
+		TypedSeals: []typedSealVector{numEnv, boolEnv, listEnv, objEnv, oldNumEnv},
+		TypedOpens: []typedOpenVector{
+			{Name: "typed current key", Keyring: str(both), Table: "Account", Field: "balance", Row: row, ExpectedTypeTag: "number", Envelope: numEnv.Envelope, Payload: numEnv.Payload},
+			{Name: "typed previous key", Keyring: str(both), Table: "Account", Field: "balance", Row: row, ExpectedTypeTag: "number", Envelope: oldNumEnv.Envelope, Payload: oldNumEnv.Payload},
+			{Name: "typed unknown key", Keyring: str(current), Table: "Account", Field: "balance", Row: row, ExpectedTypeTag: "number", Envelope: oldNumEnv.Envelope, Error: "unknown-key"},
+			{Name: "typed mismatched tag", Keyring: str(both), Table: "Account", Field: "balance", Row: row, ExpectedTypeTag: "boolean", Envelope: numEnv.Envelope, Error: "type-mismatch"},
+			{Name: "typed forged header tag", Keyring: str(both), Table: "Account", Field: "balance", Row: row, ExpectedTypeTag: "boolean", Envelope: forgedTag, Error: "decrypt"},
+			{Name: "typed v1 envelope refused", Keyring: str(both), Table: "PlaidItem", Field: "accessToken", Row: row, ExpectedTypeTag: "string", Envelope: token.Envelope, Error: "malformed"},
+			{Name: "typed another row", Keyring: str(both), Table: "Account", Field: "balance", Row: "1b9c4d8e-5f1a-4c2b-9d3e-7a6b5c4d3e2f", ExpectedTypeTag: "number", Envelope: numEnv.Envelope, Error: "decrypt"},
+			{Name: "typed no keyring", Keyring: none, Table: "Account", Field: "balance", Row: row, ExpectedTypeTag: "number", Envelope: numEnv.Envelope, Error: "no-keys"},
+		},
+		BlindIndexes: []blindIndexVector{
+			bidx("string single key", current, "Customer", "ssn", "", "123-45-6789"),
+			bidx("string rotated keyring", both, "Customer", "ssn", "", "123-45-6789"),
+			bidx("string domain separation other field", current, "Customer", "taxId", "", "123-45-6789"),
+			bidx("string unicode", both, "Note", "code", "", "caf\u00e9 \u2603"),
+			bidx("typed number", both, "Account", "accountNumber", "number", "42"),
+			bidx("typed object", both, "Account", "address", "Address", `{"city":"NYC","zip":"10001"}`),
+		},
 	}
 }
 
-// TestParityVectors holds this package to the vectors both runtimes read,
+// TestParityVectors holds this package to the vectors all runtimes read,
 // and rewrites them with -update.
 func TestParityVectors(t *testing.T) {
 	built := buildVectors(t)
@@ -222,7 +322,71 @@ func TestParityVectors(t *testing.T) {
 			t.Errorf("%s: opened %q, error %q; want %q, error %q", o.Name, plain, kind, o.Plaintext, o.Error)
 		}
 	}
-	if len(v.Seals) != len(built.Seals) || len(v.Opens) != len(built.Opens) || len(v.Keyrings) != len(built.Keyrings) {
+	for _, s := range v.TypedSeals {
+		ring, err := ParseKeys(s.Keyring)
+		if err != nil {
+			t.Fatal(err)
+		}
+		nonce, err := base64.RawURLEncoding.DecodeString(s.Nonce)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cell := Cell{s.Table, s.Field, s.Row}
+		envelope, err := ring.sealValue(cell, s.TypeTag, s.Payload, nonce)
+		if err != nil || envelope != s.Envelope {
+			t.Errorf("%s: sealed %q (%v), want %q", s.Name, envelope, err, s.Envelope)
+		}
+		if payload, err := ring.OpenValue(cell, s.TypeTag, s.Envelope); err != nil || payload != s.Payload {
+			t.Errorf("%s: opened %q (%v), want %q", s.Name, payload, err, s.Payload)
+		}
+	}
+	for _, o := range v.TypedOpens {
+		var ring *Keyring
+		if o.Keyring != nil {
+			if ring, err = ParseKeys(*o.Keyring); err != nil {
+				t.Fatal(err)
+			}
+		}
+		payload, err := ring.OpenValue(Cell{o.Table, o.Field, o.Row}, o.ExpectedTypeTag, o.Envelope)
+		if kind := errorKind(err); kind != o.Error || payload != o.Payload {
+			t.Errorf("%s: opened %q, error %q; want %q, error %q", o.Name, payload, kind, o.Payload, o.Error)
+		}
+	}
+	for _, b := range v.BlindIndexes {
+		ring, err := ParseKeys(b.Keyring)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cur string
+		var all []string
+		if b.TypeTag == "" {
+			cur, err = ring.BlindIndex(b.Table, b.Field, b.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all, err = ring.BlindIndexAll(b.Table, b.Field, b.Value)
+		} else {
+			cur, err = ring.BlindIndexValue(b.Table, b.Field, b.TypeTag, b.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all, err = ring.BlindIndexValueAll(b.Table, b.Field, b.TypeTag, b.Value)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cur != b.Current {
+			t.Errorf("%s: current blind index %q, want %q", b.Name, cur, b.Current)
+		}
+		if !slices.Equal(all, b.All) {
+			t.Errorf("%s: all blind indexes %v, want %v", b.Name, all, b.All)
+		}
+		if !ring.IsCurrentBlindIndex(cur) {
+			t.Errorf("%s: %q not recognized as current blind index", b.Name, cur)
+		}
+	}
+	if len(v.Seals) != len(built.Seals) || len(v.Opens) != len(built.Opens) || len(v.Keyrings) != len(built.Keyrings) ||
+		len(v.TypedSeals) != len(built.TypedSeals) || len(v.TypedOpens) != len(built.TypedOpens) || len(v.BlindIndexes) != len(built.BlindIndexes) {
 		t.Errorf("the vectors are not this package's; run go test -run TestParityVectors -update")
 	}
 }
@@ -269,6 +433,47 @@ func TestSealIsRandom(t *testing.T) {
 		if plain, err := ring.Open(cell, e); err != nil || plain != "secret" {
 			t.Errorf("open %q: %q, %v", e, plain, err)
 		}
+	}
+}
+
+// TestTypedResealAndCanonicalJSON checks v2 resealing across key rotation and
+// canonical JSON formatting (sorted keys, no HTML escaping).
+func TestTypedResealAndCanonicalJSON(t *testing.T) {
+	oldKey, newKey := fixedKey(1), fixedKey(101)
+	oldRing, err := ParseKeys(oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotated, err := ParseKeys(newKey + "," + oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cell := Cell{"Account", "address", "row-1"}
+	canon, err := CanonicalJSON(map[string]any{"z": "a&b", "a": 42.0, "nested": map[string]any{"b": true, "a": []any{1, 2}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCanon := `{"a":42,"nested":{"a":[1,2],"b":true},"z":"a&b"}`
+	if canon != wantCanon {
+		t.Fatalf("CanonicalJSON = %q, want %q", canon, wantCanon)
+	}
+	env, err := oldRing.SealValue(cell, "Address", canon)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotated.Current(env) {
+		t.Fatalf("old v2 envelope %q reported as current", env)
+	}
+	next, payload, tag, err := rotated.Reseal(cell, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rotated.Current(next) || tag != "Address" || payload != canon {
+		t.Fatalf("Reseal = (%q, %q, %q)", next, payload, tag)
+	}
+	opened, err := rotated.OpenValue(cell, "Address", next)
+	if err != nil || opened != canon {
+		t.Fatalf("OpenValue = %q, %v", opened, err)
 	}
 }
 

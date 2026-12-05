@@ -508,7 +508,9 @@ const (
 	CustomerOrderByName CustomerOrderByField = "name"
 )
 
-// CustomerOrderBy specifies ordering for Customer queries
+// CustomerOrderBy specifies ordering for Customer queries.
+// Set Field to order by a column of Customer, or set a to-one relation
+// field to order through that relation (#664).
 type CustomerOrderBy struct {
 	Field CustomerOrderByField
 	Desc  bool
@@ -662,6 +664,8 @@ type InvoiceFields struct {
 	Customer bool
 	// CustomerNested selects fields for the related Customer
 	CustomerNested CustomerFields
+	// CustomerIncludeDeleted includes soft-deleted Customer rows when hydrating customer (#664)
+	CustomerIncludeDeleted bool
 }
 
 // ToStringSlice converts InvoiceFields to []string for internal use.
@@ -746,10 +750,13 @@ const (
 	InvoiceOrderByVersion   InvoiceOrderByField = "_version"
 )
 
-// InvoiceOrderBy specifies ordering for Invoice queries
+// InvoiceOrderBy specifies ordering for Invoice queries.
+// Set Field to order by a column of Invoice, or set a to-one relation
+// field to order through that relation (#664).
 type InvoiceOrderBy struct {
-	Field InvoiceOrderByField
-	Desc  bool
+	Field    InvoiceOrderByField
+	Desc     bool
+	Customer *CustomerOrderBy
 }
 
 // InvoiceGetOptions contains options for Invoice GetOne operations
@@ -985,7 +992,9 @@ const (
 	TicketOrderByVersion      TicketOrderByField = "_version"
 )
 
-// TicketOrderBy specifies ordering for Ticket queries
+// TicketOrderBy specifies ordering for Ticket queries.
+// Set Field to order by a column of Ticket, or set a to-one relation
+// field to order through that relation (#664).
 type TicketOrderBy struct {
 	Field TicketOrderByField
 	Desc  bool

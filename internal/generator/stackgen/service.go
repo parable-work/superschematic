@@ -136,6 +136,7 @@ func Service(schema *ir.Schema, outputs *registry.Outputs, dependencies map[stri
 			}
 		}
 		svc.DerivedTables = codegen.DerivedTables(schema)
+		svc.DerivedModels = codegen.DerivedModels(schema)
 		if trust := schema.NotifierTable(ir.NotifierChannelTrust); trust != nil && trust.SeedRows != nil {
 			for _, row := range trust.SeedRows.Rows {
 				if kind, ok := row["channelKind"].(string); ok && kind != "" && !slices.Contains(svc.ChannelTrustKinds, kind) {

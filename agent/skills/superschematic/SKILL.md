@@ -371,6 +371,17 @@ path for when the store is unavailable.
   than SQL by hand. D1 has no interactive transaction, so there
   `orm.transaction(fn)` commits each statement as it runs; write what must
   commit together as one `deps.db.batch([...])`.
+- **Encrypted fields and exact lookups are declared.** Use `Encrypted<T>`
+  from `@superschematic/db` on strings or non-string types (`number`,
+  `boolean`, scalars, lists, maps, embedded objects): strings use `v1`
+  envelopes and non-string values use `v2` typed canonical-JSON envelopes
+  across Go, TypeScript (Node/Bun and Workers/D1), and Rust ORMs. Add
+  `@blindIndex` on an `Encrypted<T>` field when equality lookups (`eq`,
+  `in`, `isNull`) are needed: the build adds an indexed `<col>_bidx`
+  column using HKDF+HMAC-SHA256 digests that work across key rotation and
+  `reencrypt` while still refusing range, substring, and sort queries.
+  Custom SQL table and column names also apply to expanded identity tables
+  via `User<{ session?, credential? }>` and `UserRole<{ grant? }>`.
 - **Two rows that are one are merged, not rewritten by hand.** Put
   `implements Mergeable` on a table of things people type (labels,
   customers, tags) and call `orm.label.mergeInto({ from, into })`
@@ -1199,7 +1210,14 @@ Most are load errors; knowing them saves a build round-trip:
   of a TypeScript, Rust or Go API runs that loop as a deployable of the
   stack (D146): name the tables in `schemas` and implement one method per
   derived field in `createDerivers` (TypeScript), `create_derivers` (Rust)
-  or `NewDerivers` (Go). A Go API's deriver fills tables alone.
+  or `NewDerivers` (Go). A Go API's deriver fills tables alone. Map the
+  model labels to provider's models per environment in the deriver's
+  settings element, `{ of: ShopCart, deriver: "TriageTickets", models: {
+  standard: "<model>" }, dailyCostCapMicros: 5_000_000 }`, rather than in
+  code: a method reads `providerModel`, and the cap stops its calls for
+  the UTC day once the `usage.costMicros` its answers report reach it
+  (#651). Once one environment maps a deriver's labels, every environment
+  that runs it maps each one.
 - When each field must say who set it, or a model's answers must wait
   for a person, implement Provenance beside it: `implements
   Provenance<Ticket, { review: { sources: ["Derived"]; below: 0.8;

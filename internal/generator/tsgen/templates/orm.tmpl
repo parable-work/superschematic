@@ -274,7 +274,7 @@ export interface {{.Type}}Fences {
 
 /** The repository of {{.Type}}, with reads alone: its rows are the released rows of {{.ReleasedOf}}, which the graph's release owns and rewrites (D139).{{if .LiveRoot}} Its reads leave out the rows of a soft-deleted root, unless they include deleted rows, and a restore of the root sees them again.{{end}} */
 export type {{.Type}}Repository = ReadRepository<{{.Type}}Row, {{.Type}}Filter, {{.Type}}OrderField, {{.Type}}SortField, {{.KeyType}}, {{.Type}}PageKey, {{.Type}}Relations>{{if .VectorFields}} &
-  VectorRepository<{{.Type}}Row, {{.Type}}Filter, {{.Type}}VectorField, {{.KeyType}}>{{end}};
+  VectorRepository<{{.Type}}Row, {{.Type}}Filter, {{.Type}}VectorField, {{.KeyType}}, {{.Type}}Relations>{{end}};
 {{- else if .AuditChain}}
 
 /** The append-only hash-chained repository of {{.Type}} (#925): reads plus append, verifyChain, and exportChain. */
@@ -297,7 +297,7 @@ export type {{.Type}}Repository = {{if .NoUpserts}}WithoutUpserts<{{end}}{{if .S
   {{if .CreateBehaviors}}{{.Type}}CreateBehaviors{{else}}Readonly<Record<string, unknown>>{{end}}{{end}}{{if .Fences}},
   {{.Type}}Fences{{end}}
 >{{if .NoUpserts}}>{{end}}{{if .Encrypted}} & EncryptedRepository{{end}}{{if .VectorFields}} &
-  VectorRepository<{{.Type}}Row, {{.Type}}Filter, {{.Type}}VectorField, {{.KeyType}}>{{end}}{{if .Merge}} & MergeableRepository<{{.KeyType}}>{{end}}{{if .Uses}} & {{.Type}}Uses{{end}}{{if .Deadlines}} & BehaviorDeadlines<{{.KeyType}}>{{end}}{{if .Changes}} & BehaviorChanges<{{.KeyType}}>{{end}}{{if .Events}} & BehaviorEvents<{{.KeyType}}>{{end}};
+  VectorRepository<{{.Type}}Row, {{.Type}}Filter, {{.Type}}VectorField, {{.KeyType}}, {{.Type}}Relations>{{end}}{{if .Merge}} & MergeableRepository<{{.KeyType}}>{{end}}{{if .Uses}} & {{.Type}}Uses{{end}}{{if .Deadlines}} & BehaviorDeadlines<{{.KeyType}}>{{end}}{{if .Changes}} & BehaviorChanges<{{.KeyType}}>{{end}}{{if .Events}} & BehaviorEvents<{{.KeyType}}>{{end}};
 {{- end}}
 {{- if $.ORM.Postgres}}
 
@@ -528,8 +528,8 @@ export interface {{.Type}}PageKey {
   readonly {{.Key}}: {{.KeyType}};
 }
 
-/** The repository of {{.Type}}, which reads the {{.Relation}} view. */
-export type {{.Type}}Repository = ReadRepository<{{.Type}}, {{.Type}}Filter, {{.Type}}OrderField, {{.Type}}SortField, {{.KeyType}}, {{.Type}}PageKey>;
+/** The repository of {{.Type}}, which reads the {{.Relation}}{{if .Materialized}} materialized{{end}} view. */
+export type {{.Type}}Repository = ReadRepository<{{.Type}}, {{.Type}}Filter, {{.Type}}OrderField, {{.Type}}SortField, {{.KeyType}}, {{.Type}}PageKey>{{if .Materialized}} & MaterializedViewRepository{{end}};
 
 /** The {{.Relation}} view, as the runtime reads it. */
 export const {{.Const}}: TableDefinition = {
@@ -558,6 +558,9 @@ export const {{.Const}}: TableDefinition = {
 {{- if .TenantColumn}}
   tenantColumn: {{jsonString .TenantColumn}},
 {{- end}}
+{{- end}}
+{{- if .Materialized}}
+  materialized: true,
 {{- end}}
   uniqueKeys: {},
 };

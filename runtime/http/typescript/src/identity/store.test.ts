@@ -373,3 +373,72 @@ test('a role key of another scalar uses its own codec', async () => {
   expect((await s.getRole(role.id)).name).toBe('reader');
   db.close();
 });
+
+test('custom table and column overrides on Session, UserCredential, and UserRoleGrant (#661)', async () => {
+  const db = new DatabaseSync(':memory:');
+  const client = nodeSqlite(db);
+  client.exec(sqliteDDL);
+  client.exec(`
+    DROP TABLE "session";
+    DROP TABLE "user_credential";
+    DROP TABLE "user_role_grant";
+
+    CREATE TABLE "auth_sessions" (
+      "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL PRIMARY KEY,
+      "account_id" TEXT NOT NULL REFERENCES "user" ("id") ON DELETE CASCADE,
+      "session_token_hash" TEXT NOT NULL UNIQUE,
+      "created_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
+      "expires_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
+      "last_seen_at" TEXT,
+      "invalidated_at" TEXT
+    );
+    CREATE TABLE "auth_credentials" (
+      "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL PRIMARY KEY,
+      "account_id" TEXT NOT NULL UNIQUE REFERENCES "user" ("id") ON DELETE CASCADE,
+      "pw_hash" TEXT NOT NULL,
+      "password_changed_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
+      "disabled_at" TEXT,
+      "pending_at" TEXT
+    );
+    CREATE TABLE "auth_role_grants" (
+      "id" TEXT DEFAULT (lower(hex(randomblob(4)) || '-' || hex(randomblob(2)) || '-4' || substr(hex(randomblob(2)), 2) || '-' || substr('89ab', 1 + (random() & 3), 1) || substr(hex(randomblob(2)), 2) || '-' || hex(randomblob(6)))) NOT NULL PRIMARY KEY,
+      "account_id" TEXT NOT NULL REFERENCES "user" ("id") ON DELETE CASCADE,
+      "role_ref" TEXT NOT NULL REFERENCES "role" ("id") ON DELETE CASCADE,
+      "assigned_at" TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) NOT NULL,
+      UNIQUE ("account_id", "role_ref")
+    );
+  `);
+
+  const customDescriptor = descriptorWith(d => {
+    d.session.table = 'auth_sessions';
+    d.session.columns.user = 'account_id';
+    d.session.columns.tokenHash = 'session_token_hash';
+    d.session.columns.revokedAt = 'invalidated_at';
+    d.credential.table = 'auth_credentials';
+    d.credential.columns.user = 'account_id';
+    d.credential.columns.passwordHash = 'pw_hash';
+    d.roleGrant.table = 'auth_role_grants';
+    d.roleGrant.columns.user = 'account_id';
+    d.roleGrant.columns.role = 'role_ref';
+    d.roleGrant.columns.grantedAt = 'assigned_at';
+  });
+
+  const s = sqliteIdentityStore(client, customDescriptor);
+  const alice = await createUser(s, 'alice@example.com', 'Alice');
+  const login = await s.findLogin('ALICE@example.com');
+  expect(login.user.id).toBe(alice.id);
+
+  const sess = await createSession(s, alice, hashOf(42));
+  const foundSess = await s.findSession(hashOf(42));
+  expect(foundSess.session.id).toBe(sess.id);
+  expect(foundSess.session.revokedAt).toBeNull();
+  await s.revokeSession(sess.id, at(5 * 60_000));
+  expect((await s.findSession(hashOf(42))).session.revokedAt).not.toBeNull();
+
+  const role = await s.createRole('admin', ['notes.read']);
+  await s.grantRole(alice.id, role.id, at());
+  expect((await s.userRoles(alice.id)).map(r => r.name)).toEqual(['admin']);
+  await s.revokeRole(alice.id, role.id);
+  expect(await s.userRoles(alice.id)).toEqual([]);
+  db.close();
+});

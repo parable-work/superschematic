@@ -194,6 +194,12 @@ type Service struct {
 	// (D146).
 	DerivedTables []string
 
+	// DerivedModels are the model labels of the Derived config of each of
+	// DerivedTables, by table, each sorted: the labels an environment's
+	// settings map to a provider's models for a deriver of the table
+	// (#651).
+	DerivedModels map[string][]string
+
 	// Searchable reports that a DB service has a @searchable table (D155);
 	// SearchEnvironment that it sets outputs.sql.search.environment, so its
 	// worker copies its index rows into the environment's index; and

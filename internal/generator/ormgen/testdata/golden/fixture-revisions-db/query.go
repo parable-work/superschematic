@@ -521,7 +521,9 @@ const (
 	NoteOrderByVersion           NoteOrderByField = "_version"
 )
 
-// NoteOrderBy specifies ordering for Note queries
+// NoteOrderBy specifies ordering for Note queries.
+// Set Field to order by a column of Note, or set a to-one relation
+// field to order through that relation (#664).
 type NoteOrderBy struct {
 	Field NoteOrderByField
 	Desc  bool
@@ -749,7 +751,9 @@ const (
 	PolicyOrderByVersion           PolicyOrderByField = "_version"
 )
 
-// PolicyOrderBy specifies ordering for Policy queries
+// PolicyOrderBy specifies ordering for Policy queries.
+// Set Field to order by a column of Policy, or set a to-one relation
+// field to order through that relation (#664).
 type PolicyOrderBy struct {
 	Field PolicyOrderByField
 	Desc  bool

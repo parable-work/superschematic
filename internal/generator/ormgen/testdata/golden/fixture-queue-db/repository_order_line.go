@@ -63,19 +63,15 @@ var orderLineSortColumns = map[OrderLineSortField]struct {
 	OrderLineSortByNote:     {`order_line.note`, `page_key.note`, true},
 }
 
-// buildOrderLineOrderByClause builds an ORDER BY clause for OrderLine.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildOrderLineOrderByClause(orderBy []OrderLineOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveOrderLineOrderBy resolves a single OrderLineOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveOrderLineOrderBy(order OrderLineOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -83,14 +79,52 @@ func buildOrderLineOrderByClause(orderBy []OrderLineOrderBy, quotedTable string)
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.Order != nil {
+		nextPath := "order"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `order_id`, `"order"`, `id`, ``)
+		return resolveOrderOrderBy(*order.Order, alias, nextPath, desc, state)
+	}
+	if order.Product != nil {
+		nextPath := "product"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `product_id`, `product`, `id`, ``)
+		return resolveProductOrderBy(*order.Product, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildOrderLineOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for OrderLine (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildOrderLineOrderByPlan(orderBy []OrderLineOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveOrderLineOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildOrderLineOrderByClause builds an ORDER BY clause for OrderLine.
+func buildOrderLineOrderByClause(orderBy []OrderLineOrderBy, quotedTable string) string {
+	_, clause := buildOrderLineOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func orderLineUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -431,8 +465,9 @@ func (r *OrderLineRepository) GetOne(ctx context.Context, id types.IdentityUUID,
 			}
 
 			relMap, err := r.batchOrderByIDs(ctx, []types.IdentityUUID{*tempRelOrder}, &OrderFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.OrderIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch order: %w", err)
@@ -459,8 +494,9 @@ func (r *OrderLineRepository) GetOne(ctx context.Context, id types.IdentityUUID,
 			}
 
 			relMap, err := r.batchProductByIDs(ctx, []types.IdentityUUID{*tempRelProduct}, &ProductFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.ProductIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch product: %w", err)
@@ -637,11 +673,14 @@ func (r *OrderLineRepository) FindOne(ctx context.Context, filter *OrderLineFilt
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildOrderLineOrderByClause(opts.OrderBy, `order_line`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildOrderLineOrderByPlan(opts.OrderBy, `order_line`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"order_line"."id", "order_line"."order_id", "order_line"."product_id", "order_line"."quantity", "order_line"."note"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM order_line%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM order_line%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -758,8 +797,9 @@ func (r *OrderLineRepository) FindOne(ctx context.Context, filter *OrderLineFilt
 			}
 
 			relMap, err := r.batchOrderByIDs(ctx, []types.IdentityUUID{*tempRelOrder}, &OrderFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.OrderIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch order: %w", err)
@@ -786,8 +826,9 @@ func (r *OrderLineRepository) FindOne(ctx context.Context, filter *OrderLineFilt
 			}
 
 			relMap, err := r.batchProductByIDs(ctx, []types.IdentityUUID{*tempRelProduct}, &ProductFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.ProductIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch product: %w", err)
@@ -833,14 +874,14 @@ func (r *OrderLineRepository) FindMany(ctx context.Context, filter *OrderLineFil
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildOrderLineOrderByClause(opts.OrderBy, `order_line`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildOrderLineOrderByPlan(opts.OrderBy, `order_line`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM order_line%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM order_line%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -883,9 +924,47 @@ func (r *OrderLineRepository) findRelated(ctx context.Context, filter *OrderLine
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildOrderLineOrderByClause(opts.OrderBy, `order_line`)
+	orderJoins, orderByClause := buildOrderLineOrderByPlan(opts.OrderBy, `order_line`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM order_line%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM order_line%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *OrderLineRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *OrderLineFilter, opts *OrderLineFindOptions) ([]*types.OrderLine, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for OrderLine must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.OrderLine{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := orderLineFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, OrderLineAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "order_line")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildOrderLineOrderByPlan(opts.OrderBy, `order_line`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `order_line.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM order_line%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -1022,8 +1101,9 @@ func (r *OrderLineRepository) findRows(ctx context.Context, method, query string
 		}
 
 		orderMap, err := r.batchOrderByIDs(ctx, orderIDs, &OrderFindOptions{
-			Fields: childFields,
-			Limit:  len(orderIDs),
+			Fields:         childFields,
+			Limit:          len(orderIDs),
+			IncludeDeleted: fields.OrderIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch order: %w", err)
@@ -1064,8 +1144,9 @@ func (r *OrderLineRepository) findRows(ctx context.Context, method, query string
 		}
 
 		productMap, err := r.batchProductByIDs(ctx, productIDs, &ProductFindOptions{
-			Fields: childFields,
-			Limit:  len(productIDs),
+			Fields:         childFields,
+			Limit:          len(productIDs),
+			IncludeDeleted: fields.ProductIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch product: %w", err)
@@ -1763,7 +1844,7 @@ func (r *OrderLineRepository) UpsertMany(ctx context.Context, inputs []*types.Or
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.OrderLine]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (OrderLineFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.OrderLine], error) {

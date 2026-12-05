@@ -1343,3 +1343,488 @@ describe.skipIf(rulesCore === undefined)('ID-list delta updates on behavior-comp
     }
   });
 });
+
+describe('materialized projection refresh (#664)', () => {
+  test('emits REFRESH MATERIALIZED VIEW and CONCURRENTLY, and refuses non-materialized tables', async () => {
+    const def: OrmDefinition = {
+      clauses: FULL_PG_CLAUSES,
+      defaultLimit: 100,
+      historyActorCTE: '',
+      clearHistoryActor: '',
+      tables: {
+        summary: {
+          name: 'ProductSummary',
+          table: 'product_summary',
+          key: 'id',
+          materialized: true,
+          columns: [
+            { name: 'id', column: 'id', field: 'id', qualified: '"product_summary"."id"', key: true, required: true },
+          ],
+          statements: {
+            columns: '"id"',
+            qualifiedColumns: '"product_summary"."id"',
+            refresh: 'REFRESH MATERIALIZED VIEW "product_summary"',
+            refreshConcurrently: 'REFRESH MATERIALIZED VIEW CONCURRENTLY "product_summary"',
+          } as unknown as TableStatements,
+          uniqueKeys: {},
+        },
+        plain: {
+          name: 'PlainSummary',
+          table: 'plain_summary',
+          key: 'id',
+          columns: [
+            { name: 'id', column: 'id', field: 'id', qualified: '"plain_summary"."id"', key: true, required: true },
+          ],
+          statements: {
+            columns: '"id"',
+            qualifiedColumns: '"plain_summary"."id"',
+          } as unknown as TableStatements,
+          uniqueKeys: {},
+        },
+      },
+    };
+    const queries: string[] = [];
+    const handle = async (config: { text: string }) => {
+      queries.push(config.text);
+      return { rows: [], rowCount: 0 };
+    };
+    const pool = { query: handle, connect: async () => ({ query: handle, release: () => {} }) };
+    const orm = ormOf<{
+      summary: { refresh(options?: { concurrently?: boolean }): Promise<void> };
+      plain: { refresh(options?: { concurrently?: boolean }): Promise<void> };
+    }>(pool as never, def);
+
+    await orm.summary.refresh();
+    await orm.summary.refresh({ concurrently: true });
+    expect(queries).toEqual([
+      'REFRESH MATERIALIZED VIEW "product_summary"',
+      'REFRESH MATERIALIZED VIEW CONCURRENTLY "product_summary"',
+    ]);
+    await expect(orm.plain.refresh()).rejects.toThrow(/not a materialized projection/);
+  });
+});
+
+describe('per-include includeDeleted, orderBy and per-parent limit (#664)', () => {
+  test('applies includeDeleted on to-one/to-many includes, orderBy on to-many, and ROW_NUMBER per-parent limit across multiple parents on SQLite', async () => {
+    const db = openSqlite(':memory:');
+    try {
+      db.exec('CREATE TABLE parent (id TEXT PRIMARY KEY, name TEXT NOT NULL, deleted_at TEXT);');
+      db.exec('CREATE TABLE child (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL, title TEXT NOT NULL, rank INTEGER NOT NULL, deleted_at TEXT);');
+      const sqliteClauses: Clauses = {
+        eq: '%s = ?',
+        gt: '%s > ?',
+        gte: '%s >= ?',
+        lt: '%s < ?',
+        lte: '%s <= ?',
+        ilike: '%s LIKE ?',
+        in: '%s IN (%s)',
+        isNull: '%s IS NULL',
+        isNotNull: '%s IS NOT NULL',
+        search: "%s LIKE ? ESCAPE '\\'",
+        exists: 'EXISTS (%s)',
+        notExists: 'NOT EXISTS (%s)',
+        set: '%s = ?',
+        setNull: '%s = NULL',
+        pageKey: 'page_key.%s',
+        placeholder: '?',
+        default: 'DEFAULT',
+        where: ' WHERE ',
+        and: ' AND ',
+        orderBy: ' ORDER BY ',
+        orderTerm: '%s %s',
+        limit: ' LIMIT %d',
+        offset: ' OFFSET %d',
+        setExcluded: '%s = excluded.%s',
+        excluded: 'excluded.%s',
+        changed: '(%s) IS NOT (%s)',
+        never: '0',
+        null: 'NULL',
+        notIn: '%s NOT IN (%s)',
+        or: ' OR ',
+        group: '(%s)',
+      };
+      const def: OrmDefinition = {
+        dialect: 'sqlite',
+        clauses: sqliteClauses,
+        defaultLimit: 100,
+        historyActorCTE: '',
+        clearHistoryActor: '',
+        tables: {
+          parent: {
+            name: 'Parent',
+            table: '"parent"',
+            key: 'id',
+            softDelete: true,
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: '"parent"."id"', key: true, required: true, filter: ['eq', 'in'] },
+              { name: 'name', column: 'name', field: 'name', qualified: '"parent"."name"', required: true, filter: ['eq'] },
+              { name: 'deletedAt', column: 'deleted_at', field: 'deletedAt', qualified: '"parent"."deleted_at"', audit: 'deletedAt' },
+            ],
+            statements: {
+              columns: '"id", "name", "deleted_at"',
+              qualifiedColumns: '"parent"."id", "parent"."name", "parent"."deleted_at"',
+              selectColumn: '"parent"."%s"',
+              getOne: 'SELECT "id", "name", "deleted_at" FROM "parent" WHERE "id" = ?',
+              getOneFields: 'SELECT %s FROM "parent" WHERE "id" = ?',
+              live: ' AND "parent"."deleted_at" IS NULL',
+              liveWhere: ' WHERE "parent"."deleted_at" IS NULL',
+              liveCondition: '"parent"."deleted_at" IS NULL',
+              findOne: 'SELECT %s FROM "parent"%s%s LIMIT 1',
+              findMany: 'SELECT %s FROM "parent"%s%s%s',
+              count: 'SELECT COUNT(*) FROM "parent"%s',
+            } as unknown as TableStatements,
+            uniqueKeys: {},
+            many: [{ name: 'children', target: 'child', column: 'parentId' }],
+          },
+          child: {
+            name: 'Child',
+            table: '"child"',
+            key: 'id',
+            softDelete: true,
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: '"child"."id"', key: true, required: true, filter: ['eq', 'in'] },
+              { name: 'parentId', column: 'parent_id', field: 'parent', qualified: '"child"."parent_id"', required: true, relation: 'parent', filter: ['eq', 'in'] },
+              { name: 'title', column: 'title', field: 'title', qualified: '"child"."title"', required: true, filter: ['eq'] },
+              { name: 'rank', column: 'rank', field: 'rank', qualified: '"child"."rank"', required: true, filter: ['eq'] },
+              { name: 'deletedAt', column: 'deleted_at', field: 'deletedAt', qualified: '"child"."deleted_at"', audit: 'deletedAt' },
+            ],
+            statements: {
+              columns: '"id", "parent_id", "title", "rank", "deleted_at"',
+              qualifiedColumns: '"child"."id", "child"."parent_id", "child"."title", "child"."rank", "child"."deleted_at"',
+              selectColumn: '"child"."%s"',
+              getOne: 'SELECT "id", "parent_id", "title", "rank", "deleted_at" FROM "child" WHERE "id" = ?',
+              getOneFields: 'SELECT %s FROM "child" WHERE "id" = ?',
+              live: ' AND "child"."deleted_at" IS NULL',
+              liveWhere: ' WHERE "child"."deleted_at" IS NULL',
+              liveCondition: '"child"."deleted_at" IS NULL',
+              findOne: 'SELECT %s FROM "child"%s%s LIMIT 1',
+              findMany: 'SELECT %s FROM "child"%s%s%s',
+              count: 'SELECT COUNT(*) FROM "child"%s',
+            } as unknown as TableStatements,
+            uniqueKeys: {},
+            relations: [{ field: 'parent', column: 'parentId', target: 'parent', probe: '' }],
+          },
+        },
+      };
+      db.exec("INSERT INTO parent (id, name, deleted_at) VALUES ('p1', 'Alpha', NULL), ('p2', 'Beta', NULL), ('p3', 'DeletedParent', '2026-01-01T00:00:00Z');");
+      db.exec("INSERT INTO child (id, parent_id, title, rank, deleted_at) VALUES ('c1', 'p1', 'a-1', 10, NULL), ('c2', 'p1', 'a-2', 30, NULL), ('c3', 'p1', 'a-3', 20, NULL), ('c4', 'p1', 'a-del', 99, '2026-01-01T00:00:00Z'), ('c5', 'p2', 'b-1', 5, NULL), ('c6', 'p2', 'b-2', 25, NULL), ('c7', 'p2', 'b-3', 15, NULL), ('c8', 'p3', 'orphan', 1, NULL);");
+      const orm = sqliteOrm<{
+        parent: {
+          getOne(id: string, opts?: Record<string, unknown>): Promise<Record<string, unknown>>;
+          findMany(filter: null, opts?: Record<string, unknown>): Promise<{ rows: Record<string, unknown>[] }>;
+        };
+        child: {
+          findOne(filter: Record<string, unknown>, opts?: Record<string, unknown>): Promise<Record<string, unknown> | null>;
+        };
+      }>(db, def);
+
+      // 1. Multi-parent one-to-many include with orderBy + limit caps EACH parent to 2 rows (NOT 2 total).
+      const limited = await orm.parent.findMany(null, {
+        orderBy: [{ field: 'name' }],
+        include: {
+          children: {
+            select: ['title'],
+            orderBy: [{ field: 'rank', desc: true }],
+            limit: 2,
+          },
+        },
+        count: false,
+      });
+      expect(limited.rows.map(r => r.name)).toEqual(['Alpha', 'Beta']);
+      expect((limited.rows[0]!.children as Record<string, unknown>[]).map(c => c.title)).toEqual(['a-2', 'a-3']);
+      expect((limited.rows[1]!.children as Record<string, unknown>[]).map(c => c.title)).toEqual(['b-2', 'b-3']);
+
+      // 2. One-to-many includeDeleted includes soft-deleted child row (rank 99 comes first!).
+      const withDelChildren = await orm.parent.getOne('p1', {
+        include: {
+          children: {
+            includeDeleted: true,
+            orderBy: [{ field: 'rank', desc: true }],
+            limit: 2,
+          },
+        },
+      });
+      expect((withDelChildren.children as Record<string, unknown>[]).map(c => c.title)).toEqual(['a-del', 'a-2']);
+
+      // 3. One-to-many limit: 0 returns empty arrays.
+      const zeroLimit = await orm.parent.findMany(null, {
+        include: { children: { limit: 0 } },
+        count: false,
+      });
+      expect(zeroLimit.rows.every(r => (r.children as unknown[]).length === 0)).toBe(true);
+
+      // 4. Negative limit throws.
+      await expect(orm.parent.findMany(null, { include: { children: { limit: -1 } }, count: false })).rejects.toThrow(/non-negative integer/);
+
+      // 5. To-one includeDeleted: default hides soft-deleted parent, includeDeleted: true loads it.
+      const hiddenParent = await orm.child.findOne({ id: { eq: 'c8' } }, { include: { parent: true } });
+      expect(hiddenParent!.parent).toBeNull();
+      const shownParent = await orm.child.findOne({ id: { eq: 'c8' } }, { include: { parent: { includeDeleted: true } } });
+      expect((shownParent!.parent as Record<string, unknown>).name).toBe('DeletedParent');
+
+      // 6. getOne with includeDeleted: true loads soft-deleted row directly.
+      const deletedDirect = await orm.parent.getOne('p3', { includeDeleted: true });
+      expect(deletedDirect.name).toBe('DeletedParent');
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('TypeScript nearest select and include (#664)', () => {
+  test('selects requested columns alongside _distance, hydrates to-one/to-many includes, and strips helper FK/key columns', async () => {
+    const def: OrmDefinition = {
+      clauses: FULL_PG_CLAUSES,
+      defaultLimit: 100,
+      historyActorCTE: '',
+      clearHistoryActor: '',
+      nearest: {
+        defaultK: 10,
+        metrics: { cosine: '%s <=> $%d', l2: '%s <-> $%d', ip: '%s <#> $%d' },
+      },
+      tables: {
+        author: {
+          name: 'Author',
+          table: '"author"',
+          key: 'id',
+          columns: [
+            { name: 'id', column: 'id', field: 'id', qualified: '"author"."id"', key: true, required: true, filter: ['eq', 'in'] },
+            { name: 'name', column: 'name', field: 'name', qualified: '"author"."name"', required: true, filter: ['eq'] },
+          ],
+          statements: {
+            columns: '"id", "name"',
+            qualifiedColumns: '"author"."id", "author"."name"',
+            selectColumn: '"author"."%s"',
+            findMany: 'SELECT %s FROM "author"%s%s%s',
+          } as unknown as TableStatements,
+          uniqueKeys: {},
+        },
+        doc: {
+          name: 'Doc',
+          table: '"doc"',
+          key: 'id',
+          columns: [
+            { name: 'id', column: 'id', field: 'id', qualified: '"doc"."id"', key: true, required: true, filter: ['eq', 'in'] },
+            { name: 'title', column: 'title', field: 'title', qualified: '"doc"."title"', required: true, filter: ['eq'] },
+            { name: 'body', column: 'body', field: 'body', qualified: '"doc"."body"', required: true },
+            { name: 'authorId', column: 'author_id', field: 'author', qualified: '"doc"."author_id"', required: true, relation: 'author', filter: ['eq', 'in'] },
+            { name: 'embedding', column: 'embedding', field: 'embedding', qualified: '"doc"."embedding"', vector: true, dimensions: 3, required: true },
+          ],
+          statements: {
+            columns: '"id", "title", "body", "author_id", "embedding"',
+            qualifiedColumns: '"doc"."id", "doc"."title", "doc"."body", "doc"."author_id", "doc"."embedding"',
+            selectColumn: '"doc"."%s"',
+            nearest: 'SELECT %s, %s AS _distance FROM "doc"%s ORDER BY %s LIMIT %d',
+            findMany: 'SELECT %s FROM "doc"%s%s%s',
+          } as unknown as TableStatements,
+          uniqueKeys: {},
+          relations: [{ field: 'author', column: 'authorId', target: 'author', probe: '' }],
+        },
+      },
+    };
+    const queries: string[] = [];
+    const handle = async (config: { text: string }) => {
+      queries.push(config.text);
+      if (config.text.includes('FROM "doc"')) {
+        return {
+          rows: [
+            { title: 'First', author_id: 'a1', _distance: 0.12 },
+            { title: 'Second', author_id: 'a2', _distance: 0.45 },
+          ],
+          rowCount: 2,
+        };
+      }
+      if (config.text.includes('FROM "author"')) {
+        return {
+          rows: [
+            { id: 'a1', name: 'Ada' },
+            { id: 'a2', name: 'Grace' },
+          ],
+          rowCount: 2,
+        };
+      }
+      return { rows: [], rowCount: 0 };
+    };
+    const pool = { query: handle, connect: async () => ({ query: handle, release: () => {} }) };
+    const orm = ormOf<{
+      doc: {
+        nearest(field: 'embedding', vec: readonly number[], opts?: Record<string, unknown>): Promise<{ row: Record<string, unknown>; distance: number }[]>;
+      };
+    }>(pool as never, def);
+
+    const res = await orm.doc.nearest('embedding', [1, 0, 0], {
+      k: 2,
+      select: ['title'],
+      include: { author: { select: ['name'] } },
+    });
+    // Nearest SQL selected ONLY title and helper author_id (not body, not embedding).
+    expect(queries[0]).toBe('SELECT "doc"."title", "doc"."author_id", "doc"."embedding" <=> $1 AS _distance FROM "doc" ORDER BY "doc"."embedding" <=> $1 LIMIT 2');
+    // Author hydration selected id (helper) and name.
+    expect(queries[1]).toContain('SELECT "author"."id", "author"."name" FROM "author"');
+    // Helper columns (authorId on doc, id on author) are stripped, distances preserved.
+    expect(res).toEqual([
+      { row: { title: 'First', author: { name: 'Ada' } }, distance: 0.12 },
+      { row: { title: 'Second', author: { name: 'Grace' } }, distance: 0.45 },
+    ]);
+  });
+});
+
+describe('sort through to-one relations (#664)', () => {
+  test('joins 1-hop and 2-hop to-one paths with LEFT JOIN deduplication, soft-deleted targets, and qualified liveCondition on SQLite', async () => {
+    const db = openSqlite(':memory:');
+    try {
+      db.exec('CREATE TABLE grp (id TEXT PRIMARY KEY, label TEXT NOT NULL, deleted_at TEXT);');
+      db.exec('CREATE TABLE parent (id TEXT PRIMARY KEY, grp_id TEXT, name TEXT NOT NULL, deleted_at TEXT);');
+      db.exec('CREATE TABLE item (id TEXT PRIMARY KEY, parent_id TEXT, title TEXT NOT NULL, deleted_at TEXT);');
+      db.exec("INSERT INTO grp (id, label, deleted_at) VALUES ('g1', 'Alpha', NULL), ('g2', 'Zulu', NULL);");
+      db.exec("INSERT INTO parent (id, grp_id, name, deleted_at) VALUES ('p1', 'g2', 'Books', NULL), ('p2', 'g1', 'Dining', NULL), ('p3', 'g1', 'AaaDeleted', '2026-01-01T00:00:00Z');");
+      db.exec("INSERT INTO item (id, parent_id, title, deleted_at) VALUES ('i1', 'p2', 'Lunch', NULL), ('i2', 'p1', 'Novel', NULL), ('i3', 'p3', 'Orphan', NULL), ('i4', 'p1', 'Withdrawn', '2026-01-01T00:00:00Z');");
+
+      const sqliteClauses: Clauses = {
+        eq: '%s = ?',
+        gt: '%s > ?',
+        gte: '%s >= ?',
+        lt: '%s < ?',
+        lte: '%s <= ?',
+        ilike: '%s LIKE ?',
+        in: '%s IN (%s)',
+        isNull: '%s IS NULL',
+        isNotNull: '%s IS NOT NULL',
+        search: "%s LIKE ? ESCAPE '\\'",
+        exists: 'EXISTS (%s)',
+        notExists: 'NOT EXISTS (%s)',
+        set: '%s = ?',
+        setNull: '%s = NULL',
+        pageKey: 'page_key.%s',
+        placeholder: '?',
+        default: 'DEFAULT',
+        where: ' WHERE ',
+        and: ' AND ',
+        orderBy: ' ORDER BY ',
+        orderTerm: '%s %s',
+        limit: ' LIMIT %d',
+        offset: ' OFFSET %d',
+        setExcluded: '%s = excluded.%s',
+        excluded: 'excluded.%s',
+        changed: '(%s) IS NOT (%s)',
+        never: '0',
+        null: 'NULL',
+        notIn: '%s NOT IN (%s)',
+        or: ' OR ',
+        group: '(%s)',
+      };
+      const def: OrmDefinition = {
+        dialect: 'sqlite',
+        clauses: sqliteClauses,
+        defaultLimit: 100,
+        historyActorCTE: '',
+        clearHistoryActor: '',
+        tables: {
+          grp: {
+            name: 'Grp',
+            table: '"grp"',
+            key: 'id',
+            softDelete: true,
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: '"grp"."id"', key: true, required: true, filter: ['eq', 'in'] },
+              { name: 'label', column: 'label', field: 'label', qualified: '"grp"."label"', required: true, filter: ['eq'] },
+              { name: 'deletedAt', column: 'deleted_at', field: 'deletedAt', qualified: '"grp"."deleted_at"', audit: 'deletedAt' },
+            ],
+            statements: {
+              columns: '"id", "label", "deleted_at"',
+              qualifiedColumns: '"grp"."id", "grp"."label", "grp"."deleted_at"',
+              selectColumn: '"grp"."%s"',
+              live: ' AND deleted_at IS NULL',
+              liveWhere: ' WHERE deleted_at IS NULL',
+              liveCondition: '"grp"."deleted_at" IS NULL',
+              findOne: 'SELECT %s FROM "grp"%s%s LIMIT 1',
+              findMany: 'SELECT %s FROM "grp"%s%s%s',
+              count: 'SELECT COUNT(*) FROM "grp"%s',
+            } as unknown as TableStatements,
+            uniqueKeys: {},
+          },
+          parent: {
+            name: 'Parent',
+            table: '"parent"',
+            key: 'id',
+            softDelete: true,
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: '"parent"."id"', key: true, required: true, filter: ['eq', 'in'] },
+              { name: 'grpId', column: 'grp_id', field: 'grp', qualified: '"parent"."grp_id"', relation: 'grp', filter: ['eq', 'in'] },
+              { name: 'name', column: 'name', field: 'name', qualified: '"parent"."name"', required: true, filter: ['eq'] },
+              { name: 'deletedAt', column: 'deleted_at', field: 'deletedAt', qualified: '"parent"."deleted_at"', audit: 'deletedAt' },
+            ],
+            statements: {
+              columns: '"id", "grp_id", "name", "deleted_at"',
+              qualifiedColumns: '"parent"."id", "parent"."grp_id", "parent"."name", "parent"."deleted_at"',
+              selectColumn: '"parent"."%s"',
+              live: ' AND deleted_at IS NULL',
+              liveWhere: ' WHERE deleted_at IS NULL',
+              liveCondition: '"parent"."deleted_at" IS NULL',
+              findOne: 'SELECT %s FROM "parent"%s%s LIMIT 1',
+              findMany: 'SELECT %s FROM "parent"%s%s%s',
+              count: 'SELECT COUNT(*) FROM "parent"%s',
+            } as unknown as TableStatements,
+            uniqueKeys: {},
+            relations: [{ field: 'grp', column: 'grpId', target: 'grp', probe: '' }],
+          },
+          item: {
+            name: 'Item',
+            table: '"item"',
+            key: 'id',
+            softDelete: true,
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: '"item"."id"', key: true, required: true, filter: ['eq', 'in'] },
+              { name: 'parentId', column: 'parent_id', field: 'parent', qualified: '"item"."parent_id"', relation: 'parent', filter: ['eq', 'in'] },
+              { name: 'title', column: 'title', field: 'title', qualified: '"item"."title"', required: true, filter: ['eq'] },
+              { name: 'deletedAt', column: 'deleted_at', field: 'deletedAt', qualified: '"item"."deleted_at"', audit: 'deletedAt' },
+            ],
+            statements: {
+              columns: '"id", "parent_id", "title", "deleted_at"',
+              qualifiedColumns: '"item"."id", "item"."parent_id", "item"."title", "item"."deleted_at"',
+              selectColumn: '"item"."%s"',
+              live: ' AND deleted_at IS NULL',
+              liveWhere: ' WHERE deleted_at IS NULL',
+              liveCondition: '"item"."deleted_at" IS NULL',
+              findOne: 'SELECT %s FROM "item"%s%s LIMIT 1',
+              findMany: 'SELECT %s FROM "item"%s%s%s',
+              count: 'SELECT COUNT(*) FROM "item"%s',
+            } as unknown as TableStatements,
+            uniqueKeys: {},
+            relations: [{ field: 'parent', column: 'parentId', target: 'parent', probe: '' }],
+          },
+        },
+      };
+      const orm = sqliteOrm<{
+        item: {
+          findOne(filter: null, opts?: Record<string, unknown>): Promise<Record<string, unknown> | null>;
+          findMany(filter: null, opts?: Record<string, unknown>): Promise<{ rows: Record<string, unknown>[]; total: number }>;
+        };
+      }>(db, def);
+
+      // 1-hop DESC: Dining (p2) > Books (p1) > NULL (p3 soft-deleted). Soft-deleted i4 excluded via qualified liveCondition!
+      const byParentDesc = await orm.item.findMany(null, {
+        orderBy: [{ field: 'parent.name', desc: true }],
+      });
+      expect(byParentDesc.total).toBe(3);
+      expect(byParentDesc.rows.map(r => r.title)).toEqual(['Lunch', 'Novel', 'Orphan']);
+
+      // 2-hop DESC: Zulu (p1 -> Novel) > Alpha (p2 -> Lunch) > NULL (p3 -> Orphan).
+      const byGrpDesc = await orm.item.findMany(null, {
+        orderBy: [{ field: 'parent.grp.label', desc: true }],
+      });
+      expect(byGrpDesc.rows.map(r => r.title)).toEqual(['Novel', 'Lunch', 'Orphan']);
+
+      // findOne with 2-hop sort uses qualified columns + qualified liveCondition (no ambiguous deleted_at/id).
+      const top = await orm.item.findOne(null, {
+        orderBy: [{ field: 'parent.grp.label', desc: true }],
+      });
+      expect(top!.title).toBe('Novel');
+
+      // Invalid relation path rejects cleanly.
+      await expect(orm.item.findMany(null, { orderBy: [{ field: 'bogus.name' }] })).rejects.toThrow(/has no to-one relation/);
+    } finally {
+      db.close();
+    }
+  });
+});

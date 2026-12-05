@@ -3,6 +3,7 @@ package gcp
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 
@@ -341,8 +342,10 @@ func wakesEnv(v values, d ir.ResolvedDeployable) map[string]any {
 // scaling to the deriver's instances: one, or none when the environment
 // turns it off, which leaves its fields stale. Its concurrency, how many
 // answers it runs at a time, reaches the entrypoint as
-// ir.WorkerConcurrencyVariable, as a worker's does. A worker pool's CPU is
-// always allocated, which a loop that waits for commits needs.
+// ir.WorkerConcurrencyVariable, as a worker's does, and its models and its
+// cost cap as ir.DeriverModelsVariable and ir.DeriverDailyCostCapVariable
+// (#651). A worker pool's CPU is always allocated, which a loop that waits
+// for commits needs.
 func lowerDeriver(ctx registry.PlatformContext) (registry.Lowered, error) {
 	d := ctx.Deployable
 	v := valuesOf(ctx.Environment)
@@ -356,7 +359,13 @@ func lowerDeriver(ctx registry.PlatformContext) (registry.Lowered, error) {
 	}
 	container := w.container
 	envs, _ := container["envs"].([]any)
-	container["envs"] = append(envs, map[string]any{"name": ir.WorkerConcurrencyVariable, "value": strconv.Itoa(run.Concurrency)})
+	envs = append(envs, map[string]any{"name": ir.WorkerConcurrencyVariable, "value": strconv.Itoa(run.Concurrency)})
+	// Its models and its cost cap, which the deriver loop reads (#651).
+	variables := run.Variables()
+	for _, name := range slices.Sorted(maps.Keys(variables)) {
+		envs = append(envs, map[string]any{"name": name, "value": variables[name]})
+	}
+	container["envs"] = envs
 	template := w.template
 	template["containers"] = w.containers()
 	out.Resources = append(out.Resources, &ir.Resource{ID: d.Name + ".worker-pool", Type: TypeWorkerPool, Properties: w.labeled(map[string]any{

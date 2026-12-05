@@ -74,19 +74,15 @@ var noteSortColumns = map[NoteSortField]struct {
 	NoteSortByEffectiveAgents: {`note.effective_agents`, `page_key.effective_agents`, false},
 }
 
-// buildNoteOrderByClause builds an ORDER BY clause for Note.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildNoteOrderByClause(orderBy []NoteOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveNoteOrderBy resolves a single NoteOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveNoteOrderBy(order NoteOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -94,14 +90,36 @@ func buildNoteOrderByClause(orderBy []NoteOrderBy, quotedTable string) string {
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	return "", false
+}
 
+// buildNoteOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for Note (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildNoteOrderByPlan(orderBy []NoteOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveNoteOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildNoteOrderByClause builds an ORDER BY clause for Note.
+func buildNoteOrderByClause(orderBy []NoteOrderBy, quotedTable string) string {
+	_, clause := buildNoteOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func noteUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -587,11 +605,14 @@ func (r *NoteRepository) FindOne(ctx context.Context, filter *NoteFilter, opts *
 	var args []interface{}
 	whereClause := r.accessWhere(ctx, filter, &args, 0, false)
 
-	// Build ORDER BY clause
-	orderByClause := buildNoteOrderByClause(opts.OrderBy, `note`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildNoteOrderByPlan(opts.OrderBy, `note`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"note"."id", "note"."title", "note"."owner", "note"."created_at", "note"."audience", "note"."audience_named", "note"."agent_access", "note"."effective_audience", "note"."effective_agents"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM note%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM note%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -730,14 +751,14 @@ func (r *NoteRepository) FindMany(ctx context.Context, filter *NoteFilter, opts 
 	var args []interface{}
 	whereClause := r.accessWhere(ctx, filter, &args, 0, false)
 
-	// Build ORDER BY clause
-	orderByClause := buildNoteOrderByClause(opts.OrderBy, `note`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildNoteOrderByPlan(opts.OrderBy, `note`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM note%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM note%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -780,9 +801,47 @@ func (r *NoteRepository) findRelated(ctx context.Context, filter *NoteFilter, op
 	}
 	var args []interface{}
 	whereClause := r.accessWhere(ctx, filter, &args, 0, false)
-	orderByClause := buildNoteOrderByClause(opts.OrderBy, `note`)
+	orderJoins, orderByClause := buildNoteOrderByPlan(opts.OrderBy, `note`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM note%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM note%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *NoteRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *NoteFilter, opts *NoteFindOptions) ([]*types.Note, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for Note must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.Note{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := noteFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, NoteAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "note")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := r.accessWhere(ctx, filter, &args, 0, false)
+	orderJoins, orderByClause := buildNoteOrderByPlan(opts.OrderBy, `note`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `note.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM note%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -1686,7 +1745,7 @@ func (r *NoteRepository) UpsertMany(ctx context.Context, inputs []*types.Note, o
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Note]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (NoteFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Note], error) {
