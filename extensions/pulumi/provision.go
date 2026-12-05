@@ -17,6 +17,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/events"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optdestroy"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optpreview"
+	"github.com/pulumi/pulumi/sdk/v3/go/auto/optrefresh"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optup"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/apitype"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource/plugin"
@@ -125,6 +126,9 @@ func (p *Provisioner) Apply(ctx context.Context, req registry.ProvisionRequest, 
 	if err := r.checkParent(ctx); err != nil {
 		return err
 	}
+	if err := p.refreshExpiring(ctx, r, req.Environment, step); err != nil {
+		return err
+	}
 	opts := []optup.Option{optup.Color("never")}
 	if p.Progress != nil {
 		opts = append(opts, optup.ProgressStreams(p.Progress))
@@ -150,6 +154,64 @@ func (p *Provisioner) Apply(ctx context.Context, req registry.ProvisionRequest, 
 	}
 	if _, err := r.stack.Up(ctx, opts...); err != nil {
 		return fmt.Errorf("pulumi: up %s, step %s: %w", r.name, stepName(step), err)
+	}
+	return nil
+}
+
+// refreshExpiring refreshes the nodes of a step that expire
+// (ir.Resource.Expires) and that the stack already holds, before the step's
+// `up`: the `time` provider's Rotating node notices that its rotation time
+// has passed only when it reads the node, and then drops it from the
+// state, so the `up` recreates it, and the key nodes it replaces with it
+// (docs/stack-model.md, section 9.2). A step with no such node refreshes
+// nothing.
+func (p *Provisioner) refreshExpiring(ctx context.Context, r *run, env *ir.ResolvedEnvironment, step ir.DeployStep) error {
+	expires := map[string]bool{}
+	if env != nil && env.Resources != nil {
+		for _, res := range env.Resources.Resources {
+			if res.Expires && !res.Inherited {
+				expires[res.ID] = true
+			}
+		}
+	}
+	var ids []string
+	for _, id := range step.Resources {
+		if expires[id] {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	exported, err := r.stack.Export(ctx)
+	if err != nil {
+		return fmt.Errorf("pulumi: read the state of %s: %w", r.name, err)
+	}
+	var state struct {
+		Resources []struct {
+			URN string `json:"urn"`
+		} `json:"resources"`
+	}
+	if len(exported.Deployment) > 0 {
+		if err := json.Unmarshal(exported.Deployment, &state); err != nil {
+			return fmt.Errorf("pulumi: read the state of %s: %w", r.name, err)
+		}
+	}
+	var targets []string
+	for _, res := range state.Resources {
+		if slices.Contains(ids, urnName(res.URN)) {
+			targets = append(targets, res.URN)
+		}
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+	opts := []optrefresh.Option{optrefresh.Color("never"), optrefresh.Target(targets)}
+	if p.Progress != nil {
+		opts = append(opts, optrefresh.ProgressStreams(p.Progress))
+	}
+	if _, err := r.stack.Refresh(ctx, opts...); err != nil {
+		return fmt.Errorf("pulumi: refresh the rotating nodes of %s, step %s: %w", r.name, stepName(step), err)
 	}
 	return nil
 }
@@ -402,7 +464,7 @@ func (p *Provisioner) open(ctx context.Context, req registry.ProvisionRequest, c
 	if r.name, err = StackName(env.Environment, env.Parameters, req.Parameters); err != nil {
 		return r, fmt.Errorf("pulumi: %w", err)
 	}
-	if r.prog, err = newProgram(env, p.ProviderVersions); err != nil {
+	if r.prog, err = newProgram(env, p.ProviderVersions, p.PluginDownloadURLs); err != nil {
 		return r, err
 	}
 	if err := p.checkProgram(env, req.Dir); err != nil {
@@ -514,7 +576,7 @@ func (p *Provisioner) checkProgram(env *ir.ResolvedEnvironment, dir string) erro
 	if dir == "" {
 		return fmt.Errorf("pulumi: the request names no program directory")
 	}
-	want, err := renderProgram(env, p.ProviderVersions)
+	want, err := renderProgram(env, p.ProviderVersions, p.PluginDownloadURLs)
 	if err != nil {
 		return err
 	}

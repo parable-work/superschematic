@@ -173,16 +173,31 @@ func bindingsOf(t *testing.T, version *ir.Resource) map[string]string {
 //   - the storefront's Worker depends on the pricing Worker, so a destroy
 //     removes the caller first, and the waves roll the pricing API out
 //     before the storefront.
+//
+// callsSlots is the storefront's credential's two key slots, each its key
+// node's private key and its Rotating node's rotation time.
+const callsSlots = `"slots":{` +
+	`"a":{"key":{"$output":{"resource":"shop-storefront.calls.shop-pricing.key.a","name":"privateKeyPemPkcs8"}},"rotates":{"$output":{"resource":"shop-storefront.calls.shop-pricing.key.a.rotation","name":"rotationRfc3339"}}},` +
+	`"b":{"key":{"$output":{"resource":"shop-storefront.calls.shop-pricing.key.b","name":"privateKeyPemPkcs8"}},"rotates":{"$output":{"resource":"shop-storefront.calls.shop-pricing.key.b.rotation","name":"rotationRfc3339"}}}}`
+
 func TestWorkersCallWorkers(t *testing.T) {
 	reg := assemble(t)
 	env := resolveCalls(t, reg, "Staging")
-	key := node(t, env, "shop-storefront.calls.shop-pricing.key")
-	if key.Type != stack.GenericKeyType || key.Phase != ir.PhaseInfrastructure || key.Properties["algorithm"] != "ED25519" {
-		t.Errorf("the edge's key is %s in %s with %v", key.Type, key.Phase, key.Properties)
+	// The edge's two rotating key slots (section 9.2), each a key its
+	// Rotating node replaces.
+	for _, slot := range []string{"a", "b"} {
+		id := "shop-storefront.calls.shop-pricing.key." + slot
+		key := node(t, env, id)
+		if key.Type != stack.GenericKeyType || key.Phase != ir.PhaseInfrastructure || key.Properties["algorithm"] != "ED25519" ||
+			key.ReplacedBy == nil || key.ReplacedBy.Resource != id+".rotation" {
+			t.Errorf("the edge's key %s is %s in %s with %v", slot, key.Type, key.Phase, key.Properties)
+		}
+		if rotation := node(t, env, id+".rotation"); rotation.Type != stack.GenericRotationType || !rotation.Expires {
+			t.Errorf("the edge's rotation %s is %s", slot, rotation.Type)
+		}
 	}
 	want := `{"binding":{"name":"SHOP_PRICING_SERVICE","worker":{"$output":{"resource":"shop-pricing.worker","name":"name"}}},` +
-		`"credential":{"audience":"shop-pricing","issuer":"shop-storefront",` +
-		`"key":{"$output":{"resource":"shop-storefront.calls.shop-pricing.key","name":"privateKeyPemPkcs8"}},"source":"signed-token"},` +
+		`"credential":{"audience":"shop-pricing","issuer":"shop-storefront",` + callsSlots + `,"source":"signed-token"},` +
 		`"url":"https://calls-stack-staging-shop-pricing"}`
 	if got := derivedValue(t, env, "shop-storefront", "SHOP_PRICING_SERVICE"); got != want {
 		t.Errorf("the storefront's endpoint is\n%s, want\n%s", got, want)
@@ -190,14 +205,16 @@ func TestWorkersCallWorkers(t *testing.T) {
 
 	bindings := bindingsOf(t, node(t, env, "shop-storefront.version"))
 	for name, want := range map[string]string{
-		"SHOP_PRICING_SERVICE":                     `{"name":"SHOP_PRICING_SERVICE","service":{"$output":{"resource":"shop-pricing.worker","name":"name"}},"type":"service"}`,
-		"SHOP_PRICING_SERVICE_URL":                 `{"name":"SHOP_PRICING_SERVICE_URL","text":"https://calls-stack-staging-shop-pricing","type":"plain_text"}`,
-		"SHOP_PRICING_SERVICE_BINDING_NAME":        `{"name":"SHOP_PRICING_SERVICE_BINDING_NAME","text":"SHOP_PRICING_SERVICE","type":"plain_text"}`,
-		"SHOP_PRICING_SERVICE_BINDING_WORKER":      `{"name":"SHOP_PRICING_SERVICE_BINDING_WORKER","text":{"$output":{"resource":"shop-pricing.worker","name":"name"}},"type":"plain_text"}`,
-		"SHOP_PRICING_SERVICE_CREDENTIAL_SOURCE":   `{"name":"SHOP_PRICING_SERVICE_CREDENTIAL_SOURCE","text":"signed-token","type":"plain_text"}`,
-		"SHOP_PRICING_SERVICE_CREDENTIAL_AUDIENCE": `{"name":"SHOP_PRICING_SERVICE_CREDENTIAL_AUDIENCE","text":"shop-pricing","type":"plain_text"}`,
-		"SHOP_PRICING_SERVICE_CREDENTIAL_ISSUER":   `{"name":"SHOP_PRICING_SERVICE_CREDENTIAL_ISSUER","text":"shop-storefront","type":"plain_text"}`,
-		"SHOP_PRICING_SERVICE_CREDENTIAL_KEY":      `{"name":"SHOP_PRICING_SERVICE_CREDENTIAL_KEY","text":{"$output":{"resource":"shop-storefront.calls.shop-pricing.key","name":"privateKeyPemPkcs8"}},"type":"secret_text"}`,
+		"SHOP_PRICING_SERVICE":                            `{"name":"SHOP_PRICING_SERVICE","service":{"$output":{"resource":"shop-pricing.worker","name":"name"}},"type":"service"}`,
+		"SHOP_PRICING_SERVICE_URL":                        `{"name":"SHOP_PRICING_SERVICE_URL","text":"https://calls-stack-staging-shop-pricing","type":"plain_text"}`,
+		"SHOP_PRICING_SERVICE_BINDING_NAME":               `{"name":"SHOP_PRICING_SERVICE_BINDING_NAME","text":"SHOP_PRICING_SERVICE","type":"plain_text"}`,
+		"SHOP_PRICING_SERVICE_BINDING_WORKER":             `{"name":"SHOP_PRICING_SERVICE_BINDING_WORKER","text":{"$output":{"resource":"shop-pricing.worker","name":"name"}},"type":"plain_text"}`,
+		"SHOP_PRICING_SERVICE_CREDENTIAL_SOURCE":          `{"name":"SHOP_PRICING_SERVICE_CREDENTIAL_SOURCE","text":"signed-token","type":"plain_text"}`,
+		"SHOP_PRICING_SERVICE_CREDENTIAL_AUDIENCE":        `{"name":"SHOP_PRICING_SERVICE_CREDENTIAL_AUDIENCE","text":"shop-pricing","type":"plain_text"}`,
+		"SHOP_PRICING_SERVICE_CREDENTIAL_ISSUER":          `{"name":"SHOP_PRICING_SERVICE_CREDENTIAL_ISSUER","text":"shop-storefront","type":"plain_text"}`,
+		"SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY":     `{"name":"SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY","text":{"$output":{"resource":"shop-storefront.calls.shop-pricing.key.a","name":"privateKeyPemPkcs8"}},"type":"secret_text"}`,
+		"SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_ROTATES": `{"name":"SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_ROTATES","text":{"$output":{"resource":"shop-storefront.calls.shop-pricing.key.a.rotation","name":"rotationRfc3339"}},"type":"plain_text"}`,
+		"SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY":     `{"name":"SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY","text":{"$output":{"resource":"shop-storefront.calls.shop-pricing.key.b","name":"privateKeyPemPkcs8"}},"type":"secret_text"}`,
 	} {
 		if bindings[name] != want {
 			t.Errorf("the storefront's binding %s is\n%s, want\n%s", name, bindings[name], want)
@@ -211,8 +228,9 @@ func TestWorkersCallWorkers(t *testing.T) {
 		"SHOP_PRICING_CALLERS_ISSUERS_0_ISSUER":               text(`"shop-storefront"`),
 		"SHOP_PRICING_CALLERS_ISSUERS_0_AUDIENCE":             text(`"shop-pricing"`),
 		"SHOP_PRICING_CALLERS_ISSUERS_0_ALGORITHMS":           text(`"EdDSA"`),
-		"SHOP_PRICING_CALLERS_ISSUERS_0_KEYS":                 text(`"1"`),
-		"SHOP_PRICING_CALLERS_ISSUERS_0_KEYS_0_PEM":           text(`{"$output":{"resource":"shop-storefront.calls.shop-pricing.key","name":"publicKeyPem"}}`),
+		"SHOP_PRICING_CALLERS_ISSUERS_0_KEYS":                 text(`"2"`),
+		"SHOP_PRICING_CALLERS_ISSUERS_0_KEYS_0_PEM":           text(`{"$output":{"resource":"shop-storefront.calls.shop-pricing.key.a","name":"publicKeyPem"}}`),
+		"SHOP_PRICING_CALLERS_ISSUERS_0_KEYS_1_PEM":           text(`{"$output":{"resource":"shop-storefront.calls.shop-pricing.key.b","name":"publicKeyPem"}}`),
 		"SHOP_PRICING_CALLERS_ISSUERS_0_MAX_LIFETIME_SECONDS": text(`"300"`),
 		"SHOP_PRICING_CALLERS_ISSUERS_0_CALLERS":              text(`"1"`),
 		"SHOP_PRICING_CALLERS_ISSUERS_0_CALLERS_0_SUBJECT":    text(`"shop-storefront"`),
@@ -223,8 +241,8 @@ func TestWorkersCallWorkers(t *testing.T) {
 			t.Errorf("the pricing API's binding %s is %s, want it to end %s", name, callers[name], want)
 		}
 	}
-	if len(callers) != 11 {
-		t.Errorf("the pricing API has %d bindings, want its callers field's 11", len(callers))
+	if len(callers) != 12 {
+		t.Errorf("the pricing API has %d bindings, want its callers field's 12", len(callers))
 	}
 
 	pricing := env.Deployable("shop-pricing")
@@ -240,7 +258,7 @@ func TestWorkersCallWorkers(t *testing.T) {
 	if deps := node(t, env, "shop-storefront.worker").DependsOn; !slices.Contains(deps, "shop-pricing.worker") {
 		t.Errorf("the storefront's Worker depends on %v, not on the pricing Worker", deps)
 	}
-	if deps := node(t, env, "shop-storefront.version").DependsOn; !slices.Contains(deps, "shop-pricing.worker") || !slices.Contains(deps, "shop-storefront.calls.shop-pricing.key") {
+	if deps := node(t, env, "shop-storefront.version").DependsOn; !slices.Contains(deps, "shop-pricing.worker") || !slices.Contains(deps, "shop-storefront.calls.shop-pricing.key.a") || !slices.Contains(deps, "shop-storefront.calls.shop-pricing.key.b") {
 		t.Errorf("the storefront's version depends on %v", deps)
 	}
 	if deps := node(t, env, "shop-pricing.worker").DependsOn; len(deps) != 0 {
@@ -251,7 +269,7 @@ func TestWorkersCallWorkers(t *testing.T) {
 	for _, step := range env.DeployOrder {
 		switch step.Step {
 		case ir.StepInfrastructure:
-			for _, id := range []string{"shop-pricing.worker", "shop-storefront.worker", "shop-storefront.calls.shop-pricing.key"} {
+			for _, id := range []string{"shop-pricing.worker", "shop-storefront.worker", "shop-storefront.calls.shop-pricing.key.a", "shop-storefront.calls.shop-pricing.key.b.rotation"} {
 				if !slices.Contains(step.Resources, id) {
 					t.Errorf("infrastructure does not apply %s: %v", id, step.Resources)
 				}
@@ -273,8 +291,7 @@ func TestWorkersCallWorkers(t *testing.T) {
 func TestWorkersCallUnderAParameter(t *testing.T) {
 	env := resolveCalls(t, assemble(t), "Preview")
 	want := `{"binding":{"name":"SHOP_PRICING_SERVICE","worker":{"$output":{"resource":"shop-pricing.worker","name":"name"}}},` +
-		`"credential":{"audience":"shop-pricing","issuer":"shop-storefront",` +
-		`"key":{"$output":{"resource":"shop-storefront.calls.shop-pricing.key","name":"privateKeyPemPkcs8"}},"source":"signed-token"},` +
+		`"credential":{"audience":"shop-pricing","issuer":"shop-storefront",` + callsSlots + `,"source":"signed-token"},` +
 		`"url":{"$concat":["https://calls-stack-preview-shop-pricing-pr",{"$parameter":"pr"}]}}`
 	if got := derivedValue(t, env, "shop-storefront", "SHOP_PRICING_SERVICE"); got != want {
 		t.Errorf("the member's endpoint is\n%s, want\n%s", got, want)

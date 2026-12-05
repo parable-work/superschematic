@@ -43,10 +43,10 @@ func TestORMUUIDInChangesOnlyUUIDSets(t *testing.T) {
 	}
 	array := queryOf(uuidInArray)
 	for _, want := range []string{
-		"`book.id = ANY($%d::uuid[])`, paramNum))\n\t\t\t*args = append(*args, uuidListArgs(f.Id.In))",
-		"`(book.id = ANY($%d::uuid[])) IS NOT TRUE`, paramNum))\n\t\t\t*args = append(*args, uuidListArgs(f.Id.NotIn))",
-		"`book.shelf_id = ANY($%d::uuid[])`, paramNum))\n\t\t\t*args = append(*args, uuidListArgs(f.ShelfID.In))",
-		"`(book.shelf_id = ANY($%d::uuid[])) IS NOT TRUE`, paramNum))\n\t\t\t*args = append(*args, uuidListArgs(f.ShelfID.NotIn))",
+		"conditions = appendFilterArg(conditions, args, &paramNum, `book.id = ANY($%d::uuid[])`, uuidListArgs(f.Id.In))",
+		"conditions = appendFilterArg(conditions, args, &paramNum, `(book.id = ANY($%d::uuid[])) IS NOT TRUE`, uuidListArgs(f.Id.NotIn))",
+		"conditions = appendFilterArg(conditions, args, &paramNum, `book.shelf_id = ANY($%d::uuid[])`, uuidListArgs(f.ShelfID.In))",
+		"conditions = appendFilterArg(conditions, args, &paramNum, `(book.shelf_id = ANY($%d::uuid[])) IS NOT TRUE`, uuidListArgs(f.ShelfID.NotIn))",
 		"func uuidListArgs(",
 	} {
 		if !strings.Contains(array, want) {
@@ -56,7 +56,7 @@ func TestORMUUIDInChangesOnlyUUIDSets(t *testing.T) {
 	if strings.Contains(array, "for i, id := range f.Id.In") || strings.Contains(array, "for i, id := range f.ShelfID.NotIn") {
 		t.Error(`go.orm_uuid_in = "array" still binds a UUID set's ids one by one`)
 	}
-	if !strings.Contains(array, "for i, value := range f.Title.In") {
+	if !strings.Contains(array, "conditions = appendFilterIn(conditions, args, &paramNum, `book.title IN (%s)`, f.Title.In)") {
 		t.Error(`go.orm_uuid_in = "array" changes a string filter's In`)
 	}
 }

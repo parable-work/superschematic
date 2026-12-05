@@ -109,6 +109,22 @@
       "type": "string",
       "description": "Derived: a member of DEPS_TS_PRICING_SERVICE, the service endpoint of deps-ts-pricing, which the platform sets."
     },
+    "DEPS_TS_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY": {
+      "type": "string",
+      "description": "Derived: a member of DEPS_TS_PRICING_SERVICE, the service endpoint of deps-ts-pricing, which the platform sets."
+    },
+    "DEPS_TS_PRICING_SERVICE_CREDENTIAL_SLOTS_A_ROTATES": {
+      "type": "string",
+      "description": "Derived: a member of DEPS_TS_PRICING_SERVICE, the service endpoint of deps-ts-pricing, which the platform sets."
+    },
+    "DEPS_TS_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY": {
+      "type": "string",
+      "description": "Derived: a member of DEPS_TS_PRICING_SERVICE, the service endpoint of deps-ts-pricing, which the platform sets."
+    },
+    "DEPS_TS_PRICING_SERVICE_CREDENTIAL_SLOTS_B_ROTATES": {
+      "type": "string",
+      "description": "Derived: a member of DEPS_TS_PRICING_SERVICE, the service endpoint of deps-ts-pricing, which the platform sets."
+    },
     "DEPS_TS_PRICING_SERVICE_CREDENTIAL_SOURCE": {
       "type": "string",
       "description": "Derived: a member of DEPS_TS_PRICING_SERVICE, the service endpoint of deps-ts-pricing, which the platform sets."
@@ -277,6 +293,10 @@
           "DEPS_TS_PRICING_SERVICE_CREDENTIAL_TOKEN_FILE",
           "DEPS_TS_PRICING_SERVICE_CREDENTIAL_ISSUER",
           "DEPS_TS_PRICING_SERVICE_CREDENTIAL_KEY",
+          "DEPS_TS_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
+          "DEPS_TS_PRICING_SERVICE_CREDENTIAL_SLOTS_A_ROTATES",
+          "DEPS_TS_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+          "DEPS_TS_PRICING_SERVICE_CREDENTIAL_SLOTS_B_ROTATES",
           "DEPS_TS_PRICING_SERVICE_CREDENTIAL_HEADERS"
         ]
       },

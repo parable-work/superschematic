@@ -65,6 +65,10 @@
         },
         "name": {
           "type": "string"
+        },
+        "readiness": {
+          "default": "",
+          "type": "string"
         }
       },
       "required": [

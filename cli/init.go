@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 )
 
 // `init` writes a schemas root (D71): the naming file, the base tsconfig,
@@ -28,6 +29,8 @@ type initFlags struct {
 	goModuleRoot   string
 	npmScope       string
 	superschematic string
+	template       string
+	language       string
 }
 
 func newInitCmd(a *app) *cobra.Command {
@@ -46,7 +49,22 @@ func newInitCmd(a *app) *cobra.Command {
                        sources and <npm_scope>/* to the services
   .gitignore           the output root's contents, but for the lockfiles
                        of its Bun and Cargo workspaces (D51)
-  services/            empty: superschematic new service adds each service
+  services/            empty by default, or populated by --template
+
+With --template, init also writes a starter set of wired services under
+services/ (#648):
+
+  empty       the bare schemas root and an empty services/ (default)
+  api-db      a DB service and an API service with @tableOperation CRUD
+  api-auth    a DB service with the core user/session/role model and an
+              API service with authDb, sign-in routes and @auth operations
+  api-worker  a DB service with a @queue() message and an API service
+              with a @worker draining it
+  full-stack  a DB service with sign-in, an API service and a Site wired
+              to call it
+
+With a scenario template, --language picks the API server's language
+(go, typescript or rust; default go).
 
 Nothing of superschematic is published yet, so the schema files compile
 against a checkout: --superschematic names it, and without the flag init
@@ -62,7 +80,9 @@ Without a directory, init writes ./schemas.
 
 Examples:
   superschematic init --superschematic ~/src/superschematic
-  superschematic init ./schemas --go-module-root example.com/acme --npm-scope @acme`,
+  superschematic init ./schemas --go-module-root example.com/acme --npm-scope @acme
+  superschematic init --template api-auth --superschematic ~/src/superschematic
+  superschematic init --template full-stack --language typescript --superschematic ~/src/superschematic`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			root := defaultSchemasRoot
@@ -75,6 +95,8 @@ Examples:
 	cmd.Flags().StringVar(&flags.goModuleRoot, "go-module-root", "", "the prefix of every generated Go module path, such as example.com/acme (default example.com/<project>)")
 	cmd.Flags().StringVar(&flags.npmScope, "npm-scope", "", "the npm scope of the generated packages and of the services' own, such as @acme (default @<project>)")
 	cmd.Flags().StringVar(&flags.superschematic, "superschematic", "", "the superschematic checkout the schema files and the generated packages build against (default: the checkout that holds the schemas root)")
+	cmd.Flags().StringVar(&flags.template, "template", "", "starter scenario template to write under services/: "+strings.Join(initTemplateNames(), ", ")+" (default empty)")
+	cmd.Flags().StringVar(&flags.language, "language", "", "the API server's language for scenario templates: go, typescript or rust (default go)")
 	return cmd
 }
 
@@ -94,7 +116,15 @@ type initValues struct {
 }
 
 func runInit(cmd *cobra.Command, flags *initFlags, schemasRoot string) error {
-	schemasRoot, err := filepath.Abs(schemasRoot)
+	tmpl, err := parseInitTemplate(flags.template)
+	if err != nil {
+		return err
+	}
+	apiLanguage, err := initTemplateLanguage(tmpl, flags.language, cmd.Flags().Changed("language"))
+	if err != nil {
+		return err
+	}
+	schemasRoot, err = filepath.Abs(schemasRoot)
 	if err != nil {
 		return err
 	}
@@ -134,7 +164,37 @@ func runInit(cmd *cobra.Command, flags *initFlags, schemasRoot string) error {
 		initTSConfigBase: base,
 		initIgnoreFile:   []byte(initIgnoreRules),
 	}
-	if err := os.MkdirAll(filepath.Join(schemasRoot, initServicesDir), 0o755); err != nil {
+
+	names := naming.Default()
+	names.GoModuleRoot = values.goModuleRoot
+	names.NpmScope = values.npmScope
+	services := initTemplateServices(tmpl, apiLanguage, names, schemasRoot)
+	servicesRoot := filepath.Join(schemasRoot, initServicesDir)
+	for _, svc := range services {
+		svcDir := filepath.Join(servicesRoot, svc.Name)
+		for _, f := range svc.Files {
+			path := filepath.Join(svcDir, filepath.FromSlash(f.Path))
+			if _, err := os.Lstat(path); err == nil {
+				exist = append(exist, displayPath(path))
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		for _, other := range []string{schemaconfig.FormJSON.FileName(), schemaconfig.FormYAML.FileName()} {
+			path := filepath.Join(svcDir, other)
+			if _, err := os.Lstat(path); err == nil {
+				exist = append(exist, displayPath(path))
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	if len(exist) > 0 {
+		return fmt.Errorf("init writes no file that exists, and %s %s; move %s aside or write the schemas root elsewhere",
+			joinNames(exist), pluralVerb(len(exist), "exists", "exist"), pluralVerb(len(exist), "it", "them"))
+	}
+
+	if err := os.MkdirAll(servicesRoot, 0o755); err != nil {
 		return err
 	}
 	for _, name := range files {
@@ -143,21 +203,49 @@ func runInit(cmd *cobra.Command, flags *initFlags, schemasRoot string) error {
 			return err
 		}
 	}
+	for _, svc := range services {
+		svcDir := filepath.Join(servicesRoot, svc.Name)
+		for _, f := range svc.Files {
+			path := filepath.Join(svcDir, filepath.FromSlash(f.Path))
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				return err
+			}
+			if err := writeNewFile(path, f.Content); err != nil {
+				return err
+			}
+		}
+	}
 
 	out := cmd.OutOrStdout()
 	var b strings.Builder
-	fmt.Fprintf(&b, "Wrote the schemas root %s:\n", displayPath(schemasRoot))
-	for _, name := range append(files, initServicesDir+"/") {
-		fmt.Fprintf(&b, "  %s\n", name)
+	if len(services) == 0 {
+		fmt.Fprintf(&b, "Wrote the schemas root %s:\n", displayPath(schemasRoot))
+		for _, name := range append(files, initServicesDir+"/") {
+			fmt.Fprintf(&b, "  %s\n", name)
+		}
+	} else {
+		fmt.Fprintf(&b, "Wrote the schemas root %s (template %s):\n", displayPath(schemasRoot), tmpl)
+		for _, name := range files {
+			fmt.Fprintf(&b, "  %s\n", name)
+		}
+		for _, svc := range services {
+			fmt.Fprintf(&b, "  %s/%s/\n", initServicesDir, svc.Name)
+		}
 	}
 	fmt.Fprintf(&b, "\nGo modules under %s, npm packages under %s; the schema files compile against %s.\n",
 		values.goModuleRoot, values.npmScope, displayPath(values.checkout))
-	rootFlag := ""
-	if filepath.Clean(schemasRoot) != filepath.Clean(absOrEmpty(defaultSchemasRoot)) && filepath.Clean(schemasRoot) != filepath.Clean(absOrEmpty(".")) {
-		rootFlag = " --root " + displayPath(schemasRoot)
+	if len(services) == 0 {
+		rootFlag := ""
+		if filepath.Clean(schemasRoot) != filepath.Clean(absOrEmpty(defaultSchemasRoot)) && filepath.Clean(schemasRoot) != filepath.Clean(absOrEmpty(".")) {
+			rootFlag = " --root " + displayPath(schemasRoot)
+		}
+		b.WriteString("\nNext, add a service:\n")
+		fmt.Fprintf(&b, "  superschematic new service <name> --kind DB|API|General|Bucket|Site|MemoryStore|Tasks%s\n", rootFlag)
+	} else {
+		b.WriteString("\nNext:\n")
+		fmt.Fprintf(&b, "  superschematic check %s\n", displayPath(servicesRoot))
+		fmt.Fprintf(&b, "  superschematic build-all %s\n", displayPath(servicesRoot))
 	}
-	b.WriteString("\nNext, add a service:\n")
-	fmt.Fprintf(&b, "  superschematic new service <name> --kind DB|API|General|Bucket|Site|MemoryStore|Tasks%s\n", rootFlag)
 	_, _ = io.WriteString(out, b.String())
 	return nil
 }

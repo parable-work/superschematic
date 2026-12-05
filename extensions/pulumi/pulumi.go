@@ -45,6 +45,14 @@ type Extension struct {
 	// plugin.
 	ProviderVersions map[string]string
 
+	// PluginDownloadURLs names where the pulumi CLI downloads the plugin
+	// of a provider package the Pulumi plugin server does not serve, keyed
+	// as ProviderVersions is: the `time` provider of the service-auth
+	// keys' rotation is released from pulumiverse
+	// (`github://api.github.com/pulumiverse`). Render writes it as the
+	// `pluginDownloadURL` option of every node of that package.
+	PluginDownloadURLs map[string]string
+
 	// Env is added to the environment the pulumi CLI runs in, over the
 	// process's own: PULUMI_CONFIG_PASSPHRASE for the passphrase secrets
 	// provider in tests, or credentials.
@@ -70,15 +78,16 @@ func (e Extension) Register(r *registry.Registry) error {
 
 // Provisioner returns the provisioner Register adds.
 func (e Extension) Provisioner() *Provisioner {
-	return &Provisioner{ProviderVersions: e.ProviderVersions, Env: e.Env, Progress: e.Progress}
+	return &Provisioner{ProviderVersions: e.ProviderVersions, PluginDownloadURLs: e.PluginDownloadURLs, Env: e.Env, Progress: e.Progress}
 }
 
 // Provisioner renders resource graphs as Pulumi YAML programs and applies
 // them with the pulumi CLI. Its fields are Extension's.
 type Provisioner struct {
-	ProviderVersions map[string]string
-	Env              map[string]string
-	Progress         io.Writer
+	ProviderVersions   map[string]string
+	PluginDownloadURLs map[string]string
+	Env                map[string]string
+	Progress           io.Writer
 
 	mu  sync.Mutex
 	cmd auto.PulumiCommand

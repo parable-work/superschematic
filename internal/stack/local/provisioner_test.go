@@ -1240,9 +1240,12 @@ func TestPlan(t *testing.T) {
 		"create shop-db.database.shop-db",
 		"migrate shop-db.database.shop-db",
 		"create shop-media.bucket",
-		"create Orders.calls.shop-api.key",
-		"create shop-orders-fulfil-orders.calls.shop-api.key",
-		"create shop-orders-ship-orders.calls.shop-api.key",
+		"create Orders.calls.shop-api.key.a",
+		"create Orders.calls.shop-api.key.b",
+		"create shop-orders-fulfil-orders.calls.shop-api.key.a",
+		"create shop-orders-fulfil-orders.calls.shop-api.key.b",
+		"create shop-orders-ship-orders.calls.shop-api.key.a",
+		"create shop-orders-ship-orders.calls.shop-api.key.b",
 		"start shop-api.process",
 		"start Orders.process",
 		"start shop-orders-fulfil-orders.process",
@@ -1473,49 +1476,76 @@ func checkServiceCredential(t *testing.T, f *fixture, api, orders []string) {
 			t.Errorf("Orders %s = %q, want %q", name, got, want)
 		}
 	}
-	var private local.JWK
-	if err := json.Unmarshal([]byte(envValue(orders, "SHOP_API_SERVICE_CREDENTIAL_KEY")), &private); err != nil {
-		t.Fatalf("Orders' key: %v", err)
+	// The edge has two key slots (section 9.2): Orders holds both private
+	// keys, each with the time its slot rotates, a's a period from now and
+	// b's first half a period, and signs with a's, the younger; shop-api
+	// accepts both public keys.
+	if envValue(orders, "SHOP_API_SERVICE_CREDENTIAL_KEY") != "" {
+		t.Error("Orders got one key beside its key slots")
 	}
-	if private.D == "" || private.Kid != local.Thumbprint(private.X) {
-		t.Errorf("Orders' key = %+v, want a private JWK whose kid is its thumbprint", private)
-	}
-	for _, kv := range api {
-		if strings.Contains(kv, private.X) {
-			t.Errorf("shop-api got %s", kv)
-		}
-	}
-	stateDir, _ := strings.CutPrefix(f.req.Backend.URL, "file://")
-	info, err := os.Stat(filepath.Join(stateDir, local.KeysDir, "Orders.calls.shop-api.key.jwk"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Errorf("key file mode = %v, want one readable by its owner alone", info.Mode().Perm())
-	}
-
 	outputs, err := f.prov.Outputs(context.Background(), f.req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var public local.JWK
-	if err := json.Unmarshal([]byte(fmt.Sprint(outputs["Orders.calls.shop-api.key"]["publicJwk"])), &public); err != nil {
-		t.Fatalf("publicJwk output: %v", err)
+	stateDir, _ := strings.CutPrefix(f.req.Backend.URL, "file://")
+	var privates []local.JWK
+	rotates := map[string]time.Time{}
+	for _, slot := range []string{"A", "B"} {
+		id := "Orders.calls.shop-api.key." + strings.ToLower(slot)
+		var private local.JWK
+		if err := json.Unmarshal([]byte(envValue(orders, "SHOP_API_SERVICE_CREDENTIAL_SLOTS_"+slot+"_KEY")), &private); err != nil {
+			t.Fatalf("Orders' key %s: %v", slot, err)
+		}
+		if private.D == "" || private.Kid != local.Thumbprint(private.X) {
+			t.Errorf("Orders' key %s = %+v, want a private JWK whose kid is its thumbprint", slot, private)
+		}
+		privates = append(privates, private)
+		at, err := time.Parse(time.RFC3339, envValue(orders, "SHOP_API_SERVICE_CREDENTIAL_SLOTS_"+slot+"_ROTATES"))
+		if err != nil {
+			t.Fatalf("Orders' key %s rotates: %v", slot, err)
+		}
+		rotates[slot] = at
+		if got := fmt.Sprint(outputs[id]["rotates"]); got != local.FormatRotates(at) {
+			t.Errorf("%s's rotates output = %s, want %s", id, got, local.FormatRotates(at))
+		}
+		for _, kv := range api {
+			if strings.Contains(kv, private.D) {
+				t.Errorf("shop-api got %s", kv)
+			}
+		}
+		info, err := os.Stat(filepath.Join(stateDir, local.KeysDir, id+".jwk"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("key file mode = %v, want one readable by its owner alone", info.Mode().Perm())
+		}
+
+		var public local.JWK
+		if err := json.Unmarshal([]byte(fmt.Sprint(outputs[id]["publicJwk"])), &public); err != nil {
+			t.Fatalf("publicJwk output: %v", err)
+		}
+		if public.D != "" || public.X != private.X || public.Kid != private.Kid {
+			t.Fatalf("publicJwk output = %+v, want the public half of Orders' key %s", public, slot)
+		}
+		seed, err := base64.RawURLEncoding.DecodeString(private.D)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x, err := base64.RawURLEncoding.DecodeString(public.X)
+		if err != nil {
+			t.Fatal(err)
+		}
+		message := []byte("header.claims")
+		if !ed25519.Verify(x, message, ed25519.Sign(ed25519.NewKeyFromSeed(seed), message)) {
+			t.Errorf("the public key does not verify what Orders' private key %s signs", slot)
+		}
 	}
-	if public.D != "" || public.X != private.X || public.Kid != private.Kid {
-		t.Fatalf("publicJwk output = %+v, want the public half of Orders' key", public)
+	if privates[0].X == privates[1].X {
+		t.Error("the two key slots hold one key")
 	}
-	seed, err := base64.RawURLEncoding.DecodeString(private.D)
-	if err != nil {
-		t.Fatal(err)
-	}
-	x, err := base64.RawURLEncoding.DecodeString(public.X)
-	if err != nil {
-		t.Fatal(err)
-	}
-	message := []byte("header.claims")
-	if !ed25519.Verify(x, message, ed25519.Sign(ed25519.NewKeyFromSeed(seed), message)) {
-		t.Error("the public key does not verify what Orders' private key signs")
+	if got := rotates["A"].Sub(rotates["B"]); got != 90*24*time.Hour {
+		t.Errorf("a rotates %v after b, want 90 days: the slots rotate half a period apart", got)
 	}
 
 	program, err := os.ReadFile(filepath.Join(f.req.Dir, local.ProgramFile))
@@ -1527,8 +1557,10 @@ func checkServiceCredential(t *testing.T, f *fixture, api, orders []string) {
 		t.Fatal(err)
 	}
 	for name, data := range map[string][]byte{local.ProgramFile: program, "environment.json": environment} {
-		if bytes.Contains(data, []byte(private.D)) {
-			t.Errorf("%s holds the private key", name)
+		for _, private := range privates {
+			if bytes.Contains(data, []byte(private.D)) {
+				t.Errorf("%s holds a private key", name)
+			}
 		}
 	}
 }

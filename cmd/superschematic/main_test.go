@@ -62,6 +62,13 @@ func TestEveryTargetApplies(t *testing.T) {
 		t.Errorf("pulumi pins the %s provider at %q; the generic connector's key node is pulumi-%s %s (D63)",
 			stack.GenericKeyPackage, got, stack.GenericKeyPackage, stack.GenericKeyProviderVersion)
 	}
+	if got := p.ProviderVersions[stack.GenericRotationPackage]; got != stack.GenericRotationProviderVersion {
+		t.Errorf("pulumi pins the %s provider at %q; the key slots' Rotating nodes are pulumi-%s %s",
+			stack.GenericRotationPackage, got, stack.GenericRotationPackage, stack.GenericRotationProviderVersion)
+	}
+	if got := p.PluginDownloadURLs[stack.GenericRotationPackage]; got != stack.GenericRotationPluginDownloadURL {
+		t.Errorf("pulumi downloads the %s plugin from %q, want %s", stack.GenericRotationPackage, got, stack.GenericRotationPluginDownloadURL)
+	}
 }
 
 // TestPulumiSDKMatchesCLIPin keeps the Pulumi Go SDK this binary links at

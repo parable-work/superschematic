@@ -509,6 +509,18 @@ const SOURCE_READS: Readonly<Record<ServiceCredentialSource, readonly Credential
   'signed-token': ['AUDIENCE', 'ISSUER', 'KEY'],
 };
 
+/**
+ * The variables of a signed-token credential's two rotating key slots
+ * (docs/stack-model.md, section 9.2), under its field_CREDENTIAL_ prefix, in
+ * the order they are read.
+ */
+const SLOT_MEMBERS = ['SLOTS_A_KEY', 'SLOTS_A_ROTATES', 'SLOTS_B_KEY', 'SLOTS_B_ROTATES'] as const;
+
+type SlotMember = (typeof SLOT_MEMBERS)[number];
+
+/** A key slot's rotation time: RFC 3339 in UTC and whole seconds, which compares as a string. */
+const ROTATES_PATTERN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$/;
+
 function isSource(value: string): value is ServiceCredentialSource {
   return (CREDENTIAL_SOURCES as readonly string[]).includes(value);
 }
@@ -521,6 +533,14 @@ function isSource(value: string): value is ServiceCredentialSource {
  * variables, for a credential member set without a source, for an unknown
  * source, for a member the source reads that is unset or one it does not
  * read that is set, and for headers that lack Service-Authorization.
+ *
+ * A signed-token credential reads one key, field_CREDENTIAL_KEY, or an
+ * edge's two rotating key slots (docs/stack-model.md, section 9.2), each a
+ * key and the time it rotates: field_CREDENTIAL_SLOTS_A_KEY,
+ * field_CREDENTIAL_SLOTS_A_ROTATES, and the same for B. The credential's
+ * key is then the younger slot's key, the slot that rotates later, a's on a
+ * tie. A time is RFC 3339 in UTC and whole seconds, 2027-06-03T12:00:00Z, as
+ * the time provider's Rotating node writes it, so two compare as strings.
  */
 export function loadService(field: string, env: StackEnv = processEnv()): Service {
   const url = getenv(env, `${field}_URL`);
@@ -534,10 +554,13 @@ export function loadService(field: string, env: StackEnv = processEnv()): Servic
   const prefix = `${field}_CREDENTIAL_`;
   const members = Object.fromEntries(CREDENTIAL_MEMBERS.map(name => [name, getenv(env, prefix + name)])) as Record<CredentialMember, string>;
   const headers = getenv(env, `${prefix}HEADERS`);
+  const slots = Object.fromEntries(SLOT_MEMBERS.map(name => [name, getenv(env, prefix + name)])) as Record<SlotMember, string>;
+  const slotted = SLOT_MEMBERS.some(name => slots[name] !== '');
   const source = getenv(env, `${prefix}SOURCE`);
   if (source === '') {
-    for (const name of CREDENTIAL_MEMBERS) {
-      if (members[name] !== '') {
+    for (const name of [...CREDENTIAL_MEMBERS, ...SLOT_MEMBERS]) {
+      const value = name in members ? members[name as CredentialMember] : slots[name as SlotMember];
+      if (value !== '') {
         throw new StackConfigError([`environment variable ${prefix}${name} is set and ${prefix}SOURCE is not`]);
       }
     }
@@ -552,14 +575,31 @@ export function loadService(field: string, env: StackEnv = processEnv()): Servic
     ]);
   }
   const problems: string[] = [];
-  const reads = SOURCE_READS[source];
+  const reads = source === 'signed-token' && slotted ? SOURCE_READS[source].filter(name => name !== 'KEY') : SOURCE_READS[source];
   for (const name of CREDENTIAL_MEMBERS) {
     const needed = reads.includes(name);
-    if (needed && members[name] === '') {
+    if (name === 'KEY' && slotted && members[name] !== '' && source === 'signed-token') {
+      problems.push(`environment variable ${prefix}KEY is set beside ${prefix}SLOTS_; a signed-token credential reads one key or two slots`);
+    } else if (needed && members[name] === '') {
       problems.push(`required environment variable ${prefix}${name} is not set: a ${source} credential reads it`);
     } else if (!needed && members[name] !== '') {
       problems.push(`environment variable ${prefix}${name} is set, which a ${source} credential does not read`);
     }
+  }
+  let key = members.KEY;
+  if (slotted) {
+    for (const name of SLOT_MEMBERS) {
+      const value = slots[name];
+      if (source !== 'signed-token') {
+        if (value !== '') problems.push(`environment variable ${prefix}${name} is set, which a ${source} credential does not read`);
+      } else if (value === '') {
+        problems.push(`required environment variable ${prefix}${name} is not set: a signed-token credential with slots reads it`);
+      } else if (name.endsWith('_ROTATES') && !ROTATES_PATTERN.test(value)) {
+        problems.push(`environment variable ${prefix}${name} is ${quote(value)}; want an RFC 3339 time in UTC and whole seconds, such as 2027-06-03T12:00:00Z`);
+      }
+    }
+    // The younger slot rotates later; on a tie, a's.
+    key = slots.SLOTS_B_ROTATES > slots.SLOTS_A_ROTATES ? slots.SLOTS_B_KEY : slots.SLOTS_A_KEY;
   }
   let headerNames: string[] | undefined;
   if (headers !== '') {
@@ -589,7 +629,7 @@ export function loadService(field: string, env: StackEnv = processEnv()): Servic
       credential = { source, tokenFile: members.TOKEN_FILE, ...carried };
       break;
     case 'signed-token':
-      credential = { source, audience: members.AUDIENCE, issuer: members.ISSUER, key: members.KEY, ...carried };
+      credential = { source, audience: members.AUDIENCE, issuer: members.ISSUER, key, ...carried };
       break;
   }
   return { url, ...binding, credential };

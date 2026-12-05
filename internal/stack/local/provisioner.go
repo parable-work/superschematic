@@ -386,9 +386,14 @@ func (p *Provisioner) Plan(ctx context.Context, req registry.ProvisionRequest) (
 		if err != nil {
 			return nil, fmt.Errorf("local: environment %s has key pairs, but %w", req.Environment.Environment, err)
 		}
+		now := p.clock().Now()
 		for _, k := range prog.KeyPairs {
-			if _, err := readKey(dir, k.ID); err != nil {
+			action, err := keyAction(dir, k, now)
+			switch {
+			case err != nil, action == keyCreated:
 				changes = append(changes, registry.PlannedChange{Resource: k.ID, Action: "create"})
+			case action == keyRotated:
+				changes = append(changes, registry.PlannedChange{Resource: k.ID, Action: "replace"})
 			}
 		}
 	}
@@ -488,13 +493,17 @@ func (p *Provisioner) Apply(ctx context.Context, req registry.ProvisionRequest, 
 		if err != nil {
 			return fmt.Errorf("local: environment %s has key pairs to keep, but %w", req.Environment.Environment, err)
 		}
+		now := p.clock().Now()
 		for _, k := range keyPairs {
-			_, created, err := ensureKey(dir, k.ID, nil)
+			_, rotates, action, err := ensureKey(dir, k, now, nil)
 			if err != nil {
 				return err
 			}
-			if created {
-				p.printf("create key pair %s: %s signs its calls to %s with it", k.ID, k.Caller, k.Callee)
+			switch action {
+			case keyCreated:
+				p.printf("create key pair %s: %s signs its calls to %s with it while it is the younger slot; it rotates at %s", k.ID, k.Caller, k.Callee, FormatRotates(rotates))
+			case keyRotated:
+				p.printf("rotate key pair %s: its rotation time passed; the new key rotates at %s", k.ID, FormatRotates(rotates))
 			}
 		}
 	}
@@ -642,12 +651,12 @@ func (p *Provisioner) Outputs(_ context.Context, req registry.ProvisionRequest) 
 	if dir, err := stateDirOf(req.Backend); err == nil {
 		prog.sqliteOutputs(dir, out)
 		for _, k := range prog.KeyPairs {
-			if key, err := readKey(dir, k.ID); err == nil {
+			if key, rotates, err := readSlot(dir, k.ID); err == nil {
 				public, err := json.Marshal(key.Public())
 				if err != nil {
 					return nil, err
 				}
-				out[k.ID] = map[string]any{"kid": key.Kid, "publicJwk": string(public)}
+				out[k.ID] = map[string]any{"kid": key.Kid, "publicJwk": string(public), "rotates": FormatRotates(rotates)}
 			}
 		}
 	}
@@ -1488,7 +1497,7 @@ func (p *Provisioner) runOutputs(req registry.ProvisionRequest, prog *Program) (
 		return nil, err
 	}
 	for _, id := range slices.Sorted(maps.Keys(keys)) {
-		key := keys[id]
+		key := keys[id].key
 		private, err := json.Marshal(key)
 		if err != nil {
 			return nil, err
@@ -1497,7 +1506,7 @@ func (p *Provisioner) runOutputs(req registry.ProvisionRequest, prog *Program) (
 		if err != nil {
 			return nil, err
 		}
-		outputs[id] = map[string]any{"kid": key.Kid, "publicJwk": string(public), "privateJwk": string(private)}
+		outputs[id] = map[string]any{"kid": key.Kid, "publicJwk": string(public), "privateJwk": string(private), "rotates": FormatRotates(keys[id].rotates)}
 	}
 	return outputs, nil
 }
@@ -1643,9 +1652,16 @@ func (p *Provisioner) stop(rs *runningServer) error {
 	return nil
 }
 
+// slotKey is a key slot's key pair and when it rotates.
+type slotKey struct {
+	key     JWK
+	rotates time.Time
+}
+
 // keysFor reads every key pair of the environment from its state
-// directory, where applying its infrastructure generated them.
-func (p *Provisioner) keysFor(req registry.ProvisionRequest, prog *Program) (map[string]JWK, error) {
+// directory, where applying its infrastructure generated them, with the
+// time each rotates.
+func (p *Provisioner) keysFor(req registry.ProvisionRequest, prog *Program) (map[string]slotKey, error) {
 	if len(prog.KeyPairs) == 0 {
 		return nil, nil
 	}
@@ -1653,16 +1669,16 @@ func (p *Provisioner) keysFor(req registry.ProvisionRequest, prog *Program) (map
 	if err != nil {
 		return nil, fmt.Errorf("local: environment %s has key pairs, but %w", req.Environment.Environment, err)
 	}
-	keys := map[string]JWK{}
+	keys := map[string]slotKey{}
 	for _, k := range prog.KeyPairs {
-		key, err := readKey(dir, k.ID)
+		key, rotates, err := readSlot(dir, k.ID)
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("local: no key pair %s in %s; apply the environment's infrastructure first", k.ID, filepath.Join(dir, KeysDir))
 		}
 		if err != nil {
 			return nil, err
 		}
-		keys[k.ID] = key
+		keys[k.ID] = slotKey{key: key, rotates: rotates}
 	}
 	return keys, nil
 }

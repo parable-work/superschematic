@@ -33,7 +33,7 @@ func appDecorator() DecoratorSpec {
 	}
 }
 
-// appOf reads @app({ extensions }) on td.
+// appOf reads @app({ extensions, readiness }) on td.
 func appOf(td *ir.TypeDef, args []any) (*ir.App, error) {
 	if len(td.Fields) > 0 {
 		return nil, fmt.Errorf("@app class %s has fields; an app's program is the project's own crate, so its class holds none", td.Name)
@@ -42,7 +42,7 @@ func appOf(td *ir.TypeDef, args []any) (*ir.App, error) {
 		return nil, fmt.Errorf("@app class %s extends or implements another class; an app's class declares the app and nothing else", td.Name)
 	}
 	if len(args) > 1 {
-		return nil, fmt.Errorf("@app takes one options object: { extensions }")
+		return nil, fmt.Errorf("@app takes one options object: { extensions, readiness }")
 	}
 	app := &ir.App{Name: td.Name, Comment: td.Comment}
 	if len(args) == 0 || args[0] == nil {
@@ -50,7 +50,7 @@ func appOf(td *ir.TypeDef, args []any) (*ir.App, error) {
 	}
 	obj, ok := args[0].(map[string]any)
 	if !ok {
-		return nil, ArgErrorf(0, "@app takes an options object: { extensions }")
+		return nil, ArgErrorf(0, "@app takes an options object: { extensions, readiness }")
 	}
 	for _, key := range slices.Sorted(maps.Keys(obj)) {
 		value := obj[key]
@@ -67,8 +67,14 @@ func appOf(td *ir.TypeDef, args []any) (*ir.App, error) {
 				}
 				app.Extensions = append(app.Extensions, name)
 			}
+		case "readiness":
+			path, ok := value.(string)
+			if !ok {
+				return nil, ArgErrorf(0, "@app readiness is the path the app's program answers with 200 once it is ready, as a string (\"/readyz\")")
+			}
+			app.Readiness = path
 		default:
-			return nil, ArgErrorf(0, "@app has no option %q; it takes extensions", key)
+			return nil, ArgErrorf(0, "@app has no option %q; it takes extensions and readiness", key)
 		}
 	}
 	if err := CheckApp(app); err != nil {
@@ -77,8 +83,9 @@ func appOf(td *ir.TypeDef, args []any) (*ir.App, error) {
 	return app, nil
 }
 
-// CheckApp checks an app's declaration in every form: a name, and each
-// extension named once, by a name an extension may take. Whether the
+// CheckApp checks an app's declaration in every form: a name, each
+// extension named once, by a name an extension may take, and the
+// readiness path, when it declares one (checkReadinessPath). Whether the
 // binary links each extension is checked only where the app is built
 // (stack.CheckAppExtensions).
 func CheckApp(app *ir.App) error {
@@ -96,6 +103,33 @@ func CheckApp(app *ir.App) error {
 			return fmt.Errorf("names extension %s twice", ext)
 		}
 		seen[ext] = true
+	}
+	if app.Readiness != "" {
+		if err := checkReadinessPath(app.Readiness); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkReadinessPath checks an app's readiness path (#654): an absolute
+// path, which stack dev appends to the app's URL and Cloud Run's startup
+// probe asks as it is, so it holds no query, no fragment, no space and no
+// control character.
+func checkReadinessPath(path string) error {
+	if !strings.HasPrefix(path, "/") {
+		return fmt.Errorf("its readiness %q is not a path; it starts with /, as \"/readyz\" does", path)
+	}
+	if strings.HasPrefix(path, "//") {
+		return fmt.Errorf("its readiness %q starts with //, which a URL reads as a host; it is a path on the app's own address", path)
+	}
+	for _, r := range path {
+		switch {
+		case r == '?' || r == '#':
+			return fmt.Errorf("its readiness %q holds %q; it is a path, with no query and no fragment", path, r)
+		case r <= ' ' || r == 0x7f:
+			return fmt.Errorf("its readiness %q holds a space or a control character", path)
+		}
 	}
 	return nil
 }
