@@ -463,6 +463,27 @@ func TestTheGoTaggedUnionDecodeKey(t *testing.T) {
 	}
 }
 
+// TestTheGoORMUpsertsKey: go.orm_upserts is "on" unless the file sets
+// "off", and refuses any other value.
+func TestTheGoORMUpsertsKey(t *testing.T) {
+	for file, want := range map[string]string{
+		"npm_scope = \"@x\"\n":          GoORMUpsertsOn,
+		"[go]\norm_upserts = \"on\"\n":  GoORMUpsertsOn,
+		"[go]\norm_upserts = \"off\"\n": GoORMUpsertsOff,
+	} {
+		n, err := Parse([]byte(file), "test")
+		if err != nil {
+			t.Fatalf("%q: %v", file, err)
+		}
+		if n.Go.ORMUpserts != want || n.Go.OmitsUpserts() != (want == GoORMUpsertsOff) {
+			t.Errorf("%q: orm_upserts = %q, OmitsUpserts() %t; want %q", file, n.Go.ORMUpserts, n.Go.OmitsUpserts(), want)
+		}
+	}
+	if _, err := Parse([]byte("[go]\norm_upserts = \"no\"\n"), "test"); err == nil || !strings.Contains(err.Error(), `go.orm_upserts is "no": use "on" or "off"`) {
+		t.Errorf("orm_upserts = \"no\": err = %v", err)
+	}
+}
+
 // TestTheGoListNullAndUUIDInKeys: go.list_null_elements is "refuse" and
 // go.orm_uuid_in "placeholders" unless the file sets "zero" or "array", and
 // each refuses any other value.

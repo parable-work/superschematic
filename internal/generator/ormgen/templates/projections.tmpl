@@ -641,6 +641,9 @@ func (r *{{ .Name }}) read(ctx context.Context, query string, args []interface{}
 
 {{- define "projectionCondition" }}
 {{- if eq .Op "in" }}
+{{- if .ValueIsElement }}
+		conditions = appendFilterIn(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Field }}.{{ .Member }})
+{{- else }}
 		if len({{ .Field }}.{{ .Member }}) > 0 {
 			placeholders := make([]string, len({{ .Field }}.{{ .Member }}))
 			for i, {{ .Loop }} := range {{ .Field }}.{{ .Member }} {
@@ -650,34 +653,22 @@ func (r *{{ .Name }}) read(ctx context.Context, query string, args []interface{}
 			}
 			conditions = append(conditions, fmt.Sprintf({{ goRawString .SQL }}, strings.Join(placeholders, ", ")))
 		}
+{{- end }}
 {{- else if eq .Op "uuidArray" }}
 		if len({{ .Field }}.{{ .Member }}) > 0 {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf({{ goRawString .SQL }}, paramNum))
-			*args = append(*args, {{ .Value }})
+			conditions = appendFilterArg(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Value }})
 		}
 {{- else if eq .Op "between" }}
 		if {{ .Field }}.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf({{ goRawString .SQL }}, paramNum))
-			*args = append(*args, {{ .Field }}.Between.{{ .Min }})
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf({{ goRawString .SQL2 }}, paramNum))
-			*args = append(*args, {{ .Field }}.Between.{{ .Max }})
+			conditions = appendFilterBetween(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ goRawString .SQL2 }}, {{ .Field }}.Between.{{ .Min }}, {{ .Field }}.Between.{{ .Max }})
 		}
 {{- else if eq .Op "isNull" }}
-		if {{ .Field }}.IsNull != nil {
-			if *{{ .Field }}.IsNull {
-				conditions = append(conditions, {{ goRawString .SQL }})
-			} else {
-				conditions = append(conditions, {{ goRawString .SQL2 }})
-			}
-		}
+		conditions = appendFilterNull(conditions, {{ .Field }}.IsNull, {{ goRawString .SQL }}, {{ goRawString .SQL2 }})
+{{- else if .ValueIsDeref }}
+		conditions = appendFilterValue(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Field }}.{{ .Member }})
 {{- else }}
 		if {{ .Field }}.{{ .Member }} != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf({{ goRawString .SQL }}, paramNum))
-			*args = append(*args, {{ .Value }})
+			conditions = appendFilterArg(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Value }})
 		}
 {{- end }}
 {{- end }}

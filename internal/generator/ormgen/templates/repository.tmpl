@@ -37,6 +37,19 @@ import (
 	runtimeconformance "{{ .HTTPRuntimeGoModule }}/conformance"
 {{- end }}
 )
+{{- if and .OmitUpserts (or .NeedsTime .NeedsReflect) }}
+
+// The upserts go.orm_upserts = "off" leaves out may have been the only use
+// of these imports.
+var (
+{{- if .NeedsTime }}
+	_ time.Time
+{{- end }}
+{{- if .NeedsReflect }}
+	_ = reflect.TypeOf
+{{- end }}
+)
+{{- end }}
 {{- if .BehaviorsWithoutJSON }}
 
 // The behaviors' core writes this table, which has no use, deadline,
@@ -3922,6 +3935,7 @@ func (r *{{ .Name }}) QueryRows(ctx context.Context, query string, args ...any) 
 }
 {{- if not .Released }}
 
+{{- if not .OmitUpserts }}
 {{- if .HasBehaviors }}
 {{- if not .NoUpsert }}
 {{ template "behaviorUpsertOne" . }}
@@ -5461,6 +5475,7 @@ func (r *{{ .Name }}) resealMany(ctx context.Context, matched []*UpsertResult[*t
 	}
 	return nil
 }
+{{- end }}
 {{- end }}
 {{- end }}
 {{- if .HasBehaviors }}

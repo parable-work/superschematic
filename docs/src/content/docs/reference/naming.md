@@ -1392,6 +1392,30 @@ keeps, and an empty or nil list adds no condition under either value.
 Every other filter, and a repository on SQLite, binds as before. Any other
 value fails the load.
 
+### `go.orm_upserts`
+
+Default: `on`
+
+Whether the Go ORM's repositories have upserts. `on` gives each table's
+repository, its interface and its no-op repository `UpsertOne`,
+`UpsertOneResult` and `UpsertMany`, as the TypeScript and Rust
+repositories have.
+
+`off` leaves the three out of every table, on Postgres and on SQLite,
+with the code only they run. An upsert is a large share of a repository's
+code, so a big schema's ORM package compiles in markedly less time. A
+project whose Go code calls no upsert, such as one whose code another
+compiler's output shaped, sets it:
+
+```toml
+[go]
+orm_upserts = "off"
+```
+
+Every other method, `CreateOne`, `CreateMany` and the updates among them,
+is the same under either value. Code that calls an upsert fails to compile
+under `off`. Any other value fails the load.
+
 ### `go.enum_text_methods`
 
 Default: `off`

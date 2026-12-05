@@ -579,6 +579,12 @@ type Repository struct {
 	DeadlineQueue string
 	NoUpsert      bool
 
+	// OmitUpserts leaves the table's upserts out under go.orm_upserts =
+	// "off": UpsertOne, UpsertOneResult and UpsertMany and the code only
+	// they run. It sets NoUpsert too, which leaves them out of the
+	// interface and the no-op repository.
+	OmitUpserts bool
+
 	// Deadline is how RunDeadline reads a message of DeadlineQueue; nil
 	// for a table without one.
 	Deadline *DeadlineMessage
@@ -911,6 +917,18 @@ type FilterCondition struct {
 	Value    string
 	Loop     string
 	Min, Max string
+}
+
+// ValueIsDeref reports whether the condition binds the operation's member
+// as it is, *f.X.Member, which appendFilterValue binds when it is set.
+func (c FilterCondition) ValueIsDeref() bool {
+	return c.Value == "*"+c.Field+"."+c.Member
+}
+
+// ValueIsElement reports whether an In's condition binds each element as it
+// is, which appendFilterIn binds.
+func (c FilterCondition) ValueIsElement() bool {
+	return c.Op == sqlutil.FilterIn && c.Loop != "" && c.Value == c.Loop
 }
 
 // FilterConditions are the conditions of the field's filter, in the order
@@ -1533,6 +1551,9 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		}
 		repo.OwnSelection = opts.Naming.Go.ReadsOwnByDefault()
 		repo.FindWithTotal = opts.Naming.Go.CountsOnlyWithTotal()
+		if opts.Naming.Go.OmitsUpserts() {
+			repo.NoUpsert, repo.OmitUpserts = true, true
+		}
 		repo.ConformanceTrace = opts.ConformanceTrace
 		repo.HasAudience = typeDef.Audience != nil
 		if opts.ConformanceTrace && len(typeDef.StateMachines) > 0 {

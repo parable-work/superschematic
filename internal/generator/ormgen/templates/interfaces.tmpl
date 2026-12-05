@@ -504,6 +504,8 @@ func (r *NoOp{{ .Name }}) CreateMany(_ context.Context, inputs []*types.{{ .Type
 	return inputs, nil
 }
 
+{{- if not .NoUpsert }}
+
 func (r *NoOp{{ .Name }}) UpsertOne(_ context.Context, input *types.{{ .TypeName }}, _ {{ .TypeName }}UniqueKey, _ *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
 	return input, nil
 }
@@ -519,6 +521,7 @@ func (r *NoOp{{ .Name }}) UpsertMany(_ context.Context, inputs []*types.{{ .Type
 	}
 	return results, nil
 }
+{{- end }}
 {{- end }}
 
 func (r *NoOp{{ .Name }}) UpdateOne(_ context.Context, _ {{ .PrimaryKeyType }}, _ *{{ .TypeName }}Update) (*types.{{ .TypeName }}, error) {
