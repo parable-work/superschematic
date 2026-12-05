@@ -245,6 +245,16 @@ path for when the store is unavailable.
   (verified by `check` and `queries verify`). Adding or removing
   `@tenantScoped` emits `data-dependent` / `destructive` RLS migration
   hazards requiring `--allow` (`guides/multi-tenancy/`).
+- **Runtime conformance tracing is opt-in and independent.** Set
+  `outputs.api.conformanceTrace: true` and/or `outputs.sql.conformanceTrace:
+  true` in `schema.config.ts` (#928) to emit zero-cost disabled-by-default
+  `ConformanceSink` hooks and `SeamGuard` (`ImplBug` on unrecorded exit)
+  wrappers across Go, TypeScript, and Rust servers and ORMs. Activate in tests
+  via `SUPERSCHEMATIC_CONFORMANCE_TRACE=<path>` (never configurable from HTTP
+  input), verify traces with `superschematic conformance check <schemas>
+  --trace <file> [--require-actions ...] [--allow-empty] [--json]`, and
+  optionally export TLC models with `superschematic conformance export-tla
+  <schemas> --out <dir>` (`guides/runtime-conformance/`).
 - **Who may see a row is declared on its table.** A private folder, a
   shared page, a document that inherits its folder's readers:
   `@audience<Doc>({ owner: "ownerId", inheritFrom: "folder", agents:
