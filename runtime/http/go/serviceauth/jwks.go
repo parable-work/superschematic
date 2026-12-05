@@ -2,9 +2,12 @@ package serviceauth
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -40,7 +43,7 @@ type keyCache struct {
 	inflight  chan struct{} // closed when the running fetch ends
 }
 
-func (c *keyCache) lookup(ctx context.Context, v *Verifier, bearerFile, kid string) (publicKey, error) {
+func (c *keyCache) lookup(ctx context.Context, v *Verifier, bearerFile, caFile, kid string) (publicKey, error) {
 	for {
 		c.mu.Lock()
 		now := v.now()
@@ -78,7 +81,23 @@ func (c *keyCache) lookup(ctx context.Context, v *Verifier, bearerFile, kid stri
 		c.inflight = done
 		c.mu.Unlock()
 
-		keys, err := fetchKeys(ctx, v.fetch, c.url, bearerFile)
+		// An issuer's CA file replaces the default fetcher's roots for this
+		// fetch, read again each time, so a CA the cluster rotates is
+		// trusted at the next fetch.
+		fetch := v.fetch
+		var trusting *http.Client
+		if caFile != "" && v.client != nil {
+			var caErr error
+			if trusting, caErr = clientTrusting(v.client, caFile); caErr != nil {
+				fetch = func(context.Context, string, string) ([]byte, error) { return nil, caErr }
+			} else {
+				fetch = HTTPFetcher(trusting)
+			}
+		}
+		keys, err := fetchKeys(ctx, fetch, c.url, bearerFile)
+		if trusting != nil {
+			trusting.CloseIdleConnections()
+		}
 
 		c.mu.Lock()
 		if err == nil {
@@ -94,6 +113,37 @@ func (c *keyCache) lookup(ctx context.Context, v *Verifier, bearerFile, kid stri
 		}
 		// Look again: the fetch may have brought the kid, or not.
 	}
+}
+
+// clientTrusting returns a copy of client whose TLS trusts the PEM
+// certificates in caFile alone, in place of the system's roots. The
+// client's transport must be an *http.Transport, or nil for
+// http.DefaultTransport's settings.
+func clientTrusting(client *http.Client, caFile string) (*http.Client, error) {
+	data, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, fmt.Errorf("jwksCaFile: %w", err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(data) {
+		return nil, fmt.Errorf("jwksCaFile %s holds no PEM certificate", caFile)
+	}
+	var transport *http.Transport
+	switch base := client.Transport.(type) {
+	case nil:
+		transport = http.DefaultTransport.(*http.Transport).Clone()
+	case *http.Transport:
+		transport = base.Clone()
+	default:
+		return nil, fmt.Errorf("jwksCaFile %s: the HTTP client's transport is a %T, whose TLS the verifier cannot set; pass WithFetcher a fetcher that trusts the CA", caFile, base)
+	}
+	if transport.TLSClientConfig == nil {
+		transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	transport.TLSClientConfig.RootCAs = pool
+	trusting := *client
+	trusting.Transport = transport
+	return &trusting, nil
 }
 
 // fetchKeys fetches and reads a key set. Keys it cannot use (another type

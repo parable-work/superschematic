@@ -1,4 +1,6 @@
 import { beforeAll, describe, expect, test } from 'bun:test';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import {
   HttpProblem,
   authorizeService,
@@ -422,6 +424,45 @@ describe('serviceAuthenticator JWKS cache', () => {
     expect(read).toEqual(['/var/run/secrets/kubernetes.io/serviceaccount/token']);
     expect(server.fetches).toEqual([{ url: 'https://kubernetes.default.svc/openid/v1/jwks', bearer: 'own-token' }]);
   });
+
+  test('jwksCaFile reads the cluster CA at each fetch and hands it to the fetch', async () => {
+    const fetched: { bearer?: string; ca?: string }[] = [];
+    const read: string[] = [];
+    const files: Record<string, string> = {
+      '/var/run/secrets/kubernetes.io/serviceaccount/token': 'own-token\n',
+      '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt': 'CLUSTER CA PEM',
+    };
+    const authenticate = serviceAuthenticator(
+      {
+        issuers: [
+          {
+            issuer: 'https://kubernetes.default.svc',
+            audience: 'shop-api',
+            algorithms: ['RS256'],
+            jwksUrl: 'https://kubernetes.default.svc/openid/v1/jwks',
+            jwksBearerTokenFile: '/var/run/secrets/kubernetes.io/serviceaccount/token',
+            jwksCaFile: '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt',
+            callers: { 'system:serviceaccount:shop:orders': ORDERS },
+          },
+        ],
+      },
+      {
+        now: clock,
+        fetchKeys: async (_url, bearer, ca) => {
+          fetched.push({ bearer, ca });
+          return { keys: [rsa.jwk] };
+        },
+        readFile: async path => {
+          read.push(path);
+          return files[path]!;
+        },
+      }
+    );
+    const token = await sign(rsa, kubernetes({ iss: 'https://kubernetes.default.svc' }));
+    expect(await authenticate(contextWith(`Bearer ${token}`))).toMatchObject({ deployable: 'orders' });
+    expect(read.sort()).toEqual(Object.keys(files).sort());
+    expect(fetched).toEqual([{ bearer: 'own-token', ca: 'CLUSTER CA PEM' }]);
+  });
 });
 
 describe('serviceAuthenticator config', () => {
@@ -438,6 +479,7 @@ describe('serviceAuthenticator config', () => {
     expect(refused([{ ...entry(), audience: '' }])).toThrow('issuers[0].audience is required');
     expect(refused([{ ...entry(), issuer: '' }])).toThrow('issuers[0].issuer is required');
     expect(refused([{ ...entry(), jwksBearerTokenFile: '/token' }])).toThrow('issuers[0].jwksBearerTokenFile is read with jwksUrl only');
+    expect(refused([{ ...entry(), jwksCaFile: '/ca.crt' }])).toThrow('issuers[0].jwksCaFile is read with jwksUrl only');
     expect(refused([{ ...entry(), callers: undefined }])).toThrow('issuers[0].callers is required');
     expect(refused([{ ...entry(), callers: { orders: { serves: [] } } }])).toThrow('issuers[0].callers["orders"] needs a deployable, and the APIs it serves as a list');
     expect(refused([{ ...entry(), callers: { orders: { deployable: 'orders', serves: 'shop-orders' } } }])).toThrow('the APIs it serves as a list');
@@ -537,4 +579,41 @@ describe('fetchKeySet', () => {
       await server.stop(true);
     }
   });
+
+  // A Kubernetes API server serves /openid/v1/jwks over TLS under the
+  // cluster's own CA. The certificates are made for the test with the
+  // openssl command, which the test skips without.
+  test.skipIf(Bun.which('openssl') === null)('trusts a CA in place of the system roots', async () => {
+    const tls = clusterTLS();
+    const server = Bun.serve({ port: 0, hostname: '127.0.0.1', tls: { cert: tls.cert, key: tls.key }, fetch: () => new Response(JSON.stringify({ keys: [] })) });
+    const url = `https://127.0.0.1:${server.port}/openid/v1/jwks`;
+    try {
+      expect(await fetchKeySet(url, { accept: 'application/json' }, tls.ca)).toEqual({ keys: [] });
+      await expect(fetchKeySet(url)).rejects.toThrow();
+      await expect(fetchKeySet(url, { accept: 'application/json' }, 'no certificate')).rejects.toThrow(`GET ${url}: the CA file holds no PEM certificate`);
+    } finally {
+      await server.stop(true);
+    }
+  });
 });
+
+/** A CA and a certificate for 127.0.0.1 it signed, as a cluster's CA signs its API server's. */
+function clusterTLS(): { ca: string; cert: string; key: string } {
+  const dir = `${tmpdir()}/serviceauth-ca-${process.pid}-${Date.now()}`;
+  mkdirSync(dir, { recursive: true });
+  const openssl = (...args: string[]) => {
+    const run = Bun.spawnSync(['openssl', ...args], { cwd: dir, stderr: 'pipe' });
+    if (run.exitCode !== 0) throw new Error(`openssl ${args.join(' ')}: ${run.stderr.toString()}`);
+  };
+  try {
+    openssl('req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'ca.key', '-out', 'ca.crt', '-days', '2', '-subj', '/CN=cluster-ca',
+      '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign');
+    openssl('req', '-newkey', 'rsa:2048', '-nodes', '-keyout', 'server.key', '-out', 'server.csr', '-subj', '/CN=kubernetes');
+    writeFileSync(`${dir}/ext.cnf`, 'subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n');
+    openssl('x509', '-req', '-in', 'server.csr', '-CA', 'ca.crt', '-CAkey', 'ca.key', '-CAcreateserial', '-out', 'server.crt', '-days', '2', '-extfile', 'ext.cnf');
+    const read = (name: string) => readFileSync(`${dir}/${name}`, 'utf8');
+    return { ca: read('ca.crt'), cert: read('server.crt'), key: read('server.key') };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}

@@ -308,6 +308,49 @@ func TestRepository(t *testing.T) {
 	}
 }
 
+// TestNative: a native provider's pin, such as kubernetes', fetches
+// schema.json alone and pins each type with no Terraform mapping, even a
+// list whose name no bridge field names; the files' types still reach
+// every object type.
+func TestNative(t *testing.T) {
+	dir := t.TempDir()
+	const kubePin = "pulumi-kubernetes.json"
+	pin := `{"package": "kubernetes", "version": "1.0.0", "native": true, "sources": [], "types": ["kubernetes:test/v1:Widget"]}`
+	if err := os.WriteFile(filepath.Join(dir, kubePin), []byte(pin), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	schema := strings.ReplaceAll(strings.ReplaceAll(fixtureSchema, "gcp:test/widget:Widget", "kubernetes:test/v1:Widget"), `"gcp:test/`, `"kubernetes:test/`)
+	schema = strings.ReplaceAll(schema, "#/types/gcp:test/", "#/types/kubernetes:test/")
+	var fetched []string
+	fetch := func(url string) ([]byte, error) {
+		fetched = append(fetched, url)
+		return []byte(schema), nil
+	}
+	if err := Run(dir, kubePin, "", false, fetch); err != nil {
+		t.Fatal(err)
+	}
+	if len(fetched) != 1 || !strings.HasSuffix(fetched[0], "/pulumi-resource-kubernetes/schema.json") {
+		t.Errorf("fetched %v, want schema.json alone", fetched)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, providerschema.FileName("kubernetes:test/v1:Widget")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"terraform"`) {
+		t.Errorf("a native type records a Terraform mapping:\n%s", data)
+	}
+	var s providerschema.Schema
+	if err := json.Unmarshal(data, &s); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Types) != 4 || s.Types["kubernetes:test/WidgetContainer:WidgetContainer"] == nil {
+		t.Errorf("types = %v, want the four the inputs reach", s.Types)
+	}
+	if err := Run(dir, kubePin, "", true, fetch); err != nil {
+		t.Errorf("-check after a write: %v", err)
+	}
+}
+
 func TestVersionMovesThePin(t *testing.T) {
 	dir, fetch := fixture(t, fixtureSchema, fixtureMetadata)
 	if err := Run(dir, pinFile, "", false, fetch); err != nil {

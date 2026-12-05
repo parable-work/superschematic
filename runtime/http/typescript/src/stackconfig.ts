@@ -725,6 +725,8 @@ class CallerVars {
     const audience = this.required(`${p}AUDIENCE`);
     const algorithms = (this.list(`${p}ALGORITHMS`, true) ?? []) as ServiceAuthAlgorithm[];
     const jwksUrl = this.get(`${p}JWKS_URL`);
+    const jwksBearerTokenFile = this.get(`${p}JWKS_BEARER_TOKEN_FILE`);
+    const jwksCaFile = this.get(`${p}JWKS_CA_FILE`);
     let keys: PublicJwk[] | undefined;
     if (this.get(`${p}KEYS`) !== undefined) {
       const n = this.count(`${p}KEYS`, 1);
@@ -764,6 +766,8 @@ class CallerVars {
       audience,
       algorithms,
       ...(jwksUrl ? { jwksUrl } : {}),
+      ...(jwksBearerTokenFile ? { jwksBearerTokenFile } : {}),
+      ...(jwksCaFile ? { jwksCaFile } : {}),
       ...(keys ? { keys } : {}),
       ...(subjectClaim ? { subjectClaim } : {}),
       ...(maxLifetimeSeconds ? { maxLifetimeSeconds } : {}),
@@ -796,7 +800,9 @@ function parseJwk(text: string): PublicJwk | string {
  *     field_ISSUERS_<i>_ISSUER_ALIASES       other iss values, comma-separated
  *     field_ISSUERS_<i>_AUDIENCE             the aud a token must hold
  *     field_ISSUERS_<i>_ALGORITHMS           RS256, ES256 or EdDSA, comma-separated
- *     field_ISSUERS_<i>_JWKS_URL             where the issuer's keys are, or
+ *     field_ISSUERS_<i>_JWKS_URL             where the issuer's keys are, with
+ *     field_ISSUERS_<i>_JWKS_BEARER_TOKEN_FILE  a file the fetch sends as its bearer, and
+ *     field_ISSUERS_<i>_JWKS_CA_FILE            the CA bundle the fetch trusts, or
  *     field_ISSUERS_<i>_KEYS                 the number of keys, each
  *     field_ISSUERS_<i>_KEYS_<j>_JWK         a public JWK as JSON, or
  *     field_ISSUERS_<i>_KEYS_<j>_PEM         an Ed25519 public key's PEM (D63)

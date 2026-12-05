@@ -377,8 +377,12 @@ beside the end user's own `Authorization` (D37, section 9 of
 
 None of this imports from `node:`, so it runs on Node.js 22.13 and later,
 Bun and Cloudflare Workers. A token file (`tokenFileSource`,
-`jwksBearerTokenFile`) is read through `process.getBuiltinModule` on
-Node.js and Bun; elsewhere pass `readFile`.
+`jwksBearerTokenFile`) and a CA file (`jwksCaFile`, a Kubernetes cluster's
+CA, which the default key fetch trusts in place of the system's roots) are
+read through `process.getBuiltinModule` on Node.js and Bun; elsewhere pass
+`readFile`. The default fetch trusts a CA through Bun's `tls.ca`; Node.js's
+fetch takes none, so there it refuses the fetch, and a deployment passes
+`fetchKeys`.
 
 ## Identity
 

@@ -1,0 +1,308 @@
+{
+  "token": "kubernetes:core/v1:Service",
+  "inputProperties": {
+    "apiVersion": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/types/kubernetes:meta/v1:ObjectMeta"
+    },
+    "spec": {
+      "$ref": "#/types/kubernetes:core/v1:ServiceSpec"
+    }
+  },
+  "types": {
+    "kubernetes:core/v1:ClientIPConfig": {
+      "type": "object",
+      "properties": {
+        "timeoutSeconds": {
+          "type": "integer"
+        }
+      }
+    },
+    "kubernetes:core/v1:ServicePort": {
+      "type": "object",
+      "properties": {
+        "appProtocol": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "nodePort": {
+          "type": "integer"
+        },
+        "port": {
+          "type": "integer"
+        },
+        "protocol": {
+          "type": "string"
+        },
+        "targetPort": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "required": [
+        "port"
+      ]
+    },
+    "kubernetes:core/v1:ServiceSpec": {
+      "type": "object",
+      "properties": {
+        "allocateLoadBalancerNodePorts": {
+          "type": "boolean"
+        },
+        "clusterIP": {
+          "type": "string"
+        },
+        "clusterIPs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "externalIPs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "externalName": {
+          "type": "string"
+        },
+        "externalTrafficPolicy": {
+          "type": "string"
+        },
+        "healthCheckNodePort": {
+          "type": "integer"
+        },
+        "internalTrafficPolicy": {
+          "type": "string"
+        },
+        "ipFamilies": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ipFamily": {
+          "type": "string"
+        },
+        "ipFamilyPolicy": {
+          "type": "string"
+        },
+        "loadBalancerClass": {
+          "type": "string"
+        },
+        "loadBalancerIP": {
+          "type": "string"
+        },
+        "loadBalancerSourceRanges": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:core/v1:ServicePort"
+          }
+        },
+        "publishNotReadyAddresses": {
+          "type": "boolean"
+        },
+        "selector": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "sessionAffinity": {
+          "type": "string"
+        },
+        "sessionAffinityConfig": {
+          "$ref": "#/types/kubernetes:core/v1:SessionAffinityConfig"
+        },
+        "topologyKeys": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "trafficDistribution": {
+          "type": "string"
+        },
+        "type": {
+          "oneOf": [
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "#/types/kubernetes:core/v1:ServiceSpecType"
+            }
+          ]
+        }
+      }
+    },
+    "kubernetes:core/v1:ServiceSpecType": {
+      "type": "string",
+      "enum": [
+        {
+          "value": "ExternalName"
+        },
+        {
+          "value": "ClusterIP"
+        },
+        {
+          "value": "NodePort"
+        },
+        {
+          "value": "LoadBalancer"
+        }
+      ]
+    },
+    "kubernetes:core/v1:SessionAffinityConfig": {
+      "type": "object",
+      "properties": {
+        "clientIP": {
+          "$ref": "#/types/kubernetes:core/v1:ClientIPConfig"
+        }
+      }
+    },
+    "kubernetes:meta/v1:ManagedFieldsEntry": {
+      "type": "object",
+      "properties": {
+        "apiVersion": {
+          "type": "string"
+        },
+        "fieldsType": {
+          "type": "string"
+        },
+        "fieldsV1": {
+          "type": "object",
+          "$ref": "pulumi.json#/Json"
+        },
+        "manager": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "subresource": {
+          "type": "string"
+        },
+        "time": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:meta/v1:ObjectMeta": {
+      "type": "object",
+      "properties": {
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "clusterName": {
+          "type": "string"
+        },
+        "creationTimestamp": {
+          "type": "string"
+        },
+        "deletionGracePeriodSeconds": {
+          "type": "integer"
+        },
+        "deletionTimestamp": {
+          "type": "string"
+        },
+        "finalizers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "generateName": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "integer"
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "managedFields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:meta/v1:ManagedFieldsEntry"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "ownerReferences": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:meta/v1:OwnerReference"
+          }
+        },
+        "resourceVersion": {
+          "type": "string"
+        },
+        "selfLink": {
+          "type": "string"
+        },
+        "uid": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:meta/v1:OwnerReference": {
+      "type": "object",
+      "properties": {
+        "apiVersion": {
+          "type": "string"
+        },
+        "blockOwnerDeletion": {
+          "type": "boolean"
+        },
+        "controller": {
+          "type": "boolean"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "uid": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "apiVersion",
+        "kind",
+        "name",
+        "uid"
+      ]
+    }
+  }
+}

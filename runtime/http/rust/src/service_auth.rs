@@ -156,6 +156,13 @@ pub struct ServiceIssuer {
     /// `Authorization: Bearer` (a Kubernetes service account token).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jwks_bearer_token_file: Option<String>,
+    /// With `jwks_url`: a file of PEM certificates the fetch trusts for the
+    /// URL's TLS in place of the system's roots, read again at each fetch:
+    /// a Kubernetes cluster's CA, which the kubelet mounts beside the pod's
+    /// token. The [`crate::KeyFetcher`] fetches through
+    /// `fetch_trusting`, which the `http-client` feature's fetcher has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jwks_ca_file: Option<String>,
     /// The issuer's public JWKs, each with a `kid`; or `jwks_url`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keys: Option<Vec<serde_json::Map<String, serde_json::Value>>>,

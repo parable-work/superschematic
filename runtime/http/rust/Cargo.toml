@@ -171,6 +171,10 @@ tower = { version = "0.5", features = ["util"] }
 # exporter's own message types.
 opentelemetry-proto = { version = "0.33.1", default-features = false, features = ["gen-tonic-messages", "trace", "metrics", "logs"] }
 prost = { version = "0.14.1", default-features = false, features = ["std"] }
+# The http-client test's TLS server, under a CA the test makes, as a
+# Kubernetes API server serves its keys. Already in the tree through
+# reqwest's native-tls.
+native-tls = "0.2.18"
 
 # Tests that build axum routers or test server-only middleware require the
 # default `server` feature.

@@ -89,12 +89,12 @@ By making a contribution to this project, I certify that:
 | [`scripts/`](scripts/) | The build and release scripts: superscalar's and the Rust cores' static archives, release archives and tags, and the scrub check |
 | [`superschematic.toml`](superschematic.toml) | The default naming file, every key written out |
 
-The repository has sixteen Go modules: the root (the compiler), `ir`,
+The repository has seventeen Go modules: the root (the compiler), `ir`,
 `runtime/schema/go`, `runtime/http/go`, `runtime/versiongraph/go`,
 `runtime/rules/go` (the behaviors' core's binding and adapter, D103),
 `runtime/migrate/go` (the migration runner), `extensions/gcp`,
 `extensions/cloudflare`, `extensions/embedded`, `extensions/resolvers`,
-`extensions/pulumi`, `extensions/tailscale`, `extensions/keyauth`,
+`extensions/pulumi`, `extensions/tailscale`, `extensions/keyauth`, `extensions/kubernetes`,
 `extensions/topcoat` and `cmd/superschematic` (the installed binary). Generated code imports the
 runtimes and the IR, never the compiler, and the root module never imports
 an extension.

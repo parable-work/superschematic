@@ -1107,7 +1107,11 @@ provisioner such as OpenTofu uses `terraform.type` and `renames`, so adding
 one is a lookup, not a translation layer. A round-trip test, from Pulumi
 names to Terraform and back over every pinned type, lands with that
 provisioner. Kubernetes types need no mapping, because a token is an
-apiVersion and a kind.
+apiVersion and a kind: pulumi-kubernetes is native, not bridged, so its
+pin (`"native": true`) fetches `schema.json` alone and its files record
+no `terraform` (section 21). A Pulumi `oneOf` becomes JSON Schema's
+`anyOf`, since a union's alternatives may overlap, as a Kubernetes
+string and an enum of strings do.
 
 Not taken:
 
@@ -1337,6 +1341,10 @@ over the acme-shop services. Its golden `environment.json` files are under
 
 Resolution refuses a Go or Rust server on Workers, by the languages the
 platform declares (section 5.2).
+
+The shared Kubernetes server platform and its connector between servers
+are built as the `kubernetes` target (section 21, #634); the GKE and
+hosted Kubernetes rows' database platforms and connectors are not.
 
 ### 6.9 DNS
 
@@ -4456,8 +4464,9 @@ issuers the API's server accepts, each with:
 
 - `issuer` and `issuerAliases`, the `iss` values it writes;
 - `audience`, which the token's `aud` must hold, and `algorithms`;
-- `jwksUrl`, where its keys are, or `keys`, each a public JWK's JSON or a
-  reference to an output that holds one;
+- `jwksUrl`, where its keys are, with the optional `jwksBearerTokenFile`
+  and `jwksCaFile` its fetch reads (section 21.4), or `keys`, each a public
+  JWK's JSON or a reference to an output that holds one;
 - `subjectClaim`, the claim that names the caller, `sub` when unset, and
   `maxLifetimeSeconds`, the longest a token may live;
 - `callers`: each a `subject`, the claim's value, the `deployable` it is,
@@ -4486,6 +4495,7 @@ and refuses every service credential.
 | local | the caller's deployable | the `publicJwk` outputs of the edge's two key slots' key pairs | the callee's deployable | the caller's deployable in `sub`; a token lives at most 300 seconds |
 | gcp | `https://accounts.google.com`, alias `accounts.google.com` | `https://www.googleapis.com/oauth2/v3/certs` | the callee's custom audience | the caller's service account, `<service>@<project>.iam.gserviceaccount.com`, in `email` |
 | generic (D63) | the caller's deployable | the `publicKeyPem` outputs of the edge's two key slots' key nodes, SubjectPublicKeyInfo PEMs (`pem`) | the callee's deployable | the caller's deployable in `sub`; a token lives at most 300 seconds |
+| kubernetes (section 21) | the cluster's `serviceAccountIssuer` | the API server's `/openid/v1/jwks`, fetched with the pod's own token under the cluster's CA (`jwksBearerTokenFile`, `jwksCaFile`), or the environment's public `jwksUrl` | the callee's in-cluster address | `system:serviceaccount:<namespace>:<caller>` in `sub`; a token lives at most 600 seconds |
 
 In environment variables the field follows section 3.4's encoding, with
 two rules it adds: a list of objects is a variable that holds the list's
@@ -4523,7 +4533,9 @@ the callee's field both hold it.
 
 The Kubernetes platform reads the issuer's keys from the API server's
 `/openid/v1/jwks`, which default RBAC lets any service account read, with
-the server's own token.
+the server's own token, trusting the cluster's CA for that fetch alone:
+an issuer's `jwksBearerTokenFile` and `jwksCaFile` name the two files
+the kubelet mounts in every pod (section 21.4).
 
 **Headers.** The credential travels in `Service-Authorization: Bearer
 <token>` on every platform, and the `ServiceAuthenticator` reads only that
@@ -5063,11 +5075,12 @@ The callers field has its own tests:
 - Workers service bindings, settled by D64: a service binding admits a
   caller, and Workers callers sign key-pair tokens like the generic
   connector's (section 18.10). No runtime reads `ctx.props`.
-- The cluster's certificate authority. A Kubernetes API server serves its
-  keys over TLS signed by the cluster's own CA, which the runtimes' default
-  HTTP clients do not trust. Until the Kubernetes platform lands, a
-  deployment passes a key fetcher or HTTP client that trusts it; the
-  platform may add a CA to the callee config instead.
+- The cluster's certificate authority, settled since (#634): a
+  Kubernetes API server serves its keys over TLS signed by the cluster's
+  own CA, and the callers field names the CA bundle the kubelet mounts in
+  every pod, `jwksCaFile`, which each runtime's default key fetch trusts
+  in place of the system's roots for that issuer alone, read again at each
+  fetch (section 21.4).
 - A call between two APIs one server serves, settled since: it carries a
   token the server signs with a loopback key only its process holds, which
   the server's own authenticator accepts as the server (section 9.2).
@@ -5683,6 +5696,11 @@ one (`git show e8e685a51:docs/stack-model.md` has the list as it was).
   no provisioner and no deploy seam: an environment on it builds as one
   binary, which the core's stack build writes the crate of and `stack
   build` builds.
+- **`extensions/kubernetes`**, a Go module of its own: the kubernetes
+  target (section 21, #634), its server platform, http connector, policy
+  rule and pinned pulumi-kubernetes schemas. The binary links it and pins
+  its provider (`kubernetes.ProviderVersion`); it names no deploy seam
+  yet.
 - **`cmd/superschematic`**, a Go module of its own: the installed binary.
   Built: it is a distribution of the core and the official extensions, by
   `cli.New(cli.Config{Name: "superschematic"}, gcp.Extension{},
@@ -7206,3 +7224,187 @@ A stack may declare one or more private overlay networks with `@network({ member
 - `tailscale.host` (`DeployableServer`) and `tailscale.host-worker` (`DeployableWorker`) refuse public exposure (`Exposed == true`), validate `os` / `serviceManager` compatibility (`macos`+`launchd`, `linux`+`systemd`) and peer `ssh: true` opt-in, emit zero fake Pulumi resources, populate `ir.ResolvedDeployable.Host`, and register `PlatformSpec.HostDeployer` + `PlatformSpec.PrivateEndpoint`.
 - When two deployables on different providers share an enabled private overlay network (and have no native same-provider connector), `EdgeHTTP` resolution routes privately via the core `network.http` connector (`ConnectorSpec.PrivateNetwork`), emitting a per-edge Ed25519 `tls:index/privateKey:PrivateKey`, wiring deterministic loopback forwards for sidecar/in-container callers or direct MagicDNS addresses for host callers, and updating the callee's `Inbound.FromMembers` and Tailscale ACL grants without requiring public exposure.
 - During `stackdeploy.Deploy`, `StepRollout` invokes `HostDeployer.DeployHost` in each host deployable's exact topological wave (after `StepInfrastructure` applies ACLs, SSH rules, and Ed25519 keys), resolving `Secret<T>` from `SecretStore` and secret outputs via `SecretOutputReader`, uploading a mode-`0600` POSIX env file and `0700` exec wrapper over `tailscale ssh` (keeping secrets out of `launchd` plists, `systemd` units, `environment.json`, `Pulumi.yaml`, and logs), flipping the release symlink atomically, checking `/healthz` with automatic rollback on failure, and recording the immutable release digest in `Manifest.Hosts`. `stackdeploy.Destroy` uninstalls managed host services before tearing down network ACLs, and `superschematic stack host status|logs|restart|uninstall` exposes day-2 operations over `HostDeployer`.
+
+## 21. The kubernetes target
+
+`extensions/kubernetes` registers the `kubernetes` target (#634): the
+Kubernetes server platform of section 6.8, which the GKE and hosted
+Kubernetes targets share, its http connector, and the cluster-CA trust
+section 9.9 left open. It is the first slice: servers only, applied by the
+`pulumi` provisioner over the operator's kubeconfig, every node typed by
+the Pulumi `kubernetes` provider at pulumi-kubernetes 4.35.1, whose
+schemas the extension pins (`extensions/kubernetes/schemas`). The provider
+is native, not bridged from Terraform, so its pin fetches `schema.json`
+alone and its types record no Terraform mapping (`providerschema.Pin.Native`,
+section 6.4). Kubernetes' schemas give a property as a union of a string
+and an enum of strings, so a pinned type's Pulumi `oneOf` is JSON Schema's
+`anyOf`, whose alternatives may overlap.
+
+### 21.1 What the engineer enters
+
+```ts
+@environment({
+  target: "kubernetes",
+  values: {
+    namespace: "shop-staging",
+    imageRepository: "ghcr.io/acme",
+    serviceAccountIssuer: "https://kubernetes.default.svc.cluster.local",
+  },
+})
+```
+
+- `namespace`, where every resource lands. The cluster's operator creates
+  it, with the deployer's RBAC scoped to it.
+- `imageRepository`, the registry path a server's image goes under,
+  `<imageRepository>/<stack>/<server>`, which the deploy pins to a digest
+  as the gcp target's is (section 11.2).
+- `serviceAccountIssuer`, the `iss` of the cluster's service account
+  tokens, its `--service-account-issuer`: `https://kubernetes.default.svc.cluster.local`
+  on kubeadm and kind, `https://container.googleapis.com/v1/projects/<p>/locations/<l>/clusters/<c>`
+  on GKE, the `oidc.eks` URL on EKS. `kubectl get --raw
+  /.well-known/openid-configuration` prints it. It is a value, not looked
+  up, so resolution stays offline.
+- `jwksUrl`, optional: where callees fetch the issuer's keys (section 21.4).
+- `clusterDomain`, optional: the cluster's DNS domain, `cluster.local`.
+
+A server's settings are `replicas` (1), `cpu` (its request, `500m`),
+`memory` (requested and limited, `512Mi`) and `serviceAccountAnnotations`,
+through which a cloud's workload identity binds its ServiceAccount to a
+cloud account (`iam.gke.io/gcp-service-account`, `eks.amazonaws.com/role-arn`).
+
+### 21.2 Realization
+
+A server is named after its deployable (`shop-api`, `shop-api-pr` and the
+`pr` under a parameter) and lowers to:
+
+- a ServiceAccount of that name, the identity its pods run as;
+- a Deployment of its image, the container's port 8080 named `http` and in
+  `PORT`, the entrypoint's `/readyz` as its startup and readiness probes
+  and `/healthz` as its liveness probe (section 8.1). Its config is its
+  environment: a literal as its value, a parameter as a reference, a
+  derived field as one variable per member (section 3.4), a stack secret
+  from the Kubernetes Secret `<stack>-<secret>` (`shop-payments-secrets-stripe-key`)
+  under the key `value`, and a derived field's secret member, such as the
+  generic connector's signing key (D63), from a Secret of the server's own
+  whose `stringData` references the key node's output, its
+  `resourceVersion` in a pod annotation so a new key rolls the pods out;
+- a Service in front of its pods on port 80: ClusterIP, or LoadBalancer
+  for an exposed server. Its address is `http://<name>.<namespace>.svc.<clusterDomain>`;
+- a NetworkPolicy that admits no peer to its pods, or every peer for an
+  exposed server.
+
+The ServiceAccount and the NetworkPolicies are infrastructure, so every
+policy is in place before any rollout. The policy rule
+`public-only-if-exposed` refuses a LoadBalancer or NodePort Service, a
+Service with external IPs, or a NetworkPolicy rule that names no peer, on
+behalf of a server that is not exposed.
+
+### 21.3 Edges
+
+An http edge between two servers (`kubernetes.deployment-deployment`) has
+the two layers of section 9.2:
+
+- **Admission.** A NetworkPolicy, `<caller>.calls.<callee>`, admits the
+  caller's pods to the callee's on port 8080. NetworkPolicies add up, so
+  the callee's own, which admits nothing, and one per edge admit exactly
+  its callers. A cluster whose network plugin does not enforce
+  NetworkPolicies admits everything at this layer, and the application's
+  check below still holds.
+- **Identity.** The caller's derived value is the callee's address and a
+  `token-file` credential, `/var/run/secrets/superschematic.dev/calls/<callee>/token`.
+  The caller's Deployment mounts a projected service account token there,
+  audience the callee's address, lifetime 600 seconds, the least
+  Kubernetes issues; the kubelet replaces it at 80% of that, and the
+  caller's source (Go `serviceauth.TokenFile`, TypeScript
+  `tokenFileSource`, Rust `TokenFileSource`) reads it again each minute.
+  Two edges to two APIs of one callee share the file. The callee's issuer
+  is the cluster's: `serviceAccountIssuer`, the callee's address as the
+  audience, RS256 and ES256 (a cluster signs with an RSA or a P-256 key),
+  tokens of at most 600 seconds, and the caller by its service account,
+  `system:serviceaccount:<namespace>:<caller>`, in `sub`.
+
+A token's audience is the callee's address, a name resolution composes,
+so the caller's volume and the callee's field both hold it, as the Cloud
+Run audience is the service's resource name (section 9.2). A call within
+one server stays on loopback with the server's own key, as on every
+target.
+
+### 21.4 The cluster's CA
+
+The API server serves `/openid/v1/jwks` over TLS under the cluster's own
+CA, which the runtimes' default clients do not trust, and only to an
+authenticated caller: default RBAC (`system:service-account-issuer-discovery`)
+lets every service account read it. Every pod already has both: the
+kubelet mounts the pod's own token, audience the API server, and the
+cluster's CA bundle at `/var/run/secrets/kubernetes.io/serviceaccount/`,
+kept current as the cluster rotates them. So the callers field names
+them, and the runtimes trust the CA for that one fetch:
+
+- `ir.ServiceAuthIssuer` gains `jwksBearerTokenFile` and `jwksCaFile`,
+  literal absolute paths, with `jwksUrl` alone. Their variables are
+  `<field>_ISSUERS_<i>_JWKS_BEARER_TOKEN_FILE` and `_JWKS_CA_FILE`, which
+  the Go, TypeScript and Rust callers readers read
+  (`stackconfig_parity.json`) and `values-schema.json` lists.
+- The connector writes `https://kubernetes.default.svc/openid/v1/jwks`,
+  the pod's token file and its CA file, and the callee's pods set
+  `automountServiceAccountToken: true`.
+- Each runtime's default key fetch trusts the CA file's certificates in
+  place of the system's roots, for that issuer's fetch alone, read again
+  at each fetch, so a rotated CA is trusted at the next one: Go clones the
+  verifier's `http.Client` with the file's pool as `RootCAs`; TypeScript
+  passes it as Bun's `tls.ca`; Rust's `KeyFetcher::fetch_trusting`, which
+  the `http-client` feature's `HttpFetcher` implements with
+  `tls_certs_only`. A fetch that cannot trust the CA fails rather than fall
+  back to the system's roots: Go with a client whose transport is no
+  `*http.Transport`, Node.js's fetch, which takes no CA, and a Rust
+  fetcher without `fetch_trusting`. The credential is then 503, as for a
+  key endpoint that is down. A fetcher a deployment passes brings its own
+  TLS (Go `WithFetcher`, TypeScript `fetchKeys`, which receives the CA).
+- With `jwksUrl` set, the connector writes it and neither file: a public
+  key set, such as GKE's `https://container.googleapis.com/v1/projects/<p>/locations/<l>/clusters/<c>/jwks`,
+  needs the system's roots and no token.
+
+Not taken:
+
+- `SSL_CERT_FILE`, `SSL_CERT_DIR` or `NODE_EXTRA_CA_CERTS` on the callee's
+  container. They trust the cluster's CA for every connection the process
+  makes, replace the system's roots for some runtimes and not others, and
+  do not reach Rust's native-tls on every platform.
+- The CA's PEM in the callers field. It is the cluster's, rotates without
+  a deploy, and is already in every pod.
+- The TokenReview API, which section 9.2 declined.
+
+### 21.5 Not built
+
+- **GKE specifics.** The GKE target of section 6.8: Cloud SQL through
+  Workload Identity and the Cloud SQL proxy, Artifact Registry and Cloud
+  Build as the builder, the cluster itself in bootstrap. The
+  `serviceAccountAnnotations` setting and the public `jwksUrl` are the
+  hooks it starts from.
+- **Other kinds.** Databases (a cloud's managed Postgres or an in-cluster
+  operator, with a connector per cloud), jobs as Jobs and CronJobs,
+  workers and derivers as Deployments without a Service, buckets, memory
+  stores, sites and apps. The target refuses each with its reason
+  (`Unplaced`).
+- **Exposure.** An exposed server's Service is a LoadBalancer and its
+  public address none, since the load balancer's address is an output
+  whose shape differs by cloud, so a site edge or a generic connector's
+  edge to it does not resolve. An exposed server under a domain is
+  refused: Ingress or Gateway, TLS certificates and DNS records come with
+  it.
+- **Deploy seams.** The target names none, so an environment resolves,
+  checks offline and renders its Pulumi program (the pulumi extension's
+  golden `kubernetes-mesh-preview`), but `stack plan` and `stack deploy`
+  refuse it, since it keeps no deploy state. What a deploy needs: a state
+  store (a bucket of the cloud's, or the operator's Pulumi backend) with
+  its lock and manifest, a secret store that writes each stack secret's
+  Kubernetes Secret (the operator creates them meanwhile, with the
+  namespace), a builder that pushes to `imageRepository` (`--image` pins
+  each server meanwhile), bootstrap, a migration and jobs runner with the
+  kinds that need them, and a CI identity, a workload identity federation
+  per cloud, or the cluster's own OIDC issuer for a runner in it.
+- **Mixed placements.** A sql or bucket edge from a Kubernetes server to
+  another provider needs a connector that knows both.
+- **Private networks.** A server that joins one is refused.
+- **Mesh identity.** A service mesh's mTLS identity remains section 9.9's
+  open question.

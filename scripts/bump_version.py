@@ -86,6 +86,8 @@ Version sites (relative to the repository root):
                                       .../superschematic/ir vX.Y.Z
   extensions/embedded/go.mod          require .../superschematic vX.Y.Z and
                                       .../superschematic/ir vX.Y.Z
+  extensions/kubernetes/go.mod        require .../superschematic vX.Y.Z and
+                                      .../superschematic/ir vX.Y.Z
   extensions/resolvers/go.mod         require .../superschematic vX.Y.Z and
                                       .../superschematic/ir vX.Y.Z
   extensions/pulumi/go.mod            require .../superschematic vX.Y.Z,
@@ -166,6 +168,7 @@ GO_MODULES = [
     "extensions/embedded",
     "extensions/resolvers",
     "extensions/keyauth",
+    "extensions/kubernetes",
     "extensions/pulumi",
     "cmd/superschematic",
     "cmd/superschematic-net-tailscale",
@@ -492,7 +495,7 @@ def sites():
     # The extension modules and the installed binary, for the same reason,
     # and because each is tagged: a consumer at a tag resolves its siblings
     # from theirs.
-    for ext in ("gcp", "cloudflare", "tailscale", "embedded", "resolvers", "keyauth"):
+    for ext in ("gcp", "cloudflare", "tailscale", "embedded", "resolvers", "keyauth", "kubernetes"):
         out.append(
             (
                 ROOT / "extensions" / ext / "go.mod",
@@ -527,6 +530,7 @@ def sites():
                 (go_require_pattern(GO_MODULE + "/extensions/embedded"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/resolvers"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/keyauth"), 1),
+                (go_require_pattern(GO_MODULE + "/extensions/kubernetes"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/pulumi"), 1),
             ],
             "gomod",
@@ -548,6 +552,7 @@ def sites():
                 (go_require_pattern(GO_MODULE + "/extensions/embedded"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/resolvers"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/keyauth"), 1),
+                (go_require_pattern(GO_MODULE + "/extensions/kubernetes"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/pulumi"), 1),
             ],
             "gomod",

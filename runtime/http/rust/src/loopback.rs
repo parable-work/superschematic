@@ -109,6 +109,7 @@ impl Loopback {
                 algorithms: vec![JwsAlgorithm::EdDsa],
                 jwks_url: None,
                 jwks_bearer_token_file: None,
+                jwks_ca_file: None,
                 keys: Some(vec![key]),
                 subject_claim: "sub".to_string(),
                 max_lifetime_seconds: Some(LOOPBACK_LIFETIME_SECONDS),

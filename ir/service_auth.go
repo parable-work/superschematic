@@ -102,6 +102,22 @@ type ServiceAuthIssuer struct {
 	// JWKSURL or Keys, not both.
 	JWKSURL any `json:"jwksUrl,omitempty"`
 
+	// JWKSBearerTokenFile, with JWKSURL only, is a file in the callee's
+	// filesystem whose trimmed contents the key fetch sends as
+	// `Authorization: Bearer`, read again at each fetch: a Kubernetes API
+	// server serves /openid/v1/jwks to an authenticated service account
+	// alone, so the kubernetes connector names the pod's own token
+	// (docs/stack-model.md, section 9.2). A literal absolute path.
+	JWKSBearerTokenFile string `json:"jwksBearerTokenFile,omitempty"`
+
+	// JWKSCAFile, with JWKSURL only, is a file in the callee's filesystem
+	// holding the PEM certificates the key fetch trusts for JWKSURL's TLS
+	// in place of the system's roots, read again at each fetch: a
+	// Kubernetes API server's certificate is signed by the cluster's own
+	// CA, which the kubelet mounts in every pod beside its token. A
+	// literal absolute path.
+	JWKSCAFile string `json:"jwksCaFile,omitempty"`
+
 	// Keys are the issuer's public keys.
 	Keys []ServiceAuthKey `json:"keys,omitempty"`
 
@@ -191,7 +207,8 @@ func CheckServiceAuth(v any) error {
 // CheckServiceAuthIssuer checks an issuer of a callers field, as a
 // connector derives one for an edge (registry.Connected.Callee): an
 // issuer and an audience; one or more of the algorithms RS256, ES256 and
-// EdDSA; a JWKS URL or one or more public keys, each a JWK's JSON with a
+// EdDSA; a JWKS URL, with the absolute paths of an optional bearer token
+// file and CA file for its fetch, or one or more public keys, each a JWK's JSON with a
 // kid or an Ed25519 public key's PEM; an optional subject claim, maximum
 // lifetime and aliases; and one or more callers, each a subject, the
 // deployable it is, and the APIs that deployable serves. A literal key
@@ -206,7 +223,7 @@ func CheckServiceAuthIssuer(v any) error {
 }
 
 func checkServiceAuthIssuer(v any) error {
-	m, err := members(v, "an issuer", "issuer", "issuerAliases", "audience", "algorithms", "jwksUrl", "keys", "subjectClaim", "maxLifetimeSeconds", "callers")
+	m, err := members(v, "an issuer", "issuer", "issuerAliases", "audience", "algorithms", "jwksUrl", "jwksBearerTokenFile", "jwksCaFile", "keys", "subjectClaim", "maxLifetimeSeconds", "callers")
 	if err != nil {
 		return err
 	}
@@ -247,6 +264,18 @@ func checkServiceAuthIssuer(v any) error {
 		}
 	default:
 		return errors.New("an issuer sets jwksUrl or keys")
+	}
+	for _, name := range []string{"jwksBearerTokenFile", "jwksCaFile"} {
+		file, ok := m[name]
+		if !ok {
+			continue
+		}
+		if !hasJWKS {
+			return fmt.Errorf("%s is set without jwksUrl, the fetch it serves", name)
+		}
+		if s, isString := file.(string); !isString || !strings.HasPrefix(s, "/") {
+			return fmt.Errorf("%s is %s; want an absolute path", name, describeMember(file))
+		}
 	}
 	if claim, ok := m["subjectClaim"]; ok {
 		if s, isString := claim.(string); !isString || s == "" {

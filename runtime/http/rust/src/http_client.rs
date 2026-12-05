@@ -83,6 +83,31 @@ impl KeyFetcher for HttpFetcher {
             None => self.request(url, &[]).await,
         }
     }
+
+    /// Fetches with a client of its own that trusts the certificates of
+    /// `ca` alone, in place of the system's roots, within the same timeout
+    /// and size limit: a client passed to [`HttpFetcher::from_client`] does
+    /// not serve this fetch.
+    async fn fetch_trusting(
+        &self,
+        url: &str,
+        bearer: Option<&str>,
+        ca: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        let certificates = reqwest::Certificate::from_pem_bundle(ca)
+            .map_err(|err| format!("jwksCaFile: {err}"))?;
+        if certificates.is_empty() {
+            return Err("jwksCaFile holds no PEM certificate".to_string());
+        }
+        let trusting = Self {
+            client: reqwest::Client::builder()
+                .timeout(TIMEOUT)
+                .tls_certs_only(certificates)
+                .build()
+                .map_err(|err| format!("building the HTTP client for jwksCaFile: {err}")),
+        };
+        trusting.fetch(url, bearer).await
+    }
 }
 
 #[async_trait]
@@ -102,6 +127,146 @@ mod tests {
     use axum::Router;
     use serde_json::{json, Value};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// A CA and a certificate for 127.0.0.1 it signed, as a Kubernetes
+    /// cluster's CA signs its API server's, made in `dir` with the openssl
+    /// command: the CA's PEM, the certificate's and its PKCS#8 key's. None
+    /// without the command.
+    fn cluster_tls(dir: &std::path::Path) -> Option<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+        std::fs::create_dir_all(dir).unwrap();
+        let openssl = |args: &str| {
+            std::process::Command::new("openssl")
+                .args(args.split_whitespace())
+                .current_dir(dir)
+                .output()
+                .is_ok_and(|out| out.status.success())
+        };
+        std::fs::write(
+            dir.join("ext.cnf"),
+            "subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n",
+        )
+        .unwrap();
+        let made = openssl(
+            "req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.crt -days 2 \
+             -subj /CN=cluster-ca -addext basicConstraints=critical,CA:TRUE \
+             -addext keyUsage=critical,keyCertSign",
+        ) && openssl(
+            "req -newkey rsa:2048 -nodes -keyout server.key -out server.csr -subj /CN=kubernetes",
+        ) && openssl(
+            "x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+             -out server.crt -days 2 -extfile ext.cnf",
+        );
+        if !made {
+            return None;
+        }
+        let read = |name: &str| std::fs::read(dir.join(name)).unwrap();
+        Some((read("ca.crt"), read("server.crt"), read("server.key")))
+    }
+
+    /// Serves `body` over TLS, with `cert` and its `key`, as a Kubernetes
+    /// API server serves `/openid/v1/jwks`: to a request with
+    /// `Authorization: Bearer k8s`, and 403 to any other.
+    fn serve_tls(cert: &[u8], key: &[u8], body: String) -> String {
+        use std::io::{Read, Write};
+        let identity = native_tls::Identity::from_pkcs8(cert, key).unwrap();
+        let acceptor = native_tls::TlsAcceptor::new(identity).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                // A client that does not trust the CA ends the handshake.
+                let Ok(mut tls) = acceptor.accept(stream) else {
+                    continue;
+                };
+                let mut request = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match tls.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => request.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                let (status, body) = if request.contains("authorization: bearer k8s") {
+                    ("200 OK", body.as_str())
+                } else {
+                    ("403 Forbidden", "")
+                };
+                let _ = write!(
+                    tls,
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = tls.shutdown();
+            }
+        });
+        format!("https://127.0.0.1:{port}")
+    }
+
+    #[tokio::test]
+    async fn a_fetch_trusts_the_ca_file_in_place_of_the_system_roots() {
+        let dir = std::env::temp_dir().join(format!("sa-ca-{}", std::process::id()));
+        let Some((ca, cert, key)) = cluster_tls(&dir) else {
+            eprintln!("skipped: no openssl command to make the certificates with");
+            return;
+        };
+        let signer = Signer::ed25519(9);
+        let base = serve_tls(
+            &cert,
+            &key,
+            json!({ "keys": [signer.jwk("ed-1")] }).to_string(),
+        );
+        let url = format!("{base}/openid/v1/jwks");
+        let fetcher = HttpFetcher::new();
+        assert!(fetcher.fetch_trusting(&url, Some("k8s"), &ca).await.is_ok());
+        let err = fetcher.fetch(&url, Some("k8s")).await.unwrap_err();
+        assert!(err.contains(&url), "{err}");
+        let err = fetcher
+            .fetch_trusting(&url, Some("k8s"), b"no certificate")
+            .await
+            .unwrap_err();
+        assert!(err.contains("jwksCaFile"), "{err}");
+
+        // Through the authenticator: the issuer's CA file and token file.
+        std::fs::write(dir.join("token"), "k8s\n").unwrap();
+        let config: ServiceAuthConfig = serde_json::from_value(json!({
+            "issuers": [{
+                "issuer": "https://kubernetes.default.svc.cluster.local", "audience": "http://shop-api.shop.svc.cluster.local",
+                "algorithms": ["EdDSA"], "jwksUrl": url,
+                "jwksBearerTokenFile": dir.join("token").display().to_string(),
+                "jwksCaFile": dir.join("ca.crt").display().to_string(),
+                "maxLifetimeSeconds": 600,
+                "callers": { "system:serviceaccount:shop:orders": { "deployable": "orders", "serves": ["shop-orders"] } }
+            }]
+        }))
+        .unwrap();
+        let authenticator = JwtServiceAuthenticator::new(config).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let token = signer.token(
+            &json!({ "alg": "EdDSA", "kid": "ed-1" }),
+            &json!({
+                "iss": "https://kubernetes.default.svc.cluster.local", "aud": "http://shop-api.shop.svc.cluster.local",
+                "sub": "system:serviceaccount:shop:orders", "iat": now, "exp": now + 600
+            }),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            SERVICE_AUTHORIZATION,
+            format!("Bearer {token}").parse().unwrap(),
+        );
+        assert_eq!(
+            authenticator.verify(&headers).await.unwrap(),
+            Some(ServiceCaller::new(
+                "orders",
+                ["shop-orders"],
+                "system:serviceaccount:shop:orders"
+            ))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Serves `/jwks` to a request with `Authorization: Bearer k8s`, and
     /// `/identity` to one with `Metadata-Flavor: Google`; 403 otherwise.

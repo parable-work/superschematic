@@ -28,7 +28,7 @@ export RUSTUP_TOOLCHAIN ?= $(RUST_VERSION)
 # scripts/rules-archive.sh (make rules-archive) stages.
 export CGO_LDFLAGS := $(shell scripts/superscalar-dep.sh --print) $(shell scripts/versiongraph-archive.sh --print) $(shell scripts/rules-archive.sh --print)
 
-GO_MODULES := . ir runtime/schema/go runtime/http/go runtime/versiongraph/go runtime/rules/go runtime/migrate/go extensions/gcp extensions/cloudflare extensions/tailscale extensions/embedded extensions/resolvers extensions/keyauth extensions/pulumi extensions/topcoat cmd/superschematic cmd/superschematic-net-tailscale
+GO_MODULES := . ir runtime/schema/go runtime/http/go runtime/versiongraph/go runtime/rules/go runtime/migrate/go extensions/gcp extensions/cloudflare extensions/tailscale extensions/embedded extensions/resolvers extensions/keyauth extensions/kubernetes extensions/pulumi extensions/topcoat cmd/superschematic cmd/superschematic-net-tailscale
 
 # Two programs, one CLI (docs/stack-model.md, section 13). BIN is the binary
 # a release ships and a user installs: cmd/superschematic, a Go module of its
@@ -49,7 +49,7 @@ GO_BUILD_FLAGS := -trimpath -buildvcs=false
 .PHONY: all setup build cli test lint fmt vet go-build go-test go-vet go-fmt-check go-lint map-walk-check \
         go-goldens catalog-check schema-file-types schema-file-types-check behavior-config-types behavior-config-types-check \
         behaviors behaviors-check \
-        gcp-schemas gcp-schemas-check cloudflare-schemas cloudflare-schemas-check tailscale-schemas tailscale-schemas-check generic-schemas generic-schemas-check ts python rust rust-fast-dev rules-rust \
+        gcp-schemas gcp-schemas-check cloudflare-schemas cloudflare-schemas-check tailscale-schemas tailscale-schemas-check kubernetes-schemas kubernetes-schemas-check generic-schemas generic-schemas-check ts python rust rust-fast-dev rules-rust \
         link-check rules-archive dataplane-archive \
         versiongraph versiongraph-scenarios versiongraph-scenarios-ts versiongraph-scenarios-rust \
         versiongraph-scenarios-python docs cli-smoke example-migrations scrub versions clean
@@ -182,6 +182,18 @@ tailscale-schemas:
 
 tailscale-schemas-check:
 	cd extensions/tailscale && go run ./internal/tools/providerschemas -check
+
+# The kubernetes target's pinned provider schemas (extensions/kubernetes/
+# schemas), from the pulumi-kubernetes release its pulumi-kubernetes.json
+# pins. The provider is native, so the pin fetches schema.json alone. Move
+# the pin with `cd extensions/kubernetes && go run
+# ./internal/tools/providerschemas -version X.Y.Z` and update
+# kubernetes.ProviderVersion to match.
+kubernetes-schemas:
+	cd extensions/kubernetes && go run ./internal/tools/providerschemas
+
+kubernetes-schemas-check:
+	cd extensions/kubernetes && go run ./internal/tools/providerschemas -check
 
 # The core's generic connector's pinned provider schema (internal/stack/
 # generic/schemas, D63), from the pulumi-tls release its pulumi-tls.json

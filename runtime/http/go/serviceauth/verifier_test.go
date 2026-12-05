@@ -3,6 +3,7 @@ package serviceauth_test
 import (
 	"context"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
@@ -151,6 +152,7 @@ func TestNewRefusesConfigsItCannotVerifyWith(t *testing.T) {
 		{"jwksUrl and keys", entry(func(e *serviceauth.IssuerConfig) { e.JWKSURL = "https://keys.test" }), "both jwksUrl and keys"},
 		{"neither jwksUrl nor keys", entry(func(e *serviceauth.IssuerConfig) { e.Keys = nil }), "neither jwksUrl nor keys"},
 		{"bearer file without jwksUrl", entry(func(e *serviceauth.IssuerConfig) { e.JWKSBearerTokenFile = "/token" }), "jwksBearerTokenFile without jwksUrl"},
+		{"CA file without jwksUrl", entry(func(e *serviceauth.IssuerConfig) { e.JWKSCAFile = "/ca.crt" }), "jwksCaFile without jwksUrl"},
 		{"key without kid", entry(func(e *serviceauth.IssuerConfig) { k := edge; k.Kid = ""; e.Keys = []serviceauth.JWK{k} }), "has no kid"},
 		{"kid twice", entry(func(e *serviceauth.IssuerConfig) { e.Keys = []serviceauth.JWK{edge, edge} }), "repeats"},
 		{"private key", entry(func(e *serviceauth.IssuerConfig) { e.Keys = []serviceauth.JWK{withD} }), "private member"},
@@ -457,6 +459,92 @@ func TestKeyCacheSendsTheBearerTokenFile(t *testing.T) {
 		t.Fatalf("unreadable bearer file: status %d, want 503", status)
 	}
 }
+
+// TestKeyCacheTrustsTheCAFile serves a Kubernetes issuer's key set over
+// TLS under a CA the system does not trust, as an API server serves
+// /openid/v1/jwks under the cluster's CA, to the pod's own token alone.
+// The default fetcher trusts the issuer's jwksCaFile in place of the
+// system's roots, read again at each fetch; without it, with a file that
+// holds no certificate, or with a client whose transport it cannot set,
+// the keys cannot be fetched and the credential is 503.
+func TestKeyCacheTrustsTheCAFile(t *testing.T) {
+	keys := newParityKeys(t)
+	set, err := json.Marshal(serviceauth.JWKS{Keys: []serviceauth.JWK{keys.kubeRSA.public()}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/openid/v1/jwks" || r.Header.Get("Authorization") != "Bearer pod-token" {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		_, _ = w.Write(set)
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	tokenFile := write("token", "pod-token\n")
+	caFile := write("ca.crt", string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})))
+	notCA := write("not-ca.crt", "no certificate here\n")
+
+	claims := object{{"aud", []string{kubeAudience}}, {"exp", parityNow + 600}, {"iat", parityNow}, {"iss", kubeIssuer}, {"sub", kubeOrders}}
+	token := keys.kubeRSA.jwt(t, serviceauth.AlgRS256, keys.kubeRSA.header(serviceauth.AlgRS256), claims)
+	authenticate := func(ca string, opts ...serviceauth.Option) (*serviceauth.Caller, error) {
+		cfg := parityConfigs(keys)["kubernetes"]
+		cfg.Issuers[0].JWKSURL = server.URL + "/openid/v1/jwks"
+		cfg.Issuers[0].JWKSBearerTokenFile = tokenFile
+		cfg.Issuers[0].JWKSCAFile = ca
+		v, err := serviceauth.New(cfg, append([]serviceauth.Option{serviceauth.WithClock(newClock(parityNow).now)}, opts...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.Authenticate(request(token))
+	}
+
+	caller, err := authenticate(caFile)
+	if err != nil {
+		t.Fatalf("with the CA file: %v", err)
+	}
+	if caller.Deployable != "orders" || caller.Subject != kubeOrders {
+		t.Fatalf("caller = %+v, want orders as %s", caller, kubeOrders)
+	}
+	// A client of the caller's own, with a timeout, keeps it.
+	if _, err := authenticate(caFile, serviceauth.WithHTTPClient(&http.Client{Timeout: 5 * time.Second})); err != nil {
+		t.Fatalf("with the CA file and a client: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		ca   string
+		opts []serviceauth.Option
+		want string
+	}{
+		{"without the CA file, the system's roots", "", nil, "certificate"},
+		{"a CA file that holds no certificate", notCA, nil, "holds no PEM certificate"},
+		{"a missing CA file", filepath.Join(dir, "missing"), nil, "jwksCaFile"},
+		{"a transport the verifier cannot set", caFile, []serviceauth.Option{serviceauth.WithHTTPClient(&http.Client{Transport: roundTripper(func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("unreachable")
+		})})}, "whose TLS the verifier cannot set"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := authenticate(tc.ca, tc.opts...)
+			if status, _ := refusal(t, err); status != 503 || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("status %d (%v), want 503 for an error containing %q", status, err, tc.want)
+			}
+		})
+	}
+}
+
+// roundTripper is an http.RoundTripper that is not an *http.Transport.
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // TestKeyCacheIsSafeForConcurrentUse runs many requests against a cold
 // cache, a rotation and an hourly refresh, under -race: one fetch serves
