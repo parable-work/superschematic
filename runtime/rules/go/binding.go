@@ -118,6 +118,12 @@ func ExpandJSON(input []byte) ([]byte, error) {
 	return call(opExpand, input)
 }
 
+// IFCJSON is rules_ifc: evaluates an information-flow control command (#924)
+// through the compiled Rust lattice core.
+func IFCJSON(input []byte) ([]byte, error) {
+	return call(opIfc, input)
+}
+
 // Expand dates a recurrence (D152) as the core does for every language:
 // ExpandInput's anchor, adjustment and lead times in, its occurrences in
 // due order out.
@@ -193,6 +199,7 @@ const (
 	opCheck
 	opExpand
 	opDeclare
+	opIfc
 )
 
 // call runs one operation of the core on a JSON input and returns its
@@ -220,6 +227,8 @@ func call(o op, in []byte) ([]byte, error) {
 		code = C.rules_expand(inPtr, inLen, &outPtr, &outLen)
 	case opDeclare:
 		code = C.rules_declare(inPtr, inLen, &outPtr, &outLen)
+	case opIfc:
+		code = C.rules_ifc(inPtr, inLen, &outPtr, &outLen)
 	default:
 		return nil, fmt.Errorf("rules: unknown operation %d", o)
 	}
