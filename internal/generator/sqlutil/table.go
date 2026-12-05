@@ -23,6 +23,33 @@ import (
 // writes and a filter's search text compares (D62).
 const SearchTextColumn = "search_text"
 
+// BlindIndexColumn returns the companion column name for a @blindIndex
+// Encrypted<T> column (#661).
+func BlindIndexColumn(column string) string {
+	return column + "_bidx"
+}
+
+// EncryptedTypeTag returns the v2 envelope type tag for an Encrypted<T>
+// field (#661), or "" for a plain string field which uses the v1 envelope.
+func EncryptedTypeTag(ref ir.TypeRef) string {
+	if ref.Name == "string" && !ref.IsArray && !ref.IsMap {
+		return ""
+	}
+	base := ref.Name
+	switch {
+	case ref.IsMap && ref.IsArray:
+		return "map.list." + base
+	case ref.IsMap:
+		return "map." + base
+	case ref.IsArrayOfArrays:
+		return "list.list." + base
+	case ref.IsArray:
+		return "list." + base
+	default:
+		return base
+	}
+}
+
 // TableName is the table a table type is stored in: the name @table gives
 // it (D85), else its name in snake case. Every generator that names a
 // table names it here (D79).
@@ -317,6 +344,9 @@ const (
 	// FilterDecimal is a NUMERIC column's (D84): its values compare as
 	// numbers, each bound as its text.
 	FilterDecimal FilterKind = "decimal"
+	// FilterBlindIndex is a @blindIndex Encrypted<T> column's (#661): equality
+	// lookups (eq, in) over the companion `<col>_bidx` column plus isNull.
+	FilterBlindIndex FilterKind = "blindIndex"
 	// List filters compare native array columns by containment (@>),
 	// overlap (&&), equality (=) and IS NULL. POINT[] uses FilterPoint
 	// (IS NULL alone), since Postgres defines no =, @> or && on POINT[].
@@ -456,6 +486,7 @@ var filterOps = map[FilterKind][]string{
 	FilterPoint:             {FilterIsNull},
 	FilterJSON:              {FilterEq, FilterNe, FilterIn, FilterNotIn, FilterIsNull},
 	FilterDecimal:           {FilterEq, FilterNe, FilterGt, FilterGte, FilterLt, FilterLte, FilterBetween, FilterIn, FilterNotIn, FilterIsNull},
+	FilterBlindIndex:        {FilterEq, FilterIn, FilterIsNull},
 	FilterUUIDList:          {FilterContains, FilterOverlaps, FilterEq, FilterIsNull},
 	FilterStringList:        {FilterContains, FilterOverlaps, FilterEq, FilterIsNull},
 	FilterIntList:           {FilterContains, FilterOverlaps, FilterEq, FilterIsNull},
@@ -615,6 +646,10 @@ type TableModel struct {
 	// decision receipt tables (#925): repositories omit mutating writes.
 	AppendOnlyAudit bool
 
+	// Materialized is true on a materialized projection view (#664), whose
+	// repository exposes Refresh / refresh.
+	Materialized bool
+
 	// Moderation names what the table is to the composable moderation
 	// runtime (#931): reports, restrictions, audit or escalations.
 	Moderation string
@@ -654,10 +689,16 @@ type ColumnModel struct {
 	Required      bool
 	Internal      bool
 	Secret        bool
-	// Encrypted is an Encrypted<T> field's column (D85): its text is the
+	// Encrypted is an Encrypted<T> field's column (D85, #661): its text is the
 	// ciphertext's envelope, which the ORMs seal on write and open on read
-	// under the row's key, and no filter holds it.
-	Encrypted bool
+	// under the row's key. EncryptedTypeTag is the v2 type tag (empty for v1
+	// plain strings). BlindIndex names the companion `<col>_bidx` column when
+	// @blindIndex is declared, enabling eq/in/isNull filters.
+	Encrypted           bool
+	EncryptedTypeTag    string
+	BlindIndex          string
+	BlindIndexQuoted    string
+	BlindIndexQualified string
 	// Audit is the audit field the column is (AuditCreatedAt, ...), or "".
 	Audit string
 	// Default is the schema's default of the field, nil without one.
@@ -1216,7 +1257,16 @@ func tableOf(td *ir.TypeDef, schema *ir.Schema, sqlTypes map[string]string, scal
 		// deletedAt and deletedBy keep no filter: a read leaves deleted
 		// rows out, and includeDeleted says otherwise. Who created a row
 		// and who last wrote it are filtered by as any id is (D108).
-		if c.Audit != AuditDeletedAt && c.Audit != AuditDeletedBy && !c.Encrypted {
+		if c.Encrypted {
+			c.EncryptedTypeTag = EncryptedTypeTag(ref)
+			if f.BlindIndex {
+				bidx := BlindIndexColumn(column)
+				c.BlindIndex = bidx
+				c.BlindIndexQuoted = QuoteIdentifier(bidx)
+				c.BlindIndexQualified = Qualify(name, bidx)
+				c.Filter = FilterBlindIndex
+			}
+		} else if c.Audit != AuditDeletedAt && c.Audit != AuditDeletedBy {
 			c.Filter = class.FilterKind(ref.IsArray)
 		}
 		c.Sortable = c.Key || sortableColumn(c, ir.SortValue(schema, ref))

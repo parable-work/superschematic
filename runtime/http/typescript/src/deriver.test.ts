@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { runDeriver, type DerivationAnswer, type DerivationItem, type DerivationSettlement, type DerivedTable, type SettleResult } from './deriver';
+import { deriverFromEnv, runDeriver, type DerivationAnswer, type DerivationItem, type DerivationSettlement, type DerivedTable, type SettleResult } from './deriver';
 
 /**
  * A table's Derived operations in memory, as the behaviors' core keeps
@@ -18,6 +18,8 @@ class FakeTable {
   /** Fields another behavior's guard holds: a settle skips them and counts no attempt. */
   held = new Set<string>();
   maxAttempts = 2;
+  /** The model label of each field's Derived config. */
+  modelOf: (field: string) => string = () => 'standard';
 
   stale(id: string, field: string, inputs: Record<string, unknown>): void {
     this.fields.set(`${id}/${field}`, { id, field, sourceHash: `hash-${id}-${field}`, attempts: 0, inputs });
@@ -40,7 +42,7 @@ class FakeTable {
           sourceHash: f.sourceHash,
           attempt: f.attempts + 1,
           instruction: `Fill ${f.field}.`,
-          model: 'standard',
+          model: this.modelOf(f.field),
           inputs: f.inputs,
           output: { type: 'string' },
         }));
@@ -518,5 +520,96 @@ describe('runDeriver', () => {
 
     stop.abort();
     await running;
+  });
+});
+
+describe('runDeriver models and cost cap (#651)', () => {
+  test("hands each item its label's provider model, and fails a label the models lack without an answer", async () => {
+    const tickets = new FakeTable();
+    tickets.modelOf = field => (field === 'summary' ? 'deep' : 'standard');
+    tickets.stale('t1', 'category', { subject: 'card declined' });
+    tickets.stale('t1', 'summary', { subject: 'card declined' });
+    const stop = new AbortController();
+    const seen: DerivationItem[] = [];
+    const running = runDeriver({
+      tables: { Ticket: tickets.table() },
+      answer: (table, item) => {
+        seen.push(item);
+        return fakeModel(table, item);
+      },
+      models: { standard: 'claude-haiku-4-5' },
+      idleMs: 5,
+      signal: stop.signal,
+    });
+    await until(() => tickets.fields.get('t1/category')?.value !== undefined && tickets.fields.get('t1/summary')?.attempts === 2);
+    stop.abort();
+    await running;
+    expect(seen.map(item => `${item.field} ${item.model} ${item.providerModel}`)).toEqual(['category standard claude-haiku-4-5']);
+    const failures = tickets.settles.flat().filter(item => item.field === 'summary');
+    expect(failures[0]?.failure?.class).toBe('unmapped_model');
+    expect(failures[0]?.failure?.message).toContain("model label deep of Ticket.summary has no provider's model in DERIVER_MODELS");
+  });
+
+  test('stops calling answers once the day costs its cap, leaves the rest stale, and resumes the next UTC day', async () => {
+    const tickets = new FakeTable();
+    for (const id of ['t1', 't2', 't3', 't4', 't5']) tickets.stale(id, 'category', { subject: id });
+    let clock = Date.UTC(2026, 11, 5, 23, 0, 0);
+    const stop = new AbortController();
+    const asked: string[] = [];
+    const capped: Array<[number, number, string]> = [];
+    const running = runDeriver({
+      tables: { Ticket: tickets.table() },
+      answer: (_table, item) => {
+        asked.push(item.id);
+        return { value: 'other', usage: { costMicros: 400 } };
+      },
+      concurrency: 1,
+      dailyCostCapMicros: 1000,
+      now: () => clock,
+      idleMs: 5,
+      signal: stop.signal,
+      onCapped: (spent, cap, resumesAt) => capped.push([spent, cap, resumesAt.toISOString()]),
+    });
+    await until(() => capped.length === 1);
+    await sleep(30);
+    expect(asked).toEqual(['t1', 't2', 't3']);
+    expect(tickets.settles.map(items => items.map(item => item.id))).toEqual([['t1', 't2', 't3']]);
+    expect([...tickets.fields.values()].filter(f => f.value === undefined).map(f => `${f.id} ${f.attempts}`)).toEqual(['t4 0', 't5 0']);
+    expect(capped).toEqual([[1200, 1000, '2026-12-06T00:00:00.000Z']]);
+    clock += 2 * 3_600_000;
+    await until(() => tickets.fields.get('t5/category')?.value !== undefined);
+    stop.abort();
+    await running;
+    expect(asked).toEqual(['t1', 't2', 't3', 't4', 't5']);
+  });
+
+  test('an answer that reports no cost costs nothing, and no cap never stops', async () => {
+    const tickets = new FakeTable();
+    for (const id of ['t1', 't2', 't3']) tickets.stale(id, 'category', { subject: id });
+    const stop = new AbortController();
+    let capped = 0;
+    const running = runDeriver({
+      tables: { Ticket: tickets.table() },
+      answer: () => ({ value: 'other' }),
+      dailyCostCapMicros: 1,
+      idleMs: 5,
+      signal: stop.signal,
+      onCapped: () => capped++,
+    });
+    await until(() => [...tickets.fields.values()].every(f => f.value !== undefined));
+    stop.abort();
+    await running;
+    expect(capped).toBe(0);
+  });
+
+  test('deriverFromEnv reads the models and the cap its platform sets, and refuses a value of no shape', () => {
+    expect(deriverFromEnv({ DERIVER_MODELS: '{"standard":"claude-haiku-4-5"}', DERIVER_DAILY_COST_CAP_MICROS: '2500000' })).toEqual({
+      models: { standard: 'claude-haiku-4-5' },
+      dailyCostCapMicros: 2_500_000,
+    });
+    expect(deriverFromEnv({})).toEqual({});
+    expect(() => deriverFromEnv({ DERIVER_MODELS: '["standard"]' })).toThrow('DERIVER_MODELS is no JSON object');
+    expect(() => deriverFromEnv({ DERIVER_DAILY_COST_CAP_MICROS: '0' })).toThrow('DERIVER_DAILY_COST_CAP_MICROS is "0"');
+    expect(() => deriverFromEnv({ DERIVER_DAILY_COST_CAP_MICROS: '1.5' })).toThrow('it is a whole number of micros');
   });
 });

@@ -521,7 +521,9 @@ const (
 	StepOrderByResult StepOrderByField = "result"
 )
 
-// StepOrderBy specifies ordering for Step queries
+// StepOrderBy specifies ordering for Step queries.
+// Set Field to order by a column of Step, or set a to-one relation
+// field to order through that relation (#664).
 type StepOrderBy struct {
 	Field StepOrderByField
 	Desc  bool

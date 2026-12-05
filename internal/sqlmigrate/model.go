@@ -558,18 +558,21 @@ func (t *Trigger) sqlgenStateGuard(dialect Dialect) sqlgen.StateGuard {
 	}
 }
 
-// View is a projection view.
+// View is a projection view (plain or materialized, #664).
 type View struct {
 	// Schema is the view's pool; Name its name inside it. A view without a
 	// pool is created beside the tables (D90), in outputs.sql.sourceSchema
 	// or, empty, the search_path's schema.
 	Schema string `json:"schema"`
 	Name   string `json:"name"`
+	// Materialized is true for a PostgreSQL MATERIALIZED VIEW (#664).
+	Materialized bool `json:"materialized,omitempty"`
 	// Owner is the role the view is created as (outputs.sql.viewOwner);
 	// empty creates it as the runner.
 	Owner string `json:"owner,omitempty"`
-	// Definition is the CREATE VIEW statement and its COMMENT statements,
-	// each without a trailing semicolon, in order.
+	// Definition is the CREATE [MATERIALIZED] VIEW statement, its unique key
+	// index when materialized, and its COMMENT statements, each without a
+	// trailing semicolon, in order.
 	Definition []string `json:"definition"`
 	// Origin is the projection type ("AppPreference").
 	Origin string `json:"origin,omitempty"`

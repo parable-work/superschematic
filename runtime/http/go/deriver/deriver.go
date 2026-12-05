@@ -40,6 +40,13 @@
 // them) or a result of no shape the loop reads, ends Run with the table's
 // name, so the process ends and says why. Run returns nil once its context
 // ends, and starts no answer after that.
+//
+// An environment's settings may map each model label to a provider's model
+// and cap what the answers cost in a UTC day (#651), which reach the
+// process as DERIVER_MODELS and DERIVER_DAILY_COST_CAP_MICROS (FromEnv).
+// Run hands each item the provider's model of its label, and once the
+// day's answers, by the costMicros their usage reports, have cost the cap,
+// it calls no answer until the next UTC day.
 package deriver
 
 import (
@@ -48,6 +55,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
+	"strconv"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -96,6 +105,9 @@ type Item struct {
 	// Model is the config's model label, which the project maps to a
 	// provider's model.
 	Model string `json:"model"`
+	// ProviderModel is the provider's model the environment maps Model to
+	// (Options.Models, #651), or empty when it maps none. Run sets it.
+	ProviderModel string `json:"-"`
 	// Inputs are the inputs that hold a value, by field name.
 	Inputs json.RawMessage `json:"inputs"`
 	// Output is the derived field's JSON Schema: what the value must be.
@@ -256,6 +268,106 @@ type Options struct {
 	// Logger logs each settle that did something, and each failure the
 	// loop waits out; nil logs nothing.
 	Logger *zap.Logger
+	// Models maps each model label to the provider's model the environment
+	// gives it, which Run hands the answer as the item's ProviderModel
+	// (#651). Empty, the answer gets the label alone. An item whose label
+	// a non-empty map lacks fails as "unmapped_model", which counts an
+	// attempt, and calls no answer: the build refuses such an environment,
+	// so only a variable set by hand meets it.
+	Models map[string]string
+	// DailyCostCapMicros caps what the answers cost in a UTC day, the sum
+	// of the costMicros their usage reports, an answer that reports none
+	// costing nothing (#651). Once the day's sum reaches it, Run calls no
+	// answer until the next UTC day: the items it does not answer stay
+	// stale, settled with nothing and counting no attempt, and it logs, as
+	// an error, once a day, that it stopped and when it resumes. The
+	// answers running when the sum reaches it finish, and their costs
+	// count. Zero is no cap. The sum is the process's: one that restarts
+	// counts the day from zero.
+	DailyCostCapMicros int64
+	// Now is the clock the cost cap's day is read on: time.Now unless set.
+	Now func() time.Time
+}
+
+// The variables FromEnv reads, which a deriver platform sets
+// (ir.DeriverModelsVariable, ir.DeriverDailyCostCapVariable).
+const (
+	ModelsVariable       = "DERIVER_MODELS"
+	DailyCostCapVariable = "DERIVER_DAILY_COST_CAP_MICROS"
+)
+
+// FromEnv reads the deriver's models and its daily cost cap from the
+// variables its platform sets (#651): DERIVER_MODELS, a JSON object of
+// each model label to its provider's model, and
+// DERIVER_DAILY_COST_CAP_MICROS, a whole number of one or more. An unset
+// variable is no models and no cap.
+func FromEnv() (models map[string]string, dailyCostCapMicros int64, err error) {
+	if raw := os.Getenv(ModelsVariable); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &models); err != nil {
+			return nil, 0, fmt.Errorf("%s is no JSON object of model labels to provider's models: %w", ModelsVariable, err)
+		}
+	}
+	if raw := os.Getenv(DailyCostCapVariable); raw != "" {
+		n, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || n < 1 {
+			return nil, 0, fmt.Errorf("%s is %q; it is a whole number of micros, one or more", DailyCostCapVariable, raw)
+		}
+		dailyCostCapMicros = n
+	}
+	return models, dailyCostCapMicros, nil
+}
+
+// budget is what the answers cost in the current UTC day, against a cap
+// (#651).
+type budget struct {
+	mu        sync.Mutex
+	capMicros int64
+	day       int64
+	spent     int64
+}
+
+// dayOf is the UTC day t falls on, counted from the Unix epoch.
+func dayOf(t time.Time) int64 {
+	return t.UTC().Unix() / 86400
+}
+
+// roll starts a new day's sum when now is past the day b counts.
+func (b *budget) roll(now time.Time) {
+	if day := dayOf(now); day != b.day {
+		b.day, b.spent = day, 0
+	}
+}
+
+// exhausted reports whether the day's answers have cost the cap, and the
+// sum so far: never when there is no cap.
+func (b *budget) exhausted(now time.Time) (bool, int64) {
+	if b == nil || b.capMicros <= 0 {
+		return false, 0
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.roll(now)
+	return b.spent >= b.capMicros, b.spent
+}
+
+// charge adds what an answer cost to the day's sum.
+func (b *budget) charge(now time.Time, a Answer) {
+	if b == nil || b.capMicros <= 0 || a.Usage == nil || a.Usage.CostMicros == nil || *a.Usage.CostMicros <= 0 {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.roll(now)
+	if cost := *a.Usage.CostMicros; b.spent > math.MaxInt64-cost {
+		b.spent = math.MaxInt64
+	} else {
+		b.spent += cost
+	}
+}
+
+// nextDay is the UTC midnight after now, when a capped deriver resumes.
+func nextDay(now time.Time) time.Time {
+	return time.Unix((dayOf(now)+1)*86400, 0).UTC()
 }
 
 // Run runs a deriver over tables until ctx ends, when it returns nil. It
@@ -290,6 +402,14 @@ func Run(ctx context.Context, opts Options) error {
 	if logger == nil {
 		logger = zap.NewNop()
 	}
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	spend := &budget{capMicros: opts.DailyCostCapMicros}
+	call := modelAnswer(opts.Answer, opts.Models)
+	// The UTC day Run last logged that it reached its cap on.
+	cappedDay := int64(-1)
 	permanent := func(err error) bool {
 		var shape *shapeError
 		if errors.As(err, &shape) {
@@ -307,6 +427,22 @@ func Run(ctx context.Context, opts Options) error {
 	// sourceHash is unchanged.
 	backedOff := map[itemKey]itemBackoff{}
 	for ctx.Err() == nil {
+		if capped, spent := spend.exhausted(now()); capped {
+			// The day's answers cost the cap: call none until the next day,
+			// looking again each idle wait, so a clock that moves on resumes.
+			if day := dayOf(now()); day != cappedDay {
+				cappedDay = day
+				logger.Error("deriver reached its daily cost cap and calls no method until the next UTC day; its stale fields wait",
+					zap.Int64("spentMicros", spent), zap.Int64("dailyCostCapMicros", spend.capMicros), zap.Time("resumesAt", nextDay(now())))
+			}
+			timer := time.NewTimer(idle)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+			case <-timer.C:
+			}
+			continue
+		}
 		progressed := false
 		for _, table := range opts.Tables {
 			if ctx.Err() != nil {
@@ -316,7 +452,7 @@ func Run(ctx context.Context, opts Options) error {
 			if isHeld && h.retryAt.After(time.Now()) {
 				continue
 			}
-			did, err := derive(ctx, opts.Answer, table, batch, concurrency, backedOff, retryMin, retryMax, logger)
+			did, err := derive(ctx, call, spend, now, table, batch, concurrency, backedOff, retryMin, retryMax, logger)
 			progressed = progressed || did
 			if err == nil {
 				delete(waiting, table.Name)
@@ -353,6 +489,22 @@ func Run(ctx context.Context, opts Options) error {
 	return nil
 }
 
+// modelAnswer is answer with each item's ProviderModel set from models; an
+// item whose label a non-empty models lacks fails without an answer.
+func modelAnswer(answer func(context.Context, string, Item) (Answer, error), models map[string]string) func(context.Context, string, Item) (Answer, error) {
+	if len(models) == 0 {
+		return answer
+	}
+	return func(ctx context.Context, table string, item Item) (Answer, error) {
+		model, ok := models[item.Model]
+		if !ok {
+			return Answer{Failure: &Failure{Class: "unmapped_model", Message: fmt.Sprintf("model label %s of %s.%s has no provider's model in %s, which maps the environment's labels; map it in the deriver's models setting and deploy again", item.Model, table, item.Field, ModelsVariable)}}, nil
+		}
+		item.ProviderModel = model
+		return answer(ctx, table, item)
+	}
+}
+
 // itemKey identifies one derived field of one row in a table for per-item
 // skip backoff.
 type itemKey struct {
@@ -373,7 +525,7 @@ type itemBackoff struct {
 // that only met items the core skips made no progress. Items backed off
 // after a prior skip with an unchanged sourceHash are held back until
 // their wait passes.
-func derive(ctx context.Context, answer func(context.Context, string, Item) (Answer, error), table Table, batch, concurrency int, backedOff map[itemKey]itemBackoff, retryMin, retryMax time.Duration, logger *zap.Logger) (bool, error) {
+func derive(ctx context.Context, answer func(context.Context, string, Item) (Answer, error), spend *budget, now func() time.Time, table Table, batch, concurrency int, backedOff map[itemKey]itemBackoff, retryMin, retryMax time.Duration, logger *zap.Logger) (bool, error) {
 	var cursor *string
 	progressed := false
 	seen := map[itemKey]struct{}{}
@@ -384,7 +536,7 @@ func derive(ctx context.Context, answer func(context.Context, string, Item) (Ans
 		}
 		cursor = page.Next
 		if len(page.Items) > 0 {
-			now := time.Now()
+			pulledAt := time.Now()
 			due := make([]Item, 0, len(page.Items))
 			for _, item := range page.Items {
 				key := itemKey{table: table.Name, id: item.ID, field: item.Field}
@@ -392,21 +544,32 @@ func derive(ctx context.Context, answer func(context.Context, string, Item) (Ans
 				if b, ok := backedOff[key]; ok {
 					if b.sourceHash != item.SourceHash {
 						delete(backedOff, key)
-					} else if now.Before(b.retryAt) {
+					} else if pulledAt.Before(b.retryAt) {
 						continue
 					}
 				}
 				due = append(due, item)
 			}
 			if len(due) > 0 {
-				answers := answerAll(ctx, answer, table.Name, due, concurrency)
+				answers := answerAll(ctx, answer, spend, now, table.Name, due, concurrency)
 				if ctx.Err() != nil {
 					return progressed, nil
 				}
-				settlements := make([]Settlement, len(due))
+				// An item the cost cap kept from its answer settles nothing:
+				// it stays stale, and counts no attempt.
+				answeredItems := make([]Item, 0, len(due))
+				settlements := make([]Settlement, 0, len(due))
 				for i, item := range due {
-					settlements[i] = settlementOf(item, answers[i])
+					if answers[i].capped {
+						continue
+					}
+					answeredItems = append(answeredItems, item)
+					settlements = append(settlements, settlementOf(item, answers[i]))
 				}
+				if len(settlements) == 0 {
+					return progressed, nil
+				}
+				due = answeredItems
 				result, err := table.Settle(ctx, settlements)
 				if err != nil {
 					return progressed, err
@@ -441,6 +604,9 @@ func derive(ctx context.Context, answer func(context.Context, string, Item) (Ans
 		if ctx.Err() != nil {
 			return progressed, nil
 		}
+		if capped, _ := spend.exhausted(now()); capped {
+			return progressed, nil
+		}
 		if cursor == nil {
 			for key := range backedOff {
 				if key.table == table.Name {
@@ -454,17 +620,21 @@ func derive(ctx context.Context, answer func(context.Context, string, Item) (Ans
 	}
 }
 
-// answered is an answer, or why there is none.
+// answered is an answer, or why there is none: capped is an item the
+// cost cap kept from its answer.
 type answered struct {
 	answer Answer
 	err    error
 	done   bool
+	capped bool
 }
 
 // answerAll answers items, concurrency at a time, in their order; an error
 // or a panic is the item's failure. Once ctx ends it starts no answer more,
-// and the items it did not reach hold none.
-func answerAll(ctx context.Context, answer func(context.Context, string, Item) (Answer, error), table string, items []Item, concurrency int) []answered {
+// and the items it did not reach hold none. Once the day's answers have
+// cost the cap it starts none either, and the items it did not start are
+// capped; each answer's cost is charged as it returns.
+func answerAll(ctx context.Context, answer func(context.Context, string, Item) (Answer, error), spend *budget, now func() time.Time, table string, items []Item, concurrency int) []answered {
 	out := make([]answered, len(items))
 	var (
 		mu   sync.Mutex
@@ -482,7 +652,14 @@ func answerAll(ctx context.Context, answer func(context.Context, string, Item) (
 			i := next
 			next++
 			mu.Unlock()
+			if capped, _ := spend.exhausted(now()); capped {
+				out[i] = answered{capped: true}
+				continue
+			}
 			out[i] = answerOne(ctx, answer, table, items[i])
+			if out[i].err == nil {
+				spend.charge(now(), out[i].answer)
+			}
 		}
 	}
 	for range min(concurrency, len(items)) {
@@ -564,15 +741,18 @@ func cut(s string, n int) string {
 
 // DerivedItem is a stale derived field as a deriver's method gets it (D74):
 // the row's id, which attempt this is, from 1, the model label and the
-// instruction of the field's Derived config, the inputs that hold a value,
-// read as I, and the field's JSON Schema, which a model is held to.
+// instruction of the field's Derived config, the provider's model the
+// environment maps the label to, empty when it maps none (#651), the
+// inputs that hold a value, read as I, and the field's JSON Schema, which a
+// model is held to.
 type DerivedItem[I any] struct {
-	ID          string
-	Attempt     int64
-	Model       string
-	Instruction string
-	Inputs      I
-	Output      json.RawMessage
+	ID            string
+	Attempt       int64
+	Model         string
+	ProviderModel string
+	Instruction   string
+	Inputs        I
+	Output        json.RawMessage
 }
 
 // DerivedAnswer is what a deriver's method answers: a value of the field's
@@ -602,7 +782,7 @@ func Failed[T any](class, message string) DerivedAnswer[T] {
 // does not read fail the item, which counts an attempt.
 func Method[I, T any](method func(context.Context, DerivedItem[I]) (DerivedAnswer[T], error)) func(context.Context, Item) (Answer, error) {
 	return func(ctx context.Context, item Item) (Answer, error) {
-		derived := DerivedItem[I]{ID: item.ID, Attempt: item.Attempt, Model: item.Model, Instruction: item.Instruction, Output: item.Output}
+		derived := DerivedItem[I]{ID: item.ID, Attempt: item.Attempt, Model: item.Model, ProviderModel: item.ProviderModel, Instruction: item.Instruction, Output: item.Output}
 		if len(item.Inputs) > 0 {
 			if err := json.Unmarshal(item.Inputs, &derived.Inputs); err != nil {
 				return Answer{Failure: &Failure{Class: "inputs", Message: fmt.Sprintf("the inputs of %s: %v", item.Field, err)}}, nil

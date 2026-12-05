@@ -18,6 +18,38 @@ interface Vectors {
   readonly keyrings: { keyring: string; ids?: string[]; error?: string }[];
   readonly seals: { name: string; keyring: string; table: string; field: string; row: string; plaintext: string; nonce: string; envelope: string }[];
   readonly opens: { name: string; keyring: string | null; table: string; field: string; row: string; envelope: string; plaintext?: string; error?: string }[];
+  readonly typedSeals: {
+    name: string;
+    keyring: string;
+    table: string;
+    field: string;
+    row: string;
+    typeTag: string;
+    payload: string;
+    nonce: string;
+    envelope: string;
+  }[];
+  readonly typedOpens: {
+    name: string;
+    keyring: string | null;
+    table: string;
+    field: string;
+    row: string;
+    expectedTypeTag: string;
+    envelope: string;
+    payload?: string;
+    error?: string;
+  }[];
+  readonly blindIndexes: {
+    name: string;
+    keyring: string;
+    table: string;
+    field: string;
+    typeTag?: string;
+    value: string;
+    current: string;
+    all: string[];
+  }[];
 }
 
 const vectors = JSON.parse(readFileSync(VECTORS, 'utf8')) as Vectors;
@@ -65,6 +97,40 @@ describe('field envelopes match the Go runtime (D85)', () => {
       } else {
         expect(ring.open(cell, o.envelope)).toBe(o.plaintext!);
       }
+    });
+  }
+  for (const s of vectors.typedSeals) {
+    test(`typed seal: ${s.name}`, () => {
+      const ring = FieldKeyring.parse(s.keyring);
+      const cell = { table: s.table, field: s.field, row: s.row };
+      expect(ring.sealValue(cell, s.typeTag, s.payload, Buffer.from(s.nonce, 'base64url'))).toBe(s.envelope);
+      expect(ring.openValue(cell, s.typeTag, s.envelope)).toBe(s.payload);
+      expect(ring.openAny(cell, s.envelope)).toEqual({ payload: s.payload, typeTag: s.typeTag });
+    });
+  }
+  for (const o of vectors.typedOpens) {
+    test(`typed open: ${o.name}`, () => {
+      const cell = { table: o.table, field: o.field, row: o.row };
+      if (o.keyring === null) {
+        expect(o.error).toBe('no-keys');
+        return;
+      }
+      const ring = FieldKeyring.parse(o.keyring);
+      if (o.error) {
+        expect(reasonOf(() => ring.openValue(cell, o.expectedTypeTag, o.envelope))).toBe(o.error);
+      } else {
+        expect(ring.openValue(cell, o.expectedTypeTag, o.envelope)).toBe(o.payload!);
+      }
+    });
+  }
+  for (const b of vectors.blindIndexes) {
+    test(`blind index: ${b.name}`, () => {
+      const ring = FieldKeyring.parse(b.keyring);
+      const current = b.typeTag ? ring.blindIndexValue(b.table, b.field, b.typeTag, b.value) : ring.blindIndex(b.table, b.field, b.value);
+      const all = b.typeTag ? ring.blindIndexValueAll(b.table, b.field, b.typeTag, b.value) : ring.blindIndexAll(b.table, b.field, b.value);
+      expect(current).toBe(b.current);
+      expect(all).toEqual(b.all);
+      expect(ring.isCurrentBlindIndex(current)).toBe(true);
     });
   }
 });

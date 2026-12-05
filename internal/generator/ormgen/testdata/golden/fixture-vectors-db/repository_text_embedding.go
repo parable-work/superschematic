@@ -56,19 +56,15 @@ var textEmbeddingSortColumns = map[TextEmbeddingSortField]struct {
 	TextEmbeddingSortByText: {`text_embedding.text`, `page_key.text`, false},
 }
 
-// buildTextEmbeddingOrderByClause builds an ORDER BY clause for TextEmbedding.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildTextEmbeddingOrderByClause(orderBy []TextEmbeddingOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveTextEmbeddingOrderBy resolves a single TextEmbeddingOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveTextEmbeddingOrderBy(order TextEmbeddingOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -76,14 +72,36 @@ func buildTextEmbeddingOrderByClause(orderBy []TextEmbeddingOrderBy, quotedTable
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	return "", false
+}
 
+// buildTextEmbeddingOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for TextEmbedding (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildTextEmbeddingOrderByPlan(orderBy []TextEmbeddingOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveTextEmbeddingOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildTextEmbeddingOrderByClause builds an ORDER BY clause for TextEmbedding.
+func buildTextEmbeddingOrderByClause(orderBy []TextEmbeddingOrderBy, quotedTable string) string {
+	_, clause := buildTextEmbeddingOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func textEmbeddingUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -340,11 +358,14 @@ func (r *TextEmbeddingRepository) FindOne(ctx context.Context, filter *TextEmbed
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildTextEmbeddingOrderByClause(opts.OrderBy, `text_embedding`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildTextEmbeddingOrderByPlan(opts.OrderBy, `text_embedding`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"text_embedding"."id", "text_embedding"."text", "text_embedding"."embedding"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM text_embedding%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM text_embedding%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -445,14 +466,14 @@ func (r *TextEmbeddingRepository) FindMany(ctx context.Context, filter *TextEmbe
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildTextEmbeddingOrderByClause(opts.OrderBy, `text_embedding`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildTextEmbeddingOrderByPlan(opts.OrderBy, `text_embedding`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM text_embedding%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM text_embedding%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -495,9 +516,47 @@ func (r *TextEmbeddingRepository) findRelated(ctx context.Context, filter *TextE
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildTextEmbeddingOrderByClause(opts.OrderBy, `text_embedding`)
+	orderJoins, orderByClause := buildTextEmbeddingOrderByPlan(opts.OrderBy, `text_embedding`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM text_embedding%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM text_embedding%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields, nil)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *TextEmbeddingRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *TextEmbeddingFilter, opts *TextEmbeddingFindOptions) ([]*types.TextEmbedding, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for TextEmbedding must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.TextEmbedding{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := textEmbeddingFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, TextEmbeddingAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "text_embedding")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildTextEmbeddingOrderByPlan(opts.OrderBy, `text_embedding`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `text_embedding.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM text_embedding%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields, nil)
 }
 
@@ -1150,7 +1209,7 @@ func (r *TextEmbeddingRepository) UpsertMany(ctx context.Context, inputs []*type
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.TextEmbedding]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (TextEmbeddingFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.TextEmbedding], error) {

@@ -56,19 +56,15 @@ var labelCodeSortColumns = map[LabelCodeSortField]struct {
 	LabelCodeSortByCode: {`label_code.code`, `page_key.code`, false},
 }
 
-// buildLabelCodeOrderByClause builds an ORDER BY clause for LabelCode.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildLabelCodeOrderByClause(orderBy []LabelCodeOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveLabelCodeOrderBy resolves a single LabelCodeOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveLabelCodeOrderBy(order LabelCodeOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -76,14 +72,44 @@ func buildLabelCodeOrderByClause(orderBy []LabelCodeOrderBy, quotedTable string)
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.Label != nil {
+		nextPath := "label"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `label_id`, `label`, `id`, `deleted_at`)
+		return resolveLabelOrderBy(*order.Label, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildLabelCodeOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for LabelCode (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildLabelCodeOrderByPlan(orderBy []LabelCodeOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveLabelCodeOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildLabelCodeOrderByClause builds an ORDER BY clause for LabelCode.
+func buildLabelCodeOrderByClause(orderBy []LabelCodeOrderBy, quotedTable string) string {
+	_, clause := buildLabelCodeOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func labelCodeUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -307,8 +333,9 @@ func (r *LabelCodeRepository) GetOne(ctx context.Context, id types.IdentityUUID,
 			}
 
 			relMap, err := r.batchLabelByIDs(ctx, []types.IdentityUUID{*tempRelLabel}, &LabelFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.LabelIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch label: %w", err)
@@ -463,11 +490,14 @@ func (r *LabelCodeRepository) FindOne(ctx context.Context, filter *LabelCodeFilt
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildLabelCodeOrderByClause(opts.OrderBy, `label_code`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildLabelCodeOrderByPlan(opts.OrderBy, `label_code`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"label_code"."id", "label_code"."label_id", "label_code"."code"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM label_code%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM label_code%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -556,8 +586,9 @@ func (r *LabelCodeRepository) FindOne(ctx context.Context, filter *LabelCodeFilt
 			}
 
 			relMap, err := r.batchLabelByIDs(ctx, []types.IdentityUUID{*tempRelLabel}, &LabelFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.LabelIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch label: %w", err)
@@ -602,14 +633,14 @@ func (r *LabelCodeRepository) FindMany(ctx context.Context, filter *LabelCodeFil
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildLabelCodeOrderByClause(opts.OrderBy, `label_code`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildLabelCodeOrderByPlan(opts.OrderBy, `label_code`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM label_code%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM label_code%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -652,9 +683,47 @@ func (r *LabelCodeRepository) findRelated(ctx context.Context, filter *LabelCode
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildLabelCodeOrderByClause(opts.OrderBy, `label_code`)
+	orderJoins, orderByClause := buildLabelCodeOrderByPlan(opts.OrderBy, `label_code`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM label_code%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM label_code%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *LabelCodeRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *LabelCodeFilter, opts *LabelCodeFindOptions) ([]*types.LabelCode, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for LabelCode must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.LabelCode{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := labelCodeFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, LabelCodeAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "label_code")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildLabelCodeOrderByPlan(opts.OrderBy, `label_code`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `label_code.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM label_code%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -767,8 +836,9 @@ func (r *LabelCodeRepository) findRows(ctx context.Context, method, query string
 		}
 
 		labelMap, err := r.batchLabelByIDs(ctx, labelIDs, &LabelFindOptions{
-			Fields: childFields,
-			Limit:  len(labelIDs),
+			Fields:         childFields,
+			Limit:          len(labelIDs),
+			IncludeDeleted: fields.LabelIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch label: %w", err)
@@ -1382,7 +1452,7 @@ func (r *LabelCodeRepository) UpsertMany(ctx context.Context, inputs []*types.La
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.LabelCode]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (LabelCodeFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.LabelCode], error) {

@@ -106,7 +106,7 @@ func TestTableDeriverEntrypointGolden(t *testing.T) {
 	}
 	main := read(filepath.Join(dir, servergen.TypeScriptMainFile))
 	for _, want := range []string{
-		"import { runDeriver, type DerivationAnswer, type DerivationItem, type DerivedTable } from '@superschematic/http-runtime/deriver';",
+		"import { deriverFromEnv, runDeriver, type DerivationAnswer, type DerivationItem, type DerivedTable } from '@superschematic/http-runtime/deriver';",
 		"createFixtureDerivedProvenanceDbOrm(fixtureDerivedProvenanceDbPool).withBehaviorCaller({",
 		"subject: 'derived-ts-api-triage-tickets',",
 		"permissions: ['tickets.derive'],",
@@ -115,6 +115,9 @@ func TestTableDeriverEntrypointGolden(t *testing.T) {
 		"return deriver.ticketPriority(derived, signal);",
 		"workerConcurrency(8)",
 		"batchSize: 20,",
+		// The environment's models and cost cap, and each label's provider's model (#651).
+		"...deriverFromEnv(),",
+		"providerModel: item.providerModel,",
 	} {
 		if !strings.Contains(main, want) {
 			t.Errorf("main.ts has no %s:\n%s", want, main)
@@ -256,7 +259,7 @@ func TestTypeScriptTableDeriverOnSQLite(t *testing.T) {
 	main := read(filepath.Join(dir, servergen.TypeScriptMainFile))
 	for _, want := range []string{
 		"import { openSqlite, sqliteFile, type SqliteDatabase } from '@superschematic/http-runtime/sqlite';",
-		"import { runDeriver, type DerivationAnswer, type DerivationItem, type DerivedTable } from '@superschematic/http-runtime/deriver';",
+		"import { deriverFromEnv, runDeriver, type DerivationAnswer, type DerivationItem, type DerivedTable } from '@superschematic/http-runtime/deriver';",
 		"import { createOrm as createFixtureDerivedProvenanceDbOrm } from '@schemas/fixture-derived-provenance-db-types/orm/sqlite';",
 		"const fixtureDerivedProvenanceDbDatabase = openDatabase('fixture-derived-provenance-db',",
 		"createFixtureDerivedProvenanceDbOrm(fixtureDerivedProvenanceDbDatabase).withBehaviorCaller({",

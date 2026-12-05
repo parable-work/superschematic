@@ -530,14 +530,9 @@ func (r *OrderSQLiteRepository) where(filter *OrderFilter, args *[]any, includeD
 	return orderSQLite.where(filter.sqliteConditions(args), includeDeleted)
 }
 
-// orderBy is the ORDER BY of orderBy.
-func (r *OrderSQLiteRepository) orderBy(orderBy []OrderOrderBy) string {
-	fields := make([]string, len(orderBy))
-	desc := make([]bool, len(orderBy))
-	for i, order := range orderBy {
-		fields[i], desc[i] = string(order.Field), order.Desc
-	}
-	return orderSQLite.orderBy(fields, desc, OrderQuotedFields)
+// orderByPlan returns the optional LEFT JOINs and ORDER BY clause for orderBy (#664).
+func (r *OrderSQLiteRepository) orderByPlan(orderBy []OrderOrderBy) (string, string) {
+	return buildOrderOrderByPlan(orderBy, orderSQLite.quoted)
 }
 
 // FindOne retrieves the first Order matching the filter
@@ -547,7 +542,8 @@ func (r *OrderSQLiteRepository) FindOne(ctx context.Context, filter *OrderFilter
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
-	record, err := orderSQLite.findOne(ctx, r.q(), where, r.orderBy(opts.OrderBy), args)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	record, err := orderSQLite.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
 		return nil, err
 	}
@@ -566,7 +562,8 @@ func (r *OrderSQLiteRepository) FindMany(ctx context.Context, filter *OrderFilte
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
-	records, total, err := orderSQLite.findMany(ctx, r.q(), where, r.orderBy(opts.OrderBy), args, opts.Limit, opts.Offset, opts.SkipCount)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	records, total, err := orderSQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}

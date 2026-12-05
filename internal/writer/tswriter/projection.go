@@ -40,6 +40,9 @@ func (e *emitter) emitProjection(def *ir.TypeDef) {
 	if p.Replica != nil {
 		fmt.Fprintf(&e.body, "  replica: %t,\n", *p.Replica)
 	}
+	if p.Materialized {
+		fmt.Fprintf(&e.body, "  materialized: true,\n")
+	}
 	if len(p.Predicates) > 0 {
 		e.body.WriteString("  where: [\n")
 		for _, pred := range p.Predicates {

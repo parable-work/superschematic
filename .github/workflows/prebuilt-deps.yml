@@ -13,7 +13,7 @@ name: prebuilt-deps
 # repository of its own whose release process this one does not drive, so
 # this repository publishes them.
 #
-#   plan -> build [linux-x64, linux-arm64, darwin-arm64, darwin-x64] -> publish
+#   plan -> build [linux-x64, linux-arm64, darwin-arm64, darwin-x64] -> publish -> pin
 #
 # plan reads each family's key from the checkout and looks for its
 # prerelease, prebuilt-<family>-<key>; a family that has one is done. build
@@ -22,12 +22,18 @@ name: prebuilt-deps
 # scripts/rules-archive.sh do for a checkout, the wasm32 modules on linux-x64 alone since each is one file for
 # every platform, links the core CLI against the archive and runs it, and
 # packs the tarballs. publish writes each missing family's manifest.json over
-# its tarballs and attaches them to a new prerelease on the commit, and
-# prints the prebuilt.pin lines: a maintainer runs `scripts/prebuilt_deps.py
-# pin superscalar versiongraph rules` and opens a pull request with the file,
-# after which `scripts/superscalar-dep.sh --prebuilt`, or any build with no
-# cargo on PATH, stages them. Until it merges, a checkout without Rust is
-# refused with that instruction.
+# its tarballs and attaches them to a new prerelease on the commit. pin, once
+# every family of the commit's keys has its prerelease (published now or
+# before), runs `scripts/prebuilt_deps.py pin superscalar versiongraph rules`
+# and, when prebuilt.pin changes, opens a pull request with the file, or
+# updates the one open from the prebuilt-pin branch (#657). Once it merges,
+# `scripts/superscalar-dep.sh --prebuilt`, or any build with no cargo on
+# PATH, stages them, and a generated TypeScript server's image fetches the
+# behaviors' core's module in place of building it. Until then, a checkout
+# without Rust is refused with that instruction. The pull request is the
+# github-actions bot's, which starts no workflow on its own: close and
+# reopen it, or push to it, to run CI. The repository must allow GitHub
+# Actions to create pull requests (Settings > Actions > General).
 #
 # The prerelease tags are not v*, so release.yml and go-module-tag.yml do not
 # start on them. Every action is pinned to a commit SHA; tool versions come
@@ -248,5 +254,75 @@ jobs:
           done
           {
             echo
-            echo "Pin them: \`scripts/prebuilt_deps.py pin superscalar versiongraph rules\`, then open a pull request with \`prebuilt.pin\`."
+            echo "The pin job writes \`prebuilt.pin\` with \`scripts/prebuilt_deps.py pin superscalar versiongraph rules\` and opens a pull request with it."
           } >> "$GITHUB_STEP_SUMMARY"
+
+  pin:
+    name: pin the published families
+    needs: [plan, publish]
+    # After publish, or with nothing to publish (build and publish skipped),
+    # but not after a failed build or publish: every family of the commit's
+    # keys has its prerelease then.
+    if: >-
+      always() && needs.plan.result == 'success' &&
+      (needs.publish.result == 'success' || needs.publish.result == 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      BRANCH: prebuilt-pin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Write prebuilt.pin from the published manifests
+        id: pin
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 scripts/prebuilt_deps.py pin superscalar versiongraph rules
+          if git diff --quiet -- prebuilt.pin; then
+            echo "prebuilt.pin pins this commit's prereleases already." >> "$GITHUB_STEP_SUMMARY"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git diff -- prebuilt.pin
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Open or update the pull request with prebuilt.pin
+        if: steps.pin.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          keys="$(grep -E '^[a-z]+_key=' prebuilt.pin | paste -sd ' ' -)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          gh auth setup-git
+          git switch -c "$BRANCH"
+          git add prebuilt.pin
+          git commit -m "chore(prebuilt): pin the prebuilt families of ${GITHUB_SHA::12}" \
+            -m "Written by the prebuilt-deps workflow with scripts/prebuilt_deps.py pin superscalar versiongraph rules: $keys"
+          # The branch holds this one commit on the commit pinned, so a later
+          # run replaces it rather than stacking on a stale pin.
+          git push --force "https://github.com/$GITHUB_REPOSITORY.git" "HEAD:refs/heads/$BRANCH"
+          {
+            echo "Pins the prebuilt families the prebuilt-deps workflow published for $GITHUB_SHA (D82): \`scripts/prebuilt_deps.py pin superscalar versiongraph rules\` wrote \`prebuilt.pin\` from each prerelease's \`manifest.json\`."
+            echo
+            echo "\`$keys\`"
+            echo
+            echo "The github-actions bot opened this pull request, and its pushes start no workflow: close and reopen it to run CI."
+          } > "$RUNNER_TEMP/body.md"
+          number="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/body.md"
+            echo "Updated #$number with prebuilt.pin." >> "$GITHUB_STEP_SUMMARY"
+          else
+            gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+              --title "chore(prebuilt): pin the prebuilt families" --body-file "$RUNNER_TEMP/body.md"
+            echo "Opened a pull request with prebuilt.pin." >> "$GITHUB_STEP_SUMMARY"
+          fi

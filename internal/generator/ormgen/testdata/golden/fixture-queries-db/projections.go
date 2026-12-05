@@ -249,8 +249,84 @@ type LineListEntryOrderBy struct {
 	Desc  bool
 }
 
+// LineListEntryFields specifies which columns of LineListEntry to select (#664).
+// An empty value selects every column of the view.
+type LineListEntryFields struct {
+	Id           bool
+	Date         bool
+	Name         bool
+	AccountId    bool
+	AccountName  bool
+	CategoryId   bool
+	CategoryName bool
+}
+
+// ToStringSlice converts LineListEntryFields to column names in view order.
+func (f LineListEntryFields) ToStringSlice() []string {
+	var fields []string
+	if f.Id {
+		fields = append(fields, "id")
+	}
+	if f.Date {
+		fields = append(fields, "date")
+	}
+	if f.Name {
+		fields = append(fields, "name")
+	}
+	if f.AccountId {
+		fields = append(fields, "account_id")
+	}
+	if f.AccountName {
+		fields = append(fields, "account_name")
+	}
+	if f.CategoryId {
+		fields = append(fields, "category_id")
+	}
+	if f.CategoryName {
+		fields = append(fields, "category_name")
+	}
+	return fields
+}
+
+// IsZero reports whether no columns are selected.
+func (f LineListEntryFields) IsZero() bool {
+	return len(f.ToStringSlice()) == 0
+}
+
+// All returns a LineListEntryFields with every column selected.
+func (LineListEntryFields) All() LineListEntryFields {
+	return LineListEntryFields{
+		Id:           true,
+		Date:         true,
+		Name:         true,
+		AccountId:    true,
+		AccountName:  true,
+		CategoryId:   true,
+		CategoryName: true,
+	}
+}
+
+// LineListEntryAllowedFields are the selectable column names of LineListEntry.
+var LineListEntryAllowedFields = map[string]bool{
+	"id":            true,
+	"date":          true,
+	"name":          true,
+	"account_id":    true,
+	"account_name":  true,
+	"category_id":   true,
+	"category_name": true,
+}
+
+// LineListEntryGetOptions configures GetOne on LineListEntry (#664).
+type LineListEntryGetOptions struct {
+	// Fields selects a subset of columns; empty selects all columns.
+	Fields LineListEntryFields
+}
+
 // LineListEntryFindOptions are FindOne's and FindMany's options.
 type LineListEntryFindOptions struct {
+	// Fields selects a subset of columns; empty selects all columns (#664).
+	Fields LineListEntryFields
 	// OrderBy specifies sorting order
 	OrderBy []LineListEntryOrderBy
 	// Limit limits the number of results (default 100)
@@ -350,6 +426,9 @@ func (k *LineListEntryPageKey) arg() (any, error) {
 
 // LineListEntryPageOptions are FindPage's options.
 type LineListEntryPageOptions struct {
+	// Fields selects a subset of columns; empty selects all columns (#664).
+	// The view's key column is always selected when needed to populate Next.
+	Fields LineListEntryFields
 	// Sort is the order the rows are read in.
 	Sort LineListEntrySort
 	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
@@ -385,8 +464,21 @@ func LineListEntryIn(tx TxInterface) *LineListEntryRepository {
 }
 
 // GetOne reads the row whose id is id; ErrNotFound when there is none.
-func (r *LineListEntryRepository) GetOne(ctx context.Context, id types.IdentityUUID) (*LineListEntry, error) {
-	rows, err := r.read(ctx, `SELECT "id", "date", "name", "account_id", "account_name", "category_id", "category_name" FROM line_list WHERE id = $1`, []any{id.ToUUID()})
+func (r *LineListEntryRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts ...*LineListEntryGetOptions) (*LineListEntry, error) {
+	var fields LineListEntryFields
+	if len(opts) > 0 && opts[0] != nil {
+		fields = opts[0].Fields
+	}
+	var (
+		rows []*LineListEntry
+		err  error
+	)
+	if !fields.IsZero() {
+		fieldStrings := lineListEntrySelectFields(fields, false)
+		rows, err = r.readFields(ctx, fmt.Sprintf(`SELECT %s FROM line_list WHERE id = $1`, lineListEntrySelectClause(fieldStrings)), []any{id.ToUUID()}, fieldStrings)
+	} else {
+		rows, err = r.read(ctx, `SELECT "id", "date", "name", "account_id", "account_name", "category_id", "category_name" FROM line_list WHERE id = $1`, []any{id.ToUUID()})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -403,8 +495,20 @@ func (r *LineListEntryRepository) FindOne(ctx context.Context, filter *LineListE
 		opts = &LineListEntryFindOptions{}
 	}
 	var args []interface{}
-	query := fmt.Sprintf(`SELECT %s FROM line_list%s%s LIMIT 1`, `"id", "date", "name", "account_id", "account_name", "category_id", "category_name"`, lineListEntryWhere(filter.conditions(&args, 0)), lineListEntryOrderBy(opts.OrderBy))
-	rows, err := r.read(ctx, query, args)
+	where := lineListEntryWhere(filter.conditions(&args, 0))
+	orderBy := lineListEntryOrderBy(opts.OrderBy)
+	var (
+		rows []*LineListEntry
+		err  error
+	)
+	if !opts.Fields.IsZero() {
+		fieldStrings := lineListEntrySelectFields(opts.Fields, false)
+		query := fmt.Sprintf(`SELECT %s FROM line_list%s%s LIMIT 1`, lineListEntrySelectClause(fieldStrings), where, orderBy)
+		rows, err = r.readFields(ctx, query, args, fieldStrings)
+	} else {
+		query := fmt.Sprintf(`SELECT %s FROM line_list%s%s LIMIT 1`, `"id", "date", "name", "account_id", "account_name", "category_id", "category_name"`, where, orderBy)
+		rows, err = r.read(ctx, query, args)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -440,8 +544,18 @@ func (r *LineListEntryRepository) FindMany(ctx context.Context, filter *LineList
 			return nil, 0, fmt.Errorf("failed to get count: %w", err)
 		}
 	}
-	query := fmt.Sprintf(`SELECT %s FROM line_list%s%s%s`, `"line_list"."id", "line_list"."date", "line_list"."name", "line_list"."account_id", "line_list"."account_name", "line_list"."category_id", "line_list"."category_name"`, where, lineListEntryOrderBy(opts.OrderBy), buildLimitOffsetClauseTyped(opts.Limit, opts.Offset))
-	rows, err := r.read(ctx, query, args)
+	var (
+		rows []*LineListEntry
+		err  error
+	)
+	if !opts.Fields.IsZero() {
+		fieldStrings := lineListEntrySelectFields(opts.Fields, false)
+		query := fmt.Sprintf(`SELECT %s FROM line_list%s%s%s`, lineListEntrySelectClause(fieldStrings), where, lineListEntryOrderBy(opts.OrderBy), buildLimitOffsetClauseTyped(opts.Limit, opts.Offset))
+		rows, err = r.readFields(ctx, query, args, fieldStrings)
+	} else {
+		query := fmt.Sprintf(`SELECT %s FROM line_list%s%s%s`, `"line_list"."id", "line_list"."date", "line_list"."name", "line_list"."account_id", "line_list"."account_name", "line_list"."category_id", "line_list"."category_name"`, where, lineListEntryOrderBy(opts.OrderBy), buildLimitOffsetClauseTyped(opts.Limit, opts.Offset))
+		rows, err = r.read(ctx, query, args)
+	}
 	if err != nil {
 		return nil, 0, err
 	}
@@ -550,17 +664,33 @@ func (r *LineListEntryRepository) FindPage(ctx context.Context, filter *LineList
 	} else {
 		orderByClause = pageMultiOrder(terms, hasKey, `line_list.id`)
 	}
+	var (
+		fieldStrings []string
+		selectCols   = `"line_list"."id", "line_list"."date", "line_list"."name", "line_list"."account_id", "line_list"."account_name", "line_list"."category_id", "line_list"."category_name"`
+	)
+	if !opts.Fields.IsZero() {
+		fieldStrings = lineListEntrySelectFields(opts.Fields, true)
+		selectCols = lineListEntrySelectClause(fieldStrings)
+	}
 	var query string
 	if useNullsUnion {
 		baseAnd := ""
 		if len(conditions) > 0 {
 			baseAnd = " AND " + strings.Join(conditions, " AND ")
 		}
-		query = fillPageAfterNulls(`WITH _pk AS (SELECT %s AS _v FROM line_list AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, line_list.id AS _page_key FROM line_list WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, line_list.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, line_list.id AS _page_key FROM line_list WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, line_list.id AS _page_key FROM line_list WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS line_list`, terms[0].key, afterPlaceholder, "", `"line_list"."id", "line_list"."date", "line_list"."name", "line_list"."account_id", "line_list"."account_name", "line_list"."category_id", "line_list"."category_name"`, terms[0].sql, comparison, afterKeyClause, baseAnd, orderByClause, direction, limit+1)
+		query = fillPageAfterNulls(`WITH _pk AS (SELECT %s AS _v FROM line_list AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, line_list.id AS _page_key FROM line_list WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, line_list.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, line_list.id AS _page_key FROM line_list WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, line_list.id AS _page_key FROM line_list WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS line_list`, terms[0].key, afterPlaceholder, "", selectCols, terms[0].sql, comparison, afterKeyClause, baseAnd, orderByClause, direction, limit+1)
 	} else {
-		query = fmt.Sprintf(`SELECT %s FROM line_list%s%s LIMIT %d`, `"line_list"."id", "line_list"."date", "line_list"."name", "line_list"."account_id", "line_list"."account_name", "line_list"."category_id", "line_list"."category_name"`, lineListEntryWhere(conditions), orderByClause, limit+1)
+		query = fmt.Sprintf(`SELECT %s FROM line_list%s%s LIMIT %d`, selectCols, lineListEntryWhere(conditions), orderByClause, limit+1)
 	}
-	rows, err := r.read(ctx, query, args)
+	var (
+		rows []*LineListEntry
+		err  error
+	)
+	if len(fieldStrings) > 0 {
+		rows, err = r.readFields(ctx, query, args, fieldStrings)
+	} else {
+		rows, err = r.read(ctx, query, args)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -619,6 +749,25 @@ func lineListEntryOrderBy(orderBy []LineListEntryOrderBy) string {
 	return " ORDER BY " + strings.Join(terms, ", ")
 }
 
+// lineListEntrySelectFields returns the DB column names to select for fields,
+// adding variant discriminators and (for FindPage) the key column as needed.
+func lineListEntrySelectFields(fields LineListEntryFields, requireKey bool) []string {
+	cols := fields.ToStringSlice()
+	if requireKey && !containsString(cols, "id") {
+		cols = append(cols, "id")
+	}
+	return cols
+}
+
+// lineListEntrySelectClause formats cols as a SQL SELECT column list.
+func lineListEntrySelectClause(cols []string) string {
+	parts := make([]string, len(cols))
+	for i, col := range cols {
+		parts[i] = fmt.Sprintf(`"line_list"."%s"`, col)
+	}
+	return strings.Join(parts, ", ")
+}
+
 // read runs query, a select of every column of the view, in order, and
 // scans its rows.
 func (r *LineListEntryRepository) read(ctx context.Context, query string, args []interface{}) ([]*LineListEntry, error) {
@@ -641,6 +790,53 @@ func (r *LineListEntryRepository) read(ctx context.Context, query string, args [
 			&tempCategoryId,
 			&tempCategoryName,
 		); err != nil {
+			return nil, fmt.Errorf("failed to scan row: %w", err)
+		}
+		result.CategoryId = tempCategoryId
+		result.CategoryName = tempCategoryName
+		results = append(results, result)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("error iterating rows: %w", err)
+	}
+	return results, nil
+}
+
+// readFields runs query selecting the columns in fieldStrings and scans only
+// those columns into each row (#664).
+func (r *LineListEntryRepository) readFields(ctx context.Context, query string, args []interface{}, fieldStrings []string) ([]*LineListEntry, error) {
+	rows, err := r.q.Query(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("failed to execute query: %w", err)
+	}
+	defer rows.Close()
+	results := []*LineListEntry{}
+	for rows.Next() {
+		result := &LineListEntry{}
+		var tempCategoryId *types.IdentityUUID
+		var tempCategoryName *types.IdentityName
+		scanDest := make([]any, len(fieldStrings))
+		for i, fieldName := range fieldStrings {
+			switch fieldName {
+			case "id":
+				scanDest[i] = &result.Id
+			case "date":
+				scanDest[i] = &result.Date
+			case "name":
+				scanDest[i] = &result.Name
+			case "account_id":
+				scanDest[i] = &result.AccountId
+			case "account_name":
+				scanDest[i] = &result.AccountName
+			case "category_id":
+				scanDest[i] = &tempCategoryId
+			case "category_name":
+				scanDest[i] = &tempCategoryName
+			default:
+				return nil, fmt.Errorf("orm: unknown field %q on LineListEntry", fieldName)
+			}
+		}
+		if err := rows.Scan(scanDest...); err != nil {
 			return nil, fmt.Errorf("failed to scan row: %w", err)
 		}
 		result.CategoryId = tempCategoryId

@@ -229,6 +229,14 @@ type settings struct {
 	// in drain mode waits idle before it exits, and how often a scheduled
 	// fallback sweep runs.
 	mode, idle, tick string
+
+	// models and dailyCostCap are a deriver's (#651): its model labels'
+	// provider models, merged label by label over the chain, the later over
+	// the earlier, and the cap on what its answers cost in a day.
+	// modelsFrom names the environment that mapped each label.
+	models       map[string]string
+	modelsFrom   map[string]string
+	dailyCostCap *int64
 }
 
 // effectiveEnv is an environment with its parents' values merged in.
@@ -834,6 +842,10 @@ func (r *resolver) applySettings() {
 				}
 				s.env[key] = value
 				s.envFrom[key] = env.Name
+			}
+			if (entry.Models != nil || entry.DailyCostCapMicros != nil) && d.res.Kind != ir.DeployableDeriver {
+				r.fail(CodeInvalidSettings, "%s sets models or dailyCostCapMicros on %s %s; only a deriver takes them, named beside its API's handle with `deriver` (#651)", where, d.res.Kind, d.res.Name)
+				continue
 			}
 			if r.applyAppSettings(where, env.Name, d, entry) || r.applyDeriverSettings(where, env.Name, d, entry) || r.applyWorkerSettings(where, env.Name, d, entry) || r.applyMemoryStoreSettings(where, env.Name, d, entry) {
 				continue

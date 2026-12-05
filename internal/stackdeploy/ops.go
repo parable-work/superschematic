@@ -469,6 +469,10 @@ type BootstrapOptions struct {
 	Branch       string
 	Environments []*ir.ResolvedEnvironment
 
+	// Workflow is the path of the generated CI's workflow from the
+	// repository root (registry.BootstrapRequest, #646).
+	Workflow string
+
 	// Prompter asks for each credential of the environment that has no
 	// value.
 	Prompter Prompter
@@ -516,6 +520,7 @@ func Bootstrap(ctx context.Context, o BootstrapOptions) ([]RecordedValue, error)
 			Environment:  s.env,
 			Repository:   o.Repository,
 			Branch:       o.Branch,
+			Workflow:     o.Workflow,
 			Environments: o.Environments,
 			Credentials:  creds,
 			Provisioner:  s.prov,

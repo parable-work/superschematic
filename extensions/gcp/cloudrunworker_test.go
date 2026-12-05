@@ -231,6 +231,20 @@ func TestDeriverPlatform(t *testing.T) {
 	s.Environment("Staging").Settings = append(s.Environment("Staging").Settings, &ir.DeployableSettings{Of: stacktest.DeriverOf(stacktest.ShopOrders, "TriageTickets"), Enabled: &off})
 	env = resolve(t, assemble(t), s, services, "Staging")
 	wantJSON(t, "the scaling of a deriver turned off", node(t, env, deriver+".worker-pool").Properties["scaling"], `{"manualInstanceCount":0,"scalingMode":"MANUAL"}`)
+
+	// Its models and its cost cap (#651) follow its concurrency.
+	for i := range services {
+		if services[i].Name == "shop-db" {
+			services[i].DerivedModels = map[string][]string{"Ticket": {"standard"}}
+		}
+	}
+	capMicros := int64(5_000_000)
+	mapped := shop()
+	mapped.Environment("Staging").Settings = append(mapped.Environment("Staging").Settings, &ir.DeployableSettings{Of: stacktest.DeriverOf(stacktest.ShopOrders, "TriageTickets"), Models: map[string]string{"standard": "claude-haiku-4-5"}, DailyCostCapMicros: &capMicros})
+	env = resolve(t, assemble(t), mapped, services, "Staging")
+	container = node(t, env, deriver+".worker-pool").Properties["template"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	envs = container["envs"].([]any)
+	wantJSON(t, "the deriver's last variables", envs[len(envs)-3:], `[{"name":"WORKER_CONCURRENCY","value":"3"},{"name":"DERIVER_DAILY_COST_CAP_MICROS","value":"5000000"},{"name":"DERIVER_MODELS","value":"{\"standard\":\"claude-haiku-4-5\"}"}]`)
 }
 
 // TestTableDeriverPlatform: a deriver of tables that implement Derived on a

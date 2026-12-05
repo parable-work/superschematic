@@ -5,23 +5,31 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
-// CheckDependencyOutputs runs the cross-service output-language preflight
-// checks for one loaded service without generating or writing any files:
+// CheckPreflight runs, for one loaded service, the checks a build makes of
+// the schema and the configs before or while its generators run, without
+// generating or writing any files (D72, #649), so check reports what only a
+// build reported:
+//   - behaviors an enabled generator does not render (refuseBehaviors,
+//     refuseImportedBehaviorTypes, D103);
 //   - types dependencies (refuseMissingDependencyTypes): each language in
 //     outputs.types must be enabled in every dependency whose types the
 //     service imports;
 //   - API server dependencies (when outputs.api is enabled): Go, TypeScript,
 //     and Rust server requirements on their database's outputs.types.<lang>
-//     and each called API's outputs.sdk.<lang>.
+//     and each called API's outputs.sdk.<lang>;
+//   - the keys of Encrypted<T> fields (D85): a DB service's config names
+//     one, and each API server that opens the DB's ORM holds that secret in
+//     its @envVars (checkEncryptionKeys).
 //
 // Dependencies absent from opts.DependencyConfig are skipped rather than
 // failing.
-func CheckDependencyOutputs(schema *ir.Schema, cfg *schemaconfig.SchemaConfig, opts Options) error {
+func CheckPreflight(schema *ir.Schema, cfg *schemaconfig.SchemaConfig, opts Options) error {
 	if schema == nil || cfg == nil {
 		return nil
 	}
@@ -60,13 +68,77 @@ func CheckDependencyOutputs(schema *ir.Schema, cfg *schemaconfig.SchemaConfig, o
 	}
 
 	var problems []error
+	// The build refuses a behavior an enabled generator does not render
+	// before any generator runs, so a refusal here ends the run as it would
+	// end the build.
+	if err := r.refuseBehaviors(enabled); err != nil {
+		return err
+	}
+	if err := r.refuseImportedBehaviorTypes(enabled); err != nil {
+		return err
+	}
 	if err := r.refuseMissingDependencyTypes(enabled); err != nil {
 		problems = append(problems, err)
 	}
 	if err := r.checkAPIDependencyOutputs(); err != nil {
 		problems = append(problems, err)
 	}
+	if err := r.checkEncryptionKeys(enabled); err != nil {
+		problems = append(problems, err)
+	}
 	return errors.Join(problems...)
+}
+
+// checkEncryptionKeys refuses what a build refuses of the keys of
+// Encrypted<T> fields (D85), on the conditions the build meets them: a DB
+// service's ORM (generateORM) refuses a config that names no key, and an
+// API server that opens its database's ORM refuses an @envVars class that
+// lacks the secret the database's config names (fieldKeysField): the Go
+// server whenever it serves operations (goDeps), the TypeScript server when
+// Deps.orm holds the database's repositories (typeScriptORM), and the Rust
+// server when it serves table or row feature operations (rustFieldKeys).
+func (r run) checkEncryptionKeys(enabled []registry.GeneratorSpec) error {
+	switch r.Schema.Kind {
+	case ir.SchemaKindDB:
+		if slices.ContainsFunc(enabled, func(gen registry.GeneratorSpec) bool { return gen.Name == ormGenerator }) {
+			return r.checkEncryptionKey()
+		}
+		return nil
+	case ir.SchemaKindAPI:
+	default:
+		return nil
+	}
+	if !r.Outputs.APIEnabled() {
+		return nil
+	}
+	db, _, ok := r.Schema.Database()
+	if !ok {
+		return nil
+	}
+	hasOps := slices.ContainsFunc(r.Schema.OperationSets, func(set *ir.OperationSet) bool {
+		return set != nil && len(set.Operations) > 0
+	})
+	if !hasOps {
+		return nil
+	}
+	// A database the check cannot load is reported by its own check.
+	schema, err := r.LoadDependency(db)
+	if err != nil {
+		return nil
+	}
+	switch r.Outputs.API.Language {
+	case APILanguageGo:
+	case APILanguageTypeScript:
+		if orm, err := r.typeScriptORM(db, ""); err != nil || orm == "" {
+			return err
+		}
+	case APILanguageRust:
+		return r.rustFieldKeys(db, &rustrestgen.DepsInfo{})
+	default:
+		return nil
+	}
+	_, err = r.fieldKeysField(db, schema)
+	return err
 }
 
 // checkAPIDependencyOutputs checks the cross-service output switches an API

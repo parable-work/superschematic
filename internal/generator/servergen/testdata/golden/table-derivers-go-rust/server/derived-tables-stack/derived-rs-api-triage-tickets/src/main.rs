@@ -25,6 +25,12 @@
 //! or SIGINT it stops and exits 0. It serves no port, and builds no identity
 //! service and no router.
 //!
+//! `DERIVER_MODELS`, which the platform sets when the environment maps the
+//! model labels, gives each method the provider's model of its label, and
+//! `DERIVER_DAILY_COST_CAP_MICROS` caps what the methods' answers cost in a
+//! UTC day: once they reach it, it calls no method until the next day
+//! (#651).
+//!
 //! The API's implementation is the crate at the naming file's
 //! `[implementation_paths] rust` template, which each build copies into the
 //! output root's `impl/<service>`, the mirror this crate builds against
@@ -128,6 +134,7 @@ async fn run() -> Result<(), Failure> {
         .map_err(|err| format!("derivers of derived-rs-api: {err}"))?;
     let deriver = derivers.triage_tickets;
     let concurrency = worker::concurrency_from_env(CONCURRENCY)?;
+    let (models, daily_cost_cap_micros) = deriver::from_env()?;
     tracing::info!(
         api = "derived-rs-api",
         class = "TriageTickets",
@@ -137,6 +144,8 @@ async fn run() -> Result<(), Failure> {
     let options = DeriverOptions {
         batch_size: BATCH_SIZE,
         concurrency,
+        models,
+        daily_cost_cap_micros,
         ..DeriverOptions::default()
     };
     let tables = TABLES.iter().map(|table| (*table).to_owned()).collect();

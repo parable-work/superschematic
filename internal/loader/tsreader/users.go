@@ -125,24 +125,38 @@ func (w *walker) userTraitConfig(class string, t *astNode, typeArgs []*astNode) 
 			return nil, serr
 		}
 		sig := m.AsPropertySignatureDeclaration()
-		value, ok := stringLiteralType(sig.Type)
-		if !ok {
-			return nil, shape(m)
-		}
 		if sig.PostfixToken != nil && sig.PostfixToken.Kind == kindQuestionToken {
 			return nil, errorAtNode(m, "%s: the User trait's %s must not be optional", class, key)
 		}
-		if value == "" {
-			return nil, errorAtNode(m, "%s: the User trait's %s must name a field", class, key)
-		}
 		switch key {
-		case "login":
-			out.Login = value
-			hasLogin = true
-		case "name":
-			out.Name = value
+		case "login", "name":
+			value, ok := stringLiteralType(sig.Type)
+			if !ok {
+				return nil, shape(m)
+			}
+			if value == "" {
+				return nil, errorAtNode(m, "%s: the User trait's %s must name a field", class, key)
+			}
+			if key == "login" {
+				out.Login = value
+				hasLogin = true
+			} else {
+				out.Name = value
+			}
+		case "session":
+			naming, serr := w.identityTableNamingFromTypeNode(class, "User", key, sig.Type)
+			if serr != nil {
+				return nil, serr
+			}
+			out.Session = naming
+		case "credential":
+			naming, serr := w.identityTableNamingFromTypeNode(class, "User", key, sig.Type)
+			if serr != nil {
+				return nil, serr
+			}
+			out.Credential = naming
 		default:
-			return nil, errorAtNode(m, "%s: the User trait's config has unknown key %q; it takes login and name", class, key)
+			return nil, errorAtNode(m, "%s: the User trait's config has unknown key %q; it takes login, name, session and credential", class, key)
 		}
 	}
 	if !hasLogin {
@@ -152,7 +166,7 @@ func (w *walker) userTraitConfig(class string, t *astNode, typeArgs []*astNode) 
 }
 
 // userRoleTraitConfig reads the optional config of UserRole or
-// UserRole<{ review: { permission: "identity.roles.review" } }> (#625).
+// UserRole<{ review: { permission: "identity.roles.review" }, grant: { table: ... } }> (#625, #661).
 func (w *walker) userRoleTraitConfig(class string, t *astNode, typeArgs []*astNode) (*ir.UserRoleTrait, *SchemaError) {
 	if len(typeArgs) == 0 {
 		return &ir.UserRoleTrait{}, nil
@@ -187,8 +201,72 @@ func (w *walker) userRoleTraitConfig(class string, t *astNode, typeArgs []*astNo
 				return nil, serr
 			}
 			out.Review = review
+		case "grant":
+			naming, serr := w.identityTableNamingFromTypeNode(class, "UserRole", key, sig.Type)
+			if serr != nil {
+				return nil, serr
+			}
+			out.Grant = naming
 		default:
-			return nil, errorAtNode(m, "%s: the UserRole trait's config has unknown key %q; it takes review", class, key)
+			return nil, errorAtNode(m, "%s: the UserRole trait's config has unknown key %q; it takes review and grant", class, key)
+		}
+	}
+	return out, nil
+}
+
+// identityTableNamingFromTypeNode reads { table?: "...", columns?: { field: "..." } } (#661).
+func (w *walker) identityTableNamingFromTypeNode(class, trait, option string, node *astNode) (*ir.IdentityTableNaming, *SchemaError) {
+	shape := func(at *astNode) *SchemaError {
+		return errorAtNode(at, `%s: the %s trait's %s must be a type literal { table?: "...", columns?: { ... } }`, class, trait, option)
+	}
+	if node == nil || node.Kind != kindTypeLiteral {
+		return nil, shape(node)
+	}
+	out := &ir.IdentityTableNaming{}
+	for _, m := range node.AsTypeLiteralNode().Members.Nodes {
+		if m.Kind != kindPropertySignature {
+			return nil, shape(m)
+		}
+		key, serr := w.evaluatePropertyName(m.Name(), 0)
+		if serr != nil {
+			return nil, serr
+		}
+		sig := m.AsPropertySignatureDeclaration()
+		if sig.PostfixToken != nil && sig.PostfixToken.Kind == kindQuestionToken {
+			return nil, errorAtNode(m, "%s: the %s trait's %s.%s must not be optional", class, trait, option, key)
+		}
+		switch key {
+		case "table":
+			value, ok := stringLiteralType(sig.Type)
+			if !ok || value == "" {
+				return nil, errorAtNode(m, "%s: the %s trait's %s.table must be a non-empty SQL identifier string literal", class, trait, option)
+			}
+			out.Table = value
+		case "columns":
+			if sig.Type == nil || sig.Type.Kind != kindTypeLiteral {
+				return nil, errorAtNode(m, "%s: the %s trait's %s.columns must be a type literal of field-to-column string literals", class, trait, option)
+			}
+			cols := map[string]string{}
+			for _, cm := range sig.Type.AsTypeLiteralNode().Members.Nodes {
+				if cm.Kind != kindPropertySignature {
+					return nil, errorAtNode(cm, "%s: the %s trait's %s.columns must be a type literal of field-to-column string literals", class, trait, option)
+				}
+				field, cserr := w.evaluatePropertyName(cm.Name(), 0)
+				if cserr != nil {
+					return nil, cserr
+				}
+				csig := cm.AsPropertySignatureDeclaration()
+				col, ok := stringLiteralType(csig.Type)
+				if !ok || col == "" {
+					return nil, errorAtNode(cm, "%s: the %s trait's %s.columns.%s must be a non-empty SQL identifier string literal", class, trait, option, field)
+				}
+				cols[field] = col
+			}
+			if len(cols) > 0 {
+				out.Columns = cols
+			}
+		default:
+			return nil, errorAtNode(m, "%s: the %s trait's %s has unknown key %q; it takes table and columns", class, trait, option, key)
 		}
 	}
 	return out, nil

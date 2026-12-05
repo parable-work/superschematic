@@ -70,19 +70,15 @@ var ledgerLineSortColumns = map[LedgerLineSortField]struct {
 	LedgerLineSortByBookedAt:   {`ledger_line.booked_at`, `page_key.booked_at`, false},
 }
 
-// buildLedgerLineOrderByClause builds an ORDER BY clause for LedgerLine.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildLedgerLineOrderByClause(orderBy []LedgerLineOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveLedgerLineOrderBy resolves a single LedgerLineOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveLedgerLineOrderBy(order LedgerLineOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -90,14 +86,36 @@ func buildLedgerLineOrderByClause(orderBy []LedgerLineOrderBy, quotedTable strin
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	return "", false
+}
 
+// buildLedgerLineOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for LedgerLine (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildLedgerLineOrderByPlan(orderBy []LedgerLineOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveLedgerLineOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildLedgerLineOrderByClause builds an ORDER BY clause for LedgerLine.
+func buildLedgerLineOrderByClause(orderBy []LedgerLineOrderBy, quotedTable string) string {
+	_, clause := buildLedgerLineOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func ledgerLineUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -435,11 +453,14 @@ func (r *LedgerLineRepository) FindOne(ctx context.Context, filter *LedgerLineFi
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildLedgerLineOrderByClause(opts.OrderBy, `ledger_line`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildLedgerLineOrderByPlan(opts.OrderBy, `ledger_line`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"ledger_line"."id", "ledger_line"."amount", "ledger_line"."currency", "ledger_line"."rate", "ledger_line"."confidence", "ledger_line"."quantity", "ledger_line"."booked_at"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM ledger_line%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM ledger_line%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -579,14 +600,14 @@ func (r *LedgerLineRepository) FindMany(ctx context.Context, filter *LedgerLineF
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildLedgerLineOrderByClause(opts.OrderBy, `ledger_line`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildLedgerLineOrderByPlan(opts.OrderBy, `ledger_line`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM ledger_line%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM ledger_line%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -629,9 +650,47 @@ func (r *LedgerLineRepository) findRelated(ctx context.Context, filter *LedgerLi
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildLedgerLineOrderByClause(opts.OrderBy, `ledger_line`)
+	orderJoins, orderByClause := buildLedgerLineOrderByPlan(opts.OrderBy, `ledger_line`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM ledger_line%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM ledger_line%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *LedgerLineRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *LedgerLineFilter, opts *LedgerLineFindOptions) ([]*types.LedgerLine, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for LedgerLine must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.LedgerLine{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := ledgerLineFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, LedgerLineAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "ledger_line")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildLedgerLineOrderByPlan(opts.OrderBy, `ledger_line`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `ledger_line.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM ledger_line%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -1452,7 +1511,7 @@ func (r *LedgerLineRepository) UpsertMany(ctx context.Context, inputs []*types.L
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.LedgerLine]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (LedgerLineFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.LedgerLine], error) {

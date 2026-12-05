@@ -579,7 +579,7 @@ func (r *{{ $repo }}) hydrate(ctx context.Context, rows []*types.{{ .TypeName }}
 			related := map[{{ $.UUIDGoType }}]*types.{{ .Target }}{}
 			if ctx, allowed := enterRelationHydration(ctx, "{{ $.TypeName }}", "{{ .Field }}", "{{ .Target }}", childDefault); allowed && readsTarget {
 				target := &{{ .Target }}SQLiteRepository{db: r.db, tx: r.tx}
-				found, err := target.findRelated(ctx, &{{ .Target }}Filter{Id: &UUIDFilter{In: ids}}, &{{ .Target }}FindOptions{Fields: child, Limit: len(ids)})
+				found, err := target.findRelated(ctx, &{{ .Target }}Filter{Id: &UUIDFilter{In: ids}}, &{{ .Target }}FindOptions{Fields: child, Limit: len(ids), IncludeDeleted: fields.{{ .GoField }}IncludeDeleted})
 				if err != nil {
 					return fmt.Errorf("failed to fetch {{ .Field }}: %w", err)
 				}
@@ -797,14 +797,9 @@ func (r *{{ $repo }}) requireCreated(ctx context.Context, q sqliteQuerier, rows 
 {{- end }}
 {{- end }}
 
-// orderBy is the ORDER BY of orderBy.
-func (r *{{ $repo }}) orderBy(orderBy []{{ .TypeName }}OrderBy) string {
-	fields := make([]string, len(orderBy))
-	desc := make([]bool, len(orderBy))
-	for i, order := range orderBy {
-		fields[i], desc[i] = string(order.Field), order.Desc
-	}
-	return {{ $v }}.orderBy(fields, desc, {{ .TypeName }}QuotedFields)
+// orderByPlan returns the optional LEFT JOINs and ORDER BY clause for orderBy (#664).
+func (r *{{ $repo }}) orderByPlan(orderBy []{{ .TypeName }}OrderBy) (string, string) {
+	return build{{ .TypeName }}OrderByPlan(orderBy, {{ $v }}.quoted)
 }
 
 // FindOne retrieves the first {{ .TypeName }} matching the filter
@@ -829,7 +824,8 @@ func (r *{{ $repo }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 	var args []any
 	where := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, opts.IncludeDeleted, false){{ else }}r.where(filter, &args, opts.IncludeDeleted){{ end }}
 	{{- end }}
-	record, err := {{ $v }}.findOne(ctx, r.q(), where, r.orderBy(opts.OrderBy), args)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	record, err := {{ $v }}.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
 		return nil, err
 	}
@@ -877,7 +873,8 @@ func (r *{{ $repo }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 	if refuseOverDefault {
 		queryLimit = limit + 1
 	}
-	records, total, err := {{ $v }}.findMany(ctx, r.q(), where, r.orderBy(opts.OrderBy), args, queryLimit, opts.Offset, !opts.WithTotal)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	records, total, err := {{ $v }}.findMany(ctx, r.q(), orderJoins, where, orderByClause, args, queryLimit, opts.Offset, !opts.WithTotal)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -928,7 +925,8 @@ func (r *{{ $repo }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 	var args []any
 	where := {{ if $.HeldByAccess }}r.accessWhere(ctx, filter, &args, opts.IncludeDeleted, false){{ else }}r.where(filter, &args, opts.IncludeDeleted){{ end }}
 	{{- end }}
-	records, total, err := {{ $v }}.findMany(ctx, r.q(), where, r.orderBy(opts.OrderBy), args, opts.Limit, opts.Offset, opts.SkipCount)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	records, total, err := {{ $v }}.findMany(ctx, r.q(), orderJoins, where, orderByClause, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}

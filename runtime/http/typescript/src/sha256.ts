@@ -121,6 +121,22 @@ export function sha256(data: Uint8Array): Uint8Array {
   return new Sha256().update(data).digest();
 }
 
+/** HMAC-SHA256 (RFC 2104), synchronous and Workers-safe (zero node: imports). */
+export function hmacSha256(key: Uint8Array, data: Uint8Array): Uint8Array {
+  const blockSize = 64;
+  const k = key.length > blockSize ? sha256(key) : key;
+  const ipad = new Uint8Array(blockSize);
+  const opad = new Uint8Array(blockSize);
+  ipad.fill(0x36);
+  opad.fill(0x5c);
+  for (let i = 0; i < k.length; i++) {
+    ipad[i] = ipad[i]! ^ k[i]!;
+    opad[i] = opad[i]! ^ k[i]!;
+  }
+  const inner = new Sha256().update(ipad).update(data).digest();
+  return new Sha256().update(opad).update(inner).digest();
+}
+
 /** bytes in lowercase hex, two digits a byte. */
 export function hex(bytes: Uint8Array | ArrayBuffer): string {
   return Array.from(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');

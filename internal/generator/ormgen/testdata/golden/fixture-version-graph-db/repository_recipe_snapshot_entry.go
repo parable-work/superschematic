@@ -64,19 +64,15 @@ var recipeSnapshotEntrySortColumns = map[RecipeSnapshotEntrySortField]struct {
 	RecipeSnapshotEntrySortByEntityVersion: {`recipe_snapshot_entry.entity_version`, `page_key.entity_version`, false},
 }
 
-// buildRecipeSnapshotEntryOrderByClause builds an ORDER BY clause for RecipeSnapshotEntry.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildRecipeSnapshotEntryOrderByClause(orderBy []RecipeSnapshotEntryOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveRecipeSnapshotEntryOrderBy resolves a single RecipeSnapshotEntryOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveRecipeSnapshotEntryOrderBy(order RecipeSnapshotEntryOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -84,14 +80,44 @@ func buildRecipeSnapshotEntryOrderByClause(orderBy []RecipeSnapshotEntryOrderBy,
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.Commit != nil {
+		nextPath := "commit"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `commit_id`, `recipe_commit`, `id`, ``)
+		return resolveRecipeCommitOrderBy(*order.Commit, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildRecipeSnapshotEntryOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for RecipeSnapshotEntry (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildRecipeSnapshotEntryOrderByPlan(orderBy []RecipeSnapshotEntryOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveRecipeSnapshotEntryOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildRecipeSnapshotEntryOrderByClause builds an ORDER BY clause for RecipeSnapshotEntry.
+func buildRecipeSnapshotEntryOrderByClause(orderBy []RecipeSnapshotEntryOrderBy, quotedTable string) string {
+	_, clause := buildRecipeSnapshotEntryOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func recipeSnapshotEntryUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -336,8 +362,9 @@ func (r *RecipeSnapshotEntryRepository) GetOne(ctx context.Context, id types.Ide
 			}
 
 			relMap, err := r.batchCommitByIDs(ctx, []types.IdentityUUID{*tempRelCommit}, &RecipeCommitFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.CommitIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch commit: %w", err)
@@ -507,11 +534,14 @@ func (r *RecipeSnapshotEntryRepository) FindOne(ctx context.Context, filter *Rec
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildRecipeSnapshotEntryOrderByClause(opts.OrderBy, `recipe_snapshot_entry`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildRecipeSnapshotEntryOrderByPlan(opts.OrderBy, `recipe_snapshot_entry`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"recipe_snapshot_entry"."id", "recipe_snapshot_entry"."commit_id", "recipe_snapshot_entry"."entity_kind", "recipe_snapshot_entry"."entity_key", "recipe_snapshot_entry"."entity_id", "recipe_snapshot_entry"."entity_version"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM recipe_snapshot_entry%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM recipe_snapshot_entry%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -612,8 +642,9 @@ func (r *RecipeSnapshotEntryRepository) FindOne(ctx context.Context, filter *Rec
 			}
 
 			relMap, err := r.batchCommitByIDs(ctx, []types.IdentityUUID{*tempRelCommit}, &RecipeCommitFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.CommitIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch commit: %w", err)
@@ -658,14 +689,14 @@ func (r *RecipeSnapshotEntryRepository) FindMany(ctx context.Context, filter *Re
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildRecipeSnapshotEntryOrderByClause(opts.OrderBy, `recipe_snapshot_entry`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildRecipeSnapshotEntryOrderByPlan(opts.OrderBy, `recipe_snapshot_entry`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM recipe_snapshot_entry%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM recipe_snapshot_entry%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -708,9 +739,47 @@ func (r *RecipeSnapshotEntryRepository) findRelated(ctx context.Context, filter 
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildRecipeSnapshotEntryOrderByClause(opts.OrderBy, `recipe_snapshot_entry`)
+	orderJoins, orderByClause := buildRecipeSnapshotEntryOrderByPlan(opts.OrderBy, `recipe_snapshot_entry`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM recipe_snapshot_entry%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM recipe_snapshot_entry%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *RecipeSnapshotEntryRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *RecipeSnapshotEntryFilter, opts *RecipeSnapshotEntryFindOptions) ([]*types.RecipeSnapshotEntry, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for RecipeSnapshotEntry must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.RecipeSnapshotEntry{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := recipeSnapshotEntryFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, RecipeSnapshotEntryAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "recipe_snapshot_entry")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildRecipeSnapshotEntryOrderByPlan(opts.OrderBy, `recipe_snapshot_entry`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `recipe_snapshot_entry.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM recipe_snapshot_entry%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -838,8 +907,9 @@ func (r *RecipeSnapshotEntryRepository) findRows(ctx context.Context, method, qu
 		}
 
 		commitMap, err := r.batchCommitByIDs(ctx, commitIDs, &RecipeCommitFindOptions{
-			Fields: childFields,
-			Limit:  len(commitIDs),
+			Fields:         childFields,
+			Limit:          len(commitIDs),
+			IncludeDeleted: fields.CommitIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch commit: %w", err)
@@ -1499,7 +1569,7 @@ func (r *RecipeSnapshotEntryRepository) UpsertMany(ctx context.Context, inputs [
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.RecipeSnapshotEntry]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (RecipeSnapshotEntryFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.RecipeSnapshotEntry], error) {

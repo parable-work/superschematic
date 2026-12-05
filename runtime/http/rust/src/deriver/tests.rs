@@ -30,6 +30,7 @@ fn item(id: &str) -> DerivationItem {
         attempt: 1,
         instruction: "Classify it.".to_owned(),
         model: "standard".to_owned(),
+        provider_model: None,
         inputs: json!({ "subject": id })
             .as_object()
             .cloned()
@@ -564,7 +565,157 @@ async fn mid_pagination_error_does_not_prune_skip_backoff() {
             },
         ),
     ]);
-    let (_, err) = derive("Ticket", &call, &answer, &options, &mut backed_off).await;
+    let (budget, models) = (SharedBudget::default(), Arc::default());
+    let shared = Shared {
+        budget: &budget,
+        models: &models,
+    };
+    let (_, err) = derive("Ticket", &call, &answer, &options, &shared, &mut backed_off).await;
     assert!(err.is_some());
     assert!(backed_off.contains_key(&("t2".into(), "category".into())));
+}
+
+/// With models (#651), each item reaches the answer with the provider's
+/// model of its label, and an item whose label the models lack fails as
+/// `unmapped_model`, which counts an attempt, with no answer.
+#[tokio::test(start_paused = true)]
+async fn hands_each_item_its_labels_provider_model() {
+    let t = tables(&[("Ticket", &["t1", "t2"])]);
+    t.lock().unwrap().get_mut("Ticket").unwrap().items[1].model = "deep".to_owned();
+    type Asked = Vec<(String, Option<String>)>;
+    let asked: Arc<Mutex<Asked>> = Arc::default();
+    let seen = Arc::clone(&asked);
+    let answer = move |_: String, item: DerivationItem| {
+        seen.lock()
+            .unwrap()
+            .push((item.id.clone(), item.provider_model.clone()));
+        async move { DerivationAnswer::value("bug") }
+    };
+    let options = DeriverOptions {
+        models: HashMap::from([("standard".to_owned(), "claude-haiku-4-5".to_owned())]),
+        ..quick()
+    };
+    run_until(&t, &["Ticket"], answer, options, || {
+        let tables = t.lock().unwrap();
+        tables["Ticket"].values.len() == 1 && tables["Ticket"].failures.contains_key("t2")
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        *asked.lock().unwrap(),
+        vec![("t1".to_owned(), Some("claude-haiku-4-5".to_owned()))]
+    );
+    let tables = t.lock().unwrap();
+    let failure = &tables["Ticket"].failures["t2"][0];
+    assert_eq!(failure["class"], json!("unmapped_model"));
+    assert!(failure["message"]
+        .as_str()
+        .unwrap()
+        .contains("model label deep of Ticket.category has no provider's model in DERIVER_MODELS"));
+}
+
+/// Once the day's answers have cost the cap (#651), the loop calls no
+/// answer, and settles nothing for the items it did not answer, which stay
+/// stale and count no attempt.
+#[tokio::test(start_paused = true)]
+async fn stops_answering_once_the_day_costs_its_cap() {
+    let t = tables(&[("Ticket", &["t1", "t2", "t3", "t4", "t5"])]);
+    let asked = Arc::new(Mutex::new(0_usize));
+    let count = Arc::clone(&asked);
+    let answer = move |_: String, _: DerivationItem| {
+        *count.lock().unwrap() += 1;
+        async move {
+            DerivationAnswer::Value {
+                value: json!("bug"),
+                confidence: None,
+                usage: Some(json!({ "costMicros": 400 })),
+            }
+        }
+    };
+    let options = DeriverOptions {
+        concurrency: 1,
+        daily_cost_cap_micros: 1000,
+        ..quick()
+    };
+    // Some idle waits at the cap after the third settles.
+    let checks = std::cell::Cell::new(0);
+    run_until(&t, &["Ticket"], answer, options, || {
+        if settled(&t, "Ticket") == 3 {
+            checks.set(checks.get() + 1);
+        }
+        checks.get() > 20
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        *asked.lock().unwrap(),
+        3,
+        "1200 micros reach the cap of 1000"
+    );
+    let tables = t.lock().unwrap();
+    assert!(
+        tables["Ticket"].failures.is_empty(),
+        "{:?}",
+        tables["Ticket"].failures
+    );
+    assert_eq!(tables["Ticket"].settles.len(), 1);
+    assert_eq!(tables["Ticket"].settles[0].len(), 3);
+}
+
+/// The cap counts what answers cost in a UTC day, an answer that reports
+/// no cost costing nothing, and starts again at UTC midnight; no cap is
+/// never exhausted (#651).
+#[test]
+fn the_budget_counts_a_utc_day() {
+    let cost = |micros: i64| DerivationAnswer::Value {
+        value: json!("x"),
+        confidence: None,
+        usage: Some(json!({ "costMicros": micros })),
+    };
+    let late = 20_427 * DAY_SECONDS + 86_000;
+    let mut budget = Budget {
+        cap_micros: 1000,
+        ..Budget::default()
+    };
+    budget.charge_at(late, &cost(600));
+    budget.charge_at(late, &DerivationAnswer::value("free"));
+    budget.charge_at(late, &cost(-5));
+    budget.charge_at(late, &DerivationAnswer::failure("x", "y"));
+    assert_eq!(budget.exhausted_at(late), None);
+    budget.charge_at(late, &cost(400));
+    assert_eq!(budget.exhausted_at(late), Some(1000));
+    assert_eq!(
+        budget.exhausted_at(late + 400),
+        None,
+        "the next UTC day starts a new sum"
+    );
+    let mut none = Budget::default();
+    none.charge_at(late, &cost(5));
+    assert_eq!(none.exhausted_at(late), None);
+}
+
+/// The models and the cap are read from the variables a deriver platform
+/// sets (#651); unset is none, and a value of no shape is refused.
+#[test]
+fn reads_the_models_and_the_cap_of_its_variables() {
+    let (models, cap) = limits(
+        Some(r#"{"standard":"claude-haiku-4-5"}"#.to_owned()),
+        Some("2500000".to_owned()),
+    )
+    .unwrap();
+    assert_eq!(models["standard"], "claude-haiku-4-5");
+    assert_eq!(cap, 2_500_000);
+    assert_eq!(limits(None, None).unwrap(), (HashMap::new(), 0));
+    let list = limits(Some(r#"["standard"]"#.to_owned()), None).unwrap_err();
+    assert!(
+        list.to_string()
+            .contains("DERIVER_MODELS is no JSON object"),
+        "{list}"
+    );
+    let zero = limits(None, Some("0".to_owned())).unwrap_err();
+    assert!(
+        zero.to_string()
+            .contains(r#"DERIVER_DAILY_COST_CAP_MICROS is "0""#),
+        "{zero}"
+    );
 }

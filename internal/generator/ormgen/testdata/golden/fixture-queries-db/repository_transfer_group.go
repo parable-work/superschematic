@@ -56,19 +56,15 @@ var transferGroupSortColumns = map[TransferGroupSortField]struct {
 	TransferGroupSortByNote: {`transfer_group.note`, `page_key.note`, true},
 }
 
-// buildTransferGroupOrderByClause builds an ORDER BY clause for TransferGroup.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildTransferGroupOrderByClause(orderBy []TransferGroupOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveTransferGroupOrderBy resolves a single TransferGroupOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveTransferGroupOrderBy(order TransferGroupOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -76,14 +72,36 @@ func buildTransferGroupOrderByClause(orderBy []TransferGroupOrderBy, quotedTable
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	return "", false
+}
 
+// buildTransferGroupOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for TransferGroup (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildTransferGroupOrderByPlan(orderBy []TransferGroupOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveTransferGroupOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildTransferGroupOrderByClause builds an ORDER BY clause for TransferGroup.
+func buildTransferGroupOrderByClause(orderBy []TransferGroupOrderBy, quotedTable string) string {
+	_, clause := buildTransferGroupOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func transferGroupUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -344,11 +362,14 @@ func (r *TransferGroupRepository) FindOne(ctx context.Context, filter *TransferG
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildTransferGroupOrderByClause(opts.OrderBy, `transfer_group`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildTransferGroupOrderByPlan(opts.OrderBy, `transfer_group`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"transfer_group"."id", "transfer_group"."note"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM transfer_group%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM transfer_group%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -455,14 +476,14 @@ func (r *TransferGroupRepository) FindMany(ctx context.Context, filter *Transfer
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildTransferGroupOrderByClause(opts.OrderBy, `transfer_group`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildTransferGroupOrderByPlan(opts.OrderBy, `transfer_group`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM transfer_group%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM transfer_group%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -505,9 +526,47 @@ func (r *TransferGroupRepository) findRelated(ctx context.Context, filter *Trans
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildTransferGroupOrderByClause(opts.OrderBy, `transfer_group`)
+	orderJoins, orderByClause := buildTransferGroupOrderByPlan(opts.OrderBy, `transfer_group`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM transfer_group%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM transfer_group%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *TransferGroupRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *TransferGroupFilter, opts *TransferGroupFindOptions) ([]*types.TransferGroup, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for TransferGroup must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.TransferGroup{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := transferGroupFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, TransferGroupAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "transfer_group")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildTransferGroupOrderByPlan(opts.OrderBy, `transfer_group`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `transfer_group.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM transfer_group%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -1159,7 +1218,7 @@ func (r *TransferGroupRepository) UpsertMany(ctx context.Context, inputs []*type
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.TransferGroup]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (TransferGroupFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.TransferGroup], error) {
