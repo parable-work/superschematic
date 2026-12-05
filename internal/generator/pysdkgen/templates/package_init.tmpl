@@ -12,6 +12,7 @@ from .client import (
     EncryptedRequestOptions,
     FilePart,
     PublicEncryptionKey,
+    RequestSigner,
     ServiceCredential,
 {{- if .HasSubscribableEndpoints}}
     SubscribeOptions,
@@ -42,6 +43,7 @@ __all__ = [
     "ClientConfig",
     "ClientIdentity",
     "PublicEncryptionKey",
+    "RequestSigner",
     "ServiceCredential",
     "EncryptedRequestOptions",
     "FilePart",

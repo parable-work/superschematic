@@ -7,6 +7,7 @@ require (
 	github.com/parable-work/superschematic/extensions/cloudflare v0.0.0
 	github.com/parable-work/superschematic/extensions/embedded v0.0.0
 	github.com/parable-work/superschematic/extensions/gcp v0.0.0
+	github.com/parable-work/superschematic/extensions/keyauth v0.0.0
 	github.com/parable-work/superschematic/extensions/pulumi v0.0.0
 	github.com/parable-work/superschematic/extensions/resolvers v0.0.0
 	github.com/parable-work/superschematic/extensions/tailscale v0.0.0
@@ -196,6 +197,8 @@ replace github.com/parable-work/superschematic/extensions/gcp => ../../extension
 replace github.com/parable-work/superschematic/extensions/pulumi => ../../extensions/pulumi
 
 replace github.com/parable-work/superschematic/extensions/resolvers => ../../extensions/resolvers
+
+replace github.com/parable-work/superschematic/extensions/keyauth => ../../extensions/keyauth
 
 replace github.com/parable-work/superschematic/extensions/tailscale => ../../extensions/tailscale
 

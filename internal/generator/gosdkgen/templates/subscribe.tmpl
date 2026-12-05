@@ -80,7 +80,7 @@ func (c *HTTPClient) DoSubscribe(
 			}
 		}
 
-		if err := c.applyAuth(ctx, req); err != nil {
+		if err := c.applyAuth(ctx, req, nil); err != nil {
 			return err
 		}
 		if err := c.applyServiceCredential(ctx, req, freshServiceToken); err != nil {
