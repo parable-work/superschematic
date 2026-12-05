@@ -292,6 +292,11 @@ type TypeDef struct {
 	// other type. See [AudienceDef].
 	Audience *AudienceDef `json:"audience,omitempty" yaml:"audience,omitempty"`
 
+	// Classification is the @classification declaration of a DB table (#924):
+	// an ordered confidentiality policy level attached to each row for agent
+	// information-flow control. Nil for every other type. See [ClassificationDef].
+	Classification *ClassificationDef `json:"classification,omitempty" yaml:"classification,omitempty"`
+
 	// AccessGrants marks the DB class that is the table of grants (D156),
 	// and AccessLog the one that is the access log; the loader fills
 	// their fields. Nil for every other type.

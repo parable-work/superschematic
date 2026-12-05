@@ -236,11 +236,17 @@ const (
 	// AccessLogOAuthRevoke is an OAuth grant revoked (#695): by its user,
 	// an administrator, the client, or a replayed code or refresh token.
 	AccessLogOAuthRevoke = "oauthRevoke"
+	// AccessLogIfcEgressBlock is an agent egress rejected by IFC enforcement (#924).
+	AccessLogIfcEgressBlock = "ifcEgressBlock"
+	// AccessLogIfcDeclassify is an agent egress declassification approval requested or used (#924).
+	AccessLogIfcDeclassify = "ifcDeclassify"
+	// AccessLogIfcAudit is an IFC egress violation logged in audit-only mode or audited internet opt-in (#924).
+	AccessLogIfcAudit = "ifcAudit"
 )
 
 // AccessLogKinds are the kinds of an access log row, in order. The OAuth
 // kinds are the TypeScript runtime's alone until Go and Rust serve OAuth.
-var AccessLogKinds = []string{AccessLogReveal, AccessLogAgentRead, AccessLogKeyCall, AccessLogGrantCall, AccessLogOAuthCall, AccessLogOAuthGrant, AccessLogOAuthRevoke}
+var AccessLogKinds = []string{AccessLogReveal, AccessLogAgentRead, AccessLogKeyCall, AccessLogGrantCall, AccessLogOAuthCall, AccessLogOAuthGrant, AccessLogOAuthRevoke, AccessLogIfcEgressBlock, AccessLogIfcDeclassify, AccessLogIfcAudit}
 
 // The kinds of principal (D156). Every route, MCP tool, reply and search
 // resolves its caller to exactly one, and permissions are checked the same

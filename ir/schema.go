@@ -213,6 +213,11 @@ type Schema struct {
 	// hold it.
 	Apps []*App `json:"apps,omitempty" yaml:"apps,omitempty"`
 
+	// ClassificationPolicies lists the ordered confidentiality policies a DB
+	// schema declares with `@classificationPolicy` (#924). Each policy's class
+	// is no DB table, so Types does not hold it.
+	ClassificationPolicies []*ClassificationPolicyDef `json:"classificationPolicies,omitempty" yaml:"classificationPolicies,omitempty"`
+
 	// Documents holds the loaded sidecar documents keyed by document name
 	// (the registered DocumentSpec.Name), each in canonical JSON (see
 	// [CanonicalJSON]). The registering extension owns the codec; typed

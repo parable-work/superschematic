@@ -240,3 +240,61 @@ export interface CalendarSourceOptions<T> {
 export function calendarSource<T>(_options: CalendarSourceOptions<T>): ClassDecorator {
   return () => {};
 }
+
+/** IFC egress enforcement mode on an agent definition (#924). */
+export type IfcMode = "enforce" | "ask-declassify" | "audit-only";
+
+/** The options of @classificationPolicy (#924). */
+export interface ClassificationPolicyOptions {
+  /** Policy identifier referenced by @classification and maxClearance maps (e.g. "personnel"). */
+  readonly name: string;
+  /** Strictly ordered confidentiality levels from least sensitive (index 0) to most sensitive. */
+  readonly levels: readonly [string, ...string[]];
+}
+
+/**
+ * Declares an ordered confidentiality policy alongside @audience (#924).
+ *
+ * ```ts
+ * @classificationPolicy({
+ *   name: "personnel",
+ *   levels: ["none", "internal", "confidential"],
+ * })
+ * export abstract class PersonnelPolicy {}
+ * ```
+ */
+export function classificationPolicy(_options: ClassificationPolicyOptions): ClassDecorator {
+  return () => {};
+}
+
+/** The options of @classification (#924). */
+export interface ClassificationOptions<T> {
+  /** The @classificationPolicy class (or its policy name) governing this table. */
+  readonly policy: SchemaClass | string;
+  /** Row field holding the per-row classification level; mutually exclusive with level. */
+  readonly field?: keyof T & string;
+  /** Static classification level applied to every row of the table; mutually exclusive with field. */
+  readonly level?: string;
+  /** When true, the classification field may only move up unless the caller holds overridePermission. */
+  readonly monotonic?: boolean;
+  /** Permission required to lower a monotonic classification field. */
+  readonly overridePermission?: string;
+}
+
+/**
+ * Attaches an ordered @classificationPolicy level to a DB table for agent
+ * information-flow control (#924).
+ *
+ * ```ts
+ * @audience<CandidateNote>({ owner: "ownerId" })
+ * @classification<CandidateNote>({
+ *   policy: PersonnelPolicy,
+ *   field: "sensitivity",
+ *   monotonic: true,
+ * })
+ * export abstract class CandidateNote { ... }
+ * ```
+ */
+export function classification<T>(_options: ClassificationOptions<T>): ClassDecorator {
+  return () => {};
+}

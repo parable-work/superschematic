@@ -161,6 +161,9 @@ func definitionFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("canDelegateTo", jsonScalar, "Optional allowlist of child agent names this agent may delegate bounded sub-agent runs to (D158)."),
 		fielddef.WithDefault(fielddef.Required("maxSubagentDepth", int64Scalar, "Maximum sub-agent delegation nesting depth from a root run; 0 disables delegation (D158)."), &zero),
 		fielddef.WithDefault(fielddef.Required("maxSubagentsPerRun", int64Scalar, "Maximum total child runs a single run may spawn; 0 disables delegation (D158)."), &zero),
+		fielddef.Optional("ifcMode", "string", "IFC egress enforcement mode: enforce, ask-declassify, or audit-only (#924)."),
+		fielddef.Optional("ifcMaxClearance", jsonScalar, "Optional maximum classification clearance map per policy, e.g. { personnel: 'confidential' } (#924)."),
+		fielddef.WithDefault(fielddef.Required("allowUntrustedInternetWithConfidentialReads", "boolean", "Explicit audited opt-in allowing enableInternet: true when the agent may read confidential rows (#924)."), &off),
 		fielddef.WithDefault(fielddef.Required("inbound", "boolean", "Whether the agent answers inbound messages from parties (D157) that name no agent."), &off),
 		fielddef.WithDefault(fielddef.Required("createdAt", dateTimeScalar, ""), fielddef.Now()),
 	}, []ir.IndexDef{
@@ -204,6 +207,9 @@ func runFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.WithDefault(fielddef.Required("messagesSent", int64Scalar, "How many messages to a party it sent."), &zero),
 		fielddef.WithDefault(fielddef.Required("approvals", int64Scalar, "How many approvals it asked for."), &zero),
 		fielddef.WithDefault(fielddef.Required("untrusted", int64Scalar, "How many tool results it read that carried outside content, marked untrusted."), &zero),
+		fielddef.Optional("ifcFlowState", jsonScalar, "Monotonic IFC FlowState JSON snapshot persisted after every read and turn (#924)."),
+		fielddef.WithDefault(fielddef.Required("ifcEgressBlocks", int64Scalar, "Count of egress attempts blocked by IFC enforcement (#924)."), &zero),
+		fielddef.WithDefault(fielddef.Required("ifcDeclassifications", int64Scalar, "Count of IFC declassification approvals used during this run (#924)."), &zero),
 		fielddef.WithDefault(fielddef.Required("inputTokens", int64Scalar, "The model's input tokens."), &zero),
 		fielddef.WithDefault(fielddef.Required("outputTokens", int64Scalar, "The model's output tokens."), &zero),
 		fielddef.Optional("cacheReadTokens", int64Scalar, "Exact sum of prompt-cache read tokens across usage-bearing rounds; null when unseen or poisoned (#941)."),
@@ -295,6 +301,7 @@ func approvalFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("usedAt", dateTimeScalar, "When the call it approved ran."),
 		fielddef.Optional("expiresAt", dateTimeScalar, "When a pending or approved one stops counting."),
 		fielddef.Optional("holds", "string", "What the approval releases once approved, or refuses once denied: a message to a party held awaiting it (D157), by its row's key."),
+		fielddef.Optional("ifcDeclassification", jsonScalar, "IFC declassification metadata: observed sources, required reader set, required clearances, and eligible approvers (#924)."),
 	}, []ir.IndexDef{
 		{Keys: []string{"run", "operation"}, Name: "run"},
 		{Keys: []string{"state"}, Name: "state"},
