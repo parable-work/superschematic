@@ -1150,6 +1150,32 @@ export function app(_options?: AppOptions): ClassDecorator {
   return noopClassDecorator;
 }
 
+/** Options for `@moderationOperations(Table, options)` (#931). */
+export type ModerationOperationsOptions = {
+  /** Additional permission whose holder may restrict peer moderators or owners. Overrides the table's Moderation ownerPermission when set. */
+  readonly ownerPermission?: string;
+};
+
+/**
+ * Serves the moderation routes for a reportable table implementing `Moderation`
+ * (#931), on a class with no members:
+ * - `POST /api/<table>/{id}/report` (any authenticated reader of the row)
+ * - `GET /api/moderation/queue` (requires `moderatorPermission`)
+ * - `POST /api/moderation/act` (requires `moderatorPermission`; `escalate` also checks `escalatePermission`)
+ *
+ * ```ts
+ * @moderationOperations(Post)
+ * @auth
+ * export abstract class PostModeration {}
+ * ```
+ */
+export function moderationOperations(
+  _table: abstract new (...args: never[]) => unknown,
+  _options?: ModerationOperationsOptions
+): ClassDecorator {
+  return noopClassDecorator;
+}
+
 /** A field of a `@source` view with no column behind it, which the implementation fills in. */
 export const virtual: PropertyDecorator = noopPropertyDecorator;
 /**

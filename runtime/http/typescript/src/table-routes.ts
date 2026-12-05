@@ -158,6 +158,8 @@ export interface TableOperation {
   readonly transitions?: Readonly<Record<string, (from: never, to: never) => boolean>>;
   /** The ID-list column mutated by an add or remove operation (#814). */
   readonly member?: string;
+  /** Tombstone masking config when the @source table implements Moderation (#931). */
+  readonly tombstone?: { readonly field: string; readonly moderatorPermission: string };
   /** Whose ID an add or remove operates on when not supplied as {member}: 'caller' uses the authenticated caller's subject (#814). */
   readonly of?: 'caller';
   /** Maximum list length enforced by an add operation (#814); defaults to 500 when unset. */
@@ -657,7 +659,20 @@ function pathOf(operation: TableOperation, repository: RepositoryShape, member: 
  * opened under a reveal permission, which the access log records.
  */
 function viewOf(operation: TableOperation, row: Row, ctx?: RequestContext, opened?: string[]): Values {
+  const tombstone = operation.tombstone;
+  const isModeratedRemoved =
+    tombstone !== undefined &&
+    row.moderationRemovedAt !== null &&
+    row.moderationRemovedAt !== undefined &&
+    !ctx?.principal?.permissions.some(granted => covers(granted, tombstone.moderatorPermission));
+
   const view: [string, unknown][] = operation.view.map(member => {
+    if (isModeratedRemoved && member === tombstone!.field) {
+      return [member, null];
+    }
+    if (isModeratedRemoved && member === 'moderationRemovedBy') {
+      return [member, null];
+    }
     if (!operation.decrypted?.includes(member)) return [member, row[member]];
     const permission = operation.reveal?.[member];
     if (permission === undefined) return [member, revealed(row[member])];
@@ -665,7 +680,14 @@ function viewOf(operation: TableOperation, row: Row, ctx?: RequestContext, opene
     if (row[member] !== null && row[member] !== undefined) opened?.push(member);
     return [member, revealed(row[member])];
   });
-  return Object.fromEntries(view);
+  const out = Object.fromEntries(view);
+  if (isModeratedRemoved) {
+    out.tombstone = {
+      removed: true,
+      reason: String(row.moderationTombstoneReason ?? 'removed by moderator'),
+    };
+  }
+  return out;
 }
 
 /** A use's view on a repository, under the use's member (orm.ts's UseView): what a @computed member reads. */

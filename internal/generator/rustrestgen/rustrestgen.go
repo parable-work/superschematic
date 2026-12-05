@@ -155,6 +155,11 @@ type EndpointInfo struct {
 	// Erasure is the cross-store erasure operation (#926), nil for every other.
 	Erasure *ErasureInfo
 
+	// Moderation is the moderation operation the endpoint is (#931), nil
+	// for every other: the router's handler runs it through
+	// Implementations.moderation (src/moderation.rs).
+	Moderation *ModerationInfo
+
 	// Autonomy is the operation's @autonomy declaration (D158, #622), nil
 	// when undeclared: the router's handler passes it to RouterOptions.route_gate
 	// when an agent run calls the route directly.
@@ -1343,6 +1348,11 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 				return nil, err
 			}
 		}
+		if info.Behavior == nil && info.Table == nil && info.Graph == nil && info.RowFeature == nil && info.AccessGrants == nil && info.Triage == nil && info.Erasure == nil {
+			if info.Moderation, err = moderationInfo(endpoint, info); err != nil {
+				return nil, err
+			}
+		}
 		if !info.RouterServed() {
 			namespaceSet[info.Namespace] = struct{}{}
 		}
@@ -1579,6 +1589,7 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 		{"accessgrants.tmpl", AccessGrantsFile, output.HasAccessGrantOperations()},
 		{"triage.tmpl", TriageFile, output.HasTriageOperations()},
 		{"erasure.tmpl", ErasureFile, output.HasErasureOperations()},
+		{"moderation.tmpl", ModerationFile, output.HasModerationOperations()},
 		{"files.tmpl", FilesFile, output.HasFileProcessing()},
 		{"providers.tmpl", ProvidersFile, output.Providers != nil},
 		{"wiring.tmpl", WiringFile, output.HasWiring()},

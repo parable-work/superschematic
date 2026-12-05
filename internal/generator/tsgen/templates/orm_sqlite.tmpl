@@ -177,6 +177,9 @@ export const {{.Const}}: TableDefinition = {
 {{- if .Access}}
   access: {{jsonString .Access}},
 {{- end}}
+{{- if .Moderation}}
+  moderation: {{jsonString .Moderation}},
+{{- end}}
 {{- if .Teams}}
   teams: {{jsonString .Teams}},
 {{- end}}

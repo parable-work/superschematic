@@ -1133,6 +1133,22 @@ Most are load errors; knowing them saves a build round-trip:
   block may name a file of the row's own `@attachments` as
   `attachment:<id>` (D154). Comments cannot be removed from a table with
   rows.
+- When users can report content or moderators need to remove rows, time out
+  or ban accounts, or escalate severe abuse, compose `Moderation` on each
+  reportable table (`implements Moderation<Post, { reasons, moderatorPermission,
+  escalatePermission?, ownerPermission?, tombstoneField, authorField }>`) and
+  declare the four auto-filled structural tables in the same DB schema:
+  `@moderation("reports")`, `@moderation("restrictions")`, `@moderation("audit")`,
+  and `@moderation("escalations") @queue()` (#931). Never put `@searchable` or
+  `@audience` on `@moderation` tables (the compiler refuses it so reporter IDs
+  and internal notes cannot leak). Expose report, queue, and atomic act routes
+  with `@moderationOperations(Post)` in the API schema: when
+  `@moderation("restrictions")` is present, generated TypeScript, Go, and Rust
+  servers wrap authentication at the identity seam so bans return `403
+  account_banned` and timeouts allow reads while returning `403
+  account_timed_out` on writes across REST, behavior ops, MCP, and `actingFor`
+  agent runs. Removed rows automatically mask `tombstoneField` on non-moderator
+  `@source` views and `Comments` reads.
 - When a model should fill fields of a row from its other fields (a
   ticket's category, an article's summary), implement Derived on the
   table rather than a worker that writes columns of its own: `implements

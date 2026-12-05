@@ -827,6 +827,9 @@ func (w *walker) walkClass(node *astNode) {
 	if routes == nil {
 		routes = erasureOperationsDecorator(decorators)
 	}
+	if routes == nil {
+		routes = moderationOperationsDecorator(decorators)
+	}
 	if classHasMethods(node) || routes != nil {
 		if !w.kindSpec().AllowsOperationSets {
 			if routes != nil {
@@ -1945,6 +1948,13 @@ func (w *walker) walkOperationSet(node *astNode, name string, decorators []decor
 	}
 	if set.IsErasureOperations() {
 		w.checkErasureOperationsClass(node, set, bases)
+		set.Operations = []*ir.FieldDef{}
+		w.schema.OperationSets = append(w.schema.OperationSets, set)
+		return
+	}
+	if set.IsModerationOperations() {
+		w.checkModerationOperationsClass(node, set, bases)
+		// No operations, as the data forms write it; the loader adds them.
 		set.Operations = []*ir.FieldDef{}
 		w.schema.OperationSets = append(w.schema.OperationSets, set)
 		return

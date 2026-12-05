@@ -58,6 +58,10 @@ func (e *emitter) emitOperationSet(set *ir.OperationSet) {
 		e.emitErasureOperationsSet(set, owner)
 		return
 	}
+	if set.IsModerationOperations() {
+		e.emitModerationOperationsSet(set, owner)
+		return
+	}
 	if set.Auth || len(set.Permissions) > 0 || set.Public {
 		e.failf("%s: a class-level @auth, @requirePermission or @publicRoute applies only to a @behaviorOperations, @graphOperations, @rowFeatureOperations, @triageOperations or @accessGrantsOperations set", owner)
 	}
@@ -443,6 +447,53 @@ func (e *emitter) emitTriageOperationsSet(set *ir.OperationSet, owner string) {
 		fmt.Fprintf(&e.body, "@%s(%s, %s)\n", e.use("triageOperations"), e.ident(cfg.Party, "table"), literal)
 	} else {
 		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("triageOperations"), e.ident(cfg.Party, "table"))
+	}
+	if set.Auth {
+		fmt.Fprintf(&e.body, "@%s\n", e.use("auth"))
+	}
+	if len(set.Permissions) > 0 {
+		fmt.Fprintf(&e.body, "@%s([%s])\n", e.use("requirePermission"), quotedList(set.Permissions))
+	}
+	if set.Public {
+		fmt.Fprintf(&e.body, "@%s\n", e.use("publicRoute"))
+	}
+	e.emitServiceCallersDecorator("", set.ServiceCallers)
+	e.emitMiddlewareDecorators("", set.Middleware)
+	e.emitExtensionDecorators("", set.Extensions, registry.TargetOperationSet, owner)
+	fmt.Fprintf(&e.body, "export abstract class %s {}\n", e.ident(set.Name, "operation set"))
+}
+
+// emitModerationOperationsSet renders @moderationOperations(Table, { ... }) (#931).
+func (e *emitter) emitModerationOperationsSet(set *ir.OperationSet, owner string) {
+	if len(set.Operations) > 0 {
+		e.failf("%s: a @moderationOperations class has no members; write the set the loader has not filled", owner)
+	}
+	if set.Encrypted {
+		e.failf("%s: a @moderationOperations class is not Encrypted", owner)
+	}
+	cfg := set.ModerationOperations
+	imported := false
+	for _, imp := range e.doc.Imports {
+		if slices.Contains(imp.Types, cfg.Table) {
+			e.importSymbol(imp.Package, cfg.Table)
+			imported = true
+			break
+		}
+	}
+	if !imported {
+		e.failf("%s: the moderation target table %s is not covered by the document's imports", owner, cfg.Table)
+	}
+	var options []string
+	if cfg.OwnerPermission != "" {
+		options = append(options, "ownerPermission: "+quote(cfg.OwnerPermission))
+	}
+
+	e.body.WriteString("\n")
+	e.comment("", set.Comment)
+	if literal := optionalObjectLiteral(options); literal != "" {
+		fmt.Fprintf(&e.body, "@%s(%s, %s)\n", e.use("moderationOperations"), e.ident(cfg.Table, "table"), literal)
+	} else {
+		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("moderationOperations"), e.ident(cfg.Table, "table"))
 	}
 	if set.Auth {
 		fmt.Fprintf(&e.body, "@%s\n", e.use("auth"))

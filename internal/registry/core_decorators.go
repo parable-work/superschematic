@@ -205,6 +205,9 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	// of channel identities (core_notifications.go, D153).
 	specs = append(specs, notificationDecorators()...)
 
+	// The moderation system's structural tables (core_moderation.go, #931).
+	specs = append(specs, moderationDecorators()...)
+
 	// The agent orchestration's tables and an operation's autonomy class
 	// (core_agents.go, D158).
 	specs = append(specs, agentDecorators()...)
@@ -427,6 +430,8 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	// Cross-store erasure routes (#926), on a class with no members
 	// (core_erasure.go), which takes the same clause.
 	specs = append(specs, erasureOperationsDecorator())
+	// Moderation report, queue and act routes (#931), on a class with no members.
+	specs = append(specs, moderationOperationsDecorator())
 	flag(TargetOperationSet, "auth", []string{pkgAPI}, func(n Node) { n.OperationSet.Auth = true })
 	specs = append(specs, DecoratorSpec{
 		Name: "publicRoute", Packages: []string{pkgAPI}, Target: TargetOperationSet,
