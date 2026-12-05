@@ -28,7 +28,8 @@ import (
 //     `deployer` and read-only `planner` service accounts with their
 //     roles, their use of the state bucket and key, the `builder` account
 //     image builds run as and the `migrator` account the migration job
-//     runs as, and Workload Identity Federation for the GitHub repository
+//     runs as, the stack's worker pool scaler role (scalerRole), and
+//     Workload Identity Federation for the GitHub repository
 //     the git remote names, through which each account admits only the
 //     runs of the jobs that sign in as it (D69): `planner` a pull
 //     request's, and `deployer` a pull request's when the project holds
@@ -431,6 +432,19 @@ func BootstrapEnvironment(env *ir.ResolvedEnvironment, ci GitHubCI) (*ir.Resolve
 			"title":      "Objects under " + results,
 			"expression": fmt.Sprintf(`resource.name.startsWith("projects/_/buckets/%s/objects/%s")`, stateBucket(v.project), results),
 		},
+	})
+	// The worker scaler's role (D53, amended): read a worker pool and set
+	// its instance count, which the migration job's scale command does as
+	// the migrator. The environment's graph grants it on each scaled
+	// worker's pool alone (scalerNodes); a deployer cannot create a role,
+	// so bootstrap does, for every stack, whether or not a worker scales.
+	add("scaler-role", TypeProjectCustomRole, map[string]any{
+		"project":     v.project,
+		"roleId":      scalerRoleID(env.Stack),
+		"title":       fmt.Sprintf("%s worker pool scaler", env.Stack),
+		"description": fmt.Sprintf("Reads a worker pool of stack %s and sets its instance count, as the migration job's scale command does", env.Stack),
+		"permissions": slices.Clone(scalerPermissions),
+		"stage":       "GA",
 	})
 	add("builder.repository", TypeRepositoryIAMMember, map[string]any{
 		"project":    v.project,

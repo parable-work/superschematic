@@ -207,8 +207,15 @@ func TestTableOperationsAreHeldToTheirTable(t *testing.T) {
 			op("createTeam").Arguments[0].TypeRef.Name = "TeamSummary"
 		},
 			[]string{"Teams.createTeam: its body TeamSummary is a plain type; @tableOperation reads and writes @source views of a table of fixture-tracker-db, and writes no handler for anything else"}},
-		{"a PUT", func(_ *ir.Schema, op func(string) *ir.FieldDef) { op("updateIssue").HTTPMethod = "PUT" },
-			[]string{"Issues.updateIssue: a PUT is refused on a @tableOperation: it would replace the row, or upsert it by a key the caller names, and neither is built (D106); update the row with a PATCH, or write the operation by hand"}},
+		{"a PUT without the key", func(_ *ir.Schema, op func(string) *ir.FieldDef) { op("createTeam").HTTPMethod = "PUT" },
+			[]string{"Teams.createTeam: a PUT upserts a row of Team, and its path holds no {id}, the table's key"}},
+		{"a PUT returning a list", func(_ *ir.Schema, op func(string) *ir.FieldDef) {
+			op("updateIssue").HTTPMethod = "PUT"
+			op("updateIssue").TypeRef.IsArray = true
+		},
+			[]string{"Issues.updateIssue: a PUT upserts a row of Issue and answers its view, not a list"}},
+		{"a PUT leaving out a required column", func(_ *ir.Schema, op func(string) *ir.FieldDef) { op("updateIssue").HTTPMethod = "PUT" },
+			[]string{"Issues.updateIssue: its body UpdateIssueInput leaves out teamId, which Issue requires and gives no default: no request could upsert a row; add it to the view, or name it in the path"}},
 		{"a GET of one view without the key", func(_ *ir.Schema, op func(string) *ir.FieldDef) {
 			op("getTeam").RestPath = "team"
 			op("getTeam").Arguments = nil
@@ -1456,5 +1463,168 @@ func TestTableOperationMemberLists(t *testing.T) {
 	projRes := verify.CheckTableOperations(projAPI, verify.Input{Database: finDB})
 	if len(projRes.Errors) == 0 || !strings.Contains(projRes.Errors[0].Error(), "a projection, which is read-only; a add writes a table") {
 		t.Errorf("projection add errors = %v, want projection read-only error", projRes.Errors)
+	}
+}
+
+// TestTableOperationNestedViewsAndPutUpsert verifies the #679 verifier rules:
+// nested @source views populate TableOperation.Include (to-one, one-to-many,
+// recursive, rejecting cycles, wrong targets, and @computed inside nested
+// views), and non-member PUT operations resolve to TableOperationUpsert.
+func TestTableOperationNestedViewsAndPutUpsert(t *testing.T) {
+	loaded, db := loadTracker(t)
+	uuid := ir.TypeRef{Name: "Identity.UUID"}
+
+	// 1. Valid nested view: IssueDetailView includes to-one team (TeamView) and
+	// one-to-many comments (CommentWithAuthorView -> author: MemberView).
+	api := copyOf(t, loaded)
+	api.Types["CommentWithAuthorView"] = &ir.TypeDef{
+		Name:   "CommentWithAuthorView",
+		Role:   ir.RoleAPIView,
+		Source: &ir.SourceRef{Target: "fixture-tracker-db.Comment"},
+		Fields: []*ir.FieldDef{
+			{Name: "id", Required: true, TypeRef: uuid},
+			{Name: "body", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+		},
+	}
+	api.Types["IssueDetailView"] = &ir.TypeDef{
+		Name:   "IssueDetailView",
+		Role:   ir.RoleAPIView,
+		Source: &ir.SourceRef{Target: "fixture-tracker-db.Issue"},
+		Fields: []*ir.FieldDef{
+			{Name: "id", Required: true, TypeRef: uuid},
+			{Name: "title", Required: true, TypeRef: ir.TypeRef{Name: "string"}},
+			{Name: "team", Required: true, TypeRef: ir.TypeRef{Name: "TeamView"}},
+			{Name: "comments", Required: true, TypeRef: ir.TypeRef{Name: "CommentWithAuthorView", IsArray: true}},
+		},
+	}
+	getDetail := &ir.FieldDef{
+		Name:           "getIssueDetail",
+		HTTPMethod:     "GET",
+		RestPath:       "issues/{id}/detail",
+		Auth:           true,
+		Required:       true,
+		Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+		TypeRef:        ir.TypeRef{Name: "IssueDetailView"},
+		TableOperation: &ir.TableOperation{},
+	}
+	putTeam := &ir.FieldDef{
+		Name:       "putTeam",
+		HTTPMethod: "PUT",
+		RestPath:   "teams/{id}",
+		Auth:       true,
+		Required:   true,
+		Arguments: []*ir.ArgumentDef{
+			{Name: "id", TypeRef: uuid, Required: true},
+			{Name: "input", TypeRef: ir.TypeRef{Name: "CreateTeamInput"}, Required: true},
+		},
+		TypeRef:        ir.TypeRef{Name: "TeamView"},
+		TableOperation: &ir.TableOperation{},
+	}
+	api.OperationSets[0].Operations = append(api.OperationSets[0].Operations, getDetail, putTeam)
+	res := verify.CheckTableOperations(api, verify.Input{Database: db})
+	if len(res.Errors) != 0 {
+		t.Fatalf("unexpected errors for valid nested view and PUT upsert: %v", res.Errors)
+	}
+	if putTeam.TableOperation.Kind != ir.TableOperationUpsert || putTeam.TableOperation.Key != "id" || putTeam.TableOperation.Input != "input" {
+		t.Errorf("putTeam.TableOperation = %+v, want upsert key=id input=input", putTeam.TableOperation)
+	}
+	if len(getDetail.TableOperation.Include) != 2 {
+		t.Fatalf("getDetail.TableOperation.Include = %+v, want 2 includes", getDetail.TableOperation.Include)
+	}
+	if got := getDetail.TableOperation.Include[0]; got.Field != "team" || got.Type != "Team" || got.View != "TeamView" || got.Many {
+		t.Errorf("include[0] = %+v, want team->Team/TeamView (to-one)", got)
+	}
+	if got := getDetail.TableOperation.Include[1]; got.Field != "comments" || got.Type != "Comment" || got.View != "CommentWithAuthorView" || !got.Many {
+		t.Errorf("include[1] = %+v, want comments->Comment/CommentWithAuthorView (many)", got)
+	}
+
+	// 2. Cycle detection: CycleIssueView -> comments -> CycleCommentView -> issue -> CycleIssueView.
+	cycAPI := copyOf(t, loaded)
+	cycAPI.Types["CycleIssueView"] = &ir.TypeDef{
+		Name:   "CycleIssueView",
+		Role:   ir.RoleAPIView,
+		Source: &ir.SourceRef{Target: "fixture-tracker-db.Issue"},
+		Fields: []*ir.FieldDef{
+			{Name: "id", Required: true, TypeRef: uuid},
+			{Name: "comments", Required: true, TypeRef: ir.TypeRef{Name: "CycleCommentView", IsArray: true}},
+		},
+	}
+	cycAPI.Types["CycleCommentView"] = &ir.TypeDef{
+		Name:   "CycleCommentView",
+		Role:   ir.RoleAPIView,
+		Source: &ir.SourceRef{Target: "fixture-tracker-db.Comment"},
+		Fields: []*ir.FieldDef{
+			{Name: "id", Required: true, TypeRef: uuid},
+			{Name: "issue", Required: true, TypeRef: ir.TypeRef{Name: "CycleIssueView"}},
+		},
+	}
+	cycAPI.OperationSets[0].Operations = append(cycAPI.OperationSets[0].Operations, &ir.FieldDef{
+		Name:           "getCycleIssue",
+		HTTPMethod:     "GET",
+		RestPath:       "cycle-issues/{id}",
+		Auth:           true,
+		Required:       true,
+		Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+		TypeRef:        ir.TypeRef{Name: "CycleIssueView"},
+		TableOperation: &ir.TableOperation{},
+	})
+	cycRes := verify.CheckTableOperations(cycAPI, verify.Input{Database: db})
+	if len(cycRes.Errors) == 0 || !strings.Contains(cycRes.Errors[0].Error(), "cycle") {
+		t.Errorf("cyclic nested view errors = %v, want cycle error", cycRes.Errors)
+	}
+
+	// 3. Wrong @source target on nested field (team typed as MemberView instead of TeamView).
+	badTargetAPI := copyOf(t, loaded)
+	badTargetAPI.Types["BadNestedView"] = &ir.TypeDef{
+		Name:   "BadNestedView",
+		Role:   ir.RoleAPIView,
+		Source: &ir.SourceRef{Target: "fixture-tracker-db.Issue"},
+		Fields: []*ir.FieldDef{
+			{Name: "id", Required: true, TypeRef: uuid},
+			{Name: "team", Required: true, TypeRef: ir.TypeRef{Name: "MemberView"}},
+		},
+	}
+	badTargetAPI.OperationSets[0].Operations = append(badTargetAPI.OperationSets[0].Operations, &ir.FieldDef{
+		Name:           "getBadNested",
+		HTTPMethod:     "GET",
+		RestPath:       "bad-nested/{id}",
+		Auth:           true,
+		Required:       true,
+		Arguments:      []*ir.ArgumentDef{{Name: "id", TypeRef: uuid, Required: true}},
+		TypeRef:        ir.TypeRef{Name: "BadNestedView"},
+		TableOperation: &ir.TableOperation{},
+	})
+	badTargetRes := verify.CheckTableOperations(badTargetAPI, verify.Input{Database: db})
+	if len(badTargetRes.Errors) == 0 || !strings.Contains(badTargetRes.Errors[0].Error(), "Member") {
+		t.Errorf("wrong nested target errors = %v, want Member mismatch error", badTargetRes.Errors)
+	}
+
+	// 4. PUT on a projection is refused as read-only.
+	services := filepath.Join("tsreader", "testdata", "services")
+	finDB, err := LoadService(filepath.Join(services, "fixture-finances-db"))
+	if err != nil {
+		t.Fatalf("load fixture-finances-db: %v", err)
+	}
+	finAPI, err := LoadService(filepath.Join(services, "fixture-finances-api"))
+	if err != nil {
+		t.Fatalf("load fixture-finances-api: %v", err)
+	}
+	putProjAPI := copyOf(t, finAPI)
+	putProjAPI.OperationSets[0].Operations = append(putProjAPI.OperationSets[0].Operations, &ir.FieldDef{
+		Name:       "putProjectionRow",
+		HTTPMethod: "PUT",
+		RestPath:   "transactions/{id}",
+		Auth:       true,
+		Required:   true,
+		Arguments: []*ir.ArgumentDef{
+			{Name: "id", TypeRef: uuid, Required: true},
+			{Name: "input", TypeRef: ir.TypeRef{Name: "TransactionView"}, Required: true},
+		},
+		TypeRef:        ir.TypeRef{Name: "TransactionView"},
+		TableOperation: &ir.TableOperation{},
+	})
+	putProjRes := verify.CheckTableOperations(putProjAPI, verify.Input{Database: finDB})
+	if len(putProjRes.Errors) == 0 || !strings.Contains(putProjRes.Errors[0].Error(), "a projection, which is read-only") {
+		t.Errorf("PUT on projection errors = %v, want projection read-only error", putProjRes.Errors)
 	}
 }

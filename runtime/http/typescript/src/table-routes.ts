@@ -76,7 +76,28 @@ whichever copy of the runtime or the driver threw it.
 const DEFAULT_TABLE_OPERATION_MAX = 500;
 
 /** What a table operation does, which its HTTP method and shape decide (ir.TableOperationKinds). */
-export type TableOperationKind = 'read' | 'list' | 'create' | 'update' | 'delete' | 'merge' | 'add' | 'remove';
+export type TableOperationKind = 'read' | 'list' | 'create' | 'update' | 'upsert' | 'delete' | 'merge' | 'add' | 'remove';
+
+/**
+ * One nested view a table operation's result loads through a to-one or
+ * one-to-many relation of its table (D90, D106, #679).
+ */
+export interface TableInclude {
+  /** Target table type name (for access log targetType). */
+  readonly type: string;
+  /** Target table's key member name (for access log targetId). */
+  readonly key?: string;
+  /** True for a one-to-many relation (list of nested views). */
+  readonly many?: boolean;
+  /** The members of the nested view, in view order. */
+  readonly view: readonly string[];
+  /** The members of the nested view marked @decrypted. */
+  readonly decrypted?: readonly string[];
+  /** The @decrypted members of the nested view gated by a reveal permission (D156). */
+  readonly reveal?: Readonly<Record<string, string>>;
+  /** Further nested relations inside this view, recursively. */
+  readonly include?: Readonly<Record<string, TableInclude>>;
+}
 
 /**
  * A table operation as the generated router carries it (D106): what the
@@ -164,6 +185,8 @@ export interface TableOperation {
   readonly of?: 'caller';
   /** Maximum list length enforced by an add operation (#814); defaults to 500 when unset. */
   readonly max?: number;
+  /** Nested views loaded through to-one and one-to-many relations via ORM include (D90, #679). */
+  readonly include?: Readonly<Record<string, TableInclude>>;
 }
 
 /** The request a table operation's handler takes: what the route decoded of it. */
@@ -172,6 +195,8 @@ export interface TableRequest {
   readonly query: Readonly<Record<string, unknown>>;
   /** The body, as the operation's input type's parser read it: a member the request left out is absent, and one it sent as null is null. */
   readonly input?: unknown;
+  /** Optional optimistic `_version` fence (#679); falls back to the request's `If-Match` header when unset. */
+  readonly expectedVersion?: number;
 }
 
 type Row = Readonly<Record<string, unknown>>;
@@ -204,7 +229,7 @@ interface ColumnShape {
  * holds, the mergeInto of a Mergeable table (D147), and the repositories of
  * the ORM's tables, by member, which a path through a relation steps to.
  */
-type RepositoryShape = Pick<PlainRepository<Row>, 'def' | 'findOne' | 'findPage' | 'createOne' | 'createMany' | 'updateOne' | 'deleteOne'> &
+type RepositoryShape = Pick<PlainRepository<Row>, 'def' | 'findOne' | 'findPage' | 'createOne' | 'createMany' | 'updateOne' | 'updateOneIfVersion' | 'upsertOne' | 'deleteOne' | 'deleteOneIfVersion'> &
   Partial<Pick<MergeableRepository<unknown>, 'mergeInto'>> & { readonly peers?: Readonly<Record<string, RepositoryShape>> };
 
 /** A Workflow's operations on a repository, under the field's member (orm.ts's UseOperations): what a create that names a starting state runs. */
@@ -475,7 +500,7 @@ function refusalOf(
       // A delete breaks a foreign key only from the other side: a row of
       // another table still points at this one.
       if (operation.kind === 'delete') return conflict(`${operation.type} is still referenced`, { cause: error });
-      if (operation.kind !== 'create' && operation.kind !== 'update') return error;
+      if (operation.kind !== 'create' && operation.kind !== 'update' && operation.kind !== 'upsert') return error;
       for (const column of violatedColumns(failed.detail, columns, tenantColumn) ?? []) {
         const related = column.relation ?? 'row';
         if (operation.parents?.includes(column.name)) return notFound(`${related} not found`, { cause: error });
@@ -652,32 +677,79 @@ function pathOf(operation: TableOperation, repository: RepositoryShape, member: 
   return { steps, column };
 }
 
+interface OpenedReveal {
+  readonly targetType: string;
+  readonly targetId: string | null;
+  readonly field: string;
+}
+
+/** Builds the ORM `include` tree from a table operation's nested view map (D90, #679). */
+function ormIncludeOf(include?: Readonly<Record<string, TableInclude>>): Values | undefined {
+  if (!include) return undefined;
+  const entries = Object.entries(include);
+  if (entries.length === 0) return undefined;
+  const out: Values = {};
+  for (const [relation, spec] of entries) {
+    const nested = ormIncludeOf(spec.include);
+    out[relation] = nested === undefined ? true : { include: nested };
+  }
+  return out;
+}
+
+interface ViewProjectionSpec {
+  readonly type: string;
+  readonly key?: string;
+  readonly view: readonly string[];
+  readonly decrypted?: readonly string[];
+  readonly reveal?: Readonly<Record<string, string>>;
+  readonly include?: Readonly<Record<string, TableInclude>>;
+  readonly tombstone?: { readonly field: string; readonly moderatorPermission: string };
+}
+
 /**
- * The row's view: the members the operation's result lists, a @decrypted
- * one opened, but one whose reveal permission the caller does not hold,
- * which stays masked (D156). opened collects the members whose value it
- * opened under a reveal permission, which the access log records.
+ * Projects one row (root or nested) onto the view's declared members (D106),
+ * recursively projecting included to-one and one-to-many relations (D90, #679)
+ * and opening `@decrypted` members while respecting reveal permissions (D156).
+ * A root row a moderator removed (#931) masks the tombstone's field and
+ * moderationRemovedBy for a caller without the moderator permission, and
+ * carries a tombstone.
  */
-function viewOf(operation: TableOperation, row: Row, ctx?: RequestContext, opened?: string[]): Values {
-  const tombstone = operation.tombstone;
+function projectView(spec: ViewProjectionSpec, row: Row, ctx?: RequestContext, opened?: OpenedReveal[]): Values {
+  const tombstone = spec.tombstone;
   const isModeratedRemoved =
     tombstone !== undefined &&
     row.moderationRemovedAt !== null &&
     row.moderationRemovedAt !== undefined &&
     !ctx?.principal?.permissions.some(granted => covers(granted, tombstone.moderatorPermission));
 
-  const view: [string, unknown][] = operation.view.map(member => {
+  const view: [string, unknown][] = spec.view.map(member => {
     if (isModeratedRemoved && member === tombstone!.field) {
       return [member, null];
     }
     if (isModeratedRemoved && member === 'moderationRemovedBy') {
       return [member, null];
     }
-    if (!operation.decrypted?.includes(member)) return [member, row[member]];
-    const permission = operation.reveal?.[member];
+    const nested = spec.include?.[member];
+    if (nested !== undefined) {
+      const value = row[member];
+      if (nested.many) {
+        const items = Array.isArray(value) ? (value as readonly Row[]) : [];
+        return [member, items.map(item => projectView(nested, item, ctx, opened))];
+      }
+      if (value === null || value === undefined || typeof value !== 'object') return [member, null];
+      return [member, projectView(nested, value as Row, ctx, opened)];
+    }
+    if (!spec.decrypted?.includes(member)) return [member, row[member]];
+    const permission = spec.reveal?.[member];
     if (permission === undefined) return [member, revealed(row[member])];
     if (!ctx?.principal?.permissions.some(granted => covers(granted, permission))) return [member, row[member]];
-    if (row[member] !== null && row[member] !== undefined) opened?.push(member);
+    if (row[member] !== null && row[member] !== undefined) {
+      opened?.push({
+        targetType: spec.type,
+        targetId: spec.key === undefined ? null : String(row[spec.key] ?? ''),
+        field: member,
+      });
+    }
     return [member, revealed(row[member])];
   });
   const out = Object.fromEntries(view);
@@ -738,9 +810,9 @@ async function viewsOf(operation: TableOperation, repository: RepositoryShape, r
   const views: Values[] = [];
   const records: Values[] = [];
   for (const row of rows) {
-    const opened: string[] = [];
-    views.push({ ...viewOf(operation, row, ctx, opened), ...(await computedOf(operation, repository, row)) });
-    for (const field of opened) {
+    const opened: OpenedReveal[] = [];
+    views.push({ ...projectView(operation, row, ctx, opened), ...(await computedOf(operation, repository, row)) });
+    for (const reveal of opened) {
       const principal = ctx.principal;
       records.push({
         at: new Date(),
@@ -750,9 +822,9 @@ async function viewsOf(operation: TableOperation, repository: RepositoryShape, r
         actingFor: principal?.actingFor?.subject ?? null,
         credential: principal?.credential?.id ?? null,
         operation: ctx.operation.name,
-        targetType: operation.type,
-        targetId: operation.key === undefined ? null : String(row[operation.key] ?? ''),
-        field,
+        targetType: reveal.targetType,
+        targetId: reveal.targetId,
+        field: reveal.field,
       });
     }
   }
@@ -763,6 +835,42 @@ async function viewsOf(operation: TableOperation, repository: RepositoryShape, r
     await log.createMany(records);
   }
   return views;
+}
+
+/** Re-reads a written row with `include` when the result view nests relations (D90, #679). */
+async function hydrateWrittenRow(repository: RepositoryShape, operation: TableOperation, columns: readonly ColumnShape[], row: Row): Promise<Row> {
+  const include = ormIncludeOf(operation.include);
+  if (include === undefined) return row;
+  const key = operation.key ?? columns.find(column => column.key)?.name;
+  if (key === undefined) return row;
+  return (await repository.findOne({ [key]: { eq: row[key] } }, { include })) ?? row;
+}
+
+/**
+ * Reads an optional optimistic `_version` fence from `request.expectedVersion`
+ * or the HTTP `If-Match` header (e.g. `If-Match: "3"`, `W/"3"`, `3`) (#679).
+ * Wildcard `*` and absent headers return undefined; malformed values throw 400.
+ */
+function expectedVersionOf(ctx: RequestContext, request: TableRequest): number | undefined {
+  if (request.expectedVersion !== undefined) {
+    if (!Number.isSafeInteger(request.expectedVersion) || request.expectedVersion < 0) {
+      throw badRequest('Invalid expectedVersion: must be a non-negative integer');
+    }
+    return request.expectedVersion;
+  }
+  const header = ctx.headers?.get('if-match')?.trim();
+  if (header === undefined || header === '' || header === '*') return undefined;
+  let token = header;
+  if (token.startsWith('W/') || token.startsWith('w/')) token = token.slice(2).trim();
+  if (token.startsWith('"') && token.endsWith('"') && token.length >= 2) token = token.slice(1, -1).trim();
+  if (!/^\d+$/u.test(token)) {
+    throw badRequest('Invalid If-Match header: expected an integer row version');
+  }
+  const parsed = Number(token);
+  if (!Number.isSafeInteger(parsed)) {
+    throw badRequest('Invalid If-Match header: expected an integer row version');
+  }
+  return parsed;
 }
 
 /** The condition each of the operation's parents is: the row's member holds the path's. */
@@ -776,16 +884,18 @@ function parentsOf(operation: TableOperation, request: TableRequest): Values {
  * 404: a row that names another caller is not told apart from one that is
  * not there.
  */
-async function liveRow(repository: RepositoryShape, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<Row> {
+async function liveRow(repository: RepositoryShape, operation: TableOperation, ctx: RequestContext, request: TableRequest, withInclude = false): Promise<Row> {
   const key = operation.key;
   if (key === undefined) throw new Error(`table operation: a ${operation.kind} of ${operation.type} names no key`);
   const reach = reachOf(operation, repository, ctx);
   if (reach === NO_ROW) throw notFound(`${operation.type} not found`);
-  const row = await repository.findOne({
+  const include = withInclude ? ormIncludeOf(operation.include) : undefined;
+  const where = {
     ...parentsOf(operation, request),
     [key]: { eq: request.path[key] },
     ...(reach === undefined ? {} : { allOf: [reach] }),
-  });
+  };
+  const row = include !== undefined ? await repository.findOne(where, { include }) : await repository.findOne(where);
   if (row === null) throw notFound(`${operation.type} not found`);
   return row;
 }
@@ -805,7 +915,7 @@ function bodyOf(operation: TableOperation, request: TableRequest): Row {
  * soft-deleted row's and a row's under another parent among them.
  */
 export function tableRead(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
-  return inTransaction(orm, operation, ctx, async (repository, tx) => (await viewsOf(operation, repository, [await liveRow(repository, operation, ctx, request)], ctx, tx))[0]);
+  return inTransaction(orm, operation, ctx, async (repository, tx) => (await viewsOf(operation, repository, [await liveRow(repository, operation, ctx, request, true)], ctx, tx))[0]);
 }
 
 /** The text a contains matches, as the repository's ilike reads it between its two %: with \, % and _ escaped by \, so each matches itself. */
@@ -1037,10 +1147,12 @@ export function tableList(
       const terms = sortTerms(page.sort);
       sortOption = terms.length === 1 ? { field: terms[0]!.field, desc: terms[0]!.desc } : terms.map(t => ({ field: t.field, desc: t.desc }));
     }
+    const include = ormIncludeOf(operation.include);
     const found = await repository.findPage(rows, {
       limit: page.limit,
       ...(sortOption !== undefined ? { sort: sortOption } : {}),
       ...(after !== undefined ? { after } : {}),
+      ...(include !== undefined ? { include } : {}),
     });
     return {
       items: await viewsOf(operation, repository, found.rows, ctx, tx),
@@ -1168,9 +1280,13 @@ export function tableCreate(orm: object, operation: TableOperation, ctx: Request
       await use.transition(created[key], { to });
       moved = true;
     }
-    if (!moved) return (await viewsOf(operation, repository, [created], ctx, tx))[0];
+    if (!moved) {
+      const hydrated = await hydrateWrittenRow(repository, operation, columns, created);
+      return (await viewsOf(operation, repository, [hydrated], ctx, tx))[0];
+    }
     const key = columns.find(column => column.key)!.name;
-    const row = await repository.findOne({ [key]: { eq: created[key] } });
+    const include = ormIncludeOf(operation.include);
+    const row = include !== undefined ? await repository.findOne({ [key]: { eq: created[key] } }, { include }) : await repository.findOne({ [key]: { eq: created[key] } });
     return (await viewsOf(operation, repository, [row ?? created], ctx, tx))[0];
   });
 }
@@ -1185,9 +1301,19 @@ export function tableCreate(orm: object, operation: TableOperation, ctx: Request
  */
 export function tableUpdate(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
   return inTransaction(orm, operation, ctx, async (repository, tx) => {
-    const row = await liveRow(repository, operation, ctx, request);
+    const requestedVersion = expectedVersionOf(ctx, request);
+    const row = await liveRow(repository, operation, ctx, request, true);
     const body = bodyOf(operation, request);
     const columns = columnsOf(repository);
+    const hasVersion = columns.some(column => column.name === '_version') && typeof row._version === 'number';
+    if (requestedVersion !== undefined) {
+      if (!hasVersion) {
+        throw badRequest(`${operation.type} does not support version-fenced updates`);
+      }
+      if (row._version !== requestedVersion) {
+        throw conflict(`${operation.type} is at version ${String(row._version)}, not ${requestedVersion}`);
+      }
+    }
     const update: Values = {};
     for (const member of operation.body ?? []) {
       if (!Object.hasOwn(body, member) || body[member] === undefined) continue;
@@ -1207,14 +1333,106 @@ export function tableUpdate(orm: object, operation: TableOperation, ctx: Request
         }
       }
     }
+    const expectedVersion = requestedVersion ?? (hasVersion ? (row._version as number) : undefined);
     let updated: Row;
     try {
-      updated = await repository.updateOne(row[operation.key!], update);
+      updated =
+        expectedVersion !== undefined && typeof repository.updateOneIfVersion === 'function'
+          ? await repository.updateOneIfVersion(row[operation.key!], expectedVersion, update)
+          : await repository.updateOne(row[operation.key!], update);
     } catch (error) {
       await probeForeignKeys(operation, columns, tx, update, error);
       throw error;
     }
-    return (await viewsOf(operation, repository, [updated], ctx, tx))[0];
+    const hydrated = await hydrateWrittenRow(repository, operation, columns, updated);
+    return (await viewsOf(operation, repository, [hydrated], ctx, tx))[0];
+  });
+}
+
+/**
+ * An upsert by PUT (D106, #679): inserts the row under the path's key and
+ * parents when no row holds the key, or replaces the body's members on the
+ * existing live row via repository.upsertOne. Enforces parent scope, row rules,
+ * required-field null checks, and @stateMachine guards before writing.
+ */
+export function tableUpsert(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
+  return inTransaction(orm, operation, ctx, async (repository, tx) => {
+    const key = operation.key;
+    if (key === undefined) throw new Error(`table operation: an upsert of ${operation.type} names no key`);
+    if (typeof repository.upsertOne !== 'function') {
+      throw new Error(`table operation: ${operation.type}'s repository has no upsertOne`);
+    }
+    const body = bodyOf(operation, request);
+    const columns = columnsOf(repository);
+    const input: Values = { [key]: request.path[key] };
+    const update: Values = {};
+    for (const member of operation.body ?? []) {
+      const colRequired = columns.find(column => column.name === member)?.required === true;
+      if (!Object.hasOwn(body, member) || body[member] === undefined) {
+        if (!colRequired) update[member] = null;
+        continue;
+      }
+      const value = body[member];
+      if (value === null) {
+        if (colRequired) {
+          throw memberRefusal(member, 'required', 'required field', undefined);
+        }
+        update[member] = null;
+        continue;
+      }
+      input[member] = value;
+      update[member] = value;
+    }
+    for (const parent of operation.parents ?? []) {
+      input[parent] = request.path[parent];
+    }
+    for (const member of operation.by ?? []) {
+      if (member.includes('.') || member.startsWith(SEAT_PREFIX)) continue;
+      const column = columns.find(candidate => candidate.name === member);
+      if (column?.audit !== undefined) continue;
+      const { subject, agentWithoutUser } = rowRuleSubject(ctx.principal);
+      if (agentWithoutUser) {
+        throw forbidden(`${operation.type}: its ${member} requires a user actingFor principal, not an agent run`);
+      }
+      if (subject === undefined || subject === '') throw unauthorized();
+      if (column?.uuid === true && uuidValue(subject) === undefined) {
+        throw forbidden(`${operation.type}: its ${member} names who it is for by id, and the caller has none`);
+      }
+      input[member] = column?.list === true ? [subject] : subject;
+    }
+    const parents = parentsOf(operation, request);
+    const reach = reachOf(operation, repository, ctx);
+    if (Object.keys(parents).length > 0 || reach !== undefined || operation.transitions) {
+      const existing = await repository.findOne({ [key]: { eq: request.path[key] } });
+      if (existing !== null) {
+        if (reach === NO_ROW) throw notFound(`${operation.type} not found`);
+        const reachable = await repository.findOne({
+          ...parents,
+          [key]: { eq: request.path[key] },
+          ...(reach === undefined ? {} : { allOf: [reach] }),
+        });
+        if (reachable === null) throw notFound(`${operation.type} not found`);
+        if (operation.transitions) {
+          for (const [member, canTransition] of Object.entries(operation.transitions)) {
+            if (!Object.hasOwn(update, member)) continue;
+            const from = reachable[member] ?? null;
+            const to = update[member] ?? null;
+            if (!(canTransition as (from: unknown, to: unknown) => boolean)(from, to)) {
+              throw conflict(`${operation.type}.${member} cannot move from ${String(from)} to ${String(to)}`);
+            }
+          }
+        }
+      }
+    }
+    let upserted: Row;
+    try {
+      upserted = await repository.upsertOne(input, [key], update);
+    } catch (error) {
+      await probeForeignKeys(operation, columns, tx, input, error);
+      throw error;
+    }
+    const hydrated = await hydrateWrittenRow(repository, operation, columns, upserted);
+    return (await viewsOf(operation, repository, [hydrated], ctx, tx))[0];
   });
 }
 
@@ -1236,7 +1454,8 @@ export function tableMerge(orm: object, operation: TableOperation, ctx: RequestC
     const from = await liveRow(repository, operation, ctx, request);
     const into = await liveRow(repository, operation, ctx, { ...request, path: { ...request.path, [key]: request.path.into } });
     await repository.mergeInto({ from: from[key], into: into[key] });
-    const stays = await repository.findOne({ [key]: { eq: into[key] } });
+    const include = ormIncludeOf(operation.include);
+    const stays = include !== undefined ? await repository.findOne({ [key]: { eq: into[key] } }, { include }) : await repository.findOne({ [key]: { eq: into[key] } });
     if (stays === null) throw notFound(`${operation.type} not found`);
     return (await viewsOf(operation, repository, [stays], ctx, tx))[0];
   });
@@ -1250,26 +1469,52 @@ export function tableMerge(orm: object, operation: TableOperation, ctx: RequestC
  */
 export function tableDelete(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
   return inTransaction(orm, operation, ctx, async (repository, tx) => {
-    const row = await liveRow(repository, operation, ctx, request);
+    const requestedVersion = expectedVersionOf(ctx, request);
+    const row = await liveRow(repository, operation, ctx, request, true);
+    const columns = columnsOf(repository);
+    const hasVersion = columns.some(column => column.name === '_version') && typeof row._version === 'number';
+    if (requestedVersion !== undefined) {
+      if (!hasVersion) {
+        throw badRequest(`${operation.type} does not support version-fenced deletes`);
+      }
+      if (row._version !== requestedVersion) {
+        throw conflict(`${operation.type} is at version ${String(row._version)}, not ${requestedVersion}`);
+      }
+    }
     // The view is the row's as it was: a @computed member is read before
     // the delete, while the row is there to read (#812).
     const [view] = await viewsOf(operation, repository, [row], ctx, tx);
-    await repository.deleteOne(row[operation.key!]);
+    const expectedVersion = requestedVersion ?? (hasVersion ? (row._version as number) : undefined);
+    if (expectedVersion !== undefined && typeof repository.deleteOneIfVersion === 'function') {
+      await repository.deleteOneIfVersion(row[operation.key!], expectedVersion);
+    } else {
+      await repository.deleteOne(row[operation.key!]);
+    }
     return view;
   });
 }
 
 /**
- * Dry-run pre-check for tableUpdate (D98, #675): reads the target row as the
- * caller (enforcing existence, parent scope, @audience, and row rules),
- * checks required-field null writes, and validates state-machine transitions
- * without writing to the database.
+ * Dry-run pre-check for tableUpdate (D98, #675, #679): reads the target row as
+ * the caller (enforcing existence, parent scope, @audience, and row rules),
+ * verifies optional `_version` fencing, checks required-field null writes, and
+ * validates state-machine transitions without writing to the database.
  */
 export async function tableUpdateCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
   await inTransaction(orm, operation, ctx, async repository => {
+    const requestedVersion = expectedVersionOf(ctx, request);
     const row = await liveRow(repository, operation, ctx, request);
-    const body = bodyOf(operation, request);
     const columns = columnsOf(repository);
+    if (requestedVersion !== undefined) {
+      const hasVersion = columns.some(column => column.name === '_version') && typeof row._version === 'number';
+      if (!hasVersion) {
+        throw badRequest(`${operation.type} does not support version-fenced updates`);
+      }
+      if (row._version !== requestedVersion) {
+        throw conflict(`${operation.type} is at version ${String(row._version)}, not ${requestedVersion}`);
+      }
+    }
+    const body = bodyOf(operation, request);
     const update: Values = {};
     for (const member of operation.body ?? []) {
       if (!Object.hasOwn(body, member) || body[member] === undefined) continue;
@@ -1292,12 +1537,86 @@ export async function tableUpdateCheck(orm: object, operation: TableOperation, c
 }
 
 /**
- * Dry-run pre-check for tableDelete (D98, #675): verifies the target row
- * exists and is reachable by the caller without deleting it.
+ * Dry-run pre-check for tableUpsert (D98, #679): validates required-field null
+ * writes, row-rule caller identity, and (when a row already exists at `{key}`)
+ * parent/row-rule reachability and state-machine transitions without writing.
+ */
+export async function tableUpsertCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
+  await inTransaction(orm, operation, ctx, async repository => {
+    const key = operation.key;
+    if (key === undefined) throw new Error(`table operation: an upsert of ${operation.type} names no key`);
+    const body = bodyOf(operation, request);
+    const columns = columnsOf(repository);
+    const update: Values = {};
+    for (const member of operation.body ?? []) {
+      const colRequired = columns.find(column => column.name === member)?.required === true;
+      if (!Object.hasOwn(body, member) || body[member] === undefined) {
+        if (!colRequired) update[member] = null;
+        continue;
+      }
+      if (body[member] === null && colRequired) {
+        throw memberRefusal(member, 'required', 'required field', undefined);
+      }
+      update[member] = body[member];
+    }
+    for (const member of operation.by ?? []) {
+      if (member.includes('.') || member.startsWith(SEAT_PREFIX)) continue;
+      const column = columns.find(candidate => candidate.name === member);
+      if (column?.audit !== undefined) continue;
+      const { subject, agentWithoutUser } = rowRuleSubject(ctx.principal);
+      if (agentWithoutUser) {
+        throw forbidden(`${operation.type}: its ${member} requires a user actingFor principal, not an agent run`);
+      }
+      if (subject === undefined || subject === '') throw unauthorized();
+      if (column?.uuid === true && uuidValue(subject) === undefined) {
+        throw forbidden(`${operation.type}: its ${member} names who it is for by id, and the caller has none`);
+      }
+    }
+    const parents = parentsOf(operation, request);
+    const reach = reachOf(operation, repository, ctx);
+    if (Object.keys(parents).length > 0 || reach !== undefined || operation.transitions) {
+      const existing = await repository.findOne({ [key]: { eq: request.path[key] } });
+      if (existing !== null) {
+        if (reach === NO_ROW) throw notFound(`${operation.type} not found`);
+        const reachable = await repository.findOne({
+          ...parents,
+          [key]: { eq: request.path[key] },
+          ...(reach === undefined ? {} : { allOf: [reach] }),
+        });
+        if (reachable === null) throw notFound(`${operation.type} not found`);
+        if (operation.transitions) {
+          for (const [member, canTransition] of Object.entries(operation.transitions)) {
+            if (!Object.hasOwn(update, member)) continue;
+            const from = reachable[member] ?? null;
+            const to = update[member] ?? null;
+            if (!(canTransition as (from: unknown, to: unknown) => boolean)(from, to)) {
+              throw conflict(`${operation.type}.${member} cannot move from ${String(from)} to ${String(to)}`);
+            }
+          }
+        }
+      }
+    }
+  });
+}
+
+/**
+ * Dry-run pre-check for tableDelete (D98, #675, #679): verifies the target row
+ * exists, is reachable by the caller, and matches optional `_version` fencing
+ * without deleting it.
  */
 export async function tableDeleteCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
   await inTransaction(orm, operation, ctx, async repository => {
-    await liveRow(repository, operation, ctx, request);
+    const requestedVersion = expectedVersionOf(ctx, request);
+    const row = await liveRow(repository, operation, ctx, request);
+    if (requestedVersion !== undefined) {
+      const hasVersion = columnsOf(repository).some(column => column.name === '_version') && typeof row._version === 'number';
+      if (!hasVersion) {
+        throw badRequest(`${operation.type} does not support version-fenced deletes`);
+      }
+      if (row._version !== requestedVersion) {
+        throw conflict(`${operation.type} is at version ${String(row._version)}, not ${requestedVersion}`);
+      }
+    }
   });
 }
 
@@ -1365,7 +1684,8 @@ export function tableAdd(orm: object, operation: TableOperation, ctx: RequestCon
     const updated = await repository.updateOne(row[operation.key!], {
       [member]: { add: [id], max: effectiveAddMax(operation) },
     });
-    return (await viewsOf(operation, repository, [updated], ctx, tx))[0];
+    const hydrated = await hydrateWrittenRow(repository, operation, columnsOf(repository), updated);
+    return (await viewsOf(operation, repository, [hydrated], ctx, tx))[0];
   });
 }
 
@@ -1381,7 +1701,8 @@ export function tableRemove(orm: object, operation: TableOperation, ctx: Request
     const updated = await repository.updateOne(row[operation.key!], {
       [member]: { remove: [id] },
     });
-    return (await viewsOf(operation, repository, [updated], ctx, tx))[0];
+    const hydrated = await hydrateWrittenRow(repository, operation, columnsOf(repository), updated);
+    return (await viewsOf(operation, repository, [hydrated], ctx, tx))[0];
   });
 }
 

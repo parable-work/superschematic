@@ -111,6 +111,7 @@ type SDKOutput struct {
 	Pins                     naming.Pins // set by SetReleasePins; empty pins nothing
 	SDKStructName            string
 	Namespaces               []NamespaceInfo
+	HasPushDevices           bool
 	HasAuth                  bool
 	Runtime                  RuntimeSurface
 	Timestamp                string
@@ -622,13 +623,14 @@ func Generate(apiOutput *apigen.APIOutput, modulePath, packageName string, clock
 	// public API or not, as in the TypeScript SDK.
 	hasAuth := apiOutput.HasAuth
 	output := &SDKOutput{
-		SchemaName:    apiOutput.SchemaName,
-		ModulePath:    modulePath,
-		PackageName:   packageName,
-		TypesModule:   apiOutput.TypesModule,
-		SDKStructName: ClientTypeName(apiOutput.SchemaName),
-		HasAuth:       hasAuth,
-		Naming:        names,
+		SchemaName:     apiOutput.SchemaName,
+		ModulePath:     modulePath,
+		PackageName:    packageName,
+		TypesModule:    apiOutput.TypesModule,
+		SDKStructName:  ClientTypeName(apiOutput.SchemaName),
+		HasAuth:        hasAuth,
+		HasPushDevices: apiOutput.Deps.Wiring != nil && apiOutput.Deps.Wiring.PushDevices,
+		Naming:         names,
 		Runtime: RuntimeSurface{
 			HasAuth:              hasAuth,
 			SupportsTokenStorage: true,

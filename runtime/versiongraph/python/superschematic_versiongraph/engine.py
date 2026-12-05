@@ -309,6 +309,35 @@ class _RowRoles:
 _Entity = Tuple[str, str]
 # A commit's tree as the row versions it holds, by entity.
 _PinSet = Dict[_Entity, SnapshotEntry]
+
+
+@dataclass
+class _Resolved:
+    """A commit's tree as its pin set (see _resolve). distance is the
+    commit's distance from the nearest snapshot on its chain: 0 for a
+    snapshotted commit, else how many commits separate them, the snapshot
+    excluded, counting a chain with no snapshot from before its first
+    commit. epoch is the commit's schema epoch, which its tree's rows are
+    read at, and oldest the oldest epoch of a commit that pinned a row
+    version the tree holds; both are the engine's for the empty commit."""
+
+    pins: _PinSet
+    distance: int
+    epoch: int
+    oldest: int
+
+
+@dataclass
+class _EpochBoundary:
+    """What a commit writes so that every row version it pins was written at
+    the engine's epoch (see Engine._boundary): whether it writes every live
+    entity again (full), whether rows the ref reads through from its base
+    are from an older epoch (base_stale), and the rows a full boundary
+    wrote, as stored, by entity."""
+
+    full: bool = False
+    base_stale: bool = False
+    written: Dict[_Entity, str] = field(default_factory=dict)
 # Rows of a tree by kind, then by entity key.
 _Index = Dict[str, Dict[str, str]]
 
@@ -339,13 +368,19 @@ class Engine:
         schema_epoch: int = 0,
         walk_ceiling: int = 0,
         snapshot_every: int = 0,
+        epochs: Union[str, Sequence[Mapping[str, Any]], None] = None,
     ) -> None:
         """The engine of the graph descriptor describes (version 3, as JSON
         text or a mapping), over storage. schema_epoch is the graph's: every
         commit records it, and materialize refuses a commit from a newer one.
         walk_ceiling bounds a commit walk and snapshot_every is the graph's
         snapshot interval (@versionGraph({ snapshotEvery })); either at 0 or
-        below is its default. The core checks the descriptor."""
+        below is its default. epochs are the graph's epoch steps, the core's
+        upgrade steps (as JSON text or a list): how a row written before each
+        epoch reads at it, each epoch at most schema_epoch. A tree of a
+        commit from an older epoch is read through every step above its
+        epoch; None is no steps, and every older commit reads as it was
+        written. The core checks the descriptor and the steps."""
         text = descriptor if isinstance(descriptor, str) else json.dumps(descriptor)
         _core_run("validate", '{"descriptor":' + text + ',"tree":{}}')
         parsed = json.loads(text)
@@ -359,6 +394,20 @@ class Engine:
         self._by_name = {k.name: k for k in self._kinds}
         self._storage = storage
         self._schema_epoch = schema_epoch
+        self._epochs = "[]"
+        self._steps: List[int] = []
+        if epochs is not None:
+            epochs_text = epochs if isinstance(epochs, str) else json.dumps(epochs)
+            _core_run(
+                "upgrade",
+                '{"descriptor":'
+                + text
+                + ',"epochs":'
+                + epochs_text
+                + f',"from":{schema_epoch},"to":{schema_epoch},"tree":{{}}}}',
+            )
+            self._epochs = epochs_text
+            self._steps = [int(step["epoch"]) for step in json.loads(epochs_text)]
         self._walk_ceiling = walk_ceiling if walk_ceiling > 0 else DEFAULT_WALK_CEILING
         self._snapshot_every = snapshot_every if snapshot_every > 0 else DEFAULT_SNAPSHOT_EVERY
 
@@ -583,7 +632,7 @@ class Engine:
             self._overlay(tx, rebased, theirs, merged, ours, own, actor)
             written: Optional[Commit] = None
             try:
-                written = self._commit(tx, rebased, CommitOptions(), actor)
+                written = self._commit(tx, rebased, CommitOptions(), actor, d.head if d.head is not None else d.base)
             except NothingToCommitError:
                 pass
             moved = tx.update_ref(
@@ -925,39 +974,42 @@ class Engine:
 
     # -- Commits, pins and snapshots ---------------------------------------
 
-    def _resolve(self, tx: Tx, commit: Optional[str]) -> Tuple[_PinSet, int]:
+    def _resolve(self, tx: Tx, commit: Optional[str]) -> _Resolved:
         """Reads the pin set of a commit's tree: it walks the commit's
         parents to the nearest snapshot, takes that snapshot's pins, and lays
         each nearer commit's patches over them, the nearest winning and a
-        DELETE removing the entity. It also returns the commit's distance
-        from the nearest snapshot on its chain: 0 for a snapshotted commit,
-        else how many commits separate them, the snapshot excluded, counting
-        a chain with no snapshot from before its first commit. An empty
-        commit is the empty set at distance 0."""
-        pins: _PinSet = {}
+        DELETE removing the entity. An empty commit is the empty set at
+        distance 0."""
+        r = _Resolved({}, 0, self._schema_epoch, self._schema_epoch)
         if not commit:
-            return pins, 0
+            return r
         chain = tx.walk(commit, self._walk_ceiling)
         if not chain:
             raise NotFoundError()
+        epochs: Dict[str, int] = {}
         for c in chain:
             if c.schema_epoch > self._schema_epoch:
                 raise SchemaEpochError(
                     f"the commit is from a newer schema epoch: commit {c.id} has epoch "
                     f"{c.schema_epoch}, this graph {self._schema_epoch}"
                 )
+            epochs[c.id] = c.schema_epoch
+        r.epoch = r.oldest = chain[0].schema_epoch
         last = chain[-1]
-        distance = len(chain)
+        r.distance = len(chain)
         patched = chain
         if last.snapshot:
-            for entry in tx.snapshot(last.id):
-                pins[(entry.kind, entry.entity_key)] = entry
-            distance = len(chain) - 1
+            entries = tx.snapshot(last.id)
+            for entry in entries:
+                r.pins[(entry.kind, entry.entity_key)] = entry
+            if entries:
+                r.oldest = min(r.oldest, last.schema_epoch)
+            r.distance = len(chain) - 1
             patched = chain[:-1]
         elif last.parent is not None:
             raise WalkCeilingError(f"the commit walk passed its ceiling: {self._walk_ceiling} commits")
         if not patched:
-            return pins, distance
+            return r
         depth = {c.id: i for i, c in enumerate(patched)}
         nearest: Dict[_Entity, Patch] = {}
         for p in tx.patches([c.id for c in patched]):
@@ -965,8 +1017,44 @@ class Engine:
             seen = nearest.get(at)
             if seen is None or depth[p.commit] < depth[seen.commit]:
                 nearest[at] = p
-        _apply_patches(pins, nearest)
-        return pins, distance
+        for p in nearest.values():
+            if p.operation != "DELETE":
+                r.oldest = min(r.oldest, epochs[p.commit])
+        _apply_patches(r.pins, nearest)
+        return r
+
+    def _transforms_between(self, from_epoch: int, to_epoch: int) -> bool:
+        """Whether an epoch step lies above from_epoch and at most to_epoch:
+        whether a row written at from_epoch reads differently at to_epoch."""
+        return any(from_epoch < step <= to_epoch for step in self._steps)
+
+    def _upgrade(self, tree: Tree, from_epoch: int) -> Tree:
+        """A tree of rows written at from_epoch, as the engine's epoch reads
+        them, through every epoch step between."""
+        if not self._transforms_between(from_epoch, self._schema_epoch):
+            return tree
+        output = self._run(
+            "upgrade",
+            '{"descriptor":'
+            + self._descriptor
+            + ',"epochs":'
+            + self._epochs
+            + f',"from":{from_epoch},"to":{self._schema_epoch},"tree":'
+            + _tree_json(tree)
+            + "}",
+        )
+        return _decode_tree(output["tree"])
+
+    def _stale(self, tx: Tx, commit: Optional[str]) -> bool:
+        """Whether rows a commit pinned, or a ref's own rows written since
+        it, may read differently at the engine's epoch: the commit is from an
+        older epoch with an epoch step between, or there is no commit, which
+        bounds nothing, and the graph has an epoch step."""
+        if not self._steps:
+            return False
+        if not commit:
+            return True
+        return self._transforms_between(tx.read_commit(commit).schema_epoch, self._schema_epoch)
 
     def _images(self, tx: Tx, pins: _PinSet) -> Tree:
         """Reads the history image of every row version a pin set holds."""
@@ -989,21 +1077,31 @@ class Engine:
 
     def _materialize(self, tx: Tx, commit: Optional[str]) -> Tree:
         """Reads a commit's tree: the row versions its pin set holds, read
-        from history. An empty commit is the empty tree."""
+        from history, as the engine's epoch reads them. An empty commit is
+        the empty tree."""
         return self._materialize_pins(tx, commit)[0]
 
-    def _materialize_pins(self, tx: Tx, commit: Optional[str]) -> Tuple[Tree, _PinSet, int]:
-        """_materialize, with the commit's pin set and its distance from the
-        nearest snapshot (see _resolve)."""
-        pins, distance = self._resolve(tx, commit)
-        return self._images(tx, pins), pins, distance
+    def _materialize_pins(self, tx: Tx, commit: Optional[str]) -> Tuple[Tree, _Resolved]:
+        """_materialize, with the commit's pin set (see _resolve). A tree is
+        read at its commit's epoch, so every row version it pins must have
+        been pinned by a commit no epoch step separates from it; a commit
+        written past a step without an epoch boundary is SchemaEpochError.
+        The tree is then read through every step above its commit's
+        epoch."""
+        r = self._resolve(tx, commit)
+        if self._transforms_between(r.oldest, r.epoch):
+            raise SchemaEpochError(
+                f"the commit is from a newer schema epoch: commit {commit}, of epoch {r.epoch}, holds rows a "
+                f"commit of epoch {r.oldest} pinned, with an epoch step between them"
+            )
+        return self._upgrade(self._images(tx, r.pins), r.epoch), r
 
     def _ensure_snapshot(self, tx: Tx, commit: str, snapshotted: bool) -> bool:
         """Snapshots a commit that has no snapshot yet. Reports whether it
         wrote one: a commit whose tree is empty has no entries to write."""
         if snapshotted:
             return False
-        pins, _ = self._resolve(tx, commit)
+        pins = self._resolve(tx, commit).pins
         if not pins:
             return False
         tx.insert_snapshot(commit, _pin_entries(pins))
@@ -1084,31 +1182,51 @@ class Engine:
             raise EntityNotFoundError(f"entity not found on the ref: {kind} {key}")
         self._write_row(tx, kind, ref, row, True, actor)
 
-    def _commit(self, tx: Tx, ref: Ref, options: CommitOptions, actor: str) -> Commit:
+    def _commit(self, tx: Tx, ref: Ref, options: CommitOptions, actor: str, own_since: Optional[str]) -> Commit:
         """Composes the ref, diffs it against its last commit (or its base)
         and writes a commit with a patch per changed entity. Returns the new
         commit, or raises NothingToCommitError. The caller moves the ref's
-        head."""
+        head.
+
+        Every row version a commit pins was written at its epoch, so its
+        tree reads at its epoch (see _boundary). own_since is the commit the
+        ref's own rows were written since: its head, else its base, as they
+        were before the operation that commits."""
         composed, _, own = self._compose(tx, ref)
         validated = self._run("validate", '{"descriptor":' + self._descriptor + ',"tree":' + _tree_json(composed) + "}")
         findings = _decode_findings(validated["findings"])
         if findings:
             raise InvalidTreeError(findings)
         parent = ref.head if ref.head is not None else ref.base
-        previous, pins, distance = self._materialize_pins(tx, parent)
+        previous, prior = self._materialize_pins(tx, parent)
         changes = self._diff(previous, composed)
         if not changes:
             raise NothingToCommitError()
         own_by_key = self._index(own)
+        boundary = self._boundary(tx, ref, composed, parent, own_since, actor)
         previous_by_key = self._index(previous)
         patches: List[Patch] = []
         nearest: Dict[_Entity, Patch] = {}
         for change in changes:
             kind = self._kind(change.kind)
-            # An ADD or UPDATE pins the winning row. A DELETE pins the ref's
-            # tombstone, or the entity's last committed row when a removed
-            # parent took it with it.
+            # An ADD or UPDATE pins the winning row, as written again at the
+            # engine's epoch when the boundary wrote it. A DELETE pins the
+            # ref's tombstone, or the entity's last committed row when a
+            # removed parent took it with it.
             pinned = change.row
+            rewritten = boundary.written.get((change.kind, change.entity_key))
+            if rewritten is not None:
+                pinned = rewritten
+            elif (
+                change.operation != "DELETE"
+                and boundary.base_stale
+                and change.entity_key not in own_by_key.get(change.kind, {})
+                and change.row is not None
+            ):
+                # A row the ref does not hold reads through from the base, of
+                # an older epoch: it is written onto the ref. (A row the ref
+                # holds as a tombstone leaves the entity out of its tree.)
+                pinned = self._write_row(tx, change.kind, ref, change.row, False, actor)
             if change.operation == "DELETE":
                 pinned = previous_by_key.get(change.kind, {}).get(change.entity_key)
                 raw = own_by_key.get(change.kind, {}).get(change.entity_key)
@@ -1135,13 +1253,63 @@ class Engine:
         tx.insert_patches(written.id, patches)
         # A tagged commit is snapshotted, and so is one snapshot_every commits
         # past the nearest snapshot on its chain: its parent's pins with its
-        # own patches laid over them.
-        if options.tag or distance + 1 >= self._snapshot_every:
-            _apply_patches(pins, nearest)
+        # own patches laid over them. An epoch boundary is snapshotted with
+        # the rows it wrote, so no later read walks past it.
+        if options.tag or boundary.full or prior.distance + 1 >= self._snapshot_every:
+            pins = prior.pins
+            if boundary.full:
+                pins = self._pins_of(boundary.written)
+            else:
+                _apply_patches(pins, nearest)
             if pins:
                 tx.insert_snapshot(written.id, _pin_entries(pins))
                 written.snapshot = True
         return written
+
+    def _boundary(
+        self, tx: Tx, ref: Ref, composed: Tree, parent: Optional[str], own_since: Optional[str], actor: str
+    ) -> _EpochBoundary:
+        """What a commit writes so that every row version it pins was written
+        at the engine's epoch.
+
+        A commit's tree is read at its commit's epoch, so a commit pins only
+        rows written at its epoch. The rows a commit pins are the ref's own
+        rows and rows its tree reads through from its base or its last
+        commit. When the ref's last commit (or its base, with none), or the
+        commit its own rows were written since, is from an older epoch with
+        an epoch step between, or there is none and the graph has a step,
+        the commit is a full boundary: it writes every live entity of the
+        ref's tree again onto the ref, as the engine's epoch reads it, pins
+        those rows, and is snapshotted with them, so no read of it or a later
+        commit walks past it to an older epoch. Otherwise, when only the
+        ref's base is from such an epoch, each row the commit pins that reads
+        through from the base is written onto the ref first."""
+        boundary = _EpochBoundary()
+        if not self._steps:
+            return boundary
+        boundary.full = self._stale(tx, parent)
+        if not boundary.full and own_since != parent:
+            boundary.full = self._stale(tx, own_since)
+        if not boundary.full:
+            if ref.base:
+                boundary.base_stale = self._stale(tx, ref.base)
+            return boundary
+        # Each live entity's row, with every content column the descriptor
+        # declares, as diff gives an added row.
+        for change in self._diff({}, composed):
+            assert change.row is not None
+            boundary.written[(change.kind, change.entity_key)] = self._write_row(
+                tx, change.kind, ref, change.row, False, actor
+            )
+        return boundary
+
+    def _pins_of(self, rows: Dict[_Entity, str]) -> _PinSet:
+        """The pin set of rows as stored, by entity."""
+        pins: _PinSet = {}
+        for (kind, key), row in rows.items():
+            r = self._read_row(self._kind(kind), row)
+            pins[(kind, key)] = SnapshotEntry(kind, key, r.id, r.version)
+        return pins
 
     def _commit_and_move(
         self, tx: Tx, ref: Ref, options: CommitOptions, allow_empty: bool, seal: bool, actor: str
@@ -1151,7 +1319,7 @@ class Engine:
         still moves and the returned commit is None."""
         written: Optional[Commit] = None
         try:
-            written = self._commit(tx, ref, options, actor)
+            written = self._commit(tx, ref, options, actor, ref.head if ref.head is not None else ref.base)
         except NothingToCommitError:
             if not allow_empty:
                 raise

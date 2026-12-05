@@ -516,8 +516,8 @@ var encryptedStatements = []string{"stale", "reseal"}
 var tenantStatements = []string{"tenantColumn", "tenantCondition", "tenantAnd", "tenantSetLocal", "tenantBypassLocal"}
 
 // versionStatements are the statements a @versioned or @optimistic table adds
-// for IfVersion fences (D106), emitted when non-empty.
-var versionStatements = []string{"versionFence", "softDeleteIfVersion", "deleteIfVersion", "version"}
+// for _version-fenced updates and deletes (#679), emitted only when non-empty.
+var versionStatements = []string{"version", "versionFence", "softDeleteIfVersion", "deleteIfVersion"}
 
 // materializedStatements are the statements a materialized projection view adds
 // (#664), emitted only when non-empty.

@@ -177,14 +177,33 @@ impl ProviderDefinition {
                 instance.interface().contract().title
             )));
         }
-        if let (Some(expected), ProviderInstance::Channel(channel)) = (&self.channel_kind, instance)
-        {
-            if channel.kind() != expected {
+        if let ProviderInstance::Channel(channel) = instance {
+            if let Some(expected) = &self.channel_kind {
+                if channel.kind() != expected {
+                    return Err(ProviderContractError(format!(
+                        "{} {}: declares channelKind {expected:?}, and the provider has kind {:?}",
+                        self.implements.contract().title,
+                        self.name,
+                        channel.kind()
+                    )));
+                }
+            }
+            let has_wake = self.operations.iter().any(|op| op == "sendWake");
+            let has_inbound = self.operations.iter().any(|op| op == "inbound");
+            if channel.delivery_mode() == super::ChannelDeliveryMode::Wake && !has_wake {
                 return Err(ProviderContractError(format!(
-                    "{} {}: declares channelKind {expected:?}, and the provider has kind {:?}",
+                    "{} {}: declares delivery_mode wake and lists no sendWake operation (#932)",
                     self.implements.contract().title,
-                    self.name,
-                    channel.kind()
+                    self.name
+                )));
+            }
+            if (channel.delivery_mode() == super::ChannelDeliveryMode::Wake || has_wake)
+                && has_inbound
+            {
+                return Err(ProviderContractError(format!(
+                    "{} {}: a wake channel takes no replies and cannot implement inbound (#932)",
+                    self.implements.contract().title,
+                    self.name
                 )));
             }
         }
@@ -216,12 +235,16 @@ impl ProviderDefinition {
     }
 
     /// Every operation it implements: the ones its interface requires,
-    /// then its optional ones, in the contract's order.
+    /// then its optional ones, in the contract's order. A wake-only channel
+    /// adapter (`sendWake`) omits `send` (#932).
     pub fn all_operations(&self) -> Vec<String> {
         let contract = self.implements.contract();
+        let wake_only = self.implements == RuntimeInterface::Channel
+            && self.operations.iter().any(|o| o == "sendWake");
         contract
             .required
             .iter()
+            .filter(|op| !(wake_only && **op == "send"))
             .chain(
                 contract
                     .optional
@@ -350,6 +373,15 @@ pub fn define_provider(
                 }
             ));
         }
+    }
+    if definition.implements == RuntimeInterface::Channel
+        && definition.operations.iter().any(|op| op == "sendWake")
+        && definition.operations.iter().any(|op| op == "inbound")
+    {
+        return fail(
+            "a wake channel adapter (sendWake) carries no words and takes no replies; drop inbound (#932)"
+                .into(),
+        );
     }
     for permission in &definition.role {
         let segments: Vec<&str> = permission.split('.').collect();

@@ -54,6 +54,8 @@ type options struct {
 	fetch  Fetcher
 	client *http.Client
 	random io.Reader
+	// ownFetch is set when WithFetcher replaced the default fetcher.
+	ownFetch bool
 }
 
 // WithClock replaces time.Now: the verifier's clock for exp, nbf, iat and
@@ -63,9 +65,10 @@ func WithClock(now func() time.Time) Option {
 }
 
 // WithFetcher replaces the verifier's JWKS fetcher, by default an
-// HTTPFetcher.
+// HTTPFetcher. The fetcher brings its own TLS: an issuer's jwksCaFile is
+// the default fetcher's.
 func WithFetcher(fetch Fetcher) Option {
-	return func(o *options) { o.fetch = fetch }
+	return func(o *options) { o.fetch, o.ownFetch = fetch, fetch != nil }
 }
 
 // WithHTTPClient sets the HTTP client of the default fetcher and of
@@ -145,6 +148,10 @@ type Verifier struct {
 	leeway  int64
 	now     func() time.Time
 	fetch   Fetcher
+	// client is the default fetcher's client, which an issuer's
+	// jwksCaFile replaces the roots of; nil when WithFetcher replaced the
+	// fetcher, which then brings its own TLS.
+	client *http.Client
 }
 
 // issuer is a config entry, ready to verify with.
@@ -157,6 +164,7 @@ type issuer struct {
 	static       map[string]publicKey
 	jwks         *keyCache
 	bearerFile   string
+	caFile       string
 }
 
 // New builds a Verifier from cfg. It refuses a config it could not verify
@@ -172,6 +180,9 @@ func New(cfg Config, opts ...Option) (*Verifier, error) {
 		leeway:  defaultLeeway,
 		now:     o.now,
 		fetch:   o.fetch,
+	}
+	if !o.ownFetch {
+		v.client = o.client
 	}
 	if cfg.LeewaySeconds != nil {
 		if *cfg.LeewaySeconds < 0 {
@@ -237,9 +248,13 @@ func newIssuer(entry IssuerConfig, caches map[string]*keyCache) (*issuer, error)
 		}
 		iss.jwks = cache
 		iss.bearerFile = entry.JWKSBearerTokenFile
+		iss.caFile = entry.JWKSCAFile
 	case len(entry.Keys) > 0:
 		if entry.JWKSBearerTokenFile != "" {
 			return nil, errors.New("jwksBearerTokenFile without jwksUrl")
+		}
+		if entry.JWKSCAFile != "" {
+			return nil, errors.New("jwksCaFile without jwksUrl")
 		}
 		iss.static = map[string]publicKey{}
 		for i, j := range entry.Keys {
@@ -477,5 +492,5 @@ func (v *Verifier) key(ctx context.Context, iss *issuer, kid string) (publicKey,
 		}
 		return key, nil
 	}
-	return iss.jwks.lookup(ctx, v, iss.bearerFile, kid)
+	return iss.jwks.lookup(ctx, v, iss.bearerFile, iss.caFile, kid)
 }

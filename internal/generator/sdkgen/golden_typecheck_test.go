@@ -107,8 +107,13 @@ var goldenSDKs = map[string]func(t *testing.T) goldenSDK{
 		schema, apiOutput, parseable := loadQueryListsAPI(t)
 		return goldenSDK{apiOutput: apiOutput, parseable: parseable, clock: nestedArraysClock, types: apiTypes(sdktest.QueryListsService, schema)}
 	},
+	subscribableService: func(t *testing.T) goldenSDK {
+		schema, apiOutput, parseable := loadSubscribableAPI(t)
+		return goldenSDK{apiOutput: apiOutput, parseable: parseable, clock: nestedArraysClock, types: apiTypes(subscribableService, schema)}
+	},
 	workflowAPI:    workflowAPIGolden,
 	timersAPI:      timersAPIGolden,
+	commentsAPI:    commentsAPIGolden,
 	approvalsAPI:   approvalsAPIGolden,
 	agentsAPI:      agentsAPIGolden,
 	seatsAPI:       seatsAPIGolden,
@@ -272,6 +277,16 @@ func TestEveryGoldenSDKTypeChecks(t *testing.T) {
 		sdkDir, ok := sdkDirs[name]
 		if !ok {
 			continue
+		}
+		// React's binding of the live client (#698) imports react, whose
+		// types the SDK's own devDependencies pin; the install comes before
+		// the types package's link, which it would remove.
+		if _, err := os.Stat(filepath.Join(sdkDir, LiveReactFile)); err == nil {
+			install := exec.Command(bunPath, "install")
+			install.Dir = sdkDir
+			if out, err := install.CombinedOutput(); err != nil {
+				requireOrSkipTSTooling(t, fmt.Sprintf("bun install failed for testdata/golden/%s (likely offline): %v\n%s", name, err, out))
+			}
 		}
 		typesDir := typesDirs[typesOf[name]]
 		if err := linkTypesPackage(typesDir, sdkDir); err != nil {

@@ -48,6 +48,18 @@ __all__ = [
     "OrderKeysOutput",
     "ArrangeInput",
     "ArrangeOutput",
+    "RenameArguments",
+    "RenameTransform",
+    "DropArguments",
+    "DropTransform",
+    "FillArguments",
+    "FillTransform",
+    "MapArguments",
+    "MapTransform",
+    "EpochTransform",
+    "EpochStep",
+    "UpgradeInput",
+    "UpgradeOutput",
     "OperationName",
     "ErrorCode",
     "ErrorBody",
@@ -426,8 +438,80 @@ class ArrangeOutput(TypedDict):
     the order wanted."""
 
 
+RenameArguments = TypedDict("RenameArguments", {"from": str, "to": str})
+"""A rename's columns: the value under ``from`` moves to ``to``, over any value there."""
+
+
+class RenameTransform(TypedDict):
+    """A transform that moves a column's value to another name."""
+
+    rename: RenameArguments
+
+
+class DropArguments(TypedDict):
+    column: str
+
+
+class DropTransform(TypedDict):
+    """A transform that removes a column."""
+
+    drop: DropArguments
+
+
+class FillArguments(TypedDict):
+    column: str
+    value: Any
+    """Not None."""
+
+
+class FillTransform(TypedDict):
+    """A transform that sets a column a row lacks or holds as null."""
+
+    fill: FillArguments
+
+
+class MapArguments(TypedDict):
+    column: str
+    values: List[List[Any]]
+    """[old, new] pairs, each old value once."""
+
+
+class MapTransform(TypedDict):
+    """A transform that replaces a value equal to a pair's first (as JSON, a
+    number as written) with its second, by the first pair that matches."""
+
+    map: MapArguments
+
+
+EpochTransform = Union[RenameTransform, DropTransform, FillTransform, MapTransform]
+"""One transform of a kind's rows in an epoch step. No transform names a
+role column."""
+
+
+class EpochStep(TypedDict):
+    """How a row written before ``epoch`` reads at it: each kind's
+    transforms, in order."""
+
+    epoch: int
+    """An integer from 1; the steps are listed in rising epoch order."""
+    kinds: Dict[str, List[EpochTransform]]
+
+
+UpgradeInput = TypedDict(
+    "UpgradeInput",
+    {"descriptor": Descriptor, "epochs": List[EpochStep], "from": int, "to": int, "tree": Tree},
+)
+"""The input of upgrade: a tree written at epoch ``from``, read at epoch
+``to`` through the graph's epoch steps, each at most ``to``."""
+
+
+class UpgradeOutput(TypedDict):
+    tree: Tree
+    """The tree as epoch ``to`` reads it, with every kind of the descriptor."""
+
+
 OperationName = Literal[
-    "compose", "merge", "diff", "content_hash", "validate", "order_keys", "arrange"
+    "compose", "merge", "diff", "content_hash", "validate", "order_keys", "arrange", "upgrade"
 ]
 """The core's operations, as the vectors and the C ABI (``vg_<op>``) name them."""
 
@@ -444,6 +528,7 @@ ErrorCode = Literal[
     "no_order_key",
     "order_not_a_key",
     "invalid_arrangement",
+    "invalid_transform",
     "internal",
 ]
 

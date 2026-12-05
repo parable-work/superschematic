@@ -31,8 +31,9 @@ use serde_json::{Map, Value};
 use super::plan::{Plan, ROW_RULE_HOLDS, ROW_RULE_SEAT};
 use super::run::{Client, Runner};
 use super::{
-    Column, Constraint, ConstraintKind, CreateOptions, Definition, Error, OrderBy, PageOptions,
-    Refusal, Table, Values, WriteOptions, ACCESS_LOG, MERGE_OUT_OF_REACH,
+    Column, Constraint, ConstraintKind, CreateOptions, Definition, Error, FindOptions, OrderBy,
+    PageOptions, Refusal, Table, UpsertOptions, Values, WriteOptions, ACCESS_LOG,
+    MERGE_OUT_OF_REACH,
 };
 use crate::auth::{covers, Principal};
 use crate::error::ApiError;
@@ -51,6 +52,8 @@ pub enum Kind {
     Create,
     /// The members a body sets, on one row.
     Update,
+    /// Creates or replaces one row by its key (`PUT`, #679).
+    Upsert,
     /// One row deleted, or stamped deleted.
     Delete,
     /// Adds one member id to an ID-list column (#814).
@@ -112,6 +115,32 @@ impl StateMachineRule {
     }
 }
 
+/// One nested `@source` view included in a table operation's result (D90, #679).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableInclude {
+    /// The related table's type name.
+    #[serde(rename = "type")]
+    pub table: String,
+    /// The related table's key field name (for reveal access logs).
+    #[serde(default)]
+    pub key: Option<String>,
+    /// True for a one-to-many (`@hasMany`) relation; false for to-one.
+    #[serde(default)]
+    pub many: bool,
+    /// The members projected onto each nested row's view.
+    pub view: Vec<String>,
+    /// `@decrypted` members on the nested view.
+    #[serde(default)]
+    pub decrypted: Vec<String>,
+    /// Reveal permissions for `@decrypted` members on the nested view.
+    #[serde(default)]
+    pub reveal: BTreeMap<String, String>,
+    /// Further nested includes on the related table.
+    #[serde(default)]
+    pub include: BTreeMap<String, TableInclude>,
+}
+
 /// A table operation as a generated router carries it (D106): what the
 /// loader filled of the operation's `@tableOperation`, and the members of
 /// its views, with the members of the TypeScript `TableOperation`.
@@ -127,8 +156,8 @@ pub struct TableOperation {
     /// (D156).
     #[serde(default)]
     pub name: Option<String>,
-    /// The table's key: the path parameter of a read, an update and a
-    /// delete, and the row's member.
+    /// The table's key: the path parameter of a read, an update, an upsert
+    /// and a delete, and the row's member.
     #[serde(default)]
     pub key: Option<String>,
     /// The path parameters beside the key, each the key of one of the
@@ -138,6 +167,10 @@ pub struct TableOperation {
     /// The members of the result's view, each the row's member of the
     /// same name.
     pub view: Vec<String>,
+    /// Nested `@source` views included on the result view, keyed by relation
+    /// field name (D90, #679).
+    #[serde(default)]
+    pub include: BTreeMap<String, TableInclude>,
     /// The members of the view marked `@decrypted` (D85), each the opened
     /// value of its `Encrypted<T>` column.
     #[serde(default)]
@@ -884,23 +917,86 @@ fn condition(member: &str, op: &str, value: Value) -> Values {
 /// runtime's `SECRET_MASK`.
 pub const SECRET_MASK: &str = "[secret]";
 
-/// The row's view: the members the operation's result lists, but a
-/// `@decrypted` member whose reveal permission the caller does not hold,
-/// which is masked (D156). `opened` collects the members whose value it
-/// opened under a reveal permission, which the access log records.
-fn view_of(
-    operation: &TableOperation,
+/// One revealed field opened during view projection, carrying the target
+/// table and key so nested `@source` views record reveals against their own
+/// table and row id (D156, #679).
+struct OpenedReveal {
+    target_type: String,
+    target_id: Option<String>,
+    field: String,
+}
+
+fn value_as_key(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        other => Some(other.to_string()),
+    }
+}
+
+/// Projects `row` to the view's declared fields, recursively projecting nested
+/// included `@source` views and masking/collecting `@decrypted` reveals.
+#[allow(clippy::too_many_arguments)]
+fn project_view_fields(
+    table: &str,
+    key_field: Option<&str>,
+    view_fields: &[String],
+    decrypted: &[String],
+    reveal: &BTreeMap<String, String>,
+    include: &BTreeMap<String, TableInclude>,
     row: &Values,
     principal: Option<&Principal>,
-    opened: &mut Vec<String>,
+    opened: &mut Vec<OpenedReveal>,
 ) -> Value {
     let mut view = Map::new();
-    for member in &operation.view {
+    for member in view_fields {
+        if let Some(inc) = include.get(member) {
+            let projected = if inc.many {
+                match row.get(member) {
+                    Some(Value::Array(items)) => Value::Array(
+                        items
+                            .iter()
+                            .filter_map(Value::as_object)
+                            .map(|child| {
+                                project_view_fields(
+                                    &inc.table,
+                                    inc.key.as_deref(),
+                                    &inc.view,
+                                    &inc.decrypted,
+                                    &inc.reveal,
+                                    &inc.include,
+                                    child,
+                                    principal,
+                                    opened,
+                                )
+                            })
+                            .collect(),
+                    ),
+                    _ => Value::Array(Vec::new()),
+                }
+            } else {
+                match row.get(member) {
+                    Some(Value::Object(child)) => project_view_fields(
+                        &inc.table,
+                        inc.key.as_deref(),
+                        &inc.view,
+                        &inc.decrypted,
+                        &inc.reveal,
+                        &inc.include,
+                        child,
+                        principal,
+                        opened,
+                    ),
+                    _ => Value::Null,
+                }
+            };
+            view.insert(member.clone(), projected);
+            continue;
+        }
         let value = row.get(member).cloned().unwrap_or(Value::Null);
-        let permission = operation
-            .decrypted
+        let permission = decrypted
             .contains(member)
-            .then(|| operation.reveal.get(member))
+            .then(|| reveal.get(member))
             .flatten();
         let value = match permission {
             None => value,
@@ -914,7 +1010,13 @@ fn view_of(
                 if value.is_null() {
                     value
                 } else if holds {
-                    opened.push(member.clone());
+                    opened.push(OpenedReveal {
+                        target_type: table.to_owned(),
+                        target_id: key_field
+                            .and_then(|key| row.get(key))
+                            .and_then(value_as_key),
+                        field: member.clone(),
+                    });
                     value
                 } else {
                     Value::from(SECRET_MASK)
@@ -923,7 +1025,32 @@ fn view_of(
         };
         view.insert(member.clone(), value);
     }
-    if let Some(tombstone) = &operation.tombstone {
+    Value::Object(view)
+}
+
+/// The row's view: the members the operation's result lists, recursively
+/// projecting any nested includes and masking `@decrypted` members whose
+/// reveal permission the caller does not hold (D156, #679).
+fn view_of(
+    operation: &TableOperation,
+    row: &Values,
+    principal: Option<&Principal>,
+    opened: &mut Vec<OpenedReveal>,
+) -> Value {
+    let mut projected = project_view_fields(
+        &operation.table,
+        operation.key.as_deref(),
+        &operation.view,
+        &operation.decrypted,
+        &operation.reveal,
+        &operation.include,
+        row,
+        principal,
+        opened,
+    );
+    // A row a moderator removed (#931) masks the tombstone's field for a
+    // caller without the moderator permission; nested views keep theirs.
+    if let (Some(tombstone), Value::Object(view)) = (&operation.tombstone, &mut projected) {
         let removed_at = row
             .get("moderationRemovedAt")
             .or_else(|| row.get("moderation_removed_at"))
@@ -933,14 +1060,14 @@ fn view_of(
             .or_else(|| row.get("moderation_tombstone_reason"))
             .and_then(Value::as_str);
         crate::moderation::apply_tombstone(
-            &mut view,
+            view,
             removed_at,
             tombstone_reason,
             principal,
             tombstone,
         );
     }
-    Value::Object(view)
+    projected
 }
 
 /// The conditions the operation's parents are: the row's member holds the
@@ -987,6 +1114,7 @@ impl<C: Client> Routes<'_, C> {
             Kind::List => self.list(request).await.map(TableOutcome::Page),
             Kind::Create => self.create(request).await.map(TableOutcome::Row),
             Kind::Update => self.update(request).await.map(TableOutcome::Row),
+            Kind::Upsert => self.upsert(request).await.map(TableOutcome::Row),
             Kind::Delete => self.delete(request).await.map(TableOutcome::Row),
             Kind::Add => self
                 .mutate_member(request, true)
@@ -1048,6 +1176,151 @@ impl<C: Client> Routes<'_, C> {
         Ok(())
     }
 
+    /// Batch-hydrates every nested `@source` relation in `operation.include`
+    /// iteratively (BFS fetch, bottom-up attach) through child `Runner`s on
+    /// the same transaction/session so soft-delete, tenancy, and per-record
+    /// access hold at every level (D90, #679).
+    async fn hydrate_includes(&self, rows: &[Values]) -> Result<Vec<Values>, ApiError> {
+        struct BatchLink {
+            field: String,
+            many: bool,
+            parent_key_field: String,
+            child_key_field: String,
+            child_batch_idx: usize,
+        }
+        struct HydrateBatch<'a> {
+            table: &'a Table,
+            include: &'a BTreeMap<String, TableInclude>,
+            rows: Vec<Values>,
+            links: Vec<BatchLink>,
+        }
+
+        let plan = &self.runner.plan;
+        let mut batches = vec![HydrateBatch {
+            table: self.runner.table,
+            include: &self.operation.include,
+            rows: rows.to_vec(),
+            links: Vec::new(),
+        }];
+
+        let mut i = 0;
+        while i < batches.len() {
+            let table = batches[i].table;
+            let include = batches[i].include;
+            let mut new_links = Vec::with_capacity(include.len());
+            for (field, inc) in include {
+                let target_table = plan.definition.table(&inc.table).map_err(|err| {
+                    ApiError::internal(format!(
+                        "table operation: included relation {field} targets unknown table {}: {err}",
+                        inc.table
+                    ))
+                })?;
+                let (parent_key_field, child_key_field) = if inc.many {
+                    let many = table
+                        .many
+                        .iter()
+                        .find(|m| m.name == *field)
+                        .ok_or_else(|| {
+                            ApiError::internal(format!(
+                                "table operation: {} has no one-to-many relation {field}",
+                                table.name
+                            ))
+                        })?;
+                    (table.key.clone(), many.column.clone())
+                } else {
+                    (format!("{field}Id"), target_table.key.clone())
+                };
+                let mut seen = std::collections::BTreeSet::new();
+                let mut keys = Vec::new();
+                for row in &batches[i].rows {
+                    if let Some(val) = row.get(&parent_key_field) {
+                        if let Some(k) = value_as_key(val) {
+                            if seen.insert(k) {
+                                keys.push(val.clone());
+                            }
+                        }
+                    }
+                }
+                let child_rows = if keys.is_empty() {
+                    Vec::new()
+                } else {
+                    let child_runner = Runner {
+                        plan: Plan::new(plan.definition, target_table, plan.session)?,
+                        table: target_table,
+                        client: self.runner.client,
+                    };
+                    let filter = condition(&child_key_field, "in", Value::Array(keys));
+                    let options = FindOptions {
+                        skip_count: true,
+                        limit: Some(i32::MAX as u32),
+                        ..Default::default()
+                    };
+                    child_runner
+                        .find_many(Some(&filter), &options)
+                        .await
+                        .map_err(|err| self.refused(err))?
+                        .rows
+                };
+                let child_idx = batches.len();
+                batches.push(HydrateBatch {
+                    table: target_table,
+                    include: &inc.include,
+                    rows: child_rows,
+                    links: Vec::new(),
+                });
+                new_links.push(BatchLink {
+                    field: field.clone(),
+                    many: inc.many,
+                    parent_key_field,
+                    child_key_field,
+                    child_batch_idx: child_idx,
+                });
+            }
+            batches[i].links = new_links;
+            i += 1;
+        }
+
+        for idx in (0..batches.len()).rev() {
+            let links = std::mem::take(&mut batches[idx].links);
+            for link in links {
+                let child_rows = std::mem::take(&mut batches[link.child_batch_idx].rows);
+                if link.many {
+                    let mut grouped: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+                    for child in child_rows {
+                        if let Some(k) = child.get(&link.child_key_field).and_then(value_as_key) {
+                            grouped.entry(k).or_default().push(Value::Object(child));
+                        }
+                    }
+                    for parent in &mut batches[idx].rows {
+                        let list = parent
+                            .get(&link.parent_key_field)
+                            .and_then(value_as_key)
+                            .and_then(|k| grouped.get(&k).cloned())
+                            .unwrap_or_default();
+                        parent.insert(link.field.clone(), Value::Array(list));
+                    }
+                } else {
+                    let mut by_key: BTreeMap<String, Values> = BTreeMap::new();
+                    for child in child_rows {
+                        if let Some(k) = child.get(&link.child_key_field).and_then(value_as_key) {
+                            by_key.insert(k, child);
+                        }
+                    }
+                    for parent in &mut batches[idx].rows {
+                        let nested = parent
+                            .get(&link.parent_key_field)
+                            .and_then(value_as_key)
+                            .and_then(|k| by_key.get(&k).cloned())
+                            .map_or(Value::Null, Value::Object);
+                        parent.insert(link.field.clone(), nested);
+                    }
+                }
+            }
+        }
+
+        Ok(batches.swap_remove(0).rows)
+    }
+
     /// The views of rows, each member opened under a reveal permission
     /// recorded in the database's access log (D156), in the operation's
     /// transaction, as the system actor, so the caller's own access never
@@ -1057,15 +1330,21 @@ impl<C: Client> Routes<'_, C> {
     /// core as the caller.
     async fn views(&self, rows: &[Values]) -> Result<Vec<Value>, ApiError> {
         let operation = self.operation;
-        let mut views = Vec::with_capacity(rows.len());
+        let hydrated = if operation.include.is_empty() {
+            None
+        } else {
+            Some(self.hydrate_includes(rows).await?)
+        };
+        let source_rows = hydrated.as_deref().unwrap_or(rows);
+        let mut views = Vec::with_capacity(source_rows.len());
         let mut records = Vec::new();
-        for row in rows {
+        for row in source_rows {
             let mut opened = Vec::new();
             let mut view = view_of(operation, row, self.principal, &mut opened);
             self.computed(row, &mut view).await?;
             views.push(view);
-            for field in opened {
-                records.push(self.reveal_entry(row, field));
+            for reveal in opened {
+                records.push(self.reveal_entry(reveal));
             }
         }
         if records.is_empty() {
@@ -1093,8 +1372,8 @@ impl<C: Client> Routes<'_, C> {
         Ok(views)
     }
 
-    /// The access log's row of a reveal of `field` of `row` (D156).
-    fn reveal_entry(&self, row: &Values, field: String) -> Values {
+    /// The access log's row of a reveal (D156, #679).
+    fn reveal_entry(&self, reveal: OpenedReveal) -> Values {
         let principal = self.principal;
         let text = |value: Option<String>| value.map_or(Value::Null, Value::String);
         let mut entry = Values::new();
@@ -1120,21 +1399,9 @@ impl<C: Client> Routes<'_, C> {
             text(principal.and_then(|p| p.credential.as_ref().map(|c| c.id.clone()))),
         );
         entry.insert("operation".to_owned(), text(self.operation.name.clone()));
-        entry.insert(
-            "targetType".to_owned(),
-            Value::from(self.operation.table.clone()),
-        );
-        let target = self
-            .operation
-            .key
-            .as_ref()
-            .and_then(|key| row.get(key))
-            .map(|key| match key {
-                Value::String(text) => text.clone(),
-                other => other.to_string(),
-            });
-        entry.insert("targetId".to_owned(), text(target));
-        entry.insert("field".to_owned(), Value::String(field));
+        entry.insert("targetType".to_owned(), Value::String(reveal.target_type));
+        entry.insert("targetId".to_owned(), text(reveal.target_id));
+        entry.insert("field".to_owned(), Value::String(reveal.field));
         entry
     }
 
@@ -1511,6 +1778,121 @@ impl<C: Client> Routes<'_, C> {
             Err(err) => return Err(self.refused_write(err, &update).await),
         };
         self.view(&updated).await
+    }
+
+    /// An upsert (`PUT`, #679): creates or replaces the row named by the
+    /// path's key under any path parents and row rules. When a live row with
+    /// that key already exists, verifies parent/row-rule reachability and
+    /// `@stateMachine` transitions before replacing it via `upsert_one`.
+    async fn upsert(&self, request: &TableRequest) -> Result<Value, ApiError> {
+        let operation = self.operation;
+        let table = self.runner.table;
+        let key = operation.key.as_deref().ok_or_else(|| {
+            ApiError::internal(format!(
+                "table operation: an upsert of {} names no key",
+                operation.table
+            ))
+        })?;
+        let key_value = request.path.get(key).cloned().unwrap_or(Value::Null);
+        let body = body_of(operation, request)?;
+
+        let mut input = Values::new();
+        let mut update = Values::new();
+        input.insert(key.to_owned(), key_value.clone());
+        for parent in &operation.parents {
+            let value = request.path.get(parent).cloned().unwrap_or(Value::Null);
+            input.insert(parent.clone(), value.clone());
+            update.insert(parent.clone(), value);
+        }
+        for member in &operation.body {
+            let required = table.column(member).is_some_and(|column| column.required);
+            match body.get(member) {
+                Some(value) if value.is_null() => {
+                    if required {
+                        return Err(member_refusal(member, "required", "required field"));
+                    }
+                    update.insert(member.clone(), Value::Null);
+                }
+                Some(value) => {
+                    input.insert(member.clone(), value.clone());
+                    update.insert(member.clone(), value.clone());
+                }
+                None => {
+                    if !required {
+                        update.insert(member.clone(), Value::Null);
+                    }
+                }
+            }
+        }
+
+        let needs_existing_check = !operation.parents.is_empty()
+            || !operation.by.is_empty()
+            || !operation.transitions.is_empty();
+        let existing = if needs_existing_check {
+            self.runner
+                .find_one(
+                    Some(&condition(key, "eq", key_value.clone())),
+                    &FindOptions::default(),
+                )
+                .await
+                .map_err(|err| self.refused(err))?
+        } else {
+            None
+        };
+        if let Some(existing_row) = existing {
+            if !operation.parents.is_empty() || !operation.by.is_empty() {
+                let _ = self.live_row(request).await?;
+            }
+            for (member, rule) in &operation.transitions {
+                let Some(target) = update.get(member) else {
+                    continue;
+                };
+                let current = existing_row.get(member).and_then(Value::as_str);
+                let next = target.as_str();
+                if !rule.allows(current, next) {
+                    return Err(ApiError::conflict(format!(
+                        "{}.{member} cannot move from {} to {}",
+                        operation.table,
+                        current.unwrap_or("null"),
+                        next.unwrap_or("null")
+                    )));
+                }
+            }
+        } else {
+            for member in &operation.by {
+                if member.contains('.') || member.starts_with(SEAT_PREFIX) {
+                    continue;
+                }
+                let column = table.column(member);
+                if column.is_some_and(|column| column.audit.is_some()) {
+                    continue;
+                }
+                let subject = self
+                    .principal
+                    .map(|principal| principal.subject.as_str())
+                    .filter(|subject| !subject.is_empty())
+                    .ok_or_else(|| ApiError::unauthorized("Authentication required"))?;
+                if column.is_some_and(|column| column.uuid) && parse_uuid(subject).is_none() {
+                    return Err(ApiError::forbidden("Access denied"));
+                }
+                let value = if column.is_some_and(|column| column.list) {
+                    Value::Array(vec![Value::from(subject)])
+                } else {
+                    Value::from(subject)
+                };
+                input.insert(member.clone(), value);
+            }
+        }
+
+        let upserted = match self
+            .runner
+            .upsert_one(&input, &[key], &update, UpsertOptions::default())
+            .await
+        {
+            Ok(upserted) => upserted,
+            Err(err) => return Err(self.refused_write(err, &input).await),
+        };
+        self.view(&upserted.row).await
     }
 
     /// A delete (D106): of the live row under the path's key and parents,
@@ -1975,5 +2357,85 @@ mod tests {
         assert!(review.allows(Some("retry"), None));
         assert!(review.allows(Some("retry"), Some("approved")));
         assert!(!review.allows(Some("approved"), None));
+    }
+
+    #[test]
+    fn nested_view_projection_and_reveal_metadata() {
+        let op = TableOperation::parse(
+            r#"{
+                "kind":"read",
+                "type":"Issue",
+                "key":"id",
+                "view":["id","title","assignee","comments"],
+                "include":{
+                    "assignee":{
+                        "type":"User",
+                        "key":"id",
+                        "view":["id","name","ssn"],
+                        "decrypted":["ssn"],
+                        "reveal":{"ssn":"users:reveal"}
+                    },
+                    "comments":{
+                        "type":"Comment",
+                        "key":"id",
+                        "many":true,
+                        "view":["id","body"]
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(op.kind, Kind::Read);
+        assert_eq!(op.include.len(), 2);
+
+        let row: Values = serde_json::from_value(serde_json::json!({
+            "id": "issue-1",
+            "title": "Fix bug",
+            "extra": "dropped",
+            "assignee": {"id": "user-1", "name": "Ada", "ssn": "123-45-6789", "secret": "dropped"},
+            "comments": [
+                {"id": "c-1", "body": "First", "internal": true},
+                {"id": "c-2", "body": "Second"}
+            ]
+        }))
+        .unwrap();
+
+        // Caller without reveal permission sees nested ssn masked and no opened reveals.
+        let unprivileged = Principal::new("caller-1", Vec::<String>::new());
+        let mut opened = Vec::new();
+        let masked = view_of(&op, &row, Some(&unprivileged), &mut opened);
+        assert!(opened.is_empty());
+        assert_eq!(
+            masked,
+            serde_json::json!({
+                "id": "issue-1",
+                "title": "Fix bug",
+                "assignee": {"id": "user-1", "name": "Ada", "ssn": "[secret]"},
+                "comments": [
+                    {"id": "c-1", "body": "First"},
+                    {"id": "c-2", "body": "Second"}
+                ]
+            })
+        );
+
+        // Caller with reveal permission opens nested ssn and records targetType/targetId on User.
+        let privileged = Principal::new("caller-2", vec!["users:reveal".to_owned()]);
+        let mut opened = Vec::new();
+        let revealed = view_of(&op, &row, Some(&privileged), &mut opened);
+        assert_eq!(revealed["assignee"]["ssn"], "123-45-6789");
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].target_type, "User");
+        assert_eq!(opened[0].target_id.as_deref(), Some("user-1"));
+        assert_eq!(opened[0].field, "ssn");
+    }
+
+    #[test]
+    fn upsert_operation_parses_and_writes() {
+        let op = TableOperation::parse(
+            r#"{"kind":"upsert","type":"Team","key":"id","view":["id","name"],"body":["name"]}"#,
+        )
+        .unwrap();
+        assert_eq!(op.kind, Kind::Upsert);
+        assert!(op.writes());
     }
 }

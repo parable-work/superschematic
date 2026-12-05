@@ -373,7 +373,14 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		}
 	case "PUT":
 		if member == "" {
-			r.errorf("", "%s: a PUT is refused on a @tableOperation: it would replace the row, or upsert it by a key the caller names, and neither is built (D106); update the row with a PATCH, or write the operation by hand", owner)
+			switch {
+			case list:
+				r.errorf("", "%s: a PUT upserts a row of %s and answers its view, not a list", owner, result.source.Name)
+			case keyArg == nil:
+				r.errorf("", "%s: a PUT upserts a row of %s, and its path holds no {%s}, the table's key", owner, result.source.Name, key)
+			default:
+				kind = ir.TableOperationUpsert
+			}
 			break
 		}
 		switch {
@@ -405,7 +412,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 			kind = ir.TableOperationDelete
 		}
 	default:
-		r.errorf("", "%s: a @tableOperation is a GET, a POST, a PATCH, a PUT (with member) or a DELETE, and this is a %s", owner, method)
+		r.errorf("", "%s: a @tableOperation is a GET, a POST, a PATCH, a PUT or a DELETE, and this is a %s", owner, method)
 	}
 	if kind == "" {
 		return
@@ -423,7 +430,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		r.errorf("", "%s: its result %s is @source(%s), the released rows of %s, which the graph's release writes; a @tableOperation reads and lists them, and a %s would be overwritten", owner, result.view.Name, result.source.Name, result.source.ReleasedOf, kind)
 		return
 	}
-	if result.source.IsAppendOnlyAudit() && (kind == ir.TableOperationUpdate || kind == ir.TableOperationDelete || kind == ir.TableOperationAdd || kind == ir.TableOperationRemove || kind == ir.TableOperationMerge) {
+	if result.source.IsAppendOnlyAudit() && (kind == ir.TableOperationUpdate || kind == ir.TableOperationUpsert || kind == ir.TableOperationDelete || kind == ir.TableOperationAdd || kind == ir.TableOperationRemove || kind == ir.TableOperationMerge) {
 		r.errorf("", "%s: its result %s is @source(%s), an append-only audit table (#925); @tableOperation %s is refused because audit chain rows cannot be updated or deleted", owner, result.view.Name, result.source.Name, kind)
 		return
 	}
@@ -520,7 +527,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		}
 	}
 
-	checkResultView(owner, result, variantUnion, r)
+	includes := checkResultView(owner, schema, db, result, variantUnion, map[string]bool{result.view.Name: true}, r)
 	if kind == ir.TableOperationMerge && (len(op.TableOperation.By) > 0 || len(parents) > 0) {
 		// A merge reaches both rows, which no row rule or parent holds to
 		// one caller or one parent (D147).
@@ -533,7 +540,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 	var starts []string
 	var behaviors []string
 	switch kind {
-	case ir.TableOperationCreate, ir.TableOperationUpdate:
+	case ir.TableOperationCreate, ir.TableOperationUpdate, ir.TableOperationUpsert:
 		if len(body) != 1 {
 			names := make([]string, len(body))
 			for i, arg := range body {
@@ -585,6 +592,7 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		By: op.TableOperation.By, OverridePermission: op.TableOperation.OverridePermission,
 		Starts: starts, Behaviors: behaviors,
 		Member: op.TableOperation.Member, Of: op.TableOperation.Of, Max: op.TableOperation.Max,
+		Include: includes,
 	}
 	if keyArg != nil {
 		filled.Key = key
@@ -663,18 +671,22 @@ func relationKeys(model *sqlutil.TableModel) string {
 }
 
 // checkResultView holds a result's view to what a handler can fill: every
-// field reads a column, or is @computed, a value a behavior of the table
-// computes at a read (#812), and any variant field is accompanied by its
-// discriminator sibling (D149).
-func checkResultView(owner string, result *tableView, variantUnion func(string) *ir.UnionDef, r *Result) {
+// field reads a column, is @computed (#812), or names a to-one or one-to-many
+// relation of the table whose field type is a @source view of the target table
+// (D90, #679), checked recursively with cycle protection; any variant field is
+// accompanied by its discriminator sibling (D149).
+func checkResultView(owner string, schema *ir.Schema, db *tableDatabase, result *tableView, variantUnion func(string) *ir.UnionDef, visited map[string]bool, r *Result) []ir.TableOperationInclude {
 	hasField := make(map[string]bool, len(result.view.Fields))
 	for _, f := range result.view.Fields {
 		hasField[f.Name] = true
 	}
+	var includes []ir.TableOperationInclude
 	for _, f := range result.view.Fields {
 		switch {
 		case f.Computed != "" && result.projection:
 			r.errorf("", "%s: its result %s has the @computed field %s, and %s is a projection, whose repository runs no behavior; read the table it projects", owner, result.view.Name, f.Name, result.source.Name)
+		case f.Computed != "" && len(visited) > 1:
+			r.errorf("", "%s: its nested result %s has the @computed field %s, which a nested include does not evaluate through the behaviors' core; leave the field out of the nested view, or write the operation by hand", owner, result.view.Name, f.Name)
 		case f.Computed != "":
 			// A value a behavior of the table computes at a read (#812),
 			// which the handler fills from the use's view as the caller;
@@ -682,13 +694,91 @@ func checkResultView(owner string, result *tableView, variantUnion func(string) 
 		case f.Virtual:
 			r.errorf("", "%s: its result %s has the @virtual field %s, which no column of %s holds and no implementation of a @tableOperation fills; leave the field out of the view, or write the operation by hand", owner, result.view.Name, f.Name, result.source.Name)
 		case result.column(f.Name) == nil:
-			r.errorf("", "%s: its result %s has the field %s, which the repository of %s reads no column for", owner, result.view.Name, f.Name, result.source.Name)
+			inc, handled := checkNestedResultField(owner, schema, db, result, f, variantUnion, visited, r)
+			if !handled {
+				r.errorf("", "%s: its result %s has the field %s, which the repository of %s reads no column for", owner, result.view.Name, f.Name, result.source.Name)
+			} else if inc != nil {
+				includes = append(includes, *inc)
+			}
 		default:
 			if u := variantUnion(f.TypeRef.Name); u.IsVariant() && !hasField[u.By] {
 				r.errorf("", "%s: its result %s selects the variant field %s (%s) without its discriminator sibling %s; add %s to the view (D149)", owner, result.view.Name, f.Name, u.Name, u.By, u.By)
 			}
 		}
 	}
+	return includes
+}
+
+// checkNestedResultField checks whether f on result.view names a to-one or
+// one-to-many relation of result.source whose type is a @source view of the
+// relation's target table (D90, #679). It returns (include, true) when f names
+// a declared relation of the table (with include == nil when an error was
+// reported), and (nil, false) when f names no relation of result.model.
+func checkNestedResultField(owner string, schema *ir.Schema, db *tableDatabase, result *tableView, f *ir.FieldDef, variantUnion func(string) *ir.UnionDef, visited map[string]bool, r *Result) (*ir.TableOperationInclude, bool) {
+	if result.projection {
+		return nil, false
+	}
+	targetType := ""
+	many := false
+	for _, rel := range result.model.ToOne {
+		if rel.Field == f.Name {
+			targetType = rel.Target
+			break
+		}
+	}
+	if targetType == "" {
+		for _, rel := range result.model.ToMany {
+			if rel.Name == f.Name {
+				targetType = rel.Source
+				many = true
+				break
+			}
+		}
+	}
+	if targetType == "" {
+		return nil, false
+	}
+	if f.TypeRef.IsMap || f.TypeRef.IsArrayOfArrays {
+		r.errorf("", "%s: its result %s has relation field %s holding %s; a nested view holds one @source(%s) view or a list of them (D90)", owner, result.view.Name, f.Name, typeLabel(f.TypeRef), targetType)
+		return nil, true
+	}
+	if many && !f.TypeRef.IsArray {
+		r.errorf("", "%s: its result %s has one-to-many relation field %s holding %s; a one-to-many nested view holds %s[] (D90)", owner, result.view.Name, f.Name, typeLabel(f.TypeRef), f.TypeRef.Name)
+		return nil, true
+	}
+	if !many && f.TypeRef.IsArray {
+		r.errorf("", "%s: its result %s has to-one relation field %s holding %s; a to-one nested view holds one view, not a list (D90)", owner, result.view.Name, f.Name, typeLabel(f.TypeRef))
+		return nil, true
+	}
+	nested, ok := viewOf(schema, db, owner, "nested view "+result.view.Name+"."+f.Name, f.TypeRef.Name, r)
+	if !ok {
+		return nil, true
+	}
+	if nested.projection {
+		r.errorf("", "%s: its result %s.%s holds %s, which is @source(%s), a projection; a nested view reads the related table %s (D90)", owner, result.view.Name, f.Name, nested.view.Name, nested.source.Name, targetType)
+		return nil, true
+	}
+	if nested.source.Name != targetType {
+		r.errorf("", "%s: its result %s.%s holds %s (@source(%s)), and relation %s.%s points at %s (D90)", owner, result.view.Name, f.Name, nested.view.Name, nested.source.Name, result.source.Name, f.Name, targetType)
+		return nil, true
+	}
+	if visited[nested.view.Name] {
+		r.errorf("", "%s: its result %s nests %s through %s, which cycles back through %s; break the cycle or write the operation by hand (D90)", owner, result.view.Name, nested.view.Name, f.Name, nested.view.Name)
+		return nil, true
+	}
+	nextVisited := make(map[string]bool, len(visited)+1)
+	for k, v := range visited {
+		nextVisited[k] = v
+	}
+	nextVisited[nested.view.Name] = true
+	sub := checkResultView(owner, schema, db, nested, variantUnion, nextVisited, r)
+	return &ir.TableOperationInclude{
+		Field:   f.Name,
+		Type:    targetType,
+		View:    nested.view.Name,
+		Many:    many,
+		Include: sub,
+	}, true
 }
 
 // subjectMember reports whether a row rule may name the column (D108): it
@@ -744,8 +834,8 @@ func checkRowRule(owner, kind string, op *ir.FieldDef, db *tableDatabase, result
 				r.errorf("", "%s: by names %s twice", owner, name)
 				continue
 			}
-			if kind == ir.TableOperationCreate {
-				r.errorf("", "%s: by names %s, a seat of Seats, and a create's row rule sets each member it names to the caller, which a seat cannot; seat the caller through Seats' takeSeat, or write the create by hand (D108)", owner, name)
+			if kind == ir.TableOperationCreate || kind == ir.TableOperationUpsert {
+				r.errorf("", "%s: by names %s, a seat of Seats, and a %s's row rule sets each member it names to the caller, which a seat cannot; seat the caller through Seats' takeSeat, or write the %s by hand (D108)", owner, name, kind, kind)
 				continue
 			}
 			if why := seatProblem(result.source, seat); why != "" {
@@ -779,11 +869,11 @@ func checkRowRule(owner, kind string, op *ir.FieldDef, db *tableDatabase, result
 			r.errorf("", "%s: by names %s, which the repository stamps at a write and says nothing of who the row is for; name createdBy, or a member of the row (%s)", owner, name, listed)
 		case !subjectMember(result.source, c):
 			r.errorf("", "%s: by names %s, which holds no subject a row rule compares the caller with: text, a UUID, a list of UUIDs, a to-one relation's key or createdBy, none of them secret or a behavior's (%s)", owner, name, listed)
-		case kind != ir.TableOperationCreate || c.Audit == sqlutil.AuditCreatedBy:
+		case (kind != ir.TableOperationCreate && kind != ir.TableOperationUpsert) || c.Audit == sqlutil.AuditCreatedBy:
 		case name == key:
-			r.errorf("", "%s: by names %s, the key of %s, and a create's row rule sets each member it names to the caller: a create names no key", owner, name, result.source.Name)
+			r.errorf("", "%s: by names %s, the key of %s, and a %s's row rule sets each member it names to the caller: a %s names no key", owner, name, result.source.Name, kind, kind)
 		case parents[name]:
-			r.errorf("", "%s: by names %s, which the path's {%s} sets, and a create's row rule sets each member it names to the caller: one of them sets it", owner, name, name)
+			r.errorf("", "%s: by names %s, which the path's {%s} sets, and a %s's row rule sets each member it names to the caller: one of them sets it", owner, name, name, kind)
 		default:
 			sets[name] = true
 		}
@@ -810,8 +900,8 @@ type subjectPathMode struct {
 // the members of its rule to the caller, and a path names rows of other
 // tables, so a create's rule names none.
 func checkRowRulePath(owner, kind string, db *tableDatabase, result *tableView, path string, r *Result) {
-	if kind == ir.TableOperationCreate {
-		r.errorf("", "%s: by names the path %s, and a create's row rule sets each member it names to the caller, which a path through other tables cannot; hold the create to the parent's rule, or write it by hand", owner, path)
+	if kind == ir.TableOperationCreate || kind == ir.TableOperationUpsert {
+		r.errorf("", "%s: by names the path %s, and a %s's row rule sets each member it names to the caller, which a path through other tables cannot; hold the %s to the parent's rule, or write it by hand", owner, path, kind, kind)
 		return
 	}
 	walkSubjectPath("", owner, "by", db, result.model, result.source, path, subjectPathMode{allowToMany: true}, r)
@@ -973,6 +1063,8 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 		}
 		why := ""
 		switch {
+		case column.Key && kind == ir.TableOperationUpsert:
+			why = "the key, which the path's {" + f.Name + "} sets"
 		case column.Key && (column.AutoGenerated || column.Def == nil):
 			why = "the key, which " + body.source.Name + " generates"
 		case column.Key && kind == ir.TableOperationUpdate:
@@ -986,12 +1078,12 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 			if anchors && use.Name == ir.WorkflowBehavior {
 				why = "the state of a Workflow, which a row changes through its transition (" + ownerOperation(body.source.Name, column.Field) + "); only a create's body names the state a row starts in"
 			}
-		case kind == ir.TableOperationUpdate && column.Relation != "" && workflowNamedOf(body.source, column.Field) != "":
+		case (kind == ir.TableOperationUpdate || kind == ir.TableOperationUpsert) && column.Relation != "" && workflowNamedOf(body.source, column.Field) != "":
 			// A Workflow's named state (#817): the Workflow vetoes an
 			// update that sets it; a create may name one of the initial
 			// state's category, which the core holds it to.
 			named := workflowNamedOf(body.source, column.Field)
-			why = "the named state of the Workflow on " + body.source.Name + "." + named + ", which a row changes through its transition (" + ownerOperation(body.source.Name, named) + ") and an update may not set; only a create's body names the state a row starts in"
+			why = "the named state of the Workflow on " + body.source.Name + "." + named + ", which a row changes through its transition (" + ownerOperation(body.source.Name, named) + ") and an " + kind + " may not set; only a create's body names the state a row starts in"
 		case parents[f.Name]:
 			why = "the relation the path's {" + f.Name + "} sets"
 		case callerSets[f.Name]:
@@ -1005,7 +1097,7 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 			r.errorf("", "%s: its body %s requires %s; an update's members are all optional, each one left out leaving its column as it is: write %s: Nullable<…>", owner, body.view.Name, f.Name, f.Name)
 		}
 	}
-	if kind != ir.TableOperationCreate {
+	if kind != ir.TableOperationCreate && kind != ir.TableOperationUpsert {
 		if kind == ir.TableOperationUpdate {
 			for _, sf := range body.source.Fields {
 				if u := variantUnion(sf.TypeRef.Name); u.IsVariant() && hasField[u.By] {
@@ -1025,6 +1117,10 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 		if set[member] || parents[member] || callerSets[member] || c.Internal || c.Audit != "" || anchors || (c.Def != nil && c.Def.Owned()) {
 			continue
 		}
+		if kind == ir.TableOperationUpsert && c.Key {
+			// The path holds the key on an upsert (D106, #679).
+			continue
+		}
 		if !c.Required || c.AutoGenerated || c.Default != nil || c.DefaultsToNow() || (c.Key && (c.Def == nil || c.Class.UUIDLike)) {
 			continue
 		}
@@ -1032,7 +1128,7 @@ func checkBodyView(owner, kind string, body *tableView, variantUnion func(string
 	}
 	if len(missing) > 0 {
 		sort.Strings(missing)
-		r.errorf("", "%s: its body %s leaves out %s, which %s requires and gives no default: no request could create a row; add %s to the view, or name it in the path", owner, body.view.Name, strings.Join(missing, ", "), body.source.Name, pluralIt(len(missing)))
+		r.errorf("", "%s: its body %s leaves out %s, which %s requires and gives no default: no request could %s a row; add %s to the view, or name it in the path", owner, body.view.Name, strings.Join(missing, ", "), body.source.Name, kind, pluralIt(len(missing)))
 	}
 	return starts, hasBehaviors
 }
@@ -1106,13 +1202,25 @@ func checkListOperation(owner string, op *ir.FieldDef, result *tableView, sortAr
 // tableOperationUnsaid reports whether a written TableOperation says
 // nothing, as the decorator's does.
 func tableOperationUnsaid(t *ir.TableOperation) bool {
-	return t == nil || (t.Kind == "" && t.Database == "" && t.Type == "" && !t.Projection && t.Key == "" && len(t.Parents) == 0 && t.Input == "" && len(t.Behaviors) == 0)
+	return t == nil || (t.Kind == "" && t.Database == "" && t.Type == "" && !t.Projection && t.Key == "" && len(t.Parents) == 0 && t.Input == "" && len(t.Behaviors) == 0 && len(t.Include) == 0)
 }
 
 func tableOperationsEqual(a, b *ir.TableOperation) bool {
 	return a.Kind == b.Kind && a.Database == b.Database && a.Type == b.Type && a.Projection == b.Projection &&
 		a.Key == b.Key && a.Input == b.Input && slices.Equal(a.Parents, b.Parents) && slices.Equal(a.Behaviors, b.Behaviors) &&
-		a.Member == b.Member && a.Of == b.Of && a.Max == b.Max
+		a.Member == b.Member && a.Of == b.Of && a.Max == b.Max && tableOperationIncludesEqual(a.Include, b.Include)
+}
+
+func tableOperationIncludesEqual(a, b []ir.TableOperationInclude) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Field != b[i].Field || a[i].Type != b[i].Type || a[i].View != b[i].View || a[i].Many != b[i].Many || !tableOperationIncludesEqual(a[i].Include, b[i].Include) {
+			return false
+		}
+	}
+	return true
 }
 
 // describeTableOperation words a TableOperation for a message: a create of

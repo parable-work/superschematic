@@ -228,7 +228,7 @@ jobs:
           workload_identity_provider: projects/123456789012/locations/global/workloadIdentityPools/shop-github/providers/github
           service_account: shop-planner@acme-staging.iam.gserviceaccount.com
       - name: Plan Staging
-        run: superschematic stack plan Staging --stack schemas/services/Shop --prepared "$RUNNER_TEMP/prepared"
+        run: superschematic stack plan Staging --stack schemas/services/Shop --prepared "$RUNNER_TEMP/prepared" --acknowledgments schemas/services/Shop/acknowledgments
 
   preview-preview:
     name: preview Preview
@@ -281,7 +281,7 @@ jobs:
           service_account: shop-deployer@acme-staging.iam.gserviceaccount.com
       - name: Deploy Preview for the pull request
         if: github.event.action != 'closed'
-        run: superschematic stack deploy Preview --stack schemas/services/Shop --prepared "$RUNNER_TEMP/prepared" --param pr=${{ github.event.pull_request.number }}
+        run: superschematic stack deploy Preview --stack schemas/services/Shop --prepared "$RUNNER_TEMP/prepared" --param pr=${{ github.event.pull_request.number }} --acknowledgments schemas/services/Shop/acknowledgments
       - name: Destroy Preview for the pull request
         if: github.event.action == 'closed'
         run: superschematic stack destroy Preview --stack schemas/services/Shop --prepared "$RUNNER_TEMP/prepared" --param pr=${{ github.event.pull_request.number }} --yes
@@ -337,4 +337,4 @@ jobs:
           workload_identity_provider: projects/123456789012/locations/global/workloadIdentityPools/shop-github/providers/github
           service_account: shop-deployer@acme-staging.iam.gserviceaccount.com
       - name: Deploy Staging
-        run: superschematic stack deploy Staging --stack schemas/services/Shop --prepared "$RUNNER_TEMP/prepared"
+        run: superschematic stack deploy Staging --stack schemas/services/Shop --prepared "$RUNNER_TEMP/prepared" --acknowledgments schemas/services/Shop/acknowledgments

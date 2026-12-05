@@ -552,15 +552,16 @@ function readPropagators(value: string, problems: string[]): TextMapPropagator {
 /**
  * Reads a list of key=value pairs, as OTEL_RESOURCE_ATTRIBUTES and the
  * headers variables hold them, each part percent-decoded. A member without
- * = is a problem, named by the variable.
+ * = is a problem, named by the variable, and by the member unless redact
+ * says the value is a credential's, as a headers variable's may be (#644).
  */
-export function readPairs(variable: string, value: string, problems: string[]): [string, string][] {
+export function readPairs(variable: string, value: string, problems: string[], redact = false): [string, string][] {
   const out: [string, string][] = [];
   for (const member of value.split(',')) {
     if (member.trim() === '') continue;
     const at = member.indexOf('=');
     if (at < 0) {
-      problems.push(`${variable} has a member without =: ${JSON.stringify(member.trim())}`);
+      problems.push(redact ? `${variable} has a member without =` : `${variable} has a member without =: ${JSON.stringify(member.trim())}`);
       continue;
     }
     const decode = (s: string): string => {

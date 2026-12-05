@@ -486,6 +486,12 @@ func Routes(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring, auth func(http.H
 		}
 		r.With(auth).Method(http.MethodPost, inbox+"/{id}/read", notifier)
 		r.With(auth).Method(http.MethodPost, inbox+"/{id}/ack", notifier)
+{{- if $w.PushDevices }}
+		notificationsBase := pathOr(options.NotificationsPath, notify.DefaultNotificationsPath)
+		r.With(auth).Method(http.MethodPost, notificationsBase+"/devices", notifier)
+		r.With(auth).Method(http.MethodDelete, notificationsBase+"/devices/{id}", notifier)
+		r.With(auth).Method(http.MethodGet, notificationsBase+"/inbox/since", notifier)
+{{- end }}
 		relay := pathOr(options.RelayPath, notify.DefaultRelayPath)
 		r.Method(http.MethodPost, relay+"/{slot}/inbound", notifier)
 		r.Method(http.MethodPost, relay+"/{slot}/status", notifier)

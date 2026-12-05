@@ -372,11 +372,15 @@ func lowerWorkload(ctx registry.PlatformContext) (registry.Lowered, workload, er
 	}
 
 	if telemetry != nil {
-		vars, err := telemetryEnv(env, v, d, telemetry)
+		vars, nodes, err := telemetryEnv(env, v, d, telemetry, member)
 		if err != nil {
 			return registry.Lowered{}, workload{}, err
 		}
+		add(nodes...)
 		envs = append(envs, vars...)
+		if telemetry.headersSecret != "" {
+			out.Secrets = append(out.Secrets, telemetry.headersSecret)
+		}
 	}
 	if wakes := wakesEnv(v, d); wakes != nil {
 		envs = append(envs, wakes)

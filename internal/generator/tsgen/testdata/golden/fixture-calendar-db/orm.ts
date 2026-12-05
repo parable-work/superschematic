@@ -245,9 +245,9 @@ export const bookingTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM booking WHERE id = $1",
     deleteMany: "DELETE FROM booking%s",
+    version: "SELECT _version FROM booking WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM booking WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM booking WHERE id = $1",
   },
   hasVersion: true,
   uniqueKeys: {
@@ -487,9 +487,9 @@ export const deskTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM desk WHERE id = $1",
     deleteMany: "DELETE FROM desk%s",
+    version: "SELECT _version FROM desk WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM desk WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM desk WHERE id = $1",
   },
   hasVersion: true,
   uniqueKeys: {

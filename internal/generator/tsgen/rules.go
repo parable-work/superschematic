@@ -61,6 +61,7 @@ var repositoryMembers = []string{
 	"peer", "selects", "selection", "selectText", "strip", "related", "hydrate", "joinPairs", "clauses", "column",
 	"keyColumn", "audit", "decode", "read", "atomically", "cell", "ring", "open", "seal", "sealed",
 	"sealedUpdate", "setsEncrypted", "encode", "requireUser", "conditions", "group", "whereOf", "liveWhere",
+	"hasVersion", "versionMiss", "updateOneFenced", "deleteOneFenced", "hardDeleteOneFenced",
 	"orderBy", "loaded", "nearestSettings", "stamped", "insertValue", "insertable", "insertOne",
 	"insertOrder", "insertTuples", "setClauses", "compareAs", "stamp", "uniqueKey", "expressionKey",
 	"keyColumns", "upsertWhere", "upsertRow", "upsertBatches", "heldRow", "rowsOfKeys", "resealed", "rulesHost",

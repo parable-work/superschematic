@@ -188,7 +188,7 @@ jobs:
           workload_identity_provider: projects/123456789012/locations/global/workloadIdentityPools/storefront-stack-ci/providers/ci
           service_account: storefront-stack-planner@acme-staging.fake.test
       - name: Plan Staging
-        run: superschematic stack plan Staging --stack schemas/services/stock-stack --prepared "$RUNNER_TEMP/prepared"
+        run: superschematic stack plan Staging --stack schemas/services/stock-stack --prepared "$RUNNER_TEMP/prepared" --acknowledgments schemas/services/stock-stack/acknowledgments
 
   deploy-staging:
     name: deploy Staging
@@ -229,4 +229,4 @@ jobs:
           workload_identity_provider: projects/123456789012/locations/global/workloadIdentityPools/storefront-stack-ci/providers/ci
           service_account: storefront-stack-deployer@acme-staging.fake.test
       - name: Deploy Staging
-        run: superschematic stack deploy Staging --stack schemas/services/stock-stack --prepared "$RUNNER_TEMP/prepared"
+        run: superschematic stack deploy Staging --stack schemas/services/stock-stack --prepared "$RUNNER_TEMP/prepared" --acknowledgments schemas/services/stock-stack/acknowledgments

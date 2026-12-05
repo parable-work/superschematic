@@ -44,7 +44,7 @@
  */
 
 import { HttpClient{{if .MultiplexWebSocketPath}}, SubscriptionClient{{end}} } from './client';
-import type { PayloadEncryptionKey, SDKConfig{{if .MultiplexWebSocketPath}}, SubscriptionClientOptions{{end}} } from './types';
+import type { PayloadEncryptionKey, {{if .HasPushDevices}}RequestOptions, {{end}}SDKConfig{{if .MultiplexWebSocketPath}}, SubscriptionClientOptions{{end}} } from './types';
 {{- if .MultiplexWebSocketPath}}
 export { SubscriptionClient };
 {{- end}}
@@ -70,6 +70,41 @@ export {
   // Note: We explicitly don't re-export ValidationError to avoid conflicts
   type ValidationErrors,
 } from '{{.TypesPackage}}';
+
+{{- if .HasPushDevices}}
+
+/** Push platform target for blind mobile push wake delivery (#932). */
+export type PushPlatform = 'apns' | 'fcm' | 'webpush';
+
+/** Input for registering or rotating a push device (#932). */
+export interface RegisterPushDeviceInput {
+  readonly platform: PushPlatform;
+  readonly deviceToken: string;
+  readonly wakeCapability?: string;
+  readonly keyAttestation?: Readonly<Record<string, unknown>> | null;
+}
+
+/** Result of registering or rotating a push device (#932). */
+export interface PushDeviceRegistration {
+  readonly id: string;
+  readonly platform: PushPlatform;
+  readonly wakeCapability?: string;
+  readonly lastSeenAt: string;
+  readonly createdAt: string;
+}
+
+/** Options for cursor-based inbox pull (#932). */
+export interface PullInboxSinceOptions extends RequestOptions {
+  readonly limit?: number;
+}
+
+/** Result of cursor-based inbox pull (#932). */
+export interface PullInboxSinceResult {
+  readonly notices: readonly Record<string, unknown>[];
+  readonly cursor: string;
+  readonly hasMore: boolean;
+}
+{{- end}}
 
 /**
  * Main SDK class
@@ -177,6 +212,42 @@ export class {{.SDKClassName}} {
   public createAbortController(): AbortController {
     return this.client.createAbortController();
   }
+{{- if .HasPushDevices}}
+
+  /**
+   * Registers or rotates a mobile/browser push device for blind wake delivery (#932).
+   */
+  public async registerPushDevice(
+    input: RegisterPushDeviceInput,
+    options?: RequestOptions
+  ): Promise<PushDeviceRegistration> {
+    return this.client.post<PushDeviceRegistration>('/api/notifications/devices', input, options);
+  }
+
+  /**
+   * Revokes a registered push device on sign-out or device removal (#932).
+   */
+  public async revokePushDevice(id: string, options?: RequestOptions): Promise<void> {
+    await this.client.delete<void>(`/api/notifications/devices/${encodeURIComponent(id)}`, options);
+  }
+
+  /**
+   * Pulls inbox notices strictly after cursor under caller authentication (#932).
+   */
+  public async pullInboxSince(
+    cursor?: string,
+    options?: PullInboxSinceOptions
+  ): Promise<PullInboxSinceResult> {
+    const { limit, ...reqOptions } = options ?? {};
+    const params: Record<string, unknown> = {};
+    if (cursor !== undefined && cursor !== '') params.cursor = cursor;
+    if (limit !== undefined) params.limit = limit;
+    return this.client.get<PullInboxSinceResult>('/api/notifications/inbox/since', {
+      ...reqOptions,
+      ...(Object.keys(params).length > 0 ? { params } : {}),
+    });
+  }
+{{- end}}
 {{- if .MultiplexWebSocketPath}}
 
   /**

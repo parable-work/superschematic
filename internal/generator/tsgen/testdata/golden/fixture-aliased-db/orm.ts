@@ -207,9 +207,9 @@ export const companyTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM company WHERE id = $1",
     deleteMany: "DELETE FROM company%s",
+    version: "SELECT _version FROM company WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM company WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM company WHERE id = $1",
   },
   hasVersion: true,
   merge: {
@@ -505,9 +505,9 @@ export const tagTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM tag WHERE id = $1",
     deleteMany: "DELETE FROM tag%s",
+    version: "SELECT _version FROM tag WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM tag WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM tag WHERE id = $1",
   },
   hasVersion: true,
   uniqueKeys: {

@@ -29,11 +29,23 @@ const (
 	ruleScalar          = "Temporal.RecurrenceRule"
 )
 
+// Options are what the expansion reads from the database's config.
+type Options struct {
+	// EncryptFields reports a database whose outputs.sql.encryption names
+	// its field keys (D85): a push device's token is then Encrypted<string>
+	// (#932).
+	EncryptFields bool
+}
+
 // Expand fills the fields of every notifier class and of the channel
 // identities class that declares none. It returns the scalar names the
 // added fields use, so the caller can hydrate any the schema did not
 // already reference.
-func Expand(schema *ir.Schema) []string {
+func Expand(schema *ir.Schema, opts ...Options) []string {
+	var o Options
+	if len(opts) > 0 {
+		o = opts[0]
+	}
 	used := false
 	for _, name := range sortedTypes(schema) {
 		td := schema.Types[name]
@@ -46,7 +58,7 @@ func Expand(schema *ir.Schema) []string {
 		case td.ChannelIdentities != nil:
 			fields, indexes = identityFields()
 		case td.Notifier != nil:
-			fields, indexes = partFields(td.Notifier.Part, td.Queue != nil)
+			fields, indexes = partFields(td.Notifier.Part, td.Queue != nil, o)
 		}
 		if fields == nil {
 			continue
@@ -79,7 +91,7 @@ func ExpandExternal(types map[string]*ir.TypeDef) {
 			fields, indexes := identityFields()
 			fill(td, fields, indexes)
 		case td.Notifier != nil:
-			if fields, indexes := partFields(td.Notifier.Part, td.Queue != nil); fields != nil {
+			if fields, indexes := partFields(td.Notifier.Part, td.Queue != nil, Options{}); fields != nil {
 				fill(td, fields, indexes)
 			}
 		}
@@ -101,7 +113,7 @@ func fill(td *ir.TypeDef, fields []*ir.FieldDef, indexes []ir.IndexDef) {
 // dispatch part is a @queue class; every other part a table, whose key
 // the fields begin with. A part of the wrong role gets no fields, which
 // the verification pass refuses.
-func partFields(part string, queue bool) ([]*ir.FieldDef, []ir.IndexDef) {
+func partFields(part string, queue bool, o Options) ([]*ir.FieldDef, []ir.IndexDef) {
 	if (part == ir.NotifierDispatch) != queue {
 		return nil, nil
 	}
@@ -122,8 +134,42 @@ func partFields(part string, queue bool) ([]*ir.FieldDef, []ir.IndexDef) {
 		return replyFields()
 	case ir.NotifierDispatch:
 		return dispatchFields(), nil
+	case ir.NotifierPushDevices:
+		return pushDeviceFields(o.EncryptFields)
 	}
 	return nil, nil
+}
+
+// pushDeviceFields are a push device's (#932): the principal it wakes for,
+// its push service, its token, sealed at rest when the database encrypts
+// fields (D85), the token's hash, which finds it registered again, the
+// hash of the wake capability that rotates it, what the client attested
+// of its key, the session it was registered under, and whether and why it
+// was revoked. The token is optional so the Go runtime can insert the row
+// and seal the token through the repository in the same transaction.
+func pushDeviceFields(encrypt bool) ([]*ir.FieldDef, []ir.IndexDef) {
+	zero := "0"
+	token := fielddef.Optional(ir.PushDeviceTokenField, "string", "The device's push token, or the opaque handle a blind push gateway issued for it: the one value a wake adapter's deviceHandle carries.")
+	token.EncryptedAtRest = encrypt
+	token.Secret = encrypt
+	return []*ir.FieldDef{
+		fielddef.Key(),
+		fielddef.Required(ir.PushDevicePrincipalField, uuidScalar, "The user the device wakes for."),
+		fielddef.Required(ir.PushDevicePlatformField, "string", "The push service: apns, fcm or webpush."),
+		token,
+		fielddef.Required(ir.PushDeviceTokenHashField, "string", "The SHA-256 of the token in hex, which finds a token registered again."),
+		fielddef.Optional(ir.PushDeviceWakeCapabilityHashField, "string", "The SHA-256 in hex of the opaque wake capability the registration answered once, which rotates the device's token."),
+		fielddef.Optional(ir.PushDeviceKeyAttestationField, jsonScalar, "What the client attested of its device key, as it sent it."),
+		fielddef.Optional(ir.PushDeviceSessionField, "string", "The session the device was registered under; signing it out revokes the device."),
+		fielddef.WithDefault(fielddef.Required(ir.PushDeviceLastSeenAtField, dateTimeScalar, "When the client last registered the device."), fielddef.Now()),
+		fielddef.WithDefault(fielddef.Required(ir.PushDeviceFailedDeliveriesField, int64Scalar, "How many wakes in a row failed."), &zero),
+		fielddef.Optional(ir.PushDeviceRevokedAtField, dateTimeScalar, "When the device stopped taking wakes."),
+		fielddef.Optional(ir.PushDeviceRevokedReasonField, "string", "Why: signout, tokenInvalid, failures, evicted, reassigned or user."),
+		fielddef.WithDefault(fielddef.Required(ir.PushDeviceCreatedAtField, dateTimeScalar, "When the device was registered."), fielddef.Now()),
+	}, []ir.IndexDef{
+		{Keys: []string{ir.PushDevicePrincipalField, ir.PushDeviceRevokedAtField}, Name: "active"},
+		{Keys: []string{ir.PushDeviceTokenHashField}, Name: "token"},
+	}
 }
 
 // identityFields are a channel identity's: an address on a channel and

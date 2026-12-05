@@ -26,7 +26,7 @@ import { canonicalJson as fieldCanonicalJson, isFieldKeyring, parseWebFieldKeys,
 import { columnKey, decodeRow, decodeValue, encodeParam, type RowField } from './pgcodec.js';
 import { queriesOf, type QueryDefinition, type QueryTenantScope } from './queries.js';
 import { HOLDS, SEAT, type SeatFilter } from './row-rule.js';
-import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, runChange, runCreate, runDeadline, runDelete, runTableOperation, runUpdate, spendEvent, RulesRefusal, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type RuleListOp, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions } from './rules.js';
+import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, runChange, runCreate, runDeadline, runDelete, runTableOperation, runUpdate, spendEvent, RulesRefusal, RulesVersionConflictError, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type RuleListOp, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions } from './rules.js';
 import { parseArray } from './pgtext.js';
 import { formatDuration, parseDuration } from './queue-core.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
@@ -568,7 +568,7 @@ export interface TableDefinition {
   /** The search indexing queue woken when writes to this table trigger search indexing (e.g. @accessGrants in a database with environment search, #604). */
   readonly searchQueue?: string;
   /** What the table is to the notifier (D153): one of its parts, or the table of channel identities; absent for any other table. */
-  readonly notifier?: 'inbox' | 'deliveries' | 'routes' | 'preferences' | 'subscriptions' | 'channelTrust' | 'replies' | 'channelIdentities';
+  readonly notifier?: 'inbox' | 'deliveries' | 'routes' | 'preferences' | 'subscriptions' | 'channelTrust' | 'replies' | 'channelIdentities' | 'pushDevices';
   /** What the table is to the agent orchestration (D158): one of its parts; absent for any other table. */
   readonly agents?: 'definitions' | 'runs' | 'policies' | 'approvals' | 'controls' | 'actions' | 'memory';
   /** The table's @event declarations (D153), which the notifier raises and routes; absent for a table with none. */
@@ -1579,6 +1579,12 @@ export interface Repository<
   createMany(inputs: readonly Create[]): Promise<Row[]>;
   /** Sets the members update sets, null setting a column NULL, on the live row whose key is id; NotFoundError when there is none, VersionConflictError when an expectedFences counter has moved. */
   updateOne(id: Key, update: Update, options?: WriteOptions<Preconditions, Fences>): Promise<Row>;
+  /**
+   * Updates the live row whose key is id only when its stored `_version`
+   * equals expectedVersion (#679). Throws VersionConflictError when a live row
+   * exists at another version and NotFoundError when no live row holds id.
+   */
+  updateOneIfVersion(id: Key, expectedVersion: number, update: Update, options?: WriteOptions<Preconditions, Fences>): Promise<Row>;
   /** Sets the members update sets on the live rows filter finds, and resolves to how many. */
   updateMany(filter: Filter | null, update: Update): Promise<number>;
   /**
@@ -1608,6 +1614,12 @@ export interface Repository<
   upsertMany(inputs: readonly Create[], on: UniqueKey, update: readonly UpsertField<Update>[], options?: UpsertManyOptions): Promise<UpsertResult<Row>[]>;
   /** Deletes the live row whose key is id, stamping it on a soft-deletable table; NotFoundError when there is none. options.preconditions are a behavior table's (D104). */
   deleteOne(id: Key, options?: WriteOptions<Preconditions>): Promise<void>;
+  /**
+   * Deletes the live row whose key is id only when its stored `_version`
+   * equals expectedVersion (#679). Throws VersionConflictError when a live row
+   * exists at another version and NotFoundError when no live row holds id.
+   */
+  deleteOneIfVersion(id: Key, expectedVersion: number, options?: WriteOptions<Preconditions>): Promise<void>;
   /** Deletes the rows filter finds, stamping them on a soft-deletable table, and resolves to how many. */
   deleteMany(filter: Filter | null): Promise<number>;
 }
@@ -1824,8 +1836,11 @@ export interface PlainRepository<Row = Record<string, unknown>> {
   createOne(input: Readonly<Record<string, unknown>>, options?: CreateOptions): Promise<Row>;
   createMany(inputs: readonly Readonly<Record<string, unknown>>[]): Promise<Row[]>;
   updateOne(id: unknown, update: Readonly<Record<string, unknown>>, options?: WriteOptions): Promise<Row>;
+  updateOneIfVersion?(id: unknown, expectedVersion: number, update: Readonly<Record<string, unknown>>, options?: WriteOptions): Promise<Row>;
   updateMany(filter: Readonly<Record<string, unknown>> | null, update: Readonly<Record<string, unknown>>): Promise<number>;
+  upsertOne?(input: Readonly<Record<string, unknown>>, on: readonly string[], update: Readonly<Record<string, unknown>>, options?: UpsertOptions): Promise<Row>;
   deleteOne(id: unknown, options?: WriteOptions): Promise<void>;
+  deleteOneIfVersion?(id: unknown, expectedVersion: number, options?: WriteOptions): Promise<void>;
   deleteMany(filter: Readonly<Record<string, unknown>> | null): Promise<number>;
 }
 
@@ -4125,33 +4140,13 @@ class TableRepository implements PlainRepository<Values> {
   /** Validates options.expectedVersion for a write on a @versioned/@optimistic table (D106). */
   private assertExpectedVersion(expectedVersion: unknown, write: string): number | undefined {
     if (expectedVersion === undefined) return undefined;
-    if (!this.def.hasVersion) {
+    if (!this.hasVersion()) {
       throw new Error(`orm: ${write} of ${this.def.name} takes expectedVersion only on a @versioned or @optimistic table`);
     }
     if (typeof expectedVersion !== 'number' || !Number.isInteger(expectedVersion)) {
       throw new Error(`orm: ${write} of ${this.def.name} expectedVersion must be an integer`);
     }
     return expectedVersion;
-  }
-
-  /**
-   * Resolves a 0-row fenced write by checking whether a live row holds encodedKey:
-   * throws VersionConflictError if the row exists (at another version) or NotFoundError if absent.
-   */
-  private async throwVersionOrNotFound(id: unknown, encodedKey: unknown, expectedVersion: number, tenant: TenantContext | undefined): Promise<never> {
-    const s = this.def.statements;
-    const args: unknown[] = [encodedKey];
-    let sql = s.version ?? `SELECT _version FROM ${this.def.table} WHERE ${this.keyColumn().column} = ${fill(this.clauses.placeholder, 1)}${s.live}`;
-    if (tenant) {
-      args.push(tenant.tenantId);
-      sql += this.tenantAndSql(args.length);
-    }
-    const { rows } = await run(this.runner, sql, args);
-    if (rows.length > 0) {
-      const stored = Number(rows[0]!._version);
-      throw new VersionConflictError(`${this.def.name} ${String(id)} is at version ${stored}, not ${expectedVersion}`);
-    }
-    throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
   }
 
   /**
@@ -4198,7 +4193,31 @@ class TableRepository implements PlainRepository<Values> {
     if (onlyListOps && !anyChanged) {
       return decoded;
     }
-    if (expectedVersion !== undefined || fences.length > 0) {
+    if (fences.length > 0 || expectedVersion !== undefined) {
+      throw new VersionConflictError(`${this.def.name} ${String(id)} is at another version`);
+    }
+    throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
+  }
+
+  /**
+   * Whether this table is fenced by `_version` (#679, D106): the generated
+   * hasVersion flag when the definition sets it, else whether it holds a
+   * `_version` column.
+   */
+  private hasVersion(): boolean {
+    return this.def.hasVersion ?? this.def.columns.some(column => column.name === '_version');
+  }
+
+  /** Throws VersionConflictError if a live row holds encodedKey, otherwise NotFoundError (#679). */
+  private async versionMiss(id: unknown, encodedKey: unknown, tenant: TenantContext | undefined): Promise<never> {
+    const args: unknown[] = [encodedKey];
+    let sql = this.def.statements.version ?? `SELECT 1 FROM ${this.def.table} WHERE ${this.keyColumn().column} = ${fill(this.clauses.placeholder, 1)}${this.def.statements.live}`;
+    if (tenant) {
+      args.push(tenant.tenantId);
+      sql += this.tenantAndSql(args.length);
+    }
+    const found = await run(this.runner, sql, args);
+    if (found.rows.length > 0) {
       throw new VersionConflictError(`${this.def.name} ${String(id)} is at another version`);
     }
     throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
@@ -4226,12 +4245,18 @@ class TableRepository implements PlainRepository<Values> {
     }
   }
 
-  async updateOneIfVersion(id: unknown, expectedVersion: number, update: Values, options: WriteOptions = {}): Promise<Values> {
-    return this.updateOne(id, update, { ...options, expectedVersion });
+  async updateOne(id: unknown, update: Values, options: WriteOptions = {}): Promise<Values> {
+    return this.updateOneFenced(id, update, options, this.assertExpectedVersion(options.expectedVersion, 'updateOne'));
   }
 
-  async updateOne(id: unknown, update: Values, options: WriteOptions = {}): Promise<Values> {
-    const expectedVersion = this.assertExpectedVersion(options.expectedVersion, 'updateOne');
+  async updateOneIfVersion(id: unknown, expectedVersion: number, update: Values, options: WriteOptions = {}): Promise<Values> {
+    if (!this.hasVersion()) {
+      throw new Error(`orm: ${this.def.name} has no _version column to fence updateOneIfVersion on`);
+    }
+    return this.updateOneFenced(id, update, options, expectedVersion);
+  }
+
+  private async updateOneFenced(id: unknown, update: Values, options: WriteOptions = {}, expectedVersion?: number): Promise<Values> {
     const tenant = this.resolveTenantForReadOrModify();
     return this.withTenantTransaction(async repo => {
       // A row the caller may not write is not there (D156).
@@ -4265,8 +4290,7 @@ class TableRepository implements PlainRepository<Values> {
         let text = fill(s.update, sets.join(', '), args.length);
         if (expectedVersion !== undefined) {
           args.push(expectedVersion);
-          const fenceSql = s.versionFence ?? ` AND _version = ${fill(repo.clauses.placeholder, args.length)}`;
-          text += s.versionFence ? fill(fenceSql, args.length) : fenceSql;
+          text += s.versionFence ? fill(s.versionFence, args.length) : ` AND _version = ${fill(repo.clauses.placeholder, args.length)}`;
         }
         for (const { fence, column, expected } of fences) {
           args.push(repo.encode(expected, column, 'expectedFences'));
@@ -4288,13 +4312,7 @@ class TableRepository implements PlainRepository<Values> {
           throw err;
         }
         if (rows.length === 0) {
-          if (expectedVersion !== undefined) {
-            if (tracingActive) {
-              recordConformanceFencesAndStates(repo.def, String(id), prevRow, undefined, fences, update, false);
-            }
-            await repo.throwVersionOrNotFound(id, encodedKey, expectedVersion, tenant);
-          }
-          if (fences.length > 0) {
+          if (fences.length > 0 || expectedVersion !== undefined) {
             const existsArgs: unknown[] = [encodedKey];
             let existsSql = `SELECT 1 FROM ${repo.def.table} WHERE ${repo.keyColumn().column} = ${fill(repo.clauses.placeholder, 1)}${s.live}`;
             if (tenant) {
@@ -5413,62 +5431,43 @@ class TableRepository implements PlainRepository<Values> {
     }
   }
 
-  async deleteOneIfVersion(id: unknown, expectedVersion: number, options: WriteOptions = {}): Promise<void> {
-    return this.deleteOne(id, { ...options, expectedVersion });
+  async deleteOne(id: unknown, options: WriteOptions = {}): Promise<void> {
+    return this.deleteOneFenced(id, options, this.assertExpectedVersion(options.expectedVersion, 'deleteOne'));
   }
 
-  async deleteOne(id: unknown, options: WriteOptions = {}): Promise<void> {
-    const expectedVersion = this.assertExpectedVersion(options.expectedVersion, 'deleteOne');
+  async deleteOneIfVersion(id: unknown, expectedVersion: number, options: WriteOptions = {}): Promise<void> {
+    if (!this.hasVersion()) {
+      throw new Error(`orm: ${this.def.name} has no _version column to fence deleteOneIfVersion on`);
+    }
+    return this.deleteOneFenced(id, options, expectedVersion);
+  }
+
+  private async deleteOneFenced(id: unknown, options: WriteOptions = {}, expectedVersion?: number): Promise<void> {
     const tenant = this.resolveTenantForReadOrModify();
-    refuseExpectedFences(this.def.name, options.expectedFences, 'deleteOne');
+    refuseExpectedFences(this.def.name, options.expectedFences, expectedVersion !== undefined ? 'deleteOneIfVersion' : 'deleteOne');
     return this.withTenantTransaction(async repo => {
       await repo.requireReach(id, true);
       if (repo.behaviors) return repo.atomically(r => r.deleteThroughCore(id, options.preconditions, expectedVersion));
       repo.refusePreconditions(options.preconditions);
-      if (!repo.def.softDelete) {
-        if (expectedVersion === undefined) return repo.hardDeleteOne(id);
-        const key = repo.encode(id, repo.keyColumn(), 'key');
-        const s = repo.def.statements;
-        const args: unknown[] = repo.def.historyActor ? [repo.actor(), key, expectedVersion] : [key, expectedVersion];
-        let text =
-          (repo.def.historyActor ? repo.orm.historyActorCTE : '') +
-          (s.deleteIfVersion ??
-            `DELETE FROM ${repo.def.table} WHERE ${repo.keyColumn().column} = ${fill(repo.clauses.placeholder, repo.def.historyActor ? 2 : 1)} AND _version = ${fill(repo.clauses.placeholder, repo.def.historyActor ? 3 : 2)}`);
-        if (tenant) {
-          args.push(tenant.tenantId);
-          text += repo.tenantAndSql(args.length);
-        }
-        const { rowCount } = await run(repo.runner, text, args);
-        await repo.clearActor();
-        if (rowCount === 0) {
-          await repo.throwVersionOrNotFound(id, key, expectedVersion, tenant);
-        }
-        repo.wakeChanges(rowCount);
-        repo.wakeSearch(rowCount);
-        return;
-      }
+      if (!repo.def.softDelete) return repo.hardDeleteOneFenced(id, expectedVersion);
       const user = repo.requireUser();
       const key = repo.encode(id, repo.keyColumn(), 'key');
       const deletedBy = repo.audit('deletedBy');
-      const s = repo.def.statements;
-      const args: unknown[] =
-        expectedVersion !== undefined
-          ? deletedBy
-            ? [new Date(), repo.encode(user, deletedBy, 'deletedBy'), key, expectedVersion]
-            : [new Date(), key, expectedVersion]
-          : deletedBy
-            ? [new Date(), repo.encode(user, deletedBy, 'deletedBy'), key]
-            : [new Date(), key];
-      let sql = expectedVersion !== undefined ? s.softDeleteIfVersion ?? s.softDelete : s.softDelete;
+      const args: unknown[] = deletedBy ? [new Date(), repo.encode(user, deletedBy, 'deletedBy'), key] : [new Date(), key];
+      let sql: string;
+      if (expectedVersion !== undefined) {
+        args.push(expectedVersion);
+        sql = repo.def.statements.softDeleteIfVersion ?? `${repo.def.statements.softDelete} AND _version = ${fill(repo.clauses.placeholder, args.length)}`;
+      } else {
+        sql = repo.def.statements.softDelete;
+      }
       if (tenant) {
         args.push(tenant.tenantId);
         sql += repo.tenantAndSql(args.length);
       }
       const { rowCount } = await run(repo.runner, sql, args);
       if (rowCount === 0) {
-        if (expectedVersion !== undefined) {
-          await repo.throwVersionOrNotFound(id, key, expectedVersion, tenant);
-        }
+        if (expectedVersion !== undefined) await repo.versionMiss(id, key, tenant);
         throw new NotFoundError(`${repo.def.name} ${String(id)} not found`);
       }
       repo.wakeSearch(rowCount);
@@ -5501,20 +5500,34 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   async hardDeleteOne(id: unknown): Promise<void> {
+    return this.hardDeleteOneFenced(id);
+  }
+
+  private async hardDeleteOneFenced(id: unknown, expectedVersion?: number): Promise<void> {
     const tenant = this.resolveTenantForReadOrModify();
     return this.withTenantTransaction(async repo => {
       await repo.requireReach(id, true);
       const key = repo.encode(id, repo.keyColumn(), 'key');
       const s = repo.def.statements;
       const args: unknown[] = repo.def.historyActor ? [repo.actor(), key] : [key];
-      let text = (repo.def.historyActor ? repo.orm.historyActorCTE : '') + s.delete;
+      let stmt: string;
+      if (expectedVersion !== undefined) {
+        args.push(expectedVersion);
+        stmt = s.deleteIfVersion ?? `${s.delete} AND _version = ${fill(repo.clauses.placeholder, args.length)}`;
+      } else {
+        stmt = s.delete;
+      }
+      let text = (repo.def.historyActor ? repo.orm.historyActorCTE : '') + stmt;
       if (tenant) {
         args.push(tenant.tenantId);
         text += repo.tenantAndSql(args.length);
       }
       const { rowCount } = await run(repo.runner, text, args);
       await repo.clearActor();
-      if (rowCount === 0) throw new NotFoundError(`${repo.def.name} ${String(id)} not found`);
+      if (rowCount === 0) {
+        if (expectedVersion !== undefined) await repo.versionMiss(id, key, tenant);
+        throw new NotFoundError(`${repo.def.name} ${String(id)} not found`);
+      }
       repo.wakeChanges(rowCount);
       repo.wakeSearch(rowCount);
     });
@@ -6152,7 +6165,7 @@ class TableRepository implements PlainRepository<Values> {
     return params;
   }
 
-  /** updateOne through the core, in a transaction (this repository's), presenting the caller's preconditions, expectedFences (D119), and expectedVersion (D106). */
+  /** updateOne through the core, in a transaction (this repository's), presenting the caller's preconditions and any expectedFences (D119) or expectedVersion (#679). */
   private async updateThroughCore(
     id: unknown,
     update: Values,
@@ -6205,9 +6218,13 @@ class TableRepository implements PlainRepository<Values> {
         ownColumns,
         nowColumns,
         preconditions,
+        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
         ...(hasListOps ? { listOps } : {}),
       });
     } catch (error) {
+      if (error instanceof RulesVersionConflictError) {
+        throw Object.assign(new VersionConflictError(error.message), { cause: error });
+      }
       throw this.notFound(error, id);
     }
     return this.getOne(id);
@@ -6221,26 +6238,9 @@ class TableRepository implements PlainRepository<Values> {
    * a soft-deletable table's live rows alone (the layout's live), so a row
    * already deleted is not_found, and one another deletes under the command
    * moves it, which then runs again to not_found. The caller's
-   * preconditions are presented to the core.
+   * preconditions and optional expectedVersion (#679) are presented to the core.
    */
   private async deleteThroughCore(id: unknown, preconditions?: Readonly<Record<string, unknown>>, expectedVersion?: number): Promise<void> {
-    if (expectedVersion !== undefined) {
-      const lock = this.orm.dialect === 'sqlite' ? '' : ' FOR UPDATE';
-      const encodedKey = this.encode(id, this.keyColumn(), 'key');
-      const lockArgs: unknown[] = [encodedKey];
-      let lockSql = `SELECT _version FROM ${this.def.table} WHERE ${this.keyColumn().column} = ${fill(this.clauses.placeholder, 1)}${this.def.statements.live}`;
-      const tenant = this.resolveTenantForReadOrModify();
-      if (tenant) {
-        lockArgs.push(tenant.tenantId);
-        lockSql += this.tenantAndSql(lockArgs.length);
-      }
-      const current = await run(this.runner, `${lockSql}${lock}`, lockArgs);
-      if (current.rows.length === 0) throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
-      const stored = Number(current.rows[0]!._version);
-      if (stored !== expectedVersion) {
-        throw new VersionConflictError(`${this.def.name} ${String(id)} is at version ${stored}, not ${expectedVersion}`);
-      }
-    }
     let softDelete: Values | undefined;
     if (this.def.softDelete) {
       const user = this.requireUser();
@@ -6253,8 +6253,15 @@ class TableRepository implements PlainRepository<Values> {
       await run(this.runner, `${this.orm.historyActorCTE}SELECT _history_actor FROM history_actor`, [this.actor()]);
     }
     try {
-      await runDelete(this.rulesHost(), this.def.name, this.wireKey(id), this.caller(), { softDelete, preconditions });
+      await runDelete(this.rulesHost(), this.def.name, this.wireKey(id), this.caller(), {
+        softDelete,
+        preconditions,
+        ...(expectedVersion !== undefined ? { expectedVersion } : {}),
+      });
     } catch (error) {
+      if (error instanceof RulesVersionConflictError) {
+        throw Object.assign(new VersionConflictError(error.message), { cause: error });
+      }
       throw this.notFound(error, id);
     }
     if (!this.def.softDelete) await this.clearActor();

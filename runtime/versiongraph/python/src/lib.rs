@@ -3,7 +3,7 @@
 //!
 //! The module holds one function, `run(operation, input)`: an operation's
 //! contract name (`compose`, `merge`, `diff`, `content_hash`, `validate`,
-//! `order_keys`, `arrange`) and its JSON input as bytes in, `(ok, output)`
+//! `order_keys`, `arrange`, `upgrade`) and its JSON input as bytes in, `(ok, output)`
 //! out. `output` is the operation's output document when `ok` is true, and
 //! the core's
 //! `{"error":{"code","message"}}` document when it is false, as the C ABI

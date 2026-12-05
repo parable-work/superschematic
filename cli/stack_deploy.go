@@ -97,13 +97,33 @@ func (f *stackFlags) registerPrepared(cmd *cobra.Command) {
 
 // gateFlags are the hazard gate's flags, which plan and deploy share.
 type gateFlags struct {
-	failOn []string
-	allow  []string
+	failOn          []string
+	allow           []string
+	acknowledgments string
 }
 
 func (g *gateFlags) register(cmd *cobra.Command) {
 	cmd.Flags().StringSliceVar(&g.failOn, "fail-on", []string{"all"}, "hazard classes that stop the deploy unless --allow names each hazard (comma-separated; all for every class, none for no gate)")
 	cmd.Flags().StringArrayVar(&g.allow, "allow", nil, "a hazard id to acknowledge, as the plan lists it (repeatable)")
+	cmd.Flags().StringVar(&g.acknowledgments, "acknowledgments", "", "a directory of acknowledgments the repository commits, <stack>/"+stackdeploy.AcknowledgmentsDir+" in the generated CI: acknowledge the hazards its <environment>.json names, and refuse one that matches no hazard of the plans")
+}
+
+// acknowledge reads the acknowledgments of c's environment into g, when
+// --acknowledgments names a directory.
+func (g *gateFlags) acknowledge(gate *stackdeploy.Gate, c *deployContext) error {
+	if g.acknowledgments == "" {
+		return nil
+	}
+	var environments []string
+	for _, e := range c.stack.Environments {
+		environments = append(environments, e.Name)
+	}
+	acks, file, err := stackdeploy.ReadAcknowledgments(g.acknowledgments, c.env.Environment, environments)
+	if err != nil {
+		return err
+	}
+	gate.Acknowledged, gate.File = acks, file
+	return nil
 }
 
 func (g *gateFlags) gate() (stackdeploy.Gate, error) {
@@ -655,9 +675,17 @@ platform holds, the records to create by hand. The read-only planner
 account runs it in CI.
 
 With --fail-on, which is every hazard class by default, it exits 1 after
-printing when a plan has a hazard no --allow names. --out writes the plan
+printing when a plan has a hazard no --allow names and no acknowledgment
+of --acknowledgments acknowledges, or when an acknowledgment matches no
+hazard of the plans, as stack deploy refuses them. --out writes the plan
 as JSON; stack deploy --expect checks that it runs the same migration
-plans.`,
+plans.
+
+--acknowledgments names the directory a pull request keeps its
+acknowledgments in, <stack>/acknowledgments in the generated CI: its
+<environment>.json lists each hazard the review accepted, by DB service,
+hazard id and the hash of the model the plan moves the service to, with
+why it is safe. A missing file or directory acknowledges nothing.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if format != "text" && format != "json" {
@@ -688,6 +716,9 @@ plans.`,
 				return err
 			}
 			defer c.close()
+			if err := gate.acknowledge(&g, c); err != nil {
+				return err
+			}
 			result, err := stackdeploy.Plan(cmd.Context(), stackdeploy.PlanOptions{
 				Options: c.options(cmd, params),
 				Images:  imgs,
@@ -718,10 +749,14 @@ plans.`,
 			if err != nil {
 				return err
 			}
-			if len(result.Unallowed) > 0 {
-				return &stackdeploy.HazardsError{Hazards: result.Unallowed}
+			var refused []error
+			if len(result.Unmatched) > 0 {
+				refused = append(refused, &stackdeploy.AcknowledgmentsError{File: g.File, Problems: result.Unmatched})
 			}
-			return nil
+			if len(result.Unallowed) > 0 {
+				refused = append(refused, &stackdeploy.HazardsError{Hazards: result.Unallowed, File: g.File})
+			}
+			return errors.Join(refused...)
 		},
 	}
 	flags.register(cmd, true)
@@ -757,9 +792,15 @@ func writePlanText(w io.Writer, environment string, r *stackdeploy.PlanResult) e
 		}
 	}
 	if len(r.Unallowed) > 0 {
-		b.WriteString("\nHazards no --allow acknowledges:\n")
+		b.WriteString("\nHazards nothing acknowledges:\n")
 		for _, h := range r.Unallowed {
-			fmt.Fprintf(&b, "  %s\n    %s\n", h.ID, h.Reason)
+			fmt.Fprintf(&b, "  %s of %s, moving it to model %s\n    %s\n", h.ID, h.Service, h.To, h.Reason)
+		}
+	}
+	if len(r.Unmatched) > 0 {
+		b.WriteString("\nAcknowledgments that match no hazard of the plans:\n")
+		for _, p := range r.Unmatched {
+			fmt.Fprintf(&b, "  %s\n", p)
 		}
 	}
 	if len(r.Jobs) > 0 {
@@ -958,8 +999,12 @@ with an app that needs an extension this binary does not link is refused
 unless --no-build, as build-all refuses it (D78). Every secret needs a value before the first step after
 infrastructure; at a terminal, deploy asks for each one missing. A
 migration hazard of a --fail-on class stops the deploy unless --allow
-names it, and --expect refuses migration plans other than the ones stack
-plan --out wrote.
+names it or an acknowledgment in --acknowledgments acknowledges it, and
+--expect refuses migration plans other than the ones stack plan --out
+wrote. An acknowledgment holds for the move it names, the DB service's
+plan to one model: one whose model is not the plan's, or whose hazard the
+plan does not have, is refused, so it is removed rather than left to
+acknowledge a later hazard of its id.
 
 A rollout that fails runs no contract step: the manifest records the
 schema between the phases, and the next deploy plans from it.
@@ -1010,6 +1055,9 @@ removes.`,
 				return err
 			}
 			defer c.close()
+			if err := gate.acknowledge(&g, c); err != nil {
+				return err
+			}
 			digests, err := c.digests()
 			if err != nil {
 				return err

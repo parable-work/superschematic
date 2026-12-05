@@ -37,7 +37,9 @@ const JWK_MEMBERS: [&str; 10] = ["kty", "kid", "use", "alg", "crv", "x", "y", "n
 /// field_ISSUERS_<i>_ISSUER_ALIASES       other iss values, comma-separated
 /// field_ISSUERS_<i>_AUDIENCE             the aud a token must hold
 /// field_ISSUERS_<i>_ALGORITHMS           RS256, ES256 or EdDSA, comma-separated
-/// field_ISSUERS_<i>_JWKS_URL             where the issuer's keys are, or
+/// field_ISSUERS_<i>_JWKS_URL             where the issuer's keys are, with
+/// field_ISSUERS_<i>_JWKS_BEARER_TOKEN_FILE  a file the fetch sends as its bearer, and
+/// field_ISSUERS_<i>_JWKS_CA_FILE            the CA bundle the fetch trusts, or
 /// field_ISSUERS_<i>_KEYS                 the number of keys, each
 /// field_ISSUERS_<i>_KEYS_<j>_JWK         a public JWK as JSON, or
 /// field_ISSUERS_<i>_KEYS_<j>_PEM         an Ed25519 public key's PEM (D63)
@@ -196,6 +198,14 @@ impl<'a> CallerVars<'a> {
             .get(&format!("{p}JWKS_URL"))
             .filter(|url| !url.is_empty())
             .map(str::to_string);
+        let jwks_bearer_token_file = self
+            .get(&format!("{p}JWKS_BEARER_TOKEN_FILE"))
+            .filter(|file| !file.is_empty())
+            .map(str::to_string);
+        let jwks_ca_file = self
+            .get(&format!("{p}JWKS_CA_FILE"))
+            .filter(|file| !file.is_empty())
+            .map(str::to_string);
         let mut keys: Option<Vec<Map<String, Value>>> = None;
         if self.get(&format!("{p}KEYS")).is_some() {
             for j in 0..self.count(&format!("{p}KEYS"), 1) {
@@ -248,7 +258,8 @@ impl<'a> CallerVars<'a> {
             audience,
             algorithms,
             jwks_url,
-            jwks_bearer_token_file: None,
+            jwks_bearer_token_file,
+            jwks_ca_file,
             keys,
             subject_claim,
             max_lifetime_seconds,

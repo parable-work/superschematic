@@ -247,7 +247,7 @@ func (m *OperationSetMCP) PolicyForKind(kind string) string {
 		if m.Writes != "" {
 			return m.Writes
 		}
-	case TableOperationAdd, TableOperationRemove:
+	case TableOperationAdd, TableOperationRemove, TableOperationUpsert:
 		if m.Writes != "" {
 			return m.Writes
 		}

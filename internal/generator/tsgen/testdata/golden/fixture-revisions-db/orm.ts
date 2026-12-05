@@ -272,9 +272,9 @@ export const noteTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM note WHERE id = $1",
     deleteMany: "DELETE FROM note%s",
+    version: "SELECT _version FROM note WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM note WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM note WHERE id = $1",
   },
   hasVersion: true,
   uniqueKeys: {
@@ -513,9 +513,9 @@ export const policyTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM policy WHERE id = $1",
     deleteMany: "DELETE FROM policy%s",
+    version: "SELECT _version FROM policy WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM policy WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM policy WHERE id = $1",
   },
   hasVersion: true,
   uniqueKeys: {

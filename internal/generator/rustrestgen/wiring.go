@@ -59,6 +59,9 @@ type DepsWiring struct {
 	Dispatch      string
 	DispatchConst string
 
+	// PushDevices reports whether the database declares @notifier("pushDevices") (#932).
+	PushDevices bool
+
 	// Requests is the agent dispatcher's @agents("requests") queue, empty
 	// without the orchestration.
 	Requests      string
@@ -129,6 +132,7 @@ func wiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 	w := &DepsWiring{SQLite: sqlite}
 	if t := db.NotifierTable(ir.NotifierDispatch); t != nil {
 		w.Dispatch, w.DispatchConst = t.Name, rustgen.QueueConst(t.Name)
+		w.PushDevices = db.NotifierTable(ir.NotifierPushDevices) != nil
 	}
 	if t := db.AgentsTable(ir.AgentRequests); t != nil {
 		w.Requests, w.RequestsConst = t.Name, rustgen.QueueConst(t.Name)

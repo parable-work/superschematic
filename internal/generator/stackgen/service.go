@@ -2,6 +2,8 @@ package stackgen
 
 import (
 	"fmt"
+	"slices"
+	"sort"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -135,6 +137,14 @@ func Service(schema *ir.Schema, outputs *registry.Outputs, dependencies map[stri
 		}
 		svc.DerivedTables = codegen.DerivedTables(schema)
 		svc.DerivedModels = codegen.DerivedModels(schema)
+		if trust := schema.NotifierTable(ir.NotifierChannelTrust); trust != nil && trust.SeedRows != nil {
+			for _, row := range trust.SeedRows.Rows {
+				if kind, ok := row["channelKind"].(string); ok && kind != "" && !slices.Contains(svc.ChannelTrustKinds, kind) {
+					svc.ChannelTrustKinds = append(svc.ChannelTrustKinds, kind)
+				}
+			}
+			sort.Strings(svc.ChannelTrustKinds)
+		}
 	case ir.SchemaKindSite:
 		// Its calls are the APIs its code calls from the browser; where its
 		// code is, the stack's build reads with SiteOf (D55).

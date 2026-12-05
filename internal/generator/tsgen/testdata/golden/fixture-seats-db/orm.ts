@@ -231,9 +231,9 @@ export const problemTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM problem WHERE id = $1",
     deleteMany: "DELETE FROM problem%s",
+    version: "SELECT _version FROM problem WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM problem WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM problem WHERE id = $1",
   },
   hasVersion: true,
   uniqueKeys: {
@@ -426,9 +426,9 @@ export const sandboxTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM sandbox WHERE id = $1",
     deleteMany: "DELETE FROM sandbox%s",
+    version: "SELECT _version FROM sandbox WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM sandbox WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM sandbox WHERE id = $1",
   },
   hasVersion: true,
   uniqueKeys: {

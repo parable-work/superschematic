@@ -5,7 +5,7 @@ validates trees of versioned rows, and makes and assigns the order keys of a
 kind ordered by a string. This package calls it natively through a PyO3
 extension module (``superschematic_versiongraph._native``), with typed
 ``compose``, ``merge``, ``diff``, ``content_hash``, ``validate``,
-``order_keys`` and ``arrange`` over its JSON contract
+``order_keys``, ``arrange`` and ``upgrade`` over its JSON contract
 (runtime/versiongraph/README.md) and ``run`` for JSON text.
 
 Each operation encodes its input as JSON, runs the core, and decodes the
@@ -33,6 +33,8 @@ from .contract import (
     OrderKeysInput,
     OrderKeysOutput,
     TreeInput,
+    UpgradeInput,
+    UpgradeOutput,
     ValidateOutput,
 )
 from .contract import __all__ as _contract_all
@@ -47,6 +49,7 @@ __all__ = [
     "validate",
     "order_keys",
     "arrange",
+    "upgrade",
     "run",
 ] + _contract_all
 
@@ -119,6 +122,10 @@ class VersionGraph:
         """The rows of one parent that need a new order key to read in the order wanted."""
         return cast(ArrangeOutput, self._typed("arrange", input))
 
+    def upgrade(self, input: UpgradeInput) -> UpgradeOutput:
+        """A tree written at an older schema epoch, as a newer epoch reads it."""
+        return cast(UpgradeOutput, self._typed("upgrade", input))
+
     def run(self, operation: OperationName, input: Union[str, bytes]) -> str:
         """Runs one operation on a JSON document and returns the output
         document as text, untouched by ``loads``. Raises VersionGraphError for
@@ -158,4 +165,5 @@ content_hash = _default.content_hash
 validate = _default.validate
 order_keys = _default.order_keys
 arrange = _default.arrange
+upgrade = _default.upgrade
 run = _default.run

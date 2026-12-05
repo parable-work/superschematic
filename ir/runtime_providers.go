@@ -48,6 +48,11 @@ const (
 	RuntimeRemoteLauncher = "remote-launcher"
 )
 
+// ChannelOpSendWake is the optional operation of a wake channel adapter
+// (#932): it sends a device an opaque wake signal, never a notice's words.
+// A provider that lists it is a wake channel, and lists no inbound.
+const ChannelOpSendWake = "sendWake"
+
 // RuntimeContract is what a provider of one runtime interface implements:
 // the operations core calls, each one it must implement and each it may.
 // The TypeScript interface of the same name in
@@ -68,7 +73,7 @@ type RuntimeContract struct {
 // RuntimeContracts are the seven runtime interfaces, in a fixed order.
 var RuntimeContracts = []RuntimeContract{
 	{Interface: RuntimeCredentials, Title: "credential provider", Required: []string{"list", "resolve"}, Optional: []string{"write"}},
-	{Interface: RuntimeChannel, Title: "channel adapter", Required: []string{"send", "health"}, Optional: []string{"status", "inbound"}},
+	{Interface: RuntimeChannel, Title: "channel adapter", Required: []string{"send", "health"}, Optional: []string{"status", "inbound", "sendWake"}},
 	{Interface: RuntimeSandbox, Title: "sandbox provider", Required: []string{"start", "cancel", "status", "cost"}},
 	{Interface: RuntimeModel, Title: "model provider", Required: []string{"complete"}},
 	{Interface: RuntimeFiles, Title: "file processor", Required: []string{"extractText", "preview"}},
@@ -197,6 +202,12 @@ func (p *RuntimeProvider) CallsTheApp() bool {
 	return false
 }
 
+// IsWakeChannel reports whether the provider is a blind wake channel
+// adapter (#932): a channel adapter whose operations include sendWake.
+func (p *RuntimeProvider) IsWakeChannel() bool {
+	return p != nil && p.Implements == RuntimeChannel && slices.Contains(p.Operations, ChannelOpSendWake)
+}
+
 // ProviderConfigKey is one setting a runtime provider reads.
 type ProviderConfigKey struct {
 	// Key is the setting's name: upper-case letters, digits and
@@ -255,11 +266,21 @@ func (p *RuntimeProvider) Check() error {
 	var missing []string
 	for _, op := range contract.Required {
 		if !seen[op] {
+			// A wake-only channel adapter implements sendWake + health without
+			// content send (#932).
+			if p.Implements == RuntimeChannel && op == "send" && seen[ChannelOpSendWake] {
+				continue
+			}
 			missing = append(missing, op)
 		}
 	}
 	if len(missing) > 0 && len(p.Operations) > 0 {
 		return fmt.Errorf("%s: a %s implements %s, and its operations leave out %s (D159)", where, contract.Title, strings.Join(contract.Required, ", "), strings.Join(missing, ", "))
+	}
+	// A wake channel (#932) carries an opaque signal alone, and the woken
+	// client answers inside the authenticated app: it reads no replies.
+	if seen[ChannelOpSendWake] && seen["inbound"] {
+		return fmt.Errorf("%s: a %s that lists %s is a wake channel, which carries no words and takes no replies, and it lists inbound too; drop inbound, since a woken client answers over the app's authenticated routes (#932)", where, contract.Title, ChannelOpSendWake)
 	}
 	keys := map[string]bool{}
 	for _, c := range p.Config {
@@ -292,7 +313,11 @@ func (p *RuntimeProvider) Check() error {
 // the manifest left out and sorts Operations and Config, after Check.
 func (p *RuntimeProvider) Normalize() {
 	contract, _ := RuntimeContractOf(p.Implements)
+	wakeOnly := p.Implements == RuntimeChannel && slices.Contains(p.Operations, ChannelOpSendWake)
 	for _, op := range contract.Required {
+		if wakeOnly && op == "send" {
+			continue
+		}
 		if !slices.Contains(p.Operations, op) {
 			p.Operations = append(p.Operations, op)
 		}

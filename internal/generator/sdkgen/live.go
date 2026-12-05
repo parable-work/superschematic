@@ -1,0 +1,305 @@
+package sdkgen
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"text/template"
+
+	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/tsutil"
+	ir "github.com/parable-work/superschematic/ir"
+)
+
+// The live client's files (#698), written beside the SDK of an API with a
+// @subscribable operation: the store, which knows no UI library; the client
+// typed from the schema, a query per subscribable operation and its
+// arguments; and React's binding, a hook per subscribable operation and one
+// per write.
+const (
+	LiveStoreFile = "store.ts"
+	LiveFile      = "live.ts"
+	LiveReactFile = "react.ts"
+)
+
+// ReactTypesVersion is the @types/react the SDK's devDependencies pin, which
+// tsc checks react.ts against; react itself is an optional peer.
+const ReactTypesVersion = "19.2.18"
+
+// liveFiles are the live client's files, in the order they are written.
+var liveFiles = []struct{ template, file string }{
+	{"store.tmpl", LiveStoreFile},
+	{"live.tmpl", LiveFile},
+	{"react.tmpl", LiveReactFile},
+}
+
+// liveHelperHooks are the names react.ts declares beside the operations'
+// hooks; an operation whose hook would take one is named with its namespace.
+var liveHelperHooks = map[string]bool{
+	"useLiveQuery": true,
+	"useLiveWrite": true,
+}
+
+// LiveClient is the live client of an SDK (#698): one class per namespace
+// holding a query per subscribable operation, and React's hooks.
+type LiveClient struct {
+	// ClassName is the client's class (FixtureSubApiLive), ProviderName
+	// the React provider handing it down (FixtureSubApiLiveProvider) and
+	// HookName the hook reading it (useFixtureSubApiLive).
+	ClassName, ProviderName, HookName string
+	// Namespaces are the SDK's namespaces with a live read or a write, by
+	// name.
+	Namespaces []LiveNamespace
+}
+
+// LiveNamespace is one namespace's live reads and writes.
+type LiveNamespace struct {
+	// Name is the namespace's name, File its file under namespaces/ without
+	// the extension, Property the SDK's member holding it and ClassName the
+	// SDK's class of it (OrdersNamespace).
+	Name, File, Property, ClassName string
+	// LiveClassName is the live client's class of it (OrdersLive).
+	LiveClassName string
+	// ScopeParamName is the scope a scoped namespace takes, "" for one
+	// that takes none: the SDK's member is then a method of it.
+	ScopeParamName string
+	// Reads are the namespace's live reads, Writes its writes.
+	Reads  []LiveRead
+	Writes []LiveWrite
+}
+
+// HasReads reports whether the namespace has a live read, and so a class in
+// live.ts.
+func (n LiveNamespace) HasReads() bool { return len(n.Reads) > 0 }
+
+// LiveRead is a @subscribable operation the live client reads.
+type LiveRead struct {
+	// Name is the operation's method, Subscribe the SDK's subscribe method
+	// whose stream the store shares, and Hook its React hook.
+	Name, Subscribe, Hook string
+	// Operation is the store key's operation: the namespace and the
+	// method (orders.getOrder).
+	Operation string
+	// Params are the subscribe method's parameters before its options.
+	Params []LiveParam
+	// Delta is how the store applies a delta subscription's frames (#927):
+	// "row" for a single result, "rows" for a list keyed by each row's
+	// id; "" for a snapshot subscription, whose every result replaces the
+	// one before.
+	Delta string
+}
+
+// Signature is the parameters of the read's live method and hook, typed as
+// the subscribe method's below the namespace's class, after scope, a scoped
+// namespace's scope ("" for none).
+func (r LiveRead) Signature(className, scope string) string {
+	var params []string
+	if scope != "" {
+		params = append(params, scope+": string")
+	}
+	for i, p := range r.Params {
+		optional := ""
+		if p.Optional {
+			optional = "?"
+		}
+		params = append(params, fmt.Sprintf("%s%s: MethodArgs<%s['%s']>[%d]", p.Name, optional, className, r.Subscribe, i))
+	}
+	return strings.Join(params, ", ")
+}
+
+// Args is the read's arguments, after first when it is not "".
+func (r LiveRead) Args(first string) string {
+	var args []string
+	if first != "" {
+		args = append(args, first)
+	}
+	for _, p := range r.Params {
+		args = append(args, p.Name)
+	}
+	return strings.Join(args, ", ")
+}
+
+// LiveParam is a parameter of a subscribe method.
+type LiveParam struct {
+	Name     string
+	Optional bool
+}
+
+// LiveWrite is an operation that writes (any method but GET), which React's
+// binding gives a hook.
+type LiveWrite struct {
+	// Path is the method below its namespace (status.transition for a
+	// behavior operation, D103), and Hook its React hook.
+	Path, Hook string
+}
+
+// Method is the SDK's type of the write's method, below the namespace's
+// class: OrdersNamespace['updateOrder'] or
+// OrdersNamespace['status']['transition'].
+func (w LiveWrite) Method(className string) string {
+	var b strings.Builder
+	b.WriteString(className)
+	for _, part := range strings.Split(w.Path, ".") {
+		b.WriteString("['" + part + "']")
+	}
+	return b.String()
+}
+
+// liveDelta is how the store applies the operation's delta frames, and
+// whether the live client reads it: a delta subscription of a single result
+// or of a plain list, not of a page (its paged list is #698's fourth item),
+// a map or a list of lists, whose rows the delta frames do not address.
+func liveDelta(e EndpointInfo) (string, bool) {
+	if e.Subscribable == nil {
+		return "", false
+	}
+	if e.Subscribable.Mode != ir.SubscribableModeDelta {
+		return "", true
+	}
+	switch {
+	case e.Page != nil || e.OutputIsMap || e.OutputIsArrayOfArrays:
+		return "", false
+	case e.OutputIsArray:
+		return "rows", true
+	default:
+		return "row", true
+	}
+}
+
+// DecodesDeltaRow reports whether the subscribe method of a delta list
+// decodes a single row: each item frame of a delta subscription carries one
+// row of the list (#927).
+func (e EndpointInfo) DecodesDeltaRow() bool {
+	delta, ok := liveDelta(e)
+	return ok && delta == "rows" && e.HasOutputParser
+}
+
+// subscribeParams are the parameters of the endpoint's subscribe method
+// before its options, as namespace.tmpl writes them: the path parameters
+// but a scoped namespace's scope, the scalar arguments of an endpoint
+// without an input, and the query object.
+func subscribeParams(e EndpointInfo, ns NamespaceInfo) []LiveParam {
+	var params []LiveParam
+	for _, p := range e.PathParams {
+		if ns.IsScopedNS && p.TSName == ns.ScopeParamName {
+			continue
+		}
+		params = append(params, LiveParam{Name: p.TSName})
+	}
+	if len(e.ScalarArgs) > 0 && !e.HasInput {
+		for _, arg := range e.ScalarArgs {
+			params = append(params, LiveParam{Name: tsutil.ToCamelCase(arg.Name), Optional: !arg.Required})
+		}
+	}
+	if e.HasQuery() {
+		params = append(params, LiveParam{Name: "params", Optional: true})
+	}
+	return params
+}
+
+// buildLive is the live client of an SDK with a @subscribable operation, nil
+// for one without.
+func buildLive(output *SDKOutput) *LiveClient {
+	if !output.HasSubscribableEndpoints {
+		return nil
+	}
+	base := strings.TrimSuffix(output.SDKClassName, "SDK")
+	live := &LiveClient{
+		ClassName:    base + "Live",
+		ProviderName: base + "LiveProvider",
+		HookName:     "use" + base + "Live",
+	}
+	for _, ns := range output.Namespaces {
+		info := LiveNamespace{
+			Name:          ns.Name,
+			File:          strings.ToLower(ns.Name),
+			Property:      tsutil.ToCamelCase(ns.Name),
+			ClassName:     ns.ClassName,
+			LiveClassName: tsutil.ToClassName(ns.Name) + "Live",
+		}
+		if ns.IsScopedNS {
+			info.ScopeParamName = ns.ScopeParamName
+		}
+		for _, e := range ns.Endpoints {
+			delta, ok := liveDelta(e)
+			if !ok {
+				continue
+			}
+			info.Reads = append(info.Reads, LiveRead{
+				Name:      e.Name,
+				Subscribe: e.SubscribeName(),
+				Hook:      "use" + codegen.ToPascalCase(e.Name),
+				Operation: ns.Name + "." + e.Name,
+				Params:    subscribeParams(e, ns),
+				Delta:     delta,
+			})
+		}
+		for _, e := range ns.AllEndpoints() {
+			if e.Method == "GET" || e.Method == "HEAD" {
+				continue
+			}
+			path := e.MethodPath()
+			info.Writes = append(info.Writes, LiveWrite{
+				Path: path,
+				Hook: "use" + codegen.ToPascalCase(strings.ReplaceAll(path, ".", "_")),
+			})
+		}
+		if len(info.Reads) > 0 || len(info.Writes) > 0 {
+			live.Namespaces = append(live.Namespaces, info)
+		}
+	}
+	nameHooks(live)
+	return live
+}
+
+// nameHooks names each hook with its namespace when its name alone is taken
+// twice, by a hook of another namespace or by one react.ts declares.
+func nameHooks(live *LiveClient) {
+	counts := map[string]int{}
+	for _, ns := range live.Namespaces {
+		for _, r := range ns.Reads {
+			counts[r.Hook]++
+		}
+		for _, w := range ns.Writes {
+			counts[w.Hook]++
+		}
+	}
+	taken := func(hook string) bool {
+		return counts[hook] > 1 || liveHelperHooks[hook] || hook == live.HookName
+	}
+	qualify := func(ns LiveNamespace, hook string) string {
+		return "use" + tsutil.ToClassName(ns.Name) + strings.TrimPrefix(hook, "use")
+	}
+	for i := range live.Namespaces {
+		ns := &live.Namespaces[i]
+		for j := range ns.Reads {
+			if taken(ns.Reads[j].Hook) {
+				ns.Reads[j].Hook = qualify(*ns, ns.Reads[j].Hook)
+			}
+		}
+		for j := range ns.Writes {
+			if taken(ns.Writes[j].Hook) {
+				ns.Writes[j].Hook = qualify(*ns, ns.Writes[j].Hook)
+			}
+		}
+	}
+}
+
+// writeLive writes the live client's files when the SDK has one, and
+// removes the ones a build with a @subscribable operation left otherwise.
+func writeLive(renderer *codegen.FileGenerator, output *SDKOutput, outputDir string, customFuncs template.FuncMap) error {
+	for _, f := range liveFiles {
+		path := filepath.Join(outputDir, f.file)
+		if output.Live == nil {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("failed to remove %s: %w", f.file, err)
+			}
+			continue
+		}
+		if err := generateFile(renderer, f.template, path, output, customFuncs); err != nil {
+			return fmt.Errorf("failed to generate %s: %w", f.file, err)
+		}
+	}
+	return nil
+}

@@ -1140,7 +1140,23 @@ superschematic stack dev ./schemas/services/shop-stack --environment Dev --remov
 | `--out` | `<schemas-root>/dist` | output root for generated artifacts; the provisioner renders its program to `<out>/program/<stack>/<environment>` |
 | `--remove-data` | false | on exit, remove the checkout's containers of the environment and their data, the Postgres databases and the buckets' objects, and the SQLite files, instead of stopping them (a memory store keeps no data either way); `--remove-database` is its earlier name |
 | `--build-sites` | false | build each site once and serve its files, a site with a dev server too, as a deploy does, in place of running its dev server |
+| `--console-port` | 0 | serve the console's API over the environment on `127.0.0.1` at this port, read-only; 0 serves none (below) |
 | `--naming` | `<stack-service-dir>/../../superschematic.toml` | naming config file |
+
+With `--console-port`, dev serves the console's API over the environment
+it runs (#700). It only reads, and it answers only a request addressed to
+a loopback host. `GET /api/environment` answers what the environment
+places: its deployables; each database with each DB service's tables in
+the database's types, a column of an `Encrypted<T>` or `@secret` field
+marked `masked` (and a history table's row image naming them in
+`maskedKeys`); its queues and the workers that drain each; and its jobs
+and their schedules. `/api/deployables`, `/api/databases`, `/api/queues`
+and `/api/jobs` answer each list, and `/api/deployables/<name>` and
+`/api/databases/<name>` one of it. `GET /api/databases/<name>/migrations`
+reads each DB service's migration status from the running database with
+`superschematic-migrate status --json`, and says whether the applied
+model is the one this build migrates to. The console's pages are not
+built yet.
 
 A local environment sets each container's image and host port with its
 values, Postgres's, the storage emulator's and the memory store's
@@ -1512,7 +1528,10 @@ its rollout, the records to create by hand
 for a domain no DNS platform holds, and the run's deploy lock when a
 deploy holds it, since what the plan reads may change when that deploy
 ends. It takes no lock itself. It exits 1 after printing when a plan
-has a hazard of a `--fail-on` class that no `--allow` names.
+has a hazard of a `--fail-on` class that no `--allow` names and no
+acknowledgment of `--acknowledgments` acknowledges, or when an
+acknowledgment matches no hazard of the plans
+([Migration acknowledgments](/superschematic/guides/stacks/#migration-acknowledgments)).
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
@@ -1521,6 +1540,7 @@ has a hazard of a `--fail-on` class that no `--allow` names.
 | `--bundle` | the manifest's | the bundle a server, job or worker runs, `<deployable>=sha256:<digest>`; repeatable |
 | `--fail-on` | `all` | hazard classes, comma-separated, `all`, or `none` |
 | `--allow` | none | a hazard id to acknowledge; repeatable |
+| `--acknowledgments` | none | a directory of committed acknowledgments, `<stack>/acknowledgments` in the generated CI: acknowledge the hazards its `<environment>.json` names, and refuse one that matches no hazard of the plans |
 | `--out` | none | write the plan as JSON, for `stack deploy --expect` |
 | `--format` | `text` | print the plan as `text` or `json` |
 | `--prepared` | none | the directory `stack prepare` wrote: read the sidecar documents, and for a deploy or a build each build context, site and bundle, from it, and run no Bun, install or build |
@@ -1647,6 +1667,7 @@ superschematic stack deploy Preview --param pr=123 --expect plan.json --allow 'd
 | `--no-build` | false | build no image, no site and no bundle: take each from `--image`, `--site`, `--bundle` or the manifest |
 | `--fail-on` | `all` | hazard classes that stop the deploy unless `--allow` names each hazard, comma-separated, `all`, or `none` |
 | `--allow` | none | a hazard id to acknowledge; repeatable |
+| `--acknowledgments` | none | a directory of committed acknowledgments, as `stack plan` takes it |
 | `--expect` | none | a plan `stack plan --out` wrote: refuse migration plans other than its |
 | `--prepared` | none | the directory `stack prepare` wrote: read the sidecar documents, and for a deploy or a build each build context, site and bundle, from it, and run no Bun, install or build |
 

@@ -1020,13 +1020,31 @@ func (f Field) FilterConditions() []FilterCondition {
 }
 
 // FilterConditions are the conditions of the relationship's foreign key
-// filter, f.<Field>ID, a UUID filter.
+// filter, f.<Field>ID, selected from the target table's key FilterKind (#679).
 func (r Relationship) FilterConditions() []FilterCondition {
-	conditions := filterConditions("f."+codegen.ToPascalCase(r.FieldName)+"ID", sqlutil.FilterUUID, r.SQL.Filter, false)
-	if r.UUIDArrayIn {
+	kind := r.FilterKind
+	if kind == "" {
+		kind = sqlutil.FilterUUID
+	}
+	conditions := filterConditions("f."+codegen.ToPascalCase(r.FieldName)+"ID", kind, r.SQL.Filter, false)
+	if r.UUIDArrayIn && kind == sqlutil.FilterUUID {
 		uuidArrayIn(conditions, r.SQL.Qualified)
 	}
 	return conditions
+}
+
+// FilterType is the Go ORM filter struct name for the relationship's foreign
+// key filter, f.<Field>ID, selected from the target table's key FilterKind
+// (#679). Defaults to UUIDFilter.
+func (r Relationship) FilterType() string {
+	kind := r.FilterKind
+	if kind == "" {
+		kind = sqlutil.FilterUUID
+	}
+	if ft := (Field{FilterKind: kind}).FilterType(); ft != "" {
+		return ft
+	}
+	return "UUIDFilter"
 }
 
 // filterUUIDArray is the operation of a UUID filter's In or NotIn under
@@ -1451,6 +1469,9 @@ type Relationship struct {
 	IsArray                   bool // true for hasMany and manyToMany relationships
 	IsManyToMany              bool // true for @manyToMany join-table relationships
 	TargetPrimaryKeyIsPointer bool
+	// FilterKind is the foreign key filter kind from the target table's key
+	// column (sqlutil.FilterKind, #679). Defaults to sqlutil.FilterUUID.
+	FilterKind sqlutil.FilterKind
 
 	// NestedByPointer makes a to-one relationship's Nested field selection
 	// a pointer: the target's field selection holds this type's, directly
@@ -1722,8 +1743,9 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		for i := range repositories {
 			mark(repositories[i].Fields)
 			for j := range repositories[i].Relationships {
-				if !repositories[i].Relationships[j].IsArray {
-					repositories[i].Relationships[j].UUIDArrayIn, hasUUIDArrayIn = true, true
+				rel := &repositories[i].Relationships[j]
+				if !rel.IsArray && (rel.FilterKind == "" || rel.FilterKind == sqlutil.FilterUUID) {
+					rel.UUIDArrayIn, hasUUIDArrayIn = true, true
 				}
 			}
 		}
@@ -2875,7 +2897,11 @@ func attachTable(repo *Repository, table *sqlutil.TableModel) error {
 	}
 	for i := range repo.Relationships {
 		if rel := &repo.Relationships[i]; !rel.IsArray {
-			rel.SQL = sqlutil.ColumnStatementsOf(table.Column(rel.DBColumnName))
+			col := table.Column(rel.DBColumnName)
+			rel.SQL = sqlutil.ColumnStatementsOf(col)
+			if col != nil && col.Filter != "" {
+				rel.FilterKind = goFilterKind(col.Filter)
+			}
 		}
 	}
 	repo.SortFields = sortFields(repo.Fields)

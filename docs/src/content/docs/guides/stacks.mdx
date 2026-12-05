@@ -480,6 +480,7 @@ declare module "@superschematic/stack" {
         telemetry?: {
           endpoint?: string;
           sampleRatio?: number;
+          headersSecret?: string;
         };
       };
       server: {
@@ -2088,7 +2089,8 @@ superschematic stack unlock Staging
   failing stops the deploy before the `contract` phase with the job's
   error from Cloud Logging. The deploy
   records a manifest in the state bucket after every step, and refuses a
-  migration hazard no `--allow` acknowledges. It holds the run's deploy
+  migration hazard no `--allow` acknowledges, nor a pull request
+  ([Migration acknowledgments](#migration-acknowledgments)). It holds the run's deploy
   lock throughout, an object of the state bucket, from before it reads
   the manifest until it ends, whether it succeeds or fails: a second
   deploy or a destroy of the run meanwhile fails at once and says who
@@ -2370,7 +2372,11 @@ digest as `service.version`, and the sampler, as plain text bindings.
 `fetch.ts` makes each request a server span and each call a client span
 that carries `traceparent`, and sends the spans a request ended after its
 response, through `waitUntil`: an isolate runs no I/O between requests.
-A collector that needs a header from a secret is not built yet.
+A collector that takes a key in a header takes it from a secret:
+`telemetry.headersSecret` names a stack secret, `<Type>.<FIELD>`, whose
+value is the headers (`x-api-key=<key>`), which `stack secrets set` asks
+for and each Worker binds from the Secrets Store as
+`OTEL_EXPORTER_OTLP_HEADERS` ([Traces](/superschematic/guides/traces/#a-collectors-headers-from-a-secret)).
 
 `examples/acme-shop`'s `storefront-stack` runs the storefront this way:
 
@@ -3074,6 +3080,53 @@ binary that generated it names. A binary built from a checkout names no release:
 workflow's install step fails and says to generate the workflow again
 with a released binary. Every action is pinned by commit, and
 nothing in the file depends on when it was generated.
+
+### Migration acknowledgments
+
+A deploy refuses a migration hazard of a `--fail-on` class, every class
+by default, that nothing acknowledges. In CI, a pull request acknowledges
+a hazard by committing it beside the Stack service, in
+`<stack>/acknowledgments/<environment>.json`, one file per environment.
+The `plan`, `preview` and `deploy` jobs pass that directory to `stack plan`
+and `stack deploy` with `--acknowledgments`, so the pull request's plan job
+reads the acknowledgments it proposes, and the deploy on the push reads
+the ones the review merged. A missing file acknowledges nothing.
+
+```json
+{
+  "acknowledgments": [
+    {
+      "service": "shop-db",
+      "hazard": "destructive:table/order/column/total",
+      "to": "4f1c…",
+      "reason": "total moved to amount in #812; nothing reads it since #815"
+    }
+  ]
+}
+```
+
+Each acknowledgment names the DB service, the hazard's id, the hash of the
+model the plan moves the service to, and why the hazard is safe, which
+the review reads. When the plan job refuses a hazard, it prints the
+acknowledgment to add, with `to` filled in and the reason left to you.
+An acknowledgment holds for that move only, so it cannot let a later
+hazard with the same id through unread. The gate refuses:
+
+- an acknowledgment whose `to` is not the model the plan moves the
+  service to. The schema changed after the review: acknowledge what the
+  new plan shows, or remove it;
+- one whose hazard the plan does not have, while the plan has steps;
+- one of a DB service the environment does not migrate;
+- a file in the directory that is not `<environment>.json` for an
+  environment of the stack, so a misspelt name fails instead of
+  acknowledging nothing.
+
+Once a deploy has applied the move, the plan has no step and the
+acknowledgment is spent. It acknowledges nothing and stays harmless until
+the service's schema changes again. The pull request that changes it then
+removes the acknowledgment, since the plan job refuses it. A file per
+environment lets `CODEOWNERS` require a reviewer for production's
+acknowledgments alone.
 
 ## DNS
 

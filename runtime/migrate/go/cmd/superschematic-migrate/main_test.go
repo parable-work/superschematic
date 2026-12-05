@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -200,6 +201,8 @@ func TestCommands(t *testing.T) {
 			env := map[string]string{"DATABASE_URL": urls[1]}
 
 			invoke(t, env, "status", "--service", "shop").expect(t, exitOK, "no state recorded")
+			invoke(t, env, "status", "--service", "shop", "--json").expect(t, exitOK, `{"version":1,"service":"shop","recorded":false}`)
+			invoke(t, env, "status", "--service", "shop", "--json", "--model").expect(t, exitUsage, "--model or --json, not both")
 			invoke(t, env, "status", "--service", "shop", "--model").expect(t, exitFailed, "has no applied model")
 
 			invoke(t, nil, "apply", "--plan", fixturePath(dialect, "01-create"), "--database-url", urls[0]).
@@ -214,6 +217,9 @@ func TestCommands(t *testing.T) {
 					"steps logged:", "1 expand table/order/column/note: started ")
 			// Between the phases the applied model is the plan's expanded
 			// model, which a plan from it starts from.
+			// --json prints the same status as one object (#700).
+			checkStatusJSON(t, invoke(t, env, "status", "--service", "shop", "--json").expect(t, exitOK).stdout,
+				string(dialect), evolve.Expanded, evolve.Hash, "expanded", true)
 			between := invoke(t, env, "status", "--service", "shop", "--model").expect(t, exitOK)
 			if between.stdout != string(evolve.BetweenPhases().Canonical)+"\n" {
 				t.Fatalf("status --model between the phases printed %q, want the plan's expanded model", between.stdout)
@@ -253,7 +259,47 @@ func TestCommands(t *testing.T) {
 			invoke(t, nil, "adopt", "--model", modelFile, "--database-url", urls[2]).
 				expect(t, exitOK, "adopted model "+create.To+" for service shop; it replaces "+evolve.To)
 			invoke(t, env, "status", "--service", "shop").expect(t, exitOK, "applied model:    "+create.To, "plan in progress: none")
+			checkStatusJSON(t, invoke(t, env, "status", "--service", "shop", "--json").expect(t, exitOK).stdout,
+				string(dialect), create.To, "", "", false)
 		})
+	}
+}
+
+// checkStatusJSON reads what status --json printed: one object of the
+// applied model, the plan in progress and its phase, and steps logged
+// for that plan alone, each finished once the plan's expand is done.
+func checkStatusJSON(t *testing.T, printed, dialect, model, plan, phase string, steps bool) {
+	t.Helper()
+	var got struct {
+		Version   int    `json:"version"`
+		Service   string `json:"service"`
+		Recorded  bool   `json:"recorded"`
+		Dialect   string `json:"dialect"`
+		ModelHash string `json:"modelHash"`
+		PlanHash  string `json:"planHash"`
+		PlanPhase string `json:"planPhase"`
+		UpdatedAt string `json:"updatedAt"`
+		Steps     []struct {
+			Step       int    `json:"step"`
+			Phase      string `json:"phase"`
+			Subject    string `json:"subject"`
+			StartedAt  string `json:"startedAt"`
+			FinishedAt string `json:"finishedAt"`
+		} `json:"steps"`
+	}
+	decoder := json.NewDecoder(strings.NewReader(printed))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&got); err != nil {
+		t.Fatalf("status --json printed %q: %v", printed, err)
+	}
+	if got.Version != 1 || got.Service != "shop" || !got.Recorded || got.Dialect != dialect || got.ModelHash != model ||
+		got.PlanHash != plan || got.PlanPhase != phase || got.UpdatedAt == "" || (len(got.Steps) > 0) != steps {
+		t.Fatalf("status --json printed %q; want dialect %s, model %s, plan %q in phase %q, and steps: %t", printed, dialect, model, plan, phase, steps)
+	}
+	for _, step := range got.Steps {
+		if step.Step < 1 || step.Phase != "expand" || step.Subject == "" || step.StartedAt == "" || step.FinishedAt == "" {
+			t.Fatalf("status --json printed a step with a part missing: %q", printed)
+		}
 	}
 }
 

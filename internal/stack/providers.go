@@ -50,6 +50,7 @@ func (r *resolver) resolveProviders() {
 				filled = append(filled, p)
 			}
 			r.checkCoverage(d, svc, filled)
+			r.checkWakeChannelTrust(d, svc, filled)
 		}
 		slices.SortFunc(resolved, func(a, b ir.ResolvedProvider) int { return strings.Compare(a.Slot, b.Slot) })
 		d.res.Providers = resolved
@@ -220,6 +221,39 @@ func (r *resolver) checkCoverage(d *deployable, svc *Service, filled []*ir.Runti
 		}
 		r.fail(CodeNoProvider, "environment %s runs %s %s, whose API %s uses %s, which needs a %s, and the environment configures none: %s (D159)",
 			r.envName(), d.res.Kind, d.res.Name, svc.Name, use.Feature, need, fix)
+	}
+}
+
+// checkWakeChannelTrust refuses an environment where a blind wake channel
+// provider (sendWake, #932) sends on a channelKind that a database of svc
+// lists as a reply-capable channel in @notifier("channelTrust") seed rows.
+// Wakes are one-way signals; replies happen inside the authenticated app.
+func (r *resolver) checkWakeChannelTrust(d *deployable, svc *Service, filled []*ir.RuntimeProvider) {
+	var dbs []*Service
+	seen := map[string]bool{}
+	addDB := func(ref *ir.ServiceRef) {
+		if ref == nil || ref.Kind != ir.SchemaKindDB || seen[ref.Name] {
+			return
+		}
+		seen[ref.Name] = true
+		if db := r.services[ref.Name]; db != nil {
+			dbs = append(dbs, db)
+		}
+	}
+	addDB(svc.AuthDB)
+	for i := range svc.Dependencies {
+		addDB(&svc.Dependencies[i])
+	}
+	for _, p := range filled {
+		if !p.IsWakeChannel() || p.ChannelKind == "" {
+			continue
+		}
+		for _, db := range dbs {
+			if slices.Contains(db.ChannelTrustKinds, p.ChannelKind) {
+				r.fail(CodeProvider, "environment %s: %s %s: wake channel provider %s (channelKind %q) declares sendWake and cannot be listed as a reply-capable channel in ChannelTrust of %s; remove %q from ChannelTrust seed rows (#932)",
+					r.envName(), d.res.Kind, d.res.Name, p.Name, p.ChannelKind, db.Name, p.ChannelKind)
+			}
+		}
 	}
 }
 

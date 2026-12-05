@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -496,6 +497,35 @@ func (r *resolver) secrets() []*ir.StackSecret {
 		out = append(out, byID[id])
 	}
 	return out
+}
+
+// secretIDPattern is a stack secret's ID a platform may name: a type's
+// name and a field's, joined with a dot (ir.SecretID).
+var secretIDPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*$`)
+
+// readSecrets adds to out's secrets each one a platform says deployable
+// name reads beyond its config's fields (registry.Lowered.Secrets), with
+// the deployable among its readers: a field of the same identity shares
+// it. It refuses an ID that is no `<Type>.<FIELD>`.
+func (r *resolver) readSecrets(out *ir.ResolvedEnvironment, name, platform string, ids []string) {
+	for _, id := range ids {
+		if !secretIDPattern.MatchString(id) {
+			r.fail(CodeLowering, "platform %s says %s reads secret %q, which is no <Type>.<FIELD>", platform, name, id)
+			continue
+		}
+		i := slices.IndexFunc(out.Secrets, func(s *ir.StackSecret) bool { return s.ID == id })
+		if i < 0 {
+			typ, field, _ := strings.Cut(id, ".")
+			out.Secrets = append(out.Secrets, &ir.StackSecret{ID: id, Type: typ, Field: field})
+			slices.SortFunc(out.Secrets, func(a, b *ir.StackSecret) int { return strings.Compare(a.ID, b.ID) })
+			i = slices.IndexFunc(out.Secrets, func(s *ir.StackSecret) bool { return s.ID == id })
+		}
+		s := out.Secrets[i]
+		if !slices.Contains(s.Readers, name) {
+			s.Readers = append(s.Readers, name)
+			slices.Sort(s.Readers)
+		}
+	}
 }
 
 // connectEdges asks each edge's connector for its resources and its

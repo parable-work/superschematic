@@ -7,11 +7,13 @@ import "github.com/parable-work/superschematic/registry"
 const (
 	TypeAccount             = "gcp:serviceaccount/account:Account"
 	TypeProjectIAMMember    = "gcp:projects/iAMMember:IAMMember"
+	TypeProjectCustomRole   = "gcp:projects/iAMCustomRole:IAMCustomRole"
 	TypeService             = "gcp:cloudrunv2/service:Service"
 	TypeServiceIAMMember    = "gcp:cloudrunv2/serviceIamMember:ServiceIamMember"
 	TypeJob                 = "gcp:cloudrunv2/job:Job"
 	TypeJobIAMMember        = "gcp:cloudrunv2/jobIamMember:JobIamMember"
 	TypeWorkerPool          = "gcp:cloudrunv2/workerPool:WorkerPool"
+	TypeWorkerPoolIAMMember = "gcp:cloudrunv2/workerPoolIamMember:WorkerPoolIamMember"
 	TypeSchedulerJob        = "gcp:cloudscheduler/job:Job"
 	TypeSecret              = "gcp:secretmanager/secret:Secret"
 	TypeSecretIAMMember     = "gcp:secretmanager/secretIamMember:SecretIamMember"
@@ -71,7 +73,8 @@ const (
 // read (section 7.5), and its telemetry, which turns each server's, job's
 // and worker's trace export on (telemetry.go, D67, amended): to an OTLP/HTTP
 // endpoint, Cloud Trace's unless it names a collector's, sampling a share
-// of the traces when it says.
+// of the traces when it says, with the collector's headers from a stack
+// secret when it names one (#644).
 const targetValues = `{
   "type": "object",
   "required": ["project", "region"],
@@ -84,7 +87,8 @@ const targetValues = `{
       "type": "object",
       "properties": {
         "endpoint": {"type": "string", "pattern": "^https?://[^/?#\\s,]+(/[^?#\\s,]*)?$"},
-        "sampleRatio": {"type": "number", "minimum": 0, "maximum": 1}
+        "sampleRatio": {"type": "number", "minimum": 0, "maximum": 1},
+        "headersSecret": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*\\.[A-Za-z_][A-Za-z0-9_]*$"}
       },
       "additionalProperties": false
     }

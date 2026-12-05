@@ -273,6 +273,9 @@ func TestTheCallersFieldsSchemaIsWhatTheReadersRead(t *testing.T) {
 			Callers: []ir.ServiceAuthCaller{{Subject: "orders", Deployable: "orders", Serves: []string{"shop-orders"}}, {Subject: "jobs", Deployable: "jobs", Serves: []string{"shop-orders", "shop-jobs"}}},
 		},
 		{Issuer: "https://accounts.google.com", Audience: "shop-api", Algorithms: []string{ir.AlgorithmRS256}, JWKSURL: "https://www.googleapis.com/oauth2/v3/certs", Callers: []ir.ServiceAuthCaller{{Subject: "a@b", Deployable: "billing", Serves: []string{"billing"}}}},
+		{Issuer: "https://kubernetes.default.svc.cluster.local", Audience: "http://shop-api.shop.svc.cluster.local", Algorithms: []string{ir.AlgorithmRS256}, JWKSURL: "https://kubernetes.default.svc/openid/v1/jwks",
+			JWKSBearerTokenFile: "/var/run/secrets/kubernetes.io/serviceaccount/token", JWKSCAFile: "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+			Callers: []ir.ServiceAuthCaller{{Subject: "system:serviceaccount:shop:orders", Deployable: "orders", Serves: []string{"shop-orders"}}}},
 	}}
 	for i := range 11 {
 		full.Issuers[1].Callers = append(full.Issuers[1].Callers, ir.ServiceAuthCaller{Subject: fmt.Sprintf("s%d", i), Deployable: "d", Serves: []string{"x"}})
@@ -289,13 +292,13 @@ func TestTheCallersFieldsSchemaIsWhatTheReadersRead(t *testing.T) {
 		t.Errorf("values-schema.json refuses what ir.DerivedVariables writes:\n%s", strings.Join(problems, "\n"))
 	}
 	for name, value := range map[string]string{
-		field + "_ISSUERS_0_JWKS_BEARER_TOKEN_FILE": "/token",
-		field + "_ISSUERS_01_ISSUER":                "orders",
-		field + "_ISSUER":                           "orders",
-		field + "_ISSUERS_0_ALGORITHMS":             "HS256",
-		field + "_ISSUERS":                          "many",
-		field + "_ISSUERS_0_CALLERS_0_SERVES":       "a,,b",
-		field + "_ISSUERS_0_AUDIENCE":               "",
+		field + "_ISSUERS_0_JWKS_TOKEN":       "/token",
+		field + "_ISSUERS_01_ISSUER":          "orders",
+		field + "_ISSUER":                     "orders",
+		field + "_ISSUERS_0_ALGORITHMS":       "HS256",
+		field + "_ISSUERS":                    "many",
+		field + "_ISSUERS_0_CALLERS_0_SERVES": "a,,b",
+		field + "_ISSUERS_0_AUDIENCE":         "",
 	} {
 		if problems := checkValues(t, schema, map[string]string{name: value}); len(problems) == 0 {
 			t.Errorf("values-schema.json takes %s=%q, which the readers refuse", name, value)

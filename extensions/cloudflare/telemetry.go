@@ -20,15 +20,31 @@ import (
 //     that start in the Worker. Cloudflare has no OTLP endpoint of its own
 //     for traces a Worker sends, so the endpoint is required;
 //   - a server's or a job's settings take `telemetry: false`, which turns
-//     its export off in an environment that turns it on, or `true`.
+//     its export off in an environment that turns it on, or `true`;
+//   - the environment's `telemetry` takes `headersSecret` too, a stack
+//     secret, `<Type>.<FIELD>` as a `Secret<T>` field's identity is
+//     (section 4.2), whose value is the headers the collector takes, in
+//     OTEL_EXPORTER_OTLP_HEADERS' form (`key=value,...`), such as its
+//     token (#644).
 //
 // A Worker that exports gets plain_text bindings: OTEL_EXPORTER_OTLP_ENDPOINT,
 // OTEL_SERVICE_NAME, its deployable's name, as the entrypoint's default is,
 // and OTEL_RESOURCE_ATTRIBUTES: the environment (a preview member's name
 // with its parameters), the provider, the account, and the bundle's digest
 // as service.version, which the deploy pins; with a sample ratio,
-// OTEL_TRACES_SAMPLER and its argument too. A collector that needs a
-// header, from a secret, waits for a secret binding of its own, as on gcp.
+// OTEL_TRACES_SAMPLER and its argument too. With a headers secret it gets
+// OTEL_EXPORTER_OTLP_HEADERS as a secrets_store_secret binding, which
+// names the secret of the environment in its Secrets Store (SecretName) as
+// a `Secret<T>` field's binding does, so the value lives in the store
+// alone, never in the graph, the program or a binding's text. The
+// deployable reads the secret (registry.Lowered.Secrets, telemetrySecrets),
+// so `stack secrets set` asks for it and the deploy needs its value before
+// the rollout, as it does a field's. The runtime's ./workers-telemetry
+// awaits a headers variable that is a Secrets Store binding at the first
+// flush, once per isolate, since a Worker runs no I/O at module scope; a
+// Cloudflare Container's proxy awaits it with the rest of the container's
+// variables (CONTAINER_ENV_KEYS, which list the OTEL_ bindings), for the
+// Go or Rust process, which reads it as OpenTelemetry's own.
 //
 // Every Worker version of a server or a job names WorkersCompatibilityFlags:
 // the runtime carries a span's context through AsyncLocalStorage, which
@@ -63,16 +79,25 @@ const telemetryValues = `{
       "required": ["endpoint"],
       "properties": {
         "endpoint": {"type": "string", "pattern": "^(https://[^/?#@\\s,]+|http://(localhost|127\\.0\\.0\\.1|\\[::1\\])(:[0-9]+)?)(/[^?#\\s,]*)?$"},
-        "sampleRatio": {"type": "number", "minimum": 0, "maximum": 1}
+        "sampleRatio": {"type": "number", "minimum": 0, "maximum": 1},
+        "headersSecret": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*\\.[A-Za-z_][A-Za-z0-9_]*$"}
       },
       "additionalProperties": false
     }`
+
+// headersVariable is the binding a collector's headers reach the runtime
+// in, from the environment's headers secret.
+const headersVariable = "OTEL_EXPORTER_OTLP_HEADERS"
 
 // telemetrySettings is how a Worker exports its traces, when it does.
 type telemetrySettings struct {
 	endpoint    string
 	sampleRatio float64
 	sampled     bool
+
+	// headersSecret is the ID of the stack secret whose value is the
+	// collector's headers, or empty for none.
+	headersSecret string
 }
 
 // telemetryOf returns how deployable d of env exports its traces, or nil
@@ -95,20 +120,51 @@ func telemetryOf(env registry.StackEnvironment, d ir.ResolvedDeployable) (*telem
 	if ratio, ok := envTelemetry["sampleRatio"].(float64); ok {
 		t.sampleRatio, t.sampled = ratio, true
 	}
+	t.headersSecret, _ = envTelemetry["headersSecret"].(string)
 	return t, nil
 }
 
-// addTelemetry adds to version the bindings of t, the trace export of
+// telemetrySecrets returns the stack secrets deployable d of env reads for
+// its trace export, its headers secret, which a platform's Lowered names.
+// telemetryOf's error is the version's to report.
+func telemetrySecrets(env registry.StackEnvironment, d ir.ResolvedDeployable) []string {
+	if t, err := telemetryOf(env, d); err == nil && t != nil && t.headersSecret != "" {
+		return []string{t.headersSecret}
+	}
+	return nil
+}
+
+// addTelemetry adds to version the bindings of the trace export of
 // deployable d, when it exports, and refuses a binding of d's config that
 // names one of them.
 func addTelemetry(env registry.StackEnvironment, v accountValues, d ir.ResolvedDeployable, version map[string]any) error {
-	t, err := telemetryOf(env, d)
-	if err != nil || t == nil {
+	bindings, err := telemetryBindings(env, v, d)
+	if err != nil {
 		return err
 	}
+	for _, b := range bindings {
+		if err := addBinding(version, b); err != nil {
+			return fmt.Errorf("%s %s: %w", d.Kind, d.Name, err)
+		}
+	}
+	return nil
+}
+
+// telemetryBindings returns the bindings of the trace export of deployable
+// d, none when it does not export, and refuses a binding of d's config
+// that names one of them.
+func telemetryBindings(env registry.StackEnvironment, v accountValues, d ir.ResolvedDeployable) ([]map[string]any, error) {
+	t, err := telemetryOf(env, d)
+	if err != nil || t == nil {
+		return nil, err
+	}
+	names := telemetryVariables
+	if t.headersSecret != "" {
+		names = append(slices.Clone(names), headersVariable)
+	}
 	for _, b := range d.Bindings {
-		if slices.Contains(telemetryVariables, b.Field) {
-			return fmt.Errorf("binding %s: the target sets %s itself, since the environment's telemetry turns export on (D67, D64 amended)", b.Field, b.Field)
+		if slices.Contains(names, b.Field) {
+			return nil, fmt.Errorf("binding %s: the target sets %s itself, since the environment's telemetry turns export on (D67, D64 amended)", b.Field, b.Field)
 		}
 	}
 	// The bundle's digest as a part of its own, which the deploy pins.
@@ -126,10 +182,16 @@ func addTelemetry(env registry.StackEnvironment, v accountValues, d ir.ResolvedD
 			map[string]any{"type": bindingPlainText, "name": "OTEL_TRACES_SAMPLER_ARG", "text": fmt.Sprint(t.sampleRatio)},
 		)
 	}
-	for _, b := range bindings {
-		if err := addBinding(version, b); err != nil {
-			return fmt.Errorf("%s %s: %w", d.Kind, d.Name, err)
+	if t.headersSecret != "" {
+		if v.secretsStoreID == "" {
+			return nil, fmt.Errorf("%s %s reads its telemetry's headers secret %s from the account's Secrets Store, and environment %s records no secretsStoreId; run stack bootstrap %s, which finds or creates the store and records its id beside accountId", d.Kind, d.Name, t.headersSecret, env.Name, env.Name)
 		}
+		bindings = append(bindings, map[string]any{
+			"type":       bindingSecretsStore,
+			"name":       headersVariable,
+			"storeId":    v.secretsStoreID,
+			"secretName": SecretName(env.Stack, env.Name, t.headersSecret),
+		})
 	}
-	return nil
+	return bindings, nil
 }

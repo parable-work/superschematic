@@ -358,9 +358,9 @@ export const accountTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM account WHERE id = $1",
     deleteMany: "DELETE FROM account%s",
+    version: "SELECT _version FROM account WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM account WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM account WHERE id = $1",
   },
   hasVersion: true,
   uniqueKeys: {

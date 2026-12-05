@@ -1,0 +1,259 @@
+{
+  "tools": [
+    {
+      "name": "ticket-comments.comments.deleteMessage",
+      "description": "Deletes a message, a composing one included, which drops its draft: its author may, or a caller holding moderatePermission. The message keeps its id, its place, its author and its thread's replies, and loses its body, blocks, mentions, reactions, pin and the text its edits kept.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "message": {"description":"The id of the message.","maximum":9007199254740991,"minimum":1,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["id", "message"]
+      }
+    },
+    {
+      "name": "ticket-comments.comments.edit",
+      "description": "Replaces a posted or interrupted message's body, blocks or mentions, keeping what it held before for listEdits; an edit by its author posts an interrupted message. Its author may, within the config's editWindowMs of its postedAt when it sets one; a caller holding moderatePermission may edit any message, at any time. A ref block not on the message before must name an instance the caller may read, and an attachment not on it before must be one the config's attachments allow; a code block equal to the one at its place before keeps its moves. Acting for the author is not being it: only the author's own subject, or moderatePermission, may edit.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "blocks": {"description":"The blocks, in place of the message's; it keeps them when absent.","items":{"description":"Any valid JSON value: object, array, primitive, or null","type":["object","array","string","number","boolean"],"x-superschematic-scalar":"Generic.JSON"},"type":["array","null"]},
+          "body": {"description":"The text, Markdown, at most the config's maxBodyLength code points.","maxLength":40000,"minLength":1,"pattern":"\\S","type":["string","null"]},
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "mentions": {"description":"The mentions, in place of the message's; it keeps them when absent.","items":{"description":"A string value","type":"string"},"type":["array","null"]},
+          "message": {"description":"The id of the message.","maximum":9007199254740991,"minimum":1,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["id", "message"]
+      }
+    },
+    {
+      "name": "ticket-comments.comments.follow",
+      "description": "Follows a thread, so each reply that comes to stand in it records a delivery for the caller and the inbox lists it, or with on false stops. A caller follows each thread it posts in and each it is mentioned in without asking, again after it stopped. Following counts the thread's replies from the latest message of the conversation. Only the caller reads it back, so it appends no event, and a caller who may read the instance may call it.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "on": {"description":"true to follow, false to stop.","type":"boolean"},
+          "thread": {"description":"The id of the thread's top-level message.","maximum":9007199254740991,"minimum":1,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["id", "on", "thread"]
+      }
+    },
+    {
+      "name": "ticket-comments.comments.getMessage",
+      "description": "Reads one message of the conversation, a deleted one included; a composing one's body is its draft so far, from which a reader follows the draft signals.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "message": {"description":"The id of the message.","maximum":9007199254740991,"minimum":1,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["id", "message"]
+      }
+    },
+    {
+      "name": "ticket-comments.comments.listEdits",
+      "description": "Lists what a message held before each of its edits, oldest first, one page at a time.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {"description":"The next of the previous page.","type":["string","null"]},
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "limit": {"description":"At most this many edits; 50 when absent.","maximum":500,"minimum":1,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
+          "message": {"description":"The id of the message.","maximum":9007199254740991,"minimum":1,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["id", "message"]
+      }
+    },
+    {
+      "name": "ticket-comments.comments.listMessages",
+      "description": "Lists a page of the conversation's top-level messages, or with thread a page of that thread's replies, composing and deleted ones included, a composing one with its draft so far as its body, in ascending id order: the latest page when no anchor is given, the page before or after a message id, or the page around a message of the listing. Each page says where the next older and newer ones start.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "after": {"description":"The page is the earliest messages with a higher id.","maximum":9007199254740991,"minimum":1,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
+          "around": {"description":"A message of the listing: the page holds it and the messages either side of it. At most one of around, before and after.","maximum":9007199254740991,"minimum":1,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
+          "before": {"description":"The page is the latest messages with a lower id.","maximum":9007199254740991,"minimum":1,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "limit": {"description":"At most this many messages; 50 when absent.","maximum":100,"minimum":1,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
+          "thread": {"description":"The id of a top-level message: the page is its thread's replies, and the result carries the message as root.","maximum":9007199254740991,"minimum":1,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["id"]
+      }
+    },
+    {
+      "name": "ticket-comments.comments.listPinned",
+      "description": "Lists the conversation's pinned messages, top-level and replies, in ascending id order, one page at a time. Only a posted or interrupted message is pinned: a deleted one loses its pin, and a composing one cannot take one.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {"description":"The next of the previous page.","type":["string","null"]},
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "limit": {"description":"At most this many messages; 50 when absent.","maximum":100,"minimum":1,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["id"]
+      }
+    },
+    {
+      "name": "ticket-comments.comments.listReactions",
+      "description": "Lists who reacted to a message with an emoji, in the order they reacted, one page at a time.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {"description":"The next of the previous page.","type":["string","null"]},
+          "emoji": {"description":"The reaction: an emoji's name or the character itself, at most 32 code points.","maxLength":32,"minLength":1,"pattern":"^\\S+$","type":"string"},
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "limit": {"description":"At most this many reactions; 50 when absent.","maximum":500,"minimum":1,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
+          "message": {"description":"The id of the message.","maximum":9007199254740991,"minimum":1,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["emoji", "id", "message"]
+      }
+    },
+    {
+      "name": "ticket-comments.comments.markRead",
+      "description": "Moves the caller's read marker past the messages it has read: on the conversation's top-level messages, or with thread on that thread's replies. upTo is the greatest message id the caller has shown; every posted or interrupted message of the listing with an id up to it is read, and a streamed reply that comes to stand later is not. The marker never moves back. Only the caller reads it back, so it appends no event, and a caller who may read the instance may call it.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "thread": {"description":"The id of a top-level message: the marker moved is the caller's on its thread's replies, whether the caller follows it or not. The conversation's when absent.","maximum":9007199254740991,"minimum":1,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
+          "upTo": {"description":"The greatest id of the messages read: a bound, which need not name a message.","maximum":9007199254740991,"minimum":1,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["id", "upTo"]
+      }
+    },
+    {
+      "name": "ticket-comments.comments.pin",
+      "description": "Pins a posted or interrupted message, top-level or a reply. Needs pinPermission when the config names one.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "message": {"description":"The id of the message.","maximum":9007199254740991,"minimum":1,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["id", "message"]
+      }
+    },
+    {
+      "name": "ticket-comments.comments.post",
+      "description": "Posts a message as the caller: top-level, or a reply in the thread of a top-level message, which may quote a message of that thread. A composing message has no thread to reply in and cannot be quoted. A ref block's instance must be one the caller may read, each block's kind one the config allows, and an attachment's uri scheme, media type and size ones the config's attachments allow. A caller acting for someone records that subject as the message's for. A retry with the clientId of a message the caller posted or began returns that message and posts nothing.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "blocks": {"description":"Structured parts beside the body, each of a kind the config allows.","items":{"description":"Any valid JSON value: object, array, primitive, or null","type":["object","array","string","number","boolean"],"x-superschematic-scalar":"Generic.JSON"},"type":["array","null"]},
+          "body": {"description":"The text, Markdown, at most the config's maxBodyLength code points.","maxLength":40000,"minLength":1,"pattern":"\\S","type":"string"},
+          "clientId": {"description":"The caller's key for the message, so a retry returns the message it posted.","maxLength":128,"minLength":1,"type":["string","null"]},
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "mentions": {"description":"The subjects the message names for someone to hear of it: a person's, an agent's or a group's (role:\u003cname\u003e), as the client resolved them from what was typed.","items":{"description":"A string value","type":"string"},"type":["array","null"]},
+          "quotes": {"description":"The id of the message of the thread the reply quotes, the top-level one or a reply; needs thread.","maximum":9007199254740991,"minimum":1,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"},
+          "thread": {"description":"The id of the top-level message to reply in; a top-level message when absent.","maximum":9007199254740991,"minimum":1,"type":["integer","null"],"x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["body", "id"]
+      }
+    },
+    {
+      "name": "ticket-comments.comments.purge",
+      "description": "Removes a message, its edits and its reactions from the conversation, and for a top-level message its whole thread; needs moderatePermission. A purged message's id is not reused, and the copies earlier events hold stay until retention prunes them.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "message": {"description":"The id of the message.","maximum":9007199254740991,"minimum":1,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["id", "message"]
+      }
+    },
+    {
+      "name": "ticket-comments.comments.react",
+      "description": "Adds the caller's reaction to a posted or interrupted message. A message holds at most 20 distinct emoji.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "emoji": {"description":"The reaction: an emoji's name or the character itself, at most 32 code points.","maxLength":32,"minLength":1,"pattern":"^\\S+$","type":"string"},
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "message": {"description":"The id of the message.","maximum":9007199254740991,"minimum":1,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["emoji", "id", "message"]
+      }
+    },
+    {
+      "name": "ticket-comments.comments.reopen",
+      "description": "Reopens a resolved thread: its top-level message's author may, or a caller holding resolvePermission.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "thread": {"description":"The id of the thread's top-level message.","maximum":9007199254740991,"minimum":1,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["id", "thread"]
+      }
+    },
+    {
+      "name": "ticket-comments.comments.resolve",
+      "description": "Resolves the thread of a posted or interrupted top-level message: its author may, or a caller holding resolvePermission. Replies may still be posted in it.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "thread": {"description":"The id of the thread's top-level message.","maximum":9007199254740991,"minimum":1,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["id", "thread"]
+      }
+    },
+    {
+      "name": "ticket-comments.comments.unpin",
+      "description": "Unpins a pinned message. Needs pinPermission when the config names one.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "message": {"description":"The id of the message.","maximum":9007199254740991,"minimum":1,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["id", "message"]
+      }
+    },
+    {
+      "name": "ticket-comments.comments.unreact",
+      "description": "Removes the caller's reaction from a posted or interrupted message.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "emoji": {"description":"The reaction: an emoji's name or the character itself, at most 32 code points.","maxLength":32,"minLength":1,"pattern":"^\\S+$","type":"string"},
+          "id": {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "message": {"description":"The id of the message.","maximum":9007199254740991,"minimum":1,"type":"integer","x-superschematic-scalar":"Generic.Int64"}
+        },
+        "required": ["emoji", "id", "message"]
+      }
+    },
+    {
+      "name": "ticket-comments.comments.view",
+      "description": "Reads the caller's per-reader comments view on Ticket.",
+      "input_schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"The key of the Ticket row to read the caller's view of.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+        },
+        "required": ["id"]
+      }
+    }
+  ]
+}

@@ -66,6 +66,23 @@ const JWKS_MIN_INTERVAL_SECONDS: u64 = 60;
 #[async_trait]
 pub trait KeyFetcher: Send + Sync + 'static {
     async fn fetch(&self, url: &str, bearer: Option<&str>) -> Result<Vec<u8>, String>;
+
+    /// Fetches as [`KeyFetcher::fetch`] does, trusting `ca`, the PEM of an
+    /// issuer's `jwksCaFile` (a Kubernetes cluster's CA), for the URL's TLS
+    /// in place of the system's roots. The default refuses, so a fetcher
+    /// that cannot trust a CA never falls back to the system's roots; the
+    /// `http-client` feature's `HttpFetcher` implements it.
+    async fn fetch_trusting(
+        &self,
+        url: &str,
+        bearer: Option<&str>,
+        ca: &[u8],
+    ) -> Result<Vec<u8>, String> {
+        let _ = (bearer, ca);
+        Err(format!(
+            "GET {url}: this key fetcher cannot trust the issuer's jwksCaFile"
+        ))
+    }
 }
 
 pub(crate) type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
@@ -113,6 +130,7 @@ enum Keys {
     Jwks {
         url: String,
         bearer_token_file: Option<String>,
+        ca_file: Option<String>,
     },
 }
 
@@ -229,14 +247,15 @@ impl JwtServiceAuthenticator {
     }
 
     async fn key(&self, issuer: &Issuer, kid: &str, now: u64) -> Result<Arc<PublicKey>, ApiError> {
-        let (url, bearer_token_file) = match &issuer.keys {
+        let (url, bearer_token_file, ca_file) = match &issuer.keys {
             Keys::Static(keys) => {
                 return keys.get(kid).cloned().ok_or_else(|| invalid("unknown kid"))
             }
             Keys::Jwks {
                 url,
                 bearer_token_file,
-            } => (url, bearer_token_file),
+                ca_file,
+            } => (url, bearer_token_file, ca_file),
         };
         let Some(cache) = self.jwks.get(url) else {
             return Err(unavailable());
@@ -262,7 +281,10 @@ impl JwtServiceAuthenticator {
                 .is_none_or(|at| now.saturating_sub(at) >= JWKS_MIN_INTERVAL_SECONDS);
             if (!held || stale) && may_fetch {
                 cache.attempted_at = Some(now);
-                match self.fetch_jwks(url, bearer_token_file.as_deref()).await {
+                match self
+                    .fetch_jwks(url, bearer_token_file.as_deref(), ca_file.as_deref())
+                    .await
+                {
                     Ok(keys) => {
                         cache.keys = Some(keys);
                         cache.fetched_at = now;
@@ -305,7 +327,10 @@ impl JwtServiceAuthenticator {
                 }
             };
             if should_fetch {
-                match self.fetch_jwks(url, bearer_token_file.as_deref()).await {
+                match self
+                    .fetch_jwks(url, bearer_token_file.as_deref(), ca_file.as_deref())
+                    .await
+                {
                     Ok(keys) => {
                         let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
                         cache.keys = Some(keys);
@@ -328,6 +353,7 @@ impl JwtServiceAuthenticator {
         &self,
         url: &str,
         bearer_token_file: Option<&str>,
+        ca_file: Option<&str>,
     ) -> Result<HashMap<String, Arc<PublicKey>>, String> {
         let bearer = match bearer_token_file {
             Some(path) => Some(
@@ -338,7 +364,17 @@ impl JwtServiceAuthenticator {
             ),
             None => None,
         };
-        let body = self.fetcher.fetch(url, bearer.as_deref()).await?;
+        // The CA is read again at each fetch, so a CA the cluster rotates
+        // is trusted at the next one.
+        let body = match ca_file {
+            Some(path) => {
+                let ca = std::fs::read(path).map_err(|err| format!("jwksCaFile {path}: {err}"))?;
+                self.fetcher
+                    .fetch_trusting(url, bearer.as_deref(), &ca)
+                    .await?
+            }
+            None => self.fetcher.fetch(url, bearer.as_deref()).await?,
+        };
         let jwks: Value = serde_json::from_slice(&body).map_err(|err| err.to_string())?;
         let keys = jwks
             .get("keys")
@@ -383,14 +419,19 @@ impl Issuer {
             (Some(url), None) if !url.is_empty() => Keys::Jwks {
                 url,
                 bearer_token_file: entry.jwks_bearer_token_file.filter(|f| !f.is_empty()),
+                ca_file: entry.jwks_ca_file.filter(|f| !f.is_empty()),
             },
-            (None, Some(keys)) if !keys.is_empty() && entry.jwks_bearer_token_file.is_none() => {
+            (None, Some(keys))
+                if !keys.is_empty()
+                    && entry.jwks_bearer_token_file.is_none()
+                    && entry.jwks_ca_file.is_none() =>
+            {
                 Keys::Static(static_keys(name, &keys)?)
             }
             _ => {
                 return Err(format!(
                     "service auth: issuer {name:?} needs a jwksUrl or keys, not both, and \
-                     jwksBearerTokenFile only with jwksUrl"
+                     jwksBearerTokenFile and jwksCaFile only with jwksUrl"
                 ))
             }
         };
@@ -1217,6 +1258,29 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A fetcher that cannot trust an issuer's CA file refuses the fetch,
+    /// never falling back to the system's roots: the credential is 503,
+    /// as is one whose CA file cannot be read.
+    #[tokio::test]
+    async fn a_fetcher_that_cannot_trust_the_ca_file_fetches_nothing() {
+        let dir = std::env::temp_dir().join(format!("sa-jwks-ca-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ca.crt");
+        std::fs::write(&file, "CLUSTER CA").unwrap();
+        for ca in [file.clone(), dir.join("missing")] {
+            let fixture = Fixture::new();
+            let mut config = fixture.config();
+            config.issuers[0].jwks_ca_file = Some(ca.display().to_string());
+            let authenticator = fixture.authenticator(config);
+            let err = verify(&authenticator, &fixture.rsa_token(&fixture.claims()))
+                .await
+                .unwrap_err();
+            assert_eq!(err.0, StatusCode::SERVICE_UNAVAILABLE, "{ca:?}");
+            assert!(fixture.fetcher.fetches.lock().unwrap().is_empty());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_config_that_cannot_be_checked_is_refused() {
         let fixture = Fixture::new();
@@ -1234,6 +1298,10 @@ mod tests {
             c.issuers[1].jwks_bearer_token_file = Some("/token".to_string());
         };
         assert!(refused(&file_with_keys).is_some());
+        let ca_with_keys = |c: &mut ServiceAuthConfig| {
+            c.issuers[1].jwks_ca_file = Some("/ca.crt".to_string());
+        };
+        assert!(refused(&ca_with_keys).is_some());
         let no_kid = |c: &mut ServiceAuthConfig| {
             c.issuers[1].keys.as_mut().unwrap()[0].remove("kid");
         };

@@ -81,12 +81,12 @@ func (o *APIOutput) TakesDatabase() bool {
 }
 
 // TablesWrite reports whether a table operation of the view creates, updates,
-// or mutates a list column of a row: tables.go then reads the database's
-// refusal of one.
+// upserts, or mutates a list column of a row: tables.go then reads the
+// database's refusal of one.
 func (o *APIOutput) TablesWrite() bool {
 	return slices.ContainsFunc(o.TableEndpoints, func(ep EndpointInfo) bool {
 		kind := ep.TableOperation().Kind
-		return kind == ir.TableOperationCreate || kind == ir.TableOperationUpdate || kind == ir.TableOperationAdd || kind == ir.TableOperationRemove
+		return kind == ir.TableOperationCreate || kind == ir.TableOperationUpdate || kind == ir.TableOperationUpsert || kind == ir.TableOperationAdd || kind == ir.TableOperationRemove
 	})
 }
 
@@ -163,6 +163,7 @@ type TablesInfo struct {
 
 	// What tables.go imports and declares beside them.
 	UsesJSON            bool
+	UsesConvert         bool
 	UsesTime            bool
 	UsesPaging          bool
 	UsesContains        bool
@@ -253,11 +254,16 @@ type TableHandler struct {
 }
 
 // goMember is how the generated Go types hold one value of a type or of a
-// row: a pointer or a value, and for an enum the enum's name, whose Go type
-// is a string type of the package that declares it.
+// row: a pointer or a value, for an enum the enum's name (whose Go type is a
+// string type of the package that declares it), and for slices, maps, JSON
+// values, or embedded structs (#679) whether it is nilable, its Go value type
+// in its package, and a canonical type key to detect cross-package differences.
 type goMember struct {
-	pointer bool
-	enum    string
+	pointer   bool
+	enum      string
+	nilable   bool
+	valueType string
+	canonical string
 }
 
 // tableBuilder models the handlers of one API's table operations.
@@ -268,9 +274,11 @@ type tableBuilder struct {
 	dbName string
 	// dbTypes maps the database's own types, and alias is the name
 	// tables.go imports its Go types module under.
-	dbTypes *typeMapper
-	alias   string
-	tables  map[string]*sqlutil.TableModel
+	dbTypes         *typeMapper
+	alias           string
+	tables          map[string]*sqlutil.TableModel
+	projections     map[string]*sqlutil.TableModel
+	nestedByPointer map[string]map[string]bool
 
 	info  *TablesInfo
 	views map[string]bool
@@ -395,17 +403,22 @@ func planTables(output *APIOutput, strict bool) (*tablePlan, error) {
 	if err != nil {
 		return nil, fmt.Errorf("apigen: reading the tables of %s, the database of %s: %w", dbName, output.SchemaName, err)
 	}
+	projModels, err := sqlutil.ViewsOf(db, nil)
+	if err != nil {
+		return nil, fmt.Errorf("apigen: reading the projections of %s, the database of %s: %w", dbName, output.SchemaName, err)
+	}
 	b := &tableBuilder{
-		output:  output,
-		source:  source,
-		db:      db,
-		dbName:  dbName,
-		dbTypes: newTypeMapper(db, nil, codegen.GoOptionalShapes{KeepZero: output.Naming.Go.KeepsOptionalZero()}),
-		alias:   output.Deps.DatabaseTypesAlias,
-		tables:  make(map[string]*sqlutil.TableModel, len(models)),
-		info:    &TablesInfo{Database: dbName, Rules: output.Deps.Rules, CallerUUIDType: callerUUIDSymbol(db)},
-		views:   map[string]bool{},
-		rows:    map[string]bool{},
+		output:      output,
+		source:      source,
+		db:          db,
+		dbName:      dbName,
+		dbTypes:     newTypeMapper(db, nil, codegen.GoOptionalShapes{KeepZero: output.Naming.Go.KeepsOptionalZero()}),
+		alias:       output.Deps.DatabaseTypesAlias,
+		tables:      make(map[string]*sqlutil.TableModel, len(models)),
+		projections: make(map[string]*sqlutil.TableModel, len(projModels)),
+		info:        &TablesInfo{Database: dbName, Rules: output.Deps.Rules, CallerUUIDType: callerUUIDSymbol(db)},
+		views:       map[string]bool{},
+		rows:        map[string]bool{},
 	}
 	if b.alias == "" {
 		if strict {
@@ -416,16 +429,20 @@ func planTables(output *APIOutput, strict bool) (*tablePlan, error) {
 	for i := range models {
 		b.tables[models[i].Type] = &models[i]
 	}
+	for i := range projModels {
+		b.projections[projModels[i].Type] = &projModels[i]
+	}
+	b.nestedByPointer = computeNestedCycles(models)
 	plan := &tablePlan{byHand: map[*ir.FieldDef]bool{}}
 	for _, endpoint := range candidates {
 		// What an operation left to the implementation added to the
 		// model before it was, a view's function or an import, goes
 		// with it.
-		info, views, rows := *b.info, maps.Clone(b.views), maps.Clone(b.rows)
+		info, views, rows, reveals := *b.info, maps.Clone(b.views), maps.Clone(b.rows), maps.Clone(b.reveals)
 		handler, err := b.handler(endpoint)
 		var left *unservedError
 		if errors.As(err, &left) {
-			*b.info, b.views, b.rows = info, views, rows
+			*b.info, b.views, b.rows, b.reveals = info, views, rows, reveals
 			plan.unserved = append(plan.unserved, UnservedTableOperation{Operation: b.owner(endpoint), Reason: left.reason})
 			plan.byHand[endpoint.Operation] = true
 			continue
@@ -447,12 +464,54 @@ func planTables(output *APIOutput, strict bool) (*tablePlan, error) {
 	return plan, nil
 }
 
-// tableView is a view of a table operation held to its table: the type,
-// and the table's model.
+// tableView is a view of a table operation held to its table or projection:
+// the type, and the table's or projection's model.
 type tableView struct {
-	def   *ir.TypeDef
-	model *sqlutil.TableModel
-	table *ir.TypeDef
+	def        *ir.TypeDef
+	model      *sqlutil.TableModel
+	table      *ir.TypeDef
+	projection bool
+}
+
+// computeNestedCycles mirrors ormgen.markNestedCycles: marks every to-one
+// relation whose target's to-one relations reach back to the owner table,
+// so tables.go knows whether <Rel>Nested on orm.<Type>Fields is a pointer.
+func computeNestedCycles(models []sqlutil.TableModel) map[string]map[string]bool {
+	toOne := make(map[string][]string, len(models))
+	for _, m := range models {
+		for _, rel := range m.ToOne {
+			toOne[m.Type] = append(toOne[m.Type], rel.Target)
+		}
+	}
+	reaches := func(from, to string) bool {
+		seen := map[string]bool{}
+		stack := []string{from}
+		for len(stack) > 0 {
+			name := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if name == to {
+				return true
+			}
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			stack = append(stack, toOne[name]...)
+		}
+		return false
+	}
+	out := make(map[string]map[string]bool, len(models))
+	for _, m := range models {
+		for _, rel := range m.ToOne {
+			if reaches(rel.Target, m.Type) {
+				if out[m.Type] == nil {
+					out[m.Type] = map[string]bool{}
+				}
+				out[m.Type][rel.Field] = true
+			}
+		}
+	}
+	return out
 }
 
 // column finds the column a view's field reads or sets, as the loader
@@ -478,7 +537,7 @@ func member(c *sqlutil.ColumnModel) string {
 }
 
 // viewOf finds a view an operation names among the API's own types and
-// holds it to the operation's table.
+// holds it to the operation's table or projection.
 func (b *tableBuilder) viewOf(owner, what, typeName string, to *ir.TableOperation) (*tableView, error) {
 	def := b.source.schema.Types[typeName]
 	if def == nil {
@@ -487,12 +546,17 @@ func (b *tableBuilder) viewOf(owner, what, typeName string, to *ir.TableOperatio
 	if def == nil || def.Source == nil {
 		return nil, fmt.Errorf("apigen: operation %s: its %s %s is no @source view of %s; the loader holds a @tableOperation's views to its table (D106)", owner, what, typeName, b.dbName)
 	}
-	model := b.tables[to.Type]
 	table := b.db.Types[to.Type]
-	if model == nil || table == nil {
-		return nil, fmt.Errorf("apigen: operation %s: its @tableOperation names %s, which is no table of %s with a repository (D106)", owner, to.Type, b.dbName)
+	var model *sqlutil.TableModel
+	if to.Projection {
+		model = b.projections[to.Type]
+	} else {
+		model = b.tables[to.Type]
 	}
-	return &tableView{def: def, model: model, table: table}, nil
+	if model == nil || table == nil {
+		return nil, fmt.Errorf("apigen: operation %s: its @tableOperation names %s, which is no table or keyed projection of %s with a repository (D106)", owner, to.Type, b.dbName)
+	}
+	return &tableView{def: def, model: model, table: table, projection: to.Projection}, nil
 }
 
 // handler models the function of one table operation.
@@ -509,8 +573,8 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 	if to.Kind == ir.TableOperationMerge {
 		return nil, unserved("it merges one row of %s into another (D147), which the TypeScript server serves and the Go server writes no handler of yet: implement it over MergeInto", to.Type)
 	}
-	if to.Projection {
-		return nil, unserved("its result %s reads the projection %s, and the Go server writes handlers over a table's repository alone so far", endpoint.OutputType, to.Type)
+	if to.Projection && to.Writes() {
+		return nil, fmt.Errorf("apigen: operation %s: its @tableOperation %s writes the projection %s, which is read-only (D90)", owner, to.Kind, to.Type)
 	}
 	if len(to.Starts) > 0 && to.Kind != ir.TableOperationCreate {
 		return nil, fmt.Errorf("apigen: operation %s: its @tableOperation names start states on a %s; the loader fills them on a create alone (D109)", owner, to.Kind)
@@ -522,7 +586,7 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 	if err != nil {
 		return nil, err
 	}
-	asView, err := b.view(owner, result)
+	asView, err := b.view(owner, result, to.Include)
 	if err != nil {
 		return nil, err
 	}
@@ -541,11 +605,16 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 		Rows:     rows,
 	}
 	repo := "tx.Get" + to.Type + "Repository()"
+	if to.Projection {
+		repo = "orm." + to.Type + "In(tx)"
+	}
 
 	// The path: the key and the parents, each a condition on the row.
 	var params []string
 	var conditions []string
 	keyed := false
+	var keyParam Param
+	var keyCond string
 	isListMutation := to.Kind == ir.TableOperationAdd || to.Kind == ir.TableOperationRemove
 	memberParam := ""
 	memberParamIsUUID := false
@@ -562,10 +631,11 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 		params = append(params, param.GoName+" "+param.GoType)
 		switch column, isParent := parents[param.Name]; {
 		case isParent:
-			if column.Filter != sqlutil.FilterUUID || !param.IsUUID {
-				return nil, unserved("path parameter %s holds the row to %s by a key that is no UUID, which the Go repositories keep no filter for", param.Name, column.Field)
+			condition, err := b.keyCondition(column, param)
+			if err != nil {
+				return nil, err
 			}
-			conditions = append(conditions, codegen.ToPascalCase(column.Field)+"ID: &orm.UUIDFilter{Eq: &"+param.GoName+"}")
+			conditions = append(conditions, condition)
 		case param.Name == to.Key && to.Key != "":
 			column := result.model.KeyColumn()
 			if column == nil || column.Field != to.Key {
@@ -577,6 +647,8 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 			}
 			conditions = append(conditions, condition)
 			keyed = true
+			keyParam = param
+			keyCond = condition
 		case isListMutation && to.Of == "" && param.Name == ir.TableOperationMemberParam:
 			memberParam = param.GoName
 			memberParamIsUUID = param.IsUUID
@@ -591,17 +663,24 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 	if len(parents) != len(to.Parents) || len(conditions) != expectedConditions {
 		return nil, fmt.Errorf("apigen: operation %s: its @tableOperation's parents are not its path's parameters (D106)", owner)
 	}
-	needsKey := to.Kind == ir.TableOperationRead || to.Kind == ir.TableOperationUpdate || to.Kind == ir.TableOperationDelete || isListMutation
+	needsKey := to.Kind == ir.TableOperationRead || to.Kind == ir.TableOperationUpdate || to.Kind == ir.TableOperationUpsert || to.Kind == ir.TableOperationDelete || isListMutation
 	if needsKey != keyed {
 		return nil, fmt.Errorf("apigen: operation %s: a %s of %s %s; the loader fills a @tableOperation's key (D106)", owner, to.Kind, to.Type, map[bool]string{true: "names its row by the table's key, and its path holds none", false: "takes no key, and its path holds one"}[needsKey])
 	}
 	where := "&orm." + to.Type + "Filter{" + strings.Join(conditions, ", ") + "}"
-	find := []string{
-		"row, err := repo.FindOne(ctx, " + where + ", nil)",
+	findOpts := "nil"
+	var findFieldsSetup []string
+	if len(to.Include) > 0 && !to.Projection {
+		findFieldsSetup = b.fieldsLines(to.Type, to.Include, "findFields")
+		findOpts = "&orm." + to.Type + "FindOptions{Fields: findFields}"
+	}
+	find := append([]string{}, findFieldsSetup...)
+	find = append(find,
+		"row, err := repo.FindOne(ctx, "+where+", "+findOpts+")",
 		"if err != nil {",
 		"return err",
 		"}",
-	}
+	)
 	// A row rule (D108) holds beside the key and the parents: a row that
 	// names another caller is the 404 of one that is not there.
 	reach, err := b.reach(owner, result, to, []string{"return orm.ErrNotFound"})
@@ -609,8 +688,11 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 		return nil, err
 	}
 	if len(reach) > 0 {
-		find = append(append([]string{"where := " + where}, reach...),
-			"row, err := repo.FindOne(ctx, where, nil)",
+		find = append([]string{}, findFieldsSetup...)
+		find = append(find, "where := "+where)
+		find = append(find, reach...)
+		find = append(find,
+			"row, err := repo.FindOne(ctx, where, "+findOpts+")",
 			"if err != nil {",
 			"return err",
 			"}")
@@ -648,7 +730,7 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 			return nil, err
 		}
 
-	case ir.TableOperationCreate, ir.TableOperationUpdate:
+	case ir.TableOperationCreate, ir.TableOperationUpdate, ir.TableOperationUpsert:
 		if !endpoint.HasInput || endpoint.InputType == "" || endpoint.HasFileUpload || len(endpoint.ScalarArgs) > 0 || len(endpoint.QueryParams) > 0 || endpoint.Filter != nil || endpoint.Page != nil {
 			return nil, fmt.Errorf("apigen: operation %s: a %s takes one body, a @source view of %s, beside its path's parameters; the loader holds a @tableOperation to it (D106)", owner, to.Kind, to.Type)
 		}
@@ -659,13 +741,18 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 		params = append(params, "input *types."+endpoint.InputType, "raw json.RawMessage")
 		b.info.UsesJSON = true
 		h.Body = append(h.Body, "repo := "+repo)
-		if to.Kind == ir.TableOperationCreate {
+		switch to.Kind {
+		case ir.TableOperationCreate:
 			if err := b.create(owner, h, body, parents, endpoint, asView, to); err != nil {
 				return nil, err
 			}
-		} else {
+		case ir.TableOperationUpdate:
 			h.Body = append(h.Body, find...)
-			if err := b.update(owner, h, body, rowKey, asView); err != nil {
+			if err := b.update(owner, h, body, rowKey, asView, to); err != nil {
+				return nil, err
+			}
+		case ir.TableOperationUpsert:
+			if err := b.upsert(owner, h, result, body, parents, endpoint, keyParam, keyCond, asView, to); err != nil {
 				return nil, err
 			}
 		}
@@ -725,6 +812,13 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 			"if err != nil {",
 			"return err",
 			"}")
+		if len(to.Include) > 0 {
+			h.Body = append(h.Body, b.fieldsLines(to.Type, to.Include, "readFields")...)
+			h.Body = append(h.Body,
+				"if updated, err = repo.GetOne(ctx, "+rowKey+", &orm."+to.Type+"GetOptions{Fields: readFields}); err != nil {",
+				"return err",
+				"}")
+		}
 		h.Body = append(h.Body, b.viewLines(asView, "updated", "view", true)...)
 		h.Body = append(h.Body, "result = &view", "return nil")
 	}
@@ -845,10 +939,11 @@ func (b *tableBuilder) reach(owner string, result *tableView, to *ir.TableOperat
 			}
 			uuidBranches = append(uuidBranches, "{"+member+": &orm.UUIDFilter{Eq: &caller}}")
 		case sqlutil.FilterString:
+			member := codegen.ToPascalCase(column.Field)
 			if column.Relation != "" {
-				return nil, unserved("its row rule names %s, a to-one relation whose key holds text, which the Go repositories keep no filter for (D108)", name)
+				member += "ID"
 			}
-			subjectBranches = append(subjectBranches, "{"+codegen.ToPascalCase(column.Field)+": &orm.StringFilter{Eq: &subject}}")
+			subjectBranches = append(subjectBranches, "{"+member+": &orm.StringFilter{Eq: &subject}}")
 		default:
 			return nil, unserved("its row rule names %s, which the Go repositories keep no subject filter for (D108)", name)
 		}
@@ -951,10 +1046,11 @@ func (b *tableBuilder) rulePath(owner, table, path string) (string, bool, error)
 		}
 		return "{" + strings.Join(opens, "") + member + ": &orm.UUIDFilter{Eq: &caller}" + strings.Repeat("}", len(opens)) + "}", true, nil
 	case sqlutil.FilterString:
+		member := codegen.ToPascalCase(column.Field)
 		if column.Relation != "" {
-			return "", false, unserved("its row rule's path %s ends at %s, a to-one relation whose key holds text, which the Go repositories keep no filter for (D108)", path, last)
+			member += "ID"
 		}
-		return "{" + strings.Join(opens, "") + codegen.ToPascalCase(column.Field) + ": &orm.StringFilter{Eq: &subject}" + strings.Repeat("}", len(opens)) + "}", false, nil
+		return "{" + strings.Join(opens, "") + member + ": &orm.StringFilter{Eq: &subject}" + strings.Repeat("}", len(opens)) + "}", false, nil
 	default:
 		return "", false, unserved("its row rule's path %s ends at %s, which the Go repositories keep no subject filter for (D108)", path, last)
 	}
@@ -979,10 +1075,13 @@ func (b *tableBuilder) noArguments(owner string, endpoint EndpointInfo, kind str
 	return nil
 }
 
-// keyCondition is the filter's member that keeps the row whose key is the
-// path parameter's.
+// keyCondition is the filter's member that keeps the row whose key or parent
+// foreign key is the path parameter's.
 func (b *tableBuilder) keyCondition(column *sqlutil.ColumnModel, param Param) (string, error) {
 	name := codegen.ToPascalCase(column.Field)
+	if column.Relation != "" {
+		name += "ID"
+	}
 	switch {
 	case column.Filter == sqlutil.FilterUUID && param.IsUUID:
 		return name + ": &orm.UUIDFilter{Eq: &" + param.GoName + "}", nil
@@ -991,41 +1090,173 @@ func (b *tableBuilder) keyCondition(column *sqlutil.ColumnModel, param Param) (s
 		return name + ": &orm.StringFilter{Eq: tableText(&" + param.GoName + ")}", nil
 	case column.Filter == sqlutil.FilterInt && param.IsInt:
 		return name + ": &orm.Int64Filter{Eq: &" + param.GoName + "}", nil
+	case column.Filter == sqlutil.FilterFloat && param.IsFloat:
+		return name + ": &orm.FloatFilter{Eq: &" + param.GoName + "}", nil
+	case column.Filter == sqlutil.FilterBool && param.IsBool:
+		return name + ": &orm.BoolFilter{Eq: &" + param.GoName + "}", nil
+	case column.Filter == sqlutil.FilterDate && !param.IsInt && !param.IsFloat && !param.IsBool && !param.IsDateTime && !param.IsUUID:
+		b.info.UsesTexts = true
+		return name + ": &orm.DateFilter{Eq: tableText(&" + param.GoName + ")}", nil
+	case column.Filter == sqlutil.FilterDecimal && !param.IsInt && !param.IsFloat && !param.IsBool && !param.IsDateTime && !param.IsUUID:
+		b.info.UsesTexts = true
+		return name + ": &orm.DecimalFilter{Eq: tableText(&" + param.GoName + ")}", nil
+	case column.Filter == sqlutil.FilterDateTime && param.IsDateTime && param.GoType == "types.TemporalDateTime":
+		b.info.UsesTime = true
+		return name + ": &orm.DateTimeFilter{Eq: tableTime(&" + param.GoName + ")}", nil
 	}
-	return "", unserved("the key %s of its table is neither a UUID, text nor an integer, and the Go server finds a row by no other key so far", column.Field)
+	return "", unserved("the key %s of its table is not a supported filter key type (%s), and the Go server finds a row by no other key so far", column.Field, column.Filter)
+}
+
+// fieldsLines emits statements building an orm.<tableType>Fields variable that
+// selects all own fields plus every nested relation in includes recursively.
+func (b *tableBuilder) fieldsLines(tableType string, includes []ir.TableOperationInclude, varName string) []string {
+	lines := []string{varName + " := (orm." + tableType + "Fields{}).All()"}
+	for _, inc := range includes {
+		nestedField := codegen.ToPascalCase(inc.Field) + "Nested"
+		usePointer := inc.Many || b.nestedByPointer[tableType][inc.Field]
+		if len(inc.Include) == 0 {
+			child := "(orm." + inc.Type + "Fields{}).All()"
+			if usePointer {
+				childVar := varName + codegen.ToPascalCase(inc.Field)
+				lines = append(lines,
+					childVar+" := "+child,
+					varName+"."+nestedField+" = &"+childVar,
+				)
+			} else {
+				lines = append(lines, varName+"."+nestedField+" = "+child)
+			}
+			continue
+		}
+		childVar := varName + codegen.ToPascalCase(inc.Field)
+		lines = append(lines, b.fieldsLines(inc.Type, inc.Include, childVar)...)
+		if usePointer {
+			lines = append(lines, varName+"."+nestedField+" = &"+childVar)
+		} else {
+			lines = append(lines, varName+"."+nestedField+" = "+childVar)
+		}
+	}
+	return lines
+}
+
+// goElemType resolves the Go type and canonical key of an element type name in
+// pkg ("types" or the database types alias). Unions return ok=false.
+func goElemType(tm *typeMapper, pkg, name string) (valueType, canonical, enumName string, ok bool) {
+	switch name {
+	case codegen.PrimitiveString:
+		return "string", "string", "", true
+	case codegen.PrimitiveNumber:
+		return "float64", "float64", "", true
+	case codegen.PrimitiveBoolean:
+		return "bool", "bool", "", true
+	}
+	if def, found := tm.findScalarDef(name); found {
+		sym := codegen.BuildScalarTokens(name).Symbol
+		if sym == "" {
+			sym = name
+		}
+		_ = def
+		return pkg + "." + sym, "scalar:" + sym, "", true
+	}
+	if tm.isEnum(name) {
+		return pkg + "." + name, pkg + "." + name, name, true
+	}
+	if tm.isUnion(name) {
+		return "", "", "", false
+	}
+	if tm.schema != nil && tm.schema.Types[name] != nil {
+		return pkg + "." + name, pkg + "." + name, "", true
+	}
+	return "", "", "", false
 }
 
 // goMemberOf is how the Go types hold field, a field of a type of the
-// schema types maps, as typegen declares it: a value, or a pointer for a
-// field that may be absent, by the rule typegen reads
-// (codegen.GoOptionalShapes, go.optional_zero, D161). Under the core's
-// rule text and a number are values, which Go holds as their zero, and so
-// are an integer and a boolean with a default. ok is false for a list, a
-// map and a value that is neither a scalar, text, a number, a boolean nor
-// an enum.
-func goMemberOf(types *typeMapper, field *ir.FieldDef) (goMember, bool) {
-	if field == nil || field.TypeRef.IsArray || field.TypeRef.IsMap || field.JsonField {
+// schema types maps, as typegen declares it (codegen.GoOptionalShapes,
+// go.optional_zero, D161). Supports primitives, scalars (including JSON
+// scalars), enums, embedded structs (non-union), slices (T[], T[][]), and
+// maps (Map<string, T>) (#679).
+func goMemberOf(types *typeMapper, pkg string, field *ir.FieldDef) (goMember, bool) {
+	if field == nil {
 		return goMember{}, false
 	}
 	required := field.Required && !field.AutoGenerated
 	name := field.TypeRef.Name
+
+	if field.TypeRef.IsMap {
+		elemVal, elemCanon, _, ok := goElemType(types, pkg, name)
+		if !ok {
+			return goMember{}, false
+		}
+		valType, valCanon := elemVal, elemCanon
+		if !required {
+			valType = "*" + valType
+			valCanon = "*" + valCanon
+		}
+		if field.TypeRef.IsArray {
+			depth := 1
+			if field.TypeRef.IsArrayOfArrays {
+				depth = 2
+			}
+			prefix := strings.Repeat("[]", depth)
+			valType = prefix + valType
+			valCanon = prefix + valCanon
+		}
+		return goMember{
+			nilable:   true,
+			valueType: "map[string]" + valType,
+			canonical: "map[string]" + valCanon,
+		}, true
+	}
+
+	if field.TypeRef.IsArray {
+		elemVal, elemCanon, _, ok := goElemType(types, pkg, name)
+		if !ok {
+			return goMember{}, false
+		}
+		depth := 1
+		if field.TypeRef.IsArrayOfArrays {
+			depth = 2
+		}
+		prefix := strings.Repeat("[]", depth)
+		return goMember{
+			nilable:   true,
+			valueType: prefix + elemVal,
+			canonical: prefix + elemCanon,
+		}, true
+	}
+
 	switch name {
 	case codegen.PrimitiveString, codegen.PrimitiveNumber, codegen.PrimitiveBoolean:
-		return goMember{pointer: types.shapes.PrimitiveIsPointer(name, required, false, false, field.Default, false)}, true
+		valType, valCanon, _, _ := goElemType(types, pkg, name)
+		ptr := types.shapes.PrimitiveIsPointer(name, required, false, false, field.Default, false)
+		return goMember{pointer: ptr, nilable: ptr, valueType: valType, canonical: valCanon}, true
 	}
 	if def, ok := types.findScalarDef(name); ok {
+		sym := codegen.BuildScalarTokens(name).Symbol
+		if sym == "" {
+			sym = name
+		}
+		valType, valCanon := pkg+"."+sym, "scalar:"+sym
 		if def.StructuredJSONType() != "" || def.IsAnyJSON() {
-			return goMember{}, false
+			ptr := !required
+			return goMember{pointer: ptr, nilable: ptr, valueType: valType, canonical: valCanon}, true
 		}
 		traits := codegen.BuildScalarTraits(def, codegen.BuildScalarTokens(name), def.TypeMappings["go"])
 		pointer := !required
 		if traits.IsIntegerLike && !types.shapes.IntegerScalarIsPointer(required, false, false, field.Default, field.DistinctNull) {
 			pointer = false
 		}
-		return goMember{pointer: pointer}, true
+		return goMember{pointer: pointer, nilable: pointer, valueType: valType, canonical: valCanon}, true
 	}
 	if types.isEnum(name) {
-		return goMember{pointer: !required, enum: name}, true
+		valType := pkg + "." + name
+		return goMember{pointer: !required, nilable: !required, enum: name, valueType: valType, canonical: valType}, true
+	}
+	if types.isUnion(name) {
+		return goMember{}, false
+	}
+	if types.schema != nil && types.schema.Types[name] != nil {
+		valType := pkg + "." + name
+		return goMember{pointer: !required, nilable: !required, valueType: valType, canonical: valType}, true
 	}
 	return goMember{}, false
 }
@@ -1083,13 +1314,28 @@ func (b *tableBuilder) rowMemberOf(owner string, view *tableView, field *ir.Fiel
 		if column.Def == nil {
 			if column.Key {
 				// A key the generator adds: a UUID the database generates.
-				return rowMember{expr: row + "." + name, held: goMember{pointer: true}}, nil
+				return rowMember{expr: row + "." + name, held: goMember{pointer: true, nilable: true, valueType: b.alias + ".IdentityUUID", canonical: "scalar:IdentityUUID"}}, nil
 			}
 			return rowMember{}, unservable(owner, view, field)
 		}
-		held, ok := goMemberOf(b.dbTypes, column.Def)
+		held, ok := goMemberOf(b.dbTypes, b.alias, column.Def)
 		if !ok {
 			return rowMember{}, unservable(owner, view, field)
+		}
+		// A Workflow behavior field is a defined string type (<Table><Field>State)
+		// in the DB's Go types, while @source views hold it as string (D109).
+		if view.table != nil {
+			if use, anchors := view.table.FieldBehavior(column.Field); anchors && use.Name == ir.WorkflowBehavior {
+				stateType := view.model.Type + name + "State"
+				held.valueType = b.alias + "." + stateType
+				held.canonical = "workflow:" + stateType
+			}
+		}
+		// In ormgen/projections.go, projection row structs hold embedded
+		// non-scalar non-enum structs as values rather than pointers.
+		if view.projection && !column.Def.TypeRef.IsArray && !column.Def.TypeRef.IsMap && held.enum == "" && !strings.HasPrefix(held.canonical, "scalar:") && held.canonical != "string" && held.canonical != "float64" && held.canonical != "bool" {
+			held.pointer = false
+			held.nilable = false
 		}
 		return rowMember{expr: row + "." + name, held: held}, nil
 	}
@@ -1098,10 +1344,10 @@ func (b *tableBuilder) rowMemberOf(owner string, view *tableView, field *ir.Fiel
 		return rowMember{}, fmt.Errorf("apigen: operation %s: its view %s holds %s, the key of %s, which is no table of %s with a repository (D106)", owner, view.def.Name, field.Name, column.Relation, b.dbName)
 	}
 	key := target.KeyColumn()
-	held := goMember{pointer: true}
+	held := goMember{pointer: true, nilable: true, valueType: b.alias + ".IdentityUUID", canonical: "scalar:IdentityUUID"}
 	if key.Def != nil {
 		var ok bool
-		if held, ok = goMemberOf(b.dbTypes, key.Def); !ok {
+		if held, ok = goMemberOf(b.dbTypes, b.alias, key.Def); !ok {
 			return rowMember{}, unservable(owner, view, field)
 		}
 	}
@@ -1134,10 +1380,14 @@ func rowScalar(tables map[string]*sqlutil.TableModel, column *sqlutil.ColumnMode
 
 // assign are the statements that set dst from src, each a Go expression
 // and how Go holds it: a pointer's value is read when it is not nil and
-// set through a variable, and an enum's goes through convert, its Go type
-// in the package dst is of.
-func assign(dst string, to goMember, src string, from goMember, convert string) []string {
+// set through a variable, an enum's goes through convert, its Go type
+// in the package dst is of, and a cross-package composite value goes
+// through tableConvert[to.valueType] when convertJSON is true.
+func assign(dst string, to goMember, src string, from goMember, convert string, convertJSON bool) []string {
 	value := func(expr string) string {
+		if convertJSON {
+			return "tableConvert[" + to.valueType + "](" + expr + ")"
+		}
 		if convert == "" {
 			return expr
 		}
@@ -1145,12 +1395,18 @@ func assign(dst string, to goMember, src string, from goMember, convert string) 
 	}
 	switch {
 	case !from.pointer && !to.pointer:
+		if convertJSON && from.nilable {
+			return []string{"if " + src + " != nil {", dst + " = " + value(src), "}"}
+		}
 		return []string{dst + " = " + value(src)}
 	case from.pointer && !to.pointer:
 		return []string{"if " + src + " != nil {", dst + " = " + value("*"+src), "}"}
 	case !from.pointer && to.pointer:
+		if convertJSON && from.nilable {
+			return []string{"if " + src + " != nil {", "value := " + value(src), dst + " = &value", "}"}
+		}
 		return []string{"{", "value := " + value(src), dst + " = &value", "}"}
-	case convert == "":
+	case convert == "" && !convertJSON:
 		return []string{dst + " = " + src}
 	}
 	return []string{"if " + src + " != nil {", "value := " + value("*"+src), dst + " = &value", "}"}
@@ -1165,16 +1421,74 @@ func unbraced(lines []string, scoped bool) []string {
 	return lines
 }
 
-// view models the function that fills view from a row of its table, once
-// per view, and returns its name.
-func (b *tableBuilder) view(owner string, view *tableView) (string, error) {
+// view models the function that fills view from a row of its table or
+// projection, once per view, and returns its name. Nested @source views
+// in includes are modeled recursively (#679).
+func (b *tableBuilder) view(owner string, view *tableView, includes []ir.TableOperationInclude) (string, error) {
 	name := "as" + view.def.Name
 	if b.views[view.def.Name] {
 		return name, nil
 	}
-	fn := TableView{Func: name, View: view.def.Name, Table: view.model.Type, RowType: b.alias + "." + view.model.Type}
+	rowType := b.alias + "." + view.model.Type
+	if view.projection {
+		rowType = "orm." + view.model.Type
+	}
+	includeByField := make(map[string]ir.TableOperationInclude, len(includes))
+	for _, inc := range includes {
+		includeByField[inc.Field] = inc
+	}
+	fn := TableView{Func: name, View: view.def.Name, Table: view.model.Type, RowType: rowType}
 	for _, field := range view.def.Fields {
 		if field == nil {
+			continue
+		}
+		if inc, ok := includeByField[field.Name]; ok {
+			childDef := b.source.schema.Types[inc.View]
+			childModel := b.tables[inc.Type]
+			childTable := b.db.Types[inc.Type]
+			if childDef == nil || childModel == nil || childTable == nil {
+				return "", fmt.Errorf("apigen: operation %s: its result %s includes %s (%s -> %s), which has no repository (D90)", owner, view.def.Name, field.Name, inc.View, inc.Type)
+			}
+			childView := &tableView{def: childDef, model: childModel, table: childTable}
+			childFunc, err := b.view(owner, childView, inc.Include)
+			if err != nil {
+				return "", err
+			}
+			goField := codegen.ToPascalCase(field.Name)
+			if inc.Many {
+				fn.Lines = append(fn.Lines,
+					"view."+goField+" = make([]types."+inc.View+", len(row."+goField+"))",
+					"for i := range row."+goField+" {",
+					"view."+goField+"[i] = "+childFunc+"(&row."+goField+"[i])",
+					"}",
+				)
+			} else {
+				relCol := view.toOneColumn(field.Name)
+				rowPtr := relCol == nil || !relCol.Required
+				if rowPtr {
+					fn.Lines = append(fn.Lines, "if row."+goField+" != nil {")
+					if field.Required {
+						fn.Lines = append(fn.Lines, "view."+goField+" = "+childFunc+"(row."+goField+")")
+					} else {
+						fn.Lines = append(fn.Lines,
+							"nested := "+childFunc+"(row."+goField+")",
+							"view."+goField+" = &nested",
+						)
+					}
+					fn.Lines = append(fn.Lines, "}")
+				} else {
+					if field.Required {
+						fn.Lines = append(fn.Lines, "view."+goField+" = "+childFunc+"(&row."+goField+")")
+					} else {
+						fn.Lines = append(fn.Lines,
+							"{",
+							"nested := "+childFunc+"(&row."+goField+")",
+							"view."+goField+" = &nested",
+							"}",
+						)
+					}
+				}
+			}
 			continue
 		}
 		if field.Computed != "" {
@@ -1191,7 +1505,7 @@ func (b *tableBuilder) view(owner string, view *tableView) (string, error) {
 			fn.Lines = append(fn.Lines, "view."+codegen.ToPascalCase(field.Name)+" = row."+codegen.ToPascalCase(column.Field))
 			continue
 		}
-		to, ok := goMemberOf(b.source.types, field)
+		to, ok := goMemberOf(b.source.types, "types", field)
 		if !ok {
 			return "", unservable(owner, view, field)
 		}
@@ -1205,20 +1519,37 @@ func (b *tableBuilder) view(owner string, view *tableView) (string, error) {
 		convert := ""
 		if to.enum != "" {
 			convert = "types." + to.enum
+		} else if strings.HasPrefix(from.held.canonical, "workflow:") && to.canonical == "string" {
+			convert = "string"
 		}
-		lines := assign("view."+codegen.ToPascalCase(field.Name), to, from.expr, from.held, convert)
+		convertJSON := convert == "" && from.held.canonical != to.canonical
+		if convertJSON {
+			b.info.UsesConvert, b.info.UsesJSON = true, true
+		}
+		lines := assign("view."+codegen.ToPascalCase(field.Name), to, from.expr, from.held, convert, convertJSON)
 		if from.relation != "" {
 			lines = append(append([]string{"if " + from.relation + " != nil {"}, lines...), "}")
 		}
 		fn.Lines = append(fn.Lines, lines...)
 	}
-	if err := b.reveal(owner, view, name); err != nil {
+	if err := b.reveal(owner, view, name, includes); err != nil {
 		return "", err
 	}
 	b.tombstone(view, name)
 	b.views[view.def.Name] = true
 	b.info.Views = append(b.info.Views, fn)
 	return name, nil
+}
+
+// toOneColumn finds the to-one relation column on v's model named field.
+func (v *tableView) toOneColumn(field string) *sqlutil.ColumnModel {
+	for i := range v.model.Columns {
+		c := &v.model.Columns[i]
+		if c.Relation != "" && c.Field == field {
+			return c
+		}
+	}
+	return nil
 }
 
 // TableReveal is the function that opens the members of a view a reveal
@@ -1234,6 +1565,7 @@ type TableReveal struct {
 	// log names the row by.
 	Key    string
 	Fields []TableRevealField
+	Nested []TableRevealNested
 }
 
 // TableRevealField is one member a reveal permission holds: its Go member
@@ -1246,45 +1578,85 @@ type TableRevealField struct {
 	Pointer    bool
 }
 
+// TableRevealNested delegates reveal masking and access logging to a nested
+// @source view's reveal function (#679).
+type TableRevealNested struct {
+	Member      string
+	RowMember   string
+	RevealFunc  string
+	Many        bool
+	RowPointer  bool
+	ViewPointer bool
+}
+
 // reveal models the reveal of view, whose fill function is asView, when a
-// field of it is held by a reveal permission: each such member is text, the
-// table's key a UUID, and the database has an @accessLog table to record
-// each reveal in, or the build is refused, since a value is never opened
-// unrecorded.
-func (b *tableBuilder) reveal(owner string, view *tableView, asView string) error {
-	out := TableReveal{Func: "reveal" + view.def.Name, View: view.def.Name, RowType: b.alias + "." + view.model.Type, Table: view.model.Type}
+// field of it or of any nested included view is held by a reveal permission:
+// each such member is text, the table's key a UUID, and the database has an
+// @accessLog table to record each reveal in, or the build is refused, since a
+// value is never opened unrecorded.
+func (b *tableBuilder) reveal(owner string, view *tableView, asView string, includes []ir.TableOperationInclude) error {
+	rowType := b.alias + "." + view.model.Type
+	if view.projection {
+		rowType = "orm." + view.model.Type
+	}
+	out := TableReveal{Func: "reveal" + view.def.Name, View: view.def.Name, RowType: rowType, Table: view.model.Type}
 	for _, field := range view.def.Fields {
 		if field == nil || field.RevealPermission == "" {
 			continue
 		}
-		to, ok := goMemberOf(b.source.types, field)
+		to, ok := goMemberOf(b.source.types, "types", field)
 		if !ok || field.TypeRef.Name != "string" || field.TypeRef.IsArray {
 			return unserved("its result %s reveals %s under %s, and the Go server masks a revealed field that holds text alone so far (D156)", view.def.Name, field.Name, field.RevealPermission)
 		}
 		out.Fields = append(out.Fields, TableRevealField{Member: codegen.ToPascalCase(field.Name), Field: field.Name, Permission: field.RevealPermission, Pointer: to.pointer})
 	}
-	if len(out.Fields) == 0 {
-		return nil
-	}
-	if b.db.AccessLogTable() == nil {
-		return fmt.Errorf("apigen: operation %s: its result %s reveals %s under %s, and %s has no @accessLog table to record each reveal in (D156); declare one", owner, view.def.Name, out.Fields[0].Field, out.Fields[0].Permission, b.dbName)
-	}
-	key := view.model.KeyColumn()
-	if key == nil || key.Filter != sqlutil.FilterUUID {
-		return unserved("its result %s reveals %s, and the Go server records a reveal of a row whose key is a UUID alone so far (D156)", view.def.Name, out.Fields[0].Field)
-	}
-	expr := "row." + codegen.ToPascalCase(key.Field)
-	pointer := true
-	if key.Def != nil {
-		if held, ok := goMemberOf(b.dbTypes, key.Def); ok {
-			pointer = held.pointer
+	fieldByName := make(map[string]*ir.FieldDef, len(view.def.Fields))
+	for _, field := range view.def.Fields {
+		if field != nil {
+			fieldByName[field.Name] = field
 		}
 	}
-	if pointer {
-		out.Key = "tableRevealKey(" + expr + ")"
-		b.info.UsesRevealKey = true
-	} else {
-		out.Key = expr + ".String()"
+	for _, inc := range includes {
+		childReveal := b.reveals["as"+inc.View]
+		if childReveal == "" {
+			continue
+		}
+		f := fieldByName[inc.Field]
+		goField := codegen.ToPascalCase(inc.Field)
+		relCol := view.toOneColumn(inc.Field)
+		out.Nested = append(out.Nested, TableRevealNested{
+			Member:      goField,
+			RowMember:   goField,
+			RevealFunc:  childReveal,
+			Many:        inc.Many,
+			RowPointer:  !inc.Many && (relCol == nil || !relCol.Required),
+			ViewPointer: !inc.Many && (f == nil || !f.Required),
+		})
+	}
+	if len(out.Fields) == 0 && len(out.Nested) == 0 {
+		return nil
+	}
+	if len(out.Fields) > 0 {
+		if b.db.AccessLogTable() == nil {
+			return fmt.Errorf("apigen: operation %s: its result %s reveals %s under %s, and %s has no @accessLog table to record each reveal in (D156); declare one", owner, view.def.Name, out.Fields[0].Field, out.Fields[0].Permission, b.dbName)
+		}
+		key := view.model.KeyColumn()
+		if key == nil || key.Filter != sqlutil.FilterUUID {
+			return unserved("its result %s reveals %s, and the Go server records a reveal of a row whose key is a UUID alone so far (D156)", view.def.Name, out.Fields[0].Field)
+		}
+		expr := "row." + codegen.ToPascalCase(key.Field)
+		pointer := true
+		if key.Def != nil {
+			if held, ok := goMemberOf(b.dbTypes, b.alias, key.Def); ok {
+				pointer = held.pointer
+			}
+		}
+		if pointer {
+			out.Key = "tableRevealKey(" + expr + ")"
+			b.info.UsesRevealKey = true
+		} else {
+			out.Key = expr + ".String()"
+		}
 	}
 	if b.reveals == nil {
 		b.reveals = map[string]string{}
@@ -1345,13 +1717,13 @@ func (b *tableBuilder) tombstone(view *tableView, asView string) {
 			continue
 		}
 		if field.Name == cfg.TombstoneField {
-			if to, ok := goMemberOf(b.source.types, field); ok {
+			if to, ok := goMemberOf(b.source.types, "types", field); ok {
 				out.FieldMember = codegen.ToPascalCase(field.Name)
 				out.FieldPointer = to.pointer
 			}
 		}
 		if field.Name == "moderationRemovedBy" {
-			if to, ok := goMemberOf(b.source.types, field); ok {
+			if to, ok := goMemberOf(b.source.types, "types", field); ok {
 				out.HasRemovedBy = true
 				out.RemovedByPointer = to.pointer
 			}
@@ -1406,7 +1778,7 @@ func (b *tableBuilder) rowKeyOf(owner string, view *tableView, variable string) 
 	expr := variable + "." + codegen.ToPascalCase(key.Field)
 	pointer := true
 	if key.Def != nil {
-		held, ok := goMemberOf(b.dbTypes, key.Def)
+		held, ok := goMemberOf(b.dbTypes, b.alias, key.Def)
 		if !ok {
 			return "", fmt.Errorf("apigen: operation %s: the key %s of %s is no single scalar, text or number (D106)", owner, key.Field, view.model.Type)
 		}
@@ -1501,7 +1873,16 @@ func (b *tableBuilder) list(owner string, endpoint EndpointInfo, h *TableHandler
 	body = append(body, reach...)
 
 	*params = append(*params, "page paging.Request")
-	options := "Fields: orm." + typeName + "Fields{}.All(), Limit: page.Limit"
+	var options string
+	switch {
+	case to.Projection:
+		options = "Limit: page.Limit"
+	case len(to.Include) > 0:
+		body = append(body, b.fieldsLines(typeName, to.Include, "pageFields")...)
+		options = "Fields: pageFields, Limit: page.Limit"
+	default:
+		options = "Fields: orm." + typeName + "Fields{}.All(), Limit: page.Limit"
+	}
 	if sort := endpoint.Page.Sort; sort != nil {
 		for _, field := range sort.Fields {
 			column := result.column(field)
@@ -1852,7 +2233,7 @@ func (b *tableBuilder) bodyMembers(owner string, body *tableView, operation *ir.
 				return nil, fmt.Errorf("apigen: operation %s: its body %s holds %s as %s, and a Workflow's state is string (D109)", owner, body.def.Name, field.Name, typeLabel(field.TypeRef))
 			}
 		}
-		held, ok := goMemberOf(b.source.types, field)
+		held, ok := goMemberOf(b.source.types, "types", field)
 		if !ok {
 			return nil, unservable(owner, body, field)
 		}
@@ -1981,7 +2362,12 @@ func (b *tableBuilder) create(owner string, h *TableHandler, body *tableView, pa
 			return err
 		}
 		h.Body = append(h.Body, before...)
-		h.Body = append(h.Body, assign(target.expr, target.held, param.GoName, goMember{}, "")...)
+		paramFrom := goMember{valueType: target.held.valueType, canonical: target.held.canonical}
+		paramConvert := ""
+		if target.held.enum != "" {
+			paramConvert = target.held.valueType
+		}
+		h.Body = append(h.Body, assign(target.expr, target.held, param.GoName, paramFrom, paramConvert, false)...)
 	}
 
 	for _, m := range members {
@@ -2001,10 +2387,14 @@ func (b *tableBuilder) create(owner string, h *TableHandler, body *tableView, pa
 		// Under its condition a pointer is not nil: its value is read.
 		condition := b.set(m)
 		source, held := m.input, m.held
-		if condition != "" && held.pointer && (m.convert != "" || !target.held.pointer) {
-			source, held = "*"+m.input, goMember{enum: held.enum}
+		convertJSON := m.convert == "" && m.held.canonical != target.held.canonical
+		if convertJSON {
+			b.info.UsesConvert, b.info.UsesJSON = true, true
 		}
-		lines := append(before, unbraced(assign(target.expr, target.held, source, held, m.convert), condition != "")...)
+		if condition != "" && held.pointer && (m.convert != "" || convertJSON || !target.held.pointer) {
+			source, held = "*"+m.input, goMember{enum: held.enum, valueType: held.valueType, canonical: held.canonical}
+		}
+		lines := append(before, unbraced(assign(target.expr, target.held, source, held, m.convert, convertJSON), condition != "")...)
 		if condition != "" {
 			lines = append(append([]string{"if " + condition + " {"}, lines...), "}")
 		}
@@ -2050,7 +2440,7 @@ func (b *tableBuilder) create(owner string, h *TableHandler, body *tableView, pa
 				return err
 			}
 			callers = append(callers, before...)
-			callers = append(callers, assign(target.expr, target.held, "caller", goMember{}, "")...)
+			callers = append(callers, assign(target.expr, target.held, "caller", goMember{valueType: target.held.valueType, canonical: target.held.canonical}, "", false)...)
 		}
 		b.info.UsesRowRules, b.info.UsesRowCreate = true, true
 		h.Body = append(h.Body,
@@ -2099,7 +2489,7 @@ func (b *tableBuilder) create(owner string, h *TableHandler, body *tableView, pa
 					"return tableUnnamedCaller(ctx, "+strconv.Quote(typeName)+")",
 					"}")
 				callers = append(callers, before...)
-				callers = append(callers, assign(target.expr, target.held, varName, goMember{}, "")...)
+				callers = append(callers, assign(target.expr, target.held, varName, goMember{valueType: target.held.valueType, canonical: target.held.canonical}, "", false)...)
 			case cm.column.Filter == sqlutil.FilterString:
 				target, before, err := to(&ir.FieldDef{Name: cm.name}, cm.column)
 				if err != nil {
@@ -2108,10 +2498,10 @@ func (b *tableBuilder) create(owner string, h *TableHandler, body *tableView, pa
 				switch {
 				case cm.held == codegen.PrimitiveString:
 					callers = append(callers, before...)
-					callers = append(callers, assign(target.expr, target.held, "subject", goMember{}, "")...)
+					callers = append(callers, assign(target.expr, target.held, "subject", goMember{valueType: target.held.valueType, canonical: target.held.canonical}, "", false)...)
 				case b.dbTypes.isEnum(cm.held):
 					callers = append(callers, before...)
-					callers = append(callers, assign(target.expr, target.held, "subject", goMember{}, b.alias+"."+cm.held)...)
+					callers = append(callers, assign(target.expr, target.held, "subject", goMember{valueType: "string", canonical: "string"}, b.alias+"."+cm.held, false)...)
 				default:
 					def, ok := b.dbTypes.findScalarDef(cm.held)
 					if !ok || def.StructuredJSONType() != "" || def.IsAnyJSON() {
@@ -2128,7 +2518,7 @@ func (b *tableBuilder) create(owner string, h *TableHandler, body *tableView, pa
 						"return tableUnnamedCaller(ctx, "+strconv.Quote(typeName)+")",
 						"}")
 					callers = append(callers, before...)
-					callers = append(callers, assign(target.expr, target.held, varName, goMember{}, "")...)
+					callers = append(callers, assign(target.expr, target.held, varName, goMember{valueType: target.held.valueType, canonical: target.held.canonical}, "", false)...)
 				}
 			default:
 				return unserved("its row rule names %s, which holds %s, which the Go server cannot set from the caller's subject (D108)", cm.name, cm.held)
@@ -2185,9 +2575,16 @@ func (b *tableBuilder) create(owner string, h *TableHandler, body *tableView, pa
 			if m.held.pointer {
 				value = "*" + m.input
 			}
-			diff := value + " != " + current.expr
+			curExpr := current.expr
 			if current.held.pointer {
-				diff = "(" + current.expr + " == nil || " + value + " != *" + current.expr + ")"
+				curExpr = "*" + current.expr
+			}
+			if strings.HasPrefix(current.held.canonical, "workflow:") {
+				curExpr = "string(" + curExpr + ")"
+			}
+			diff := value + " != " + curExpr
+			if current.held.pointer {
+				diff = "(" + current.expr + " == nil || " + diff + ")"
 			}
 			condition := diff
 			if setCond := b.set(m); setCond != "" {
@@ -2204,11 +2601,24 @@ func (b *tableBuilder) create(owner string, h *TableHandler, body *tableView, pa
 				"moved = true",
 				"}")
 		}
+		if len(operation.Include) == 0 {
+			h.Body = append(h.Body,
+				"if moved {",
+				"if created, err = repo.GetOne(ctx, "+createdKey+", nil); err != nil {",
+				"return err",
+				"}",
+				"}")
+		}
+	}
+	if len(operation.Include) > 0 {
+		createdKey, err := b.rowKeyOf(owner, body, "created")
+		if err != nil {
+			return err
+		}
+		h.Body = append(h.Body, b.fieldsLines(typeName, operation.Include, "readFields")...)
 		h.Body = append(h.Body,
-			"if moved {",
-			"if created, err = repo.GetOne(ctx, "+createdKey+", nil); err != nil {",
+			"if created, err = repo.GetOne(ctx, "+createdKey+", &orm."+typeName+"GetOptions{Fields: readFields}); err != nil {",
 			"return err",
-			"}",
 			"}")
 	}
 	refusals := b.refusals(nil, members, false)
@@ -2318,7 +2728,7 @@ func (b *tableBuilder) refusals(required []string, members []bodyMember, inTrans
 			"}")
 	}
 	for _, m := range members {
-		if m.field.Required || m.held.pointer || m.held.enum != "" {
+		if m.field.Required || m.held.pointer || m.held.nilable || m.held.enum != "" {
 			continue
 		}
 		name := strconv.Quote(m.field.Name)
@@ -2369,7 +2779,7 @@ var tableMembersLines = []string{
 // the repository's UpdateOne, which a body of no member does not call. A
 // null for a column that may not be null is refused at its member, once
 // the row is found.
-func (b *tableBuilder) update(owner string, h *TableHandler, body *tableView, rowKey, asView string) error {
+func (b *tableBuilder) update(owner string, h *TableHandler, body *tableView, rowKey, asView string, operation *ir.TableOperation) error {
 	members, err := b.bodyMembers(owner, body, nil)
 	if err != nil {
 		return err
@@ -2392,19 +2802,34 @@ func (b *tableBuilder) update(owner string, h *TableHandler, body *tableView, ro
 		}
 		goField := codegen.ToPascalCase(m.column.Field)
 		target := "update." + goField
+		var dbHeld goMember
 		if m.column.Relation != "" {
 			target += "ID"
-		} else if (m.held.enum == "") != (m.column.Def == nil || !b.dbTypes.isEnum(m.column.Def.TypeRef.Name)) {
-			return fmt.Errorf("apigen: operation %s: its body %s holds %s as %s, and %s holds %s as another kind of value (D106)", owner, body.def.Name, m.field.Name, typeLabel(m.field.TypeRef), typeName, m.column.Field)
-		}
-		if _, ok := goMemberOf(b.dbTypes, m.column.Def); !ok && m.column.Relation == "" {
-			return unservable(owner, body, m.field)
+			rm, err := b.rowMemberOf(owner, body, m.field, m.column, "row")
+			if err != nil {
+				return err
+			}
+			dbHeld = rm.held
+		} else {
+			if (m.held.enum == "") != (m.column.Def == nil || !b.dbTypes.isEnum(m.column.Def.TypeRef.Name)) {
+				return fmt.Errorf("apigen: operation %s: its body %s holds %s as %s, and %s holds %s as another kind of value (D106)", owner, body.def.Name, m.field.Name, typeLabel(m.field.TypeRef), typeName, m.column.Field)
+			}
+			var ok bool
+			dbHeld, ok = goMemberOf(b.dbTypes, b.alias, m.column.Def)
+			if !ok {
+				return unservable(owner, body, m.field)
+			}
 		}
 		name := strconv.Quote(m.field.Name)
-		value := assign(target, goMember{pointer: true}, m.input, m.held, m.convert)
+		updateTo := goMember{pointer: true, nilable: true, enum: dbHeld.enum, valueType: dbHeld.valueType, canonical: dbHeld.canonical}
+		convertJSON := m.convert == "" && m.held.canonical != updateTo.canonical
+		if convertJSON {
+			b.info.UsesConvert, b.info.UsesJSON = true, true
+		}
+		value := assign(target, updateTo, m.input, m.held, m.convert, convertJSON)
 		// An update's member is a pointer to the value, whatever the
 		// body's Go type holds: a pointer's value is copied.
-		if m.held.pointer && m.convert == "" {
+		if m.held.pointer && m.convert == "" && !convertJSON {
 			value = []string{"if " + m.input + " != nil {", "value := *" + m.input, target + " = &value", "}"}
 		}
 		value = unbraced(value, true)
@@ -2453,9 +2878,293 @@ func (b *tableBuilder) update(owner string, h *TableHandler, body *tableView, ro
 		"if changed {",
 		"if row, err = repo.UpdateOne(ctx, "+rowKey+", update); err != nil {",
 		"return err",
-		"}",
 		"}")
+	if operation != nil && len(operation.Include) > 0 {
+		h.Body = append(h.Body, b.fieldsLines(typeName, operation.Include, "readFields")...)
+		h.Body = append(h.Body,
+			"if row, err = repo.GetOne(ctx, "+rowKey+", &orm."+typeName+"GetOptions{Fields: readFields}); err != nil {",
+			"return err",
+			"}")
+	}
+	h.Body = append(h.Body, "}")
 	h.Body = append(h.Body, b.viewLines(asView, "row", "view", true)...)
+	h.Body = append(h.Body, "result = &view", "return nil")
+	return nil
+}
+
+// upsert models the body of a PUT upsert (#679): creates or replaces the row
+// named by the path's {key} through repo.UpsertOne keyed by its primary key.
+func (b *tableBuilder) upsert(owner string, h *TableHandler, result, body *tableView, parents map[string]*sqlutil.ColumnModel, endpoint EndpointInfo, keyParam Param, keyCond, asView string, operation *ir.TableOperation) error {
+	members, err := b.bodyMembers(owner, body, operation)
+	if err != nil {
+		return err
+	}
+	typeName := body.model.Type
+	keyCol := result.model.KeyColumn()
+	if keyCol == nil {
+		return fmt.Errorf("apigen: operation %s: %s has no key (D106)", owner, typeName)
+	}
+	var td *ir.TypeDef
+	if b.db != nil {
+		td = b.db.Types[typeName]
+	}
+
+	if len(body.table.TableBehaviors()) > 0 {
+		h.Body = append(h.Body, "row := &orm."+typeName+"Create{}")
+	} else {
+		h.Body = append(h.Body, "row := &"+b.alias+"."+typeName+"{}")
+	}
+	h.Body = append(h.Body, "update := &orm."+typeName+"Update{}")
+
+	to := func(field *ir.FieldDef, column *sqlutil.ColumnModel) (rowMember, []string, error) {
+		target, err := b.rowMemberOf(owner, body, field, column, "row")
+		if err != nil {
+			return rowMember{}, nil, err
+		}
+		var before []string
+		if target.relation != "" {
+			before = []string{target.relation + " = &" + b.alias + "." + column.Relation + "{}"}
+		}
+		return target, before, nil
+	}
+
+	// Set the primary key from the path parameter.
+	keyTarget, _, err := to(&ir.FieldDef{Name: keyParam.Name}, keyCol)
+	if err != nil {
+		return err
+	}
+	keyFrom := goMember{valueType: keyTarget.held.valueType, canonical: keyTarget.held.canonical}
+	keyConvert := ""
+	if keyTarget.held.enum != "" {
+		keyConvert = keyTarget.held.valueType
+	}
+	h.Body = append(h.Body, assign(keyTarget.expr, keyTarget.held, keyParam.GoName, keyFrom, keyConvert, false)...)
+
+	byMember := map[string]bodyMember{}
+	for _, m := range members {
+		byMember[m.field.Name] = m
+	}
+	for i := range body.model.Columns {
+		c := &body.model.Columns[i]
+		name := member(c)
+		_, inBody := byMember[name]
+		_, isParent := parents[name]
+		if c.Def == nil || c.Internal || c.Audit != "" || c.Def.Owned() || c.Relation != "" || c.Key || isParent {
+			continue
+		}
+		if !c.Required || c.Default == nil || c.DefaultsToNow() {
+			continue
+		}
+		if inBody && byMember[name].field.Required {
+			continue
+		}
+		literal, err := b.defaultOf(body.model, c)
+		if err != nil {
+			return err
+		}
+		h.Body = append(h.Body, "row."+codegen.ToPascalCase(c.Field)+" = "+literal)
+	}
+
+	// Set parents on both row and update.
+	var parentConds []string
+	for _, param := range endpoint.PathParams {
+		column, ok := parents[param.Name]
+		if !ok {
+			continue
+		}
+		cond, err := b.keyCondition(column, param)
+		if err != nil {
+			return err
+		}
+		parentConds = append(parentConds, cond)
+		field := &ir.FieldDef{Name: param.Name}
+		target, before, err := to(field, column)
+		if err != nil {
+			return err
+		}
+		h.Body = append(h.Body, before...)
+		paramFrom := goMember{valueType: target.held.valueType, canonical: target.held.canonical}
+		paramConvert := ""
+		if target.held.enum != "" {
+			paramConvert = target.held.valueType
+		}
+		h.Body = append(h.Body, assign(target.expr, target.held, param.GoName, paramFrom, paramConvert, false)...)
+		updateTarget := "update." + codegen.ToPascalCase(column.Field) + "ID"
+		updateTo := goMember{pointer: true, nilable: true, enum: target.held.enum, valueType: target.held.valueType, canonical: target.held.canonical}
+		h.Body = append(h.Body, assign(updateTarget, updateTo, param.GoName, paramFrom, paramConvert, false)...)
+	}
+
+	var required []string
+	var stateChecks []string
+	for _, m := range members {
+		if m.column.Key {
+			return fmt.Errorf("apigen: operation %s: its body %s sets %s, the key of %s, which the path sets (D106)", owner, body.def.Name, m.field.Name, typeName)
+		}
+		if _, isParent := parents[m.field.Name]; isParent {
+			return fmt.Errorf("apigen: operation %s: its body %s sets %s, the relation the path's {%s} sets; the loader refuses it on a @tableOperation (D106)", owner, body.def.Name, m.field.Name, m.field.Name)
+		}
+		target, before, err := to(m.field, m.column)
+		if err != nil {
+			return err
+		}
+		if (m.held.enum == "") != (target.held.enum == "") {
+			return fmt.Errorf("apigen: operation %s: its body %s holds %s as %s, and %s holds %s as another kind of value (D106)", owner, body.def.Name, m.field.Name, typeLabel(m.field.TypeRef), typeName, m.column.Field)
+		}
+		condition := b.set(m)
+		source, held := m.input, m.held
+		convertJSON := m.convert == "" && m.held.canonical != target.held.canonical
+		if convertJSON {
+			b.info.UsesConvert, b.info.UsesJSON = true, true
+		}
+		if condition != "" && held.pointer && (m.convert != "" || convertJSON || !target.held.pointer) {
+			source, held = "*"+m.input, goMember{enum: held.enum, valueType: held.valueType, canonical: held.canonical}
+		}
+		rowLines := append(before, unbraced(assign(target.expr, target.held, source, held, m.convert, convertJSON), condition != "")...)
+		if condition != "" {
+			rowLines = append(append([]string{"if " + condition + " {"}, rowLines...), "}")
+		}
+		h.Body = append(h.Body, rowLines...)
+
+		// Mirror into update (PUT replaces: optional nullable members omitted or null clear the column).
+		goField := codegen.ToPascalCase(m.column.Field)
+		updateTarget := "update." + goField
+		if m.column.Relation != "" {
+			updateTarget += "ID"
+		}
+		updateTo := goMember{pointer: true, nilable: true, enum: target.held.enum, valueType: target.held.valueType, canonical: target.held.canonical}
+		updateVal := assign(updateTarget, updateTo, m.input, m.held, m.convert, convertJSON)
+		if m.held.pointer && m.convert == "" && !convertJSON {
+			updateVal = []string{"if " + m.input + " != nil {", "value := *" + m.input, updateTarget + " = &value", "}"}
+		}
+		updateVal = unbraced(updateVal, true)
+		name := strconv.Quote(m.field.Name)
+		canTransition := ""
+		if td != nil && m.column.Relation == "" && m.column.Def != nil && td.StateMachineOf(m.column.Field) != nil {
+			canTransition = b.alias + "." + typeName + "CanTransition" + goField
+		}
+		if m.column.Required {
+			if !m.field.Required {
+				required = append(required, name)
+				h.Body = append(h.Body, "if members.set("+name+") {")
+				h.Body = append(h.Body, updateVal...)
+				if m.column.Default != nil && !m.column.DefaultsToNow() {
+					literal, err := b.defaultOf(body.model, m.column)
+					if err != nil {
+						return err
+					}
+					h.Body = append(h.Body, "} else {", "def := "+literal, updateTarget+" = &def", "}")
+				} else {
+					h.Body = append(h.Body, "}")
+				}
+			} else {
+				h.Body = append(h.Body, "{")
+				h.Body = append(h.Body, updateVal...)
+				h.Body = append(h.Body, "}")
+			}
+			if canTransition != "" {
+				label := strconv.Quote(typeName + "." + m.field.Name + " cannot move from ")
+				stateChecks = append(stateChecks,
+					"if "+updateTarget+" != nil && !"+canTransition+"(existing."+goField+", *"+updateTarget+") {",
+					`return ConflictError(`+label+`+string(existing.`+goField+`)+" to "+string(*`+updateTarget+`), nil).WithCode("conflict")`,
+					"}")
+			}
+		} else {
+			if m.field.Required {
+				h.Body = append(h.Body, "{")
+				h.Body = append(h.Body, updateVal...)
+				h.Body = append(h.Body, "}")
+			} else {
+				h.Body = append(h.Body, "if members.set("+name+") {")
+				h.Body = append(h.Body, updateVal...)
+				h.Body = append(h.Body, "} else {", updateTarget+"SetNull = true", "}")
+			}
+			if canTransition != "" {
+				b.info.UsesStateTransition = true
+				label := strconv.Quote(typeName + "." + m.field.Name + " cannot move from ")
+				stateChecks = append(stateChecks,
+					"if "+updateTarget+"SetNull {",
+					"if !"+canTransition+"(existing."+goField+", nil) {",
+					`return ConflictError(`+label+`+tableStateName(existing.`+goField+`)+" to null", nil).WithCode("conflict")`,
+					"}",
+					"} else if "+updateTarget+" != nil && !"+canTransition+"(existing."+goField+", "+updateTarget+") {",
+					`return ConflictError(`+label+`+tableStateName(existing.`+goField+`)+" to "+tableStateName(`+updateTarget+`), nil).WithCode("conflict")`,
+					"}")
+			}
+		}
+	}
+
+	// Row-rule caller stamps on insert (same as create) and ownership / parent /
+	// state-machine guard if a row with that key already exists.
+	if len(operation.By) > 0 {
+		reach, err := b.reach(owner, result, operation, []string{"return orm.ErrNotFound"})
+		if err != nil {
+			return err
+		}
+		conds := append([]string{keyCond}, parentConds...)
+		h.Body = append(h.Body,
+			"existing, existErr := repo.FindOne(ctx, &orm."+typeName+"Filter{"+keyCond+"}, nil)",
+			"if existErr != nil && !errors.Is(existErr, orm.ErrNotFound) {",
+			"return existErr",
+			"}",
+			"if existing != nil {",
+			"where := &orm."+typeName+"Filter{"+strings.Join(conds, ", ")+"}",
+		)
+		h.Body = append(h.Body, reach...)
+		h.Body = append(h.Body,
+			"if _, err := repo.FindOne(ctx, where, nil); err != nil {",
+			"return err",
+			"}",
+		)
+		h.Body = append(h.Body, stateChecks...)
+		h.Body = append(h.Body, "}")
+	} else if len(parentConds) > 0 || len(stateChecks) > 0 {
+		h.Body = append(h.Body,
+			"existing, existErr := repo.FindOne(ctx, &orm."+typeName+"Filter{"+keyCond+"}, nil)",
+			"if existErr != nil && !errors.Is(existErr, orm.ErrNotFound) {",
+			"return existErr",
+			"}",
+			"if existing != nil {",
+		)
+		if len(parentConds) > 0 {
+			conds := append([]string{keyCond}, parentConds...)
+			h.Body = append(h.Body,
+				"if _, err := repo.FindOne(ctx, &orm."+typeName+"Filter{"+strings.Join(conds, ", ")+"}, nil); err != nil {",
+				"return err",
+				"}",
+			)
+		}
+		h.Body = append(h.Body, stateChecks...)
+		h.Body = append(h.Body, "}")
+	}
+
+	refusals := b.refusals(required, members, false)
+	if len(refusals) > 0 || slices.ContainsFunc(h.Body, func(line string) bool {
+		return strings.Contains(line, "members.set(") || strings.Contains(line, "members.null(")
+	}) {
+		b.info.UsesMembers = true
+		h.Before = append(append(h.Before, tableMembersLines...), refusals...)
+	}
+
+	uniqueKey := "orm." + typeName + "UniqueBy" + codegen.ToPascalCase(keyCol.Field)
+	h.Body = append(h.Body,
+		"upserted, err := repo.UpsertOne(ctx, row, "+uniqueKey+", update)",
+		"if err != nil {",
+		"return err",
+		"}",
+	)
+	if len(operation.Include) > 0 {
+		upsertedKey, err := b.rowKeyOf(owner, body, "upserted")
+		if err != nil {
+			return err
+		}
+		h.Body = append(h.Body, b.fieldsLines(typeName, operation.Include, "readFields")...)
+		h.Body = append(h.Body,
+			"if upserted, err = repo.GetOne(ctx, "+upsertedKey+", &orm."+typeName+"GetOptions{Fields: readFields}); err != nil {",
+			"return err",
+			"}",
+		)
+	}
+	h.Body = append(h.Body, b.viewLines(asView, "upserted", "view", true)...)
 	h.Body = append(h.Body, "result = &view", "return nil")
 	return nil
 }

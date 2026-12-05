@@ -295,6 +295,10 @@ async fn run() -> Result<(), Failure> {
     // Its email confirmation routes send and check their code through the
     // notifier (#815).
     .with_verifier(Arc::new({{ .Deps }}.notifier.clone()))
+{{- end }}
+{{- if .IdentityPushDevices }}
+    // Session revocation and user disable revoke bound push devices (#932).
+    .with_push_device_revoker(Arc::new({{ .Deps }}.notifier.clone()))
 {{- end }};
 {{- if .WrapsIdentity }}
 {{ .IdentityAuthenticatorLets }}

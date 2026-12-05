@@ -152,9 +152,9 @@ export const filingTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM filing WHERE id = ?1",
     deleteMany: "DELETE FROM filing%s",
+    version: "SELECT _version FROM filing WHERE id = ?1",
     versionFence: " AND _version = ?%d",
     deleteIfVersion: "DELETE FROM filing WHERE id = ?1 AND _version = ?2",
-    version: "SELECT _version FROM filing WHERE id = ?1",
   },
   hasVersion: true,
   calendar: [

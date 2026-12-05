@@ -11,7 +11,13 @@ Worker reads as its string bindings:
   export on; without either, or with OTEL_SDK_DISABLED=true, nothing is set
   up, and every hook only calls through.
 - OTEL_EXPORTER_OTLP_HEADERS and OTEL_EXPORTER_OTLP_TIMEOUT, and their
-  traces forms, reach the exporter.
+  traces forms, reach the exporter. A headers variable may instead be a
+  Secrets Store secret binding, as the cloudflare target binds a
+  collector's headers from the environment's headers secret (#644): it is
+  read at the first flush, since an isolate runs no I/O at module scope,
+  once per isolate, and again after a read that failed; a read that fails
+  or a value with a member without = drops that flush's spans with a
+  warning that names the variable, never the value.
 - OTEL_EXPORTER_OTLP_PROTOCOL, OTEL_SERVICE_NAME, OTEL_RESOURCE_ATTRIBUTES,
   OTEL_TRACES_SAMPLER, OTEL_TRACES_SAMPLER_ARG and OTEL_PROPAGATORS are read
   as on Bun, with the same refusals, and a resource attribute or a header
@@ -103,7 +109,7 @@ export function startWorkersTelemetry(env: Readonly<Record<string, unknown>>, de
   const config = readConfig(vars);
   if (!config.traces.on) return off;
   const problems: string[] = [];
-  const exporter = readExporter(vars, config, problems);
+  const exporter = readExporter(env, vars, config, problems);
   const attributes: Attributes = defaultAttributes(defaults);
   for (const [key, value] of readPairs('OTEL_RESOURCE_ATTRIBUTES', vars.OTEL_RESOURCE_ATTRIBUTES ?? '', problems)) attributes[key] = value;
   const serviceName = (vars.OTEL_SERVICE_NAME ?? '').trim();
@@ -131,10 +137,21 @@ function stringsOf(env: Readonly<Record<string, unknown>>): TelemetryEnv {
   return out;
 }
 
-/** What the exporter sends to: the traces URL, the headers and the timeout. */
+/** A Secrets Store secret binding (secrets_store_secret), as a headers variable may be. */
+interface SecretBinding {
+  get(): Promise<string>;
+}
+
+/**
+ * Where one headers variable's pairs come from: its text, read at module
+ * scope, or a Secrets Store secret, read at the first flush (#644).
+ */
+type HeaderSource = { readonly name: string; readonly pairs: Record<string, string> } | { readonly name: string; readonly secret: SecretBinding };
+
+/** What the exporter sends to: the traces URL, the headers' sources, the common one first, and the timeout. */
 interface ExporterConfig {
   readonly url: string;
-  readonly headers: Record<string, string>;
+  readonly headers: readonly HeaderSource[];
   readonly timeoutMs: number;
 }
 
@@ -142,16 +159,27 @@ interface ExporterConfig {
  * The exporter's URL, headers and timeout: the traces endpoint as it is,
  * or the base endpoint with v1/traces, as OpenTelemetry composes them; the
  * traces headers over the common ones; and the traces timeout, else the
- * common one, in milliseconds.
+ * common one, in milliseconds. A headers variable may be a Secrets Store
+ * secret binding, as the cloudflare target binds a collector's headers from
+ * the environment's headers secret (#644): a Worker runs no I/O at module
+ * scope, so the secret is read at the first flush. A headers variable's
+ * refusal never names its members, a credential's.
  */
-function readExporter(vars: TelemetryEnv, config: TelemetryConfig, problems: string[]): ExporterConfig {
+function readExporter(env: Readonly<Record<string, unknown>>, vars: TelemetryEnv, config: TelemetryConfig, problems: string[]): ExporterConfig {
   const url =
     config.endpointVariable === 'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT'
       ? config.endpoint
       : `${config.endpoint}${config.endpoint.endsWith('/') ? '' : '/'}v1/traces`;
-  const headers: Record<string, string> = {};
-  for (const name of ['OTEL_EXPORTER_OTLP_HEADERS', 'OTEL_EXPORTER_OTLP_TRACES_HEADERS']) {
-    for (const [key, value] of readPairs(name, vars[name] ?? '', problems)) headers[key.toLowerCase()] = value;
+  const headers: HeaderSource[] = [];
+  for (const name of HEADERS_VARIABLES) {
+    const secret = secretOf(env[name]);
+    if (secret !== undefined) {
+      headers.push({ name, secret });
+      continue;
+    }
+    const pairs: Record<string, string> = {};
+    for (const [key, value] of readPairs(name, vars[name] ?? '', problems, true)) pairs[key.toLowerCase()] = value;
+    headers.push({ name, pairs });
   }
   let timeoutMs = DEFAULT_TIMEOUT_MS;
   for (const name of ['OTEL_EXPORTER_OTLP_TRACES_TIMEOUT', 'OTEL_EXPORTER_OTLP_TIMEOUT']) {
@@ -168,6 +196,41 @@ function readExporter(vars: TelemetryEnv, config: TelemetryConfig, problems: str
   return { url, headers, timeoutMs };
 }
 
+/** The headers variables, the common one first, so the traces one's pairs win. */
+const HEADERS_VARIABLES = ['OTEL_EXPORTER_OTLP_HEADERS', 'OTEL_EXPORTER_OTLP_TRACES_HEADERS'] as const;
+
+/** value as a Secrets Store secret binding, or undefined when it is none. */
+function secretOf(value: unknown): SecretBinding | undefined {
+  return typeof value === 'object' && value !== null && typeof (value as { get?: unknown }).get === 'function' ? (value as SecretBinding) : undefined;
+}
+
+/**
+ * The export's headers from their sources, a secret's awaited. It rejects,
+ * naming the variable and never its value, when a secret's get fails,
+ * answers no string, or holds a member without =.
+ */
+async function readHeaders(sources: readonly HeaderSource[]): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const source of sources) {
+    if ('pairs' in source) {
+      Object.assign(out, source.pairs);
+      continue;
+    }
+    let value: unknown;
+    try {
+      value = await source.secret.get();
+    } catch (error) {
+      throw new Error(`the Secrets Store secret ${source.name}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (typeof value !== 'string') throw new Error(`the Secrets Store secret ${source.name} answered no string`);
+    const problems: string[] = [];
+    const pairs = readPairs(source.name, value, problems, true);
+    if (problems.length > 0) throw new Error(`the Secrets Store secret ${problems.join('; ')}`);
+    for (const [key, header] of pairs) out[key.toLowerCase()] = header;
+  }
+  return out;
+}
+
 /**
  * Keeps the sampled spans an isolate ends until forceFlush, which sends
  * them in one OTLP/HTTP protobuf export through fetch. It sets no timer:
@@ -176,8 +239,21 @@ function readExporter(vars: TelemetryEnv, config: TelemetryConfig, problems: str
 class FlushedSpanProcessor implements SpanProcessor {
   private spans: ReadableSpan[] = [];
   private dropped = 0;
+  private headers: Promise<Record<string, string>> | undefined;
 
   constructor(private readonly exporter: ExporterConfig) {}
+
+  /** The export's headers, read once per isolate, and again after a read that failed. */
+  private readHeaders(): Promise<Record<string, string>> {
+    if (this.headers === undefined) {
+      const attempt = readHeaders(this.exporter.headers);
+      attempt.catch(() => {
+        if (this.headers === attempt) this.headers = undefined;
+      });
+      this.headers = attempt;
+    }
+    return this.headers;
+  }
 
   onStart(): void {}
 
@@ -198,12 +274,19 @@ class FlushedSpanProcessor implements SpanProcessor {
       diag.warn(`dropped ${this.dropped} spans the isolate ended while ${MAX_BUFFERED_SPANS} waited for a flush`);
       this.dropped = 0;
     }
+    let headers: Record<string, string>;
+    try {
+      headers = await this.readHeaders();
+    } catch (error) {
+      diag.warn(`dropped an export of ${spans.length} spans: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
     const body = ProtobufTraceSerializer.serializeRequest(spans);
     if (!body) return;
     try {
       const response = await fetch(this.exporter.url, {
         method: 'POST',
-        headers: { ...this.exporter.headers, 'content-type': 'application/x-protobuf' },
+        headers: { ...headers, 'content-type': 'application/x-protobuf' },
         body: body as Uint8Array<ArrayBuffer>,
         signal: AbortSignal.timeout(this.exporter.timeoutMs),
       });

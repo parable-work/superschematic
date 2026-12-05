@@ -381,7 +381,7 @@ export interface RuntimeOptions {
   /** The notifier's (D153) beside its ORM and its dispatch queue: its reply actions by event kind, its default channels, its renderer. */
   readonly notifier?: Partial<Omit<NotifierOptions, 'orm' | 'dispatch'>>;
   /** Where the relays' callbacks and the inbox are (notifierRoutes): /webhooks and /api/inbox unless set. */
-  readonly notifierRoutes?: Pick<NotifierRoutesOptions, 'webhooks' | 'inbox'>;
+  readonly notifierRoutes?: Pick<NotifierRoutesOptions, 'webhooks' | 'inbox'{{ if and .Deps.Notifier .Deps.Notifier.PushDevices }} | 'notifications'{{ end }}>;
 {{- end }}
 {{- if .HasInbound }}
   /** The inbound path's (D157) beside its ORM, the notifier and its queue: the bucket a message's files go to, the inbound address, the approval policy of a send. */

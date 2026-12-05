@@ -837,6 +837,22 @@ func (c *crate) formUses() map[string]bool {
 			if c.Decoded() {
 				uses["read"], uses[c.Read] = true, true
 			}
+			if c.HasRange {
+				uses["argsSingle"], uses["read"], uses[c.Read] = true, true, true
+				uses["localDateTime"] = uses["localDateTime"] || c.Control == "datetime-local"
+			}
+			if c.HasNegation {
+				uses["read"], uses[c.Read] = true, true
+				if c.IsGroup() {
+					uses["filterNotChoices"], uses["values"], uses["argsList"], uses["checked"] = true, true, true, true
+				} else {
+					uses["argsSingle"] = true
+					uses["localDateTime"] = uses["localDateTime"] || c.Control == "datetime-local"
+				}
+			}
+			if c.HasIsNull {
+				uses["argsSingle"], uses["read"], uses["yes_no"] = true, true, true
+			}
 		}
 	}
 	return uses

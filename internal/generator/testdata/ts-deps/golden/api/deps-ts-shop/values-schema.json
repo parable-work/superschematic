@@ -188,6 +188,14 @@
       "description": "Other iss values of the issuer, comma-separated, such as Google's accounts.google.com.",
       "pattern": "^$|^[^,]*[^,\\s][^,]*(,[^,]*[^,\\s][^,]*)*$"
     },
+    "^DEPS_TS_SHOP_CALLERS_ISSUERS_(0|[1-9][0-9]*)_JWKS_BEARER_TOKEN_FILE$": {
+      "type": "string",
+      "description": "With JWKS_URL, a file whose trimmed contents the key fetch sends as its bearer token: a Kubernetes pod's own service account token."
+    },
+    "^DEPS_TS_SHOP_CALLERS_ISSUERS_(0|[1-9][0-9]*)_JWKS_CA_FILE$": {
+      "type": "string",
+      "description": "With JWKS_URL, a file of PEM certificates the key fetch trusts in place of the system's roots: a Kubernetes cluster's CA."
+    },
     "^DEPS_TS_SHOP_CALLERS_ISSUERS_(0|[1-9][0-9]*)_JWKS_URL$": {
       "type": "string",
       "description": "Where the issuer publishes its keys; an issuer has it or KEYS, not both."
@@ -317,6 +325,8 @@
           "^DEPS_TS_SHOP_CALLERS_ISSUERS_(0|[1-9][0-9]*)_AUDIENCE$",
           "^DEPS_TS_SHOP_CALLERS_ISSUERS_(0|[1-9][0-9]*)_ALGORITHMS$",
           "^DEPS_TS_SHOP_CALLERS_ISSUERS_(0|[1-9][0-9]*)_JWKS_URL$",
+          "^DEPS_TS_SHOP_CALLERS_ISSUERS_(0|[1-9][0-9]*)_JWKS_BEARER_TOKEN_FILE$",
+          "^DEPS_TS_SHOP_CALLERS_ISSUERS_(0|[1-9][0-9]*)_JWKS_CA_FILE$",
           "^DEPS_TS_SHOP_CALLERS_ISSUERS_(0|[1-9][0-9]*)_KEYS$",
           "^DEPS_TS_SHOP_CALLERS_ISSUERS_(0|[1-9][0-9]*)_KEYS_(0|[1-9][0-9]*)_JWK$",
           "^DEPS_TS_SHOP_CALLERS_ISSUERS_(0|[1-9][0-9]*)_KEYS_(0|[1-9][0-9]*)_PEM$",

@@ -349,6 +349,8 @@ func callersVariables(field string) []callersVariable {
 		member("AUDIENCE", text("The aud a token of the issuer must hold: this server.", 1)),
 		member("ALGORITHMS", shaped("The algorithms the issuer signs with, comma-separated: RS256, ES256 or EdDSA.", callersAlgorithms)),
 		member("JWKS_URL", text("Where the issuer publishes its keys; an issuer has it or KEYS, not both.", 0)),
+		member("JWKS_BEARER_TOKEN_FILE", text("With JWKS_URL, a file whose trimmed contents the key fetch sends as its bearer token: a Kubernetes pod's own service account token.", 0)),
+		member("JWKS_CA_FILE", text("With JWKS_URL, a file of PEM certificates the key fetch trusts in place of the system's roots: a Kubernetes cluster's CA.", 0)),
 		member("KEYS", shaped("The number of the issuer's keys, at least 1, when it lists them rather than JWKS_URL.", callersCount)),
 		member("KEYS_"+callersIndex+"_JWK", text("A key of the issuer: a public JWK's JSON, with its kid. A key has JWK or PEM, not both.", 0)),
 		member("KEYS_"+callersIndex+"_PEM", text("A key of the issuer: an Ed25519 public key's SubjectPublicKeyInfo PEM, whose kid is its RFC 7638 thumbprint (D63). A key has JWK or PEM, not both.", 0)),

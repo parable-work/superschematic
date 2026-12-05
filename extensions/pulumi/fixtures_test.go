@@ -59,6 +59,23 @@ func gcpGolden(t *testing.T, stackName, name string) *ir.ResolvedEnvironment {
 	return env
 }
 
+// kubernetesGolden reads extensions/kubernetes's golden environment of a
+// stack, beside this module as gcpGoldenRoot is: the module's tests
+// resolve and check it, every node against the pinned pulumi-kubernetes
+// schemas.
+func kubernetesGolden(t *testing.T, stackName, name string) *ir.ResolvedEnvironment {
+	t.Helper()
+	data, err := os.ReadFile(stack.EnvironmentPath(filepath.Join("..", "kubernetes", "testdata", "golden"), stackName, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := stack.Unmarshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return env
+}
+
 // cloudflareGoldenRoot is the output root of extensions/cloudflare's
 // golden environment.json files, beside this module as gcpGoldenRoot is.
 var cloudflareGoldenRoot = filepath.Join("..", "cloudflare", "testdata", "golden")

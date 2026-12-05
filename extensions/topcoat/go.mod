@@ -26,6 +26,8 @@ replace github.com/parable-work/superschematic/extensions/resolvers => ../resolv
 
 replace github.com/parable-work/superschematic/extensions/keyauth => ../keyauth
 
+replace github.com/parable-work/superschematic/extensions/kubernetes => ../kubernetes
+
 replace github.com/parable-work/superschematic/extensions/tailscale => ../tailscale
 
 // replace directives do not propagate across modules, so the core's pins
@@ -143,6 +145,7 @@ require (
 	github.com/parable-work/superschematic/extensions/embedded v0.0.0 // indirect
 	github.com/parable-work/superschematic/extensions/gcp v0.0.0 // indirect
 	github.com/parable-work/superschematic/extensions/keyauth v0.0.0 // indirect
+	github.com/parable-work/superschematic/extensions/kubernetes v0.0.0 // indirect
 	github.com/parable-work/superschematic/extensions/pulumi v0.0.0 // indirect
 	github.com/parable-work/superschematic/extensions/resolvers v0.0.0 // indirect
 	github.com/parable-work/superschematic/extensions/tailscale v0.0.0 // indirect

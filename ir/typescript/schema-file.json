@@ -8278,6 +8278,13 @@
           "default": "",
           "type": "string"
         },
+        "include": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TableOperationInclude"
+          },
+          "type": "array"
+        },
         "input": {
           "default": "",
           "type": "string"
@@ -8329,6 +8336,37 @@
           "type": "string"
         }
       },
+      "type": "object"
+    },
+    "TableOperationInclude": {
+      "additionalProperties": false,
+      "properties": {
+        "field": {
+          "type": "string"
+        },
+        "include": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/TableOperationInclude"
+          },
+          "type": "array"
+        },
+        "many": {
+          "default": false,
+          "type": "boolean"
+        },
+        "type": {
+          "type": "string"
+        },
+        "view": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "field",
+        "type",
+        "view"
+      ],
       "type": "object"
     },
     "TableOperationParent": {

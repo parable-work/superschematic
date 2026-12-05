@@ -121,7 +121,14 @@ export on for each server and job, to that OTLP/HTTP collector, an
 `service.version=sha256:{bundle-digest}`, which the deploy pins), and
 with a ratio the sampler's two. A server's or a job's `telemetry: false`
 or `true` turns its own off or on; on with no endpoint is refused, and so
-is a config field of one of those names.
+is a config field of one of those names. `headersSecret: "<Type>.<FIELD>"`
+beside the endpoint names a stack secret whose value is the collector's
+headers (`key=value,...`, such as its token): each gets
+`OTEL_EXPORTER_OTLP_HEADERS` as a `secrets_store_secret` binding to the
+environment's secret, which `stack secrets set` asks for, and which
+`./workers-telemetry` reads at the first flush (#644). A Cloudflare
+Container's `CONTAINER_ENV_KEYS` lists the `OTEL_` bindings, so its proxy
+hands them to the container's process.
 
 A database deployable whose DB service lists postgres first is on
 `cloudflare.hyperdrive` (`TargetSpec.DatabasePlatforms`, D92), and one that
@@ -561,8 +568,10 @@ Hyperdrive, and refuses it with the `authDb` on D1. It resolves
 origin, against its golden files.
 The job runner runs a fake Workflow through `stack run` and a deploy's
 jobs step, and reports an errored, a terminated and a missing one;
-the telemetry tests read the `OTEL_` bindings, the compatibility flag
-and the refusals; and `TestCloudS3InAJurisdiction` signs object calls for
+the telemetry tests read the `OTEL_` bindings, the headers secret's
+binding in a Worker and a Container, the compatibility flag and the
+refusals, and `telemetry-stack` holds the headers secret's binding against
+its golden files; and `TestCloudS3InAJurisdiction` signs object calls for
 `<account>.eu.r2.cloudflarestorage.com` against a TLS stand-in that signs
 them again from the Host it received.
 `TestSiteScriptUnderWorkerd` runs `site.js` under the HTTP runtime's

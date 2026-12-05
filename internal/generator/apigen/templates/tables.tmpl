@@ -471,6 +471,19 @@ func (m tableMembers) set(name string) bool {
 	return held && !m.null(name)
 }
 {{- end }}
+{{- if .Tables.UsesConvert }}
+
+// tableConvert copies a composite value (an embedded struct, a list of enums or
+// structs, or a map whose element shape differs across packages) between the
+// API's types package and the database's types package through JSON.
+func tableConvert[T any](src any) T {
+	var dst T
+	if data, err := json.Marshal(src); err == nil {
+		_ = json.Unmarshal(data, &dst)
+	}
+	return dst
+}
+{{- end }}
 {{- if .Tables.UsesStateTransition }}
 
 // tableStateName renders a nullable @stateMachine value for a 409 conflict
@@ -603,6 +616,37 @@ func {{ .Func }}(ctx context.Context, tx orm.TxInterface, operation string, row 
 		}
 	}
 {{- end }}
+{{- range .Nested }}
+	{{- if .Many }}
+	for i := range view.{{ .Member }} {
+		if err := {{ .RevealFunc }}(ctx, tx, operation, &row.{{ .RowMember }}[i], &view.{{ .Member }}[i]); err != nil {
+			return err
+		}
+	}
+	{{- else if and .RowPointer .ViewPointer }}
+	if row.{{ .RowMember }} != nil && view.{{ .Member }} != nil {
+		if err := {{ .RevealFunc }}(ctx, tx, operation, row.{{ .RowMember }}, view.{{ .Member }}); err != nil {
+			return err
+		}
+	}
+	{{- else if .RowPointer }}
+	if row.{{ .RowMember }} != nil {
+		if err := {{ .RevealFunc }}(ctx, tx, operation, row.{{ .RowMember }}, &view.{{ .Member }}); err != nil {
+			return err
+		}
+	}
+	{{- else if .ViewPointer }}
+	if view.{{ .Member }} != nil {
+		if err := {{ .RevealFunc }}(ctx, tx, operation, &row.{{ .RowMember }}, view.{{ .Member }}); err != nil {
+			return err
+		}
+	}
+	{{- else }}
+	if err := {{ .RevealFunc }}(ctx, tx, operation, &row.{{ .RowMember }}, &view.{{ .Member }}); err != nil {
+		return err
+	}
+	{{- end }}
+{{- end }}
 	return nil
 }
 {{- end }}
@@ -657,6 +701,8 @@ func tableRevealKey[K interface{ String() string }](key *K) string {
 // the members the body's own JSON holds set on the live row whose key is
 // the path's, a null clearing a column that may be null and a body of no
 // member writing nothing, as the row's view.
+{{- else if eq .Kind "upsert" }}
+// creates or replaces the row whose key is the path's{{ if .Parents }} under the path's parents{{ end }}, as its view.
 {{- else if eq .Kind "add" }}
 // adds an ID to the live row's list column, as the row's view.
 {{- else if eq .Kind "remove" }}
@@ -675,7 +721,7 @@ func {{ .Func }}(ctx context.Context, db orm.DatabaseInterface{{ .Params }}) ({{
 {{- end }}
 	})
 	if err != nil {
-{{- if or (eq .Kind "create") (eq .Kind "update") (eq .Kind "add") (eq .Kind "remove") }}
+{{- if or (eq .Kind "create") (eq .Kind "update") (eq .Kind "upsert") (eq .Kind "add") (eq .Kind "remove") }}
 		return {{ .Zero }}, tableWriteError(err, {{ .Rows }}{{ .Parents }})
 {{- else if eq .Kind "delete" }}
 		return {{ .Zero }}, tableDeleteError(err, {{ .Rows }})

@@ -796,14 +796,15 @@ func processEnv(d ir.ResolvedDeployable, claim func(string) error) ([]any, error
 // the build wrote at `server/<stack>/<worker>`, its environment as a
 // server's is, with WorkerConcurrencyVariable set to the concurrency the
 // environment gives it, no port, and a readiness of started. stack dev
-// runs one process for a worker whatever its instances, and none for one
-// the environment turns off.
+// runs one process for a worker whatever its instances, a range of them
+// from zero among them (D53, amended), and none for one the environment
+// turns off.
 func lowerWorker(ctx registry.PlatformContext) (registry.Lowered, error) {
 	d := ctx.Deployable
 	if d.Worker == nil {
 		return registry.Lowered{}, fmt.Errorf("worker %s has no run", d.Name)
 	}
-	if d.Worker.Instances == 0 {
+	if d.Worker.Instances == 0 && !d.Worker.Scales() {
 		return registry.Lowered{}, nil
 	}
 	env, err := processEnv(d, func(name string) error {

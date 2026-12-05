@@ -547,6 +547,9 @@ type RustAPI struct {
 	// confirmation routes (#815) send and check their code through the
 	// notifier its Deps holds.
 	IdentityVerifier bool
+	// IdentityPushDevices reports that the API's database declares
+	// @notifier("pushDevices") (#932), so session revocation revokes bound devices.
+	IdentityPushDevices bool
 
 	// ServiceAuthenticator is the variable of its service authenticator,
 	// and Callers the EnvConfig field it verifies callers against, when an
@@ -1276,6 +1279,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			}
 			api.Identity = taken.take(stem + "_identity")
 			api.IdentityVerifier = o.Identity.EmailConfirmation != "" && o.Deps.Wiring.Notifier()
+			api.IdentityPushDevices = o.Deps.Wiring.Notifier() && o.Deps.Wiring.PushDevices
 		}
 		if api.HasTenancy && !background && s.App == nil && api.Identity == "" && api.Database != nil && api.TenantTableSQL != "" {
 			switch api.TenancyMode {

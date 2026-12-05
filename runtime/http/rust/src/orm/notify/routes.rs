@@ -34,6 +34,7 @@ use axum::Router;
 use serde_json::{json, Value};
 
 use super::notifier::{Notifier, NotifierError, RecipientRef, ReplyOutcome};
+use super::push_devices::{PullInboxSinceOptions, RegisterPushDevice};
 use crate::auth::{Authenticator, Principal, PrincipalKind};
 use crate::orm::inbound::{Inbound, InboundError, InboundOutcome};
 use crate::providers::WebhookRequest;
@@ -57,6 +58,8 @@ pub struct NotifierRoutes {
     pub inbox: Option<String>,
     /// The path the relays' routes are under; `/webhooks` unless set.
     pub webhooks: Option<String>,
+    /// The path the push device and wake-pull routes are under; `/api/notifications` unless set (#932).
+    pub notifications: Option<String>,
 }
 
 struct Served {
@@ -74,6 +77,7 @@ impl Notifier {
     pub fn routes(&self, routes: NotifierRoutes) -> Router {
         let inbox = base(routes.inbox.as_deref(), "/api/inbox");
         let webhooks = base(routes.webhooks.as_deref(), "/webhooks");
+        let notifications = base(routes.notifications.as_deref(), "/api/notifications");
         let has_inbox = routes.authenticator.is_some();
         let state = Arc::new(Served {
             notifier: self.clone(),
@@ -85,7 +89,19 @@ impl Notifier {
         if has_inbox {
             router = router
                 .route(&inbox, any(list))
-                .route(&format!("{inbox}/{{id}}/{{verb}}"), any(decide));
+                .route(&format!("{inbox}/{{id}}/{{verb}}"), any(decide))
+                .route(
+                    &format!("{notifications}/devices"),
+                    any(register_push_device),
+                )
+                .route(
+                    &format!("{notifications}/devices/{{id}}"),
+                    any(revoke_push_device),
+                )
+                .route(
+                    &format!("{notifications}/inbox/since"),
+                    any(pull_inbox_since),
+                );
         }
         router.with_state(state)
     }
@@ -98,6 +114,24 @@ fn data(status: StatusCode, body: Value) -> Response {
         json!({ "data": body }).to_string(),
     )
         .into_response()
+}
+
+fn envelope(status: StatusCode, request_id: &str, body: Value) -> Response {
+    (
+        status,
+        [(header::CONTENT_TYPE, "application/json")],
+        json!({ "data": body, "meta": { "requestId": request_id } }).to_string(),
+    )
+        .into_response()
+}
+
+fn request_id_of(parts: &http::request::Parts) -> String {
+    parts
+        .headers
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_owned()
 }
 
 fn notifier_error(err: NotifierError) -> ApiError {
@@ -201,6 +235,127 @@ async fn decide(State(served): State<Arc<Served>>, request: Request) -> Response
         }
         .map_err(notifier_error)?;
         Ok(StatusCode::NO_CONTENT.into_response())
+    };
+    answered.await.unwrap_or_else(error_response)
+}
+
+async fn register_push_device(State(served): State<Arc<Served>>, request: Request) -> Response {
+    let answered = async {
+        let (parts, body) = request.into_parts();
+        if parts.method != Method::POST {
+            return Err(ApiError::method_not_allowed(
+                "registering a push device is a POST",
+            ));
+        }
+        let principal = caller(&served, &parts).await?;
+        if principal.kind != PrincipalKind::User {
+            return Err(ApiError::forbidden("notifications are a user's"));
+        }
+        let raw = to_bytes(body, 1 << 20)
+            .await
+            .map_err(|_| ApiError::payload_too_large("request body is too large"))?;
+        let mut input: RegisterPushDevice = serde_json::from_slice(&raw)
+            .map_err(|_| ApiError::bad_request("request body must be valid JSON"))?;
+        input.session = principal
+            .claims
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let req_id = request_id_of(&parts);
+        let reg = served
+            .notifier
+            .register_push_device(&recipient_of(&principal), input)
+            .await
+            .map_err(|err| match err {
+                NotifierError::Refused(msg) => ApiError::bad_request(msg),
+                other => notifier_error(other),
+            })?;
+        Ok(envelope(StatusCode::OK, &req_id, json!(reg)))
+    };
+    answered.await.unwrap_or_else(error_response)
+}
+
+async fn revoke_push_device(State(served): State<Arc<Served>>, request: Request) -> Response {
+    let answered = async {
+        let (parts, _) = request.into_parts();
+        if parts.method != Method::DELETE {
+            return Err(ApiError::method_not_allowed(
+                "revoking a push device is a DELETE",
+            ));
+        }
+        let principal = caller(&served, &parts).await?;
+        if principal.kind != PrincipalKind::User {
+            return Err(ApiError::forbidden("notifications are a user's"));
+        }
+        let id = parts
+            .uri
+            .path()
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or_default();
+        served
+            .notifier
+            .revoke_push_device(&recipient_of(&principal), id, Some("user"))
+            .await
+            .map_err(notifier_error)?;
+        Ok(StatusCode::NO_CONTENT.into_response())
+    };
+    answered.await.unwrap_or_else(error_response)
+}
+
+async fn pull_inbox_since(State(served): State<Arc<Served>>, request: Request) -> Response {
+    let answered = async {
+        let (parts, _) = request.into_parts();
+        if parts.method != Method::GET {
+            return Err(ApiError::method_not_allowed("pulling the inbox is a GET"));
+        }
+        let principal = caller(&served, &parts).await?;
+        if principal.kind != PrincipalKind::User {
+            return Err(ApiError::forbidden("notifications are a user's"));
+        }
+        let mut cursor = None;
+        let mut limit = None;
+        for (name, value) in parts
+            .uri
+            .query()
+            .unwrap_or_default()
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+        {
+            match name {
+                "cursor" => cursor = Some(value.to_owned()),
+                "limit" => {
+                    let parsed = value.parse::<u32>().map_err(|_| {
+                        ApiError::bad_request(format!("limit is {value:?}, which is no count"))
+                    })?;
+                    if parsed == 0 {
+                        return Err(ApiError::bad_request("limit must be a positive integer"));
+                    }
+                    limit = Some(parsed);
+                }
+                _ => {}
+            }
+        }
+        let req_id = request_id_of(&parts);
+        let recipient = recipient_of(&principal);
+        let result = served
+            .notifier
+            .pull_inbox_since(
+                &recipient,
+                PullInboxSinceOptions {
+                    cursor,
+                    limit,
+                    principal: Some(principal),
+                },
+            )
+            .await
+            .map_err(|err| match err {
+                NotifierError::Refused(msg) => ApiError::bad_request(msg),
+                other => notifier_error(other),
+            })?;
+        Ok(envelope(StatusCode::OK, &req_id, json!(result)))
     };
     answered.await.unwrap_or_else(error_response)
 }

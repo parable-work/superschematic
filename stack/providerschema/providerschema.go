@@ -41,6 +41,12 @@ type Pin struct {
 	// provider's is pulumiverse/pulumi-time.
 	Repository string `json:"repository,omitempty"`
 
+	// Native marks a provider Pulumi writes natively rather than bridges
+	// from a Terraform provider, such as `kubernetes`, whose type tokens
+	// are an apiVersion and a kind: its pin fetches schema.json alone, and
+	// its types record no Terraform name or renames (section 6.4).
+	Native bool `json:"native,omitempty"`
+
 	// Sources are the upstream files the schemas are extracted from, with
 	// the digest of each at Version.
 	Sources []Source `json:"sources"`
@@ -69,7 +75,8 @@ type Schema struct {
 
 	// Terraform is the type's name in the Terraform provider the Pulumi
 	// provider is bridged from, and the properties named otherwise there.
-	Terraform Terraform `json:"terraform"`
+	// A native provider's type (Pin.Native) has none.
+	Terraform Terraform `json:"terraform,omitzero"`
 
 	// InputProperties are the resource's inputs, as the Pulumi schema
 	// declares them, with descriptions and language hints left out.
@@ -308,6 +315,10 @@ func (s *Schema) property(p *Property) (map[string]any, error) {
 	case p.Ref != "":
 		return nil, fmt.Errorf("references %s, which is neither a pinned type nor one of Pulumi's", p.Ref)
 	case len(p.OneOf) > 0:
+		// A Pulumi oneOf is a union whose alternatives may overlap, such
+		// as Kubernetes' string or enum of strings for a Service's type: a
+		// value is good when any alternative takes it, which is JSON
+		// Schema's anyOf, not its exclusive oneOf.
 		var alts []any
 		for _, alt := range p.OneOf {
 			v, err := s.property(alt)
@@ -316,7 +327,7 @@ func (s *Schema) property(p *Property) (map[string]any, error) {
 			}
 			alts = append(alts, v)
 		}
-		return map[string]any{"oneOf": alts}, nil
+		return map[string]any{"anyOf": alts}, nil
 	}
 	switch p.Type {
 	case "string", "integer", "number", "boolean":

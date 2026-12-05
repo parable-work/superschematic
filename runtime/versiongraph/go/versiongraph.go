@@ -195,6 +195,23 @@ type ArrangeResult struct {
 	Rows []json.RawMessage `json:"rows"`
 }
 
+// UpgradeRequest reads Tree, written at schema epoch From, as epoch To
+// reads it, through the graph's epoch steps (Epochs, a JSON array of
+// {"epoch", "kinds"}). Every step is at most To.
+type UpgradeRequest struct {
+	Descriptor json.RawMessage `json:"descriptor,omitempty"`
+	Epochs     json.RawMessage `json:"epochs"`
+	From       int64           `json:"from"`
+	To         int64           `json:"to"`
+	Tree       json.RawMessage `json:"tree,omitempty"`
+}
+
+// UpgradeResult is the tree as epoch To reads it, with every kind of the
+// descriptor.
+type UpgradeResult struct {
+	Tree json.RawMessage `json:"tree"`
+}
+
 // Compose lays an overlay over a base tree.
 func Compose(req ComposeRequest) (*ComposeResult, error) {
 	return run[ComposeResult](opCompose, req)
@@ -231,6 +248,12 @@ func Arrange(req ArrangeRequest) (*ArrangeResult, error) {
 	return run[ArrangeResult](opArrange, req)
 }
 
+// Upgrade reads a tree written at an older schema epoch as a newer epoch
+// reads it: each epoch step above From and at most To, in order.
+func Upgrade(req UpgradeRequest) (*UpgradeResult, error) {
+	return run[UpgradeResult](opUpgrade, req)
+}
+
 type op int
 
 const (
@@ -241,6 +264,7 @@ const (
 	opValidate
 	opOrderKeys
 	opArrange
+	opUpgrade
 )
 
 func run[T any](o op, req any) (*T, error) {
@@ -299,6 +323,8 @@ func call(o op, in []byte) ([]byte, bool, error) {
 		code = C.vg_order_keys(inPtr, inLen, &outPtr, &outLen)
 	case opArrange:
 		code = C.vg_arrange(inPtr, inLen, &outPtr, &outLen)
+	case opUpgrade:
+		code = C.vg_upgrade(inPtr, inLen, &outPtr, &outLen)
 	default:
 		return nil, false, fmt.Errorf("versiongraph: unknown operation %d", o)
 	}

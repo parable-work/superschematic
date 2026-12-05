@@ -85,6 +85,7 @@ MEMBERS = {
         "resolutions",
         "walkCeiling",
         "schemaEpoch",
+        "epochs",
         "snapshotEvery",
         "sweep",
         "kind",
@@ -783,17 +784,19 @@ class Runner:
                 self.refs[name] = ref
 
     def engine_for(self, step: Dict[str, Any]) -> Engine:
-        """The scenario's engine, at the step's walk ceiling, schema epoch and
-        snapshot interval when it names them."""
+        """The scenario's engine, at the step's walk ceiling, schema epoch,
+        epoch steps and snapshot interval when it names them."""
         engine = self.engine
         schema_epoch = num(step.get("schemaEpoch"))
         snapshot_every = num(step.get("snapshotEvery")) or 0
-        if schema_epoch is not None or snapshot_every != 0:
+        epochs = step.get("epochs")
+        if schema_epoch is not None or snapshot_every != 0 or epochs is not None:
             engine = Engine(
                 DESCRIPTOR,
                 self.backend.storage,
                 schema_epoch=schema_epoch if schema_epoch is not None else FIXTURE_SCHEMA_EPOCH,
                 snapshot_every=snapshot_every or FIXTURE_SNAPSHOT_EVERY,
+                epochs=dumps(epochs) if epochs is not None else None,
             )
         walk_ceiling = num(step.get("walkCeiling")) or 0
         if walk_ceiling != 0:

@@ -211,6 +211,7 @@ func lowerServer(ctx registry.PlatformContext) (registry.Lowered, error) {
 	if d.Exposed && env.Domain != "" {
 		out.Resources = append(out.Resources, customDomain(d, v, env))
 	}
+	out.Secrets = telemetrySecrets(env, d)
 	return out, nil
 }
 

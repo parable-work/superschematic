@@ -1038,6 +1038,21 @@ export interface ExecuteOptions {
    * ever dropped. Absent or empty for none.
    */
   readonly preconditions?: Readonly<Record<string, unknown>>;
+  /**
+   * When set, fences an update or delete of the command's own row on that
+   * `_version` (#679): execute throws RulesVersionConflictError when the live
+   * row exists at another version, and the core's not_found refusal when no
+   * live row holds the key.
+   */
+  readonly expectedVersion?: number;
+}
+
+/** Thrown by execute when ExecuteOptions.expectedVersion does not match the live row's _version (#679). */
+export class RulesVersionConflictError extends Error {
+  constructor(message = 'rules: version conflict') {
+    super(message);
+    this.name = 'RulesVersionConflictError';
+  }
 }
 
 /**
@@ -1197,6 +1212,14 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
   if (refused) throw new RulesRefusal(refused);
   const run = prepared(host, table, command, options.preconditions);
   refuseOwnedWrites(table, run);
+  if (options.expectedVersion !== undefined) {
+    if (run.action.kind !== 'update' && run.action.kind !== 'delete') {
+      throw internal('expectedVersion check is only supported on update and delete commands');
+    }
+    if (table.version === '') {
+      throw internal(`expectedVersion check requires a version column on ${type}`);
+    }
+  }
   const deadline = run.action.kind === 'deadline' ? run.action : undefined;
   // The queue table a claim's message is in: the deadline queue for a
   // deadline, the change queue for a change.
@@ -1207,7 +1230,7 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
     if (deadline !== undefined && spending.claim === undefined) await stillArmed(host, table, run, deadline);
     let settled: Awaited<ReturnType<typeof settle>>;
     try {
-      settled = await settle(host, table.spec, run);
+      settled = await settle(host, table.spec, run, options.expectedVersion);
     } catch (error) {
       if (error instanceof RulesRefusal && host.onRefusalReceipt) {
         const rec = extractRefusalReceipt(error.refusal);
@@ -1868,11 +1891,13 @@ function refuseOwnedWrites(table: RulesTable, command: CoreCommand): void {
 async function settle(
   host: RulesHost,
   spec: CoreTypeSpec,
-  command: CoreCommand
+  command: CoreCommand,
+  expectedVersion?: number
 ): Promise<{ changes: CoreChangeSet; reads: readonly CoreAnswered[]; captures: ReadonlyMap<CoreAnswered, RawSubRowsCapture> }> {
   const reads: CoreAnswered[] = [];
   const captures = new Map<CoreAnswered, RawSubRowsCapture>();
   const locks: string[] = [];
+  const commandKey = keyOfCommand(command);
   for (let round = 0; round < MAX_ROUNDS; round++) {
     const step = host.core.run(spec, command, { reads, locks });
     if ('done' in step) {
@@ -1884,6 +1909,18 @@ async function settle(
     if ('read' in step) {
       for (const request of step.read) {
         const { answer, capture } = await answerOf(host, request);
+        if (
+          expectedVersion !== undefined &&
+          request.kind === 'row' &&
+          request.type === spec.name &&
+          commandKey !== undefined &&
+          request.key === commandKey &&
+          'row' in answer &&
+          answer.row !== null &&
+          answer.row.version !== expectedVersion
+        ) {
+          throw new RulesVersionConflictError(`${spec.name} ${request.key} is at version ${answer.row.version}, not ${expectedVersion}`);
+        }
         const answered: CoreAnswered = { request, answer, held: locks.length };
         if (capture !== undefined) captures.set(answered, capture);
         const same = JSON.stringify(request);

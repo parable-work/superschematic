@@ -192,9 +192,9 @@ export const orderTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM \"order\" WHERE id = $1",
     deleteMany: "DELETE FROM \"order\"%s",
+    version: "SELECT _version FROM \"order\" WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM \"order\" WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM \"order\" WHERE id = $1",
   },
   hasVersion: true,
   uniqueKeys: {
@@ -357,9 +357,9 @@ export const shipmentTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM shipment WHERE id = $1",
     deleteMany: "DELETE FROM shipment%s",
+    version: "SELECT _version FROM shipment WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM shipment WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM shipment WHERE id = $1",
   },
   hasVersion: true,
   uniqueKeys: {

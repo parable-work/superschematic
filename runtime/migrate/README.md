@@ -74,7 +74,8 @@ is not transactional, and `foreignKeysOff` on a Postgres step.
 
 The runner keeps two tables in the connection's current schema
 (Postgres) or in the file (SQLite). It creates them when they are
-missing.
+missing. A Postgres database whose queue a scaled worker claims from
+holds a third, the scaler's, `superschematic_scaler` (see Scaling).
 
 ```sql
 CREATE TABLE IF NOT EXISTS superschematic_schema_state (
@@ -296,13 +297,21 @@ compiled server reads it, and no plan of a build drops it.
 ## `status`
 
 ```
-superschematic-migrate status --service NAME [--model] [--database-url URL]
+superschematic-migrate status --service NAME [--model | --json] [--database-url URL]
 ```
 
 Prints the applied model's hash, the plan in progress and its phase, and
 the steps logged for it. With `--model` it prints only the applied model's
 canonical JSON, which `superschematic migrate plan --from` takes, and fails
-when no model is applied. Between a plan's phases the applied model is the
+when no model is applied. With `--json` it prints the same status as one
+JSON object, which a stack's console reads for each database (#700):
+`version` (`1`), `service`, `recorded` (false, and nothing else, for a
+database with no state for the service), `dialect`, `modelHash` (absent
+while no model is applied), `planHash` (absent with no plan in progress)
+and `planPhase` (`expand` or `expanded` once the plan's expand steps are
+done, as above, and absent before), `updatedAt`, and `steps`, the plan in
+progress's logged steps, each a `step`, `phase`, `subject`, `startedAt`
+and, once it finished, `finishedAt`. Between a plan's phases the applied model is the
 plan's `expandedModel`, the schema the database holds. `status` only reads: it creates no table, and a
 database the runner never touched has no state.
 
@@ -472,6 +481,43 @@ may not write there fails saying the queue was not changed. The reader
 of the result deletes the marker too. A write that fails after a retry
 or a drop committed says the operation was applied. An error, on stderr,
 names no message's columns.
+
+## Scaling
+
+```
+superschematic-migrate scale --worker-pool projects/P/locations/R/workerPools/NAME
+```
+
+Runs one decision of the worker scaler (D53, amended;
+docs/stack-model.md, section 8.8) for a Cloud Run worker pool whose
+worker's settings give it a range of instances, `maxInstances` over
+`instances`. The gcp target runs it every minute from a Cloud Scheduler
+job, as an execution of the stack's migration job, as the migrator. It:
+
+1. reads the pool through the Cloud Run Admin API, with application
+   default credentials, and its annotation `superschematic.dev/scale`, the
+   scale document the deploy wrote (`migrate.ScaleConfig`): the range, the
+   worker's concurrency, the Cloud SQL instance, the IAM database user and
+   database it reads the depth on, and the worker's queue tables;
+2. connects to that database through the Cloud SQL Go connector, creates
+   the scaler's table, `superschematic_scaler`, when it is missing, and in
+   one transaction takes the pool's row `FOR UPDATE`, so overlapping runs
+   decide one after the other, and counts the queues' ready and due and
+   claimed messages (`migrate.DepthStatement`);
+3. decides (`migrate.Decide`): desired is ceil(depth / concurrency),
+   clamped to the range; over the pool's count it is set at once; under
+   it, the count drops by one once desired has stayed below it for five
+   minutes, and waits five minutes again before the next; a count outside
+   the range goes to its bound at once;
+4. sets the pool's count when the decision changes it, with
+   `updateMask=scaling.manualInstanceCount`, which changes nothing else of
+   the pool and makes no revision, and records the decision in the row:
+   the count, desired, the depth, when desired went below and when it
+   last changed the count, each time RFC 3339 text in UTC.
+
+It prints one line, the count it keeps or sets and why. The scaler's table
+is the runner's own, as its state tables are: a job gives no server
+privileges on it, and drift ignores it. A run is bounded at 50 seconds.
 
 ## Describe
 

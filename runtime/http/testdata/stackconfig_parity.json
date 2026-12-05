@@ -1663,6 +1663,75 @@
       "refusals": null
     },
     {
+      "name": "callers: a Kubernetes issuer with the pod's token and the cluster's CA",
+      "reader": "callers",
+      "field": "SHOP_API_CALLERS",
+      "value": {
+        "issuers": [
+          {
+            "algorithms": [
+              "RS256",
+              "ES256"
+            ],
+            "audience": "http://shop-api.shop.svc.cluster.local",
+            "callers": [
+              {
+                "deployable": "Orders",
+                "serves": [
+                  "shop-orders"
+                ],
+                "subject": "system:serviceaccount:shop:orders"
+              }
+            ],
+            "issuer": "https://kubernetes.default.svc.cluster.local",
+            "jwksBearerTokenFile": "/var/run/secrets/kubernetes.io/serviceaccount/token",
+            "jwksCaFile": "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+            "jwksUrl": "https://kubernetes.default.svc/openid/v1/jwks",
+            "maxLifetimeSeconds": 600
+          }
+        ]
+      },
+      "variables": {
+        "SHOP_API_CALLERS_ISSUERS": "1",
+        "SHOP_API_CALLERS_ISSUERS_0_ALGORITHMS": "RS256,ES256",
+        "SHOP_API_CALLERS_ISSUERS_0_AUDIENCE": "http://shop-api.shop.svc.cluster.local",
+        "SHOP_API_CALLERS_ISSUERS_0_CALLERS": "1",
+        "SHOP_API_CALLERS_ISSUERS_0_CALLERS_0_DEPLOYABLE": "Orders",
+        "SHOP_API_CALLERS_ISSUERS_0_CALLERS_0_SERVES": "shop-orders",
+        "SHOP_API_CALLERS_ISSUERS_0_CALLERS_0_SUBJECT": "system:serviceaccount:shop:orders",
+        "SHOP_API_CALLERS_ISSUERS_0_ISSUER": "https://kubernetes.default.svc.cluster.local",
+        "SHOP_API_CALLERS_ISSUERS_0_JWKS_BEARER_TOKEN_FILE": "/var/run/secrets/kubernetes.io/serviceaccount/token",
+        "SHOP_API_CALLERS_ISSUERS_0_JWKS_CA_FILE": "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+        "SHOP_API_CALLERS_ISSUERS_0_JWKS_URL": "https://kubernetes.default.svc/openid/v1/jwks",
+        "SHOP_API_CALLERS_ISSUERS_0_MAX_LIFETIME_SECONDS": "600"
+      },
+      "want": {
+        "issuers": [
+          {
+            "algorithms": [
+              "RS256",
+              "ES256"
+            ],
+            "audience": "http://shop-api.shop.svc.cluster.local",
+            "callers": {
+              "system:serviceaccount:shop:orders": {
+                "deployable": "Orders",
+                "serves": [
+                  "shop-orders"
+                ]
+              }
+            },
+            "issuer": "https://kubernetes.default.svc.cluster.local",
+            "jwksBearerTokenFile": "/var/run/secrets/kubernetes.io/serviceaccount/token",
+            "jwksCaFile": "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+            "jwksUrl": "https://kubernetes.default.svc/openid/v1/jwks",
+            "maxLifetimeSeconds": 600
+          }
+        ]
+      },
+      "refusals": null
+    },
+    {
       "name": "callers: no issuers",
       "reader": "callers",
       "field": "SHOP_API_CALLERS",

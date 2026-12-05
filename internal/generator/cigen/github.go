@@ -772,7 +772,7 @@ func (g github) plan(env registry.CIEnvironment) (job, error) {
 	if err != nil {
 		return job{}, err
 	}
-	steps = append(steps, step{name: "Plan " + e.Environment, env: in.env, run: g.stackCommand("plan", e.Environment)})
+	steps = append(steps, step{name: "Plan " + e.Environment, env: in.env, run: g.stackCommand("plan", e.Environment, g.acknowledgments())})
 	return job{
 		id:          "plan-" + jobID(e.Environment),
 		name:        "plan " + e.Environment,
@@ -795,7 +795,7 @@ func (g github) preview(env registry.CIEnvironment) (job, error) {
 	}
 	param := "--param " + e.Parameters[0] + "=" + prNumber
 	steps = append(steps,
-		step{name: "Deploy " + e.Environment + " for the pull request", cond: notClosed, env: in.env, run: g.stackCommand("deploy", e.Environment, param)},
+		step{name: "Deploy " + e.Environment + " for the pull request", cond: notClosed, env: in.env, run: g.stackCommand("deploy", e.Environment, param, g.acknowledgments())},
 		step{name: "Destroy " + e.Environment + " for the pull request", cond: closed, env: in.env, run: g.stackCommand("destroy", e.Environment, param, "--yes")},
 	)
 	return job{
@@ -820,7 +820,7 @@ func (g github) deploy(env registry.CIEnvironment, after string) (job, error) {
 	if err != nil {
 		return job{}, err
 	}
-	steps = append(steps, step{name: "Deploy " + e.Environment, env: in.env, run: g.stackCommand("deploy", e.Environment)})
+	steps = append(steps, step{name: "Deploy " + e.Environment, env: in.env, run: g.stackCommand("deploy", e.Environment, g.acknowledgments())})
 	return job{
 		id:          "deploy-" + jobID(e.Environment),
 		name:        "deploy " + e.Environment,
@@ -1161,6 +1161,23 @@ func (g github) stackCommand(command, environment string, flags ...string) strin
 	args := append([]string{g.cli, "stack", command, environment, "--stack", g.req.Stack.Dir, preparedFlag}, flags...)
 	return strings.Join(args, " ")
 }
+
+// acknowledgments is the flag that has a plan or a deploy read the
+// migration hazards the repository acknowledges, from the directory beside
+// the Stack service that a pull request edits and its review reads
+// (#636): <stack>/acknowledgments/<environment>.json. The jobs check the
+// repository out, so the deploy on a push reads the acknowledgments the
+// merged pull request committed, and the plan on a pull request the ones
+// it proposes. A missing file acknowledges nothing, so the gate refuses
+// every hazard of the default classes until one is committed.
+func (g github) acknowledgments() string {
+	return "--acknowledgments " + path.Join(g.req.Stack.Dir, acknowledgmentsDir)
+}
+
+// acknowledgmentsDir is the directory of a Stack service that holds its
+// environments' acknowledgments (internal/stackdeploy's
+// AcknowledgmentsDir).
+const acknowledgmentsDir = "acknowledgments"
 
 // deployable is a server, job, worker, deriver or app of the stack whose
 // entrypoint the build writes at server/<stack>/<name> under the output

@@ -206,9 +206,9 @@ export const batchTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM batch WHERE id = $1",
     deleteMany: "DELETE FROM batch%s",
+    version: "SELECT _version FROM batch WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM batch WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM batch WHERE id = $1",
   },
   hasVersion: true,
   uniqueKeys: {
@@ -406,9 +406,9 @@ export const jobTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM job WHERE id = $1",
     deleteMany: "DELETE FROM job%s",
+    version: "SELECT _version FROM job WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM job WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM job WHERE id = $1",
   },
   hasVersion: true,
   uniqueKeys: {

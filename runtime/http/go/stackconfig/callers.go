@@ -32,7 +32,9 @@ const maxCount = 1000
 //	field_ISSUERS_<i>_ISSUER_ALIASES       other iss values, comma-separated
 //	field_ISSUERS_<i>_AUDIENCE             the aud a token must hold
 //	field_ISSUERS_<i>_ALGORITHMS           RS256, ES256 or EdDSA, comma-separated
-//	field_ISSUERS_<i>_JWKS_URL             where the issuer's keys are, or
+//	field_ISSUERS_<i>_JWKS_URL             where the issuer's keys are, with
+//	field_ISSUERS_<i>_JWKS_BEARER_TOKEN_FILE  a file the fetch sends as its bearer, and
+//	field_ISSUERS_<i>_JWKS_CA_FILE            the CA bundle the fetch trusts, or
 //	field_ISSUERS_<i>_KEYS                 the number of keys, each
 //	field_ISSUERS_<i>_KEYS_<j>_JWK         a public JWK as JSON, or
 //	field_ISSUERS_<i>_KEYS_<j>_PEM         an Ed25519 public key's PEM (D63)
@@ -183,6 +185,8 @@ func (c *callerVars) issuer(p string) serviceauth.IssuerConfig {
 		Callers:       map[string]serviceauth.CallerConfig{},
 	}
 	issuer.JWKSURL, _ = c.get(p + "JWKS_URL")
+	issuer.JWKSBearerTokenFile, _ = c.get(p + "JWKS_BEARER_TOKEN_FILE")
+	issuer.JWKSCAFile, _ = c.get(p + "JWKS_CA_FILE")
 	if _, ok := c.get(p + "KEYS"); ok {
 		for j := range c.count(p+"KEYS", 1) {
 			if key, ok := c.key(fmt.Sprintf("%sKEYS_%d_", p, j)); ok {

@@ -226,6 +226,16 @@ configured `channel` provider whose manifest declares that exact
 requires `"channelKind": "email"`, so an environment with only an SMS or
 untyped channel provider is refused.
 
+A `channel` provider may alternatively declare `operations: ["sendWake", "health"]`
+for blind mobile push wake delivery (`deliveryMode: "wake"`, #932). A wake
+adapter receives `OutboundWake` (`deviceHandle`, `platform`, `wakeId`,
+`priority`, optional `badge` and `idempotencyKey`) with zero plaintext notice
+content, cannot declare `inbound`, and is refused by stack verification if its
+`channelKind` appears in `@notifier("channelTrust")` seed rows. See
+`examples/runtime-providers/providers/push-wake-stub` and
+`examples/runtime-providers/providers/blind-push-gateway` (plus their Go and
+Rust ports).
+
 ## Call a provider at run time
 
 `providersFrom` reads the slots, the loaded config and the definitions

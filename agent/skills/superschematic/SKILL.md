@@ -455,7 +455,12 @@ path for when the store is unavailable.
   - Telling people: `@event<T>({ kind, urgency? })` on the table, the
     `@notifier(...)` and `@channelIdentities()` tables, and
     `notifier.raise(tx, ...)` in the change's transaction; routes and
-    preferences are rows (D153; `guides/notifications/`).
+    preferences are rows (D153; `guides/notifications/`). For blind mobile
+    push wakes without plaintext payloads (`#932`), add
+    `@notifier("pushDevices")` and configure a `deliveryMode: "wake"` channel
+    adapter (`operations: ["sendWake", "health"]`, never in `ChannelTrust`);
+    woken clients pull notices via `GET /api/notifications/inbox/since`
+    (`pullInboxSince`) which re-checks `@audience`/`@team`/`@accessGrants`.
   - People outside the user table who text or email: `@party<T>()` with
     `@accessGrants`, `@conversations(...)` and `@runRequests()`
     (D157; `guides/parties/`).

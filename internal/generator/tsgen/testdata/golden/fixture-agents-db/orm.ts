@@ -310,9 +310,9 @@ export const accountTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM account WHERE id = $1",
     deleteMany: "DELETE FROM account%s",
+    version: "SELECT _version FROM account WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM account WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM account WHERE id = $1",
   },
   hasVersion: true,
   uniqueKeys: {
@@ -591,9 +591,9 @@ export const jobTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM job WHERE id = $1",
     deleteMany: "DELETE FROM job%s",
+    version: "SELECT _version FROM job WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM job WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM job WHERE id = $1",
   },
   hasVersion: true,
   uniqueKeys: {
@@ -769,9 +769,9 @@ export const sessionTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM \"session\" WHERE id = $1",
     deleteMany: "DELETE FROM \"session\"%s",
+    version: "SELECT _version FROM \"session\" WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM \"session\" WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM \"session\" WHERE id = $1",
   },
   hasVersion: true,
   uniqueKeys: {
@@ -1002,9 +1002,9 @@ export const workspaceTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM workspace WHERE id = $1",
     deleteMany: "DELETE FROM workspace%s",
+    version: "SELECT _version FROM workspace WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM workspace WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM workspace WHERE id = $1",
   },
   hasVersion: true,
   uniqueKeys: {

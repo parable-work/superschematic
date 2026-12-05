@@ -1,0 +1,296 @@
+{
+  "token": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+  "inputProperties": {
+    "apiVersion": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/types/kubernetes:meta/v1:ObjectMeta"
+    },
+    "spec": {
+      "$ref": "#/types/kubernetes:networking.k8s.io/v1:NetworkPolicySpec"
+    }
+  },
+  "types": {
+    "kubernetes:meta/v1:LabelSelector": {
+      "type": "object",
+      "properties": {
+        "matchExpressions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:meta/v1:LabelSelectorRequirement"
+          }
+        },
+        "matchLabels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "kubernetes:meta/v1:LabelSelectorRequirement": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "key",
+        "operator"
+      ]
+    },
+    "kubernetes:meta/v1:ManagedFieldsEntry": {
+      "type": "object",
+      "properties": {
+        "apiVersion": {
+          "type": "string"
+        },
+        "fieldsType": {
+          "type": "string"
+        },
+        "fieldsV1": {
+          "type": "object",
+          "$ref": "pulumi.json#/Json"
+        },
+        "manager": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "subresource": {
+          "type": "string"
+        },
+        "time": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:meta/v1:ObjectMeta": {
+      "type": "object",
+      "properties": {
+        "annotations": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "clusterName": {
+          "type": "string"
+        },
+        "creationTimestamp": {
+          "type": "string"
+        },
+        "deletionGracePeriodSeconds": {
+          "type": "integer"
+        },
+        "deletionTimestamp": {
+          "type": "string"
+        },
+        "finalizers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "generateName": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "integer"
+        },
+        "labels": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "managedFields": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:meta/v1:ManagedFieldsEntry"
+          }
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "ownerReferences": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:meta/v1:OwnerReference"
+          }
+        },
+        "resourceVersion": {
+          "type": "string"
+        },
+        "selfLink": {
+          "type": "string"
+        },
+        "uid": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:meta/v1:OwnerReference": {
+      "type": "object",
+      "properties": {
+        "apiVersion": {
+          "type": "string"
+        },
+        "blockOwnerDeletion": {
+          "type": "boolean"
+        },
+        "controller": {
+          "type": "boolean"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "uid": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "apiVersion",
+        "kind",
+        "name",
+        "uid"
+      ]
+    },
+    "kubernetes:networking.k8s.io/v1:IPBlock": {
+      "type": "object",
+      "properties": {
+        "cidr": {
+          "type": "string"
+        },
+        "except": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "cidr"
+      ]
+    },
+    "kubernetes:networking.k8s.io/v1:NetworkPolicyEgressRule": {
+      "type": "object",
+      "properties": {
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:networking.k8s.io/v1:NetworkPolicyPort"
+          }
+        },
+        "to": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:networking.k8s.io/v1:NetworkPolicyPeer"
+          }
+        }
+      }
+    },
+    "kubernetes:networking.k8s.io/v1:NetworkPolicyIngressRule": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:networking.k8s.io/v1:NetworkPolicyPeer"
+          }
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:networking.k8s.io/v1:NetworkPolicyPort"
+          }
+        }
+      }
+    },
+    "kubernetes:networking.k8s.io/v1:NetworkPolicyPeer": {
+      "type": "object",
+      "properties": {
+        "ipBlock": {
+          "$ref": "#/types/kubernetes:networking.k8s.io/v1:IPBlock"
+        },
+        "namespaceSelector": {
+          "$ref": "#/types/kubernetes:meta/v1:LabelSelector"
+        },
+        "podSelector": {
+          "$ref": "#/types/kubernetes:meta/v1:LabelSelector"
+        }
+      }
+    },
+    "kubernetes:networking.k8s.io/v1:NetworkPolicyPort": {
+      "type": "object",
+      "properties": {
+        "endPort": {
+          "type": "integer"
+        },
+        "port": {
+          "oneOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "protocol": {
+          "type": "string"
+        }
+      }
+    },
+    "kubernetes:networking.k8s.io/v1:NetworkPolicySpec": {
+      "type": "object",
+      "properties": {
+        "egress": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:networking.k8s.io/v1:NetworkPolicyEgressRule"
+          }
+        },
+        "ingress": {
+          "type": "array",
+          "items": {
+            "$ref": "#/types/kubernetes:networking.k8s.io/v1:NetworkPolicyIngressRule"
+          }
+        },
+        "podSelector": {
+          "$ref": "#/types/kubernetes:meta/v1:LabelSelector"
+        },
+        "policyTypes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "podSelector"
+      ]
+    }
+  }
+}

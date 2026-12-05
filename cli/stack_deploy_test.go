@@ -589,3 +589,93 @@ func TestStackCommandsRefuseAnAppsMissingExtension(t *testing.T) {
 		assert.NotContains(t, err.Error(), refused)
 	}
 }
+
+// TestStackAcknowledgments: plan and deploy read the hazards a pull
+// request acknowledges from --acknowledgments, the generated CI's
+// <stack>/acknowledgments (#636), and refuse an acknowledgment
+// that matches no hazard of the plans and a file of no environment.
+func TestStackAcknowledgments(t *testing.T) {
+	stackDir := demoTree(t)
+	acksDir := filepath.Join(stackDir, stackdeploy.AcknowledgmentsDir)
+	acksFile := filepath.Join(acksDir, "Staging.json")
+	exts := []registry.Extension{&stacktest.Extension{}}
+	run := func(args ...string) (string, error) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		root := New(Config{}, exts...)
+		root.SetOut(&stdout)
+		root.SetErr(&stderr)
+		root.SetIn(strings.NewReader(""))
+		root.SetArgs(append([]string{"stack"}, append(args, "--stack", stackDir)...))
+		err := root.Execute()
+		return stdout.String(), err
+	}
+	useTerminal(t, &fakeTerminal{answers: []string{"key-1"}})
+	// No directory acknowledges nothing, and a first deploy has no hazard.
+	_, err := run("deploy", "Staging", "--image", demoImage(1), "--acknowledgments", acksDir)
+	require.NoError(t, err)
+
+	// The change drops Order.sku.
+	schema := filepath.Join(filepath.Dir(stackDir), "demo-db", "src", "orders.schema.yaml")
+	data, err := os.ReadFile(schema)
+	require.NoError(t, err)
+	sku := "      - name: sku\n        typeRef: { name: string }\n        required: true\n"
+	require.Contains(t, string(data), sku)
+	require.NoError(t, os.WriteFile(schema, []byte(strings.Replace(string(data), sku, "", 1)), 0o644))
+	drop := "destructive:table/order/column/sku"
+
+	// The plan refuses the hazard, naming the file and printing the
+	// acknowledgment to commit, with the model the plan moves to.
+	planFile := filepath.Join(t.TempDir(), "plan.json")
+	out, err := run("plan", "Staging", "--acknowledgments", acksDir, "--out", planFile)
+	var hazards *stackdeploy.HazardsError
+	require.ErrorAs(t, err, &hazards)
+	require.ErrorContains(t, err, "no --allow nor "+acksFile+" acknowledges")
+	require.ErrorContains(t, err, `"hazard": "`+drop+`"`)
+	var shown stackdeploy.PlanResult
+	data, err = os.ReadFile(planFile)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(data, &shown))
+	require.Len(t, shown.Unallowed, 1)
+	to := shown.Unallowed[0].To
+	assert.Equal(t, shown.Databases[0].To, to)
+	assert.Contains(t, out, drop+" of demo-db, moving it to model "+to)
+	_, err = run("deploy", "Staging", "--acknowledgments", acksDir)
+	require.ErrorAs(t, err, &hazards)
+
+	// Committed, the acknowledgment lets the plan and the deploy through.
+	write := func(path string, file stackdeploy.AcknowledgmentsFile) {
+		t.Helper()
+		data, err := json.MarshalIndent(file, "", "  ")
+		require.NoError(t, err)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, data, 0o644))
+	}
+	acked := stackdeploy.AcknowledgmentsFile{Acknowledgments: []stackdeploy.Acknowledgment{{Service: "demo-db", Hazard: drop, To: to, Reason: "nothing reads sku since #12"}}}
+	write(acksFile, acked)
+	_, err = run("plan", "Staging", "--acknowledgments", acksDir)
+	require.NoError(t, err)
+	// A file that names no environment of the stack is refused.
+	write(filepath.Join(acksDir, "Production.json"), acked)
+	_, err = run("plan", "Staging", "--acknowledgments", acksDir)
+	require.ErrorContains(t, err, "holds Production.json")
+	require.NoError(t, os.Remove(filepath.Join(acksDir, "Production.json")))
+	_, err = run("deploy", "Staging", "--acknowledgments", acksDir)
+	require.NoError(t, err)
+	// Spent, it stays harmless while the schema holds.
+	_, err = run("plan", "Staging", "--acknowledgments", acksDir)
+	require.NoError(t, err)
+
+	// One for a move the plan does not make is refused after the plan
+	// prints it: here, an acknowledgment of a model the schema left.
+	acked.Acknowledgments[0].To = "sha256:another"
+	write(acksFile, acked)
+	out, err = run("plan", "Staging", "--acknowledgments", acksDir)
+	var unmatched *stackdeploy.AcknowledgmentsError
+	require.ErrorAs(t, err, &unmatched)
+	require.ErrorContains(t, err, acksFile)
+	assert.Contains(t, out, "Acknowledgments that match no hazard of the plans:")
+	assert.Contains(t, out, "the schema changed since it was acknowledged")
+	_, err = run("deploy", "Staging", "--acknowledgments", acksDir)
+	require.ErrorAs(t, err, &unmatched)
+}

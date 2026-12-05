@@ -588,6 +588,9 @@ type TypeScriptAPI struct {
 	// emailConfirmation }) (#815) sends its code through the notifier Deps
 	// holds, which the identity service takes as its verifier.
 	IdentityVerifier bool
+	// IdentityPushDevices is true when the API's database declares
+	// @notifier("pushDevices") (#932), so session revocation revokes bound devices.
+	IdentityPushDevices bool
 
 	// Callers is its callers field, which serviceAuthenticator reads, when
 	// an operation has a service clause (D37), and Loopback the variable of
@@ -1237,6 +1240,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			api.Identity = taken.take(stem + "Identity")
 			api.IdentityField = ir.IdentityConfigField(o.SchemaName)
 			api.IdentityVerifier = o.Identity.EmailConfirmation != "" && o.HasNotifier()
+			api.IdentityPushDevices = o.HasNotifier() && o.Deps.Notifier != nil && o.Deps.Notifier.PushDevices
 		}
 		if a.Config != nil && a.Config.ClientVersions && api.Config != "" && mountRoutes {
 			// A job or a worker serves no request, so it turns no client

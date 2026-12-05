@@ -227,6 +227,12 @@ type Service struct {
 	// holds the maximum effective maxLifetimeSeconds across them.
 	Subscribable                   bool
 	MaxSubscriptionLifetimeSeconds int
+
+	// ChannelTrustKinds are the channel kinds a DB service's
+	// @notifier("channelTrust") table seeds with @seedRows (#932), sorted.
+	// A wake channel adapter (deliveryMode "wake") must never be listed as
+	// a reply-capable channel in ChannelTrust.
+	ChannelTrustKinds []string
 }
 
 // Operation is what admits a caller to one operation of an API service.

@@ -2,6 +2,7 @@ package sdkgen
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -61,10 +62,149 @@ func subscribableSDKSchema() *ir.Schema {
 						},
 					},
 				},
+				{
+					// A delta subscription of a list (#927), whose live
+					// query applies each row's item and gone (#698).
+					Name:       "orderFeed",
+					HTTPMethod: "GET",
+					RestPath:   "order-feed",
+					Auth:       true,
+					Required:   true,
+					TypeRef:    ir.TypeRef{Name: "OrderView", IsArray: true},
+					Arguments: []*ir.ArgumentDef{
+						{Name: "status", TypeRef: ir.TypeRef{Name: "string"}, IsQuery: true},
+					},
+					Subscribable: &ir.SubscribableConfig{
+						Watches:     []string{"Order"},
+						Mode:        ir.SubscribableModeDelta,
+						CursorField: "id",
+						ResolvedWatches: []ir.SubscriptionWatch{
+							{Table: "Order", SQLTable: "order"},
+						},
+					},
+				},
+				{
+					// Writes, which React's binding gives a hook each (#698).
+					Name:       "updateOrderStatus",
+					HTTPMethod: "PATCH",
+					RestPath:   "orders/{id}",
+					Auth:       true,
+					Required:   true,
+					TypeRef:    ir.TypeRef{Name: "OrderView"},
+					Arguments: []*ir.ArgumentDef{
+						{Name: "id", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+						{Name: "status", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+					},
+				},
+				{
+					Name:       "placeOrder",
+					HTTPMethod: "POST",
+					RestPath:   "orders",
+					Auth:       true,
+					Required:   true,
+					TypeRef:    ir.TypeRef{Name: "OrderView"},
+					Arguments: []*ir.ArgumentDef{
+						{Name: "total", TypeRef: ir.TypeRef{Name: "number"}, Required: true},
+					},
+				},
 			},
 		},
 	}
 	return schema
+}
+
+// loadSubscribableAPI is fixture-sub-api's API output and parseable types.
+func loadSubscribableAPI(t *testing.T) (*ir.Schema, *apigen.APIOutput, map[string]bool) {
+	t.Helper()
+	schema := subscribableSDKSchema()
+	apiOutput, err := apigen.Generate(schema, apigen.Options{Provider: sessionauth.Provider{}, SchemaName: schema.Name, Clock: nestedArraysClock})
+	if err != nil {
+		t.Fatalf("apigen.Generate: %v", err)
+	}
+	tsOutput, err := tsgen.Generate(schema, tsgen.Options{SchemaName: schema.Name, Clock: nestedArraysClock})
+	if err != nil {
+		t.Fatalf("tsgen.Generate: %v", err)
+	}
+	return schema, apiOutput, tsgen.ParseableTypeNames(tsOutput)
+}
+
+// TestWriteSDKGoldenSubscribable pins every file of the TypeScript SDK for
+// fixture-sub-api: the subscribe methods (#696, #927) and the live client
+// beside them (#698), its store, its client typed from the schema and
+// React's hooks. Regenerate with:
+// go test ./internal/generator/sdkgen -run TestWriteSDKGoldenSubscribable -update
+func TestWriteSDKGoldenSubscribable(t *testing.T) {
+	_, apiOutput, parseable := loadSubscribableAPI(t)
+	outDir := t.TempDir()
+	writePagedSDK(t, apiOutput, parseable, outDir)
+	compareGoldenTree(t, outDir, filepath.Join("testdata", "golden", subscribableService))
+}
+
+// subscribableService is the name of the subscribable fixture's schema.
+const subscribableService = "fixture-sub-api"
+
+// TestLiveClientOnlyWithSubscribableOperations pins that the live client's
+// files are written beside an SDK with a @subscribable operation, and
+// removed from one without.
+func TestLiveClientOnlyWithSubscribableOperations(t *testing.T) {
+	_, apiOutput, parseable := loadSubscribableAPI(t)
+	dir := t.TempDir()
+	output := writePagedSDK(t, apiOutput, parseable, dir)
+	if output.Live == nil {
+		t.Fatal("an SDK with a @subscribable operation has no live client")
+	}
+	for _, name := range []string{LiveStoreFile, LiveFile, LiveReactFile} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("%s not written: %v", name, err)
+		}
+	}
+
+	_, pagedOutput, pagedParseable := loadPagedAPI(t)
+	paged := writePagedSDK(t, pagedOutput, pagedParseable, dir)
+	if paged.Live != nil {
+		t.Fatal("an SDK with no @subscribable operation has a live client")
+	}
+	for _, name := range []string{LiveStoreFile, LiveFile, LiveReactFile} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("%s left beside an SDK with no @subscribable operation: %v", name, err)
+		}
+	}
+}
+
+// TestLiveHooksNamedWithNamespaceWhenTaken pins that a hook whose name two
+// namespaces' operations would take is named with each one's namespace.
+func TestLiveHooksNamedWithNamespaceWhenTaken(t *testing.T) {
+	live := buildLive(&SDKOutput{
+		SDKClassName:             "ShopSDK",
+		HasSubscribableEndpoints: true,
+		Namespaces: []NamespaceInfo{
+			{Name: "orders", ClassName: "OrdersNamespace", Endpoints: []EndpointInfo{
+				{Name: "list", Method: "GET", Subscribable: &ir.SubscribableConfig{}},
+				{Name: "liveQuery", Method: "GET", Subscribable: &ir.SubscribableConfig{}},
+				{Name: "cancel", Method: "POST"},
+			}},
+			{Name: "line-items", ClassName: "LineItemsNamespace", Endpoints: []EndpointInfo{
+				{Name: "list", Method: "GET", Subscribable: &ir.SubscribableConfig{}},
+				{Name: "list", Method: "GET", Page: &apigen.PageInfo{}, Subscribable: &ir.SubscribableConfig{Mode: ir.SubscribableModeDelta}},
+			}},
+		},
+	})
+	got := map[string]bool{}
+	for _, ns := range live.Namespaces {
+		for _, r := range ns.Reads {
+			got[r.Hook] = true
+		}
+		for _, w := range ns.Writes {
+			got[w.Hook] = true
+		}
+	}
+	want := map[string]bool{"useOrdersList": true, "useOrdersLiveQuery": true, "useCancel": true, "useLineItemsList": true}
+	if !maps.Equal(got, want) {
+		t.Fatalf("hooks = %v, want %v", got, want)
+	}
+	if live.ClassName != "ShopLive" || live.ProviderName != "ShopLiveProvider" || live.HookName != "useShopLive" {
+		t.Fatalf("live client names = %s, %s, %s", live.ClassName, live.ProviderName, live.HookName)
+	}
 }
 
 func TestSubscribableSDKGeneration(t *testing.T) {
@@ -159,13 +299,17 @@ func TestSubscribableSDKLiveLoopback(t *testing.T) {
 	if !ok {
 		t.Fatal("resolve current test file path")
 	}
-	run := exec.Command(bunPath, "test", filepath.Join(filepath.Dir(currentFile), "test_subscribable.js"))
-	run.Env = append(os.Environ(), "SDK_DIR="+sdkDir)
-	out, err := run.CombinedOutput()
-	if err != nil {
-		t.Fatalf("test_subscribable.js failed: %v\n%s", err, out)
+	// test_subscribable.js reads the subscribe methods; test_live_store.js
+	// the live client's store and client over them (#698).
+	for _, file := range []string{"test_subscribable.js", "test_live_store.js"} {
+		run := exec.Command(bunPath, "test", filepath.Join(filepath.Dir(currentFile), file))
+		run.Env = append(os.Environ(), "SDK_DIR="+sdkDir)
+		out, err := run.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s failed: %v\n%s", file, err, out)
+		}
+		t.Logf("%s:\n%s", file, out)
 	}
-	t.Logf("test_subscribable.js:\n%s", out)
 }
 
 func TestSubscribableSDKMultiplexGeneration(t *testing.T) {

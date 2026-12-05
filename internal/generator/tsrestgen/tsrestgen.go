@@ -312,9 +312,24 @@ type TableRoute struct {
 	// Max caps the length of Member's list on an add operation (#814);
 	// positive on add (EffectiveMax), zero on all other kinds.
 	Max int
+	// Include are the nested views loaded through to-one and one-to-many
+	// relations via ORM include (D90, #679), in the result view's field order.
+	Include []TableInclude
 	// Tombstone masks the configured content field for non-moderators when
 	// reading a @source table that implements Moderation (#931).
 	Tombstone *ir.ModerationTombstone
+}
+
+// TableInclude is one nested view of a table operation's result (D90, #679).
+type TableInclude struct {
+	Field     string
+	Type      string
+	Key       string
+	Many      bool
+	View      []string
+	Decrypted []string
+	Reveal    [][2]string
+	Include   []TableInclude
 }
 
 // Handler is the runtime's handler of the operation's kind: tableRead,
@@ -325,11 +340,13 @@ func (r *TableRoute) Handler() string {
 }
 
 // CheckHandler is the runtime's dry-run pre-check handler for mutating row
-// operations (D98, #675, #814), or "" for read, list, and create.
+// operations (D98, #675, #814, #679), or "" for read, list, and create.
 func (r *TableRoute) CheckHandler() string {
 	switch r.Kind {
 	case ir.TableOperationUpdate:
 		return "tableUpdateCheck"
+	case ir.TableOperationUpsert:
+		return "tableUpsertCheck"
 	case ir.TableOperationDelete:
 		return "tableDeleteCheck"
 	case ir.TableOperationMerge:
@@ -344,9 +361,9 @@ func (r *TableRoute) CheckHandler() string {
 }
 
 // Article is the operation's kind with its article, as a sentence starts
-// with it: A read, An update, An add.
+// with it: A read, An update, An upsert, An add.
 func (r *TableRoute) Article() string {
-	if r.Kind == ir.TableOperationUpdate || r.Kind == ir.TableOperationAdd {
+	if r.Kind == ir.TableOperationUpdate || r.Kind == ir.TableOperationUpsert || r.Kind == ir.TableOperationAdd {
 		return "An " + r.Kind
 	}
 	return "A " + r.Kind
@@ -385,7 +402,7 @@ func (r *TableRoute) Literal() string {
 		}
 		fields = append(fields, "computed: { "+strings.Join(entries, ", ")+" }")
 	}
-	if r.Kind == ir.TableOperationCreate || r.Kind == ir.TableOperationUpdate {
+	if r.Kind == ir.TableOperationCreate || r.Kind == ir.TableOperationUpdate || r.Kind == ir.TableOperationUpsert {
 		fields = append(fields, "body: "+tsStringList(r.Body))
 	}
 	if r.Search != "" {
@@ -426,10 +443,44 @@ func (r *TableRoute) Literal() string {
 	if r.Kind == ir.TableOperationAdd && r.Max > 0 {
 		fields = append(fields, fmt.Sprintf("max: %d", r.Max))
 	}
+	if len(r.Include) > 0 {
+		fields = append(fields, "include: "+tsIncludeMap(r.Include))
+	}
 	if r.Tombstone != nil {
 		fields = append(fields, "tombstone: { field: "+tsString(r.Tombstone.Field)+", moderatorPermission: "+tsString(r.Tombstone.ModeratorPermission)+" }")
 	}
 	return "{ " + strings.Join(fields, ", ") + " }"
+}
+
+func tsIncludeMap(includes []TableInclude) string {
+	entries := make([]string, len(includes))
+	for i, inc := range includes {
+		fields := []string{
+			"type: " + tsString(inc.Type),
+		}
+		if inc.Key != "" {
+			fields = append(fields, "key: "+tsString(inc.Key))
+		}
+		if inc.Many {
+			fields = append(fields, "many: true")
+		}
+		fields = append(fields, "view: "+tsStringList(inc.View))
+		if len(inc.Decrypted) > 0 {
+			fields = append(fields, "decrypted: "+tsStringList(inc.Decrypted))
+		}
+		if len(inc.Reveal) > 0 {
+			reveals := make([]string, len(inc.Reveal))
+			for j, rev := range inc.Reveal {
+				reveals[j] = rev[0] + ": " + tsString(rev[1])
+			}
+			fields = append(fields, "reveal: { "+strings.Join(reveals, ", ")+" }")
+		}
+		if len(inc.Include) > 0 {
+			fields = append(fields, "include: "+tsIncludeMap(inc.Include))
+		}
+		entries[i] = inc.Field + ": { " + strings.Join(fields, ", ") + " }"
+	}
+	return "{ " + strings.Join(entries, ", ") + " }"
 }
 
 // BehaviorRoute is a behavior operation (D103) as the router mounts it:
@@ -2180,7 +2231,15 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 		}
 	}
 
-	writesBody := op.Kind == ir.TableOperationCreate || op.Kind == ir.TableOperationUpdate
+	if len(op.Include) > 0 {
+		inc, err := b.buildTableIncludes(op.Database, op.Include, refuse)
+		if err != nil {
+			return endpoint, err
+		}
+		route.Include = inc
+	}
+
+	writesBody := op.Kind == ir.TableOperationCreate || op.Kind == ir.TableOperationUpdate || op.Kind == ir.TableOperationUpsert
 	switch {
 	case writesBody:
 		body := b.viewType(ep.InputType)
@@ -2199,7 +2258,7 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 	case endpoint.HasInput || len(endpoint.BodyParams) > 0 || op.Input != "":
 		return refuse("whose %s takes a body", op.Kind)
 	}
-	if op.Kind == ir.TableOperationUpdate && len(route.Body) > 0 {
+	if (op.Kind == ir.TableOperationUpdate || op.Kind == ir.TableOperationUpsert) && len(route.Body) > 0 {
 		if db := b.databaseSchema(op.Database); db != nil {
 			if td := db.Types[op.Type]; td != nil {
 				pkg := b.opts.Naming.NpmTypesPackage(op.Database)
@@ -2239,6 +2298,61 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 		}
 	}
 	return endpoint, nil
+}
+
+// buildTableIncludes builds the nested view specs carried by TableRoute.Include (D90, #679).
+func (b *builder) buildTableIncludes(dbName string, includes []ir.TableOperationInclude, refuse func(string, ...any) (EndpointInfo, error)) ([]TableInclude, error) {
+	db := b.databaseSchema(dbName)
+	out := make([]TableInclude, 0, len(includes))
+	for _, inc := range includes {
+		view := b.viewType(inc.View)
+		if view == nil || view.Source == nil || len(view.Fields) == 0 {
+			_, err := refuse("whose nested result %s.%s (%s) is no @source view with fields", inc.Type, inc.Field, inc.View)
+			return nil, err
+		}
+		keyField := ""
+		if db != nil {
+			if target := db.Types[inc.Type]; target != nil {
+				for _, f := range target.Fields {
+					if f != nil && f.Key {
+						keyField = f.Name
+						break
+					}
+				}
+			}
+		}
+		item := TableInclude{
+			Field: inc.Field,
+			Type:  inc.Type,
+			Key:   keyField,
+			Many:  inc.Many,
+		}
+		for _, field := range view.Fields {
+			if field == nil {
+				continue
+			}
+			if field.Virtual {
+				_, err := refuse("whose nested result %s has a @virtual field, %s", view.Name, field.Name)
+				return nil, err
+			}
+			item.View = append(item.View, field.Name)
+			if field.Decrypted {
+				item.Decrypted = append(item.Decrypted, field.Name)
+				if field.RevealPermission != "" {
+					item.Reveal = append(item.Reveal, [2]string{field.Name, field.RevealPermission})
+				}
+			}
+		}
+		if len(inc.Include) > 0 {
+			sub, err := b.buildTableIncludes(dbName, inc.Include, refuse)
+			if err != nil {
+				return nil, err
+			}
+			item.Include = sub
+		}
+		out = append(out, item)
+	}
+	return out, nil
 }
 
 // databaseSchema resolves a DB service's schema from opts.Dependencies or opts.AuthDB.

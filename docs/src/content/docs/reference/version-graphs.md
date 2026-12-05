@@ -700,6 +700,82 @@ one replica sweeps at a time. Every language's Postgres adapter takes the
 lock under the same key, so sweepers written in different languages
 exclude each other too.
 
+### Schema epochs
+
+A commit records the graph's `schemaEpoch`, and every engine refuses to
+read a commit from a newer epoch than its own (`schema_epoch`). Raise the
+epoch when a version changes a member's content in a way a row written
+before cannot be read as written: a column renamed, retyped, or holding
+values that now mean something else. A column a kind gains needs no epoch:
+every row written before reads it as `null`.
+
+History keeps each row version as it was written, and a migration changes
+only the live rows. So the engine is given the graph's *epoch steps*, which
+say how a row written before each epoch reads at it, and reads every
+history image through them:
+
+```json
+[
+  { "epoch": 2, "kinds": {
+    "part": [
+      { "rename": { "from": "heading", "to": "title" } },
+      { "map": { "column": "unit", "values": [["tsp", "teaspoon"]] } }
+    ],
+    "note": [{ "fill": { "column": "body", "value": "" } }]
+  } }
+]
+```
+
+A step lists, per kind, transforms applied in order: `rename` moves a
+column's value to another name, `drop` removes a column, `fill` sets a
+column a row lacks or holds as `null`, and `map` replaces a value equal to a
+pair's first with its second. No transform names a role column (the entity
+key, row id, ref, root, tombstone, version or author), renames a kind, or
+splits one. The core applies the steps (its `upgrade` operation), so every
+language reads a tree the same way.
+
+| Language | Steps |
+| --- | --- |
+| Go | `engine.Options{SchemaEpoch: 2, Epochs: steps}`, `steps` the JSON |
+| TypeScript | `{ schemaEpoch: 2, epochs: steps }`, the steps or their JSON |
+| Rust | `Engine::new(...)?.with_epochs(steps)?`, `steps` the JSON |
+| Python | `Engine(..., schema_epoch=2, epochs=steps)`, the steps or their JSON |
+
+Each step's epoch is at most the engine's, and the engine refuses steps the
+core finds malformed (`invalid_transform`) when it is built.
+
+Write the migration so the live rows end as the steps read the images: a
+rename or retype in the schema renames or retypes the column, and a change
+of what a value means needs a data migration (an `UPDATE` of the member's
+table) that writes the live rows as the step reads the images.
+
+With steps, every tree is read at the engine's epoch: `Materialize` reads a
+commit's images and, when a step lies above the commit's epoch, reads them
+through it, and compose, diff, merge, rebase, revert and release read every
+tree that way. A commit's recorded `contentHash` stays the hash of its tree
+at its own epoch, so once a step lies between them `Materialize` returns
+another hash than `History` lists.
+
+A commit is read at its own epoch, so it pins only row versions written at
+that epoch. A ref's first commit after the epoch rose (its last commit, or
+its base, is from before the step; or it has neither) is an *epoch
+boundary*: it writes every entity of the ref's tree again onto the ref, as
+the new epoch reads it, and is snapshotted with those rows, so no later
+read walks past it to the older epoch. That costs one row write per entity,
+once per ref per epoch. Later commits of a change set whose base is still
+from before the step write again, onto the change set, any row they pin
+that reads through from that base.
+
+What stays refused, as `schema_epoch`:
+
+- A commit from a newer epoch than the engine's. Reading back is not
+  sound: `drop` and `fill` lose what a row held, `map` can fold two values
+  into one, and an older build does not know the steps declared after it.
+- A tree whose rows were pinned by commits of different epochs with a step
+  between them, which an engine without the step wrote after the epoch
+  rose. Declare a step with the epoch it belongs to, not after commits at
+  that epoch exist.
+
 `engine.ErrorCode(err)` names an error with a code every language's engine
 shares (`version_conflict`, `ref_sealed`, `primary_merge_only`,
 `not_tagged`, `no_parent`, and the core's codes). The
@@ -1402,12 +1478,15 @@ SQLite ones among them, on the default Python and on 3.9.
   lists only the kinds ordered by a string key.
 - A member's `parent.of` names one type; a parent of several types is not
   supported.
-- `schemaEpoch` is recorded and checked, but nothing transforms a commit
-  from an older epoch.
+- Epoch steps are given to an engine you build: the schema does not declare
+  them yet, and the generated facades build their engine with the epoch
+  alone, so through a facade every older commit reads as it was written
+  ([Schema epochs](#schema-epochs)).
 - A graph's Postgres tables migrate as other tables do
   ([Schema migrations](/superschematic/reference/migrations/#versioned-tables-and-version-graphs)),
   but nothing rewrites history: commits made before a member's content
-  columns change keep rows of the old shape.
+  columns change keep rows of the old shape, which an engine reads forward
+  only through [epoch steps](#schema-epochs).
 - The generated facades bind the Postgres adapter, except Rust's, whose
   `new` takes any storage. On SQLite, run the engine over the SQLite
   adapter directly.

@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/parable-work/superschematic/internal/stackdeploy"
 )
 
 // TestActionsArePinnedAsCIPinsThem holds the workflow's actions to the
@@ -92,5 +94,13 @@ func TestJobID(t *testing.T) {
 		if got := jobID(in); got != want {
 			t.Errorf("jobID(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// TestAcknowledgmentsDirIsTheDeploys holds the directory the workflow
+// passes to --acknowledgments to the one stackdeploy documents (#636).
+func TestAcknowledgmentsDirIsTheDeploys(t *testing.T) {
+	if acknowledgmentsDir != stackdeploy.AcknowledgmentsDir {
+		t.Errorf("the workflow reads acknowledgments from %s, and stackdeploy keeps them in %s", acknowledgmentsDir, stackdeploy.AcknowledgmentsDir)
 	}
 }

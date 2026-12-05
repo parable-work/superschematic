@@ -424,6 +424,19 @@ fn filter_choices(field: &Posted) -> Vec<String> {
     choices
 }
 
+/// The excluded choices a query holds of a filter's field (D112, #679),
+/// `field` what was sent under `filter[field]`: each value of its `notIn`,
+/// split on commas as the route splits one, then its `ne` when not among them.
+fn filter_not_choices(field: &Posted) -> Vec<String> {
+    let mut choices = field.get("notIn").values(true);
+    if let Some(excluded) = field.get("ne").first()
+        && !choices.contains(&excluded)
+    {
+        choices.push(excluded);
+    }
+    choices
+}
+
 /// The value a query holds a filter's field equal to (D106), `field` what
 /// was sent under `filter[field]`: its own value, else its `eq`'s.
 fn filter_equal(field: &Posted) -> Option<String> {
@@ -1235,33 +1248,77 @@ pub struct CatalogListPartsArgsForm {
     /// What `id` is filtered by (D106), the query's `filter[id]`:
     /// the value it equals.
     pub filter_id: Option<String>,
+    /// Negated filter for `id`, the query's `filter[id][ne]`.
+    pub filter_id_ne: Option<String>,
     /// What `name` is filtered by (D106), the query's `filter[name][contains]`:
     /// text it holds, in any case.
     pub filter_name: Option<String>,
+    /// Negated filter for `name`, the query's `filter[name][ne]`.
+    pub filter_name_ne: Option<String>,
     /// What `kind` is filtered by (D106), the query's `filter[kind][in]`:
     /// the values chosen, any one of them.
     pub filter_kind: Vec<String>,
+    /// Negated filter for `kind`, the query's `filter[kind][notIn]`.
+    pub filter_kind_not_in: Vec<String>,
     /// What `quantity` is filtered by (D106), the query's `filter[quantity]`:
     /// the value it equals.
     pub filter_quantity: Option<String>,
+    /// Minimum bound for `quantity`, the query's `filter[quantity][gte]`.
+    pub filter_quantity_gte: Option<String>,
+    /// Maximum bound for `quantity`, the query's `filter[quantity][lte]`.
+    pub filter_quantity_lte: Option<String>,
+    /// Negated filter for `quantity`, the query's `filter[quantity][ne]`.
+    pub filter_quantity_ne: Option<String>,
     /// What `weight` is filtered by (D106), the query's `filter[weight]`:
     /// the value it equals.
     pub filter_weight: Option<String>,
+    /// Minimum bound for `weight`, the query's `filter[weight][gte]`.
+    pub filter_weight_gte: Option<String>,
+    /// Maximum bound for `weight`, the query's `filter[weight][lte]`.
+    pub filter_weight_lte: Option<String>,
+    /// Negated filter for `weight`, the query's `filter[weight][ne]`.
+    pub filter_weight_ne: Option<String>,
     /// What `price` is filtered by (D106), the query's `filter[price]`:
     /// the value it equals.
     pub filter_price: Option<String>,
+    /// Minimum bound for `price`, the query's `filter[price][gte]`.
+    pub filter_price_gte: Option<String>,
+    /// Maximum bound for `price`, the query's `filter[price][lte]`.
+    pub filter_price_lte: Option<String>,
+    /// Negated filter for `price`, the query's `filter[price][ne]`.
+    pub filter_price_ne: Option<String>,
     /// What `discontinued` is filtered by (D106), the query's `filter[discontinued]`:
     /// the value it equals.
     pub filter_discontinued: Option<String>,
+    /// Negated filter for `discontinued`, the query's `filter[discontinued][ne]`.
+    pub filter_discontinued_ne: Option<String>,
     /// What `madeAt` is filtered by (D106), the query's `filter[madeAt]`:
     /// the value it equals.
     pub filter_made_at: Option<String>,
+    /// Minimum bound for `madeAt`, the query's `filter[madeAt][gte]`.
+    pub filter_made_at_gte: Option<String>,
+    /// Maximum bound for `madeAt`, the query's `filter[madeAt][lte]`.
+    pub filter_made_at_lte: Option<String>,
+    /// Negated filter for `madeAt`, the query's `filter[madeAt][ne]`.
+    pub filter_made_at_ne: Option<String>,
     /// What `retiredOn` is filtered by (D106), the query's `filter[retiredOn]`:
     /// the value it equals.
     pub filter_retired_on: Option<String>,
+    /// Minimum bound for `retiredOn`, the query's `filter[retiredOn][gte]`.
+    pub filter_retired_on_gte: Option<String>,
+    /// Maximum bound for `retiredOn`, the query's `filter[retiredOn][lte]`.
+    pub filter_retired_on_lte: Option<String>,
+    /// Negated filter for `retiredOn`, the query's `filter[retiredOn][ne]`.
+    pub filter_retired_on_ne: Option<String>,
+    /// Presence filter for `retiredOn`, the query's `filter[retiredOn][isNull]`.
+    pub filter_retired_on_is_null: Option<String>,
     /// What `supplierId` is filtered by (D106), the query's `filter[supplierId]`:
     /// the value it equals.
     pub filter_supplier_id: Option<String>,
+    /// Negated filter for `supplierId`, the query's `filter[supplierId][ne]`.
+    pub filter_supplier_id_ne: Option<String>,
+    /// Presence filter for `supplierId`, the query's `filter[supplierId][isNull]`.
+    pub filter_supplier_id_is_null: Option<String>,
     /// The page asked for (D60): the cursor of the page before, a page's
     /// `next`, and the limit, as the query sends them. No control renders
     /// them, and `page` reads them by the route's rules.
@@ -1285,15 +1342,37 @@ impl CatalogListPartsArgsForm {
     pub fn new() -> Self {
         Self {
             filter_id: None,
+            filter_id_ne: None,
             filter_name: None,
+            filter_name_ne: None,
             filter_kind: Vec::new(),
+            filter_kind_not_in: Vec::new(),
             filter_quantity: None,
+            filter_quantity_gte: None,
+            filter_quantity_lte: None,
+            filter_quantity_ne: None,
             filter_weight: None,
+            filter_weight_gte: None,
+            filter_weight_lte: None,
+            filter_weight_ne: None,
             filter_price: None,
+            filter_price_gte: None,
+            filter_price_lte: None,
+            filter_price_ne: None,
             filter_discontinued: None,
+            filter_discontinued_ne: None,
             filter_made_at: None,
+            filter_made_at_gte: None,
+            filter_made_at_lte: None,
+            filter_made_at_ne: None,
             filter_retired_on: None,
+            filter_retired_on_gte: None,
+            filter_retired_on_lte: None,
+            filter_retired_on_ne: None,
+            filter_retired_on_is_null: None,
             filter_supplier_id: None,
+            filter_supplier_id_ne: None,
+            filter_supplier_id_is_null: None,
             cursor: None,
             limit: None,
             sort: None,
@@ -1308,15 +1387,37 @@ impl CatalogListPartsArgsForm {
         let posted = Posted::from_pairs(pairs);
         Self {
             filter_id: filter_equal(posted.get("filter").get("id")),
+            filter_id_ne: posted.get("filter").get("id").get("ne").first(),
             filter_name: posted.get("filter").get("name").get("contains").first(),
+            filter_name_ne: posted.get("filter").get("name").get("ne").first(),
             filter_kind: filter_choices(posted.get("filter").get("kind")),
+            filter_kind_not_in: filter_not_choices(posted.get("filter").get("kind")),
             filter_quantity: filter_equal(posted.get("filter").get("quantity")),
+            filter_quantity_gte: posted.get("filter").get("quantity").get("gte").first(),
+            filter_quantity_lte: posted.get("filter").get("quantity").get("lte").first(),
+            filter_quantity_ne: posted.get("filter").get("quantity").get("ne").first(),
             filter_weight: filter_equal(posted.get("filter").get("weight")),
+            filter_weight_gte: posted.get("filter").get("weight").get("gte").first(),
+            filter_weight_lte: posted.get("filter").get("weight").get("lte").first(),
+            filter_weight_ne: posted.get("filter").get("weight").get("ne").first(),
             filter_price: filter_equal(posted.get("filter").get("price")),
+            filter_price_gte: posted.get("filter").get("price").get("gte").first(),
+            filter_price_lte: posted.get("filter").get("price").get("lte").first(),
+            filter_price_ne: posted.get("filter").get("price").get("ne").first(),
             filter_discontinued: filter_equal(posted.get("filter").get("discontinued")),
+            filter_discontinued_ne: posted.get("filter").get("discontinued").get("ne").first(),
             filter_made_at: filter_equal(posted.get("filter").get("madeAt")),
+            filter_made_at_gte: posted.get("filter").get("madeAt").get("gte").first(),
+            filter_made_at_lte: posted.get("filter").get("madeAt").get("lte").first(),
+            filter_made_at_ne: posted.get("filter").get("madeAt").get("ne").first(),
             filter_retired_on: filter_equal(posted.get("filter").get("retiredOn")),
+            filter_retired_on_gte: posted.get("filter").get("retiredOn").get("gte").first(),
+            filter_retired_on_lte: posted.get("filter").get("retiredOn").get("lte").first(),
+            filter_retired_on_ne: posted.get("filter").get("retiredOn").get("ne").first(),
+            filter_retired_on_is_null: posted.get("filter").get("retiredOn").get("isNull").first(),
             filter_supplier_id: filter_equal(posted.get("filter").get("supplierId")),
+            filter_supplier_id_ne: posted.get("filter").get("supplierId").get("ne").first(),
+            filter_supplier_id_is_null: posted.get("filter").get("supplierId").get("isNull").first(),
             cursor: posted.get("cursor").first(),
             limit: posted.get("limit").first(),
             sort: posted.get("sort").first(),
@@ -1342,14 +1443,36 @@ impl CatalogListPartsArgsForm {
         }
         let mut errors = FormErrors::default();
         let filter_id = single::<Option<crate::api::types::IdentityUUID>>(&mut errors, "filter[id]", text(self.filter_id.as_deref()));
+        let filter_id_ne = single::<Option<crate::api::types::IdentityUUID>>(&mut errors, "filter[id]", text(self.filter_id_ne.as_deref()));
+        let filter_name_ne = single::<Option<String>>(&mut errors, "filter[name]", text(self.filter_name_ne.as_deref()));
         let filter_kind = list::<Option<Vec<crate::api::types::PartKind>>>(&mut errors, "filter[kind]", &self.filter_kind, text);
+        let filter_kind_not_in = list::<Option<Vec<crate::api::types::PartKind>>>(&mut errors, "filter[kind]", &self.filter_kind_not_in, text);
         let filter_quantity = single::<Option<crate::api::types::GenericInt64>>(&mut errors, "filter[quantity]", integer(self.filter_quantity.as_deref()));
+        let filter_quantity_gte = single::<Option<crate::api::types::GenericInt64>>(&mut errors, "filter[quantity]", integer(self.filter_quantity_gte.as_deref()));
+        let filter_quantity_lte = single::<Option<crate::api::types::GenericInt64>>(&mut errors, "filter[quantity]", integer(self.filter_quantity_lte.as_deref()));
+        let filter_quantity_ne = single::<Option<crate::api::types::GenericInt64>>(&mut errors, "filter[quantity]", integer(self.filter_quantity_ne.as_deref()));
         let filter_weight = single::<Option<f64>>(&mut errors, "filter[weight]", number(self.filter_weight.as_deref()));
+        let filter_weight_gte = single::<Option<f64>>(&mut errors, "filter[weight]", number(self.filter_weight_gte.as_deref()));
+        let filter_weight_lte = single::<Option<f64>>(&mut errors, "filter[weight]", number(self.filter_weight_lte.as_deref()));
+        let filter_weight_ne = single::<Option<f64>>(&mut errors, "filter[weight]", number(self.filter_weight_ne.as_deref()));
         let filter_price = single::<Option<crate::api::types::GenericDecimal>>(&mut errors, "filter[price]", text(self.filter_price.as_deref()));
+        let filter_price_gte = single::<Option<crate::api::types::GenericDecimal>>(&mut errors, "filter[price]", text(self.filter_price_gte.as_deref()));
+        let filter_price_lte = single::<Option<crate::api::types::GenericDecimal>>(&mut errors, "filter[price]", text(self.filter_price_lte.as_deref()));
+        let filter_price_ne = single::<Option<crate::api::types::GenericDecimal>>(&mut errors, "filter[price]", text(self.filter_price_ne.as_deref()));
         let filter_discontinued = single::<Option<bool>>(&mut errors, "filter[discontinued]", yes_no(self.filter_discontinued.as_deref()));
+        let filter_discontinued_ne = single::<Option<bool>>(&mut errors, "filter[discontinued]", yes_no(self.filter_discontinued_ne.as_deref()));
         let filter_made_at = single::<Option<crate::api::types::TemporalDateTime>>(&mut errors, "filter[madeAt]", date_time(self.filter_made_at.as_deref()));
+        let filter_made_at_gte = single::<Option<crate::api::types::TemporalDateTime>>(&mut errors, "filter[madeAt]", date_time(self.filter_made_at_gte.as_deref()));
+        let filter_made_at_lte = single::<Option<crate::api::types::TemporalDateTime>>(&mut errors, "filter[madeAt]", date_time(self.filter_made_at_lte.as_deref()));
+        let filter_made_at_ne = single::<Option<crate::api::types::TemporalDateTime>>(&mut errors, "filter[madeAt]", date_time(self.filter_made_at_ne.as_deref()));
         let filter_retired_on = single::<Option<crate::api::types::TemporalDate>>(&mut errors, "filter[retiredOn]", text(self.filter_retired_on.as_deref()));
+        let filter_retired_on_gte = single::<Option<crate::api::types::TemporalDate>>(&mut errors, "filter[retiredOn]", text(self.filter_retired_on_gte.as_deref()));
+        let filter_retired_on_lte = single::<Option<crate::api::types::TemporalDate>>(&mut errors, "filter[retiredOn]", text(self.filter_retired_on_lte.as_deref()));
+        let filter_retired_on_ne = single::<Option<crate::api::types::TemporalDate>>(&mut errors, "filter[retiredOn]", text(self.filter_retired_on_ne.as_deref()));
+        let filter_retired_on_is_null = single::<Option<bool>>(&mut errors, "filter[retiredOn]", yes_no(self.filter_retired_on_is_null.as_deref()));
         let filter_supplier_id = single::<Option<crate::api::types::IdentityUUID>>(&mut errors, "filter[supplierId]", text(self.filter_supplier_id.as_deref()));
+        let filter_supplier_id_ne = single::<Option<crate::api::types::IdentityUUID>>(&mut errors, "filter[supplierId]", text(self.filter_supplier_id_ne.as_deref()));
+        let filter_supplier_id_is_null = single::<Option<bool>>(&mut errors, "filter[supplierId]", yes_no(self.filter_supplier_id_is_null.as_deref()));
         let page = match self.page() {
             Ok(page) => Some(page),
             Err(err) => {
@@ -1360,28 +1483,94 @@ impl CatalogListPartsArgsForm {
         let Some(filter_id) = filter_id else {
             return Err(errors);
         };
+        let Some(filter_id_ne) = filter_id_ne else {
+            return Err(errors);
+        };
+        let Some(filter_name_ne) = filter_name_ne else {
+            return Err(errors);
+        };
         let Some(filter_kind) = filter_kind else {
+            return Err(errors);
+        };
+        let Some(filter_kind_not_in) = filter_kind_not_in else {
             return Err(errors);
         };
         let Some(filter_quantity) = filter_quantity else {
             return Err(errors);
         };
+        let Some(filter_quantity_gte) = filter_quantity_gte else {
+            return Err(errors);
+        };
+        let Some(filter_quantity_lte) = filter_quantity_lte else {
+            return Err(errors);
+        };
+        let Some(filter_quantity_ne) = filter_quantity_ne else {
+            return Err(errors);
+        };
         let Some(filter_weight) = filter_weight else {
+            return Err(errors);
+        };
+        let Some(filter_weight_gte) = filter_weight_gte else {
+            return Err(errors);
+        };
+        let Some(filter_weight_lte) = filter_weight_lte else {
+            return Err(errors);
+        };
+        let Some(filter_weight_ne) = filter_weight_ne else {
             return Err(errors);
         };
         let Some(filter_price) = filter_price else {
             return Err(errors);
         };
+        let Some(filter_price_gte) = filter_price_gte else {
+            return Err(errors);
+        };
+        let Some(filter_price_lte) = filter_price_lte else {
+            return Err(errors);
+        };
+        let Some(filter_price_ne) = filter_price_ne else {
+            return Err(errors);
+        };
         let Some(filter_discontinued) = filter_discontinued else {
+            return Err(errors);
+        };
+        let Some(filter_discontinued_ne) = filter_discontinued_ne else {
             return Err(errors);
         };
         let Some(filter_made_at) = filter_made_at else {
             return Err(errors);
         };
+        let Some(filter_made_at_gte) = filter_made_at_gte else {
+            return Err(errors);
+        };
+        let Some(filter_made_at_lte) = filter_made_at_lte else {
+            return Err(errors);
+        };
+        let Some(filter_made_at_ne) = filter_made_at_ne else {
+            return Err(errors);
+        };
         let Some(filter_retired_on) = filter_retired_on else {
             return Err(errors);
         };
+        let Some(filter_retired_on_gte) = filter_retired_on_gte else {
+            return Err(errors);
+        };
+        let Some(filter_retired_on_lte) = filter_retired_on_lte else {
+            return Err(errors);
+        };
+        let Some(filter_retired_on_ne) = filter_retired_on_ne else {
+            return Err(errors);
+        };
+        let Some(filter_retired_on_is_null) = filter_retired_on_is_null else {
+            return Err(errors);
+        };
         let Some(filter_supplier_id) = filter_supplier_id else {
+            return Err(errors);
+        };
+        let Some(filter_supplier_id_ne) = filter_supplier_id_ne else {
+            return Err(errors);
+        };
+        let Some(filter_supplier_id_is_null) = filter_supplier_id_is_null else {
             return Err(errors);
         };
         let Some(page) = page else {
@@ -1391,16 +1580,17 @@ impl CatalogListPartsArgsForm {
             // What each filter's control sent, as its field's typed filter
             // (D106); a control that sent nothing filters by nothing.
             filter: crate::api::CatalogListPartsFilter {
-                id: filter_id.map(|eq| crate::api::runtime::filter::Equals { eq: Some(eq), ..Default::default() }),
-                name: self.filter_name.clone().map(|contains| crate::api::runtime::filter::Text { contains: Some(contains), ..Default::default() }),
-                kind: filter_kind.map(|in_| crate::api::runtime::filter::Equals { in_, ..Default::default() }),
-                quantity: filter_quantity.map(|eq| crate::api::runtime::filter::Ordered { eq: Some(eq), ..Default::default() }),
-                weight: filter_weight.map(|eq| crate::api::runtime::filter::Ordered { eq: Some(eq), ..Default::default() }),
-                price: filter_price.map(|eq| crate::api::runtime::filter::Ordered { eq: Some(eq), ..Default::default() }),
-                discontinued: filter_discontinued.map(|eq| crate::api::runtime::filter::Equals { eq: Some(eq), ..Default::default() }),
-                made_at: filter_made_at.map(|eq| crate::api::runtime::filter::Ordered { eq: Some(eq), ..Default::default() }),
-                retired_on: filter_retired_on.map(|eq| crate::api::runtime::filter::Ordered { eq: Some(eq), ..Default::default() }),
-                supplier_id: filter_supplier_id.map(|eq| crate::api::runtime::filter::Equals { eq: Some(eq), ..Default::default() }),
+                id: if filter_id.is_some() || filter_id_ne.is_some() { Some(crate::api::runtime::filter::Equals { eq: filter_id, ne: filter_id_ne, ..Default::default() }) } else { None },
+                name: if self.filter_name.is_some() || filter_name_ne.is_some() { Some(crate::api::runtime::filter::Text { contains: self.filter_name.clone(), ne: filter_name_ne, ..Default::default() }) } else { None },
+                kind: if filter_kind.is_some() || filter_kind_not_in.is_some() { Some(crate::api::runtime::filter::Equals { in_: filter_kind.unwrap_or_default(), not_in: filter_kind_not_in.unwrap_or_default(), ..Default::default() }) } else { None },
+                quantity: if filter_quantity.is_some() || filter_quantity_gte.is_some() || filter_quantity_lte.is_some() || filter_quantity_ne.is_some() { Some(crate::api::runtime::filter::Ordered { eq: filter_quantity, gte: filter_quantity_gte, lte: filter_quantity_lte, ne: filter_quantity_ne, ..Default::default() }) } else { None },
+                weight: if filter_weight.is_some() || filter_weight_gte.is_some() || filter_weight_lte.is_some() || filter_weight_ne.is_some() { Some(crate::api::runtime::filter::Ordered { eq: filter_weight, gte: filter_weight_gte, lte: filter_weight_lte, ne: filter_weight_ne, ..Default::default() }) } else { None },
+                price: if filter_price.is_some() || filter_price_gte.is_some() || filter_price_lte.is_some() || filter_price_ne.is_some() { Some(crate::api::runtime::filter::Ordered { eq: filter_price, gte: filter_price_gte, lte: filter_price_lte, ne: filter_price_ne, ..Default::default() }) } else { None },
+                discontinued: if filter_discontinued.is_some() || filter_discontinued_ne.is_some() { Some(crate::api::runtime::filter::Equals { eq: filter_discontinued, ne: filter_discontinued_ne, ..Default::default() }) } else { None },
+                made_at: if filter_made_at.is_some() || filter_made_at_gte.is_some() || filter_made_at_lte.is_some() || filter_made_at_ne.is_some() { Some(crate::api::runtime::filter::Ordered { eq: filter_made_at, gte: filter_made_at_gte, lte: filter_made_at_lte, ne: filter_made_at_ne, ..Default::default() }) } else { None },
+                retired_on: if filter_retired_on.is_some() || filter_retired_on_gte.is_some() || filter_retired_on_lte.is_some() || filter_retired_on_ne.is_some() || filter_retired_on_is_null.is_some() { Some(crate::api::runtime::filter::Ordered { eq: filter_retired_on, gte: filter_retired_on_gte, lte: filter_retired_on_lte, ne: filter_retired_on_ne, is_null: filter_retired_on_is_null, ..Default::default() }) } else { None },
+                supplier_id: if filter_supplier_id.is_some() || filter_supplier_id_ne.is_some() || filter_supplier_id_is_null.is_some() { Some(crate::api::runtime::filter::Equals { eq: filter_supplier_id, ne: filter_supplier_id_ne, is_null: filter_supplier_id_is_null, ..Default::default() }) } else { None },
+                or: Vec::new(),
             },
             page,
         };
@@ -1433,32 +1623,98 @@ impl CatalogListPartsArgsForm {
         if let Some(value) = &self.filter_id {
             pairs.push(("filter[id]".to_owned(), value.clone()));
         }
+        if let Some(value) = &self.filter_id_ne {
+            pairs.push(("filter[id][ne]".to_owned(), value.clone()));
+        }
         if let Some(value) = &self.filter_name {
             pairs.push(("filter[name][contains]".to_owned(), value.clone()));
+        }
+        if let Some(value) = &self.filter_name_ne {
+            pairs.push(("filter[name][ne]".to_owned(), value.clone()));
         }
         if !self.filter_kind.is_empty() {
             pairs.push(("filter[kind][in]".to_owned(), self.filter_kind.join(",")));
         }
+        if !self.filter_kind_not_in.is_empty() {
+            pairs.push(("filter[kind][notIn]".to_owned(), self.filter_kind_not_in.join(",")));
+        }
         if let Some(value) = &self.filter_quantity {
             pairs.push(("filter[quantity]".to_owned(), value.clone()));
+        }
+        if let Some(value) = &self.filter_quantity_gte {
+            pairs.push(("filter[quantity][gte]".to_owned(), value.clone()));
+        }
+        if let Some(value) = &self.filter_quantity_lte {
+            pairs.push(("filter[quantity][lte]".to_owned(), value.clone()));
+        }
+        if let Some(value) = &self.filter_quantity_ne {
+            pairs.push(("filter[quantity][ne]".to_owned(), value.clone()));
         }
         if let Some(value) = &self.filter_weight {
             pairs.push(("filter[weight]".to_owned(), value.clone()));
         }
+        if let Some(value) = &self.filter_weight_gte {
+            pairs.push(("filter[weight][gte]".to_owned(), value.clone()));
+        }
+        if let Some(value) = &self.filter_weight_lte {
+            pairs.push(("filter[weight][lte]".to_owned(), value.clone()));
+        }
+        if let Some(value) = &self.filter_weight_ne {
+            pairs.push(("filter[weight][ne]".to_owned(), value.clone()));
+        }
         if let Some(value) = &self.filter_price {
             pairs.push(("filter[price]".to_owned(), value.clone()));
+        }
+        if let Some(value) = &self.filter_price_gte {
+            pairs.push(("filter[price][gte]".to_owned(), value.clone()));
+        }
+        if let Some(value) = &self.filter_price_lte {
+            pairs.push(("filter[price][lte]".to_owned(), value.clone()));
+        }
+        if let Some(value) = &self.filter_price_ne {
+            pairs.push(("filter[price][ne]".to_owned(), value.clone()));
         }
         if let Some(value) = &self.filter_discontinued {
             pairs.push(("filter[discontinued]".to_owned(), value.clone()));
         }
+        if let Some(value) = &self.filter_discontinued_ne {
+            pairs.push(("filter[discontinued][ne]".to_owned(), value.clone()));
+        }
         if let Some(value) = &self.filter_made_at {
             pairs.push(("filter[madeAt]".to_owned(), value.clone()));
+        }
+        if let Some(value) = &self.filter_made_at_gte {
+            pairs.push(("filter[madeAt][gte]".to_owned(), value.clone()));
+        }
+        if let Some(value) = &self.filter_made_at_lte {
+            pairs.push(("filter[madeAt][lte]".to_owned(), value.clone()));
+        }
+        if let Some(value) = &self.filter_made_at_ne {
+            pairs.push(("filter[madeAt][ne]".to_owned(), value.clone()));
         }
         if let Some(value) = &self.filter_retired_on {
             pairs.push(("filter[retiredOn]".to_owned(), value.clone()));
         }
+        if let Some(value) = &self.filter_retired_on_gte {
+            pairs.push(("filter[retiredOn][gte]".to_owned(), value.clone()));
+        }
+        if let Some(value) = &self.filter_retired_on_lte {
+            pairs.push(("filter[retiredOn][lte]".to_owned(), value.clone()));
+        }
+        if let Some(value) = &self.filter_retired_on_ne {
+            pairs.push(("filter[retiredOn][ne]".to_owned(), value.clone()));
+        }
+        if let Some(value) = &self.filter_retired_on_is_null {
+            pairs.push(("filter[retiredOn][isNull]".to_owned(), value.clone()));
+        }
         if let Some(value) = &self.filter_supplier_id {
             pairs.push(("filter[supplierId]".to_owned(), value.clone()));
+        }
+        if let Some(value) = &self.filter_supplier_id_ne {
+            pairs.push(("filter[supplierId][ne]".to_owned(), value.clone()));
+        }
+        if let Some(value) = &self.filter_supplier_id_is_null {
+            pairs.push(("filter[supplierId][isNull]".to_owned(), value.clone()));
         }
         if let Some(sort) = &self.sort {
             pairs.push(("sort".to_owned(), sort.clone()));
@@ -1525,16 +1781,24 @@ pub async fn catalog_list_parts_args_fields(
         <div class="field">
             <label for="catalog-list-parts-filter-id">"Id"</label>
             <input id="catalog-list-parts-filter-id" name="filter[id]" type="text" pattern="^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$" value=(form.filter_id.clone()) aria-invalid=(errors.invalid("filter[id]"))>
-            for message in errors.of("filter[id]") {
+            for message in errors.under("filter[id]") {
                 <p class="field-error">(message)</p>
             }
         </div>
         <div class="field">
+            <label for="catalog-list-parts-filter-id-ne">"Exclude Id"</label>
+            <input id="catalog-list-parts-filter-id-ne" name="filter[id][ne]" type="text" pattern="^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$" value=(form.filter_id_ne.clone()) aria-invalid=(errors.invalid("filter[id]"))>
+        </div>
+        <div class="field">
             <label for="catalog-list-parts-filter-name">"Name"</label>
             <input id="catalog-list-parts-filter-name" name="filter[name][contains]" type="text" value=(form.filter_name.clone()) aria-invalid=(errors.invalid("filter[name]"))>
-            for message in errors.of("filter[name]") {
+            for message in errors.under("filter[name]") {
                 <p class="field-error">(message)</p>
             }
+        </div>
+        <div class="field">
+            <label for="catalog-list-parts-filter-name-ne">"Exclude Name"</label>
+            <input id="catalog-list-parts-filter-name-ne" name="filter[name][ne]" type="text" value=(form.filter_name_ne.clone()) aria-invalid=(errors.invalid("filter[name]"))>
         </div>
         <fieldset class="ss-choices" data-field="filter[kind]">
             <legend>"Kind"</legend>
@@ -1545,26 +1809,68 @@ pub async fn catalog_list_parts_args_fields(
             <label class="ss-choice"><input type="checkbox" name="filter[kind][in]" value="nut" checked=(checked(&form.filter_kind, "nut"))>"Nut"</label>
             <label class="ss-choice"><input type="checkbox" name="filter[kind][in]" value="washer" checked=(checked(&form.filter_kind, "washer"))>"Washer"</label>
         </fieldset>
+        <fieldset class="ss-choices" data-field="filter[kind][notIn]">
+            <legend>"Exclude Kind"</legend>
+            <label class="ss-choice"><input type="checkbox" name="filter[kind][notIn]" value="bolt" checked=(checked(&form.filter_kind_not_in, "bolt"))>"Bolt"</label>
+            <label class="ss-choice"><input type="checkbox" name="filter[kind][notIn]" value="nut" checked=(checked(&form.filter_kind_not_in, "nut"))>"Nut"</label>
+            <label class="ss-choice"><input type="checkbox" name="filter[kind][notIn]" value="washer" checked=(checked(&form.filter_kind_not_in, "washer"))>"Washer"</label>
+        </fieldset>
         <div class="field">
             <label for="catalog-list-parts-filter-quantity">"Quantity"</label>
             <input id="catalog-list-parts-filter-quantity" name="filter[quantity]" type="number" step="1" min="-9007199254740991" max="9007199254740991" value=(form.filter_quantity.clone()) aria-invalid=(errors.invalid("filter[quantity]"))>
-            for message in errors.of("filter[quantity]") {
+            for message in errors.under("filter[quantity]") {
                 <p class="field-error">(message)</p>
             }
+        </div>
+        <div class="field">
+            <label for="catalog-list-parts-filter-quantity-gte">"Quantity (min)"</label>
+            <input id="catalog-list-parts-filter-quantity-gte" name="filter[quantity][gte]" type="number" step="1" min="-9007199254740991" max="9007199254740991" value=(form.filter_quantity_gte.clone()) aria-invalid=(errors.invalid("filter[quantity]"))>
+        </div>
+        <div class="field">
+            <label for="catalog-list-parts-filter-quantity-lte">"Quantity (max)"</label>
+            <input id="catalog-list-parts-filter-quantity-lte" name="filter[quantity][lte]" type="number" step="1" min="-9007199254740991" max="9007199254740991" value=(form.filter_quantity_lte.clone()) aria-invalid=(errors.invalid("filter[quantity]"))>
+        </div>
+        <div class="field">
+            <label for="catalog-list-parts-filter-quantity-ne">"Exclude Quantity"</label>
+            <input id="catalog-list-parts-filter-quantity-ne" name="filter[quantity][ne]" type="number" step="1" min="-9007199254740991" max="9007199254740991" value=(form.filter_quantity_ne.clone()) aria-invalid=(errors.invalid("filter[quantity]"))>
         </div>
         <div class="field">
             <label for="catalog-list-parts-filter-weight">"Weight"</label>
             <input id="catalog-list-parts-filter-weight" name="filter[weight]" type="number" step="any" value=(form.filter_weight.clone()) aria-invalid=(errors.invalid("filter[weight]"))>
-            for message in errors.of("filter[weight]") {
+            for message in errors.under("filter[weight]") {
                 <p class="field-error">(message)</p>
             }
         </div>
         <div class="field">
+            <label for="catalog-list-parts-filter-weight-gte">"Weight (min)"</label>
+            <input id="catalog-list-parts-filter-weight-gte" name="filter[weight][gte]" type="number" step="any" value=(form.filter_weight_gte.clone()) aria-invalid=(errors.invalid("filter[weight]"))>
+        </div>
+        <div class="field">
+            <label for="catalog-list-parts-filter-weight-lte">"Weight (max)"</label>
+            <input id="catalog-list-parts-filter-weight-lte" name="filter[weight][lte]" type="number" step="any" value=(form.filter_weight_lte.clone()) aria-invalid=(errors.invalid("filter[weight]"))>
+        </div>
+        <div class="field">
+            <label for="catalog-list-parts-filter-weight-ne">"Exclude Weight"</label>
+            <input id="catalog-list-parts-filter-weight-ne" name="filter[weight][ne]" type="number" step="any" value=(form.filter_weight_ne.clone()) aria-invalid=(errors.invalid("filter[weight]"))>
+        </div>
+        <div class="field">
             <label for="catalog-list-parts-filter-price">"Price"</label>
             <input id="catalog-list-parts-filter-price" name="filter[price]" type="text" value=(form.filter_price.clone()) aria-invalid=(errors.invalid("filter[price]"))>
-            for message in errors.of("filter[price]") {
+            for message in errors.under("filter[price]") {
                 <p class="field-error">(message)</p>
             }
+        </div>
+        <div class="field">
+            <label for="catalog-list-parts-filter-price-gte">"Price (min)"</label>
+            <input id="catalog-list-parts-filter-price-gte" name="filter[price][gte]" type="text" value=(form.filter_price_gte.clone()) aria-invalid=(errors.invalid("filter[price]"))>
+        </div>
+        <div class="field">
+            <label for="catalog-list-parts-filter-price-lte">"Price (max)"</label>
+            <input id="catalog-list-parts-filter-price-lte" name="filter[price][lte]" type="text" value=(form.filter_price_lte.clone()) aria-invalid=(errors.invalid("filter[price]"))>
+        </div>
+        <div class="field">
+            <label for="catalog-list-parts-filter-price-ne">"Exclude Price"</label>
+            <input id="catalog-list-parts-filter-price-ne" name="filter[price][ne]" type="text" value=(form.filter_price_ne.clone()) aria-invalid=(errors.invalid("filter[price]"))>
         </div>
         <div class="field">
             <label for="catalog-list-parts-filter-discontinued">"Discontinued"</label>
@@ -1573,30 +1879,82 @@ pub async fn catalog_list_parts_args_fields(
                 <option value="true" selected=(form.filter_discontinued.as_deref() == Some("true"))>"Yes"</option>
                 <option value="false" selected=(form.filter_discontinued.as_deref() == Some("false"))>"No"</option>
             </select>
-            for message in errors.of("filter[discontinued]") {
+            for message in errors.under("filter[discontinued]") {
                 <p class="field-error">(message)</p>
             }
+        </div>
+        <div class="field">
+            <label for="catalog-list-parts-filter-discontinued-ne">"Exclude Discontinued"</label>
+            <select id="catalog-list-parts-filter-discontinued-ne" name="filter[discontinued][ne]" aria-invalid=(errors.invalid("filter[discontinued]"))>
+                <option value="" selected=(form.filter_discontinued_ne.is_none())>""</option>
+                <option value="true" selected=(form.filter_discontinued_ne.as_deref() == Some("true"))>"Yes"</option>
+                <option value="false" selected=(form.filter_discontinued_ne.as_deref() == Some("false"))>"No"</option>
+            </select>
         </div>
         <div class="field">
             <label for="catalog-list-parts-filter-made-at">"Made at (UTC)"</label>
             <input id="catalog-list-parts-filter-made-at" name="filter[madeAt]" type="datetime-local" step="any" value=(local_date_time(form.filter_made_at.as_deref())) aria-invalid=(errors.invalid("filter[madeAt]"))>
-            for message in errors.of("filter[madeAt]") {
+            for message in errors.under("filter[madeAt]") {
                 <p class="field-error">(message)</p>
             }
+        </div>
+        <div class="field">
+            <label for="catalog-list-parts-filter-made-at-gte">"Made at (UTC) (min)"</label>
+            <input id="catalog-list-parts-filter-made-at-gte" name="filter[madeAt][gte]" type="datetime-local" step="any" value=(local_date_time(form.filter_made_at_gte.as_deref())) aria-invalid=(errors.invalid("filter[madeAt]"))>
+        </div>
+        <div class="field">
+            <label for="catalog-list-parts-filter-made-at-lte">"Made at (UTC) (max)"</label>
+            <input id="catalog-list-parts-filter-made-at-lte" name="filter[madeAt][lte]" type="datetime-local" step="any" value=(local_date_time(form.filter_made_at_lte.as_deref())) aria-invalid=(errors.invalid("filter[madeAt]"))>
+        </div>
+        <div class="field">
+            <label for="catalog-list-parts-filter-made-at-ne">"Exclude Made at (UTC)"</label>
+            <input id="catalog-list-parts-filter-made-at-ne" name="filter[madeAt][ne]" type="datetime-local" step="any" value=(local_date_time(form.filter_made_at_ne.as_deref())) aria-invalid=(errors.invalid("filter[madeAt]"))>
         </div>
         <div class="field">
             <label for="catalog-list-parts-filter-retired-on">"Retired on"</label>
             <input id="catalog-list-parts-filter-retired-on" name="filter[retiredOn]" type="date" value=(form.filter_retired_on.clone()) aria-invalid=(errors.invalid("filter[retiredOn]"))>
-            for message in errors.of("filter[retiredOn]") {
+            for message in errors.under("filter[retiredOn]") {
                 <p class="field-error">(message)</p>
             }
         </div>
         <div class="field">
+            <label for="catalog-list-parts-filter-retired-on-gte">"Retired on (min)"</label>
+            <input id="catalog-list-parts-filter-retired-on-gte" name="filter[retiredOn][gte]" type="date" value=(form.filter_retired_on_gte.clone()) aria-invalid=(errors.invalid("filter[retiredOn]"))>
+        </div>
+        <div class="field">
+            <label for="catalog-list-parts-filter-retired-on-lte">"Retired on (max)"</label>
+            <input id="catalog-list-parts-filter-retired-on-lte" name="filter[retiredOn][lte]" type="date" value=(form.filter_retired_on_lte.clone()) aria-invalid=(errors.invalid("filter[retiredOn]"))>
+        </div>
+        <div class="field">
+            <label for="catalog-list-parts-filter-retired-on-ne">"Exclude Retired on"</label>
+            <input id="catalog-list-parts-filter-retired-on-ne" name="filter[retiredOn][ne]" type="date" value=(form.filter_retired_on_ne.clone()) aria-invalid=(errors.invalid("filter[retiredOn]"))>
+        </div>
+        <div class="field">
+            <label for="catalog-list-parts-filter-retired-on-is-null">"Retired on presence"</label>
+            <select id="catalog-list-parts-filter-retired-on-is-null" name="filter[retiredOn][isNull]" aria-invalid=(errors.invalid("filter[retiredOn]"))>
+                <option value="" selected=(form.filter_retired_on_is_null.is_none())>""</option>
+                <option value="true" selected=(form.filter_retired_on_is_null.as_deref() == Some("true"))>"Is empty"</option>
+                <option value="false" selected=(form.filter_retired_on_is_null.as_deref() == Some("false"))>"Has value"</option>
+            </select>
+        </div>
+        <div class="field">
             <label for="catalog-list-parts-filter-supplier-id">"Supplier id"</label>
             <input id="catalog-list-parts-filter-supplier-id" name="filter[supplierId]" type="text" pattern="^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$" value=(form.filter_supplier_id.clone()) aria-invalid=(errors.invalid("filter[supplierId]"))>
-            for message in errors.of("filter[supplierId]") {
+            for message in errors.under("filter[supplierId]") {
                 <p class="field-error">(message)</p>
             }
+        </div>
+        <div class="field">
+            <label for="catalog-list-parts-filter-supplier-id-ne">"Exclude Supplier id"</label>
+            <input id="catalog-list-parts-filter-supplier-id-ne" name="filter[supplierId][ne]" type="text" pattern="^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$" value=(form.filter_supplier_id_ne.clone()) aria-invalid=(errors.invalid("filter[supplierId]"))>
+        </div>
+        <div class="field">
+            <label for="catalog-list-parts-filter-supplier-id-is-null">"Supplier id presence"</label>
+            <select id="catalog-list-parts-filter-supplier-id-is-null" name="filter[supplierId][isNull]" aria-invalid=(errors.invalid("filter[supplierId]"))>
+                <option value="" selected=(form.filter_supplier_id_is_null.is_none())>""</option>
+                <option value="true" selected=(form.filter_supplier_id_is_null.as_deref() == Some("true"))>"Is empty"</option>
+                <option value="false" selected=(form.filter_supplier_id_is_null.as_deref() == Some("false"))>"Has value"</option>
+            </select>
         </div>
     })
 }

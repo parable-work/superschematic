@@ -499,9 +499,10 @@ type DeployableSettings struct {
 
 	// MaxInstances is the most instances of a worker a target may run as
 	// its queue's depth grows, Instances then the fewest: a range a
-	// scaler would move the instance count within (D53, amended). No
-	// target scales a worker yet: gcp refuses a range, and local runs one
-	// process. Only an element whose `of` names a worker sets it.
+	// scaler moves the instance count within (D53, amended). gcp's worker
+	// pools scale, a Cloud Scheduler job running the migration job's
+	// scale command every minute; local runs one process, and cloudflare
+	// refuses a range. Only an element whose `of` names a worker sets it.
 	MaxInstances *int `json:"maxInstances,omitempty" yaml:"maxInstances,omitempty"`
 
 	// Mode is how a worker runs (D145): WorkerModePool, the default, keeps

@@ -50,8 +50,9 @@ pub use agent_runner::{
     SandboxToolHandler,
 };
 pub use channel::{
-    ChannelAdapter, ChannelHealth, DeliveryState, DeliveryStatus, InboundAttachment,
-    InboundAuthentication, InboundMessage, OptOut, OutboundMessage, SendResult, WebhookRequest,
+    ChannelAdapter, ChannelDeliveryMode, ChannelHealth, DeliveryState, DeliveryStatus,
+    InboundAttachment, InboundAuthentication, InboundMessage, OptOut, OutboundMessage,
+    OutboundWake, PushPlatform, SendResult, WakePriority, WakeSendResult, WebhookRequest,
 };
 pub use contracts::{
     contract_of, extension_subject, provider_config_field, RuntimeContract, RuntimeInterface,

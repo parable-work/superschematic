@@ -17,6 +17,7 @@ import (
 	"github.com/parable-work/superschematic/extensions/embedded"
 	"github.com/parable-work/superschematic/extensions/gcp"
 	"github.com/parable-work/superschematic/extensions/keyauth"
+	"github.com/parable-work/superschematic/extensions/kubernetes"
 	"github.com/parable-work/superschematic/extensions/pulumi"
 	"github.com/parable-work/superschematic/extensions/resolvers"
 	"github.com/parable-work/superschematic/extensions/tailscale"
@@ -36,10 +37,12 @@ func Extensions() []registry.Extension {
 		embedded.Extension{},
 		resolvers.Extension{},
 		keyauth.Extension{},
+		kubernetes.Extension{},
 		pulumi.Extension{ProviderVersions: map[string]string{
 			"gcp":              gcp.ProviderVersion,
 			cloudflare.Package: cloudflare.ProviderVersion,
 			tailscale.Package:  tailscale.ProviderVersion,
+			kubernetes.Package: kubernetes.ProviderVersion,
 			// The generic connector's key node (D63), which the core
 			// emits for an http edge between two providers.
 			stack.GenericKeyPackage: stack.GenericKeyProviderVersion,

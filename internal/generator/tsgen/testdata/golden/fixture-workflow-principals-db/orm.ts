@@ -216,9 +216,9 @@ export const questionTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM question WHERE id = $1",
     deleteMany: "DELETE FROM question%s",
+    version: "SELECT _version FROM question WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM question WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM question WHERE id = $1",
   },
   hasVersion: true,
   uniqueKeys: {

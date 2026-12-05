@@ -162,7 +162,10 @@ func typeScriptRuntime(deps *tsrestgen.DepsInfo, db *ir.Schema) {
 		return
 	}
 	if dispatch := db.NotifierTable(ir.NotifierDispatch); dispatch != nil {
-		deps.Notifier = &tsrestgen.DepsNotifier{Dispatch: dispatch.Name}
+		deps.Notifier = &tsrestgen.DepsNotifier{
+			Dispatch:    dispatch.Name,
+			PushDevices: db.NotifierTable(ir.NotifierPushDevices) != nil,
+		}
 		if runs := db.RunRequestsQueue(); runs != nil && db.ConversationsTable(ir.ConversationsPart) != nil {
 			deps.Inbound = &tsrestgen.DepsInbound{Runs: runs.Name}
 		}

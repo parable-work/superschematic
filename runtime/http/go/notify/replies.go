@@ -142,7 +142,7 @@ func (n *Notifier) echoOn(ctx context.Context, h notifications.Host, input Reply
 
 func (n *Notifier) echoed(ctx context.Context, h notifications.Host, input ReplyInput, address, text, recipient string) error {
 	c, ok, err := n.channelOfKind(ctx, input.Channel, input.Slot)
-	if err != nil || !ok {
+	if err != nil || !ok || isWakeChannel(c.adapter) {
 		return err
 	}
 	created, err := n.insert(ctx, h, n.deliveries, map[string]any{"purpose": "echo", "recipient": nullable(recipient), "channelKind": input.Channel, "slot": c.slot, "address": address, "attempt": 1, "state": "queued"})
@@ -220,6 +220,11 @@ func (n *Notifier) refuse(ctx context.Context, r *replying, outcome, detail stri
 // Reply is the entry point of an inbound message (D153): a reply, a
 // verification code, or a sender the notifier does not know.
 func (n *Notifier) Reply(ctx context.Context, input ReplyInput) (ReplyOutcome, error) {
+	if wake, err := n.hasWakeChannelOfKind(ctx, input.Channel); err != nil {
+		return ReplyOutcome{}, err
+	} else if wake {
+		return ReplyOutcome{}, refused("wake channel %q does not accept replies (#932)", input.Channel)
+	}
 	addressKind := n.addressKindOf(input.Channel)
 	address := NormaliseAddress(addressKind, input.From)
 	text := strings.TrimSpace(input.Body)
@@ -545,6 +550,9 @@ func (n *Notifier) Inbound(ctx context.Context, slot string, request providers.W
 	c, err := n.slotChannel(ctx, slot)
 	if err != nil {
 		return nil, err
+	}
+	if isWakeChannel(c.adapter) {
+		return nil, refused("wake channel %q does not accept inbound replies (#932)", c.kind)
 	}
 	reader, ok := c.adapter.(providers.ChannelInboundReader)
 	if !ok {

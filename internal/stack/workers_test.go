@@ -82,14 +82,16 @@ func TestWorkerInstances(t *testing.T) {
 	}
 
 	// A range: Production's three instances the fewest and ten the most
-	// (D53, amended); turned off, it runs none and no range.
+	// (D53, amended), with its queue's table, whose messages a scaler
+	// counts; turned off, it runs none and no range.
 	s, _ = workerShop()
 	settingsFor(s.Environment("Production"), stacktest.WorkerOf(stacktest.ShopOrders, "FulfilOrders")).MaxInstances = intp(10)
-	if production := run(s, "Production"); production.Worker.Instances != 3 || production.Worker.MaxInstances != 10 {
-		t.Errorf("Production runs %d to %d instances, want 3 to 10", production.Worker.Instances, production.Worker.MaxInstances)
+	if production := run(s, "Production"); production.Worker.Instances != 3 || production.Worker.MaxInstances != 10 || !production.Worker.Scales() ||
+		strings.Join(production.Worker.Tables, ",") != "order_placed_queue" {
+		t.Errorf("Production runs %+v, want 3 to 10 instances over order_placed_queue", production.Worker)
 	}
-	if staging := run(s, "Staging"); staging.Worker.MaxInstances != 0 {
-		t.Errorf("Staging runs up to %d instances, want a fixed count", staging.Worker.MaxInstances)
+	if staging := run(s, "Staging"); staging.Worker.MaxInstances != 0 || staging.Worker.Scales() || len(staging.Worker.Tables) > 0 {
+		t.Errorf("Staging runs %+v, want a fixed count and no tables", staging.Worker)
 	}
 
 	off := false

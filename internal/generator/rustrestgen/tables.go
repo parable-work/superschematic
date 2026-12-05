@@ -60,9 +60,9 @@ func (t *TableInfo) List() bool {
 	return t.Kind == ir.TableOperationList
 }
 
-// Article is the operation's kind with its article: a read, an update, an add.
+// Article is the operation's kind with its article: a read, an update, an upsert, an add.
 func (t *TableInfo) Article() string {
-	if t.Kind == ir.TableOperationUpdate || t.Kind == ir.TableOperationAdd {
+	if t.Kind == ir.TableOperationUpdate || t.Kind == ir.TableOperationUpsert || t.Kind == ir.TableOperationAdd {
 		return "an " + t.Kind
 	}
 	return "a " + t.Kind
@@ -82,6 +82,19 @@ type tableStateMachineRule struct {
 	Moves    map[string]tableStateMoves `json:"moves,omitempty"`
 }
 
+// tableInclude is one nested @source view included in a table operation's
+// result (D90, #679): its target table, key field (for reveal access logs),
+// cardinality, projected fields, reveal rules, and recursive includes.
+type tableInclude struct {
+	Type      string                  `json:"type"`
+	Key       string                  `json:"key,omitempty"`
+	Many      bool                    `json:"many,omitempty"`
+	View      []string                `json:"view"`
+	Decrypted []string                `json:"decrypted,omitempty"`
+	Reveal    map[string]string       `json:"reveal,omitempty"`
+	Include   map[string]tableInclude `json:"include,omitempty"`
+}
+
 // tableOperation is the runtime's TableOperation, the members the
 // TypeScript router's literal has.
 type tableOperation struct {
@@ -91,6 +104,9 @@ type tableOperation struct {
 	Key     string   `json:"key,omitempty"`
 	Parents []string `json:"parents,omitempty"`
 	View    []string `json:"view"`
+	// Include maps relation field names on the result view to nested @source
+	// view metadata (D90, #679).
+	Include map[string]tableInclude `json:"include,omitempty"`
 	// Decrypted are the view's @decrypted members, and Reveal the ones
 	// only a holder of a permission sees, by member (D156).
 	Decrypted []string          `json:"decrypted,omitempty"`
@@ -257,7 +273,15 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 		}
 	}
 
-	writesBody := op.Kind == ir.TableOperationCreate || op.Kind == ir.TableOperationUpdate
+	db := databases[op.Database]
+	if db == nil && authDB != nil && authDB.Name == op.Database {
+		db = authDB
+	}
+	if len(op.Include) > 0 {
+		data.Include = buildRustTableIncludes(schema, db, op.Include)
+	}
+
+	writesBody := op.Kind == ir.TableOperationCreate || op.Kind == ir.TableOperationUpdate || op.Kind == ir.TableOperationUpsert
 	switch {
 	case writesBody:
 		body := schema.Inputs[endpoint.InputType]
@@ -280,11 +304,7 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 	case info.Input != nil || len(info.BodyArgs) > 0 || op.Input != "":
 		return refuse("whose %s takes a body", op.Kind)
 	}
-	if op.Kind == ir.TableOperationUpdate && len(data.Body) > 0 {
-		db := databases[op.Database]
-		if db == nil && authDB != nil && authDB.Name == op.Database {
-			db = authDB
-		}
+	if (op.Kind == ir.TableOperationUpdate || op.Kind == ir.TableOperationUpsert) && len(data.Body) > 0 {
 		if db != nil {
 			if td := db.Types[op.Type]; td != nil {
 				for _, member := range data.Body {
@@ -377,6 +397,54 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 	}
 	table.Literal = rustutil.RawString(strings.TrimSuffix(buf.String(), "\n"))
 	return table, "", nil
+}
+
+// buildRustTableIncludes translates ir.TableOperationInclude trees into the
+// runtime's TableInclude metadata map keyed by relation field name.
+func buildRustTableIncludes(schema, db *ir.Schema, includes []ir.TableOperationInclude) map[string]tableInclude {
+	if len(includes) == 0 {
+		return nil
+	}
+	out := make(map[string]tableInclude, len(includes))
+	for _, inc := range includes {
+		entry := tableInclude{
+			Type: inc.Type,
+			Many: inc.Many,
+			Key:  "id",
+		}
+		if db != nil {
+			if td := db.Types[inc.Type]; td != nil {
+				for _, f := range td.Fields {
+					if f != nil && f.Key {
+						entry.Key = f.Name
+						break
+					}
+				}
+			}
+		}
+		if v := schema.Types[inc.View]; v != nil {
+			for _, f := range v.Fields {
+				if f == nil {
+					continue
+				}
+				entry.View = append(entry.View, f.Name)
+				if f.Decrypted {
+					entry.Decrypted = append(entry.Decrypted, f.Name)
+					if f.RevealPermission != "" {
+						if entry.Reveal == nil {
+							entry.Reveal = map[string]string{}
+						}
+						entry.Reveal[f.Name] = f.RevealPermission
+					}
+				}
+			}
+		}
+		if len(inc.Include) > 0 {
+			entry.Include = buildRustTableIncludes(schema, db, inc.Include)
+		}
+		out[inc.Field] = entry
+	}
+	return out
 }
 
 // sortedSchemaNames are the names of schemas, sorted.

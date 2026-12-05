@@ -90,6 +90,15 @@ type Lowered struct {
 	// on a host platform (ArtifactHost, such as `tailscale.host`). Nil for
 	// cloud/local platforms.
 	Host *ir.ResolvedHost
+
+	// Secrets are the stack secrets, by ID (`<Type>.<FIELD>`, section 4.2),
+	// the deployable reads beyond its config's `Secret<T>` fields: one a
+	// target's setting names, such as the headers a telemetry collector
+	// takes (D67, D64 amended; #644). Resolution adds each to the
+	// environment's secrets with the deployable among its readers, so
+	// `stack secrets set` asks for it and `stack plan` names it while it has
+	// no value; a field of the same identity shares it.
+	Secrets []string
 }
 
 // UnrealizableError is a platform's refusal of a deployable it cannot

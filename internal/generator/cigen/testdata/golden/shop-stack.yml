@@ -226,7 +226,7 @@ jobs:
           workload_identity_provider: projects/123456789012/locations/global/workloadIdentityPools/shop-stack-ci/providers/ci
           service_account: shop-stack-planner@acme-beta.fake.test
       - name: Plan Beta
-        run: superschematic stack plan Beta --stack schemas/services/shop-stack --prepared "$RUNNER_TEMP/prepared"
+        run: superschematic stack plan Beta --stack schemas/services/shop-stack --prepared "$RUNNER_TEMP/prepared" --acknowledgments schemas/services/shop-stack/acknowledgments
 
   plan-live:
     name: plan Live
@@ -278,7 +278,7 @@ jobs:
           workload_identity_provider: projects/210987654321/locations/global/workloadIdentityPools/shop-stack-ci/providers/ci
           service_account: shop-stack-planner@acme-live.fake.test
       - name: Plan Live
-        run: superschematic stack plan Live --stack schemas/services/shop-stack --prepared "$RUNNER_TEMP/prepared"
+        run: superschematic stack plan Live --stack schemas/services/shop-stack --prepared "$RUNNER_TEMP/prepared" --acknowledgments schemas/services/shop-stack/acknowledgments
 
   preview-review:
     name: preview Review
@@ -331,7 +331,7 @@ jobs:
           service_account: shop-stack-deployer@acme-beta.fake.test
       - name: Deploy Review for the pull request
         if: github.event.action != 'closed'
-        run: superschematic stack deploy Review --stack schemas/services/shop-stack --prepared "$RUNNER_TEMP/prepared" --param pr=${{ github.event.pull_request.number }}
+        run: superschematic stack deploy Review --stack schemas/services/shop-stack --prepared "$RUNNER_TEMP/prepared" --param pr=${{ github.event.pull_request.number }} --acknowledgments schemas/services/shop-stack/acknowledgments
       - name: Destroy Review for the pull request
         if: github.event.action == 'closed'
         run: superschematic stack destroy Review --stack schemas/services/shop-stack --prepared "$RUNNER_TEMP/prepared" --param pr=${{ github.event.pull_request.number }} --yes
@@ -387,7 +387,7 @@ jobs:
           workload_identity_provider: projects/123456789012/locations/global/workloadIdentityPools/shop-stack-ci/providers/ci
           service_account: shop-stack-deployer@acme-beta.fake.test
       - name: Deploy Beta
-        run: superschematic stack deploy Beta --stack schemas/services/shop-stack --prepared "$RUNNER_TEMP/prepared"
+        run: superschematic stack deploy Beta --stack schemas/services/shop-stack --prepared "$RUNNER_TEMP/prepared" --acknowledgments schemas/services/shop-stack/acknowledgments
 
   deploy-live:
     name: deploy Live
@@ -440,4 +440,4 @@ jobs:
           workload_identity_provider: projects/210987654321/locations/global/workloadIdentityPools/shop-stack-ci/providers/ci
           service_account: shop-stack-deployer@acme-live.fake.test
       - name: Deploy Live
-        run: superschematic stack deploy Live --stack schemas/services/shop-stack --prepared "$RUNNER_TEMP/prepared"
+        run: superschematic stack deploy Live --stack schemas/services/shop-stack --prepared "$RUNNER_TEMP/prepared" --acknowledgments schemas/services/shop-stack/acknowledgments

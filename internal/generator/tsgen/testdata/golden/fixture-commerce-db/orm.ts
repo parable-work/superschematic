@@ -235,9 +235,9 @@ export const checkoutTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM checkout WHERE id = $1",
     deleteMany: "DELETE FROM checkout%s",
+    version: "SELECT _version FROM checkout WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM checkout WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM checkout WHERE id = $1",
   },
   hasVersion: true,
   uniqueKeys: {
@@ -510,9 +510,9 @@ export const inventoryTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM inventory WHERE id = $1",
     deleteMany: "DELETE FROM inventory%s",
+    version: "SELECT _version FROM inventory WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM inventory WHERE id = $1 AND _version = $2",
-    version: "SELECT _version FROM inventory WHERE id = $1",
   },
   hasVersion: true,
   uniqueKeys: {
