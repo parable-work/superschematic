@@ -150,9 +150,8 @@ const changeSet = {
   events: [outboxEvent],
   deadlines: [deadlineChanges[0]],
   signals: [signal],
-  receipts: [],
   result: { ok: true },
-} as const satisfies Full<CoreChangeSet>;
+} as const satisfies Omit<Full<CoreChangeSet>, 'receipts'>;
 
 /** The fixture's values, as the Core* types type them. */
 export const CONTRACT = {
