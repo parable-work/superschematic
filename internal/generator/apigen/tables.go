@@ -187,6 +187,10 @@ type TablesInfo struct {
 	// key the row holds as a pointer.
 	Reveals       []TableReveal
 	UsesRevealKey bool
+
+	// Tombstones are the functions that mask tombstoned Moderation fields
+	// on non-moderator @source views (#931).
+	Tombstones []TableTombstone
 }
 
 // TableRows is what the refusals of a table's writes name (D106): the
@@ -275,8 +279,9 @@ type tableBuilder struct {
 	// reveals names, by a view's fill function, the function that opens
 	// its members a reveal permission holds (D156); operation is the name
 	// of the operation being modelled, which the access log records.
-	reveals   map[string]string
-	operation string
+	reveals    map[string]string
+	tombstones map[string]string
+	operation  string
 
 	// helperPrefix overrides the "table" prefix on generated filter helper
 	// functions (Text, Texts, Time, Times, Contains) when emitting
@@ -1210,6 +1215,7 @@ func (b *tableBuilder) view(owner string, view *tableView) (string, error) {
 	if err := b.reveal(owner, view, name); err != nil {
 		return "", err
 	}
+	b.tombstone(view, name)
 	b.views[view.def.Name] = true
 	b.info.Views = append(b.info.Views, fn)
 	return name, nil
@@ -1300,7 +1306,65 @@ func (b *tableBuilder) viewLines(asView, row, target string, declare bool) []str
 	if reveal := b.reveals[asView]; reveal != "" {
 		lines = append(lines, "if err := "+reveal+"(ctx, tx, "+strconv.Quote(b.operation)+", "+row+", &"+target+"); err != nil {", "return err", "}")
 	}
+	if tomb := b.tombstones[asView]; tomb != "" {
+		lines = append(lines, tomb+"(ctx, "+row+", &"+target+")")
+	}
 	return lines
+}
+
+// TableTombstone masks a Moderation-enabled source table's tombstone field on
+// non-moderator reads (#931).
+type TableTombstone struct {
+	Func                string
+	View                string
+	RowType             string
+	FieldMember         string
+	FieldPointer        bool
+	ModeratorPermission string
+	HasRemovedBy        bool
+	RemovedByPointer    bool
+}
+
+func (b *tableBuilder) tombstone(view *tableView, asView string) {
+	if b.db == nil || view == nil || view.model == nil {
+		return
+	}
+	td := b.db.Types[view.model.Type]
+	cfg, ok := td.ModerationConfig()
+	if !ok || cfg == nil || cfg.TombstoneField == "" {
+		return
+	}
+	out := TableTombstone{
+		Func:                "tombstone" + view.def.Name,
+		View:                view.def.Name,
+		RowType:             b.alias + "." + view.model.Type,
+		ModeratorPermission: cfg.ModeratorPermission,
+	}
+	for _, field := range view.def.Fields {
+		if field == nil {
+			continue
+		}
+		if field.Name == cfg.TombstoneField {
+			if to, ok := goMemberOf(b.source.types, field); ok {
+				out.FieldMember = codegen.ToPascalCase(field.Name)
+				out.FieldPointer = to.pointer
+			}
+		}
+		if field.Name == "moderationRemovedBy" {
+			if to, ok := goMemberOf(b.source.types, field); ok {
+				out.HasRemovedBy = true
+				out.RemovedByPointer = to.pointer
+			}
+		}
+	}
+	if out.FieldMember == "" && !out.HasRemovedBy {
+		return
+	}
+	if b.tombstones == nil {
+		b.tombstones = map[string]string{}
+	}
+	b.tombstones[asView] = out.Func
+	b.info.Tombstones = append(b.info.Tombstones, out)
 }
 
 // tableRows models what the refusals of the writes of view's table name,

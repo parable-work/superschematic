@@ -319,25 +319,47 @@ func TestTenancySQLiteIsolationAndFailClosed(t *testing.T) {
 	if err := EnqueueDocJobSQLite(ctxAlpha, raw, &types.DocJob{DocSlug: "alpha-2"}); err != nil {
 		t.Fatalf("enqueue alpha-2: %v", err)
 	}
+	// Messages enqueued within one millisecond share due_at and tie on
+	// their random ids, so which tenant a claim takes first is not fixed.
+	// What is: a batch holds one tenant's due messages, all of them, and
+	// the next batch the other tenant's.
+	alphaID, betaID := wsAlpha.Id.String(), wsBeta.Id.String()
+	held := map[string]int{alphaID: 2, betaID: 1}
 	q := NewDocJobSQLiteQueue(raw)
 	batch1, err := q.Claim(ctx, 10, time.Minute)
 	if err != nil {
 		t.Fatalf("claim batch 1: %v", err)
 	}
-	if len(batch1) != 2 {
-		t.Fatalf("claim batch 1 = %d messages, want 2 (only first tenant)", len(batch1))
+	if len(batch1) == 0 {
+		t.Fatalf("claim batch 1 claimed nothing")
+	}
+	first := batch1[0].TenantID
+	if _, ok := held[first]; !ok {
+		t.Fatalf("batch1[0].TenantID = %q, want %q or %q", first, alphaID, betaID)
 	}
 	for i, c := range batch1 {
-		if c.TenantID != wsAlpha.Id.String() {
-			t.Fatalf("batch1[%d].TenantID = %q, want %q", i, c.TenantID, wsAlpha.Id.String())
+		if c.TenantID != first {
+			t.Fatalf("batch1[%d].TenantID = %q, want %q (one tenant per batch)", i, c.TenantID, first)
 		}
+	}
+	if len(batch1) != held[first] {
+		t.Fatalf("claim batch 1 = %d messages of tenant %s, want %d", len(batch1), first, held[first])
+	}
+	second := betaID
+	if first == betaID {
+		second = alphaID
 	}
 	batch2, err := q.Claim(ctx, 10, time.Minute)
 	if err != nil {
 		t.Fatalf("claim batch 2: %v", err)
 	}
-	if len(batch2) != 1 || batch2[0].TenantID != wsBeta.Id.String() {
-		t.Fatalf("claim batch 2 = %+v, want 1 beta message", batch2)
+	if len(batch2) != held[second] {
+		t.Fatalf("claim batch 2 = %+v, want %d messages of tenant %s", batch2, held[second], second)
+	}
+	for i, c := range batch2 {
+		if c.TenantID != second {
+			t.Fatalf("batch2[%d].TenantID = %q, want %q", i, c.TenantID, second)
+		}
 	}
 }
 `

@@ -1160,10 +1160,29 @@ done
         #[cfg(unix)]
         if let Ok(raw) = std::fs::read_to_string(&pid_path) {
             if let Ok(gpid) = raw.trim().parse::<i32>() {
-                thread::sleep(Duration::from_millis(100));
-                // SAFETY: signal 0 checks process liveness without delivering a signal.
-                let alive = unsafe { libc::kill(gpid, 0) } == 0;
-                assert!(!alive, "grandchild pid {gpid} survived process-group kill");
+                // The kill takes effect asynchronously, and a zombie awaiting
+                // its reaper (state Z in /proc, where there is one) runs
+                // nothing, so poll until the grandchild is gone.
+                let running = |pid: i32| {
+                    // SAFETY: signal 0 checks process liveness without delivering a signal.
+                    let exists = unsafe { libc::kill(pid, 0) } == 0;
+                    let zombie = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                        .ok()
+                        .and_then(|stat| {
+                            let at = stat.rfind(')')?;
+                            stat[at..].chars().nth(2)
+                        })
+                        == Some('Z');
+                    exists && !zombie
+                };
+                let deadline = Instant::now() + Duration::from_secs(3);
+                while running(gpid) && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(25));
+                }
+                assert!(
+                    !running(gpid),
+                    "grandchild pid {gpid} survived process-group kill"
+                );
             }
         }
         let _ = std::fs::remove_file(&pid_path);

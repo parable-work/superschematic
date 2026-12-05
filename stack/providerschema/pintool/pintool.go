@@ -10,7 +10,7 @@
 //     the Terraform name of every list and block property.
 //
 // Both are fetched from the provider's repository at the pinned tag
-// (pulumi/pulumi-<package>) and checked against the digests the pin
+// (pulumi/pulumi-<package>, or the pin's repository) and checked against the digests the pin
 // records, through a cache under the user cache directory, since
 // schema.json can be about 90 MB.
 //
@@ -50,8 +50,17 @@ import (
 )
 
 // sourceURL is where an upstream file of a Pulumi package is fetched at a
-// version: the package, the version, the package again and the file.
-const sourceURL = "https://raw.githubusercontent.com/pulumi/pulumi-%s/v%s/provider/cmd/pulumi-resource-%s/%s"
+// version: the repository, the version, the package and the file.
+const sourceURL = "https://raw.githubusercontent.com/%s/v%s/provider/cmd/pulumi-resource-%s/%s"
+
+// repository is the GitHub repository a pin's provider is released from:
+// its Repository, or pulumi/pulumi-<package>.
+func repository(pin providerschema.Pin) string {
+	if pin.Repository != "" {
+		return pin.Repository
+	}
+	return "pulumi/pulumi-" + pin.Package
+}
 
 // The upstream files, in the order the pin lists them.
 const (
@@ -118,7 +127,7 @@ func Run(dir, pinFile, version string, check bool, fetch Fetcher) error {
 	contents := map[string][]byte{}
 	var sources []providerschema.Source
 	for _, name := range []string{schemaFile, metadataFile} {
-		url := fmt.Sprintf(sourceURL, pin.Package, pin.Version, pin.Package, name)
+		url := fmt.Sprintf(sourceURL, repository(pin), pin.Version, pin.Package, name)
 		body, err := fetch(url)
 		if err != nil {
 			return err

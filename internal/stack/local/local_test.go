@@ -425,11 +425,20 @@ func TestWiring(t *testing.T) {
 	if got := values["SHOP_DB_DATABASE"]; !equalJSON(t, got, wantDB) {
 		t.Errorf("Orders SHOP_DB_DATABASE = %v, want %v", got, wantDB)
 	}
+	// Two rotating key slots (section 9.2): each slot's private key, and
+	// the time the slot rotates, both outputs of its key pair node.
+	slots := func(caller string) map[string]any {
+		slot := func(name string) map[string]any {
+			id := caller + ".calls.shop-api.key." + name
+			return map[string]any{"key": ir.Output{Resource: id, Name: "privateJwk"}, "rotates": ir.Output{Resource: id, Name: "rotates"}}
+		}
+		return map[string]any{"a": slot("a"), "b": slot("b")}
+	}
 	wantAPI := map[string]any{"url": local.ServerURL(apiPort), "credential": map[string]any{
 		"source":   "signed-token",
 		"audience": "shop-api",
 		"issuer":   "Orders",
-		"key":      ir.Output{Resource: "Orders.calls.shop-api.key", Name: "privateJwk"},
+		"slots":    slots("Orders"),
 	}}
 	if got := values["SHOP_API_SERVICE"]; !equalJSON(t, got, wantAPI) {
 		t.Errorf("Orders SHOP_API_SERVICE = %v, want %v", got, wantAPI)
@@ -441,7 +450,7 @@ func TestWiring(t *testing.T) {
 		values[b.Field] = b.Value
 	}
 	wantAPI["credential"].(map[string]any)["issuer"] = stacktest.ShipOrdersJob
-	wantAPI["credential"].(map[string]any)["key"] = ir.Output{Resource: stacktest.ShipOrdersJob + ".calls.shop-api.key", Name: "privateJwk"}
+	wantAPI["credential"].(map[string]any)["slots"] = slots(stacktest.ShipOrdersJob)
 	if got := values["SHOP_API_SERVICE"]; !equalJSON(t, got, wantAPI) {
 		t.Errorf("the job's SHOP_API_SERVICE = %v, want %v", got, wantAPI)
 	}
@@ -454,15 +463,18 @@ func TestWiring(t *testing.T) {
 		}
 	}
 	wantCallers := map[string]any{"issuers": []any{map[string]any{
-		"issuer":             "Orders",
-		"audience":           "shop-api",
-		"algorithms":         []any{"EdDSA"},
-		"keys":               []any{map[string]any{"jwk": ir.Output{Resource: "Orders.calls.shop-api.key", Name: "publicJwk"}}},
+		"issuer":     "Orders",
+		"audience":   "shop-api",
+		"algorithms": []any{"EdDSA"},
+		"keys": []any{
+			map[string]any{"jwk": ir.Output{Resource: "Orders.calls.shop-api.key.a", Name: "publicJwk"}},
+			map[string]any{"jwk": ir.Output{Resource: "Orders.calls.shop-api.key.b", Name: "publicJwk"}},
+		},
 		"maxLifetimeSeconds": float64(300),
 		"callers":            []any{map[string]any{"subject": "Orders", "deployable": "Orders", "serves": []any{"shop-orders"}}},
 	}}}
 	if callers == nil || callers.CallersOf != "shop-api" || !equalJSON(t, callers.Value, wantCallers) {
-		t.Errorf("shop-api SHOP_API_CALLERS = %+v, want Orders, verified with its edge's public key", callers)
+		t.Errorf("shop-api SHOP_API_CALLERS = %+v, want Orders, verified with its edge's two public keys", callers)
 	}
 
 	container := dev.Resources.Resource(local.PostgresContainer)

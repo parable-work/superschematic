@@ -208,11 +208,40 @@ type ServiceCredential struct {
 	// caller's secret store (DerivedVariable.Secret).
 	Key any `json:"key,omitempty"`
 
+	// Slots are the edge's two rotating key slots (section 9.2): a
+	// signed-token source has Key or Slots, not both. Each slot is
+	// replaced every rotation period, the two offset by half of one, and
+	// the source signs with the younger slot's key, the slot that rotates
+	// later. The callee accepts both slots' public keys and deploys first,
+	// so it holds a new key before any caller signs with it.
+	Slots *ServiceCredentialSlots `json:"slots,omitempty"`
+
 	// Headers are the headers the credential travels in, literal names
 	// that include ServiceAuthorizationHeader. Empty means that header
 	// alone. A Cloud Run caller adds `X-Serverless-Authorization` for a
 	// callee whose invoker check is on.
 	Headers []string `json:"headers,omitempty"`
+}
+
+// ServiceCredentialSlots are a signed-token credential's two key slots,
+// a and b (section 9.2).
+type ServiceCredentialSlots struct {
+	A ServiceCredentialSlot `json:"a"`
+	B ServiceCredentialSlot `json:"b"`
+}
+
+// ServiceCredentialSlot is one key slot of a signed-token credential.
+type ServiceCredentialSlot struct {
+	// Key is the slot's private key, in a form Key reads. It is a secret
+	// member (SecretDerivedMember).
+	Key any `json:"key"`
+
+	// Rotates is when the slot's key is next replaced: an RFC 3339 UTC
+	// timestamp in whole seconds, `2027-06-03T12:00:00Z`, as the `time`
+	// provider's Rotating node writes its rotationRfc3339. Of the two
+	// slots, the source signs with the one that rotates later, the
+	// younger key; on a tie, with a's.
+	Rotates any `json:"rotates"`
 }
 
 // CheckDerivedValue checks a derived value against the contract of an
@@ -421,7 +450,7 @@ func checkServiceEndpoint(v any) error {
 	if !ok {
 		return nil
 	}
-	c, err := members(cred, "credential", "source", "audience", "tokenFile", "issuer", "key", "headers")
+	c, err := members(cred, "credential", "source", "audience", "tokenFile", "issuer", "key", "slots", "headers")
 	if err != nil {
 		return err
 	}
@@ -437,6 +466,19 @@ func checkServiceEndpoint(v any) error {
 	default:
 		return fmt.Errorf("credential.source is %s; want %s, %s or %s", describeMember(c["source"]), CredentialGoogleIDToken, CredentialTokenFile, CredentialSignedToken)
 	}
+	if slots, ok := c["slots"]; ok {
+		if ServiceCredentialSource(source) != CredentialSignedToken {
+			return fmt.Errorf("credential.slots is set, which a %s source does not read", source)
+		}
+		if _, set := c["key"]; set {
+			return errors.New("credential.key and credential.slots are both set; a signed-token source signs with one key or two slots")
+		}
+		if err := checkCredentialSlots(slots); err != nil {
+			return err
+		}
+		// The slots stand in for the key.
+		needs = []string{"audience", "issuer"}
+	}
 	for _, name := range []string{"audience", "tokenFile", "issuer", "key"} {
 		if slices.Contains(needs, name) {
 			if err := requiredString(c, "credential.", name); err != nil {
@@ -448,6 +490,25 @@ func checkServiceEndpoint(v any) error {
 	}
 	if headers, ok := c["headers"]; ok {
 		return checkHeaders(headers)
+	}
+	return nil
+}
+
+// checkCredentialSlots checks a signed-token credential's two key slots,
+// each a key and the time it rotates.
+func checkCredentialSlots(v any) error {
+	s, err := members(v, "credential.slots", "a", "b")
+	if err != nil {
+		return err
+	}
+	for _, name := range []string{"a", "b"} {
+		slot, ok := s[name]
+		if !ok {
+			return fmt.Errorf("credential.slots.%s is missing", name)
+		}
+		if err := requiredStrings(slot, "credential.slots."+name, "key", "rotates"); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -573,7 +634,7 @@ type DerivedVariable struct {
 
 // secretDerivedMembers are the members of a derived value that hold a
 // secret, by their paths as DerivedMembers names them.
-var secretDerivedMembers = []string{"credential.key", "r2.token"}
+var secretDerivedMembers = []string{"credential.key", "credential.slots.a.key", "credential.slots.b.key", "r2.token"}
 
 // SecretDerivedMember reports whether the member of a derived value at
 // path, dotted as DerivedMembers names it, holds a secret: a signed-token
@@ -935,7 +996,7 @@ func DerivedMembers(kind EdgeKind) []string {
 	case EdgeSQL:
 		return []string{"url", "cloudSql.instance", "cloudSql.database", "cloudSql.user", "d1.binding", "d1.database", "hyperdrive.binding", "hyperdrive.config"}
 	case EdgeHTTP:
-		return []string{"url", "binding.name", "binding.worker", "credential.source", "credential.audience", "credential.tokenFile", "credential.issuer", "credential.key", "credential.headers"}
+		return []string{"url", "binding.name", "binding.worker", "credential.source", "credential.audience", "credential.tokenFile", "credential.issuer", "credential.key", "credential.slots.a.key", "credential.slots.a.rotates", "credential.slots.b.key", "credential.slots.b.rotates", "credential.headers"}
 	case EdgeSite:
 		return []string{"url", "upstream", "binding.name", "binding.worker"}
 	case EdgeBucket:

@@ -1087,8 +1087,11 @@ of its own:
 
 <Snippet file="schemas/superschematic.toml" from="[extension.topcoat]" to="pages_live" />
 
-The image carries no Topcoat asset bundle yet, so the lists are GET forms
-that load the page again rather than live lists. On gcp the app's Cloud
+The image carries the Topcoat asset bundle at `/assets`, beside the
+binary, but `serve` loads none yet, so the lists are GET forms that load
+the page again rather than live lists: a `serve` that loads it with
+`AssetBundle::load()` and serves the runtime makes them live
+([Live lists](#live-lists)). On gcp the app's Cloud
 Run service is internal-only unless the stack exposes it, which `stack
 init` does for every app; on `local` it is a process at its port.
 Run it from `examples/acme-shop` with `superschematic-topcoat stack dev

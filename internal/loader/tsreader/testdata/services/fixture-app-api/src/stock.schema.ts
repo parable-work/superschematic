@@ -15,6 +15,6 @@ export class StockQueries {
 @app({ extensions: ["topcoat"] })
 export abstract class Backoffice {}
 
-// A kiosk of the project's own.
-@app()
+// A kiosk of the project's own, ready once its program answers /readyz.
+@app({ readiness: "/readyz" })
 export abstract class Kiosk {}

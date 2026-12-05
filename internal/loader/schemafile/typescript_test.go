@@ -118,7 +118,7 @@ func TestTypeScriptDeclarationsRefuseWhatTheyCannotExpress(t *testing.T) {
 				ref := root["$defs"].(map[string]any)["BehaviorRef"].(map[string]any)
 				ref["allOf"] = ref["allOf"].([]any)[1:]
 			},
-			want: "$defs/BehaviorRef/allOf: expected one branch per registered behavior [Aliased Approvals Assignment Blueprint Budget Calendar Comments Constants Dependencies Derived Holds Lease Numbering Payments Pool Presence Provenance Reactions Reconcile Recurrence Retries Revisions Rollups Schedules Seats StateRules Stock Timers Workflow]",
+			want: "$defs/BehaviorRef/allOf: expected one branch per registered behavior [Aliased Approvals Assignment Blueprint Budget Calendar Comments Constants Dependencies Derived Holds Lease Moderation Numbering Payments Pool Presence Provenance Reactions Reconcile Recurrence Retries Revisions Rollups Schedules Seats StateRules Stock Timers Workflow]",
 		},
 		"a config branch for another behavior": {
 			edit: func(root map[string]any) {
