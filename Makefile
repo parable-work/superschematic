@@ -46,7 +46,7 @@ CORE_BIN := bin/superschematic-core
 # cache entries, as they were. release.yml builds with the same two flags.
 GO_BUILD_FLAGS := -trimpath -buildvcs=false
 
-.PHONY: all setup build cli test lint fmt vet go-build go-test go-vet go-fmt-check go-lint \
+.PHONY: all setup build cli test lint fmt vet go-build go-test go-vet go-fmt-check go-lint map-walk-check \
         go-goldens catalog-check schema-file-types schema-file-types-check behavior-config-types behavior-config-types-check \
         behaviors behaviors-check \
         gcp-schemas gcp-schemas-check cloudflare-schemas cloudflare-schemas-check tailscale-schemas tailscale-schemas-check generic-schemas generic-schemas-check ts python rust rust-fast-dev rules-rust \
@@ -109,6 +109,11 @@ go-fmt-check:
 
 go-lint:
 	@for m in $(GO_MODULES); do echo "==> golangci-lint $$m"; (cd $$m && golangci-lint run ./...) || exit 1; done
+
+# Early-exit map walks and unsorted map-order appends in the compiler and IR
+# modules (D94, #671). CI runs this in the go-lint job.
+map-walk-check:
+	go run ./internal/tools/mapwalkcheck
 
 # Rewrite every golden file from the generators, and the schema-file JSON
 # Schema and TypeScript types. Review the diff by eye. Each package's tests
@@ -548,7 +553,7 @@ versions:
 
 test: go-test catalog-check schema-file-types-check behavior-config-types-check behaviors-check ts python rust rules-rust link-check cli-smoke example-migrations versions
 
-lint: go-vet go-fmt-check go-lint scrub
+lint: go-vet go-fmt-check go-lint map-walk-check scrub
 
 vet: go-vet
 
