@@ -924,7 +924,7 @@ func (a *Attachments) CompleteWithOptions(ctx context.Context, ref FileRef, buck
 		if canInline {
 			working := head
 			if needsSanitize && opts.Sanitize != nil {
-				var maxPixels int64 = DefaultMaxImagePixels
+				maxPixels := DefaultMaxImagePixels
 				if holder.Sanitize != nil && holder.Sanitize.MaxImagePixels > 0 {
 					maxPixels = holder.Sanitize.MaxImagePixels
 				}

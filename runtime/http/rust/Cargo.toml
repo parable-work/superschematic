@@ -281,6 +281,10 @@ name = "rowfeatures_content_sqlite"
 required-features = ["sqlite"]
 
 [[test]]
+name = "media_lifecycle_sqlite"
+required-features = ["sqlite"]
+
+[[test]]
 name = "queue_sqlite"
 required-features = ["sqlite"]
 
