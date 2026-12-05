@@ -20,6 +20,9 @@ import (
 	{{- end }}
 
 	"github.com/jackc/pgx/v5"
+	{{- if .ProjectionsUse "pgconn" }}
+	"github.com/jackc/pgx/v5/pgconn"
+	{{- end }}
 	{{- if .ProjectionsUse "pgtype" }}
 	"github.com/jackc/pgx/v5/pgtype"
 	{{- end }}
@@ -33,7 +36,21 @@ import (
 // pool, or a transaction.
 type projectionQuerier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	{{- if .ProjectionsHaveMaterialized }}
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+	{{- end }}
 }
+{{- if .ProjectionsHaveMaterialized }}
+
+// ProjectionRefreshOptions configures Refresh on a materialized projection
+// view (#664).
+type ProjectionRefreshOptions struct {
+	// Concurrently runs REFRESH MATERIALIZED VIEW CONCURRENTLY so reads are
+	// not blocked while the view refreshes. Requires the view's unique index
+	// and cannot run inside a transaction block.
+	Concurrently bool
+}
+{{- end }}
 
 {{- range .Projections }}
 {{- $p := . }}
@@ -581,6 +598,22 @@ func (r *{{ .Name }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 	}
 	return page, nil
 }
+{{- if .Materialized }}
+
+// Refresh recomputes the materialized view {{ .Relation }} (#664). Pass
+// Concurrently: true to run REFRESH MATERIALIZED VIEW CONCURRENTLY without
+// blocking reads (cannot run inside a transaction block).
+func (r *{{ .Name }}) Refresh(ctx context.Context, opts *ProjectionRefreshOptions) error {
+	stmt := {{ goRawString .SQL.Refresh }}
+	if opts != nil && opts.Concurrently {
+		stmt = {{ goRawString .SQL.RefreshConcurrently }}
+	}
+	if _, err := r.q.Exec(ctx, stmt); err != nil {
+		return fmt.Errorf("failed to refresh materialized view {{ .Relation }}: %w", err)
+	}
+	return nil
+}
+{{- end }}
 
 // {{ lowerFirst .TypeName }}Where is the WHERE of conditions, or nothing without one.
 func {{ lowerFirst .TypeName }}Where(conditions []string) string {

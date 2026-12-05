@@ -188,7 +188,7 @@ var catalogQueries = map[string]string{
 		JOIN pg_class c ON c.oid = a.attrelid
 		JOIN pg_namespace n ON n.oid = c.relnamespace
 		LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
-		WHERE ` + userSchemas + ` AND c.relkind IN ('r', 'p', 'v') AND a.attnum > 0 AND NOT a.attisdropped
+		WHERE ` + userSchemas + ` AND c.relkind IN ('r', 'p', 'v', 'm') AND a.attnum > 0 AND NOT a.attisdropped
 		AND NOT EXISTS (SELECT 1 FROM pg_depend e WHERE e.objid = c.oid AND e.deptype = 'e')`,
 	"constraint": `SELECT n.nspname || '.' || c.relname || ' ' || con.conname || ' ' || pg_get_constraintdef(con.oid)
 			|| ' valid=' || con.convalidated
@@ -211,6 +211,8 @@ var catalogQueries = map[string]string{
 		WHERE ` + userSchemas + `
 		AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.objid = p.oid AND d.deptype = 'e')`,
 	"view": `SELECT schemaname || '.' || viewname || ' ' || definition FROM pg_views
+		WHERE schemaname NOT IN ('pg_catalog', 'information_schema')`,
+	"matview": `SELECT schemaname || '.' || matviewname || ' ' || definition FROM pg_matviews
 		WHERE schemaname NOT IN ('pg_catalog', 'information_schema')`,
 	"comment": `SELECT n.nspname || '.' || c.relname || coalesce('.' || a.attname, '') || ' ' || d.description
 		FROM pg_description d

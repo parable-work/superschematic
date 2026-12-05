@@ -39,16 +39,19 @@ const (
 	opCreateTrigger    op = "createTrigger"
 	opReplaceTrigger   op = "replaceTrigger"
 	opSeedHistory      op = "seedHistory"
-	opCreateView       op = "createView"
-	opReplaceView      op = "replaceView"
-	opCommentOnTable   op = "commentOnTable"
-	opGraphContent     op = "changeGraphContent"
-	opEnumContract     op = "changeEnumContract"
-	opSetNotNull       op = "setNotNull"
-	opDropDefault      op = "dropDefault"
-	opDropCheck        op = "dropCheck"
-	opUndoRawSQL       op = "undoRawSQL"
-	opDropView         op = "dropView"
+	opCreateView              op = "createView"
+	opReplaceView             op = "replaceView"
+	opCreateMaterializedView  op = "createMaterializedView"
+	opReplaceMaterializedView op = "replaceMaterializedView"
+	opCommentOnTable          op = "commentOnTable"
+	opGraphContent            op = "changeGraphContent"
+	opEnumContract            op = "changeEnumContract"
+	opSetNotNull              op = "setNotNull"
+	opDropDefault             op = "dropDefault"
+	opDropCheck               op = "dropCheck"
+	opUndoRawSQL              op = "undoRawSQL"
+	opDropView                op = "dropView"
+	opDropMaterializedView    op = "dropMaterializedView"
 	opDropTrigger      op = "dropTrigger"
 	opDropFunction     op = "dropFunction"
 	opDropForeignKey   op = "dropForeignKey"
@@ -110,19 +113,22 @@ var rank = map[op]int{
 	opCreatePolicy:     16,
 	opReplacePolicy:    16,
 	opEnableRLS:        17,
-	opCreateView:       18,
-	opReplaceView:      18,
-	opCommentOnTable:   19,
-	opRunRawSQL:        19,
-	opGraphContent:     20,
-	opEnumContract:     21,
+	opCreateView:              18,
+	opReplaceView:             18,
+	opCreateMaterializedView:  18,
+	opReplaceMaterializedView: 18,
+	opCommentOnTable:          19,
+	opRunRawSQL:               19,
+	opGraphContent:            20,
+	opEnumContract:            21,
 
-	opSetNotNull:     25,
-	opDropDefault:    25,
-	opUndoRawSQL:     25,
-	opDisableRLS:     28,
-	opDropPolicy:     29,
-	opDropView:       30,
+	opSetNotNull:           25,
+	opDropDefault:          25,
+	opUndoRawSQL:           25,
+	opDisableRLS:           28,
+	opDropPolicy:           29,
+	opDropView:             30,
+	opDropMaterializedView: 30,
 	opDropTrigger:    31,
 	opDropFunction:   32,
 	opDropForeignKey: 33,

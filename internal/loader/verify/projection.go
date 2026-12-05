@@ -87,8 +87,19 @@ func checkProjections(schema *ir.Schema, in Input, r *Result) {
 		checkProjectionColumns(schema, in, td, scope, r)
 		for i, pred := range def.Predicates {
 			checkProjectionPredicate(td, fmt.Sprintf("where[%d]", i), pred, scope, r)
+			if def.Materialized && pred != nil && !pred.IsLiteral() {
+				r.errorf(td.Owner, "%s: @projection where[%d]: a materialized projection cannot bind Postgres settings (current_setting); use literal row rules only", td.Name, i)
+			}
 		}
 		checkProjectionCollapse(td, def, scope, r)
+		if def.Materialized {
+			keyField := sqlutil.ViewKey(schema, td)
+			if keyField == "" {
+				r.errorf(td.Owner, "%s: a materialized @projection requires a key column (projecting the source table's key or a single collapse.by column) so REFRESH MATERIALIZED VIEW CONCURRENTLY can index it", td.Name)
+			} else if kf := sqlutil.FieldNamed(td, keyField); kf != nil && !kf.Required {
+				r.errorf(td.Owner, "%s: materialized @projection key column %s must be required (non-nullable)", td.Name, kf.Name)
+			}
+		}
 	}
 }
 

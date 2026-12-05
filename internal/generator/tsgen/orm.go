@@ -293,9 +293,10 @@ type ORMTable struct {
 
 	// View is a projection's view, read through a read-only repository
 	// (D90), whose row is named Type, and Relation the view as a reader
-	// names it.
-	View     bool
-	Relation string
+	// names it. Materialized is true for a PostgreSQL MATERIALIZED VIEW (#664).
+	View         bool
+	Materialized bool
+	Relation     string
 
 	// ReadOnly is the table of a graph member's released rows (D139),
 	// ir.TypeDef.ReleasedOf, and ReleasedOf that member: the graph's
@@ -503,6 +504,10 @@ var encryptedStatements = []string{"stale", "reseal"}
 // tenantStatements are the statements a @tenantScoped table adds (#923),
 // emitted only when non-empty.
 var tenantStatements = []string{"tenantColumn", "tenantCondition", "tenantAnd", "tenantSetLocal", "tenantBypassLocal"}
+
+// materializedStatements are the statements a materialized projection view adds
+// (#664), emitted only when non-empty.
+var materializedStatements = []string{"refresh", "refreshConcurrently"}
 
 // ORMMerge is a Mergeable table's merge as orm.ts writes it (D147).
 type ORMMerge struct {
@@ -916,6 +921,7 @@ func ormViews(schema *ir.Schema, opts Options, out *ORMInfo, projections []TypeI
 			Table:        v.Quoted,
 			Key:          v.KeyField,
 			View:         true,
+			Materialized: v.Materialized,
 			TenantScoped: v.TenantScoped,
 			TenantColumn: v.TenantColumn,
 		}
@@ -935,6 +941,11 @@ func ormViews(schema *ir.Schema, opts Options, out *ORMInfo, projections []TypeI
 			view.Statements = append(view.Statements, sqlutil.NamedStatement{Name: name, SQL: statements[name]})
 		}
 		for _, name := range tenantStatements {
+			if sql := statements[name]; sql != "" {
+				view.Statements = append(view.Statements, sqlutil.NamedStatement{Name: name, SQL: sql})
+			}
+		}
+		for _, name := range materializedStatements {
 			if sql := statements[name]; sql != "" {
 				view.Statements = append(view.Statements, sqlutil.NamedStatement{Name: name, SQL: sql})
 			}
@@ -1229,6 +1240,9 @@ func (o *ORMInfo) RuntimeTypes() []string {
 	for _, t := range append(slices.Clone(o.Tables), o.Views...) {
 		if len(t.Relations) > 0 || len(t.Many) > 0 {
 			used["Related"] = true
+		}
+		if t.Materialized {
+			used["MaterializedViewRepository"] = true
 		}
 		if t.Encrypted {
 			// reencrypt reseals rows, a write a read-only repository has

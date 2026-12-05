@@ -242,3 +242,14 @@ func TestProjectionDecoratorsAreDBOnly(t *testing.T) {
 		t.Fatalf("want the DB-only kind gate, got: %v", err)
 	}
 }
+
+func TestProjectionMaterializedOption(t *testing.T) {
+	schema, err := loadPatchedProjection(t, `pool: "app",`, `pool: "app", materialized: true,`)
+	if err != nil {
+		t.Fatalf("loadPatchedProjection: %v", err)
+	}
+	td := schema.Types["AppPreference"]
+	if td == nil || td.Projection == nil || !td.Projection.Materialized {
+		t.Fatalf("AppPreference.Projection = %+v, want Materialized=true", td)
+	}
+}

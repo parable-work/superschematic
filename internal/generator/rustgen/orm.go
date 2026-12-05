@@ -196,10 +196,11 @@ type ORMTable struct {
 	// (ir.TypeDef.ReleasedOf), which the graph's release owns. Its repository
 	// has the reads and no write, and orm.rs writes no Create and no Update of
 	// it.
-	ReadOnly   bool
-	Projection bool
-	Relation   string
-	ReleasedOf string
+	ReadOnly     bool
+	Projection   bool
+	Materialized bool
+	Relation     string
+	ReleasedOf   string
 	// LiveRoot is such a table whose graph's root is soft-deletable
 	// (sqlutil.TableModel.LiveRoot): its reads leave out the rows of a
 	// soft-deleted root, which the table's definition reads as a
@@ -308,6 +309,7 @@ type ormTable struct {
 	Columns       []ormColumn             `json:"columns"`
 	Statements    orderedStrings          `json:"statements"`
 	SoftDelete    bool                    `json:"softDelete,omitempty"`
+	Materialized  bool                    `json:"materialized,omitempty"`
 	HistoryActor  bool                    `json:"historyActor,omitempty"`
 	TenantScoped  bool                    `json:"tenantScoped,omitempty"`
 	TenantColumn  string                  `json:"tenantColumn,omitempty"`
@@ -612,9 +614,15 @@ var ormTenantStatements = []string{
 	"tenantColumn", "tenantCondition", "tenantAnd", "tenantSetLocal", "tenantBypassLocal",
 }
 
+// ormMaterializedStatements are the statements of a materialized projection
+// view (#664), left out of plain views and tables so their definitions stay
+// byte-identical.
+var ormMaterializedStatements = []string{"refresh", "refreshConcurrently"}
+
 // tableStatements are a table's statements the Rust runtime runs, by the
 // names its orm::Statements declares: ormStatements, then each of
-// ormEncryptedStatements and ormTenantStatements the table has.
+// ormEncryptedStatements, ormTenantStatements and ormMaterializedStatements
+// the table has.
 func tableStatements(all []sqlutil.NamedStatement) orderedStrings {
 	out := named(all, ormStatements)
 	for _, st := range named(all, ormEncryptedStatements) {
@@ -623,6 +631,11 @@ func tableStatements(all []sqlutil.NamedStatement) orderedStrings {
 		}
 	}
 	for _, st := range named(all, ormTenantStatements) {
+		if st.SQL != "" {
+			out = append(out, st)
+		}
+	}
+	for _, st := range named(all, ormMaterializedStatements) {
 		if st.SQL != "" {
 			out = append(out, st)
 		}
@@ -1124,6 +1137,7 @@ func rustORMViews(
 			Fn:           fn,
 			ReadOnly:     true,
 			Projection:   true,
+			Materialized: v.Materialized,
 			TenantScoped: v.TenantScoped,
 		}
 		if v.TenantScoped {
@@ -1141,6 +1155,7 @@ func rustORMViews(
 			Name:         v.Type,
 			Table:        v.Quoted,
 			Key:          v.KeyField,
+			Materialized: v.Materialized,
 			TenantScoped: v.TenantScoped,
 			TenantColumn: v.TenantColumn,
 		}
@@ -1181,7 +1196,9 @@ func rustORMViews(
 		postgres.Tables = append(postgres.Tables, onPostgres)
 		if opts.SQLite {
 			var reason string
-			if pool != "" {
+			if v.Materialized {
+				reason = fmt.Sprintf("its view %s is materialized, which SQLite does not hold", typed.Relation)
+			} else if pool != "" {
 				reason = fmt.Sprintf("its view %s sits in schema %s, which SQLite does not hold", typed.Relation, pool)
 			} else {
 				reason = sqlutil.SQLiteTableRefusal(v)

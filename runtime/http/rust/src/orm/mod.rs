@@ -395,6 +395,11 @@ pub struct Statements {
     pub tenant_set_local: String,
     #[serde(default)]
     pub tenant_bypass_local: String,
+    /// Refresh statements for materialized projection views (#664).
+    #[serde(default)]
+    pub refresh: String,
+    #[serde(default)]
+    pub refresh_concurrently: String,
 }
 
 /// A table, as a types crate's `orm` module describes it.
@@ -524,6 +529,9 @@ pub struct Table {
     /// Schema field names governed by `@stateMachine` on this table (#928).
     #[serde(default)]
     pub state_machines: Vec<String>,
+    /// Whether this definition backs a PostgreSQL materialized projection view (#664).
+    #[serde(default)]
+    pub materialized: bool,
 }
 
 /// One declared seat of a table's `Seats` behavior (D104, D108).

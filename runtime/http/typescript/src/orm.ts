@@ -270,6 +270,9 @@ export interface TableStatements {
   readonly tenantAnd?: string;
   readonly tenantSetLocal?: string;
   readonly tenantBypassLocal?: string;
+  /** Refresh statements for a materialized projection view (#664). */
+  readonly refresh?: string;
+  readonly refreshConcurrently?: string;
   readonly versionFence?: string;
   readonly version?: string;
 }
@@ -548,6 +551,8 @@ export interface TableDefinition {
   readonly tenantColumn?: string;
   /** Tamper-evident hash-chained audit log metadata (#925). */
   readonly auditChain?: AuditChainDefinition;
+  /** Whether this definition backs a PostgreSQL materialized projection view (#664). */
+  readonly materialized?: boolean;
 }
 
 /** Descriptor for an @auditChain or chained @accessLog table (#925). */
@@ -1563,6 +1568,22 @@ export interface AuditChainRepository<
   verifyChain(scopeId?: string, opts?: VerifyChainOptions): Promise<ChainVerificationResult>;
   /** Verifies and exports the scope's chain with an optionally signed head checkpoint. */
   exportChain(scopeId?: string, opts?: AuditExportOptions): Promise<ChainExportBundle>;
+}
+
+/** Options for refreshing a materialized projection view (#664). */
+export interface RefreshOptions {
+  /**
+   * Runs `REFRESH MATERIALIZED VIEW CONCURRENTLY` so reads are not blocked
+   * while the view refreshes. Requires the view's unique index and cannot run
+   * inside a transaction block.
+   */
+  readonly concurrently?: boolean;
+}
+
+/** What the repository of a materialized projection view adds (#664). */
+export interface MaterializedViewRepository {
+  /** Recomputes the materialized projection view. */
+  refresh(options?: RefreshOptions): Promise<void>;
 }
 
 /** What the repository of a table with an Encrypted<T> column adds (D85). */
@@ -3430,6 +3451,16 @@ class TableRepository implements PlainRepository<Values> {
       return Promise.all(rows.map(async row => ({ row: await repo.decode(row), distance: Number(row._distance) })));
     };
     return settings ? this.atomically(read) : this.withTenantTransaction(read);
+  }
+
+  /** Recomputes a materialized projection view (#664). */
+  async refresh(options: RefreshOptions = {}): Promise<void> {
+    const s = this.def.statements;
+    const sql = options.concurrently ? s.refreshConcurrently : s.refresh;
+    if (!this.def.materialized || !sql) {
+      throw new Error(`orm: ${this.def.name} is not a materialized projection`);
+    }
+    await run(this.runner, sql, []);
   }
 
   /** The statement that sets the vector index's settings the options name, and its values, or undefined when they name none. */

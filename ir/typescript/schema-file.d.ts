@@ -870,6 +870,7 @@ export interface ProjectionCondition {
 export interface ProjectionDef {
   collapse?: ProjectionCollapse;
   joins?: ProjectionJoin[];
+  materialized?: boolean;
   migration: string;
   name: string;
   pool?: string;

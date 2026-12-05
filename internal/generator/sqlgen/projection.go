@@ -57,6 +57,14 @@ type ProjectionView struct {
 	// must scan the view on its database's primary (D121).
 	Replica bool
 
+	// Materialized is true when the declaration says materialized: true:
+	// the generator emits CREATE MATERIALIZED VIEW plus a unique index on
+	// KeyColumn so REFRESH MATERIALIZED VIEW CONCURRENTLY works (#664).
+	Materialized    bool
+	KeyColumn       string
+	QuotedKeyColumn string
+	UniqueIndexName string
+
 	// SourceSchema is the declaration's own sourceSchema, which replaces
 	// outputs.sql.sourceSchema for this view (D126). Empty uses the
 	// service's.
@@ -305,6 +313,7 @@ func buildProjection(schema *ir.Schema, deps map[string]*ir.Schema, td *ir.TypeD
 		Relation:        def.Relation(),
 		Migration:       def.Migration,
 		Replica:         def.AllowsReplica(),
+		Materialized:    def.Materialized,
 		SourceSchema:    def.SourceSchema,
 		UpFileName:      fmt.Sprintf("%s_%s_projection.up.sql", def.Migration, strings.ReplaceAll(def.Relation(), ".", "_")),
 		DownFileName:    fmt.Sprintf("%s_%s_projection.down.sql", def.Migration, strings.ReplaceAll(def.Relation(), ".", "_")),
@@ -606,6 +615,32 @@ func buildProjection(schema *ir.Schema, deps map[string]*ir.Schema, td *ir.TypeD
 			}
 			view.OrderBy = append(view.OrderBy, rendered)
 		}
+	}
+	if def.Materialized {
+		if len(view.Settings) > 0 {
+			return view, fmt.Errorf("a materialized projection cannot bind Postgres settings (current_setting)")
+		}
+		keyField := sqlutil.ViewKey(schema, td)
+		if keyField == "" {
+			return view, fmt.Errorf("a materialized projection requires a key column so REFRESH MATERIALIZED VIEW CONCURRENTLY can index it")
+		}
+		keyColName := codegen.ToSnakeCase(keyField)
+		var foundKey *ProjectionColumn
+		for i := range view.Columns {
+			if view.Columns[i].Name == keyColName {
+				foundKey = &view.Columns[i]
+				break
+			}
+		}
+		if foundKey == nil {
+			return view, fmt.Errorf("materialized projection key column %q not found", keyColName)
+		}
+		if foundKey.Nullable {
+			return view, fmt.Errorf("materialized projection key column %q must be non-nullable", keyColName)
+		}
+		view.KeyColumn = keyColName
+		view.QuotedKeyColumn = foundKey.QuotedName
+		view.UniqueIndexName = sqlutil.ShortIdentifier("uq_" + view.Name + "_" + keyColName)
 	}
 	view.Reads = aliases.sortedReads()
 	return view, nil

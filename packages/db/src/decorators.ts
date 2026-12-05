@@ -166,6 +166,13 @@ export interface ProjectionOptions {
    * `projection.replica`, and a reader scans the primary (D121).
    */
   readonly replica?: boolean;
+  /**
+   * Creates a PostgreSQL materialized view instead of a plain view, with a
+   * unique index on its key column so `refresh({ concurrently: true })` works.
+   * Cannot bind Postgres session settings (`current_setting`) and requires a
+   * non-nullable key column (#664).
+   */
+  readonly materialized?: boolean;
 }
 
 /**

@@ -180,6 +180,11 @@ type TableStatements struct {
 	TenantAnd         string
 	TenantSetLocal    string
 	TenantBypassLocal string
+
+	// Refresh and RefreshConcurrently refresh a materialized projection view
+	// (#664). Empty for regular tables, plain views, and SQLite.
+	Refresh             string
+	RefreshConcurrently string
 }
 
 // NearestDistance is the alias Nearest selects a row's distance as.
@@ -650,6 +655,10 @@ func tableStatements(table *TableModel, d tableDialect) TableStatements {
 			s.TenantBypassLocal = "SELECT set_config('app.tenant_bypass', 'on', true)"
 		}
 	}
+	if table.Materialized && !d.sqlite {
+		s.Refresh = "REFRESH MATERIALIZED VIEW " + t
+		s.RefreshConcurrently = "REFRESH MATERIALIZED VIEW CONCURRENTLY " + t
+	}
 	return s
 }
 
@@ -786,6 +795,12 @@ func (s TableStatements) AllStatements() []NamedStatement {
 		if s.TenantBypassLocal != "" {
 			all = append(all, NamedStatement{"tenantBypassLocal", s.TenantBypassLocal})
 		}
+	}
+	if s.Refresh != "" {
+		all = append(all,
+			NamedStatement{"refresh", s.Refresh},
+			NamedStatement{"refreshConcurrently", s.RefreshConcurrently},
+		)
 	}
 	return all
 }

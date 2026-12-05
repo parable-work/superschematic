@@ -1343,3 +1343,63 @@ describe.skipIf(rulesCore === undefined)('ID-list delta updates on behavior-comp
     }
   });
 });
+
+describe('materialized projection refresh (#664)', () => {
+  test('emits REFRESH MATERIALIZED VIEW and CONCURRENTLY, and refuses non-materialized tables', async () => {
+    const def: OrmDefinition = {
+      clauses: FULL_PG_CLAUSES,
+      defaultLimit: 100,
+      historyActorCTE: '',
+      clearHistoryActor: '',
+      tables: {
+        summary: {
+          name: 'ProductSummary',
+          table: 'product_summary',
+          key: 'id',
+          materialized: true,
+          columns: [
+            { name: 'id', column: 'id', field: 'id', qualified: '"product_summary"."id"', key: true, required: true },
+          ],
+          statements: {
+            columns: '"id"',
+            qualifiedColumns: '"product_summary"."id"',
+            refresh: 'REFRESH MATERIALIZED VIEW "product_summary"',
+            refreshConcurrently: 'REFRESH MATERIALIZED VIEW CONCURRENTLY "product_summary"',
+          } as unknown as TableStatements,
+          uniqueKeys: {},
+        },
+        plain: {
+          name: 'PlainSummary',
+          table: 'plain_summary',
+          key: 'id',
+          columns: [
+            { name: 'id', column: 'id', field: 'id', qualified: '"plain_summary"."id"', key: true, required: true },
+          ],
+          statements: {
+            columns: '"id"',
+            qualifiedColumns: '"plain_summary"."id"',
+          } as unknown as TableStatements,
+          uniqueKeys: {},
+        },
+      },
+    };
+    const queries: string[] = [];
+    const handle = async (config: { text: string }) => {
+      queries.push(config.text);
+      return { rows: [], rowCount: 0 };
+    };
+    const pool = { query: handle, connect: async () => ({ query: handle, release: () => {} }) };
+    const orm = ormOf<{
+      summary: { refresh(options?: { concurrently?: boolean }): Promise<void> };
+      plain: { refresh(options?: { concurrently?: boolean }): Promise<void> };
+    }>(pool as never, def);
+
+    await orm.summary.refresh();
+    await orm.summary.refresh({ concurrently: true });
+    expect(queries).toEqual([
+      'REFRESH MATERIALIZED VIEW "product_summary"',
+      'REFRESH MATERIALIZED VIEW CONCURRENTLY "product_summary"',
+    ]);
+    await expect(orm.plain.refresh()).rejects.toThrow(/not a materialized projection/);
+  });
+});

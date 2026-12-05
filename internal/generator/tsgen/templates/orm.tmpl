@@ -525,8 +525,8 @@ export interface {{.Type}}PageKey {
   readonly {{.Key}}: {{.KeyType}};
 }
 
-/** The repository of {{.Type}}, which reads the {{.Relation}} view. */
-export type {{.Type}}Repository = ReadRepository<{{.Type}}, {{.Type}}Filter, {{.Type}}OrderField, {{.Type}}SortField, {{.KeyType}}, {{.Type}}PageKey>;
+/** The repository of {{.Type}}, which reads the {{.Relation}}{{if .Materialized}} materialized{{end}} view. */
+export type {{.Type}}Repository = ReadRepository<{{.Type}}, {{.Type}}Filter, {{.Type}}OrderField, {{.Type}}SortField, {{.KeyType}}, {{.Type}}PageKey>{{if .Materialized}} & MaterializedViewRepository{{end}};
 
 /** The {{.Relation}} view, as the runtime reads it. */
 export const {{.Const}}: TableDefinition = {
@@ -555,6 +555,9 @@ export const {{.Const}}: TableDefinition = {
 {{- if .TenantColumn}}
   tenantColumn: {{jsonString .TenantColumn}},
 {{- end}}
+{{- end}}
+{{- if .Materialized}}
+  materialized: true,
 {{- end}}
   uniqueKeys: {},
 };

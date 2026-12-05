@@ -614,6 +614,10 @@ type TableModel struct {
 	// AppendOnlyAudit is true on @auditChain, chained @accessLog, and
 	// decision receipt tables (#925): repositories omit mutating writes.
 	AppendOnlyAudit bool
+
+	// Materialized is true on a materialized projection view (#664), whose
+	// repository exposes Refresh / refresh.
+	Materialized bool
 }
 
 // AuditChainModel describes a hash-chained audit table for repository
