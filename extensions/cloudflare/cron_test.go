@@ -240,10 +240,10 @@ func TestJobEdges(t *testing.T) {
 	}
 	bindings := bindingsOf(t, node(t, env, sweepCartsJob+".version"))
 	for name, want := range map[string]string{
-		"SHOP_PRICING_SERVICE":                `{"name":"SHOP_PRICING_SERVICE","service":{"$output":{"resource":"shop-pricing.worker","name":"name"}},"type":"service"}`,
-		"SHOP_PRICING_SERVICE_CREDENTIAL_KEY": `{"name":"SHOP_PRICING_SERVICE_CREDENTIAL_KEY","text":{"$output":{"resource":"` + sweepCartsJob + `.calls.shop-pricing.key","name":"privateKeyPemPkcs8"}},"type":"secret_text"}`,
-		"SHOP_MEDIA_BUCKET":                   `{"bucketName":{"$output":{"resource":"shop-media.bucket","name":"name"}},"name":"SHOP_MEDIA_BUCKET","type":"r2_bucket"}`,
-		"SHOP_MEDIA_BUCKET_R2_TOKEN":          `{"name":"SHOP_MEDIA_BUCKET_R2_TOKEN","text":{"$output":{"resource":"` + sweepCartsJob + `.r2.shop-media.token","name":"value"}},"type":"secret_text"}`,
+		"SHOP_PRICING_SERVICE":                        `{"name":"SHOP_PRICING_SERVICE","service":{"$output":{"resource":"shop-pricing.worker","name":"name"}},"type":"service"}`,
+		"SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY": `{"name":"SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY","text":{"$output":{"resource":"` + sweepCartsJob + `.calls.shop-pricing.key.a","name":"privateKeyPemPkcs8"}},"type":"secret_text"}`,
+		"SHOP_MEDIA_BUCKET":                           `{"bucketName":{"$output":{"resource":"shop-media.bucket","name":"name"}},"name":"SHOP_MEDIA_BUCKET","type":"r2_bucket"}`,
+		"SHOP_MEDIA_BUCKET_R2_TOKEN":                  `{"name":"SHOP_MEDIA_BUCKET_R2_TOKEN","text":{"$output":{"resource":"` + sweepCartsJob + `.r2.shop-media.token","name":"value"}},"type":"secret_text"}`,
 	} {
 		if bindings[name] != want {
 			t.Errorf("the job's binding %s is\n%s, want\n%s", name, bindings[name], want)

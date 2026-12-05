@@ -15,8 +15,9 @@
 //! the app exposes no more of shop-stock than the pages do.
 //! `shop_stock_with_parts_and_api` would mount it at `/api`.
 //!
-//! The image carries no Topcoat asset bundle, so the lists are GET forms
-//! that load the page.
+//! The image carries the Topcoat asset bundle at `/assets`, beside the
+//! binary, but `serve` loads none, so the lists are GET forms that load
+//! the page.
 
 use acme_shop_stock_api::apps::BackofficeParts;
 use acme_shop_stock_topcoat::RouterBuilderShopStockExt;

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/rustgen"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -99,6 +100,11 @@ type DepsWiring struct {
 	// Teams is whether the database holds @teamMembers (#735): the
 	// caller's teams go on its principal, read on every call.
 	Teams bool
+
+	// ModerationRestrictionsTable is the SQL table name of the database's
+	// @moderation("restrictions") table (#931), which wrap_authenticator
+	// enforces via ModerationAuthenticator when non-empty.
+	ModerationRestrictionsTable string
 }
 
 // SearchQueue is a @searchable declaration's queue, or an @audience
@@ -154,7 +160,14 @@ func wiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 	w.Grants = db.AccessGrantsTable() != nil && db.UserRoleTable() != nil
 	w.AccessLog = db.AccessLogTable() != nil
 	w.Teams = db.TeamMembersTable() != nil
-	if !w.Notifier() && !w.Agents() && len(w.Search) == 0 && len(w.Audience) == 0 && !w.Calendar && !w.Grants && !w.AccessLog && !w.Teams {
+	if restr := db.ModerationTable(ir.ModerationRestrictions); restr != nil {
+		if restr.SQLName != "" {
+			w.ModerationRestrictionsTable = restr.SQLName
+		} else {
+			w.ModerationRestrictionsTable = codegen.ToSnakeCase(restr.Name)
+		}
+	}
+	if !w.Notifier() && !w.Agents() && len(w.Search) == 0 && len(w.Audience) == 0 && !w.Calendar && !w.Grants && !w.AccessLog && !w.Teams && w.ModerationRestrictionsTable == "" {
 		return nil
 	}
 	return w
@@ -243,7 +256,7 @@ func (o *APIOutput) Wiring() *DepsWiring {
 // the access log, or each (#610), for both custom-auth and user-model APIs.
 func (o *APIOutput) WiringAuthenticates() bool {
 	w := o.Wiring()
-	return w != nil && o.HasAuth && (w.Grants || w.Teams || w.AccessLog)
+	return w != nil && o.HasAuth && (w.Grants || w.Teams || w.AccessLog || w.ModerationRestrictionsTable != "")
 }
 
 // RoutesAuthenticator is the expression of Implementations' authenticator

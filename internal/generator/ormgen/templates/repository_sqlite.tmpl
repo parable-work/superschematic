@@ -949,6 +949,8 @@ func (r *{{ $repo }}) findRelated(ctx context.Context, filter *{{ .TypeName }}Fi
 }
 {{- end }}
 
+{{- if not .OmitFindPage }}
+
 // FindPage reads a page of the {{ .TypeName }} rows filter finds, in the
 // sort's order, after the key of the page before (D60, amended).
 func (r *{{ $repo }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filter, opts *{{ .TypeName }}PageOptions) (*{{ .TypeName }}Page, error) {
@@ -1106,7 +1108,7 @@ func (r *{{ $repo }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 		page.Next = {{ lowerFirst .TypeName }}PageKeyOf(page.Rows[limit-1])
 	}
 	return page, nil
-}
+}{{- end }}
 
 // QueryRows runs a raw SELECT query and decodes each returned row into
 // types.{{ .TypeName }}. Callers must select {{ .TypeName }}SQL.Columns in
@@ -2617,9 +2619,11 @@ func (r *{{ $repo }}) findRelated(context.Context, *{{ .TypeName }}Filter, *{{ .
 	return nil, {{ $refused }}
 }
 
+{{- if not .OmitFindPage }}
+
 func (r *{{ $repo }}) FindPage(context.Context, *{{ .TypeName }}Filter, *{{ .TypeName }}PageOptions) (*{{ .TypeName }}Page, error) {
 	return nil, {{ $refused }}
-}
+}{{- end }}
 
 func (r *{{ $repo }}) QueryRows(context.Context, string, ...any) ([]*types.{{ .TypeName }}, error) {
 	return nil, {{ $refused }}

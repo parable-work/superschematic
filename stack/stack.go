@@ -88,10 +88,33 @@ const (
 	GenericSignedTokenLifetime = generic.SignedTokenLifetime
 )
 
-// GenericKeyPairID is the ID of the key node of the http edges from caller
-// to callee, `<caller>.calls.<callee>.key`; see
+// The rotation of an http edge's keys (section 9.2 of docs/stack-model.md):
+// GenericRotationPackage is the Pulumi package of a key slot's Rotating
+// node, GenericRotationProviderVersion the release its type is pinned at,
+// and GenericRotationPluginDownloadURL where its plugin is downloaded
+// from, which a distribution that links the pulumi provisioner passes it,
+// as cmd/superschematic does.
+const (
+	GenericRotationPackage           = generic.RotationPackage
+	GenericRotationProviderVersion   = generic.RotationProviderVersion
+	GenericRotationPluginDownloadURL = generic.RotationPluginDownloadURL
+	GenericRotationType              = generic.TypeRotating
+	GenericRotationDays              = generic.RotationDays
+)
+
+// GenericKeyPairID is the prefix of the IDs of the key slots of the http
+// edges from caller to callee, `<caller>.calls.<callee>.key`; see
 // internal/stack/generic.KeyPairID.
 func GenericKeyPairID(caller, callee string) string { return generic.KeyPairID(caller, callee) }
+
+// GenericSignedTokenEdge returns what a connector of a signed-token http
+// edge from one deployable to another derives: the edge's two rotating key
+// slots' nodes, the caller's credential, which signs with the younger
+// slot's key, and the callee's issuer, which accepts both; see
+// internal/stack/generic.SignedTokenEdge.
+func GenericSignedTokenEdge(from, to ir.ResolvedDeployable) ([]*ir.Resource, *ir.ServiceCredential, ir.ServiceAuthIssuer) {
+	return generic.SignedTokenEdge(from, to)
+}
 
 // OperationsOf reads an API service's operations for Service.Operations;
 // see internal/stack.OperationsOf.

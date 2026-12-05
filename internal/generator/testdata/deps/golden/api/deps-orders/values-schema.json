@@ -49,6 +49,22 @@
       "type": "string",
       "description": "Derived: a member of DEPS_CATALOG_SERVICE, the service endpoint of deps-catalog, which the platform sets."
     },
+    "DEPS_CATALOG_SERVICE_CREDENTIAL_SLOTS_A_KEY": {
+      "type": "string",
+      "description": "Derived: a member of DEPS_CATALOG_SERVICE, the service endpoint of deps-catalog, which the platform sets."
+    },
+    "DEPS_CATALOG_SERVICE_CREDENTIAL_SLOTS_A_ROTATES": {
+      "type": "string",
+      "description": "Derived: a member of DEPS_CATALOG_SERVICE, the service endpoint of deps-catalog, which the platform sets."
+    },
+    "DEPS_CATALOG_SERVICE_CREDENTIAL_SLOTS_B_KEY": {
+      "type": "string",
+      "description": "Derived: a member of DEPS_CATALOG_SERVICE, the service endpoint of deps-catalog, which the platform sets."
+    },
+    "DEPS_CATALOG_SERVICE_CREDENTIAL_SLOTS_B_ROTATES": {
+      "type": "string",
+      "description": "Derived: a member of DEPS_CATALOG_SERVICE, the service endpoint of deps-catalog, which the platform sets."
+    },
     "DEPS_CATALOG_SERVICE_CREDENTIAL_SOURCE": {
       "type": "string",
       "description": "Derived: a member of DEPS_CATALOG_SERVICE, the service endpoint of deps-catalog, which the platform sets."
@@ -165,6 +181,10 @@
           "DEPS_CATALOG_SERVICE_CREDENTIAL_TOKEN_FILE",
           "DEPS_CATALOG_SERVICE_CREDENTIAL_ISSUER",
           "DEPS_CATALOG_SERVICE_CREDENTIAL_KEY",
+          "DEPS_CATALOG_SERVICE_CREDENTIAL_SLOTS_A_KEY",
+          "DEPS_CATALOG_SERVICE_CREDENTIAL_SLOTS_A_ROTATES",
+          "DEPS_CATALOG_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+          "DEPS_CATALOG_SERVICE_CREDENTIAL_SLOTS_B_ROTATES",
           "DEPS_CATALOG_SERVICE_CREDENTIAL_HEADERS"
         ]
       },

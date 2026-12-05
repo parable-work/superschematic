@@ -166,3 +166,27 @@ func TestAppPlatformLanguages(t *testing.T) {
 		})
 	}
 }
+
+// TestAppReadiness: an app whose `@app` declares a readiness path takes
+// traffic once a GET of that path answers, its startup probe on the
+// entrypoint's /readyz schedule, and keeps the TCP liveness probe, so an
+// instance whose program answers the path with 503 while a database is
+// down is not restarted for it (#654). The app's address and the rest of
+// its service are an app's without one.
+func TestAppReadiness(t *testing.T) {
+	services := appServices()
+	for i := range services {
+		if services[i].Name == stacktest.ShopOrders.Name {
+			services[i].Apps[0].Readiness = "/stock/readyz"
+		}
+	}
+	env := resolve(t, assemble(t), shop(), services, "Staging")
+	d := env.Deployable(backofficeApp)
+	if d == nil || d.App == nil || d.App.Readiness != "/stock/readyz" {
+		t.Fatalf("the app is %+v, want its readiness /stock/readyz", d)
+	}
+	wantJSON(t, "the app's address", d.Address, `{"$output":{"resource":"`+backofficeApp+`.service","name":"uri"}}`)
+	container := node(t, env, backofficeApp+".service").Properties["template"].(map[string]any)["containers"].([]any)[0].(map[string]any)
+	wantJSON(t, "the app's startup probe", container["startupProbe"], `{"failureThreshold":24,"httpGet":{"path":"/stock/readyz","port":8080},"periodSeconds":5,"timeoutSeconds":4}`)
+	wantJSON(t, "the app's liveness probe", container["livenessProbe"], `{"failureThreshold":3,"periodSeconds":15,"tcpSocket":{"port":8080},"timeoutSeconds":5}`)
+}

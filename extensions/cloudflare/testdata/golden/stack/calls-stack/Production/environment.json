@@ -77,7 +77,15 @@
                   {
                     "pem": {
                       "$output": {
-                        "resource": "shop-storefront.calls.shop-pricing.key",
+                        "resource": "shop-storefront.calls.shop-pricing.key.a",
+                        "name": "publicKeyPem"
+                      }
+                    }
+                  },
+                  {
+                    "pem": {
+                      "$output": {
+                        "resource": "shop-storefront.calls.shop-pricing.key.b",
                         "name": "publicKeyPem"
                       }
                     }
@@ -174,10 +182,34 @@
             "credential": {
               "audience": "shop-pricing",
               "issuer": "shop-storefront",
-              "key": {
-                "$output": {
-                  "resource": "shop-storefront.calls.shop-pricing.key",
-                  "name": "privateKeyPemPkcs8"
+              "slots": {
+                "a": {
+                  "key": {
+                    "$output": {
+                      "resource": "shop-storefront.calls.shop-pricing.key.a",
+                      "name": "privateKeyPemPkcs8"
+                    }
+                  },
+                  "rotates": {
+                    "$output": {
+                      "resource": "shop-storefront.calls.shop-pricing.key.a.rotation",
+                      "name": "rotationRfc3339"
+                    }
+                  }
+                },
+                "b": {
+                  "key": {
+                    "$output": {
+                      "resource": "shop-storefront.calls.shop-pricing.key.b",
+                      "name": "privateKeyPemPkcs8"
+                    }
+                  },
+                  "rotates": {
+                    "$output": {
+                      "resource": "shop-storefront.calls.shop-pricing.key.b.rotation",
+                      "name": "rotationRfc3339"
+                    }
+                  }
                 }
               },
               "source": "signed-token"
@@ -311,14 +343,24 @@
             },
             {
               "name": "SHOP_PRICING_CALLERS_ISSUERS_0_KEYS",
-              "text": "1",
+              "text": "2",
               "type": "plain_text"
             },
             {
               "name": "SHOP_PRICING_CALLERS_ISSUERS_0_KEYS_0_PEM",
               "text": {
                 "$output": {
-                  "resource": "shop-storefront.calls.shop-pricing.key",
+                  "resource": "shop-storefront.calls.shop-pricing.key.a",
+                  "name": "publicKeyPem"
+                }
+              },
+              "type": "plain_text"
+            },
+            {
+              "name": "SHOP_PRICING_CALLERS_ISSUERS_0_KEYS_1_PEM",
+              "text": {
+                "$output": {
+                  "resource": "shop-storefront.calls.shop-pricing.key.b",
                   "name": "publicKeyPem"
                 }
               },
@@ -361,7 +403,8 @@
         },
         "dependsOn": [
           "shop-pricing.worker",
-          "shop-storefront.calls.shop-pricing.key"
+          "shop-storefront.calls.shop-pricing.key.a",
+          "shop-storefront.calls.shop-pricing.key.b"
         ],
         "phase": "rollout",
         "owners": [
@@ -392,12 +435,77 @@
         ]
       },
       {
-        "id": "shop-storefront.calls.shop-pricing.key",
+        "id": "shop-storefront.calls.shop-pricing.key.a",
         "type": "tls:index/privateKey:PrivateKey",
         "properties": {
           "algorithm": "ED25519"
         },
+        "dependsOn": [
+          "shop-storefront.calls.shop-pricing.key.a.rotation"
+        ],
         "phase": "infrastructure",
+        "replacedBy": {
+          "$output": {
+            "resource": "shop-storefront.calls.shop-pricing.key.a.rotation",
+            "name": "rotationRfc3339"
+          }
+        },
+        "owners": [
+          "http:shop-storefront->shop-pricing"
+        ]
+      },
+      {
+        "id": "shop-storefront.calls.shop-pricing.key.a.rotation",
+        "type": "time:index/rotating:Rotating",
+        "properties": {
+          "rotationDays": 180
+        },
+        "phase": "infrastructure",
+        "expires": true,
+        "owners": [
+          "http:shop-storefront->shop-pricing"
+        ]
+      },
+      {
+        "id": "shop-storefront.calls.shop-pricing.key.b",
+        "type": "tls:index/privateKey:PrivateKey",
+        "properties": {
+          "algorithm": "ED25519"
+        },
+        "dependsOn": [
+          "shop-storefront.calls.shop-pricing.key.b.rotation"
+        ],
+        "phase": "infrastructure",
+        "replacedBy": {
+          "$output": {
+            "resource": "shop-storefront.calls.shop-pricing.key.b.rotation",
+            "name": "rotationRfc3339"
+          }
+        },
+        "owners": [
+          "http:shop-storefront->shop-pricing"
+        ]
+      },
+      {
+        "id": "shop-storefront.calls.shop-pricing.key.b.rotation",
+        "type": "time:index/rotating:Rotating",
+        "properties": {
+          "rfc3339": {
+            "$output": {
+              "resource": "shop-storefront.calls.shop-pricing.key.a.rotation",
+              "name": "rotationRfc3339"
+            }
+          },
+          "rotationDays": 90
+        },
+        "dependsOn": [
+          "shop-storefront.calls.shop-pricing.key.a.rotation"
+        ],
+        "phase": "infrastructure",
+        "ignoreChanges": [
+          "rfc3339"
+        ],
+        "expires": true,
         "owners": [
           "http:shop-storefront->shop-pricing"
         ]
@@ -590,14 +698,44 @@
               "type": "plain_text"
             },
             {
-              "name": "SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+              "name": "SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
               "text": {
                 "$output": {
-                  "resource": "shop-storefront.calls.shop-pricing.key",
+                  "resource": "shop-storefront.calls.shop-pricing.key.a",
                   "name": "privateKeyPemPkcs8"
                 }
               },
               "type": "secret_text"
+            },
+            {
+              "name": "SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_ROTATES",
+              "text": {
+                "$output": {
+                  "resource": "shop-storefront.calls.shop-pricing.key.a.rotation",
+                  "name": "rotationRfc3339"
+                }
+              },
+              "type": "plain_text"
+            },
+            {
+              "name": "SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+              "text": {
+                "$output": {
+                  "resource": "shop-storefront.calls.shop-pricing.key.b",
+                  "name": "privateKeyPemPkcs8"
+                }
+              },
+              "type": "secret_text"
+            },
+            {
+              "name": "SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_ROTATES",
+              "text": {
+                "$output": {
+                  "resource": "shop-storefront.calls.shop-pricing.key.b.rotation",
+                  "name": "rotationRfc3339"
+                }
+              },
+              "type": "plain_text"
             },
             {
               "name": "SHOP_PRICING_SERVICE_CREDENTIAL_SOURCE",
@@ -642,7 +780,10 @@
         "dependsOn": [
           "shop-media.bucket",
           "shop-pricing.worker",
-          "shop-storefront.calls.shop-pricing.key",
+          "shop-storefront.calls.shop-pricing.key.a",
+          "shop-storefront.calls.shop-pricing.key.a.rotation",
+          "shop-storefront.calls.shop-pricing.key.b",
+          "shop-storefront.calls.shop-pricing.key.b.rotation",
           "shop-storefront.r2.shop-media.token",
           "shop-storefront.worker"
         ],
@@ -685,7 +826,10 @@
       "resources": [
         "shop-media.bucket",
         "shop-pricing.worker",
-        "shop-storefront.calls.shop-pricing.key",
+        "shop-storefront.calls.shop-pricing.key.a",
+        "shop-storefront.calls.shop-pricing.key.a.rotation",
+        "shop-storefront.calls.shop-pricing.key.b",
+        "shop-storefront.calls.shop-pricing.key.b.rotation",
         "shop-storefront.r2.shop-media.token",
         "shop-storefront.worker"
       ]

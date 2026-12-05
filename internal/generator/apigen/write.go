@@ -115,6 +115,7 @@ func WriteAPIWithProfile(output *APIOutput, outputDir string, prof *profile.Prof
 		{Condition: len(output.AccessGrantEndpoints) > 0, Template: "accessgrants.tmpl", Filename: "accessgrants.go"},
 		{Condition: len(output.TriageEndpoints) > 0, Template: "triage.tmpl", Filename: "triage.go"},
 		{Condition: len(output.ErasureEndpoints) > 0, Template: "erasure.tmpl", Filename: "erasure.go"},
+		{Condition: len(output.ModerationEndpoints) > 0, Template: "moderation.tmpl", Filename: "moderation.go"},
 		{Condition: output.Deps.Providers != nil, Template: "providers.tmpl", Filename: "providers.go"},
 		{Condition: output.HasWiring(), Template: "wiring.tmpl", Filename: "wiring.go"},
 		{Condition: output.HasMCP(), Template: "mcp.tmpl", Filename: MCPFile},

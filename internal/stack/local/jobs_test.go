@@ -198,7 +198,7 @@ func TestJobRunsOnItsSchedule(t *testing.T) {
 			t.Errorf("the job's %s = %q, want %q", name, got, want)
 		}
 	}
-	if key := envValue(env, "SHOP_API_SERVICE_CREDENTIAL_KEY"); !strings.Contains(key, `"crv":"Ed25519"`) || !strings.Contains(key, `"d":`) {
+	if key := envValue(env, "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY"); !strings.Contains(key, `"crv":"Ed25519"`) || !strings.Contains(key, `"d":`) {
 		t.Errorf("the job signs its calls with no private key: %q", key)
 	}
 	if err := stop(); err != nil {
