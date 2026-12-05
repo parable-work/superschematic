@@ -1,4 +1,6 @@
 import { describe, expect, test } from 'bun:test';
+import { currentHyperdriveScope, hyperdriveScopes } from './hyperdrive-scope.js';
+import { withHyperdrive } from './hyperdrive.js';
 import {
   AgentsError,
   computeConfirmationMode,
@@ -661,6 +663,8 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
     bucketFiles?: Record<string, { bytes: Uint8Array; contentType?: string }>;
     attachments?: Array<Record<string, unknown>>;
     modelTurns?: Array<(turn: any) => any>;
+    modelStream?: (turn: any) => AsyncIterable<any>;
+    onDbWrite?: () => void;
     definitionOverrides?: Record<string, unknown>;
     extraDefinitions?: Array<Record<string, unknown>>;
     policies?: Array<Record<string, unknown>>;
@@ -711,6 +715,7 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
         return row;
       },
       async updateOne(id: unknown, patch: Record<string, unknown>) {
+        opts.onDbWrite?.();
         const row = rows.find(r => r.id === id);
         if (!row) throw new Error(`missing row ${String(id)}`);
         Object.assign(row, patch);
@@ -924,6 +929,14 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
             if (handler) return handler(turn);
             return { content: 'ok', toolCalls: [], stop: 'end', usage: { inputTokens: 10, outputTokens: 5 } };
           },
+          ...(opts.modelStream
+            ? {
+                stream(turn: any) {
+                  seenModelTurns.push(turn);
+                  return opts.modelStream!(turn);
+                },
+              }
+            : {}),
         };
       },
       async search() {
@@ -3014,5 +3027,95 @@ describe('Agent reply conversations, confirmed autonomy, handoffs, and multimoda
     expect((await h.runs.findOne({ id: { eq: child1Id } }))!.status).toBe('cancelled');
     expect((await h.runs.findOne({ id: { eq: liveChild.id } }))!.status).toBe('cancelled');
     expect((await h.runs.findOne({ id: { eq: grandchildId } }))!.status).toBe('cancelled');
+  });
+
+  test('POST /turn live SSE stream keeps active withHyperdrive scope alive until recordCompletion settles and emits done', async () => {
+    let poolEnded = false;
+    let sawScopeOnWrite = false;
+    let checkScope = false;
+    const h = makeHarness({
+      onDbWrite() {
+        if (!checkScope) return;
+        if (poolEnded) throw new Error('Cannot use a pool after calling end on the pool');
+        if (!currentHyperdriveScope()) throw new Error('missing active HyperdriveScope during SSE recordCompletion');
+        sawScopeOnWrite = true;
+      },
+      async *modelStream() {
+        yield { type: 'start', model: 'claude-opus-5-5' };
+        await new Promise(resolve => setTimeout(resolve, 25));
+        yield { type: 'text_start' };
+        yield { type: 'text_delta', delta: 'Hello ' };
+        await new Promise(resolve => setTimeout(resolve, 25));
+        yield { type: 'text_delta', delta: 'world' };
+        yield { type: 'text_end', text: 'Hello world' };
+        yield {
+          type: 'done',
+          completion: {
+            content: 'Hello world',
+            toolCalls: [],
+            stop: 'end',
+            model: 'claude-opus-5-5',
+            usage: { inputTokens: 12, outputTokens: 8 },
+          },
+        };
+      },
+    });
+    const run = await h.seedRun({ id: 'run-sse-hyperdrive' });
+    const waitUntilPromises: Promise<unknown>[] = [];
+    checkScope = true;
+
+    const response = await withHyperdrive(
+      async () => {
+        // Attach a sentinel pool to the active Hyperdrive scope just like HyperdrivePool.#scoped does.
+        const activeScope = hyperdriveScopes.getStore()!;
+        activeScope.pools.set(
+          {},
+          {
+            async end() {
+              poolEnded = true;
+            },
+          }
+        );
+        return h.postRoute('turn', run.token, { messages: [], stream: true });
+      },
+      promise => waitUntilPromises.push(promise)
+    );
+
+    expect(response?.status).toBe(200);
+    expect(response?.headers.get('content-type')).toContain('text/event-stream');
+    // Returning the streaming Response must NOT have ended the Hyperdrive pool yet.
+    expect(poolEnded).toBe(false);
+
+    const sseBody = await response!.text();
+    expect(sseBody).toContain('event: text_delta');
+    expect(sseBody).toContain('event: done');
+    expect(sseBody).toContain('"content":"Hello world"');
+
+    // Once the SSE stream finishes, the deferred Hyperdrive waitUntil cleanup completes cleanly.
+    await Promise.all(waitUntilPromises);
+    expect(sawScopeOnWrite).toBe(true);
+    expect(poolEnded).toBe(true);
+    checkScope = false;
+    expect(Number((await h.runs.findOne({ id: { eq: run.id } }))!.turns)).toBe(1);
+  });
+
+  test('POST /turn live SSE stream still emits an error frame if recordFailure throws during error handling', async () => {
+    let failWrites = false;
+    const h = makeHarness({
+      onDbWrite() {
+        if (failWrites) throw new Error('db pool unavailable');
+      },
+      async *modelStream() {
+        yield { type: 'start', model: 'claude-opus-5-5' };
+        failWrites = true;
+        throw new Error('upstream gateway failed');
+      },
+    });
+    const run = await h.seedRun({ id: 'run-sse-error-fallback' });
+    const res = await h.postRoute('turn', run.token, { messages: [], stream: true });
+    expect(res?.status).toBe(200);
+    const body = await res!.text();
+    expect(body).toContain('event: error');
+    expect(body).toContain('upstream gateway failed');
   });
 });
