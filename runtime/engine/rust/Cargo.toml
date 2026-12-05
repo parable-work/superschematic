@@ -19,7 +19,7 @@ resolver = "2"
 # development mode and the adapter share (pg) classifies a server's error
 # and opens a connection with the TLS its sslmode asks. The engine of D58,
 # whose crates sat here beside these, is gone (D103, #587).
-members = ["pg", "rules", "rules-adapter", "rules-behaviors", "rules-dev", "rules-handler", "rules-handler-wasm", "rules-runtime", "rules-testkit", "rules-wasm"]
+members = ["audit", "pg", "rules", "rules-adapter", "rules-behaviors", "rules-dev", "rules-handler", "rules-handler-wasm", "rules-runtime", "rules-testkit", "rules-wasm"]
 
 [workspace.package]
 version = "0.0.0"
