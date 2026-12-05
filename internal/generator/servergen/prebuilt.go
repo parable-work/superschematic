@@ -215,7 +215,9 @@ func prebuiltTreeDigest(base string, members []string) (string, error) {
 		}
 		file := sha256.New()
 		_, err = io.Copy(file, f)
-		f.Close()
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
+		}
 		if err != nil {
 			return "", err
 		}
