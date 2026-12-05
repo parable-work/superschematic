@@ -360,9 +360,10 @@ func (v *Verifier) authenticate(r *http.Request) (*http.Request, int, string, st
 	if binding != nil {
 		principalID = binding.PrincipalID
 		principalKind = mapPrincipalKind(binding.PrincipalKind)
-		if principalKind == access.KindAgent {
+		switch principalKind {
+		case access.KindAgent:
 			actorKind = ActorKindAgent
-		} else if principalKind == access.KindExtension {
+		case access.KindExtension:
 			actorKind = ActorKindWorkload
 		}
 	}
