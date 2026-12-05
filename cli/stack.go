@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/parable-work/superschematic/internal/buildplan"
+	"github.com/parable-work/superschematic/internal/console"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/stackgen"
 	"github.com/parable-work/superschematic/internal/loader"
@@ -286,6 +287,7 @@ type stackDevFlags struct {
 	removeData  bool
 	buildSites  bool
 	rustCodegen string
+	consolePort int
 }
 
 func newStackDevCmd(a *app) *cobra.Command {
@@ -323,6 +325,15 @@ run: the databases, and the buckets' objects, as the SQLite files stay.
 A memory store's container keeps no data: its Valkey saves nothing to
 disk, so every run starts it empty. --remove-data removes the containers
 and their data, and the SQLite files, instead.
+
+--console-port serves the console's API over the environment on
+127.0.0.1 at that port (#700), read-only: GET /api/environment answers
+what it places, each database with its DB services' tables in the
+database's types, an Encrypted<T> or @secret column marked masked, its
+queues and its jobs, and GET /api/databases/<database>/migrations each DB
+service's migration status, which superschematic-migrate status --json
+reads from the running database. It answers only a request to a loopback
+host. The console's pages are not built yet.
 
 Each checkout of the repository runs the environment in containers of its
 own, named for a hash of its state directory, on ports shifted by it, so
@@ -367,6 +378,7 @@ Examples:
 	addNamingFlag(cmd, &flags.namingPath, "(default <stack-service-dir>/../../superschematic.toml)")
 	cmd.Flags().BoolVar(&flags.removeData, "remove-data", false, "on exit, remove this checkout's containers of the environment and their data, the Postgres databases and the buckets' objects, and the SQLite files, instead of stopping them (a memory store keeps no data either way)")
 	cmd.Flags().BoolVar(&flags.buildSites, "build-sites", false, "build each site once and serve its files, a site with a dev server (site.dev) too, as a deploy does, in place of running its dev server")
+	cmd.Flags().IntVar(&flags.consolePort, "console-port", 0, "serve the console's API over the environment on 127.0.0.1 at this port, read-only; 0 serves none")
 	cmd.Flags().StringVar(&flags.rustCodegen, "rust-codegen", "", "Rust codegen backend for local dev builds: llvm (default) or cranelift (opt-in nightly cg_clif dev profile; overrides SUPERSCHEMATIC_RUST_CODEGEN and [rust] dev_codegen_backend)")
 	// The flag's name before the storage emulator's container joined
 	// Postgres's (D54): it removes both.
@@ -411,11 +423,12 @@ func (p *stackProject) localEnvironment(name string) (*ir.ResolvedEnvironment, e
 
 // writeModels writes the model of each DB schema a database of env hosts
 // into the program's models directory, as the local provisioner reads
-// them: what each migration plans to.
-func (p *stackProject) writeModels(env *ir.ResolvedEnvironment, dir string) error {
+// them: what each migration plans to. It returns each such DB schema with
+// its model, by name, which the console describes.
+func (p *stackProject) writeModels(env *ir.ResolvedEnvironment, dir string) (map[string]console.Service, error) {
 	modelsDir := filepath.Join(dir, local.ModelsDir)
 	if err := os.RemoveAll(modelsDir); err != nil {
-		return err
+		return nil, err
 	}
 	var hosted []*ir.ResolvedDeployable
 	for _, d := range env.Deployables {
@@ -424,32 +437,39 @@ func (p *stackProject) writeModels(env *ir.ResolvedEnvironment, dir string) erro
 		}
 	}
 	if len(hosted) == 0 {
-		return nil
+		return nil, nil
 	}
 	version, err := openSchemaVersion(p.servicesRoot, p.names, p.reg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer version.close()
 	if err := os.MkdirAll(modelsDir, 0o755); err != nil {
-		return err
+		return nil, err
 	}
+	services := map[string]console.Service{}
 	for _, d := range hosted {
 		for _, svc := range d.Services {
 			model, err := version.model(svc.Name, sqlmigrate.Dialect(d.Dialect))
 			if err != nil {
-				return fmt.Errorf("the model of %s: %w", svc.Name, err)
+				return nil, fmt.Errorf("the model of %s: %w", svc.Name, err)
 			}
 			data, err := model.CanonicalJSON()
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if err := os.WriteFile(filepath.Join(modelsDir, svc.Name+".json"), append(data, '\n'), 0o644); err != nil {
-				return err
+				return nil, err
 			}
+			// version.model loaded the schema, so this reads it back.
+			schema, _, err := version.load(svc.Name)
+			if err != nil {
+				return nil, err
+			}
+			services[svc.Name] = console.Service{Schema: schema, Model: model}
 		}
 	}
-	return nil
+	return services, nil
 }
 
 // The local provisioner's optional methods stack dev uses: where it
@@ -486,6 +506,9 @@ func resolveStackDevRustCodegen(flagVal, envVal string, rust naming.RustConfig) 
 }
 
 func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) error {
+	if flags.consolePort < 0 || flags.consolePort > 65535 {
+		return fmt.Errorf("--console-port %d: name a port from 1 to 65535, or 0 to serve no console", flags.consolePort)
+	}
 	if strings.TrimSpace(flags.rustCodegen) != "" {
 		if _, err := local.ValidateRustCodegen(flags.rustCodegen); err != nil {
 			return err
@@ -509,6 +532,9 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 	// An environment that builds as one binary runs as the one process it
 	// is (D116).
 	if env.IsBinary() {
+		if flags.consolePort > 0 {
+			return fmt.Errorf("--console-port: environment %s builds as one binary, which the console does not read yet (#700)", env.Environment)
+		}
 		return runStackDevBinary(cmd, p, env, flags)
 	}
 	spec, ok := p.reg.Provisioner(env.Provisioner)
@@ -516,7 +542,8 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 		return fmt.Errorf("environment %s names provisioner %q, which is not registered", env.Environment, env.Provisioner)
 	}
 	program := programDir(p.outputRoot, env.Stack, env.Environment)
-	if err := p.writeModels(env, program); err != nil {
+	hosted, err := p.writeModels(env, program)
+	if err != nil {
 		return err
 	}
 	stateDir, err := local.EnsureStateDir(p.schemasRoot, env.Stack, env.Environment)
@@ -574,6 +601,13 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 		}
 	}
 	printLocalSummary(out, env, stateDir, devSites)
+	if flags.consolePort > 0 {
+		stopConsole, err := serveConsole(ctx, out, flags.consolePort, env, hosted, prov, req)
+		if err != nil {
+			return errors.Join(err, cleanup())
+		}
+		defer stopConsole()
+	}
 
 	var runErr error
 	if w, ok := prov.(waiter); ok {

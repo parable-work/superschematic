@@ -112,3 +112,58 @@ func TestQueueOnASQLiteDatabase(t *testing.T) {
 		t.Fatalf("no state directory: %v", err)
 	}
 }
+
+// TestMigrationStatus reads a DB service's migration status with the
+// migration runner's status --json, at the URL the environment resolved
+// for its database, as the stack's console does (#700): it hands back
+// what the runner printed, the runner's refusal as its own line, and a
+// database that does not answer says to run the environment first. A
+// database on SQLite is read at its file's sqlite: URL, once the file is
+// there.
+func TestMigrationStatus(t *testing.T) {
+	t.Setenv(local.MigrateEnv, "")
+	f := newFixture(t, "Dev")
+	url := local.DatabaseURL(f.pgPort, "shop_db")
+	ctx := context.Background()
+	status := `{"version":1,"service":"shop-db","recorded":false}`
+
+	f.runner.rules = []rule{{prefix: "/bin/superschematic-migrate status --service shop-db --json --database-url " + url, times: 1, out: status}}
+	if out, err := f.prov.MigrationStatus(ctx, f.req, "shop-db"); err != nil || string(out) != status {
+		t.Fatalf("MigrationStatus: %q, %v", out, err)
+	}
+
+	f.runner.rules = []rule{{prefix: "/bin/superschematic-migrate status", times: 1,
+		stderr: "superschematic-migrate: flag provided but not defined: -json"}}
+	if _, err := f.prov.MigrationStatus(ctx, f.req, "shop-db"); err == nil || err.Error() != "local: flag provided but not defined: -json" {
+		t.Fatalf("an older runner: %v", err)
+	}
+	f.runner.rules = []rule{{prefix: "/bin/superschematic-migrate status", times: 1,
+		stderr: fmt.Sprintf("superschematic-migrate: postgres: connect: failed to connect to `user=postgres database=shop_db`: 127.0.0.1:%d: dial error: connection refused", f.pgPort)}}
+	if _, err := f.prov.MigrationStatus(ctx, f.req, "shop-db"); err == nil ||
+		!strings.Contains(err.Error(), "local: the database of shop-db at "+url+" does not answer") {
+		t.Fatalf("a database that does not answer: %v", err)
+	}
+	n := len(f.runner.commands)
+	if _, err := f.prov.MigrationStatus(ctx, f.req, "shop-api"); err == nil || err.Error() != "local: environment Dev hosts no database of shop-api" {
+		t.Fatalf("got %v", err)
+	}
+	if len(f.runner.commands) != n {
+		t.Errorf("a refused read ran %q", f.runner.lines("")[n:])
+	}
+
+	lite := liteFixture(t)
+	file := lite.stateFile(t)
+	if _, err := lite.prov.MigrationStatus(ctx, lite.req, "notes-db"); err == nil || !strings.Contains(err.Error(), "local: the SQLite database of notes-db, "+file+", is not there") {
+		t.Fatalf("a missing file: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lite.runner.rules = []rule{{prefix: "/bin/superschematic-migrate status --service notes-db --json --database-url " + local.SQLiteURL(file), times: 1, out: status}}
+	if out, err := lite.prov.MigrationStatus(ctx, lite.req, "notes-db"); err != nil || string(out) != status {
+		t.Fatalf("MigrationStatus on SQLite: %q, %v", out, err)
+	}
+}

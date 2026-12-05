@@ -1,0 +1,237 @@
+{
+  "version": 1,
+  "stack": "shop-stack",
+  "environment": "Dev",
+  "target": "local",
+  "deployables": [
+    {
+      "name": "Orders",
+      "kind": "server",
+      "platform": "local.process",
+      "services": [
+        "shop-orders"
+      ],
+      "calls": [
+        "shop-api"
+      ],
+      "language": "GO"
+    },
+    {
+      "name": "shop-api",
+      "kind": "server",
+      "platform": "local.process",
+      "services": [
+        "shop-api"
+      ],
+      "language": "GO",
+      "exposed": true
+    },
+    {
+      "name": "shop-db",
+      "kind": "database",
+      "platform": "local.postgres",
+      "services": [
+        "shop-db"
+      ],
+      "dialect": "postgres"
+    },
+    {
+      "name": "shop-media",
+      "kind": "bucket",
+      "platform": "local.gcs",
+      "services": [
+        "shop-media"
+      ]
+    },
+    {
+      "name": "shop-orders-fulfil-orders",
+      "kind": "worker",
+      "platform": "local.worker",
+      "services": [
+        "shop-orders"
+      ],
+      "calls": [
+        "shop-api"
+      ],
+      "language": "GO"
+    },
+    {
+      "name": "shop-orders-ship-orders",
+      "kind": "job",
+      "platform": "local.job",
+      "services": [
+        "shop-orders"
+      ],
+      "calls": [
+        "shop-api"
+      ],
+      "language": "GO"
+    }
+  ],
+  "databases": [
+    {
+      "name": "shop-db",
+      "platform": "local.postgres",
+      "dialect": "postgres",
+      "services": [
+        {
+          "name": "shop-db",
+          "model": "63bf40cfc31cf3722692eb5018b898c4da7a8cf6ae3d9e5524b2f6b7b80ecdbc",
+          "tables": [
+            {
+              "name": "order",
+              "kind": "entity",
+              "origin": "Order",
+              "columns": [
+                {
+                  "name": "id",
+                  "field": "Order.id",
+                  "type": "UUID",
+                  "primaryKey": true
+                },
+                {
+                  "name": "total",
+                  "field": "Order.total",
+                  "type": "DOUBLE PRECISION"
+                },
+                {
+                  "name": "card_number",
+                  "field": "Order.cardNumber",
+                  "type": "TEXT",
+                  "masked": true,
+                  "encrypted": true
+                },
+                {
+                  "name": "note",
+                  "field": "Order.note",
+                  "type": "TEXT",
+                  "nullable": true,
+                  "masked": true
+                },
+                {
+                  "name": "_version",
+                  "type": "BIGINT"
+                }
+              ]
+            },
+            {
+              "name": "order_history",
+              "kind": "history",
+              "origin": "Order",
+              "columns": [
+                {
+                  "name": "history_id",
+                  "type": "UUID",
+                  "primaryKey": true
+                },
+                {
+                  "name": "id",
+                  "type": "UUID"
+                },
+                {
+                  "name": "_version",
+                  "type": "BIGINT"
+                },
+                {
+                  "name": "operation",
+                  "type": "TEXT"
+                },
+                {
+                  "name": "data",
+                  "type": "JSONB",
+                  "maskedKeys": [
+                    "card_number",
+                    "note"
+                  ]
+                },
+                {
+                  "name": "recorded_at",
+                  "type": "TIMESTAMPTZ"
+                }
+              ]
+            },
+            {
+              "name": "order_placed_queue",
+              "kind": "queue",
+              "origin": "OrderPlaced",
+              "columns": [
+                {
+                  "name": "id",
+                  "type": "UUID",
+                  "primaryKey": true
+                },
+                {
+                  "name": "order_id",
+                  "field": "OrderPlaced.orderId",
+                  "type": "UUID"
+                },
+                {
+                  "name": "state",
+                  "type": "TEXT"
+                },
+                {
+                  "name": "attempts",
+                  "type": "INTEGER"
+                },
+                {
+                  "name": "due_at",
+                  "type": "TIMESTAMPTZ"
+                },
+                {
+                  "name": "claim_expires_at",
+                  "type": "TIMESTAMPTZ",
+                  "nullable": true
+                },
+                {
+                  "name": "claim_token",
+                  "type": "UUID",
+                  "nullable": true
+                },
+                {
+                  "name": "last_error",
+                  "type": "TEXT",
+                  "nullable": true
+                },
+                {
+                  "name": "traceparent",
+                  "type": "TEXT",
+                  "nullable": true
+                },
+                {
+                  "name": "created_at",
+                  "type": "TIMESTAMPTZ"
+                },
+                {
+                  "name": "updated_at",
+                  "type": "TIMESTAMPTZ"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "queues": [
+    {
+      "service": "shop-db",
+      "queue": "OrderPlaced",
+      "database": "shop-db",
+      "table": "order_placed_queue",
+      "workers": [
+        "shop-orders-fulfil-orders"
+      ]
+    }
+  ],
+  "jobs": [
+    {
+      "name": "shop-orders-ship-orders",
+      "api": "shop-orders",
+      "job": "ShipOrders",
+      "schedule": "*/15 * * * *",
+      "timeZone": "UTC",
+      "timeoutSeconds": 300,
+      "retries": 1
+    }
+  ]
+}

@@ -1140,7 +1140,23 @@ superschematic stack dev ./schemas/services/shop-stack --environment Dev --remov
 | `--out` | `<schemas-root>/dist` | output root for generated artifacts; the provisioner renders its program to `<out>/program/<stack>/<environment>` |
 | `--remove-data` | false | on exit, remove the checkout's containers of the environment and their data, the Postgres databases and the buckets' objects, and the SQLite files, instead of stopping them (a memory store keeps no data either way); `--remove-database` is its earlier name |
 | `--build-sites` | false | build each site once and serve its files, a site with a dev server too, as a deploy does, in place of running its dev server |
+| `--console-port` | 0 | serve the console's API over the environment on `127.0.0.1` at this port, read-only; 0 serves none (below) |
 | `--naming` | `<stack-service-dir>/../../superschematic.toml` | naming config file |
+
+With `--console-port`, dev serves the console's API over the environment
+it runs (#700). It only reads, and it answers only a request addressed to
+a loopback host. `GET /api/environment` answers what the environment
+places: its deployables; each database with each DB service's tables in
+the database's types, a column of an `Encrypted<T>` or `@secret` field
+marked `masked` (and a history table's row image naming them in
+`maskedKeys`); its queues and the workers that drain each; and its jobs
+and their schedules. `/api/deployables`, `/api/databases`, `/api/queues`
+and `/api/jobs` answer each list, and `/api/deployables/<name>` and
+`/api/databases/<name>` one of it. `GET /api/databases/<name>/migrations`
+reads each DB service's migration status from the running database with
+`superschematic-migrate status --json`, and says whether the applied
+model is the one this build migrates to. The console's pages are not
+built yet.
 
 A local environment sets each container's image and host port with its
 values, Postgres's, the storage emulator's and the memory store's

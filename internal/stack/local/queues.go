@@ -57,23 +57,9 @@ func sqliteFileOf(env *ir.ResolvedEnvironment, service, dir string) (string, boo
 // comes back as its own line.
 func (p *Provisioner) Queue(ctx context.Context, req registry.ProvisionRequest, service string, document []byte) ([]byte, error) {
 	env := req.Environment
-	url, err := DatabaseURLOf(env, service)
+	url, err := runningDatabaseURL(req, service)
 	if err != nil {
-		dir, dirErr := stateDirOf(req.Backend)
-		file, onSQLite := "", false
-		if dirErr == nil {
-			file, onSQLite = sqliteFileOf(env, service, dir)
-		}
-		if !onSQLite {
-			return nil, err
-		}
-		// The runner creates a file that is missing, which would be an
-		// empty database with no queue.
-		if _, statErr := os.Stat(file); statErr != nil {
-			return nil, fmt.Errorf("local: the SQLite database of %s, %s, is not there (%w); run the environment with superschematic stack dev --environment %s, which creates and migrates it, then run this again",
-				service, file, statErr, env.Environment)
-		}
-		url = SQLiteURL(file)
+		return nil, err
 	}
 	runner, err := p.migrateBinary()
 	if err != nil {
@@ -95,16 +81,70 @@ func (p *Provisioner) Queue(ctx context.Context, req registry.ProvisionRequest, 
 	if err == nil {
 		return out, nil
 	}
+	return nil, runnerError(err, env, service, url)
+}
+
+// runningDatabaseURL is the URL the migration runner reaches the database
+// of the DB service at, in the environment stack dev runs: the URL of its
+// Postgres database, or the sqlite: URL of its file under the state
+// directory req.Backend names. A file that is not there is refused, since
+// the runner would create it, an empty database with no table.
+func runningDatabaseURL(req registry.ProvisionRequest, service string) (string, error) {
+	env := req.Environment
+	url, err := DatabaseURLOf(env, service)
+	if err == nil {
+		return url, nil
+	}
+	dir, dirErr := stateDirOf(req.Backend)
+	file, onSQLite := "", false
+	if dirErr == nil {
+		file, onSQLite = sqliteFileOf(env, service, dir)
+	}
+	if !onSQLite {
+		return "", err
+	}
+	if _, statErr := os.Stat(file); statErr != nil {
+		return "", fmt.Errorf("local: the SQLite database of %s, %s, is not there (%w); run the environment with superschematic stack dev --environment %s, which creates and migrates it, then run this again",
+			service, file, statErr, env.Environment)
+	}
+	return SQLiteURL(file), nil
+}
+
+// runnerError is the error of a run of the migration runner on the
+// database of service at url: the runner's own line, or, when the
+// database does not answer, a word to run the environment first.
+func runnerError(err error, env *ir.ResolvedEnvironment, service, url string) error {
 	var runErr *RunError
 	if !errors.As(err, &runErr) || runErr.Stderr == "" {
-		return nil, fmt.Errorf("local: %w", err)
+		return fmt.Errorf("local: %w", err)
 	}
 	line := runnerLine(runErr.Stderr)
 	if strings.Contains(line, "postgres: connect:") {
-		return nil, fmt.Errorf("local: the database of %s at %s does not answer (%s); run the environment with superschematic stack dev --environment %s, then run this from another terminal",
+		return fmt.Errorf("local: the database of %s at %s does not answer (%s); run the environment with superschematic stack dev --environment %s, then run this from another terminal",
 			service, url, line, env.Environment)
 	}
-	return nil, fmt.Errorf("local: %s", line)
+	return fmt.Errorf("local: %s", line)
+}
+
+// MigrationStatus reads the migration status of the DB service's database
+// in the environment stack dev runs, with the migration runner,
+// `superschematic-migrate status --json`, and returns what it printed: the
+// stack's console shows it for each database (#700). It only reads, and
+// it needs what Queue needs: the Postgres container, or the SQLite file.
+func (p *Provisioner) MigrationStatus(ctx context.Context, req registry.ProvisionRequest, service string) ([]byte, error) {
+	url, err := runningDatabaseURL(req, service)
+	if err != nil {
+		return nil, err
+	}
+	runner, err := p.migrateBinary()
+	if err != nil {
+		return nil, err
+	}
+	out, err := p.runner().Run(ctx, Command{Path: runner, Args: []string{"status", "--service", service, "--json", "--database-url", url}})
+	if err == nil {
+		return out, nil
+	}
+	return nil, runnerError(err, req.Environment, service, url)
 }
 
 // runnerLine is the error the migration runner wrote to stderr: the last
