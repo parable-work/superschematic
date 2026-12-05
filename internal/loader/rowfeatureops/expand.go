@@ -59,6 +59,7 @@ const (
 	BacklinksType       = "RowBacklinks"
 	BacklinkViaEnum     = "RowBacklinkVia"
 	AttachmentType      = "RowAttachment"
+	DerivativeType      = "RowAttachmentDerivative"
 	AttachmentStateEnum = "RowAttachmentState"
 	ProcessingEnum      = "RowProcessingState"
 	BeginInputType      = "RowAttachmentBeginInput"
@@ -375,6 +376,12 @@ func (b *builder) operationOf(set *ir.OperationSet, db *ir.Schema, td *ir.TypeDe
 	case ir.RowOpCompleteUpload:
 		out.TypeRef = b.attachment()
 	case ir.RowOpDownload:
+		out.Arguments = append(out.Arguments, &ir.ArgumentDef{
+			Name:    ir.RowFeatureVariantParam,
+			Comment: "The derivative variant to download (for example thumb or preview); the original file unless given.",
+			TypeRef: ir.TypeRef{Name: "string"},
+			IsQuery: true,
+		})
 		out.TypeRef = b.download()
 	case ir.RowOpCaptionAttachment:
 		input(b.captionInput())
@@ -577,10 +584,23 @@ func (b *builder) backlinks() ir.TypeRef {
 	)
 }
 
+// derivative is one generated derivative variant of an attachment (#933).
+func (b *builder) derivative() ir.TypeRef {
+	return b.addType(DerivativeType, "A generated derivative variant of a file: its object key, dimensions, media type and byte size (#933).", ir.RoleEmbeddedStruct,
+		b.field("key", "string", true, "The bucket object key that holds the derivative."),
+		b.field("width", int64Scalar, true, "The derivative's width in pixels."),
+		b.field("height", int64Scalar, true, "The derivative's height in pixels."),
+		b.field("mediaType", "string", true, "The derivative's media type."),
+		b.field("size", int64Scalar, true, "The derivative's size in bytes."),
+	)
+}
+
 // attachment is a file of a row.
 func (b *builder) attachment() ir.TypeRef {
-	state := b.addEnum(AttachmentStateEnum, "A file's state: pending while its upload is under way, ready once its bytes were checked.", ir.AttachmentPending, ir.AttachmentReady)
+	state := b.addEnum(AttachmentStateEnum, "A file's state: pending while its upload is under way, processing while sanitization or derivatives run, ready once downloadable, or failed when processing failed.", ir.AttachmentPending, ir.AttachmentProcessing, ir.AttachmentReady, ir.AttachmentFailed)
 	processing := b.addEnum(ProcessingEnum, "A file processor's state of a file's text or preview (D159): none asked, asked, made, or failed.", ir.ProcessingNone, ir.ProcessingPending, ir.ProcessingDone, ir.ProcessingFailed)
+	derivatives := b.fieldOf("derivatives", b.derivative(), false, "Generated derivative variants keyed by variant name (#933).")
+	derivatives.TypeRef.IsMap = true
 	return b.addType(AttachmentType, "A file of a row, in a bucket.", ir.RoleEmbeddedStruct,
 		b.field("id", "string", true, "The file's id."),
 		b.field("table", "string", true, "The table of the row that holds it, by its type's name."),
@@ -591,7 +611,7 @@ func (b *builder) attachment() ir.TypeRef {
 		b.field("contentHash", "string", true, "The SHA-256 of its bytes, 64 lowercase hex digits."),
 		b.field("objectKey", "string", true, "The bucket's object that holds its bytes, which a file filed elsewhere shares."),
 		b.field("caption", "string", false, "Its caption; absent for none."),
-		b.fieldOf("state", state, true, "Pending while its upload is under way, ready once its bytes were checked."),
+		b.fieldOf("state", state, true, "Pending while its upload is under way, processing while sanitization or derivatives run, ready once downloadable, or failed."),
 		b.field("uploadedBy", "string", false, "The user who uploaded it; absent for none."),
 		b.field("uploadedAt", dateTimeScalar, true, "When its upload began."),
 		b.field("expiresAt", dateTimeScalar, false, "When a pending file's upload URL expires."),
@@ -600,6 +620,12 @@ func (b *builder) attachment() ir.TypeRef {
 		b.field("extractedText", "string", false, "Its text, once extracted."),
 		b.fieldOf("preview", processing, true, "The state of its preview."),
 		b.field("previewObject", "string", false, "The bucket's object that holds its preview, once made."),
+		b.field("sniffedMediaType", "string", false, "The media type sniffed from the uploaded bytes during completion (#933)."),
+		b.field("width", int64Scalar, false, "The image or video width in pixels, when known (#933)."),
+		b.field("height", int64Scalar, false, "The image or video height in pixels, when known (#933)."),
+		b.field("blurhash", "string", false, "The compact BlurHash placeholder string, when computed (#933)."),
+		b.field("sanitized", "boolean", false, "Whether metadata sanitization stripped EXIF/metadata from the stored bytes (#933)."),
+		derivatives,
 	)
 }
 
@@ -640,6 +666,7 @@ func (b *builder) download() ir.TypeRef {
 		b.field("url", "string", true, "The URL that downloads the bytes, straight from the bucket."),
 		b.field("expiresAt", dateTimeScalar, true, "When the URL expires."),
 		b.fieldOf("attachment", b.attachment(), true, "The file."),
+		b.field("variant", "string", false, "The derivative variant signed by url, when ?variant= was requested (#933)."),
 	)
 }
 

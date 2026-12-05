@@ -68,16 +68,41 @@ type ormReferences struct {
 	Comments map[string]ormCommentsSource   `json:"comments,omitempty"`
 }
 
+type ormAttachmentsSanitize struct {
+	StripExif        bool  `json:"stripExif,omitempty"`
+	CanonicalizeMp4  bool  `json:"canonicalizeMp4,omitempty"`
+	RejectSvgScripts bool  `json:"rejectSvgScripts,omitempty"`
+	MaxImagePixels   int64 `json:"maxImagePixels,omitempty"`
+}
+
+type ormAttachmentThumbnail struct {
+	Name      string `json:"name"`
+	MaxWidth  int    `json:"maxWidth"`
+	MaxHeight int    `json:"maxHeight"`
+	Format    string `json:"format"`
+}
+
+type ormAttachmentsDerivatives struct {
+	Queue      string                   `json:"queue,omitempty"`
+	QueueName  string                   `json:"queueName,omitempty"`
+	Blurhash   bool                     `json:"blurhash,omitempty"`
+	Thumbnails []ormAttachmentThumbnail `json:"thumbnails,omitempty"`
+}
+
 // ormAttachmentsHolder is an @attachments table's sub-table, with its
-// bounds and the released queue's table.
+// bounds, media policy (#933), and the released queue's table.
 type ormAttachmentsHolder struct {
 	ormRowTable
-	MaxFileBytes int64    `json:"maxFileBytes"`
-	MaxRowBytes  int64    `json:"maxRowBytes"`
-	MaxFiles     int      `json:"maxFiles"`
-	MediaTypes   []string `json:"mediaTypes,omitempty"`
-	Released     string   `json:"released"`
-	SearchQueue  string   `json:"searchQueue,omitempty"`
+	MaxFileBytes     int64                      `json:"maxFileBytes"`
+	MaxRowBytes      int64                      `json:"maxRowBytes"`
+	MaxFiles         int                        `json:"maxFiles"`
+	MediaTypes       []string                   `json:"mediaTypes,omitempty"`
+	Released         string                     `json:"released"`
+	SearchQueue      string                     `json:"searchQueue,omitempty"`
+	MediaColumns     bool                       `json:"mediaColumns,omitempty"`
+	VerifyMagicBytes bool                       `json:"verifyMagicBytes,omitempty"`
+	Sanitize         *ormAttachmentsSanitize    `json:"sanitize,omitempty"`
+	Derivatives      *ormAttachmentsDerivatives `json:"derivatives,omitempty"`
 }
 
 // ormAttachments is AttachmentsDefinition.
@@ -213,15 +238,48 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, members map[s
 			if td.Searchable != nil && td.Searchable.IndexesAttachments() {
 				searchQueue = td.Searchable.Queue
 			}
-			doc.Holders[td.Name] = ormAttachmentsHolder{
-				ormRowTable:  rt,
-				MaxFileBytes: td.Attachments.FileBytes(),
-				MaxRowBytes:  td.Attachments.RowBytes(),
-				MaxFiles:     td.Attachments.Files(),
-				MediaTypes:   slices.Clone(td.Attachments.MediaTypes),
-				Released:     sqlutil.QuoteIdentifier(sqlutil.QueueTableName(queue)),
-				SearchQueue:  searchQueue,
+			holder := ormAttachmentsHolder{
+				ormRowTable:      rt,
+				MaxFileBytes:     td.Attachments.FileBytes(),
+				MaxRowBytes:      td.Attachments.RowBytes(),
+				MaxFiles:         td.Attachments.Files(),
+				MediaTypes:       slices.Clone(td.Attachments.MediaTypes),
+				Released:         sqlutil.QuoteIdentifier(sqlutil.QueueTableName(queue)),
+				SearchQueue:      searchQueue,
+				MediaColumns:     td.Attachments.HasMediaFeatures(),
+				VerifyMagicBytes: td.Attachments.VerifiesMagicBytes(),
 			}
+			if s := td.Attachments.Sanitize; s != nil {
+				holder.Sanitize = &ormAttachmentsSanitize{
+					StripExif:        s.StripExif,
+					CanonicalizeMp4:  s.CanonicalizeMp4,
+					RejectSvgScripts: s.RejectsSvgScripts(),
+					MaxImagePixels:   s.ImagePixels(),
+				}
+			}
+			if d := td.Attachments.Derivatives; d != nil {
+				deriv := &ormAttachmentsDerivatives{
+					Blurhash: d.Blurhash,
+				}
+				if d.Queue != "" {
+					pq := schema.Types[d.Queue]
+					if pq == nil || pq.Queue == nil {
+						return "", "", fmt.Errorf("tsgen: @attachments on %s: derivatives.queue %s is no queue", td.Name, d.Queue)
+					}
+					deriv.Queue = sqlutil.QuoteIdentifier(sqlutil.QueueTableName(pq))
+					deriv.QueueName = d.Queue
+				}
+				for _, thumb := range d.Thumbnails {
+					deriv.Thumbnails = append(deriv.Thumbnails, ormAttachmentThumbnail{
+						Name:      thumb.Name,
+						MaxWidth:  thumb.MaxWidth,
+						MaxHeight: thumb.MaxHeight,
+						Format:    thumb.Format,
+					})
+				}
+				holder.Derivatives = deriv
+			}
+			doc.Holders[td.Name] = holder
 		}
 		data, err := json.Marshal(doc)
 		if err != nil {

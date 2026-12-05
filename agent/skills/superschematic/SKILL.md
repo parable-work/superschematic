@@ -263,6 +263,36 @@ path for when the store is unavailable.
   --trace <file> [--require-actions ...] [--allow-empty] [--json]`, and
   optionally export TLC models with `superschematic conformance export-tla
   <schemas> --out <dir>` (`guides/runtime-conformance/`).
+- **Tamper-evident audit logs and signed decision receipts are declared.**
+  Mark append-only audit tables `@auditChain<T>({ scopeField?, signingKeyEnv?,
+  retentionDays? })` or `@accessLog({ chained: true, ... })` (#925). The build
+  adds `seq`, `prevHash`, `entryHash`, `createdAt`, per-scope unique `(scope,
+  seq)` index, Postgres and SQLite `BEFORE UPDATE OR DELETE` immutability
+  triggers, and append-only `append`/`verifyChain`/`exportChain` repositories
+  (serialized per scope via `pg_advisory_xact_lock` on Postgres and `BEGIN
+  IMMEDIATE` on SQLite). On `Approvals` gates, use `floorFrom` for
+  non-overridable higher-scope policy floors evaluated conjunctively alongside
+  `requirementsFrom`, and `receipts: { table, recordRefusals?, signingKeyEnv? }`
+  (also supported on `@versionGraph`) for Ed25519-signed decision receipts
+  persisted atomically on accept and in an independent audit tx on refusal.
+  Verify exports and receipts offline with `superschematic audit verify
+  <export.json> --pubkey <key>` (`guides/audit-chain/`).
+- **Cross-store erasure is declared.** Mark the root table (single UUID key)
+  `@erasureRoot({ approval?, settleDelaySeconds?, retentionExempt? })`, declare
+  four empty control classes `@erasure("requests" | "manifests" |
+  "servingLeases" | "work")` in the DB schema, and expose routes with
+  `@erasureOperations(Root)` on an API class (never `@publicRoute`) (#926).
+  The build derives a deterministic leaf-to-root `ErasureGraph` across FKs,
+  `@tenantScoped`, `@attachments`, `@references`, `@versioned`, `@versionGraph`,
+  `@searchable` and `@queue`, refuses any reachable retention-bound table
+  (`RequiresRetention()`: `@accessLog` and `@auditChain`) not listed in
+  `retentionExempt` with an anonymization map, generates
+  `erasure_is_root_fenced` and `SSE01` (`403 root_fenced`) triggers, and
+  provides `ServingWriteGuard` short-TTL leases plus a crash-resumable
+  generation-fenced staged executor (`submitted -> inventoried -> approved ->
+  fenced -> drained -> purging -> verifying -> deleted`; abort reversible
+  through `fenced`, `409 erasure_irreversible` from `drained` onward) across
+  Go, TypeScript and Rust (`guides/cross-store-erasure/`).
 - **Who may see a row is declared on its table.** A private folder, a
   shared page, a document that inherits its folder's readers:
   `@audience<Doc>({ owner: "ownerId", inheritFrom: "folder", agents:
@@ -347,16 +377,20 @@ path for when the store is unavailable.
   read. A name another row holds is refused (`name_taken`) naming nothing
   of that row, and a merge moves the aliases.
 - **A link to a row of any table, or a file, is a declaration.** Put
-  `@references<T>({ tables?, cleared? })` or `@attachments<T>({ released })`
-  on the table and use `orm.references` (`add`, `of`, `referencedBy`) and
-  `orm.attachments` (`begin`, `complete`, `file`, `release`) (D154).
+  `@references<T>({ tables?, cleared? })` or `@attachments<T>({ released,
+  mediaTypes?, verifyMagicBytes?, sanitize?, derivatives? })` on the table
+  and use `orm.references` (`add`, `of`, `referencedBy`) and
+  `orm.attachments` (`begin`, `complete`, `file`, `release`) (D154, #933).
   Don't add a `targetTable`/`targetKey` column pair or a files table by
   hand: the build adds the sub-table, clears references to a deleted row,
-  keeps backlinks to what the reader may see, and releases an object once
-  no file names it. A browser uploads to the URL `begin` signs, never
-  through the API; give the bucket's environment settings `cors` for the
-  page's origin (D148). These are the TypeScript repositories' on
-  Postgres, and you write the routes over them.
+  keeps backlinks to what the reader may see, verifies magic bytes and
+  image pixel caps on `completeUpload` (`422 media_type_mismatch` / `422
+  image_too_large`), optionally strips EXIF and builds BlurHash/thumbnails
+  via a `FileProcessor` slot (`409 attachment_processing` while staged,
+  `?variant=<name>` on download), and releases an object and its
+  derivatives once no file names it. A browser uploads to the URL `begin`
+  signs, never through the API; give the bucket's environment settings
+  `cors` for the page's origin (D148).
 - **Files stored once by their bytes** are a Bucket service with
   `contentAddressed: true` (D142): its API's `Deps` gets a content bucket
   that names each object by its SHA-256 and writes it only when absent. A
@@ -402,7 +436,14 @@ path for when the store is unavailable.
     (D157; `guides/parties/`).
   - Agents that act on rows: the `@agents(...)` tables, and
     `@autonomy(class, mode?)` on each operation an agent may call; a
-    money movement is always `ask` (D158; `guides/agent-runs/`).
+    money movement is always `ask`, and `externalEgress` defaults to `ask`
+    (D158; `guides/agent-runs/`).
+  - Information-flow control (IFC) for agent runs: `@classificationPolicy`
+    and `@classification` on tables declare ordered sensitivity lattices;
+    agent runs track observed `@audience` reader sets and clearances
+    monotonically in `ifcFlowState` and enforce egress or route
+    parameter-bound declassification approvals strictly to authorized
+    principals (`guides/agent-ifc/`).
   - The SMS relay, sandbox, model, credential broker or file processor
     they use, chosen per environment: the API config's `providers` and
     `@providers({ SMS: "channel" })` on its `@envVars` class (D159;

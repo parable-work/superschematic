@@ -258,6 +258,7 @@ pub enum Op {
     Check,
     Expand,
     Declare,
+    Ifc,
 }
 
 impl Op {
@@ -269,6 +270,7 @@ impl Op {
             Op::Check => "check",
             Op::Expand => "expand",
             Op::Declare => "declare",
+            Op::Ifc => "ifc",
         }
     }
 }
@@ -345,6 +347,7 @@ fn output_on(rules: &Rules, op: Op, input: &[u8]) -> Result<Value, (&'static str
             superschematic_rules_behaviors::recurrence::expand_json(&input)
                 .map_err(|reason| ("invalid_input", format!("expand: {reason}")))
         }
+        Op::Ifc => superschematic_ifc::evaluate_command_json(input),
         Op::Check => {
             let input: CheckInput = parse(op, input)?;
             let (core, _) = rules.current();

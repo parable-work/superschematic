@@ -42,6 +42,10 @@ func TestRowFeaturesDDL(t *testing.T) {
 	for _, want := range []string{
 		"CREATE TABLE ticket_references (",
 		"CREATE TABLE note_attachments (",
+		"sniffed_media_type",
+		"blurhash",
+		"sanitized",
+		"derivatives JSONB",
 		"CREATE OR REPLACE FUNCTION ticket_references_clear()",
 		"CREATE OR REPLACE FUNCTION note_references_clear()",
 		"CREATE TRIGGER trg_ticket_references_clear\n  AFTER DELETE ON ticket\n  REFERENCING OLD TABLE AS old_rows FOR EACH STATEMENT",
@@ -50,6 +54,18 @@ func TestRowFeaturesDDL(t *testing.T) {
 	} {
 		if !strings.Contains(create, want) {
 			t.Errorf("create.sql lacks %s", want)
+		}
+	}
+	// ticket_attachments has no media features enabled, so its DDL must stay lean (#933).
+	ticketStart := strings.Index(create, "CREATE TABLE ticket_attachments (")
+	ticketEnd := strings.Index(create[ticketStart:], ");")
+	if ticketStart < 0 || ticketEnd < 0 {
+		t.Fatalf("ticket_attachments DDL not found")
+	}
+	ticketDDL := create[ticketStart : ticketStart+ticketEnd]
+	for _, unwanted := range []string{"sniffed_media_type", "blurhash", "derivatives"} {
+		if strings.Contains(ticketDDL, unwanted) {
+			t.Errorf("ticket_attachments DDL unexpectedly contains %q:\n%s", unwanted, ticketDDL)
 		}
 	}
 	for _, want := range []string{

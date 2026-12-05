@@ -54,6 +54,10 @@ func (e *emitter) emitOperationSet(set *ir.OperationSet) {
 		e.emitAccessGrantsOperationsSet(set, owner)
 		return
 	}
+	if set.IsErasureOperations() {
+		e.emitErasureOperationsSet(set, owner)
+		return
+	}
 	if set.Auth || len(set.Permissions) > 0 || set.Public {
 		e.failf("%s: a class-level @auth, @requirePermission or @publicRoute applies only to a @behaviorOperations, @graphOperations, @rowFeatureOperations, @triageOperations or @accessGrantsOperations set", owner)
 	}
@@ -978,6 +982,31 @@ func (e *emitter) emitAccessGrantsOperationsSet(set *ir.OperationSet, owner stri
 	e.body.WriteString("\n")
 	e.comment("", set.Comment)
 	fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("accessGrantsOperations"), optionalObjectLiteral(options))
+	if set.Auth {
+		fmt.Fprintf(&e.body, "@%s\n", e.use("auth"))
+	}
+	if len(set.Permissions) > 0 {
+		fmt.Fprintf(&e.body, "@%s([%s])\n", e.use("requirePermission"), quotedList(set.Permissions))
+	}
+	if set.Public {
+		fmt.Fprintf(&e.body, "@%s\n", e.use("publicRoute"))
+	}
+	e.emitServiceCallersDecorator("", set.ServiceCallers)
+	e.emitMiddlewareDecorators("", set.Middleware)
+	e.emitExtensionDecorators("", set.Extensions, registry.TargetOperationSet, owner)
+	fmt.Fprintf(&e.body, "export abstract class %s {}\n", e.ident(set.Name, "operation set"))
+}
+
+func (e *emitter) emitErasureOperationsSet(set *ir.OperationSet, owner string) {
+	if len(set.Operations) > 0 {
+		e.failf("%s: an @erasureOperations class has no members; write the set the loader has not filled", owner)
+	}
+	if set.Encrypted {
+		e.failf("%s: an @erasureOperations class is not Encrypted", owner)
+	}
+	e.body.WriteString("\n")
+	e.comment("", set.Comment)
+	fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("erasureOperations"), set.ErasureOperations.Root)
 	if set.Auth {
 		fmt.Fprintf(&e.body, "@%s\n", e.use("auth"))
 	}

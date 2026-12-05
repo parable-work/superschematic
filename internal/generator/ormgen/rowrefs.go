@@ -76,15 +76,40 @@ type commentsSourceDef struct {
 	ID     string `json:"id"`
 }
 
+type attachmentsSanitizeDef struct {
+	StripExif        bool  `json:"stripExif,omitempty"`
+	CanonicalizeMp4  bool  `json:"canonicalizeMp4,omitempty"`
+	RejectSvgScripts bool  `json:"rejectSvgScripts,omitempty"`
+	MaxImagePixels   int64 `json:"maxImagePixels,omitempty"`
+}
+
+type attachmentThumbnailDef struct {
+	Name      string `json:"name"`
+	MaxWidth  int    `json:"maxWidth"`
+	MaxHeight int    `json:"maxHeight"`
+	Format    string `json:"format"`
+}
+
+type attachmentsDerivativesDef struct {
+	Queue      string                   `json:"queue,omitempty"`
+	QueueName  string                   `json:"queueName,omitempty"`
+	Blurhash   bool                     `json:"blurhash,omitempty"`
+	Thumbnails []attachmentThumbnailDef `json:"thumbnails,omitempty"`
+}
+
 type attachmentsHolderDef struct {
 	rowTableDef
-	MaxFileBytes         int64    `json:"maxFileBytes"`
-	MaxRowBytes          int64    `json:"maxRowBytes"`
-	MaxFiles             int      `json:"maxFiles"`
-	MediaTypes           []string `json:"mediaTypes,omitempty"`
-	Released             string   `json:"released"`
-	ReleasedTenantScoped bool     `json:"releasedTenantScoped,omitempty"`
-	SearchQueue          string   `json:"searchQueue,omitempty"`
+	MaxFileBytes         int64                      `json:"maxFileBytes"`
+	MaxRowBytes          int64                      `json:"maxRowBytes"`
+	MaxFiles             int                        `json:"maxFiles"`
+	MediaTypes           []string                   `json:"mediaTypes,omitempty"`
+	Released             string                     `json:"released"`
+	ReleasedTenantScoped bool                       `json:"releasedTenantScoped,omitempty"`
+	SearchQueue          string                     `json:"searchQueue,omitempty"`
+	MediaColumns         bool                       `json:"mediaColumns,omitempty"`
+	VerifyMagicBytes     bool                       `json:"verifyMagicBytes,omitempty"`
+	Sanitize             *attachmentsSanitizeDef    `json:"sanitize,omitempty"`
+	Derivatives          *attachmentsDerivativesDef `json:"derivatives,omitempty"`
 }
 
 // rowFeaturesOf is the row features model of schema's tables, nil for a
@@ -221,7 +246,7 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories 
 			if td.Searchable != nil && td.Searchable.IndexesAttachments() {
 				searchQueue = td.Searchable.Queue
 			}
-			doc.Holders[td.Name] = attachmentsHolderDef{
+			holder := attachmentsHolderDef{
 				rowTableDef:          rt,
 				MaxFileBytes:         td.Attachments.FileBytes(),
 				MaxRowBytes:          td.Attachments.RowBytes(),
@@ -230,7 +255,40 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories 
 				Released:             sqlutil.QuoteIdentifier(sqlutil.QueueTableName(queue)),
 				ReleasedTenantScoped: queue.TenantScoped && schema.HasTenancy(),
 				SearchQueue:          searchQueue,
+				MediaColumns:         td.Attachments.HasMediaFeatures(),
+				VerifyMagicBytes:     td.Attachments.VerifiesMagicBytes(),
 			}
+			if s := td.Attachments.Sanitize; s != nil {
+				holder.Sanitize = &attachmentsSanitizeDef{
+					StripExif:        s.StripExif,
+					CanonicalizeMp4:  s.CanonicalizeMp4,
+					RejectSvgScripts: s.RejectsSvgScripts(),
+					MaxImagePixels:   s.ImagePixels(),
+				}
+			}
+			if d := td.Attachments.Derivatives; d != nil {
+				deriv := &attachmentsDerivativesDef{
+					Blurhash: d.Blurhash,
+				}
+				if d.Queue != "" {
+					pq := schema.Types[d.Queue]
+					if pq == nil || pq.Queue == nil {
+						return nil, fmt.Errorf("ormgen: @attachments on %s: derivatives.queue %s is no queue", td.Name, d.Queue)
+					}
+					deriv.Queue = sqlutil.QuoteIdentifier(sqlutil.QueueTableName(pq))
+					deriv.QueueName = d.Queue
+				}
+				for _, thumb := range d.Thumbnails {
+					deriv.Thumbnails = append(deriv.Thumbnails, attachmentThumbnailDef{
+						Name:      thumb.Name,
+						MaxWidth:  thumb.MaxWidth,
+						MaxHeight: thumb.MaxHeight,
+						Format:    thumb.Format,
+					})
+				}
+				holder.Derivatives = deriv
+			}
+			doc.Holders[td.Name] = holder
 		}
 		data, err := json.Marshal(doc)
 		if err != nil {

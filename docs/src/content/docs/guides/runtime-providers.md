@@ -18,7 +18,7 @@ depends on none of them.
 | `channel` | `send`, `health`, and the delivery statuses (`status`) and inbound messages (`inbound`) a `@webhook` route received | `ChannelAdapter` |
 | `sandbox` | `start`, `cancel`, `status` and `cost` of a run's instance | `SandboxProvider` |
 | `model` | `complete` a turn with tools, with its usage, and the `providerState` each completion keeps for the turns after it ([agent runs](/superschematic/guides/agent-runs/#each-turn)) | `ModelProvider` |
-| `files` | `extractText` and `preview` | `FileProcessor` |
+| `files` | `extractText`, `preview`, and optional `sanitize` and `inspect` (#933) | `FileProcessor` |
 
 | Built | Not built yet |
 | --- | --- |
@@ -27,7 +27,7 @@ depends on none of them.
 | the same in the Go HTTP runtime's `providers` package, and a Go module in the provider's directory ([In Go](#in-go)) | |
 | a provider package's manifest in its `package.json`, which the build checks against its interface's contract; a package listed by its directory or by its npm name, in build-all's dependency graph and its cache key | a TypeScript server that imports an npm-named provider by its name; it imports the directory the name resolved to |
 | `@providers` on an API's `@envVars` class, and the API config's `providers`; a generated TypeScript, Go and Rust server that links the packages and builds `Providers` in its `Deps` | |
-| the stack's checks: each slot names a provider the API lists, of its interface, with its settings bound; a feature that needs an interface (or a specific `channelKind`, such as `"email"` for `emailConfirmation`) no slot fills is refused, notifications among them ([events and notifications](/superschematic/guides/notifications/)), agents, which need a sandbox and a model ([agent runs](/superschematic/guides/agent-runs/)), and search over attachments' text, which needs a file processor | a check for `credentials`: an agent's credentials are rows of its definition, which the build does not read |
+| the stack's checks: each slot names a provider the API lists, of its interface, with its settings bound; a feature that needs an interface (or a specific `channelKind`, such as `"email"` for `emailConfirmation`) no slot fills is refused, notifications among them ([events and notifications](/superschematic/guides/notifications/)), agents, which need a sandbox and a model ([agent runs](/superschematic/guides/agent-runs/)), search over attachments' text, and `@attachments` media processing (`stripExif`, `canonicalizeMp4`, `blurhash`, or `thumbnails`, #933), which need a file processor | a check for `credentials`: an agent's credentials are rows of its definition, which the build does not read |
 | the file processor's pass over attachments' `pending` (`processFiles`, a generated API's `processPendingFiles`), whose text search indexes ([References and files on any row](/superschematic/guides/database-tables/)), in TypeScript, in Go (`fileprocessing.Process`, a generated API's `ProcessPendingFiles`) and in Rust (`orm::file_processing::process_files`, a generated API's `files::process_pending_files`) | |
 | credentials that never reach the caller: a sealed `Injection`, `useCredential` and the record of each use | |
 
@@ -452,8 +452,9 @@ func Definition() providers.Definition {
 The provider implements the Go interface of its contract
 (`CredentialProvider`, `ChannelAdapter`, `SandboxProvider`,
 `ModelProvider` or `FileProcessor`), an optional operation an interface
-of its own (`ChannelStatusReader`, `ChannelInboundReader`, and a model's
-`ModelEmbedder`). In the package's own test, `providers.ReadManifest(".")`
+of its own (`ChannelStatusReader`, `ChannelInboundReader`, a model's
+`ModelEmbedder`, and a file processor's `MediaSanitizer` and
+`MediaInspector`, #933). In the package's own test, `providers.ReadManifest(".")`
 reads the declaration and `providers.CheckManifest(manifest,
 Definition(), provider)` holds it to the code.
 

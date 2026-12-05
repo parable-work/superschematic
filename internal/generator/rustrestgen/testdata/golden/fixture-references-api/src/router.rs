@@ -56,6 +56,7 @@ static NOTE_ATTACHMENTS_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).re
 static NOTE_BEGIN_UPLOAD_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static NOTE_DOWNLOAD_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static NOTE_DOWNLOAD_FILE: ParamSpec = ParamSpec::new("file", ParamKind::String).required();
+static NOTE_DOWNLOAD_VARIANT: ParamSpec = ParamSpec::new("variant", ParamKind::String);
 static NOTE_CAPTION_ATTACHMENT_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static NOTE_CAPTION_ATTACHMENT_FILE: ParamSpec = ParamSpec::new("file", ParamKind::String).required();
 static NOTE_COMPLETE_UPLOAD_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
@@ -73,6 +74,7 @@ static TICKET_REMOVE_ATTACHMENT_ID: ParamSpec = ParamSpec::new("id", ParamKind::
 static TICKET_REMOVE_ATTACHMENT_FILE: ParamSpec = ParamSpec::new("file", ParamKind::String).required();
 static TICKET_DOWNLOAD_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static TICKET_DOWNLOAD_FILE: ParamSpec = ParamSpec::new("file", ParamKind::String).required();
+static TICKET_DOWNLOAD_VARIANT: ParamSpec = ParamSpec::new("variant", ParamKind::String);
 static TICKET_CAPTION_ATTACHMENT_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static TICKET_CAPTION_ATTACHMENT_FILE: ParamSpec = ParamSpec::new("file", ParamKind::String).required();
 static TICKET_COMPLETE_UPLOAD_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
@@ -809,10 +811,11 @@ async fn dispatch_note_begin_upload(
 
 /// Decodes the arguments of note.download in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_note_download(captures: &HashMap<String, String>) -> Result<NoteDownloadArgs, ApiError> {
+fn decode_note_download(captures: &HashMap<String, String>, query: &QueryValues) -> Result<NoteDownloadArgs, ApiError> {
     Ok(NoteDownloadArgs {
         id: NOTE_DOWNLOAD_ID.path(captures)?,
         file: NOTE_DOWNLOAD_FILE.path(captures)?,
+        variant: NOTE_DOWNLOAD_VARIANT.query(query)?,
     })
 }
 
@@ -824,6 +827,7 @@ impl NoteDownloadArgs {
     pub fn check(&self) -> Result<(), ApiError> {
         NOTE_DOWNLOAD_ID.check_value(ParamLocation::Path, &self.id)?;
         NOTE_DOWNLOAD_FILE.check_value(ParamLocation::Path, &self.file)?;
+        NOTE_DOWNLOAD_VARIANT.check_value(ParamLocation::Query, &self.variant)?;
         Ok(())
     }
 }
@@ -871,7 +875,7 @@ async fn handle_note_download(
         Ok(query) => query,
         Err(err) => return error_response(err),
     };
-    let args = match decode_note_download(&path_params) {
+    let args = match decode_note_download(&path_params, &query) {
         Ok(args) => args,
         Err(err) => return error_response(err),
     };
@@ -939,7 +943,7 @@ async fn dispatch_note_download(
             Err(err) => return error_bytes_response(err),
         };
         let _ = &body;
-        let args = match decode_note_download(&path_params) {
+        let args = match decode_note_download(&path_params, &query) {
             Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };
@@ -2810,10 +2814,11 @@ async fn dispatch_ticket_remove_attachment(
 
 /// Decodes the arguments of ticket.download in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
-fn decode_ticket_download(captures: &HashMap<String, String>) -> Result<TicketDownloadArgs, ApiError> {
+fn decode_ticket_download(captures: &HashMap<String, String>, query: &QueryValues) -> Result<TicketDownloadArgs, ApiError> {
     Ok(TicketDownloadArgs {
         id: TICKET_DOWNLOAD_ID.path(captures)?,
         file: TICKET_DOWNLOAD_FILE.path(captures)?,
+        variant: TICKET_DOWNLOAD_VARIANT.query(query)?,
     })
 }
 
@@ -2825,6 +2830,7 @@ impl TicketDownloadArgs {
     pub fn check(&self) -> Result<(), ApiError> {
         TICKET_DOWNLOAD_ID.check_value(ParamLocation::Path, &self.id)?;
         TICKET_DOWNLOAD_FILE.check_value(ParamLocation::Path, &self.file)?;
+        TICKET_DOWNLOAD_VARIANT.check_value(ParamLocation::Query, &self.variant)?;
         Ok(())
     }
 }
@@ -2872,7 +2878,7 @@ async fn handle_ticket_download(
         Ok(query) => query,
         Err(err) => return error_response(err),
     };
-    let args = match decode_ticket_download(&path_params) {
+    let args = match decode_ticket_download(&path_params, &query) {
         Ok(args) => args,
         Err(err) => return error_response(err),
     };
@@ -2940,7 +2946,7 @@ async fn dispatch_ticket_download(
             Err(err) => return error_bytes_response(err),
         };
         let _ = &body;
-        let args = match decode_ticket_download(&path_params) {
+        let args = match decode_ticket_download(&path_params, &query) {
             Ok(args) => args,
             Err(err) => return error_bytes_response(err),
         };

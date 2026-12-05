@@ -142,8 +142,12 @@ pub(crate) async fn {{ .SnakeName }}(
     let request = RowFeatureRequest::new(&args.{{ $r.KeyField }})?
         .with_file(args.{{ $r.FileField }})
         .with_body(&args.input)?;
+{{- else if and $r.FileField $r.VariantField }}
+    let request = RowFeatureRequest::new(&args.{{ $r.KeyField }})?
+        .with_file(args.{{ $r.FileField }})
+        .with_variant(args.{{ $r.VariantField }});
 {{- else }}
-    let request = RowFeatureRequest::new(&args.{{ $r.KeyField }})?{{ if $r.FileField }}.with_file(args.{{ $r.FileField }}){{ end }}{{ if $r.LimitField }}.with_limit(args.{{ $r.LimitField }}){{ end }}{{ if $r.Input }}.with_body(&args.input)?{{ end }};
+    let request = RowFeatureRequest::new(&args.{{ $r.KeyField }})?{{ if $r.FileField }}.with_file(args.{{ $r.FileField }}){{ end }}{{ if $r.LimitField }}.with_limit(args.{{ $r.LimitField }}){{ end }}{{ if $r.VariantField }}.with_variant(args.{{ $r.VariantField }}){{ end }}{{ if $r.Input }}.with_body(&args.input)?{{ end }};
 {{- end }}
     row_features.serve(operation, principal, {{ if $.HasTenancy }}tenant, {{ end }}request).await
 }

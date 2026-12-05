@@ -61,6 +61,11 @@
       "RowAttachment": {
         "description": "A file of a row, in a bucket.",
         "properties": {
+          "blurhash": {
+            "description": "The compact BlurHash placeholder string, when computed (#933).",
+            "nullable": true,
+            "type": "string"
+          },
           "caption": {
             "description": "Its caption; absent for none.",
             "nullable": true,
@@ -69,6 +74,14 @@
           "contentHash": {
             "description": "The SHA-256 of its bytes, 64 lowercase hex digits.",
             "type": "string"
+          },
+          "derivatives": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RowAttachmentDerivative"
+            },
+            "description": "Generated derivative variants keyed by variant name (#933).",
+            "nullable": true,
+            "type": "object"
           },
           "expiresAt": {
             "description": "When a pending file's upload URL expires.",
@@ -89,6 +102,14 @@
             "description": "The file it was filed from, as table:key:id.",
             "nullable": true,
             "type": "string"
+          },
+          "height": {
+            "description": "The image or video height in pixels, when known (#933).",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "nullable": true,
+            "type": "integer"
           },
           "id": {
             "description": "The file's id.",
@@ -119,6 +140,11 @@
             "nullable": true,
             "type": "string"
           },
+          "sanitized": {
+            "description": "Whether metadata sanitization stripped EXIF/metadata from the stored bytes (#933).",
+            "nullable": true,
+            "type": "boolean"
+          },
           "size": {
             "description": "The file's size in bytes.",
             "format": "int64",
@@ -126,9 +152,14 @@
             "minimum": -9007199254740991,
             "type": "integer"
           },
+          "sniffedMediaType": {
+            "description": "The media type sniffed from the uploaded bytes during completion (#933).",
+            "nullable": true,
+            "type": "string"
+          },
           "state": {
             "$ref": "#/components/schemas/RowAttachmentState",
-            "description": "Pending while its upload is under way, ready once its bytes were checked."
+            "description": "Pending while its upload is under way, processing while sanitization or derivatives run, ready once downloadable, or failed."
           },
           "table": {
             "description": "The table of the row that holds it, by its type's name.",
@@ -143,6 +174,14 @@
             "description": "The user who uploaded it; absent for none.",
             "nullable": true,
             "type": "string"
+          },
+          "width": {
+            "description": "The image or video width in pixels, when known (#933).",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "nullable": true,
+            "type": "integer"
           }
         },
         "required": [
@@ -236,6 +275,48 @@
         },
         "type": "object"
       },
+      "RowAttachmentDerivative": {
+        "description": "A generated derivative variant of a file: its object key, dimensions, media type and byte size (#933).",
+        "properties": {
+          "height": {
+            "description": "The derivative's height in pixels.",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "key": {
+            "description": "The bucket object key that holds the derivative.",
+            "type": "string"
+          },
+          "mediaType": {
+            "description": "The derivative's media type.",
+            "type": "string"
+          },
+          "size": {
+            "description": "The derivative's size in bytes.",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "width": {
+            "description": "The derivative's width in pixels.",
+            "format": "int64",
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "width",
+          "height",
+          "mediaType",
+          "size"
+        ],
+        "type": "object"
+      },
       "RowAttachmentDownload": {
         "description": "A URL that downloads a file's bytes until it expires, and the file.",
         "properties": {
@@ -250,6 +331,11 @@
           },
           "url": {
             "description": "The URL that downloads the bytes, straight from the bucket.",
+            "type": "string"
+          },
+          "variant": {
+            "description": "The derivative variant signed by url, when ?variant= was requested (#933).",
+            "nullable": true,
             "type": "string"
           }
         },
@@ -284,10 +370,12 @@
         "type": "object"
       },
       "RowAttachmentState": {
-        "description": "A file's state: pending while its upload is under way, ready once its bytes were checked.",
+        "description": "A file's state: pending while its upload is under way, processing while sanitization or derivatives run, ready once downloadable, or failed when processing failed.",
         "enum": [
           "pending",
-          "ready"
+          "processing",
+          "ready",
+          "failed"
         ],
         "type": "string"
       },
@@ -869,6 +957,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "variant",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -913,6 +1009,16 @@
               }
             },
             "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "attachment_processing: the file is currently undergoing media sanitization or derivative generation and is not yet downloadable."
           },
           "422": {
             "content": {
@@ -1153,7 +1259,7 @@
                 }
               }
             },
-            "description": "not_pending: the upload is no longer pending completion. expired: the upload window has expired before completion. not_uploaded: the uploaded object is not present in the bucket. mismatch: the uploaded object's byte length or SHA-256 digest does not match what `beginUpload` declared."
+            "description": "not_pending: the upload is no longer pending completion. expired: the upload window has expired before completion. not_uploaded: the uploaded object is not present in the bucket. mismatch: the uploaded object's byte length or SHA-256 digest does not match what `beginUpload` declared. media_type_mismatch: the uploaded object's magic bytes do not match its declared media type or are refused as active or executable content. image_too_large: the image header dimensions exceed the table's maxImagePixels decompression-bomb cap."
           },
           "500": {
             "content": {
@@ -1262,6 +1368,16 @@
               }
             },
             "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "attachment_processing: the file is currently undergoing media sanitization or derivative generation and is not yet downloadable."
           },
           "422": {
             "content": {
@@ -2055,6 +2171,14 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "variant",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2099,6 +2223,16 @@
               }
             },
             "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "attachment_processing: the file is currently undergoing media sanitization or derivative generation and is not yet downloadable."
           },
           "422": {
             "content": {
@@ -2339,7 +2473,7 @@
                 }
               }
             },
-            "description": "not_pending: the upload is no longer pending completion. expired: the upload window has expired before completion. not_uploaded: the uploaded object is not present in the bucket. mismatch: the uploaded object's byte length or SHA-256 digest does not match what `beginUpload` declared."
+            "description": "not_pending: the upload is no longer pending completion. expired: the upload window has expired before completion. not_uploaded: the uploaded object is not present in the bucket. mismatch: the uploaded object's byte length or SHA-256 digest does not match what `beginUpload` declared. media_type_mismatch: the uploaded object's magic bytes do not match its declared media type or are refused as active or executable content. image_too_large: the image header dimensions exceed the table's maxImagePixels decompression-bomb cap."
           },
           "500": {
             "content": {
@@ -2448,6 +2582,16 @@
               }
             },
             "description": "not_found: no live row holds the key, the row or file is not visible to the caller, or the file belongs to another row."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "attachment_processing: the file is currently undergoing media sanitization or derivative generation and is not yet downloadable."
           },
           "422": {
             "content": {

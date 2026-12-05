@@ -57,7 +57,7 @@ export interface AccessLogEntry {
    * oauthCall, a call made with an OAuth access token, and oauthGrant and
    * oauthRevoke, an OAuth grant given and revoked (#695).
    */
-  readonly kind: 'reveal' | 'agentRead' | 'keyCall' | 'grantCall' | 'oauthCall' | 'oauthGrant' | 'oauthRevoke';
+  readonly kind: 'reveal' | 'agentRead' | 'keyCall' | 'grantCall' | 'oauthCall' | 'oauthGrant' | 'oauthRevoke' | 'ifcEgressBlock' | 'ifcDeclassify' | 'ifcAudit';
   readonly principal?: string;
   readonly principalKind?: PrincipalKind;
   readonly actingFor?: string;

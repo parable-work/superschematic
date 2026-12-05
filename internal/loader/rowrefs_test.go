@@ -65,6 +65,87 @@ func TestRowFeaturesExpandIntoSubTables(t *testing.T) {
 			t.Errorf("%s's fields = %v, want %v", queue, names, want)
 		}
 	}
+	// Note has mediaTypes set, so NoteAttachments gains the 6 media columns while TicketAttachments does not (#933).
+	var noteAttFields []string
+	for _, fd := range schema.Types["NoteAttachments"].Fields {
+		noteAttFields = append(noteAttFields, fd.Name)
+	}
+	wantNoteAtt := []string{"id", "note", "name", "mediaType", "size", "contentHash", "objectKey", "caption", "state", "uploadedBy", "uploadedAt", "expiresAt", "filedFrom", "extraction", "extractedText", "preview", "previewObject", "sniffedMediaType", "width", "height", "blurhash", "sanitized", "derivatives"}
+	if !slices.Equal(noteAttFields, wantNoteAtt) {
+		t.Errorf("NoteAttachments's fields = %v, want %v", noteAttFields, wantNoteAtt)
+	}
+}
+
+// TestAttachmentsMediaOptionsExpand (#933): @attachments with sanitize and
+// derivatives expands media columns on the attachments sub-table and
+// auto-fills derivatives.queue with tableName, attachmentId, objectKey, and
+// mediaType.
+func TestAttachmentsMediaOptionsExpand(t *testing.T) {
+	const src = `
+import { Identity } from "superscalar";
+import { AutoGenerate, attachments, key, queue } from "@superschematic/db";
+@queue()
+export abstract class MediaReleased {}
+@queue()
+export abstract class MediaProcess {}
+@attachments<Photo>({
+  mediaTypes: ["image/*"],
+  verifyMagicBytes: true,
+  released: MediaReleased,
+  sanitize: { stripExif: true, rejectSvgScripts: true, maxImagePixels: 16_000_000 },
+  derivatives: {
+    queue: MediaProcess,
+    blurhash: true,
+    thumbnails: [
+      { name: "thumb", maxWidth: 256, maxHeight: 256, format: "webp" },
+      { name: "preview", maxWidth: 1024, maxHeight: 1024, format: "jpeg" },
+    ],
+  },
+})
+export abstract class Photo {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+}`
+	base := filepath.ToSlash(filepath.Join(testpaths.RepoRoot(t), "internal", "loader", "tsreader", "testdata", "tsconfig.base.json"))
+	dir := writeService(t, map[string]string{
+		"schema.config.json":   `{"name": "photos-db", "kind": "DB", "outputs": {"sql": {"dialects": ["postgres", "sqlite"]}}}`,
+		"tsconfig.json":        `{"extends": "` + base + `", "include": ["src/**/*.ts"]}`,
+		"src/photos.schema.ts": src,
+	})
+	schema, err := LoadService(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	photo := schema.Types["Photo"]
+	if photo == nil || photo.Attachments == nil {
+		t.Fatalf("Photo missing attachments: %+v", photo)
+	}
+	att := photo.Attachments
+	if !att.VerifiesMagicBytes() || !att.HasMediaFeatures() || !att.NeedsFileProcessor() {
+		t.Fatalf("Photo attachments flags = verify:%v media:%v proc:%v", att.VerifiesMagicBytes(), att.HasMediaFeatures(), att.NeedsFileProcessor())
+	}
+	if att.Sanitize == nil || !att.Sanitize.StripExif || att.Sanitize.ImagePixels() != 16_000_000 {
+		t.Fatalf("Photo sanitize = %+v", att.Sanitize)
+	}
+	if att.Derivatives == nil || att.Derivatives.Queue != "MediaProcess" || !att.Derivatives.Blurhash || len(att.Derivatives.Thumbnails) != 2 {
+		t.Fatalf("Photo derivatives = %+v", att.Derivatives)
+	}
+	var queueFields []string
+	for _, fd := range schema.Types["MediaProcess"].Fields {
+		queueFields = append(queueFields, fd.Name)
+	}
+	if !slices.Equal(queueFields, ir.AttachmentsProcessFields) {
+		t.Errorf("MediaProcess fields = %v, want %v", queueFields, ir.AttachmentsProcessFields)
+	}
+	var subFields []string
+	for _, fd := range schema.Types["PhotoAttachments"].Fields {
+		subFields = append(subFields, fd.Name)
+	}
+	for _, col := range []string{"sniffedMediaType", "width", "height", "blurhash", "sanitized", "derivatives"} {
+		if !slices.Contains(subFields, col) {
+			t.Errorf("PhotoAttachments missing media column %q (got %v)", col, subFields)
+		}
+	}
 }
 
 // TestRowFeaturesRefuse: what the verification pass refuses of a
@@ -104,6 +185,77 @@ export abstract class Ticket {
   @key
   id: AutoGenerate<Identity.UUID>;
 }`, "released names Released, which is no @queue class"},
+		{"a derivatives queue that declares its own fields", `
+import { Identity } from "superscalar";
+import { AutoGenerate, attachments, key, queue } from "@superschematic/db";
+@queue()
+export abstract class Released {}
+@queue()
+export abstract class Process {
+  attachmentId: string;
+}
+@attachments<Ticket>({ released: Released, derivatives: { queue: Process, blurhash: true } })
+export abstract class Ticket {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+}`, "derivatives.queue names Process, which declares fields of its own"},
+		{"derivatives queue reusing released queue", `
+import { Identity } from "superscalar";
+import { AutoGenerate, attachments, key, queue } from "@superschematic/db";
+@queue()
+export abstract class Released {}
+@attachments<Ticket>({ released: Released, derivatives: { queue: Released, blurhash: true } })
+export abstract class Ticket {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+}`, "derivatives.queue names Released, the same queue as released"},
+		{"thumbnail dimension above 4096", `
+import { Identity } from "superscalar";
+import { AutoGenerate, attachments, key, queue } from "@superschematic/db";
+@queue()
+export abstract class Released {}
+@attachments<Ticket>({
+  released: Released,
+  mediaTypes: ["image/*"],
+  derivatives: { thumbnails: [{ name: "huge", maxWidth: 8192, maxHeight: 256, format: "webp" }] },
+})
+export abstract class Ticket {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+}`, "maxWidth must be a whole number in (0, 4096]"},
+		{"unsupported thumbnail format", `
+import { Identity } from "superscalar";
+import { AutoGenerate, attachments, key, queue } from "@superschematic/db";
+@queue()
+export abstract class Released {}
+@attachments<Ticket>({
+  released: Released,
+  mediaTypes: ["image/*"],
+  derivatives: { thumbnails: [{ name: "thumb", maxWidth: 256, maxHeight: 256, format: "bmp" as any }] },
+})
+export abstract class Ticket {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+}`, "format"},
+		{"duplicate thumbnail name", `
+import { Identity } from "superscalar";
+import { AutoGenerate, attachments, key, queue } from "@superschematic/db";
+@queue()
+export abstract class Released {}
+@attachments<Ticket>({
+  released: Released,
+  mediaTypes: ["image/*"],
+  derivatives: {
+    thumbnails: [
+      { name: "thumb", maxWidth: 256, maxHeight: 256, format: "webp" },
+      { name: "thumb", maxWidth: 512, maxHeight: 512, format: "jpeg" },
+    ],
+  },
+})
+export abstract class Ticket {
+  @key
+  id: AutoGenerate<Identity.UUID>;
+}`, `names "thumb" twice`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := filepath.ToSlash(filepath.Join(testpaths.RepoRoot(t), "internal", "loader", "tsreader", "testdata", "tsconfig.base.json"))

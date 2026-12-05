@@ -457,6 +457,28 @@ export interface CoreSignal {
   readonly data: unknown;
 }
 
+/** Structured governance decision receipt emitted by behaviors (e.g. Approvals, #925). */
+export interface CoreDecisionReceipt {
+  readonly table: string;
+  readonly signingKeyEnv?: string;
+  readonly scopeId?: string;
+  readonly targetType: string;
+  readonly targetId: string;
+  readonly operation: string;
+  readonly outcome: string;
+  readonly ruleSnapshot: unknown;
+  readonly evidenceSnapshot: unknown;
+  readonly actorId: string;
+  readonly actingForId?: string | null;
+  readonly createdAtMs: number;
+}
+
+/** Extract a decision receipt from a veto refusal when receipts.recordRefusals is enabled (#925). */
+export function extractRefusalReceipt(refusal: CoreRefusal): CoreDecisionReceipt | undefined {
+  const details = refusal.details as { readonly vetoDetails?: { readonly decisionReceipt?: CoreDecisionReceipt } } | undefined;
+  return details?.vetoDetails?.decisionReceipt;
+}
+
 /** Everything one command changes, and what it returns. */
 export interface CoreChangeSet {
   readonly rows: readonly CoreRowWrite[];
@@ -467,6 +489,8 @@ export interface CoreChangeSet {
   readonly deadlines: readonly CoreDeadlineChange[];
   /** The signals it sends (D77's primitive 2), stored nowhere; absent for none. */
   readonly signals?: readonly CoreSignal[];
+  /** Governance decision receipts emitted by behaviors (#925); absent for none. */
+  readonly receipts?: readonly CoreDecisionReceipt[];
   readonly result: unknown;
 }
 
@@ -963,6 +987,10 @@ export interface RulesHost {
    * module says.
    */
   readonly wakes?: boolean;
+  /** Persist an accepted decision receipt inside the caller's transaction (#925). */
+  readonly onReceipt?: (receipt: CoreDecisionReceipt) => Promise<void>;
+  /** Persist a refused decision receipt in an independent audit transaction (#925). */
+  readonly onRefusalReceipt?: (receipt: CoreDecisionReceipt) => Promise<void>;
 }
 
 /** What an applied command came to. */
@@ -1181,6 +1209,10 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
     try {
       settled = await settle(host, table.spec, run);
     } catch (error) {
+      if (error instanceof RulesRefusal && host.onRefusalReceipt) {
+        const rec = extractRefusalReceipt(error.refusal);
+        if (rec) await host.onRefusalReceipt(rec);
+      }
       if (deadline !== undefined && spending.claim !== undefined && error instanceof RulesRefusal && error.refusal.code === 'vetoed') {
         // A guard holds the fire: the message goes back, due again a
         // while on, its attempt not counted, and the deadline stays armed.
@@ -1197,6 +1229,11 @@ async function perform(host: RulesHost, type: string, command: CoreCommand, opti
     const { changes, reads, captures } = settled;
     const statements = [...fencesOf(host, reads, captures), ...(await statementsOf(host, type, run, changes, options, spend))];
     if (await host.store.apply(statements)) {
+      if (host.onReceipt && changes.receipts) {
+        for (const rec of changes.receipts) {
+          await host.onReceipt(rec);
+        }
+      }
       wakeQueues(host, changes);
       return { ran: true, result: { changes, result: changes.result ?? null, key: keyOfCommand(run), attempts: attempt } };
     }

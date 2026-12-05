@@ -318,6 +318,18 @@ impl EventRun {
     }
 }
 
+/// Extracts a structured governance decision receipt from a veto [`Refusal`]
+/// when the gate configured `receipts.recordRefusals` (#925). Hosts persist
+/// this in an independent audit transaction so rolled-back refusals still
+/// leave a durable signed receipt.
+pub fn extract_refusal_receipt(
+    refusal: &superschematic_rules::Refusal,
+) -> Option<superschematic_rules::DecisionReceiptRecord> {
+    let details = refusal.details.as_ref()?;
+    let rec = details.get("vetoDetails")?.get("decisionReceipt")?;
+    serde_json::from_value(rec.clone()).ok()
+}
+
 /// A message of a table's event queue as an adapter reads it back (D104):
 /// the row's key in the core's form (a UUID's base62 wire form), the use
 /// that emitted it, its kind, the time of the command that emitted it, in

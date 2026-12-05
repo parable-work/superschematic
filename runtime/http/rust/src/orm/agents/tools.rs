@@ -122,7 +122,9 @@ fn counter(class: OperationClass) -> &'static str {
     match class {
         OperationClass::Read => "reads",
         OperationClass::MessageParty => "messagesSent",
-        OperationClass::InternalWrite | OperationClass::MoneyMovement => "writes",
+        OperationClass::InternalWrite
+        | OperationClass::MoneyMovement
+        | OperationClass::ExternalEgress => "writes",
     }
 }
 
@@ -1789,6 +1791,37 @@ impl RunTools {
         let Some(tool) = agents.inner.tools.get(name).cloned() else {
             return Ok(problem(404, "not_found", &format!("no tool {name}"), None));
         };
+        if matches!(
+            tool.class,
+            OperationClass::ExternalEgress | OperationClass::MessageParty
+        ) {
+            let egress = agents
+                .check_egress(
+                    &self.principal,
+                    super::ifc::CheckEgressInput {
+                        operation: name.to_owned(),
+                        operation_class: tool.class,
+                        params: Value::Object(args.clone()),
+                        destination: None,
+                        destination_table: None,
+                        destination_row: None,
+                        owner_field: None,
+                        summary: None,
+                    },
+                )
+                .await?;
+            if !egress.allowed {
+                let code = egress.code.as_deref().unwrap_or("forbidden");
+                let detail = egress.detail.as_deref().unwrap_or("egress denied");
+                agents.record(&run_id, name, args, code, &[]).await?;
+                return Ok(problem(
+                    egress.status,
+                    code,
+                    detail,
+                    egress.approval.as_deref(),
+                ));
+            }
+        }
         let gated = agents
             .gate(
                 &self.principal,
@@ -1967,6 +2000,35 @@ impl RunTools {
             .get("subject")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let egress_params = Agents::send_params(&party, &channel, subject.as_deref(), &body);
+        let ifc_egress = agents
+            .check_egress(
+                &self.principal,
+                super::ifc::CheckEgressInput {
+                    operation: "message_party".to_owned(),
+                    operation_class: OperationClass::MessageParty,
+                    params: egress_params,
+                    destination: None,
+                    destination_table: None,
+                    destination_row: None,
+                    owner_field: None,
+                    summary: None,
+                },
+            )
+            .await?;
+        if !ifc_egress.allowed {
+            let code = ifc_egress.code.as_deref().unwrap_or("forbidden");
+            let detail = ifc_egress.detail.as_deref().unwrap_or("egress denied");
+            agents
+                .record(&run_id, "message_party", args, code, &[])
+                .await?;
+            return Ok(problem(
+                ifc_egress.status,
+                code,
+                detail,
+                ifc_egress.approval.as_deref(),
+            ));
+        }
         // The send's own approval hook is this run's policy (the
         // dispatcher's send approval), so the call is not gated twice.
         let mut input = SendInput::new(
@@ -2066,6 +2128,39 @@ impl RunTools {
                 "forbidden",
                 "a run asks only in the thread of one of its target rows",
                 None,
+            ));
+        }
+        let target_row = agents
+            .find_one(&row.table, json!({ "id": { "eq": row.key } }))
+            .await
+            .ok()
+            .flatten();
+        let ifc_egress = agents
+            .check_egress(
+                &self.principal,
+                super::ifc::CheckEgressInput {
+                    operation: "ask_principal".to_owned(),
+                    operation_class: OperationClass::InternalWrite,
+                    params: Value::Object(args.clone()),
+                    destination: None,
+                    destination_table: target_row.as_ref().map(|_| row.table.clone()),
+                    destination_row: target_row,
+                    owner_field: None,
+                    summary: None,
+                },
+            )
+            .await?;
+        if !ifc_egress.allowed {
+            let code = ifc_egress.code.as_deref().unwrap_or("forbidden");
+            let detail = ifc_egress.detail.as_deref().unwrap_or("egress denied");
+            agents
+                .record(&run_id, "ask_principal", args, code, &[])
+                .await?;
+            return Ok(problem(
+                ifc_egress.status,
+                code,
+                detail,
+                ifc_egress.approval.as_deref(),
             ));
         }
         // Posting in a thread is an internal write: an entered sender's run

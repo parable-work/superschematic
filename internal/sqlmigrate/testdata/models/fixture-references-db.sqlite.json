@@ -193,6 +193,12 @@
           "name": "ck_note_attachments_content_hash"
         },
         {
+          "column": "height",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_note_attachments_height"
+        },
+        {
           "column": "media_type",
           "maxLength": 255,
           "name": "ck_note_attachments_media_type"
@@ -202,6 +208,12 @@
           "max": 9007199254740991,
           "min": 0,
           "name": "ck_note_attachments_size"
+        },
+        {
+          "column": "width",
+          "max": 9007199254740991,
+          "min": -9007199254740991,
+          "name": "ck_note_attachments_width"
         }
       ],
       "columns": [
@@ -299,6 +311,43 @@
           "name": "preview_object",
           "nullable": true,
           "origin": "NoteAttachments.previewObject",
+          "type": "TEXT"
+        },
+        {
+          "name": "sniffed_media_type",
+          "nullable": true,
+          "origin": "NoteAttachments.sniffedMediaType",
+          "type": "TEXT"
+        },
+        {
+          "name": "width",
+          "nullable": true,
+          "origin": "NoteAttachments.width",
+          "type": "INTEGER"
+        },
+        {
+          "name": "height",
+          "nullable": true,
+          "origin": "NoteAttachments.height",
+          "type": "INTEGER"
+        },
+        {
+          "name": "blurhash",
+          "nullable": true,
+          "origin": "NoteAttachments.blurhash",
+          "type": "TEXT"
+        },
+        {
+          "default": "0",
+          "name": "sanitized",
+          "origin": "NoteAttachments.sanitized",
+          "type": "INTEGER"
+        },
+        {
+          "holds": "json",
+          "name": "derivatives",
+          "nullable": true,
+          "origin": "NoteAttachments.derivatives",
           "type": "TEXT"
         }
       ],

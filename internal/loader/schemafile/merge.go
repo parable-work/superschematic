@@ -256,6 +256,21 @@ func MergeWith(doc *Document, schema *ir.Schema, owner string, reg *registry.Reg
 		schema.Apps = append(schema.Apps, app)
 	}
 
+	for _, policy := range doc.ClassificationPolicies {
+		if policy == nil {
+			continue
+		}
+		if schema.ClassificationPolicy(policy.Name) != nil {
+			fail("duplicate classification policy %q", policy.Name)
+			continue
+		}
+		if policy.ClassName != "" && schema.ClassificationPolicy(policy.ClassName) != nil {
+			fail("duplicate classification policy class %q", policy.ClassName)
+			continue
+		}
+		schema.ClassificationPolicies = append(schema.ClassificationPolicies, policy)
+	}
+
 	errs = append(errs, applyDocumentDecorators(doc, schema, owner, reg)...)
 	return errs
 }

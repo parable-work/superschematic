@@ -88,6 +88,12 @@ type OperationSet struct {
 	// [AccessGrantsOperationsConfig].
 	AccessGrantsOperations *AccessGrantsOperationsConfig `json:"accessGrantsOperations,omitempty" yaml:"accessGrantsOperations,omitempty"`
 
+	// ErasureOperations is @erasureOperations(Root) on a class with no
+	// methods (#926): the loader fills Operations with the operator routes
+	// of the root's erasures. Nil for every other set. See
+	// [ErasureOperationsConfig].
+	ErasureOperations *ErasureOperationsConfig `json:"erasureOperations,omitempty" yaml:"erasureOperations,omitempty"`
+
 	// Auth, Permissions and Public are a @behaviorOperations set's and a
 	// @graphOperations set's user clause, @auth, @requirePermission and
 	// @publicRoute on its class

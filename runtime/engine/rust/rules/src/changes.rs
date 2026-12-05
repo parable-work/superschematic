@@ -67,6 +67,12 @@ pub struct ChangeSet {
     /// are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub signals: Vec<Signal>,
+    /// Governance decision receipts emitted by behaviors (e.g. Approvals on
+    /// gated transitions, #925). The host signs each with its configured key
+    /// and persists it inside the change set's transaction. Absent in JSON
+    /// when there are none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receipts: Vec<DecisionReceiptRecord>,
     /// What the call returns: an operation's result, null for the rest.
     #[serde(default)]
     pub result: Value,
@@ -439,6 +445,43 @@ impl DeadlineChange {
             DeadlineChange::Arm { name, .. } | DeadlineChange::Clear { name, .. } => name,
         }
     }
+}
+
+/// A structured decision receipt emitted by a governance behavior (e.g.
+/// Approvals on gated transitions, #925). The pure core populates every
+/// deterministic field; the host signs with `signingKeyEnv` (when configured)
+/// and persists the row to `table` atomically inside the transaction (accepted)
+/// or in an independent audit transaction (refused).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DecisionReceiptRecord {
+    /// Append-only table configured on the gate (`receipts.table`).
+    pub table: String,
+    /// Optional env var name holding the Ed25519 signing seed (`receipts.signingKeyEnv`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signing_key_env: Option<String>,
+    /// Logical scope identifier (empty if derived by the host from tenant/global).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope_id: String,
+    /// Target entity type name.
+    pub target_type: String,
+    /// Target entity key.
+    pub target_id: String,
+    /// Gated operation name (e.g. `Workflow.transition:merged`).
+    pub operation: String,
+    /// Decision outcome: `"accepted"` or `"refused"`.
+    pub outcome: String,
+    /// Canonical snapshot of evaluated rules (floor + requirements + pinned state).
+    pub rule_snapshot: Value,
+    /// Canonical snapshot of evaluated evidence (sign-offs, assurances, missing items).
+    pub evidence_snapshot: Value,
+    /// Acting principal subject.
+    pub actor_id: String,
+    /// Delegated principal subject when acting for a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting_for_id: Option<String>,
+    /// Command timestamp in epoch milliseconds.
+    pub created_at_ms: i64,
 }
 
 #[cfg(test)]

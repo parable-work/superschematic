@@ -306,7 +306,17 @@ export interface ApprovalsConditionOn<T> {
   readonly negate?: boolean;
 }
 
-/** What every gate of ApprovalsOn<T> takes: the states it gates from, the fields whose change consumes its sign-offs, and what a sign-off pins. */
+/** Signed decision receipt configuration on an Approvals gate (#925). */
+export interface ApprovalsReceiptsOn {
+  /** Append-only table storing signed decision receipts for this gate. */
+  readonly table: string;
+  /** When true, also emit signed receipts when a gate refuses a transition. */
+  readonly recordRefusals?: boolean;
+  /** Name of a Secret<string> field in @envVars holding the Ed25519 signing key. */
+  readonly signingKeyEnv?: string;
+}
+
+/** What every gate of ApprovalsOn<T> takes: the states it gates from, the fields whose change consumes its sign-offs, what a sign-off pins, an optional non-overridable floor, and optional signed decision receipts. */
 export interface ApprovalsGateBaseOn<T> {
   /** The states of the Workflow a transition from is gated; every state when absent. */
   readonly from?: readonly string[];
@@ -316,6 +326,18 @@ export interface ApprovalsGateBaseOn<T> {
   readonly pinned?: boolean;
   /** signOff names in read the value of each of these own fields as its signer read it, and a stale one is vetoed (D200). */
   readonly pinOn?: readonly FieldOf<T>[];
+  /**
+   * Additive governance floor (#925): every applicable requirement in
+   * floorFrom MUST pass in addition to requirementsFrom (or the gate's static
+   * requirement). Lower scopes can add requirements, never remove or weaken
+   * floor requirements.
+   */
+  readonly floorFrom?: ApprovalsRequirementsFromOn<T>;
+  /**
+   * Emits self-contained, offline-verifiable signed decision receipts for
+   * gated transitions (#925).
+   */
+  readonly receipts?: ApprovalsReceiptsOn;
 }
 
 /** A gate whose one requirement the config writes: @superschematic/schema's ApprovalsGate and D200's requirement members. */
@@ -344,9 +366,10 @@ export interface ApprovalsRequirementsFromOn<T> {
   readonly in?: FieldOf<T>;
 }
 
-/** A gate that reads its requirements from rows each instance writes (D200). It names its own resetOn, and no requirement member: each row holds its own. */
+/** A gate that reads its requirements from rows each instance writes (D200, #925). It names its own resetOn, and no requirement member: each row holds its own. */
 export interface ApprovalsRowsGateOn<T> extends ApprovalsGateBaseOn<T> {
-  readonly requirementsFrom: ApprovalsRequirementsFromOn<T>;
+  readonly requirementsFrom?: ApprovalsRequirementsFromOn<T>;
+  readonly floorFrom?: ApprovalsRequirementsFromOn<T>;
   readonly resetOn: readonly FieldOf<T>[];
   readonly count?: never;
   readonly permission?: never;

@@ -63,7 +63,8 @@ pub use define::{
     ProviderSettings,
 };
 pub use files::{
-    reads_media_type, ExtractedText, FileInput, FileProcessor, Preview, PreviewOptions,
+    reads_media_type, ExtractedText, FileInput, FileProcessor, InspectOptions, MediaMetadata,
+    Preview, PreviewOptions, SanitizeOptions, SanitizeResult,
 };
 pub use model::{
     estimate_message_bytes, is_context_overflow_error, is_unsupported_image_error,

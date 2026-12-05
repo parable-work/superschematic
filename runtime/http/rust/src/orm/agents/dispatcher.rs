@@ -641,6 +641,8 @@ pub(super) struct Inner {
     pub activity_schema_display: Option<ActivitySchemaDisplay>,
     pub activity_vfs_metrics_of: Option<ActivityVfsMetricsLookup>,
     pub activity_resolve_target: Option<ActivityTargetResolver>,
+    pub ifc: Option<super::ifc::IfcConfig>,
+    pub ifc_policies: Option<crate::ifc::PolicyRegistry>,
 }
 
 /// The agent orchestration (D158). Build one with [`Agents::new`] and its
@@ -713,7 +715,7 @@ pub(super) fn many(limit: u32) -> FindOptions {
     }
 }
 
-fn key(id: &str) -> Value {
+pub(super) fn key(id: &str) -> Value {
     Value::String(id.to_owned())
 }
 
@@ -725,7 +727,7 @@ fn live(status: &str) -> bool {
     matches!(status, "running" | "waiting")
 }
 
-fn millis_of(value: Option<&Value>) -> Option<i64> {
+pub(super) fn millis_of(value: Option<&Value>) -> Option<i64> {
     match value? {
         Value::Number(n) => n.as_i64(),
         Value::String(s) => parse_rfc3339(s)
@@ -736,7 +738,7 @@ fn millis_of(value: Option<&Value>) -> Option<i64> {
     }
 }
 
-fn millis(time: SystemTime) -> i64 {
+pub(super) fn millis(time: SystemTime) -> i64 {
     time.duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
@@ -895,6 +897,8 @@ impl Agents {
                 activity_schema_display: None,
                 activity_vfs_metrics_of: None,
                 activity_resolve_target: None,
+                ifc: None,
+                ifc_policies: None,
             }),
         })
     }
@@ -1057,6 +1061,16 @@ impl Agents {
     #[must_use]
     pub fn with_follow_up(self, follow_up: Arc<dyn FollowUp>) -> Self {
         self.edit(|inner| inner.follow_up = Some(follow_up))
+    }
+
+    /// Configures information-flow control (IFC) policies, table bindings,
+    /// team expansion, and declassification approver callbacks (#924).
+    pub fn with_ifc(self, config: super::ifc::IfcConfig) -> Result<Self> {
+        let policies = super::ifc::build_policy_registry(&config)?;
+        Ok(self.edit(|inner| {
+            inner.ifc = Some(config);
+            inner.ifc_policies = policies;
+        }))
     }
 
     /// What returns an assigned row to its queue when its run is cancelled.
@@ -2644,6 +2658,7 @@ impl Agents {
             .get("enableInternet")
             .and_then(Value::as_bool)
             .unwrap_or_else(|| default_internet_for_profile(&profile));
+        self.check_sandbox_ifc_boundary(run, definition, enable_internet)?;
         env.insert(
             "AGENT_ENABLE_INTERNET".to_owned(),
             if enable_internet { "1" } else { "0" }.to_owned(),
@@ -3346,37 +3361,70 @@ impl Agents {
         permission: &str,
         summary: &str,
     ) -> Result<Values> {
+        self.ask_approval_with_declassification(
+            run, operation, class, params, permission, summary, None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn ask_approval_with_declassification(
+        &self,
+        run: &Values,
+        operation: &str,
+        class: OperationClass,
+        params: &Value,
+        permission: &str,
+        summary: &str,
+        declassification: Option<&crate::ifc::DeclassificationMetadata>,
+    ) -> Result<Values> {
         let approvals = &self.inner.parts.approvals;
         let hash = params_hash(operation, params);
         let expires = self.now() + Duration::from_secs(self.inner.approval_ttl_seconds);
+        let has_ifc_col = self.table_has_field(approvals, "ifcDeclassification");
+        let mut row_doc = json!({
+            "agent": run.get("agent").cloned().unwrap_or(Value::Null),
+            "run": run.get("id").cloned().unwrap_or(Value::Null),
+            "operation": operation,
+            "operationClass": class.as_str(),
+            "params": self.redact(params),
+            "paramsHash": hash,
+            "summary": self.redact_text(summary),
+            "permission": permission,
+            "state": "pending",
+            "expiresAt": at_text(expires),
+        });
+        if has_ifc_col {
+            if let Some(meta) = declassification {
+                let encoded = serde_json::to_value(meta)
+                    .map_err(|err| AgentsError::failed(err.to_string()))?;
+                row_doc["ifcDeclassification"] = encoded;
+            }
+        }
+        let suppress_broadcast = declassification.is_some_and(|d| d.eligible_approvers.is_empty());
         let mut client = self.store().client().await?;
         let tx = client.transaction().await?;
         let created = {
             let repositories = self.sys_tx(tx.db(), None)?;
             let created = repositories
                 .table(approvals)?
-                .create_one(&obj(json!({
-                    "agent": run.get("agent").cloned().unwrap_or(Value::Null),
-                    "run": run.get("id").cloned().unwrap_or(Value::Null),
-                    "operation": operation,
-                    "operationClass": class.as_str(),
-                    "params": self.redact(params),
-                    "paramsHash": hash,
-                    "summary": self.redact_text(summary),
-                    "permission": permission,
-                    "state": "pending",
-                    "expiresAt": at_text(expires),
-                })))
+                .create_one(&obj(row_doc))
                 .await?;
-            self.raise_in(
-                tx.db(),
-                approvals,
-                &string(&created, "id"),
-                "approval.requested",
-                json!({ "operation": operation, "summary": summary }),
-                Some("urgent"),
-            )
-            .await?;
+            if !suppress_broadcast {
+                let mut payload = json!({ "operation": operation, "summary": summary });
+                if let Some(meta) = declassification {
+                    payload["eligibleApprovers"] = json!(meta.eligible_approvers);
+                }
+                self.raise_in(
+                    tx.db(),
+                    approvals,
+                    &string(&created, "id"),
+                    "approval.requested",
+                    payload,
+                    Some("urgent"),
+                )
+                .await?;
+            }
             let current = repositories
                 .table(&self.inner.parts.runs)?
                 .find_one(
@@ -3567,6 +3615,7 @@ impl Agents {
                 "an agent run may not decide an approval",
             ));
         }
+        self.check_declassification_approver(principal, &approval)?;
         let current = string(&approval, "state");
         if current != "pending" {
             return Err(AgentsError::new(

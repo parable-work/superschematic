@@ -1,5 +1,14 @@
 import { contentObjectName, ObjectNotFoundError, type Bucket, type ContentBucket } from './bucket.js';
 import type { AccessCaller } from './caller.js';
+import {
+  DEFAULT_MAX_IMAGE_PIXELS,
+  SNIFF_HEADER_BYTES,
+  hasSvgActiveContent,
+  isSniffedMediaTypeCompatible,
+  readImageDimensions,
+  sniffMediaType,
+} from './media-sniff.js';
+import { readsMediaType, type FileProcessor } from './providers/files.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
 import { sha256Stream } from './sha256.js';
 import { sqlitePlaceholders } from './sql-text.js';
@@ -94,7 +103,33 @@ export interface RowReferencesDefinition {
   readonly comments?: Readonly<Record<string, CommentsSourceDefinition>>;
 }
 
-/** An @attachments table's sub-table, its bounds, and the released queue's table. */
+/** Sanitization policy on an @attachments holder (#933). */
+export interface AttachmentsSanitizeDefinition {
+  readonly stripExif?: boolean;
+  readonly canonicalizeMp4?: boolean;
+  readonly rejectSvgScripts?: boolean;
+  readonly maxImagePixels?: number;
+}
+
+/** One declarative resized thumbnail variant on an @attachments holder (#933). */
+export interface AttachmentThumbnailDefinition {
+  readonly name: string;
+  readonly maxWidth: number;
+  readonly maxHeight: number;
+  readonly format: 'webp' | 'jpeg' | 'png';
+}
+
+/** Declarative derivatives policy on an @attachments holder (#933). */
+export interface AttachmentsDerivativesDefinition {
+  /** Quoted SQL table name of derivatives.queue, when async processing is configured. */
+  readonly queue?: string;
+  /** Logical queue name for wakeAfterEnqueue. */
+  readonly queueName?: string;
+  readonly blurhash?: boolean;
+  readonly thumbnails?: readonly AttachmentThumbnailDefinition[];
+}
+
+/** An @attachments table's sub-table, its bounds, media policy (#933), and the released queue's table. */
 export interface AttachmentsHolderDefinition extends RowTableDefinition {
   readonly maxFileBytes: number;
   readonly maxRowBytes: number;
@@ -103,6 +138,12 @@ export interface AttachmentsHolderDefinition extends RowTableDefinition {
   readonly released: string;
   /** The holder table's @searchable indexing queue when attachments are indexed (D155). */
   readonly searchQueue?: string;
+  /** True when the sub-table carries the #933 media columns (sniffed_media_type, width, height, blurhash, sanitized, derivatives). */
+  readonly mediaColumns?: boolean;
+  /** True when completeUpload verifies magic bytes against declared mediaType and mediaTypes (#933). */
+  readonly verifyMagicBytes?: boolean;
+  readonly sanitize?: AttachmentsSanitizeDefinition;
+  readonly derivatives?: AttachmentsDerivativesDefinition;
 }
 
 /** The attachments of a database, by holder type (D154). */
@@ -140,6 +181,18 @@ export interface Backlinks {
   readonly hidden?: number;
 }
 
+/** One generated derivative variant stored alongside an attachment (#933). */
+export interface AttachmentDerivative {
+  readonly key: string;
+  readonly width: number;
+  readonly height: number;
+  readonly mediaType: string;
+  readonly size: number;
+}
+
+/** Where an attachment stands in its lifecycle (D154, #933). */
+export type AttachmentState = 'pending' | 'processing' | 'ready' | 'failed';
+
 /** A file of a row. */
 export interface Attachment {
   readonly id: string;
@@ -154,8 +207,8 @@ export interface Attachment {
   /** The bucket's object that holds its bytes, which a file filed elsewhere shares. */
   readonly objectKey: string;
   readonly caption?: string;
-  /** pending while its upload is under way, ready once its bytes were checked. */
-  readonly state: 'pending' | 'ready';
+  /** pending while upload is under way, processing during media sanitization/derivatives, ready once downloadable, or failed. */
+  readonly state: AttachmentState;
   readonly uploadedBy?: string;
   readonly uploadedAt: Date;
   readonly expiresAt?: Date;
@@ -165,6 +218,12 @@ export interface Attachment {
   readonly extractedText?: string;
   readonly preview: ProcessingState;
   readonly previewObject?: string;
+  readonly sniffedMediaType?: string;
+  readonly width?: number;
+  readonly height?: number;
+  readonly blurhash?: string;
+  readonly sanitized?: boolean;
+  readonly derivatives?: Readonly<Record<string, AttachmentDerivative>>;
 }
 
 /** A file processor's state of an attachment's text or preview (D159): none asked, asked, made, or failed. */
@@ -203,10 +262,39 @@ export interface References {
 /** A bucket an attachment's upload, download or release reads: a plain bucket, or a content-addressed one (D142) whose objects are sha256/<hex>. */
 export type AttachmentsBucket = Bucket | ContentBucket;
 
+/** Options for attachments.complete (#933). */
+export interface CompleteUploadOptions {
+  readonly bucket: AttachmentsBucket;
+  /** Optional FileProcessor (or list of processors) for inline sanitization and derivative generation. */
+  readonly processor?: FileProcessor;
+  readonly processors?: readonly FileProcessor[];
+  /** Maximum byte size eligible for synchronous inline sanitization; 10 MiB unless set. */
+  readonly inlineSanitizeMaxBytes?: number;
+}
+
+/** Input for attachments.finishProcessing (#933): transitions a processing attachment to ready or failed. */
+export interface FinishProcessingInput {
+  readonly table: string;
+  readonly id: string;
+  readonly state: 'ready' | 'failed';
+  readonly objectKey?: string;
+  readonly mediaType?: string;
+  readonly size?: number;
+  readonly contentHash?: string;
+  readonly sniffedMediaType?: string;
+  readonly width?: number;
+  readonly height?: number;
+  readonly blurhash?: string;
+  readonly sanitized?: boolean;
+  readonly derivatives?: Readonly<Record<string, AttachmentDerivative>>;
+}
+
 /** The attachment operations of an ORM whose database declares @attachments (orm.attachments). */
 export interface Attachments {
   /** Whether table is an @attachments table, whose rows hold files; no other is asked for a file. */
   holds(table: string): boolean;
+  /** Returns the holder policy for table, if declared (#933). */
+  holder?(table: string): AttachmentsHolderDefinition | undefined;
   /**
    * Starts an upload of a file to row: a pending file, held to the
    * declaration's bounds with the row's other files and uploads, and a URL
@@ -227,14 +315,19 @@ export interface Attachments {
     input: { readonly to: RowRef; readonly name: string; readonly mediaType: string; readonly size: number; readonly sha256: string; readonly caption?: string },
     options: { readonly bucket: AttachmentsBucket; readonly expiresInSeconds?: number }
   ): Promise<{ readonly attachment: Attachment; readonly upload?: Upload }>;
-  /** Checks an upload's bytes against the size and SHA-256 its begin declared, and makes the file ready; a file whose bytes differ is removed. */
-  complete(file: FileRef, options: { readonly bucket: AttachmentsBucket }): Promise<Attachment>;
+  /** Checks an upload's bytes against size, SHA-256, magic bytes, and pixel caps, sanitizes inline or stages for async processing (#933). */
+  complete(file: FileRef, options: CompleteUploadOptions): Promise<Attachment>;
+  /** Transitions a processing attachment to ready or failed after async sanitization/derivative generation (#933). */
+  finishProcessing?(input: FinishProcessingInput): Promise<Attachment>;
   /** The ready files of row, oldest first. */
   list(row: RowRef): Promise<Attachment[]>;
   /** One file of a table's row. */
   get(file: FileRef): Promise<Attachment>;
-  /** A URL that downloads the file's bytes until it expires (an hour unless set), and the file, whose preview this first view asks. */
-  download(file: FileRef, options: { readonly bucket: AttachmentsBucket; readonly expiresInSeconds?: number }): Promise<{ readonly url: string; readonly expiresAt: Date; readonly attachment: Attachment }>;
+  /** A URL that downloads the file's bytes (or a named derivative variant) until it expires (an hour unless set), and the file. */
+  download(
+    file: FileRef,
+    options: { readonly bucket: AttachmentsBucket; readonly expiresInSeconds?: number; readonly variant?: string }
+  ): Promise<{ readonly url: string; readonly expiresAt: Date; readonly attachment: Attachment; readonly variant?: string }>;
   /** Sets the file's caption, or clears it with null. */
   caption(file: FileRef & { readonly caption: string | null }): Promise<Attachment>;
   /** Removes the file from its row; its object is released once no file names it. */
@@ -247,8 +340,8 @@ export interface Attachments {
    * given), so to lists it in its backlinks.
    */
   file(input: FileRef & { readonly to: RowRef; readonly move?: boolean; readonly role?: string }): Promise<Attachment>;
-  /** A released message's work, which the released queue's worker calls: deletes the object, and its preview's, once no file names it; uploads never completed are removed first. */
-  release(message: { readonly objectKey: string }, options: { readonly bucket: AttachmentsBucket }): Promise<{ readonly deleted: boolean }>;
+  /** A released message's work, which the released queue's worker calls: deletes the object, its preview, and its derivatives once no file names it. */
+  release(message: { readonly objectKey: string; readonly derivativeKeys?: readonly string[] }, options: { readonly bucket: AttachmentsBucket }): Promise<{ readonly deleted: boolean }>;
   /** The objects whose extraction or preview a processor has yet to make, each once, oldest first. */
   pending(kind: 'extraction' | 'preview', options?: { readonly limit?: number }): Promise<{ objectKey: string; mediaType: string; contentHash: string }[]>;
   /** Records what a file processor made of an object, on every file that names it; answers how many. */
@@ -294,6 +387,9 @@ export class RowFeatureError extends Error {
       | 'expired'
       | 'not_uploaded'
       | 'mismatch'
+      | 'media_type_mismatch'
+      | 'image_too_large'
+      | 'attachment_processing'
       | 'not_ready',
     message: string,
     readonly details: Readonly<Record<string, unknown>> = {}
@@ -311,6 +407,11 @@ export function attachmentBlock(file: Attachment): AttachmentBlock {
 /** The name of the object that holds an object's preview, which a file processor writes and a release deletes with it. */
 export function previewObjectOf(objectKey: string): string {
   return `previews/${objectKey}`;
+}
+
+/** The deterministic bucket key for a declarative derivative variant (#933), deleted by release when unreferenced. */
+export function derivativeObjectOf(objectKey: string, name: string, format: string): string {
+  return `derivatives/${objectKey}/${name}.${format}`;
 }
 
 /** A repository's read of rows by key, as the references read targets and holders through. */
@@ -737,9 +838,12 @@ function referencesOf(host: RowFeatureHost): References {
 
 // ---- attachments ----
 
+/** Default maximum byte size eligible for synchronous inline sanitization (#933): 10 MiB. */
+const DEFAULT_INLINE_SANITIZE_MAX_BYTES = 10 * 1024 * 1024;
+
 /** The columns of a file, each named as attachment reads it, those read as text cast in sql's words. */
 function attachmentColumnsOf(holder: AttachmentsHolderDefinition, sql: Sql): string {
-  return [
+  const cols = [
     `${sql.text('id')} AS id`,
     `${sql.text(holder.row)} AS row_key`,
     '"name"',
@@ -757,7 +861,43 @@ function attachmentColumnsOf(holder: AttachmentsHolderDefinition, sql: Sql): str
     '"extracted_text"',
     '"preview"',
     '"preview_object"',
-  ].join(', ');
+  ];
+  if (holder.mediaColumns) {
+    cols.push('"sniffed_media_type"', '"width"', '"height"', '"blurhash"', '"sanitized"', '"derivatives"');
+  }
+  return cols.join(', ');
+}
+
+function parseAttachmentState(raw: unknown): AttachmentState {
+  switch (raw) {
+    case 'ready':
+    case 'processing':
+    case 'failed':
+    case 'pending':
+      return raw;
+    default:
+      return 'pending';
+  }
+}
+
+function parseDerivatives(raw: unknown): Record<string, AttachmentDerivative> | undefined {
+  if (raw == null) return undefined;
+  const parsed = typeof raw === 'string' ? (JSON.parse(raw) as unknown) : raw;
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+  const out: Record<string, AttachmentDerivative> = {};
+  for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+    if (v && typeof v === 'object') {
+      const d = v as Record<string, unknown>;
+      out[k] = {
+        key: String(d.key ?? ''),
+        width: Number(d.width ?? 0),
+        height: Number(d.height ?? 0),
+        mediaType: String(d.mediaType ?? ''),
+        size: Number(d.size ?? 0),
+      };
+    }
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /** Whether a declaration's mediaTypes admit mediaType: each is a type/subtype, a family's type/* or any type's; none admits any. */
@@ -805,26 +945,35 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
     if (!holder) throw new RowFeatureError('not_a_holder', `${table} holds no files: it is no @attachments table`, { table });
     return holder;
   };
-  const attachment = (table: string, holder: AttachmentsHolderDefinition, row: Record<string, unknown>): Attachment => ({
-    id: uuidFromDb(row.id),
-    table,
-    key: wireKey(holder.uuid, String(row.row_key)),
-    name: String(row.name),
-    mediaType: String(row.media_type),
-    size: Number(row.size),
-    contentHash: String(row.content_hash),
-    objectKey: String(row.object_key),
-    ...(row.caption != null ? { caption: String(row.caption) } : {}),
-    state: row.state === 'ready' ? 'ready' : 'pending',
-    ...(row.uploaded_by ? { uploadedBy: uuidFromDb(row.uploaded_by) } : {}),
-    uploadedAt: timeOf(row.uploaded_at),
-    ...(row.expires_at ? { expiresAt: timeOf(row.expires_at) } : {}),
-    ...(row.filed_from != null ? { filedFrom: String(row.filed_from) } : {}),
-    extraction: String(row.extraction) as ProcessingState,
-    ...(row.extracted_text != null ? { extractedText: String(row.extracted_text) } : {}),
-    preview: String(row.preview) as ProcessingState,
-    ...(row.preview_object != null ? { previewObject: String(row.preview_object) } : {}),
-  });
+  const attachment = (table: string, holder: AttachmentsHolderDefinition, row: Record<string, unknown>): Attachment => {
+    const derivatives = holder.mediaColumns ? parseDerivatives(row.derivatives) : undefined;
+    return {
+      id: uuidFromDb(row.id),
+      table,
+      key: wireKey(holder.uuid, String(row.row_key)),
+      name: String(row.name),
+      mediaType: String(row.media_type),
+      size: Number(row.size),
+      contentHash: String(row.content_hash),
+      objectKey: String(row.object_key),
+      ...(row.caption != null ? { caption: String(row.caption) } : {}),
+      state: parseAttachmentState(row.state),
+      ...(row.uploaded_by ? { uploadedBy: uuidFromDb(row.uploaded_by) } : {}),
+      uploadedAt: timeOf(row.uploaded_at),
+      ...(row.expires_at ? { expiresAt: timeOf(row.expires_at) } : {}),
+      ...(row.filed_from != null ? { filedFrom: String(row.filed_from) } : {}),
+      extraction: String(row.extraction) as ProcessingState,
+      ...(row.extracted_text != null ? { extractedText: String(row.extracted_text) } : {}),
+      preview: String(row.preview) as ProcessingState,
+      ...(row.preview_object != null ? { previewObject: String(row.preview_object) } : {}),
+      ...(holder.mediaColumns && row.sniffed_media_type != null ? { sniffedMediaType: String(row.sniffed_media_type) } : {}),
+      ...(holder.mediaColumns && row.width != null ? { width: Number(row.width) } : {}),
+      ...(holder.mediaColumns && row.height != null ? { height: Number(row.height) } : {}),
+      ...(holder.mediaColumns && row.blurhash != null ? { blurhash: String(row.blurhash) } : {}),
+      ...(holder.mediaColumns && row.sanitized != null ? { sanitized: truthOf(row.sanitized) } : {}),
+      ...(derivatives ? { derivatives } : {}),
+    };
+  };
   const mustSee = async (h: RowFeatureHost, holder: AttachmentsHolderDefinition, row: RowRef): Promise<void> => {
     if (!(await visibleKeys(h, holder.member, [row.key])).has(row.key)) throw h.notFound(`${row.table} ${row.key} is not there`);
   };
@@ -860,7 +1009,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
     const holderTenant = tenantForWrite(h, holder);
     await lock(h, `attachments:${holder.table}:${key}`);
     const admitArgs: unknown[] = [key];
-    let admitWhere = `${holder.row} = $1 AND ("state" = 'ready' OR "expires_at" > ${sql.now})`;
+    let admitWhere = `${holder.row} = $1 AND ("state" IN ('ready', 'processing') OR "expires_at" > ${sql.now})`;
     if (holderTenant) {
       admitArgs.push(holderTenant.tenantId);
       admitWhere += ` AND ${tenantColQuoted(holder)} = $${admitArgs.length}`;
@@ -908,7 +1057,8 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
     const { created, ready } = await host.transaction(async h => {
       await mustSee(h, holder, input.to);
       await admit(h, holder, input.to, input.mediaType, input.size);
-      if (content) {
+      const needsMediaPipeline = Boolean(holder.sanitize?.stripExif || holder.derivatives?.blurhash || (holder.derivatives?.thumbnails?.length ?? 0) > 0);
+      if (content && !needsMediaPipeline) {
         await lock(h, `attachment-object:${objectKey}`);
         if (await content.has(input.sha256)) {
           const existing = await raw.head(objectKey);
@@ -951,9 +1101,41 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
     return { attachment: created, upload: { url, method: 'PUT', headers: { 'content-type': input.mediaType }, expiresAt } };
   }) as Attachments['begin'];
 
+  /** Deletes objectKey from bucket if no attachment row in any holder still references it. */
+  const deleteIfUnreferenced = async (raw: Bucket, objectKey: string): Promise<void> => {
+    let held = 0;
+    for (const h of Object.values(definition.holders)) {
+      held += Number((await host.query(`SELECT ${sql.int('count(*)')} AS n FROM ${h.table} WHERE "object_key" = $1`, [objectKey])).rows[0]?.n ?? 0);
+    }
+    if (held > 0) return;
+    try {
+      await raw.delete(objectKey);
+    } catch (error) {
+      if (!(error instanceof ObjectNotFoundError)) throw error;
+    }
+  };
+
+  /** Collects every deterministic derivative key declared across all holders for objectKey. */
+  const derivativeKeysOf = (objectKey: string, extra?: readonly string[]): string[] => {
+    const keys = new Set<string>([objectKey, previewObjectOf(objectKey)]);
+    for (const h of Object.values(definition.holders)) {
+      for (const thumb of h.derivatives?.thumbnails ?? []) {
+        keys.add(derivativeObjectOf(objectKey, thumb.name, thumb.format));
+      }
+    }
+    for (const k of extra ?? []) {
+      if (k) keys.add(k);
+    }
+    return [...keys];
+  };
+
   return {
     holds(table) {
       return Object.hasOwn(definition.holders, table);
+    },
+
+    holder(table) {
+      return definition.holders[table];
     },
 
     begin,
@@ -963,20 +1145,38 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
       const holderTenant = tenantForRead(host, holder);
       if (file.state !== 'pending') throw new RowFeatureError('not_pending', `file ${ref.id} is ${file.state}, not an upload under way`, { state: file.state });
       if (!file.expiresAt || file.expiresAt.getTime() <= Date.now()) throw new RowFeatureError('expired', `the upload of file ${ref.id} expired at ${file.expiresAt?.toISOString()}`);
+      const raw = rawBucketOf(options.bucket);
+      const content = isContentBucket(options.bucket) ? options.bucket : undefined;
       let got;
       try {
-        got = await rawBucketOf(options.bucket).get(file.objectKey);
+        got = await raw.get(file.objectKey);
       } catch (error) {
         if (error instanceof ObjectNotFoundError) throw new RowFeatureError('not_uploaded', `the bucket holds no bytes of file ${ref.id} yet`);
         throw error;
       }
-      const { hash, size } = await sha256Stream(got.body, file.size);
+      const needsSanitize = Boolean(holder.sanitize?.stripExif);
+      const needsDerivatives = Boolean(holder.derivatives?.blurhash || (holder.derivatives?.thumbnails?.length ?? 0) > 0);
+      const processorsList: FileProcessor[] = [
+        ...(options.processor ? [options.processor] : []),
+        ...(options.processors ?? []),
+      ];
+      const inlineMax = options.inlineSanitizeMaxBytes ?? DEFAULT_INLINE_SANITIZE_MAX_BYTES;
+      const canInline = (needsSanitize || needsDerivatives) && processorsList.length > 0 && !holder.derivatives?.queue && file.size <= inlineMax;
+      const captureLimit = canInline ? file.size : holder.verifyMagicBytes || holder.sanitize || holder.mediaColumns ? SNIFF_HEADER_BYTES : 0;
+      const { hash, size, head: capturedHead } = await sha256Stream(got.body, file.size, captureLimit);
+      const head = capturedHead ?? new Uint8Array(0);
       const idArgs: unknown[] = [uuidToDb(file.id)];
       let idWhere = `id = $1 AND "state" = 'pending'`;
       if (holderTenant) {
         idArgs.push(holderTenant.tenantId);
         idWhere += ` AND ${tenantColQuoted(holder)} = $${idArgs.length}`;
       }
+      // scoped puts a statement's own arguments ahead of the file's id and
+      // tenant filter, renumbering idWhere's placeholders after them.
+      const scoped = (args: unknown[]): { where: string; args: unknown[] } => ({
+        where: idWhere.replace(/\$(\d+)/g, (_, n: string) => `$${Number(n) + args.length}`),
+        args: [...args, ...idArgs],
+      });
       if (size !== file.size || hash !== file.contentHash) {
         // The bytes are not the file begin declared: the file goes, and its
         // object with it, once the released message's worker runs.
@@ -986,15 +1186,238 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
           sha256: { declared: file.contentHash, uploaded: size > file.size ? undefined : hash },
         });
       }
-      const row = (
-        await host.query(
-          `UPDATE ${holder.table} SET "state" = 'ready', "expires_at" = NULL, "uploaded_at" = ${sql.now}, "extraction" = 'pending' WHERE ${idWhere} RETURNING ${attachmentColumns(holder)}`,
-          idArgs
-        )
-      ).rows[0];
+
+      // 1. Magic-byte verification (#933).
+      let sniffedMediaType: string | undefined;
+      if (holder.verifyMagicBytes || holder.sanitize || holder.mediaColumns) {
+        sniffedMediaType = sniffMediaType(head);
+      }
+      if (holder.verifyMagicBytes && sniffedMediaType !== undefined) {
+        const compatible = isSniffedMediaTypeCompatible(file.mediaType, sniffedMediaType, holder.mediaTypes);
+        const svgBlocked =
+          (file.mediaType === 'image/svg+xml' || sniffedMediaType === 'image/svg+xml') &&
+          holder.sanitize?.rejectSvgScripts !== false &&
+          hasSvgActiveContent(head);
+        if (!compatible || svgBlocked) {
+          await host.query(`DELETE FROM ${holder.table} WHERE ${idWhere}`, idArgs);
+          await deleteIfUnreferenced(raw, file.objectKey);
+          throw new RowFeatureError(
+            'media_type_mismatch',
+            svgBlocked
+              ? `SVG upload for file ${ref.id} contains active script content and was rejected`
+              : `uploaded bytes for file ${ref.id} sniffed as ${sniffedMediaType}, which does not match declared ${file.mediaType}`,
+            {
+              declared: file.mediaType,
+              sniffed: sniffedMediaType,
+              ...(holder.mediaTypes ? { allowed: holder.mediaTypes } : {}),
+              ...(svgBlocked ? { reason: 'svg_script_rejected' } : {}),
+            }
+          );
+        }
+      }
+
+      // 2. Pre-decode header-only decompression-bomb check (#933).
+      const dims = head.byteLength > 0 ? readImageDimensions(head) : null;
+      let width: number | undefined = dims?.width;
+      let height: number | undefined = dims?.height;
+      const maxPixels = holder.sanitize?.maxImagePixels ?? (holder.sanitize ? DEFAULT_MAX_IMAGE_PIXELS : undefined);
+      if (dims && maxPixels !== undefined && BigInt(dims.width) * BigInt(dims.height) > BigInt(maxPixels)) {
+        await host.query(`DELETE FROM ${holder.table} WHERE ${idWhere}`, idArgs);
+        await deleteIfUnreferenced(raw, file.objectKey);
+        throw new RowFeatureError(
+          'image_too_large',
+          `image dimensions ${dims.width}x${dims.height} exceed maxImagePixels limit of ${maxPixels}`,
+          { width: dims.width, height: dims.height, pixels: dims.width * dims.height, maxImagePixels: maxPixels }
+        );
+      }
+
+      // 3. Inline sanitization & derivatives vs async processing staging (#933).
+      let finalObjectKey = file.objectKey;
+      let finalMediaType = file.mediaType;
+      let finalSize = file.size;
+      let finalHash = file.contentHash;
+      let blurhash: string | undefined;
+      let sanitized = false;
+      let derivativesMap: Record<string, AttachmentDerivative> | undefined;
+      let replacedObjectKey: string | undefined;
+
+      if (needsSanitize || needsDerivatives) {
+        const readers = processorsList.filter(p => readsMediaType(p.mediaTypes, file.mediaType));
+        if (canInline && readers.length > 0) {
+          let workingBytes = head;
+          if (needsSanitize) {
+            let sanResult;
+            for (const p of readers) {
+              if (!p.sanitize) continue;
+              const res = await p.sanitize(
+                { mediaType: finalMediaType, bytes: workingBytes, name: file.name },
+                {
+                  stripExif: holder.sanitize?.stripExif,
+                  canonicalizeMp4: holder.sanitize?.canonicalizeMp4,
+                  maxImagePixels: maxPixels,
+                }
+              );
+              if (res) {
+                sanResult = res;
+                break;
+              }
+            }
+            if (sanResult) {
+              const newKey = content ? contentObjectName(sanResult.sha256) : `attachments/${crypto.randomUUID()}`;
+              await raw.put(newKey, sanResult.bytes, { contentType: sanResult.mediaType });
+              const oldKey = finalObjectKey;
+              finalObjectKey = newKey;
+              finalMediaType = sanResult.mediaType;
+              finalSize = sanResult.bytes.byteLength;
+              finalHash = sanResult.sha256;
+              workingBytes = sanResult.bytes;
+              sanitized = true;
+              if (sanResult.metadata.width !== undefined) width = sanResult.metadata.width;
+              if (sanResult.metadata.height !== undefined) height = sanResult.metadata.height;
+              if (sanResult.metadata.blurhash !== undefined) blurhash = sanResult.metadata.blurhash;
+              if (oldKey !== newKey) {
+                replacedObjectKey = oldKey;
+              }
+            }
+          }
+          if (holder.derivatives?.blurhash && blurhash === undefined) {
+            for (const p of readers) {
+              if (!p.inspect) continue;
+              const meta = await p.inspect({ mediaType: finalMediaType, bytes: workingBytes, name: file.name }, { blurhash: true });
+              if (meta) {
+                if (meta.width !== undefined) width = meta.width;
+                if (meta.height !== undefined) height = meta.height;
+                if (meta.blurhash !== undefined) blurhash = meta.blurhash;
+                break;
+              }
+            }
+          }
+          if (holder.derivatives?.thumbnails && holder.derivatives.thumbnails.length > 0) {
+            const made: Record<string, AttachmentDerivative> = {};
+            for (const thumb of holder.derivatives.thumbnails) {
+              for (const p of readers) {
+                const preview = await p.preview(
+                  { mediaType: finalMediaType, bytes: workingBytes, name: file.name },
+                  { maxWidth: thumb.maxWidth, maxHeight: thumb.maxHeight, format: thumb.format }
+                );
+                if (preview) {
+                  const key = derivativeObjectOf(finalObjectKey, thumb.name, thumb.format);
+                  await raw.put(key, preview.bytes, { contentType: preview.mediaType });
+                  made[thumb.name] = {
+                    key,
+                    width: preview.width,
+                    height: preview.height,
+                    mediaType: preview.mediaType,
+                    size: preview.bytes.byteLength,
+                  };
+                  break;
+                }
+              }
+            }
+            if (Object.keys(made).length > 0) derivativesMap = made;
+          }
+        } else {
+          // Stage into state = 'processing' so unsanitized bytes are never downloadable.
+          const row = holder.mediaColumns
+            ? (
+                await (async () => {
+                  const q = scoped([sniffedMediaType ?? null, width ?? null, height ?? null]);
+                  return host.query(
+                    `UPDATE ${holder.table} SET "state" = 'processing', "expires_at" = NULL, "uploaded_at" = ${sql.now}, "sniffed_media_type" = $1, "width" = $2, "height" = $3 WHERE ${q.where} RETURNING ${attachmentColumns(holder)}`,
+                    q.args
+                  );
+                })()
+              ).rows[0]
+            : (
+                await host.query(
+                  `UPDATE ${holder.table} SET "state" = 'processing', "expires_at" = NULL, "uploaded_at" = ${sql.now} WHERE ${idWhere} RETURNING ${attachmentColumns(holder)}`,
+                  idArgs
+                )
+              ).rows[0];
+          if (!row) throw new RowFeatureError('not_pending', `file ${ref.id} is no longer an upload under way`);
+          if (holder.derivatives?.queue) {
+            await host.query(
+              `INSERT INTO ${holder.derivatives.queue} ("table_name", "attachment_id", "object_key", "media_type") VALUES ($1, $2, $3, $4)`,
+              [ref.table, file.id, file.objectKey, file.mediaType]
+            );
+            if (holder.derivatives.queueName) {
+              wakeAfterEnqueue(queueWakeKey(host.database, holder.derivatives.queueName));
+            }
+          }
+          return attachment(ref.table, holder, row);
+        }
+      }
+
+      const row = holder.mediaColumns
+        ? (
+            await (async () => {
+              const q = scoped([
+                finalObjectKey,
+                finalMediaType,
+                String(finalSize),
+                finalHash,
+                sniffedMediaType ?? null,
+                width ?? null,
+                height ?? null,
+                blurhash ?? null,
+                host.dialect === 'sqlite' ? (sanitized ? 1 : 0) : sanitized,
+                derivativesMap ? JSON.stringify(derivativesMap) : null,
+              ]);
+              return host.query(
+                `UPDATE ${holder.table} SET "state" = 'ready', "expires_at" = NULL, "uploaded_at" = ${sql.now}, "extraction" = 'pending', "object_key" = $1, "media_type" = $2, "size" = $3, "content_hash" = $4, "sniffed_media_type" = $5, "width" = $6, "height" = $7, "blurhash" = $8, "sanitized" = $9, "derivatives" = $10 WHERE ${q.where} RETURNING ${attachmentColumns(holder)}`,
+                q.args
+              );
+            })()
+          ).rows[0]
+        : (
+            await host.query(
+              `UPDATE ${holder.table} SET "state" = 'ready', "expires_at" = NULL, "uploaded_at" = ${sql.now}, "extraction" = 'pending' WHERE ${idWhere} RETURNING ${attachmentColumns(holder)}`,
+              idArgs
+            )
+          ).rows[0];
       if (!row) throw new RowFeatureError('not_pending', `file ${ref.id} is no longer an upload under way`);
+      if (replacedObjectKey !== undefined) {
+        await deleteIfUnreferenced(raw, replacedObjectKey);
+      }
       if (holder.searchQueue) wakeAfterEnqueue(queueWakeKey(host.database, holder.searchQueue));
       return attachment(ref.table, holder, row);
+    },
+
+    async finishProcessing(input) {
+      const holder = holderOf(input.table);
+      const idDb = uuidToDb(input.id);
+      const sets: string[] = [`"state" = $2`];
+      const values: unknown[] = [idDb, input.state];
+      if (input.state === 'ready') {
+        sets.push(`"extraction" = 'pending'`);
+      }
+      const push = (col: string, val: unknown) => {
+        values.push(val);
+        sets.push(`${col} = $${values.length}`);
+      };
+      if (input.objectKey !== undefined) push('"object_key"', input.objectKey);
+      if (input.mediaType !== undefined) push('"media_type"', input.mediaType);
+      if (input.size !== undefined) push('"size"', String(input.size));
+      if (input.contentHash !== undefined) push('"content_hash"', input.contentHash);
+      if (holder.mediaColumns) {
+        if (input.sniffedMediaType !== undefined) push('"sniffed_media_type"', input.sniffedMediaType);
+        if (input.width !== undefined) push('"width"', input.width);
+        if (input.height !== undefined) push('"height"', input.height);
+        if (input.blurhash !== undefined) push('"blurhash"', input.blurhash);
+        if (input.sanitized !== undefined) push('"sanitized"', host.dialect === 'sqlite' ? (input.sanitized ? 1 : 0) : input.sanitized);
+        if (input.derivatives !== undefined) push('"derivatives"', JSON.stringify(input.derivatives));
+      }
+      const row = (
+        await host.query(
+          `UPDATE ${holder.table} SET ${sets.join(', ')} WHERE id = $1 AND "state" = 'processing' RETURNING ${attachmentColumns(holder)}`,
+          values
+        )
+      ).rows[0];
+      if (!row) throw host.notFound(`${input.table} holds no processing file ${input.id}`);
+      if (input.state === 'ready' && holder.searchQueue) {
+        wakeAfterEnqueue(queueWakeKey(host.database, holder.searchQueue));
+      }
+      return attachment(input.table, holder, row);
     },
 
     async list(row) {
@@ -1020,9 +1443,26 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
     async download(ref, options) {
       const { holder, file } = await read(host, ref);
       const holderTenant = tenantForRead(host, holder);
-      if (file.state !== 'ready') throw new RowFeatureError('not_ready', `file ${ref.id} is still being uploaded`);
+      if (file.state === 'processing') {
+        throw new RowFeatureError('attachment_processing', `file ${ref.id} is still being processed and cannot be downloaded yet`, { state: file.state });
+      }
+      if (file.state !== 'ready') throw new RowFeatureError('not_ready', `file ${ref.id} is still being uploaded`, { state: file.state });
       const seconds = options.expiresInSeconds ?? DEFAULT_UPLOAD_SECONDS;
-      const url = await rawBucketOf(options.bucket).signedUrl(file.objectKey, { method: 'GET', expiresInSeconds: seconds });
+      let targetKey = file.objectKey;
+      let signedVariant: string | undefined;
+      if (options.variant) {
+        const deriv = file.derivatives?.[options.variant];
+        if (deriv) {
+          targetKey = deriv.key;
+          signedVariant = options.variant;
+        } else if (options.variant === 'preview' && file.previewObject) {
+          targetKey = file.previewObject;
+          signedVariant = options.variant;
+        } else {
+          throw host.notFound(`file ${ref.id} has no variant ${options.variant}`);
+        }
+      }
+      const url = await rawBucketOf(options.bucket).signedUrl(targetKey, { method: 'GET', expiresInSeconds: seconds });
       // A file's first view asks its preview (D154): most files are never
       // viewed, so none is made at upload.
       let viewed = file;
@@ -1038,7 +1478,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
         ).rows[0];
         if (row) viewed = attachment(ref.table, holder, row);
       }
-      return { url, expiresAt: new Date(Date.now() + seconds * 1000), attachment: viewed };
+      return { url, expiresAt: new Date(Date.now() + seconds * 1000), attachment: viewed, ...(signedVariant ? { variant: signedVariant } : {}) };
     },
 
     async caption(ref) {
@@ -1078,11 +1518,14 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
         const { holder: from, file } = await read(h, input, sql.forShare);
         const fromTenant = tenantForRead(h, from);
         fromQueue = from.searchQueue;
+        if (file.state === 'processing') throw new RowFeatureError('attachment_processing', `file ${input.id} is still being processed`, { state: file.state });
         if (file.state !== 'ready') throw new RowFeatureError('not_ready', `file ${input.id} is still being uploaded`);
         await mustSee(h, to, input.to);
         await admit(h, to, input.to, file.mediaType, file.size);
         await lock(h, `attachment-object:${file.objectKey}`);
         const filedFrom = `${input.table}:${file.key}:${file.id}`;
+        const copyMedia = Boolean(from.mediaColumns && to.mediaColumns);
+        const mediaCols = copyMedia ? ', "sniffed_media_type", "width", "height", "blurhash", "sanitized", "derivatives"' : '';
         const copyArgs: unknown[] = [dbKey(to.uuid, input.to.key), user(h), filedFrom, uuidToDb(file.id)];
         let extraCol = '';
         let extraSel = '';
@@ -1098,8 +1541,8 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
         }
         const row = (
           await h.query(
-            `INSERT INTO ${to.table} (${to.row}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "filed_from", "extraction", "extracted_text", "preview", "preview_object"${extraCol})
-             SELECT $1, "name", "media_type", "size", "content_hash", "object_key", "caption", 'ready', $2, $3, "extraction", "extracted_text", "preview", "preview_object"${extraSel} FROM ${from.table} WHERE ${fromWhere}
+            `INSERT INTO ${to.table} (${to.row}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "filed_from", "extraction", "extracted_text", "preview", "preview_object"${mediaCols}${extraCol})
+             SELECT $1, "name", "media_type", "size", "content_hash", "object_key", "caption", 'ready', $2, $3, "extraction", "extracted_text", "preview", "preview_object"${mediaCols}${extraSel} FROM ${from.table} WHERE ${fromWhere}
              RETURNING ${attachmentColumns(to)}`,
             copyArgs
           )
@@ -1167,7 +1610,7 @@ function attachmentsOf(host: RowFeatureHost): Attachments {
         }
         if (held > 0) return { deleted: false };
         const raw = rawBucketOf(options.bucket);
-        for (const name of [objectKey, previewObjectOf(objectKey)]) {
+        for (const name of derivativeKeysOf(objectKey, message.derivativeKeys)) {
           try {
             await raw.delete(name);
           } catch (error) {

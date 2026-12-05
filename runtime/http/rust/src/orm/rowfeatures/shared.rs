@@ -14,9 +14,16 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{json, Value};
 
+use super::media_sniff::{
+    has_svg_active_content, is_sniffed_media_type_compatible, read_image_dimensions,
+    sniff_media_type, DEFAULT_MAX_IMAGE_PIXELS, SNIFF_HEADER_BYTES,
+};
 use super::*;
-use crate::bucket::{content_name, Bucket, ContentBucket, SignedUrlOptions};
+use crate::bucket::{content_name, Body, Bucket, ContentBucket, PutOptions, SignedUrlOptions};
 use crate::orm::{epoch_millis, rfc3339_millis, Definition, Error, Values};
+use crate::providers::{
+    reads_media_type, FileInput, FileProcessor, InspectOptions, PreviewOptions, SanitizeOptions,
+};
 use crate::uuid62::{parse_uuid, uuid_to_base62};
 
 const DEFAULT_LIMIT: u32 = 100;
@@ -33,6 +40,8 @@ const MAX_UPLOAD_SECONDS: u64 = 7 * 24 * 60 * 60;
 /// How long after an upload's URL expires its never-completed file is
 /// released.
 const RELEASE_GRACE_SECONDS: u64 = 60 * 60;
+/// Default maximum byte size eligible for synchronous inline sanitization (#933): 10 MiB.
+const DEFAULT_INLINE_SANITIZE_MAX_BYTES: u64 = 10 * 1024 * 1024;
 
 /// The words of a statement that differ between Postgres and SQLite.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,11 +166,15 @@ pub(crate) trait RowHost {
 
 /// A refusal of the declaration's rules: its code names which.
 fn refused(code: &str, message: impl Into<String>, details: Value) -> Error {
+    refused_status(code, ROW_FEATURE_STATUS, message, details)
+}
+
+fn refused_status(code: &str, status: u16, message: impl Into<String>, details: Value) -> Error {
     let details = match details {
         Value::Object(map) => Some(map),
         _ => None,
     };
-    Error::refused(code, ROW_FEATURE_STATUS, message, details)
+    Error::refused(code, status, message, details)
 }
 
 fn invalid(message: impl Into<String>) -> Error {
@@ -901,16 +914,30 @@ const ATTACHMENT_COLUMNS: [&str; 17] = [
     r#""preview_object""#,
 ];
 
+const ATTACHMENT_MEDIA_COLUMNS: [&str; 6] = [
+    r#""sniffed_media_type""#,
+    r#""width""#,
+    r#""height""#,
+    r#""blurhash""#,
+    r#""sanitized""#,
+    r#""derivatives""#,
+];
+
 /// The columns a file's read reads, in order: its id, its row's key, its
-/// size and its uploader as text.
+/// size and its uploader as text, plus the 6 media columns when enabled.
 fn attachment_columns(sql: Sql, holder: &AttachmentsHolder) -> String {
-    ATTACHMENT_COLUMNS
-        .iter()
+    let mut cols: Vec<&str> = ATTACHMENT_COLUMNS.to_vec();
+    if holder.media_columns {
+        cols.extend_from_slice(&ATTACHMENT_MEDIA_COLUMNS);
+    }
+    cols.iter()
         .map(|c| match *c {
             "id" => format!("{} AS id", sql.text("id")),
             "row_key" => format!("{} AS row_key", sql.text(&holder.row)),
             r#""size""# => format!("{} AS size", sql.text(c)),
             r#""uploaded_by""# => format!("{} AS uploaded_by", sql.text(c)),
+            r#""width""# => format!("{} AS width", sql.text(c)),
+            r#""height""# => format!("{} AS height", sql.text(c)),
             _ => (*c).to_owned(),
         })
         .collect::<Vec<_>>()
@@ -1032,7 +1059,43 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         attachment_columns(self.host.sql(), holder)
     }
 
+    pub(super) fn holder_for(&self, table: &str) -> Option<&'d AttachmentsHolder> {
+        self.definition.holders.get(table)
+    }
+
+    pub(super) fn all_derivative_keys(&self, object_key: &str) -> Vec<String> {
+        let mut keys = BTreeSet::new();
+        keys.insert(object_key.to_owned());
+        keys.insert(preview_object_of(object_key));
+        for holder in self.definition.holders.values() {
+            if let Some(derivs) = &holder.derivatives {
+                for thumb in &derivs.thumbnails {
+                    keys.insert(derivative_object_of(object_key, &thumb.name, &thumb.format));
+                }
+            }
+        }
+        keys.into_iter().collect()
+    }
+
     fn attachment(table: &str, holder: &AttachmentsHolder, row: &[Value]) -> Attachment {
+        let state = match text(&row[8]).as_str() {
+            "ready" => FileState::Ready,
+            "processing" => FileState::Processing,
+            "failed" => FileState::Failed,
+            _ => FileState::Pending,
+        };
+        let (sniffed_media_type, width, height, blurhash, sanitized, derivatives) =
+            if holder.media_columns && row.len() >= 23 {
+                let sniffed = optional(&row[17]);
+                let width = (!row[18].is_null()).then(|| number(&row[18]));
+                let height = (!row[19].is_null()).then(|| number(&row[19]));
+                let blurhash = optional(&row[20]);
+                let sanitized = (!row[21].is_null()).then(|| truth(&row[21]));
+                let derivatives = parse_derivatives(&row[22]);
+                (sniffed, width, height, blurhash, sanitized, derivatives)
+            } else {
+                (None, None, None, None, None, None)
+            };
         Attachment {
             id: base62(&text(&row[0])),
             table: table.to_owned(),
@@ -1043,11 +1106,7 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             content_hash: text(&row[5]),
             object_key: text(&row[6]),
             caption: optional(&row[7]),
-            state: if text(&row[8]) == "ready" {
-                FileState::Ready
-            } else {
-                FileState::Pending
-            },
+            state,
             uploaded_by: optional(&row[9]).map(|u| base62(&u)),
             uploaded_at: text(&row[10]),
             expires_at: optional(&row[11]),
@@ -1056,6 +1115,12 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             extracted_text: optional(&row[14]),
             preview: ProcessingState::of(&text(&row[15])),
             preview_object: optional(&row[16]),
+            sniffed_media_type,
+            width,
+            height,
+            blurhash,
+            sanitized,
+            derivatives,
         }
     }
 
@@ -1155,7 +1220,7 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             .host
             .row(
                 &format!(
-                    r#"SELECT {} AS files, {} AS bytes FROM {} WHERE {} = $1{held_tenant} AND ("state" = 'ready' OR "expires_at" > {})"#,
+                    r#"SELECT {} AS files, {} AS bytes FROM {} WHERE {} = $1{held_tenant} AND ("state" IN ('ready', 'processing') OR "expires_at" > {})"#,
                     sql.int("count(*)"),
                     sql.text(r#"COALESCE(sum("size"), 0)"#),
                     holder.table,
@@ -1400,7 +1465,10 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             .prepare_begin(input, bucket.content().is_some(), expires_in)
             .await?;
         if let Some(content) = bucket.content() {
-            if content_held(content, &input.sha256, &prepared.object_key, input.size).await? {
+            let needs_media = holder_needs_media(prepared.holder);
+            if !needs_media
+                && content_held(content, &input.sha256, &prepared.object_key, input.size).await?
+            {
                 let attachment = self.insert_ready(input, &prepared).await?;
                 return Ok((attachment, None));
             }
@@ -1443,66 +1511,107 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         Ok((holder, found))
     }
 
-    /// The database's half of `complete`, once the upload's bytes were
-    /// read: the file made ready when they are what `begin` declared, and
-    /// removed, with the refusal, when they are not.
-    pub(super) async fn complete_row(
+    /// Counts rows across all holders still referencing `object_key`.
+    pub(super) async fn object_refs(&self, object_key: &str) -> Result<u64, Error> {
+        let sql = self.host.sql();
+        let mut held = 0u64;
+        for holder in self.definition.holders.values() {
+            held += self
+                .host
+                .row(
+                    &format!(
+                        r#"SELECT {} AS n FROM {} WHERE "object_key" = $1"#,
+                        sql.int("count(*)"),
+                        holder.table
+                    ),
+                    &[Value::from(object_key)],
+                )
+                .await?
+                .map_or(0, |row| number(&row[0]));
+        }
+        Ok(held)
+    }
+
+    /// The file's id and, for a tenant-scoped holder, the active tenant,
+    /// with the `WHERE` filter on them both placed after `skip` leading
+    /// arguments (#923).
+    fn file_row_filter(
         &self,
         file: &FileRef,
         holder: &AttachmentsHolder,
         found: &Attachment,
-        uploaded: &Uploaded,
-    ) -> Result<Attachment, Error> {
-        let id = hyphenated(&found.id);
+        skip: usize,
+    ) -> Result<(Vec<Value>, String), Error> {
         let tenant_id = self
             .host
             .require_tenant(&file.table, holder.tenant_scoped, false)?;
-        let mut id_args = vec![Value::from(id)];
-        let tenant_cond = if let Some(tid) = tenant_id {
-            id_args.push(Value::from(tid));
-            r#" AND "tenant_id" = $2"#
-        } else {
-            ""
-        };
-        if uploaded.size != found.size || uploaded.hash != found.content_hash {
-            self.host
-                .execute(
-                    &format!(
-                        r#"DELETE FROM {} WHERE id = $1 AND "state" = 'pending'{tenant_cond}"#,
-                        holder.table
-                    ),
-                    &id_args,
-                )
-                .await?;
-            let hash = if uploaded.size > found.size {
-                Value::Null
-            } else {
-                Value::from(uploaded.hash.clone())
-            };
-            return Err(refused(
-                "mismatch",
-                format!(
-                    "the bytes uploaded for file {} are not the ones its upload declared",
-                    file.id
-                ),
-                json!({
-                    "size": { "declared": found.size, "uploaded": uploaded.size },
-                    "sha256": { "declared": found.content_hash, "uploaded": hash },
-                }),
-            ));
+        let mut args = vec![Value::from(hyphenated(&found.id))];
+        let mut cond = format!(r#"id = ${} AND "state" = 'pending'"#, skip + 1);
+        if let Some(tid) = tenant_id {
+            args.push(Value::from(tid));
+            cond.push_str(&format!(r#" AND "tenant_id" = ${}"#, skip + 2));
         }
-        let row = self
-            .host
-            .row(
-                &format!(
-                    r#"UPDATE {} SET "state" = 'ready', "expires_at" = NULL, "uploaded_at" = {}, "extraction" = 'pending' WHERE id = $1 AND "state" = 'pending'{tenant_cond} RETURNING {}"#,
-                    holder.table,
-                    self.host.sql().now(),
-                    self.columns(holder)
-                ),
-                &id_args,
-            )
-            .await?
+        Ok((args, cond))
+    }
+
+    /// Deletes a pending attachment row before refusing a failed completion.
+    pub(super) async fn delete_pending_row(
+        &self,
+        file: &FileRef,
+        holder: &AttachmentsHolder,
+        found: &Attachment,
+    ) -> Result<(), Error> {
+        let (args, cond) = self.file_row_filter(file, holder, found, 0)?;
+        self.host
+            .execute(&format!("DELETE FROM {} WHERE {cond}", holder.table), &args)
+            .await?;
+        Ok(())
+    }
+
+    /// The database's half of `complete`, once the upload's bytes were
+    /// read, verified, and (when inline) sanitized (#933).
+    pub(super) async fn apply_completion(
+        &self,
+        file: &FileRef,
+        holder: &AttachmentsHolder,
+        found: &Attachment,
+        outcome: &CompletionOutcome,
+    ) -> Result<Attachment, Error> {
+        let id = hyphenated(&found.id);
+        if outcome.processing {
+            let row = if holder.media_columns {
+                let (filter_args, cond) = self.file_row_filter(file, holder, found, 3)?;
+                let mut args = vec![
+                    outcome.sniffed_media_type.clone().map_or(Value::Null, Value::from),
+                    outcome.width.map_or(Value::Null, Value::from),
+                    outcome.height.map_or(Value::Null, Value::from),
+                ];
+                args.extend(filter_args);
+                self.host
+                    .row(
+                        &format!(
+                            r#"UPDATE {} SET "state" = 'processing', "expires_at" = NULL, "uploaded_at" = {}, "sniffed_media_type" = $1, "width" = $2, "height" = $3 WHERE {cond} RETURNING {}"#,
+                            holder.table,
+                            self.host.sql().now(),
+                            self.columns(holder)
+                        ),
+                        &args,
+                    )
+                    .await?
+            } else {
+                let (args, cond) = self.file_row_filter(file, holder, found, 0)?;
+                self.host
+                    .row(
+                        &format!(
+                            r#"UPDATE {} SET "state" = 'processing', "expires_at" = NULL, "uploaded_at" = {} WHERE {cond} RETURNING {}"#,
+                            holder.table,
+                            self.host.sql().now(),
+                            self.columns(holder)
+                        ),
+                        &args,
+                    )
+                    .await?
+            }
             .ok_or_else(|| {
                 refused(
                     "not_pending",
@@ -1510,8 +1619,172 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
                     Value::Null,
                 )
             })?;
+            if let Some(queue) = holder
+                .derivatives
+                .as_ref()
+                .and_then(|d| d.queue.as_deref())
+                .filter(|q| !q.is_empty())
+            {
+                self.host
+                    .execute(
+                        &format!(
+                            r#"INSERT INTO {queue} ("table_name", "attachment_id", "object_key", "media_type") VALUES ($1, $2, $3, $4)"#
+                        ),
+                        &[
+                            Value::from(file.table.clone()),
+                            Value::from(id),
+                            Value::from(found.object_key.clone()),
+                            Value::from(found.media_type.clone()),
+                        ],
+                    )
+                    .await?;
+            }
+            return Ok(Self::attachment(&file.table, holder, &row));
+        }
+
+        let row = if holder.media_columns {
+            let derivs_val = outcome
+                .derivatives
+                .as_ref()
+                .filter(|m| !m.is_empty())
+                .and_then(|m| serde_json::to_string(m).ok())
+                .map_or(Value::Null, Value::from);
+            let (filter_args, cond) = self.file_row_filter(file, holder, found, 10)?;
+            let mut args = vec![
+                Value::from(outcome.object_key.clone()),
+                Value::from(outcome.media_type.clone()),
+                Value::from(outcome.size.to_string()),
+                Value::from(outcome.content_hash.clone()),
+                outcome.sniffed_media_type.clone().map_or(Value::Null, Value::from),
+                outcome.width.map_or(Value::Null, Value::from),
+                outcome.height.map_or(Value::Null, Value::from),
+                outcome.blurhash.clone().map_or(Value::Null, Value::from),
+                Value::Bool(outcome.sanitized),
+                derivs_val,
+            ];
+            args.extend(filter_args);
+            self.host
+                .row(
+                    &format!(
+                        r#"UPDATE {} SET "state" = 'ready', "expires_at" = NULL, "uploaded_at" = {}, "extraction" = 'pending', "object_key" = $1, "media_type" = $2, "size" = $3, "content_hash" = $4, "sniffed_media_type" = $5, "width" = $6, "height" = $7, "blurhash" = $8, "sanitized" = $9, "derivatives" = $10 WHERE {cond} RETURNING {}"#,
+                        holder.table,
+                        self.host.sql().now(),
+                        self.columns(holder)
+                    ),
+                    &args,
+                )
+                .await?
+        } else {
+            let (args, cond) = self.file_row_filter(file, holder, found, 0)?;
+            self.host
+                .row(
+                    &format!(
+                        r#"UPDATE {} SET "state" = 'ready', "expires_at" = NULL, "uploaded_at" = {}, "extraction" = 'pending' WHERE {cond} RETURNING {}"#,
+                        holder.table,
+                        self.host.sql().now(),
+                        self.columns(holder)
+                    ),
+                    &args,
+                )
+                .await?
+        }
+        .ok_or_else(|| {
+            refused(
+                "not_pending",
+                format!("file {} is no longer an upload under way", file.id),
+                Value::Null,
+            )
+        })?;
         let attachment = Self::attachment(&file.table, holder, &row);
         self.wake_search(&file.table);
+        Ok(attachment)
+    }
+
+    pub(super) async fn finish_processing(
+        &self,
+        input: &FinishProcessingInput,
+    ) -> Result<Attachment, Error> {
+        let holder = self.holder(&input.table)?;
+        let id = hyphenated(&input.id);
+        if id.is_empty() {
+            return Err(Error::NotFound(format!(
+                "{} holds no processing file {}",
+                input.table, input.id
+            )));
+        }
+        let state_str = match input.state {
+            FileState::Ready => "ready",
+            FileState::Failed => "failed",
+            FileState::Processing => "processing",
+            FileState::Pending => "pending",
+        };
+        let mut sets = vec![r#""state" = $2"#.to_owned()];
+        let mut args = vec![Value::from(id), Value::from(state_str)];
+        if input.state == FileState::Ready {
+            sets.push(r#""extraction" = 'pending'"#.to_owned());
+        }
+        let mut push = |col: &str, val: Value| {
+            args.push(val);
+            sets.push(format!("{col} = ${}", args.len()));
+        };
+        if let Some(k) = &input.object_key {
+            push(r#""object_key""#, Value::from(k.clone()));
+        }
+        if let Some(mt) = &input.media_type {
+            push(r#""media_type""#, Value::from(mt.clone()));
+        }
+        if let Some(sz) = input.size {
+            push(r#""size""#, Value::from(sz.to_string()));
+        }
+        if let Some(ch) = &input.content_hash {
+            push(r#""content_hash""#, Value::from(ch.clone()));
+        }
+        if holder.media_columns {
+            if let Some(sn) = &input.sniffed_media_type {
+                push(r#""sniffed_media_type""#, Value::from(sn.clone()));
+            }
+            if let Some(w) = input.width {
+                push(r#""width""#, Value::from(w));
+            }
+            if let Some(h) = input.height {
+                push(r#""height""#, Value::from(h));
+            }
+            if let Some(bh) = &input.blurhash {
+                push(r#""blurhash""#, Value::from(bh.clone()));
+            }
+            if let Some(san) = input.sanitized {
+                push(r#""sanitized""#, Value::Bool(san));
+            }
+            if let Some(derivs) = &input.derivatives {
+                if !derivs.is_empty() {
+                    if let Ok(raw) = serde_json::to_string(derivs) {
+                        push(r#""derivatives""#, Value::from(raw));
+                    }
+                }
+            }
+        }
+        let row = self
+            .host
+            .row(
+                &format!(
+                    r#"UPDATE {} SET {} WHERE id = $1 AND "state" = 'processing' RETURNING {}"#,
+                    holder.table,
+                    sets.join(", "),
+                    self.columns(holder)
+                ),
+                &args,
+            )
+            .await?
+            .ok_or_else(|| {
+                Error::NotFound(format!(
+                    "{} holds no processing file {}",
+                    input.table, input.id
+                ))
+            })?;
+        let attachment = Self::attachment(&input.table, holder, &row);
+        if input.state == FileState::Ready {
+            self.wake_search(&input.table);
+        }
         Ok(attachment)
     }
 
@@ -1519,11 +1792,31 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
     pub(super) async fn complete(
         &self,
         file: &FileRef,
-        bucket: &dyn Bucket,
+        bucket: AttachmentBucketRef<'_>,
+        processor: Option<&dyn FileProcessor>,
     ) -> Result<Attachment, Error> {
         let (holder, found) = self.pending_upload(file).await?;
-        let uploaded = read_upload(bucket, &found).await?;
-        self.complete_row(file, holder, &found, &uploaded).await
+        let capture = capture_limit_for(holder, &found, processor.is_some());
+        let uploaded = read_upload(bucket.raw(), &found, capture).await?;
+        if let Err(err) = check_uploaded_bytes(file, holder, &found, &uploaded) {
+            self.delete_pending_row(file, holder, &found).await?;
+            if matches!(&err, Error::Refused(r) if r.code == "media_type_mismatch" || r.code == "image_too_large")
+                && self.object_refs(&found.object_key).await? == 0
+            {
+                let _ = bucket.raw().delete(&found.object_key).await;
+            }
+            return Err(err);
+        }
+        let outcome = run_media_completion(holder, &found, &uploaded, bucket, processor).await?;
+        let completed = self
+            .apply_completion(file, holder, &found, &outcome)
+            .await?;
+        if let Some(old_key) = &outcome.replaced_object_key {
+            if self.object_refs(old_key).await? == 0 {
+                let _ = bucket.raw().delete(old_key).await;
+            }
+        }
+        Ok(completed)
     }
 
     pub(super) async fn list(&self, row: &RowRef) -> Result<Vec<Attachment>, Error> {
@@ -1561,12 +1854,23 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         Ok(self.read(file, "").await?.1)
     }
 
-    /// The ready file `download` signs.
+    /// The ready file `download` signs; refuses `processing` with 409 (#933).
     pub(super) async fn ready(
         &self,
         file: &FileRef,
     ) -> Result<(&'d AttachmentsHolder, Attachment), Error> {
         let (holder, found) = self.read(file, "").await?;
+        if found.state == FileState::Processing {
+            return Err(refused_status(
+                "attachment_processing",
+                409,
+                format!(
+                    "file {} is still being processed and cannot be downloaded yet",
+                    file.id
+                ),
+                json!({ "state": "processing" }),
+            ));
+        }
         if found.state != FileState::Ready {
             return Err(refused(
                 "not_ready",
@@ -1615,19 +1919,23 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
     }
 
     #[cfg(feature = "postgres")]
-    pub(super) async fn download(
+    pub(super) async fn download_variant(
         &self,
         file: &FileRef,
         bucket: &dyn Bucket,
+        variant: Option<&str>,
         expires_in: Option<Duration>,
     ) -> Result<Download, Error> {
         let (holder, found) = self.ready(file).await?;
-        let (url, expires_at) = sign_download(bucket, &found, expires_in).await?;
+        let (target_key, signed_variant) = resolve_variant_key(&found, variant)?;
+        let (url, expires_at) =
+            sign_download_key(bucket, &found.id, &target_key, expires_in).await?;
         let attachment = self.viewed(holder, file, found).await?;
         Ok(Download {
             url,
             expires_at,
             attachment,
+            variant: signed_variant,
         })
     }
 
@@ -1700,6 +2008,14 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         self.host.transaction("attachments().file")?;
         let sql = self.host.sql();
         let (from, found) = self.read(&input.file, sql.for_share()).await?;
+        if found.state == FileState::Processing {
+            return Err(refused_status(
+                "attachment_processing",
+                409,
+                format!("file {} is still being processed", input.file.id),
+                json!({ "state": "processing" }),
+            ));
+        }
         if found.state != FileState::Ready {
             return Err(refused(
                 "not_ready",
@@ -1715,6 +2031,11 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             .await?;
         let filed_from = format!("{}:{}:{}", input.file.table, found.key, found.id);
         let id = hyphenated(&found.id);
+        let media_cols = if from.media_columns && to.media_columns {
+            r#", "sniffed_media_type", "width", "height", "blurhash", "sanitized", "derivatives""#
+        } else {
+            ""
+        };
         let to_tenant = self
             .host
             .require_tenant(&input.to.table, to.tenant_scoped, true)?;
@@ -1743,8 +2064,8 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             .host
             .row(
                 &format!(
-                    r#"INSERT INTO {to_table} ({ins_tenant_col}{to_row}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "filed_from", "extraction", "extracted_text", "preview", "preview_object")
-             SELECT {sel_tenant_val}$1, "name", "media_type", "size", "content_hash", "object_key", "caption", 'ready', $2, $3, "extraction", "extracted_text", "preview", "preview_object" FROM {from_table} WHERE id = $4{from_where_tenant}
+                    r#"INSERT INTO {to_table} ({ins_tenant_col}{to_row}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "filed_from", "extraction", "extracted_text", "preview", "preview_object"{media_cols})
+             SELECT {sel_tenant_val}$1, "name", "media_type", "size", "content_hash", "object_key", "caption", 'ready', $2, $3, "extraction", "extracted_text", "preview", "preview_object"{media_cols} FROM {from_table} WHERE id = $4{from_where_tenant}
              RETURNING {columns}"#,
                     to_table = to.table,
                     to_row = to.row,
@@ -1893,7 +2214,8 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         if !self.release_rows(object_key).await? {
             return Ok(false);
         }
-        delete_objects(bucket, object_key).await?;
+        let keys = self.all_derivative_keys(object_key);
+        delete_object_keys(bucket, &keys).await?;
         Ok(true)
     }
 
@@ -2056,18 +2378,406 @@ pub(super) fn upload(url: String, media_type: &str, expires_at: SystemTime) -> U
     }
 }
 
-/// The size and SHA-256 of an upload's bytes, read no further than one
-/// byte past the size its `begin` declared.
+pub(super) fn holder_needs_media(holder: &AttachmentsHolder) -> bool {
+    let strip = holder.sanitize.as_ref().is_some_and(|s| s.strip_exif);
+    let derivs = holder
+        .derivatives
+        .as_ref()
+        .is_some_and(|d| d.blurhash || !d.thumbnails.is_empty());
+    strip || derivs
+}
+
+pub(super) fn capture_limit_for(
+    holder: &AttachmentsHolder,
+    found: &Attachment,
+    has_processor: bool,
+) -> usize {
+    let needs = holder_needs_media(holder);
+    let has_queue = holder
+        .derivatives
+        .as_ref()
+        .and_then(|d| d.queue.as_deref())
+        .is_some_and(|q| !q.is_empty());
+    if needs && has_processor && !has_queue && found.size <= DEFAULT_INLINE_SANITIZE_MAX_BYTES {
+        usize::try_from(found.size).unwrap_or(SNIFF_HEADER_BYTES)
+    } else if holder.verify_magic_bytes || holder.sanitize.is_some() || holder.media_columns {
+        SNIFF_HEADER_BYTES
+    } else {
+        0
+    }
+}
+
+fn parse_derivatives(value: &Value) -> Option<BTreeMap<String, AttachmentDerivative>> {
+    if value.is_null() {
+        return None;
+    }
+    let parsed: BTreeMap<String, AttachmentDerivative> = match value {
+        Value::String(text) => serde_json::from_str(text).ok()?,
+        other => serde_json::from_value(other.clone()).ok()?,
+    };
+    (!parsed.is_empty()).then_some(parsed)
+}
+
+/// The size, SHA-256, and leading header bytes of an upload (#933).
 pub(super) struct Uploaded {
-    size: u64,
-    hash: String,
+    pub(super) size: u64,
+    pub(super) hash: String,
+    pub(super) head: Vec<u8>,
+}
+
+/// Outcome of verifying and optionally sanitizing an upload (#933).
+pub(super) struct CompletionOutcome {
+    pub(super) processing: bool,
+    pub(super) object_key: String,
+    pub(super) replaced_object_key: Option<String>,
+    pub(super) media_type: String,
+    pub(super) size: u64,
+    pub(super) content_hash: String,
+    pub(super) sniffed_media_type: Option<String>,
+    pub(super) width: Option<u64>,
+    pub(super) height: Option<u64>,
+    pub(super) blurhash: Option<String>,
+    pub(super) sanitized: bool,
+    pub(super) derivatives: Option<BTreeMap<String, AttachmentDerivative>>,
+}
+
+/// Validates byte size, SHA-256, magic bytes, SVG active content, and
+/// header-only image dimensions (#933).
+pub(super) fn check_uploaded_bytes(
+    file: &FileRef,
+    holder: &AttachmentsHolder,
+    found: &Attachment,
+    uploaded: &Uploaded,
+) -> Result<(), Error> {
+    if uploaded.size != found.size || uploaded.hash != found.content_hash {
+        let hash = if uploaded.size > found.size {
+            Value::Null
+        } else {
+            Value::from(uploaded.hash.clone())
+        };
+        return Err(refused(
+            "mismatch",
+            format!(
+                "the bytes uploaded for file {} are not the ones its upload declared",
+                file.id
+            ),
+            json!({
+                "size": { "declared": found.size, "uploaded": uploaded.size },
+                "sha256": { "declared": found.content_hash, "uploaded": hash },
+            }),
+        ));
+    }
+    if holder.verify_magic_bytes {
+        let sniffed = sniff_media_type(&uploaded.head);
+        let compatible = is_sniffed_media_type_compatible(
+            &found.media_type,
+            sniffed,
+            holder.media_types.as_deref(),
+        );
+        let reject_svg = holder
+            .sanitize
+            .as_ref()
+            .is_none_or(|s| s.reject_svg_scripts);
+        let svg_blocked = (found.media_type == "image/svg+xml" || sniffed == "image/svg+xml")
+            && reject_svg
+            && has_svg_active_content(&uploaded.head);
+        if !compatible || svg_blocked {
+            let mut details = serde_json::Map::new();
+            details.insert("declared".into(), Value::from(found.media_type.clone()));
+            details.insert("sniffed".into(), Value::from(sniffed));
+            if let Some(allowed) = &holder.media_types {
+                details.insert("allowed".into(), json!(allowed));
+            }
+            if svg_blocked {
+                details.insert("reason".into(), Value::from("svg_script_rejected"));
+                return Err(refused(
+                    "media_type_mismatch",
+                    format!(
+                        "SVG upload for file {} contains active script content and was rejected",
+                        file.id
+                    ),
+                    Value::Object(details),
+                ));
+            }
+            return Err(refused(
+                "media_type_mismatch",
+                format!(
+                    "uploaded bytes for file {} sniffed as {sniffed}, which does not match declared {}",
+                    file.id, found.media_type
+                ),
+                Value::Object(details),
+            ));
+        }
+    }
+    if let Some(dims) = read_image_dimensions(&uploaded.head) {
+        if let Some(san) = &holder.sanitize {
+            let max_pixels = if san.max_image_pixels > 0 {
+                san.max_image_pixels
+            } else {
+                DEFAULT_MAX_IMAGE_PIXELS
+            };
+            let pixels = u64::from(dims.width).saturating_mul(u64::from(dims.height));
+            if pixels > max_pixels {
+                return Err(refused(
+                    "image_too_large",
+                    format!(
+                        "image dimensions {}x{} exceed maxImagePixels limit of {max_pixels}",
+                        dims.width, dims.height
+                    ),
+                    json!({
+                        "width": dims.width,
+                        "height": dims.height,
+                        "pixels": pixels,
+                        "maxImagePixels": max_pixels,
+                    }),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Runs inline sanitization/derivatives or decides to stage into `processing` (#933).
+pub(super) async fn run_media_completion(
+    holder: &AttachmentsHolder,
+    found: &Attachment,
+    uploaded: &Uploaded,
+    bucket: AttachmentBucketRef<'_>,
+    processor: Option<&dyn FileProcessor>,
+) -> Result<CompletionOutcome, Error> {
+    let sniffed = (holder.verify_magic_bytes || holder.sanitize.is_some() || holder.media_columns)
+        .then(|| sniff_media_type(&uploaded.head).to_owned());
+    let dims = (!uploaded.head.is_empty())
+        .then(|| read_image_dimensions(&uploaded.head))
+        .flatten();
+    let mut width = dims.map(|d| u64::from(d.width));
+    let mut height = dims.map(|d| u64::from(d.height));
+    let needs_sanitize = holder.sanitize.as_ref().is_some_and(|s| s.strip_exif);
+    let needs_derivs = holder
+        .derivatives
+        .as_ref()
+        .is_some_and(|d| d.blurhash || !d.thumbnails.is_empty());
+    let has_queue = holder
+        .derivatives
+        .as_ref()
+        .and_then(|d| d.queue.as_deref())
+        .is_some_and(|q| !q.is_empty());
+
+    if !(needs_sanitize || needs_derivs) {
+        return Ok(CompletionOutcome {
+            processing: false,
+            object_key: found.object_key.clone(),
+            replaced_object_key: None,
+            media_type: found.media_type.clone(),
+            size: found.size,
+            content_hash: found.content_hash.clone(),
+            sniffed_media_type: sniffed,
+            width,
+            height,
+            blurhash: None,
+            sanitized: false,
+            derivatives: None,
+        });
+    }
+
+    let can_inline = !has_queue
+        && found.size <= DEFAULT_INLINE_SANITIZE_MAX_BYTES
+        && processor.is_some_and(|p| reads_media_type(&p.media_types(), &found.media_type));
+    if !can_inline {
+        return Ok(CompletionOutcome {
+            processing: true,
+            object_key: found.object_key.clone(),
+            replaced_object_key: None,
+            media_type: found.media_type.clone(),
+            size: found.size,
+            content_hash: found.content_hash.clone(),
+            sniffed_media_type: sniffed,
+            width,
+            height,
+            blurhash: None,
+            sanitized: false,
+            derivatives: None,
+        });
+    }
+
+    let proc = processor.unwrap();
+    let mut final_key = found.object_key.clone();
+    let mut replaced_key = None;
+    let mut final_media_type = found.media_type.clone();
+    let mut final_size = found.size;
+    let mut final_hash = found.content_hash.clone();
+    let mut working = uploaded.head.clone();
+    let mut blurhash = None;
+    let mut sanitized = false;
+
+    if needs_sanitize {
+        let san = holder.sanitize.as_ref().unwrap();
+        let max_pixels = if san.max_image_pixels > 0 {
+            san.max_image_pixels
+        } else {
+            DEFAULT_MAX_IMAGE_PIXELS
+        };
+        let input = FileInput {
+            media_type: final_media_type.clone(),
+            bytes: working.clone(),
+            name: Some(found.name.clone()),
+        };
+        let opts = SanitizeOptions {
+            strip_exif: san.strip_exif,
+            canonicalize_mp4: san.canonicalize_mp4,
+            max_image_pixels: Some(max_pixels),
+        };
+        if let Some(res) = proc
+            .sanitize(&input, &opts)
+            .await
+            .map_err(|err| Error::Database(format!("sanitize file {}: {err}", found.id)))?
+        {
+            let new_key = if bucket.content().is_some() {
+                content_name(&res.sha256)
+                    .unwrap_or_else(|_| format!("attachments/{}", uuid::Uuid::new_v4()))
+            } else {
+                format!("attachments/{}", uuid::Uuid::new_v4())
+            };
+            bucket
+                .raw()
+                .put(
+                    &new_key,
+                    Body::full(res.bytes.clone()),
+                    PutOptions::content_type(res.media_type.clone()),
+                )
+                .await
+                .map_err(|err| Error::Database(format!("put sanitized {}: {err:?}", found.id)))?;
+            if new_key != final_key {
+                replaced_key = Some(final_key);
+            }
+            final_key = new_key;
+            final_media_type = res.media_type;
+            final_size = res.bytes.len() as u64;
+            final_hash = res.sha256;
+            working = res.bytes;
+            sanitized = true;
+            if let Some(w) = res.metadata.width {
+                width = Some(u64::from(w));
+            }
+            if let Some(h) = res.metadata.height {
+                height = Some(u64::from(h));
+            }
+            if res.metadata.blurhash.is_some() {
+                blurhash = res.metadata.blurhash;
+            }
+        }
+    }
+
+    if holder.derivatives.as_ref().is_some_and(|d| d.blurhash) && blurhash.is_none() {
+        let input = FileInput {
+            media_type: final_media_type.clone(),
+            bytes: working.clone(),
+            name: Some(found.name.clone()),
+        };
+        if let Some(meta) = proc
+            .inspect(&input, &InspectOptions { blurhash: true })
+            .await
+            .map_err(|err| Error::Database(format!("inspect file {}: {err}", found.id)))?
+        {
+            if let Some(w) = meta.width {
+                width = Some(u64::from(w));
+            }
+            if let Some(h) = meta.height {
+                height = Some(u64::from(h));
+            }
+            if meta.blurhash.is_some() {
+                blurhash = meta.blurhash;
+            }
+        }
+    }
+
+    let mut derivatives = BTreeMap::new();
+    if let Some(derivs) = &holder.derivatives {
+        let input = FileInput {
+            media_type: final_media_type.clone(),
+            bytes: working,
+            name: Some(found.name.clone()),
+        };
+        for thumb in &derivs.thumbnails {
+            let opts = PreviewOptions {
+                max_width: Some(thumb.max_width),
+                max_height: Some(thumb.max_height),
+                format: Some(thumb.format.clone()),
+            };
+            if let Some(prev) = proc
+                .preview(&input, &opts)
+                .await
+                .map_err(|err| Error::Database(format!("thumbnail {}: {err}", found.id)))?
+            {
+                let key = derivative_object_of(&final_key, &thumb.name, &thumb.format);
+                let size = prev.bytes.len() as u64;
+                bucket
+                    .raw()
+                    .put(
+                        &key,
+                        Body::full(prev.bytes),
+                        PutOptions::content_type(prev.media_type.clone()),
+                    )
+                    .await
+                    .map_err(|err| Error::Database(format!("put derivative {key}: {err:?}")))?;
+                derivatives.insert(
+                    thumb.name.clone(),
+                    AttachmentDerivative {
+                        key,
+                        width: u64::from(prev.width),
+                        height: u64::from(prev.height),
+                        media_type: prev.media_type,
+                        size,
+                    },
+                );
+            }
+        }
+    }
+
+    Ok(CompletionOutcome {
+        processing: false,
+        object_key: final_key,
+        replaced_object_key: replaced_key,
+        media_type: final_media_type,
+        size: final_size,
+        content_hash: final_hash,
+        sniffed_media_type: sniffed,
+        width,
+        height,
+        blurhash,
+        sanitized,
+        derivatives: (!derivatives.is_empty()).then_some(derivatives),
+    })
+}
+
+/// Resolves the bucket key to sign for a download, honoring `?variant=` (#933).
+pub(super) fn resolve_variant_key(
+    found: &Attachment,
+    variant: Option<&str>,
+) -> Result<(String, Option<String>), Error> {
+    let Some(name) = variant.filter(|v| !v.is_empty()) else {
+        return Ok((found.object_key.clone(), None));
+    };
+    if let Some(deriv) = found.derivatives.as_ref().and_then(|m| m.get(name)) {
+        return Ok((deriv.key.clone(), Some(name.to_owned())));
+    }
+    if name == "preview" {
+        if let Some(prev) = found.preview_object.as_deref().filter(|s| !s.is_empty()) {
+            return Ok((prev.to_owned(), Some(name.to_owned())));
+        }
+    }
+    Err(Error::NotFound(format!(
+        "file {} has no variant {name}",
+        found.id
+    )))
 }
 
 /// Reads an upload's bytes back from the bucket, hashing them as they
-/// stream.
+/// stream and capturing up to `capture_bytes` leading bytes.
 pub(super) async fn read_upload(
     bucket: &dyn Bucket,
     found: &Attachment,
+    capture_bytes: usize,
 ) -> Result<Uploaded, Error> {
     let mut reader = match bucket.get(&found.object_key).await {
         Ok(reader) => reader,
@@ -2087,6 +2797,7 @@ pub(super) async fn read_upload(
     };
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
     let mut size = 0u64;
+    let mut head = Vec::with_capacity(capture_bytes.min(SNIFF_HEADER_BYTES));
     while let Some(chunk) = reader
         .chunk()
         .await
@@ -2096,6 +2807,10 @@ pub(super) async fn read_upload(
         if size > found.size {
             break;
         }
+        if head.len() < capture_bytes {
+            let need = capture_bytes - head.len();
+            head.extend_from_slice(&chunk[..chunk.len().min(need)]);
+        }
         digest.update(&chunk);
     }
     let hash = digest
@@ -2104,36 +2819,34 @@ pub(super) async fn read_upload(
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    Ok(Uploaded { size, hash })
+    Ok(Uploaded { size, hash, head })
 }
 
-/// A URL that downloads a file's bytes until it expires (an hour unless
-/// set), and when it does.
-pub(super) async fn sign_download(
+/// A URL that downloads `object_key` until it expires (an hour unless set).
+pub(super) async fn sign_download_key(
     bucket: &dyn Bucket,
-    found: &Attachment,
+    file_id: &str,
+    object_key: &str,
     expires_in: Option<Duration>,
 ) -> Result<(String, String), Error> {
     let seconds = expires_in.map_or(DEFAULT_UPLOAD_SECONDS, |d| d.as_secs());
     let url = bucket
         .signed_url(
-            &found.object_key,
+            object_key,
             SignedUrlOptions::get(Duration::from_secs(seconds)),
         )
         .await
-        .map_err(|err| {
-            Error::Database(format!("sign the download of file {}: {err:?}", found.id))
-        })?;
+        .map_err(|err| Error::Database(format!("sign the download of file {file_id}: {err:?}")))?;
     Ok((
         url,
         rfc3339_millis(SystemTime::now() + Duration::from_secs(seconds)),
     ))
 }
 
-/// Deletes an object and its preview's, each gone already or not.
-pub(super) async fn delete_objects(bucket: &dyn Bucket, object_key: &str) -> Result<(), Error> {
-    for name in [object_key.to_owned(), preview_object_of(object_key)] {
-        match bucket.delete(&name).await {
+/// Deletes a list of object keys, each gone already or not.
+pub(super) async fn delete_object_keys(bucket: &dyn Bucket, keys: &[String]) -> Result<(), Error> {
+    for name in keys {
+        match bucket.delete(name).await {
             Ok(()) => {}
             Err(err) if err.is_not_found() => {}
             Err(err) => return Err(Error::Database(format!("delete {name}: {err:?}"))),

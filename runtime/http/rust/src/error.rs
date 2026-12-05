@@ -106,6 +106,21 @@ impl ApiError {
         Self::new(StatusCode::CONFLICT, "conflict", message)
     }
 
+    /// 403 `root_fenced`: write or serving-write lease refused because the root is fenced (#926).
+    pub fn root_fenced(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::FORBIDDEN, "root_fenced", message)
+    }
+
+    /// 409 `erasure_irreversible`: abort refused from `drained` onward (#926).
+    pub fn erasure_irreversible(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, "erasure_irreversible", message)
+    }
+
+    /// 409 `digest_mismatch`: approval digest does not match frozen manifest (#926).
+    pub fn digest_mismatch(message: impl Into<String>) -> Self {
+        Self::new(StatusCode::CONFLICT, "digest_mismatch", message)
+    }
+
     pub fn unprocessable_entity(message: impl Into<String>) -> Self {
         Self::new(
             StatusCode::UNPROCESSABLE_ENTITY,

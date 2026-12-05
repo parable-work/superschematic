@@ -2030,6 +2030,44 @@ superschematic conformance export-tla schemas/services --out spec/
 | --- | --- | --- |
 | `--out` | *(required)* | directory to write the generated `.tla` and `.cfg` files |
 
+## `erasure`
+
+Inspect compiled cross-store erasure graphs and drive `@erasureOperations`
+endpoints ([Cross-store erasure](/superschematic/guides/cross-store-erasure/)).
+
+### `erasure graph <db-service-dir>`
+
+Load a DB service schema and print the deterministic leaf-to-root `ErasureGraph`
+as JSON for each declared `@erasureRoot`.
+
+```
+superschematic erasure graph ./schemas/services/app-db
+```
+
+### `erasure submit|status|inventory|approve|abort|drain`
+
+Call the generated `@erasureOperations` HTTP routes for an erasure root.
+
+```
+superschematic erasure submit --url http://localhost:8080/api --root Workspace --root-id <uuid> [--request-id <uuid>]
+superschematic erasure status <request-id> --url http://localhost:8080/api --root Workspace
+superschematic erasure inventory <request-id> --url http://localhost:8080/api --root Workspace
+superschematic erasure approve <request-id> --url http://localhost:8080/api --root Workspace --digest <sha256>
+superschematic erasure drain <request-id> --url http://localhost:8080/api --root Workspace
+superschematic erasure abort <request-id> --url http://localhost:8080/api --root Workspace
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--url` | `$SUPERSCHEMATIC_ERASURE_URL` | Base API URL (e.g. `http://localhost:8080/api`) |
+| `--token` | `$SUPERSCHEMATIC_ERASURE_TOKEN` | Bearer token for `Authorization` header |
+| `--root` | required | Name of the `@erasureRoot` table (e.g. `Workspace`) |
+| `--root-id` | required on `submit` | Primary key UUID of the root row to erase |
+| `--request-id` | generated UUID on `submit` | Caller-supplied idempotency UUID |
+| `--mediating-actor` | optional on `submit` | Optional mediating actor UUID |
+| `--digest` | required on `approve` | Frozen SHA-256 `inventoryDigest` from `erasure inventory` |
+| `--json` | false | Print the raw JSON response |
+
 ## Extension commands
 
 An extension that implements `cli.CommandProvider` adds its commands to

@@ -394,12 +394,21 @@ export {
 } from './inbound.js';
 export { identityLapsed, partyPrincipal, partyTablesOf, type IdentityStanding, type PartyPrincipalOptions, type PartyRef } from './parties.js';
 export type * from './orm.js';
-export { RowFeatureError, attachmentBlock, previewObjectOf } from './rowfeatures.js';
+export { RowFeatureError, attachmentBlock, derivativeObjectOf, previewObjectOf } from './rowfeatures.js';
 export type * from './rowfeatures.js';
-// The file processor's wiring (D154, D159, #702): what attachments have
+// The file processor's wiring (D154, D159, #702, #933): what attachments have
 // pending, handed to the environment's files slots, the text and preview
-// recorded with processed.
-export { DEFAULT_PROCESS_LIMIT, DEFAULT_PROCESS_MAX_BYTES, processFiles, type FileProcessingOptions, type FileProcessingRun } from './file-processing.js';
+// recorded with processed, and async sanitization/derivatives via processAttachment.
+export {
+  DEFAULT_PROCESS_LIMIT,
+  DEFAULT_PROCESS_MAX_BYTES,
+  processAttachment,
+  processFiles,
+  type FileProcessingOptions,
+  type FileProcessingRun,
+  type ProcessAttachmentMessage,
+  type ProcessAttachmentOptions,
+} from './file-processing.js';
 export {
   FIELD_ENVELOPE_VERSION,
   FieldEncryptionError,

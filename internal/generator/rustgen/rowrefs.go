@@ -56,17 +56,42 @@ type rustRowReferences struct {
 	Comments map[string]rustCommentsSource      `json:"comments,omitempty"`
 }
 
+type rustAttachmentsSanitize struct {
+	StripExif        bool  `json:"stripExif,omitempty"`
+	CanonicalizeMp4  bool  `json:"canonicalizeMp4,omitempty"`
+	RejectSvgScripts bool  `json:"rejectSvgScripts,omitempty"`
+	MaxImagePixels   int64 `json:"maxImagePixels,omitempty"`
+}
+
+type rustAttachmentThumbnail struct {
+	Name      string `json:"name"`
+	MaxWidth  int    `json:"maxWidth"`
+	MaxHeight int    `json:"maxHeight"`
+	Format    string `json:"format"`
+}
+
+type rustAttachmentsDerivatives struct {
+	Queue      string                    `json:"queue,omitempty"`
+	QueueName  string                    `json:"queueName,omitempty"`
+	Blurhash   bool                      `json:"blurhash,omitempty"`
+	Thumbnails []rustAttachmentThumbnail `json:"thumbnails,omitempty"`
+}
+
 // rustAttachmentsHolder is orm::rowfeatures::AttachmentsHolder.
 type rustAttachmentsHolder struct {
-	Table        string   `json:"table"`
-	Row          string   `json:"row"`
-	UUID         bool     `json:"uuid,omitempty"`
-	MaxFileBytes int64    `json:"maxFileBytes"`
-	MaxRowBytes  int64    `json:"maxRowBytes"`
-	MaxFiles     int      `json:"maxFiles"`
-	MediaTypes   []string `json:"mediaTypes,omitempty"`
-	Released     string   `json:"released"`
-	TenantScoped bool     `json:"tenantScoped,omitempty"`
+	Table            string                      `json:"table"`
+	Row              string                      `json:"row"`
+	UUID             bool                        `json:"uuid,omitempty"`
+	MaxFileBytes     int64                       `json:"maxFileBytes"`
+	MaxRowBytes      int64                       `json:"maxRowBytes"`
+	MaxFiles         int                         `json:"maxFiles"`
+	MediaTypes       []string                    `json:"mediaTypes,omitempty"`
+	Released         string                      `json:"released"`
+	TenantScoped     bool                        `json:"tenantScoped,omitempty"`
+	MediaColumns     bool                        `json:"mediaColumns,omitempty"`
+	VerifyMagicBytes bool                        `json:"verifyMagicBytes,omitempty"`
+	Sanitize         *rustAttachmentsSanitize    `json:"sanitize,omitempty"`
+	Derivatives      *rustAttachmentsDerivatives `json:"derivatives,omitempty"`
 }
 
 // rustAttachments is orm::rowfeatures::AttachmentsDefinition.
@@ -192,17 +217,50 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, repository ma
 				return nil, nil, fmt.Errorf("rustgen: @attachments on %s: %s is no queue", td.Name, td.Attachments.Released)
 			}
 			tenantScoped := td.TenantScoped || (byType[subName] != nil && byType[subName].TenantScoped)
-			atts.Holders[td.Name] = rustAttachmentsHolder{
-				Table:        table,
-				Row:          row,
-				UUID:         uuidKey(td.Name),
-				MaxFileBytes: td.Attachments.FileBytes(),
-				MaxRowBytes:  td.Attachments.RowBytes(),
-				MaxFiles:     td.Attachments.Files(),
-				MediaTypes:   slices.Clone(td.Attachments.MediaTypes),
-				Released:     sqlutil.QuoteIdentifier(sqlutil.QueueTableName(queue)),
-				TenantScoped: tenantScoped,
+			holder := rustAttachmentsHolder{
+				Table:            table,
+				Row:              row,
+				UUID:             uuidKey(td.Name),
+				MaxFileBytes:     td.Attachments.FileBytes(),
+				MaxRowBytes:      td.Attachments.RowBytes(),
+				MaxFiles:         td.Attachments.Files(),
+				MediaTypes:       slices.Clone(td.Attachments.MediaTypes),
+				Released:         sqlutil.QuoteIdentifier(sqlutil.QueueTableName(queue)),
+				TenantScoped:     tenantScoped,
+				MediaColumns:     td.Attachments.HasMediaFeatures(),
+				VerifyMagicBytes: td.Attachments.VerifiesMagicBytes(),
 			}
+			if s := td.Attachments.Sanitize; s != nil {
+				holder.Sanitize = &rustAttachmentsSanitize{
+					StripExif:        s.StripExif,
+					CanonicalizeMp4:  s.CanonicalizeMp4,
+					RejectSvgScripts: s.RejectsSvgScripts(),
+					MaxImagePixels:   s.ImagePixels(),
+				}
+			}
+			if d := td.Attachments.Derivatives; d != nil {
+				deriv := &rustAttachmentsDerivatives{
+					Blurhash: d.Blurhash,
+				}
+				if d.Queue != "" {
+					pq := schema.Types[d.Queue]
+					if pq == nil || pq.Queue == nil {
+						return nil, nil, fmt.Errorf("rustgen: @attachments on %s: derivatives.queue %s is no queue", td.Name, d.Queue)
+					}
+					deriv.Queue = sqlutil.QuoteIdentifier(sqlutil.QueueTableName(pq))
+					deriv.QueueName = d.Queue
+				}
+				for _, thumb := range d.Thumbnails {
+					deriv.Thumbnails = append(deriv.Thumbnails, rustAttachmentThumbnail{
+						Name:      thumb.Name,
+						MaxWidth:  thumb.MaxWidth,
+						MaxHeight: thumb.MaxHeight,
+						Format:    thumb.Format,
+					})
+				}
+				holder.Derivatives = deriv
+			}
+			atts.Holders[td.Name] = holder
 		}
 	}
 	return refs, atts, nil

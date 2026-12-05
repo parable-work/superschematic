@@ -59,6 +59,15 @@ DROP TRIGGER IF EXISTS {{ quote $guard.TriggerName }} ON {{ $guard.QuotedTable }
 DROP FUNCTION IF EXISTS {{ quote $guard.FunctionName }}();
 {{- end }}
 {{- end }}
+{{- if .ErasureFenceHelper }}
+
+-- Drop the erasure fence triggers and fenced-root check helper (#926)
+{{- range $ef := .ErasureFenceTriggers }}
+DROP TRIGGER IF EXISTS {{ quote $ef.TriggerName }} ON {{ $ef.QuotedTable }};
+DROP FUNCTION IF EXISTS {{ quote $ef.FunctionName }}();
+{{- end }}
+DROP FUNCTION IF EXISTS {{ quote .ErasureFenceHelper.FunctionName }}(TEXT, UUID);
+{{- end }}
 {{- if or .SearchTriggers .SearchChildTriggers }}
 
 -- Drop the triggers and functions of the search index
@@ -106,6 +115,14 @@ DROP FUNCTION IF EXISTS {{ quote $clear.FunctionName }}();
 {{- range $check := .TeamMemberChecks }}
 DROP TRIGGER IF EXISTS {{ quote $check.TriggerName }} ON {{ $check.QuotedTable }};
 DROP FUNCTION IF EXISTS {{ quote $check.FunctionName }}();
+{{- end }}
+{{- end }}
+{{- if .AuditImmutabilities }}
+
+-- Drop the triggers and functions of append-only audit tables (#925)
+{{- range $imm := .AuditImmutabilities }}
+DROP TRIGGER IF EXISTS {{ quote $imm.TriggerName }} ON {{ $imm.QuotedTable }};
+DROP FUNCTION IF EXISTS {{ quote $imm.FunctionName }}();
 {{- end }}
 {{- end }}
 {{- if .Fences }}

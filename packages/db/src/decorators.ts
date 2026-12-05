@@ -596,6 +596,16 @@ export function query<TParams, TRow>(_options: QueryOptions<TParams, TRow>): Cla
   return noopClassDecorator;
 }
 
+/** Signed decision receipt configuration for @versionGraph releases (#925). */
+export interface VersionGraphReceiptsOptions {
+  /** Append-only table storing signed release decision receipts. */
+  readonly table: string;
+  /** When true, also emit signed receipts when a release is refused. */
+  readonly recordRefusals?: boolean;
+  /** Name of a Secret<string> field in @envVars holding the Ed25519 signing key. */
+  readonly signingKeyEnv?: string;
+}
+
 export interface VersionGraphOptions {
   /**
    * Prefixes the generated graph tables (snake_case) and types (PascalCase).
@@ -623,6 +633,11 @@ export interface VersionGraphOptions {
    * its `root` and `commit` fields take the pointer's.
    */
   readonly enqueueOnRelease?: SchemaClass;
+  /**
+   * Emits signed, offline-verifiable decision receipts for graph releases
+   * (#925, D138).
+   */
+  readonly receipts?: VersionGraphReceiptsOptions;
 }
 
 /**

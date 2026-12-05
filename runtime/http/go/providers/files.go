@@ -27,10 +27,11 @@ type ExtractedText struct {
 	Truncated bool `json:"truncated,omitempty"`
 }
 
-// PreviewOptions are how large a preview may be.
+// PreviewOptions are how large a preview may be and its optional format (#933).
 type PreviewOptions struct {
-	MaxWidth  int `json:"maxWidth,omitempty"`
-	MaxHeight int `json:"maxHeight,omitempty"`
+	MaxWidth  int    `json:"maxWidth,omitempty"`
+	MaxHeight int    `json:"maxHeight,omitempty"`
+	Format    string `json:"format,omitempty"`
 }
 
 // Preview is a preview: an image's bytes and what they are.
@@ -39,6 +40,36 @@ type Preview struct {
 	Bytes     []byte `json:"bytes"`
 	Width     int    `json:"width"`
 	Height    int    `json:"height"`
+}
+
+// MediaMetadata is metadata extracted from a media file without mutating bytes (#933).
+type MediaMetadata struct {
+	SniffedMediaType string `json:"sniffedMediaType"`
+	Width            int    `json:"width,omitempty"`
+	Height           int    `json:"height,omitempty"`
+	DurationMs       int64  `json:"durationMs,omitempty"`
+	Blurhash         string `json:"blurhash,omitempty"`
+}
+
+// SanitizeOptions configures MediaSanitizer.Sanitize (#933).
+type SanitizeOptions struct {
+	StripExif       bool  `json:"stripExif,omitempty"`
+	CanonicalizeMp4 bool  `json:"canonicalizeMp4,omitempty"`
+	MaxImagePixels  int64 `json:"maxImagePixels,omitempty"`
+}
+
+// SanitizeResult is the output of MediaSanitizer.Sanitize (#933).
+type SanitizeResult struct {
+	Bytes            []byte        `json:"bytes"`
+	MediaType        string        `json:"mediaType"`
+	SHA256           string        `json:"sha256"`
+	Metadata         MediaMetadata `json:"metadata"`
+	StrippedMetadata bool          `json:"strippedMetadata"`
+}
+
+// InspectOptions configures MediaInspector.Inspect (#933).
+type InspectOptions struct {
+	Blurhash bool `json:"blurhash,omitempty"`
 }
 
 // FileProcessor is a file processor.
@@ -51,6 +82,18 @@ type FileProcessor interface {
 	// Preview is the file's preview, or nil for a file it does not
 	// preview.
 	Preview(ctx context.Context, file FileInput, options PreviewOptions) (*Preview, error)
+}
+
+// MediaSanitizer is an optional interface a FileProcessor may implement to
+// verify magic bytes, cap pixel dimensions, and strip EXIF/metadata (#933).
+type MediaSanitizer interface {
+	Sanitize(ctx context.Context, file FileInput, options SanitizeOptions) (*SanitizeResult, error)
+}
+
+// MediaInspector is an optional interface a FileProcessor may implement to
+// extract dimensions, duration, and BlurHash without mutating bytes (#933).
+type MediaInspector interface {
+	Inspect(ctx context.Context, file FileInput, options InspectOptions) (*MediaMetadata, error)
 }
 
 // ReadsMediaType reports whether a processor that reads mediaTypes reads

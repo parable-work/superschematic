@@ -427,6 +427,20 @@ export const triageOperations = {
 {{- end }}
 } as const satisfies Partial<Record<OperationName, TriageOperation>>;
 {{- end }}
+{{- if .HasErasure }}
+
+/**
+ * Cross-store erasure operations (#926): operator routes bound to
+ * options.erasure (ErasureExecutor).
+ */
+export const erasureOperations = {
+{{- range .Endpoints }}
+{{- if .Erasure }}
+  {{ .Key }}: {{ .Erasure.Literal }},
+{{- end }}
+{{- end }}
+} as const satisfies Partial<Record<OperationName, ErasureOperationDescriptor>>;
+{{- end }}
 
 {{- if .HasBehaviorPermissions }}
 
@@ -522,6 +536,12 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
    * the triage operations run, as the request's caller.
    */
   inbound: TriageInbound;
+{{- end }}
+{{- if .HasErasure }}
+  /**
+   * The staged cross-store erasure executor (#926) serving @erasureOperations routes.
+   */
+  erasure: ErasureExecutor;
 {{- end }}
 {{- if .HasGraphs }}
   /**
@@ -916,6 +936,28 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
 {{- else }}
     (ctx, request) => triageOperation(options.inbound, triageOperations.{{ .Key }}, ctx, request),
 {{- end }}
+    {{ $runtime }},
+    {
+      bodyLimitBytes: bodyLimits.{{ .Key }},
+      rateLimitPerMinute: rateLimits.{{ .Key }},
+      timeoutSeconds: timeouts.{{ .Key }},
+    }
+  );
+{{- else if .Erasure }}
+  // {{ .Erasure.Op }} of {{ .Erasure.Root }}'s cross-store erasure pipeline (#926).
+  mountOperation(
+    router,
+    operationSpecs.{{ .Key }},
+    async (ctx) => {
+      const res = await dispatchErasureOperation(
+        options.erasure,
+        erasureOperations.{{ .Key }},
+        { request: ctx.path['request'] },
+        ctx.body as Record<string, unknown> | undefined,
+        ctx.auth?.principalId,
+      );
+      return res.data;
+    },
     {{ $runtime }},
     {
       bodyLimitBytes: bodyLimits.{{ .Key }},

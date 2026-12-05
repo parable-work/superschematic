@@ -68,7 +68,7 @@ func Expand(schema *ir.Schema) []string {
 	}
 	for _, name := range names {
 		td := schema.Types[name]
-		if td == nil || td.TenantGlobal {
+		if td == nil || td.TenantGlobal || td.Erasure != nil {
 			continue
 		}
 		switch {
@@ -277,7 +277,7 @@ func eligibleForDefaultScoped(td *ir.TypeDef, bases map[string]bool) bool {
 	if td.JsonField || td.IsTrait || bases[td.Name] || td.Projection != nil || td.Queue != nil {
 		return false
 	}
-	if td.Tenant != nil || td.TenantMembers != nil || td.TenantGlobal {
+	if td.Tenant != nil || td.TenantMembers != nil || td.TenantGlobal || td.Erasure != nil {
 		return false
 	}
 	if td.User != nil || td.UserRole != nil || td.Origin == ir.OriginIdentity {

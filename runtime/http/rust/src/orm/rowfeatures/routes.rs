@@ -127,6 +127,7 @@ pub struct RowFeatureRequest {
     pub key: String,
     pub file: Option<String>,
     pub limit: Option<i64>,
+    pub variant: Option<String>,
     pub body: Value,
 }
 
@@ -151,6 +152,13 @@ impl RowFeatureRequest {
     #[must_use]
     pub fn with_limit(mut self, limit: Option<i64>) -> Self {
         self.limit = limit;
+        self
+    }
+
+    /// The request carrying an optional `variant` query parameter (for `download`, #933).
+    #[must_use]
+    pub fn with_variant(mut self, variant: Option<String>) -> Self {
+        self.variant = variant.filter(|v| !v.is_empty());
         self
     }
 
@@ -238,7 +246,10 @@ enum Call {
     Attachments,
     BeginUpload(BeginFile),
     CompleteUpload(FileRef),
-    Download(FileRef),
+    Download {
+        file: FileRef,
+        variant: Option<String>,
+    },
     CaptionAttachment {
         file: FileRef,
         caption: Option<String>,
@@ -322,7 +333,10 @@ impl Call {
                 })
             }
             RowFeatureOp::CompleteUpload => Self::CompleteUpload(file()?),
-            RowFeatureOp::Download => Self::Download(file()?),
+            RowFeatureOp::Download => Self::Download {
+                file: file()?,
+                variant: request.variant.clone(),
+            },
             RowFeatureOp::CaptionAttachment => {
                 let CaptionBody { caption } = body(operation, &request.body)?;
                 Self::CaptionAttachment {
@@ -347,7 +361,7 @@ impl Call {
     fn file(&self) -> Option<&FileRef> {
         match self {
             Self::CompleteUpload(file)
-            | Self::Download(file)
+            | Self::Download { file, .. }
             | Self::CaptionAttachment { file, .. }
             | Self::RemoveAttachment(file) => Some(file),
             Self::FileAttachment(onto) => Some(&onto.file),
@@ -450,12 +464,12 @@ mod pg {
                 let bucket = bucket_of(operation, bucket)?;
                 answer(repositories.attachments()?.complete(&file, bucket).await?)
             }
-            Call::Download(file) => {
+            Call::Download { file, variant } => {
                 let bucket = bucket_of(operation, bucket)?;
                 answer(
                     repositories
                         .attachments()?
-                        .download(&file, bucket, None)
+                        .download_variant(&file, bucket, variant.as_deref(), None)
                         .await?,
                 )
             }
@@ -610,10 +624,15 @@ mod sqlite {
                 let attachments = repositories.attachments()?;
                 answer(wait(attachments.complete(&file, bucket))?)
             }
-            Call::Download(file) => {
+            Call::Download { file, variant } => {
                 let bucket = bucket_of(operation, bucket)?;
                 let attachments = repositories.attachments()?;
-                answer(wait(attachments.download(&file, bucket, None))?)
+                answer(wait(attachments.download_variant(
+                    &file,
+                    bucket,
+                    variant.as_deref(),
+                    None,
+                ))?)
             }
             Call::CaptionAttachment { file, caption } => answer(
                 repositories

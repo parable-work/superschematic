@@ -54,6 +54,8 @@ superscalar = { path = "../../../../third_party/superscalar/crates/core", defaul
 rrule = "0.14.0"
 # The crate's date-times, which the oracle's start is made in.
 chrono = { version = "0.4.45", default-features = false }
+# Offline Ed25519 signing/verification tests for Approvals decision receipts (#925).
+superschematic-audit = { path = "../audit" }
 
 [lints]
 workspace = true

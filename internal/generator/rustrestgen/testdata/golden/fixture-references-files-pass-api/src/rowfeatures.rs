@@ -108,7 +108,9 @@ pub(crate) async fn note_download(
     args: NoteDownloadArgs,
 ) -> Result<types::RowAttachmentDownload, ApiError> {
     let operation = RowFeatureOperation::new("Note", RowFeatureOp::Download);
-    let request = RowFeatureRequest::new(&args.id)?.with_file(args.file);
+    let request = RowFeatureRequest::new(&args.id)?
+        .with_file(args.file)
+        .with_variant(args.variant);
     row_features.serve(operation, principal, request).await
 }
 
@@ -233,7 +235,9 @@ pub(crate) async fn ticket_download(
     args: TicketDownloadArgs,
 ) -> Result<types::RowAttachmentDownload, ApiError> {
     let operation = RowFeatureOperation::new("Ticket", RowFeatureOp::Download);
-    let request = RowFeatureRequest::new(&args.id)?.with_file(args.file);
+    let request = RowFeatureRequest::new(&args.id)?
+        .with_file(args.file)
+        .with_variant(args.variant);
     row_features.serve(operation, principal, request).await
 }
 

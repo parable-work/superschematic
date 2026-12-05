@@ -174,6 +174,12 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 		t := f.SQLiteTrigger(qs)
 		m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: f.Origin, Refuses: t.Refuses})
 	}
+	// Cross-store erasure fence triggers on SQLite (#926).
+	for _, ef := range out.ErasureFenceTriggers {
+		for _, t := range ef.SQLiteTriggers(qs) {
+			m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: ef.Origin, Refuses: t.Refuses})
+		}
+	}
 	// An @audience table's insert and update triggers, which refuse an
 	// audience they do not know and resolve the row's, and a parent's
 	// cascade (D156, D182). The update's trigger resolves a table's rows
@@ -205,6 +211,11 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 	for _, c := range out.TeamMemberClears {
 		t := c.SQLiteTrigger(qs)
 		m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: c.Origin})
+	}
+	for _, imm := range out.AuditImmutabilities {
+		for _, t := range imm.SQLiteTriggers(qs) {
+			m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: imm.Origin, Refuses: t.Refuses})
+		}
 	}
 	// Search's row triggers (D155, D186): each @searchable table's after
 	// each write, which delete its index row with it, copy its audience and

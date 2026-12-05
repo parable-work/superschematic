@@ -62,7 +62,7 @@ func TestRowFeatureOperationsExpand(t *testing.T) {
 		{"attachments", "GET", "ticket/{id}/files", []string{"id:" + uuid}, "RowAttachment[]", "ticket_attachments", "", nil},
 		{"beginUpload", "POST", "ticket/{id}/files", []string{"id:" + uuid, "input:RowAttachmentBeginInput"}, "RowAttachmentBegun", "", "fixture-references-files", nil},
 		{"completeUpload", "POST", "ticket/{id}/files/{file}/complete", []string{"id:" + uuid, "file:string"}, "RowAttachment", "", "fixture-references-files", nil},
-		{"download", "GET", "ticket/{id}/files/{file}", []string{"id:" + uuid, "file:string"}, "RowAttachmentDownload", "", "fixture-references-files", nil},
+		{"download", "GET", "ticket/{id}/files/{file}", []string{"id:" + uuid, "file:string", "variant:string"}, "RowAttachmentDownload", "", "fixture-references-files", nil},
 		{"captionAttachment", "PATCH", "ticket/{id}/files/{file}/caption", []string{"id:" + uuid, "file:string", "input:RowAttachmentCaptionInput"}, "RowAttachment", "", "", nil},
 		{"fileAttachment", "POST", "ticket/{id}/files/{file}/file", []string{"id:" + uuid, "file:string", "input:RowAttachmentFileInput"}, "RowAttachment", "", "", nil},
 		{"removeAttachment", "DELETE", "ticket/{id}/files/{file}", []string{"id:" + uuid, "file:string"}, "boolean", "", "", nil},

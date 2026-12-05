@@ -90,7 +90,7 @@ interface RowFeatureOrm {
     complete(file: { table: string; id: string }, options: { bucket: Bucket | ContentBucket }): Promise<unknown>;
     list(row: RowRefShape): Promise<unknown>;
     get(file: { table: string; id: string }): Promise<FileShape>;
-    download(file: { table: string; id: string }, options: { bucket: Bucket | ContentBucket }): Promise<unknown>;
+    download(file: { table: string; id: string }, options: { bucket: Bucket | ContentBucket; variant?: string }): Promise<unknown>;
     caption(file: { table: string; id: string; caption: string | null }): Promise<unknown>;
     detach(file: { table: string; id: string }): Promise<void>;
     file(input: Record<string, unknown>): Promise<unknown>;
@@ -185,8 +185,10 @@ export async function rowFeatureOperation(
         return await attachments().begin({ ...body, to: row }, { bucket: files() });
       case 'completeUpload':
         return await attachments().complete(await file(), { bucket: files() });
-      case 'download':
-        return await attachments().download(await file(), { bucket: files() });
+      case 'download': {
+        const variant = typeof request.query?.variant === 'string' && request.query.variant !== '' ? request.query.variant : undefined;
+        return await attachments().download(await file(), { bucket: files(), ...(variant !== undefined ? { variant } : {}) });
+      }
       case 'captionAttachment':
         return await attachments().caption({ ...(await file()), caption: typeof body.caption === 'string' ? body.caption : null });
       case 'fileAttachment':
@@ -208,7 +210,8 @@ function problemOf(operation: RowFeatureOperation, error: unknown): unknown {
   const { name, code, message, details } = error as { name?: unknown; code?: unknown; message?: unknown; details?: unknown };
   if (name === 'NotFoundError') return notFound(typeof message === 'string' && message !== '' ? message : `${operation.type} not found`, { cause: error });
   if (name === 'RowFeatureError' && typeof code === 'string') {
-    return new HttpProblem(422, typeof message === 'string' ? message : code, {
+    const status = code === 'attachment_processing' ? 409 : 422;
+    return new HttpProblem(status, typeof message === 'string' ? message : code, {
       code,
       ...(details !== null && typeof details === 'object' && Object.keys(details).length > 0 ? { details } : {}),
       cause: error,

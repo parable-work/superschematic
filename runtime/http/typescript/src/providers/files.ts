@@ -23,10 +23,14 @@ export interface ExtractedText {
   readonly needsVision?: boolean;
 }
 
+/** Supported output formats for thumbnail / preview generation (#933). */
+export type PreviewFormat = 'webp' | 'jpeg' | 'png';
+
 /** How large a preview may be. */
 export interface PreviewOptions {
   readonly maxWidth?: number;
   readonly maxHeight?: number;
+  readonly format?: PreviewFormat;
 }
 
 /** A preview: an image's bytes and what they are. */
@@ -37,6 +41,36 @@ export interface Preview {
   readonly height: number;
 }
 
+/** Media metadata extracted from a file without mutating its bytes (#933). */
+export interface MediaMetadata {
+  readonly sniffedMediaType: string;
+  readonly width?: number;
+  readonly height?: number;
+  readonly durationMs?: number;
+  readonly blurhash?: string;
+}
+
+/** Options for FileProcessor.sanitize (#933). */
+export interface SanitizeOptions {
+  readonly stripExif?: boolean;
+  readonly canonicalizeMp4?: boolean;
+  readonly maxImagePixels?: number;
+}
+
+/** Result of FileProcessor.sanitize (#933). */
+export interface SanitizeResult {
+  readonly bytes: Uint8Array;
+  readonly mediaType: string;
+  readonly sha256: string;
+  readonly metadata: MediaMetadata;
+  readonly strippedMetadata: boolean;
+}
+
+/** Options for FileProcessor.inspect (#933). */
+export interface InspectOptions {
+  readonly blurhash?: boolean;
+}
+
 /** A file processor. */
 export interface FileProcessor {
   /** The media types it reads, each a type or a family ("image/*"). */
@@ -45,6 +79,10 @@ export interface FileProcessor {
   extractText(file: FileInput): Promise<ExtractedText | null>;
   /** The file's preview, or null for a file it does not preview. */
   preview(file: FileInput, options?: PreviewOptions): Promise<Preview | null>;
+  /** Optional: verify magic bytes, cap pixel dimensions, and strip EXIF/metadata (#933). */
+  sanitize?(file: FileInput, options?: SanitizeOptions): Promise<SanitizeResult | null>;
+  /** Optional: extract dimensions, duration, and BlurHash without mutating bytes (#933). */
+  inspect?(file: FileInput, options?: InspectOptions): Promise<MediaMetadata | null>;
 }
 
 /** Whether a processor that reads mediaTypes reads a file of mediaType. */

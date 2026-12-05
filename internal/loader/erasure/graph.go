@@ -1,0 +1,350 @@
+package erasure
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"sort"
+
+	"github.com/parable-work/superschematic/internal/generator/codegen"
+	ir "github.com/parable-work/superschematic/ir"
+)
+
+// BuildGraphs derives and attaches the deterministic leaf-to-root ErasureGraph
+// for every @erasureRoot table in schema. It returns an error if any reachable
+// table requiring retention (TypeDef.RequiresRetention) is not listed in the
+// root's retentionExempt.
+func BuildGraphs(schema *ir.Schema) error {
+	if schema == nil || schema.Kind != ir.SchemaKindDB {
+		return nil
+	}
+	for _, root := range schema.ErasureRoots() {
+		graph, err := BuildGraph(schema, root)
+		if err != nil {
+			return err
+		}
+		root.ErasureRoot.Graph = graph
+	}
+	return nil
+}
+
+// BuildGraph computes the deterministic leaf-to-root ErasureGraph for root in
+// schema without mutating root.
+func BuildGraph(schema *ir.Schema, root *ir.TypeDef) (*ir.ErasureGraph, error) {
+	if schema == nil || root == nil || root.ErasureRoot == nil {
+		return nil, nil
+	}
+	bases := codegen.BaseTypeNames(schema)
+	names := slices.Sorted(maps.Keys(schema.Types))
+
+	// Collect all DB tables eligible to participate in an erasure graph.
+	tables := make(map[string]*ir.TypeDef, len(names))
+	var references []string
+	for _, name := range names {
+		td := schema.Types[name]
+		if !isErasableTable(td, bases) {
+			continue
+		}
+		if td.RowTable != nil && td.RowTable.Feature == ir.OriginReferences {
+			references = append(references, td.Name)
+		}
+		if td.SearchIndex {
+			// SearchIndex is cleared via Searchable nodes (store kind "search"),
+			// not as an ordinary table row-path node.
+			continue
+		}
+		tables[td.Name] = td
+	}
+	sort.Strings(references)
+
+	type reachedInfo struct {
+		node *ir.ErasureNode
+		td   *ir.TypeDef
+	}
+	reached := map[string]*reachedInfo{
+		root.Name: {
+			td: root,
+			node: &ir.ErasureNode{
+				Table:      root.Name,
+				Reason:     ir.ErasureViaRoot,
+				Versioned:  root.Versioned,
+				Searchable: root.Searchable != nil,
+			},
+		},
+	}
+
+	isTenantRoot := root.Tenant != nil
+	queue := []string{root.Name}
+
+	for len(queue) > 0 {
+		parentName := queue[0]
+		queue = queue[1:]
+		parent := reached[parentName]
+		if parent.node.Retain {
+			// The graph never reaches further tables through a retained table.
+			continue
+		}
+
+		for _, name := range names {
+			td := tables[name]
+			if td == nil || reached[name] != nil {
+				continue
+			}
+			reason, path, ok := reachFromParent(td, parentName, parent.node.Path, root.Name, isTenantRoot, schema)
+			if !ok {
+				continue
+			}
+			node := &ir.ErasureNode{
+				Table:      td.Name,
+				Reason:     reason,
+				Path:       path,
+				Versioned:  td.Versioned,
+				Searchable: td.Searchable != nil,
+				Objects:    td.RowTable != nil && td.RowTable.Feature == ir.OriginAttachments,
+			}
+			if ex, exempt := root.ErasureRoot.Exemption(td.Name); exempt {
+				node.Retain = true
+				node.Anonymize = slices.Clone(ex.Anonymize)
+			} else if td.RequiresRetention() {
+				return nil, fmt.Errorf("%s: @erasureRoot reaches retention-bound table %s; list %s in retentionExempt (with optional anonymize fields) so erasure retains instead of purging its rows (#926)", root.Name, td.Name, td.Name)
+			}
+			reached[td.Name] = &reachedInfo{td: td, node: node}
+			queue = append(queue, td.Name)
+		}
+	}
+
+	// Build leaf-to-root dependency graph over all reached tables.
+	// Edge child -> parent means child MUST be deleted/anonymized BEFORE parent.
+	reachedNames := slices.Sorted(maps.Keys(reached))
+	deps := make(map[string]map[string]bool, len(reachedNames)) // parent -> set of children that depend on parent
+	rdeps := make(map[string]map[string]bool, len(reachedNames))
+	inDegree := make(map[string]int, len(reachedNames))
+	for _, name := range reachedNames {
+		deps[name] = map[string]bool{}
+		rdeps[name] = map[string]bool{}
+	}
+
+	addEdge := func(child, parent string) {
+		if child == parent || reached[child] == nil || reached[parent] == nil {
+			return
+		}
+		if !rdeps[child][parent] {
+			rdeps[child][parent] = true
+			deps[parent][child] = true
+			inDegree[parent]++
+		}
+	}
+
+	for _, name := range reachedNames {
+		info := reached[name]
+		td := info.td
+		if name == root.Name {
+			continue
+		}
+		// Direct path parent always comes after child.
+		if len(info.node.Path) > 0 {
+			addEdge(name, info.node.Path[0].Table)
+		}
+		// Tenant-scoped tables hold tenant_id REFERENCES tenant(id).
+		if isTenantRoot && td.TenantScoped {
+			addEdge(name, root.Name)
+		}
+		// Any to-one FK into another reached table must be deleted before its target.
+		for _, fd := range td.Fields {
+			if fd == nil || fd.Relation == nil || fd.TypeRef.IsArray {
+				continue
+			}
+			if target := fd.Relation.Type; target != name && reached[target] != nil {
+				addEdge(name, target)
+			}
+		}
+		// VersionGraph members & generated tables must precede the graph root.
+		if td.GraphMember != nil && reached[td.GraphMember.Graph] != nil {
+			addEdge(name, td.GraphMember.Graph)
+		}
+	}
+
+	// Kahn's algorithm with deterministic lexicographical tie-breaking, keeping
+	// the root node strictly last.
+	emitted := make(map[string]bool, len(reachedNames))
+	ordered := make([]*ir.ErasureNode, 0, len(reachedNames))
+
+	pickReady := func() (string, bool) {
+		for _, name := range reachedNames {
+			if name == root.Name || emitted[name] {
+				continue
+			}
+			if inDegree[name] == 0 {
+				return name, true
+			}
+		}
+		return "", false
+	}
+
+	emit := func(name string) {
+		emitted[name] = true
+		ordered = append(ordered, reached[name].node)
+		for parent := range rdeps[name] {
+			if !emitted[parent] {
+				inDegree[parent]--
+			}
+		}
+	}
+
+	nonRootCount := len(reachedNames) - 1
+	for len(ordered) < nonRootCount {
+		if next, ok := pickReady(); ok {
+			emit(next)
+			continue
+		}
+		// Cycle among remaining non-root tables: pick deterministically,
+		// preferring a table with an optional FK into another remaining table
+		// so we can detach it before deletion.
+		chosen := ""
+		for _, name := range reachedNames {
+			if name == root.Name || emitted[name] {
+				continue
+			}
+			if hasOptionalRelationToRemaining(reached[name].td, emitted, reachedNames, root.Name) {
+				chosen = name
+				break
+			}
+			if chosen == "" {
+				chosen = name
+			}
+		}
+		if chosen == "" {
+			break
+		}
+		td := reached[chosen].td
+		var detach []string
+		for _, fd := range td.Fields {
+			if fd == nil || fd.Relation == nil || fd.TypeRef.IsArray || fd.Required {
+				continue
+			}
+			target := fd.Relation.Type
+			if target != chosen && reached[target] != nil && !emitted[target] {
+				detach = append(detach, fd.Name)
+			}
+		}
+		sort.Strings(detach)
+		reached[chosen].node.Detach = detach
+		emit(chosen)
+	}
+	// Root is always last.
+	ordered = append(ordered, reached[root.Name].node)
+
+	return &ir.ErasureGraph{
+		Root:       root.Name,
+		Tenant:     isTenantRoot,
+		Nodes:      ordered,
+		References: references,
+	}, nil
+}
+
+func isErasableTable(td *ir.TypeDef, bases map[string]bool) bool {
+	if td == nil {
+		return false
+	}
+	if td.Role != ir.RoleDBTable && td.Queue == nil {
+		return false
+	}
+	if td.JsonField || td.IsTrait || td.Projection != nil || bases[td.Name] {
+		return false
+	}
+	if td.Erasure != nil {
+		return false
+	}
+	return true
+}
+
+func reachFromParent(td *ir.TypeDef, parentName string, parentPath []ir.ErasureHop, rootName string, isTenantRoot bool, schema *ir.Schema) (string, []ir.ErasureHop, bool) {
+	// 1. Direct @tenantScoped table when the root is the @tenant table.
+	if isTenantRoot && parentName == rootName && td.TenantScoped {
+		return reasonFor(td, ir.ErasureViaTenant), []ir.ErasureHop{{Tenant: true, Table: rootName}}, true
+	}
+
+	// 2. Direct to-one FK to parentName.
+	for _, fd := range td.Fields {
+		if fd == nil || fd.Relation == nil || fd.TypeRef.IsArray {
+			continue
+		}
+		if fd.Relation.Type == parentName {
+			path := make([]ir.ErasureHop, 0, len(parentPath)+1)
+			path = append(path, ir.ErasureHop{Field: fd.Name, Table: parentName})
+			path = append(path, parentPath...)
+			return reasonFor(td, ir.ErasureViaRelation), path, true
+		}
+	}
+
+	// 3. @attachments / @references sub-tables (fallback if row field is not a relation).
+	if td.RowTable != nil && td.RowTable.Row == parentName {
+		path := make([]ir.ErasureHop, 0, len(parentPath)+1)
+		path = append(path, ir.ErasureHop{Field: td.RowTable.RowField, Table: parentName})
+		path = append(path, parentPath...)
+		return reasonFor(td, ir.ErasureViaRelation), path, true
+	}
+
+	// 4. @graphMember whose graph root is parentName.
+	if td.GraphMember != nil && td.GraphMember.Graph == parentName {
+		path := make([]ir.ErasureHop, 0, len(parentPath)+1)
+		path = append(path, ir.ErasureHop{Field: "root", Table: parentName})
+		path = append(path, parentPath...)
+		return ir.ErasureViaVersionGraph, path, true
+	}
+
+	// 5. Behavior sub-tables and behavior queues owned by parentName.
+	if td.BehaviorTable != nil && td.BehaviorTable.Row == parentName {
+		path := make([]ir.ErasureHop, 0, len(parentPath)+1)
+		path = append(path, ir.ErasureHop{Field: "row", Table: parentName})
+		path = append(path, parentPath...)
+		return ir.ErasureViaRelation, path, true
+	}
+	if td.BehaviorQueue != nil && td.BehaviorQueue.Row == parentName {
+		path := make([]ir.ErasureHop, 0, len(parentPath)+1)
+		path = append(path, ir.ErasureHop{Field: "row", Table: parentName})
+		path = append(path, parentPath...)
+		return ir.ErasureViaQueue, path, true
+	}
+
+	// 6. Queue explicitly targeted by @enqueueOnChange on parentName (only if
+	// the queue has a relation or is otherwise linked; queues without a linking
+	// column are only reached if they carry a tenant column or FK above).
+	_ = schema
+	return "", nil, false
+}
+
+func reasonFor(td *ir.TypeDef, fallback string) string {
+	switch {
+	case td.RowTable != nil && td.RowTable.Feature == ir.OriginAttachments:
+		return ir.ErasureViaAttachments
+	case td.RowTable != nil && td.RowTable.Feature == ir.OriginReferences:
+		return ir.ErasureViaReferences
+	case td.Origin == ir.OriginVersionGraph || td.GraphMember != nil:
+		return ir.ErasureViaVersionGraph
+	case td.Queue != nil:
+		return ir.ErasureViaQueue
+	default:
+		return fallback
+	}
+}
+
+func hasOptionalRelationToRemaining(td *ir.TypeDef, emitted map[string]bool, reachedNames []string, rootName string) bool {
+	if td == nil {
+		return false
+	}
+	inReached := make(map[string]bool, len(reachedNames))
+	for _, n := range reachedNames {
+		inReached[n] = true
+	}
+	for _, fd := range td.Fields {
+		if fd == nil || fd.Relation == nil || fd.TypeRef.IsArray || fd.Required {
+			continue
+		}
+		target := fd.Relation.Type
+		if target != td.Name && target != rootName && inReached[target] && !emitted[target] {
+			return true
+		}
+	}
+	return false
+}

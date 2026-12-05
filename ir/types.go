@@ -292,11 +292,24 @@ type TypeDef struct {
 	// other type. See [AudienceDef].
 	Audience *AudienceDef `json:"audience,omitempty" yaml:"audience,omitempty"`
 
+	// Classification is the @classification declaration of a DB table (#924):
+	// an ordered confidentiality policy level attached to each row for agent
+	// information-flow control. Nil for every other type. See [ClassificationDef].
+	Classification *ClassificationDef `json:"classification,omitempty" yaml:"classification,omitempty"`
+
 	// AccessGrants marks the DB class that is the table of grants (D156),
 	// and AccessLog the one that is the access log; the loader fills
 	// their fields. Nil for every other type.
 	AccessGrants *AccessGrantsDef `json:"accessGrants,omitempty" yaml:"accessGrants,omitempty"`
 	AccessLog    *AccessLogDef    `json:"accessLog,omitempty" yaml:"accessLog,omitempty"`
+
+	// AuditChain marks a DB table as a tamper-evident, append-only hash-chained
+	// audit log (#925). Nil for every other type.
+	AuditChain *AuditChainDef `json:"auditChain,omitempty" yaml:"auditChain,omitempty"`
+
+	// DecisionReceipt marks an append-only decision receipt table expanded for
+	// Approvals or @versionGraph releases (#925). Set by the loader.
+	DecisionReceipt *DecisionReceiptDef `json:"decisionReceipt,omitempty" yaml:"decisionReceipt,omitempty" jsonschema:"-"`
 
 	// Team marks the DB table whose rows are teams an audience may name
 	// (#735), and TeamMembers the class that is their membership, whose
@@ -311,6 +324,17 @@ type TypeDef struct {
 	TenantMembers *TenantMembersDef `json:"tenantMembers,omitempty" yaml:"tenantMembers,omitempty"`
 	TenantScoped  bool              `json:"tenantScoped,omitempty" yaml:"tenantScoped,omitempty"`
 	TenantGlobal  bool              `json:"tenantGlobal,omitempty" yaml:"tenantGlobal,omitempty"`
+
+	// ErasureRoot is the @erasureRoot declaration of a DB table (#926):
+	// the table's rows are roots an erasure request deletes with every
+	// row, object, search entry and memory-store key they reach. Nil for
+	// every other type. See [ErasureRootDef].
+	ErasureRoot *ErasureRootDef `json:"erasureRoot,omitempty" yaml:"erasureRoot,omitempty"`
+
+	// Erasure marks a DB class that is one of the erasure pipeline's
+	// tables (#926), whose fields the loader fills. Nil for every other
+	// type. See [ErasureDef].
+	Erasure *ErasureDef `json:"erasure,omitempty" yaml:"erasure,omitempty"`
 
 	// RowReferences is the @references declaration of a DB table (D154):
 	// the rows each row points at, in a sub-table the loader adds. Nil for
@@ -833,6 +857,12 @@ type FieldDef struct {
 	// Nil for every authored operation. The data forms have no key for it.
 	// See [AccessGrantsOperation].
 	AccessGrantsOperation *AccessGrantsOperation `json:"accessGrantsOperation,omitempty" yaml:"accessGrantsOperation,omitempty" jsonschema:"-"`
+
+	// ErasureOperation marks an operation the loader added for an
+	// @erasureOperations set (#926): a server routes it to the runtime's
+	// erasure engine. Nil for every authored operation. The data forms
+	// have no key for it. See [ErasureOperation].
+	ErasureOperation *ErasureOperation `json:"erasureOperation,omitempty" yaml:"erasureOperation,omitempty" jsonschema:"-"`
 
 	// TableOperation is @tableOperation (D106): the operation reads or
 	// writes one table through its @source views, with a handler the build

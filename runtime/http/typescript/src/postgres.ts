@@ -357,18 +357,26 @@ export { AUDIENCE_RESOLVE_BATCH, resolveAudience, type AudienceResolving, type R
 export {
   RowFeatureError,
   attachmentBlock,
+  derivativeObjectOf,
   previewObjectOf,
   type Attachment,
   type AttachmentBlock,
+  type AttachmentDerivative,
+  type AttachmentState,
+  type AttachmentThumbnailDefinition,
   type Attachments,
   type AttachmentsBucket,
   type AttachmentsDefinition,
+  type AttachmentsDerivativesDefinition,
   type AttachmentsHolderDefinition,
   type AttachmentsMembers,
+  type AttachmentsSanitizeDefinition,
   type Backlink,
   type Backlinks,
   type CommentsSourceDefinition,
+  type CompleteUploadOptions,
   type FileRef,
+  type FinishProcessingInput,
   type ProcessingState,
   type Reference,
   type ReferenceTargetDefinition,
@@ -380,10 +388,19 @@ export {
   type RowTableDefinition,
   type Upload,
 } from './rowfeatures.js';
-// The file processor's wiring (D154, D159, #702): what attachments have
+// The file processor's wiring (D154, D159, #702, #933): what attachments have
 // pending, handed to the environment's files slots, the text and preview
-// recorded with processed.
-export { DEFAULT_PROCESS_LIMIT, DEFAULT_PROCESS_MAX_BYTES, processFiles, type FileProcessingOptions, type FileProcessingRun } from './file-processing.js';
+// recorded with processed, and async sanitization/derivatives via processAttachment.
+export {
+  DEFAULT_PROCESS_LIMIT,
+  DEFAULT_PROCESS_MAX_BYTES,
+  processAttachment,
+  processFiles,
+  type FileProcessingOptions,
+  type FileProcessingRun,
+  type ProcessAttachmentMessage,
+  type ProcessAttachmentOptions,
+} from './file-processing.js';
 // Grants and the access log (D156): the authenticator of a grant's token,
 // the making, revoking and reading of grants, and the log's writer.
 export {
@@ -819,6 +836,9 @@ export type {
   PageSortOf,
   PointFilter,
   ReadOptions,
+  AuditChainDefinition,
+  AuditChainRepository,
+  AuditExportOptions,
   ReadRepository,
   ReferenceDefinition,
   ReferencedByFilter,

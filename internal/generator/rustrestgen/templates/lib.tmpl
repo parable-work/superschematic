@@ -22,6 +22,9 @@ pub mod accessgrants;
 {{ if .HasTriageOperations -}}
 pub mod triage;
 {{ end -}}
+{{ if .HasErasureOperations -}}
+pub mod erasure;
+{{ end -}}
 {{ if .HasFileProcessing -}}
 pub mod files;
 {{ end -}}

@@ -48,6 +48,7 @@ export type {
   TableField,
   VersionedOptions,
   VersionGraphOptions,
+  VersionGraphReceiptsOptions,
 } from "./decorators";
 export type {
   Approvals,
@@ -57,6 +58,7 @@ export type {
   ApprovalsGateOn,
   ApprovalsOn,
   ApprovalsProof,
+  ApprovalsReceiptsOn,
   ApprovalsRequirementGateOn,
   ApprovalsRequirementsFromOn,
   ApprovalsRowsGateOn,
@@ -167,10 +169,12 @@ export type { Mergeable } from "./mergeable";
 export { seedRoles } from "./user";
 export { seedRows } from "./seed";
 export type { SeedRow, SeedRowsOptions, SeedValue } from "./seed";
-export { accessGrants, accessLog, audience, calendarSource, team, teamMembers } from "./access";
-export type { AgentAccessValue, AudienceOptions, AudienceValue, CalendarSourceOptions } from "./access";
+export { accessGrants, accessLog, audience, auditChain, calendarSource, classification, classificationPolicy, team, teamMembers } from "./access";
+export type { AccessLogOptions, AgentAccessValue, AudienceOptions, AudienceValue, AuditChainOptions, CalendarSourceOptions, ClassificationOptions, ClassificationPolicyOptions, IfcMode } from "./access";
 export { tenant, tenantGlobal, tenantMembers, tenantScoped } from "./tenancy";
 export type { TenantOptions } from "./tenancy";
+export { erasure, erasureRoot } from "./erasure";
+export type { ErasureApproval, ErasurePart, ErasureRetentionEntry, ErasureRootOptions } from "./erasure";
 export { attachments, references } from "./rowrefs";
 export { channelIdentities, event, notifier } from "./notifications";
 export type { EventOptions, EventRaise, NotifierPart, Urgency } from "./notifications";
@@ -178,7 +182,14 @@ export { agents } from "./agents";
 export type { AgentsPart } from "./agents";
 export { conversations, party, runRequests } from "./parties";
 export type { ConversationsPart, PartyOptions } from "./parties";
-export type { AttachmentsOptions, ReferencesOptions } from "./rowrefs";
+export type {
+  AttachmentThumbnailFormat,
+  AttachmentThumbnailOptions,
+  AttachmentsDerivativesOptions,
+  AttachmentsOptions,
+  AttachmentsSanitizeOptions,
+  ReferencesOptions,
+} from "./rowrefs";
 export { searchable } from "./search";
 export type { SearchableOptions } from "./search";
 export { computed, declaresBehavior, fromCreate, perReader, subTable, valueField, volatile } from "./behaviorclass";

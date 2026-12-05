@@ -233,10 +233,11 @@ export function mcp(_config: MCPConfig | OperationSetMCPConfig): ClassDecorator 
 }
 
 /**
- * The class a policy row may name an operation by (D158): it reads, writes
- * the app's rows, messages a party, or moves money.
+ * The class a policy row may name an operation by (D158, #924): it reads,
+ * writes the app's rows, messages a party, moves money, or crosses an
+ * external egress trust boundary.
  */
-export type AutonomyClass = "read" | "internalWrite" | "messageParty" | "moneyMovement";
+export type AutonomyClass = "read" | "internalWrite" | "messageParty" | "moneyMovement" | "externalEgress";
 
 /** The autonomy an agent has over an operation (D158). */
 export type AutonomyMode = "auto" | "tell" | "ask";
@@ -988,6 +989,22 @@ export type AccessGrantsOperationsOptions = {
  * ```
  */
 export function accessGrantsOperations(_options?: AccessGrantsOperationsOptions): ClassDecorator {
+  return noopClassDecorator;
+}
+
+/**
+ * Serves the operator and owner routes of an @erasureRoot table (#926), on a
+ * class with no members: submit, status, inventory, approve, abort, and drain
+ * under /api/erasure/<root_snake>. The class's @requirePermission, service
+ * clause, rate limit, and timeout apply to every route.
+ *
+ * ```ts
+ * @erasureOperations(Workspace)
+ * @requirePermission(["erasure.admin"])
+ * export abstract class WorkspaceErasure {}
+ * ```
+ */
+export function erasureOperations(_root: abstract new (...args: never[]) => unknown): ClassDecorator {
   return noopClassDecorator;
 }
 

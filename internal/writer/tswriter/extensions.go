@@ -199,6 +199,11 @@ func (e *emitter) declaresAny(name string) bool {
 			return true
 		}
 	}
+	for _, policy := range e.doc.ClassificationPolicies {
+		if policy != nil && (policy.ClassName == name || (policy.ClassName == "" && policy.Name == name)) {
+			return true
+		}
+	}
 	for _, decl := range e.doc.MemoryStoreDeclarations {
 		if decl != nil && decl.Name == name {
 			return true

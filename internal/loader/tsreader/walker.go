@@ -545,6 +545,40 @@ func (w *walker) versionGraphScalars(d decoratorRef, out *ir.VersionGraphConfig,
 			out.SnapshotEvery = &n
 		case "enqueueOnCommit", "enqueueOnRelease":
 			return errorAtNode(d.node, "@versionGraph %s names a @queue class in the config's object literal", key)
+		case "receipts":
+			obj, ok := value.(map[string]any)
+			if !ok {
+				return errorAtNode(d.node, "@versionGraph receipts must be an object literal")
+			}
+			rc := &ir.DecisionReceiptsConfig{}
+			for rk, rv := range obj {
+				switch rk {
+				case "table":
+					s, ok := rv.(string)
+					if !ok || s == "" {
+						return errorAtNode(d.node, "@versionGraph receipts.table must be a non-empty string")
+					}
+					rc.Table = s
+				case "recordRefusals":
+					b, ok := rv.(bool)
+					if !ok {
+						return errorAtNode(d.node, "@versionGraph receipts.recordRefusals must be a boolean")
+					}
+					rc.RecordRefusals = b
+				case "signingKeyEnv":
+					s, ok := rv.(string)
+					if !ok || s == "" {
+						return errorAtNode(d.node, "@versionGraph receipts.signingKeyEnv must be a non-empty string")
+					}
+					rc.SigningKeyEnv = s
+				default:
+					return errorAtNode(d.node, "@versionGraph receipts has unknown key %q", rk)
+				}
+			}
+			if rc.Table == "" {
+				return errorAtNode(d.node, "@versionGraph receipts requires table")
+			}
+			out.Receipts = rc
 		default:
 			return errorAtNode(d.node, "@versionGraph config has unknown key %q", key)
 		}
@@ -790,6 +824,9 @@ func (w *walker) walkClass(node *astNode) {
 	if routes == nil {
 		routes = accessGrantsOperationsDecorator(decorators)
 	}
+	if routes == nil {
+		routes = erasureOperationsDecorator(decorators)
+	}
 	if classHasMethods(node) || routes != nil {
 		if !w.kindSpec().AllowsOperationSets {
 			if routes != nil {
@@ -929,7 +966,7 @@ func (w *walker) walkStructClass(node *astNode, name string, decorators []decora
 	// (D74), nor an @app class: @app's Apply recorded it in Schema.Apps
 	// (D78). Nor is an @channel or @key class of a MemoryStore schema,
 	// which their Apply recorded in Schema.MemoryStoreDeclarations (D75).
-	if findDecorator(decorators, "job") != nil || findDecorator(decorators, "worker") != nil || findDecorator(decorators, "behaviorWorker") != nil || findDecorator(decorators, "deriver") != nil || findDecorator(decorators, "app") != nil || hasMemoryStoreDecorator(decorators) {
+	if findDecorator(decorators, "job") != nil || findDecorator(decorators, "worker") != nil || findDecorator(decorators, "behaviorWorker") != nil || findDecorator(decorators, "deriver") != nil || findDecorator(decorators, "app") != nil || findDecorator(decorators, "classificationPolicy") != nil || hasMemoryStoreDecorator(decorators) {
 		return
 	}
 
@@ -1902,6 +1939,12 @@ func (w *walker) walkOperationSet(node *astNode, name string, decorators []decor
 	if set.IsAccessGrantsOperations() {
 		w.checkAccessGrantsOperationsClass(node, set, bases)
 		// No operations, as the data forms write it; the loader adds it.
+		set.Operations = []*ir.FieldDef{}
+		w.schema.OperationSets = append(w.schema.OperationSets, set)
+		return
+	}
+	if set.IsErasureOperations() {
+		w.checkErasureOperationsClass(node, set, bases)
 		set.Operations = []*ir.FieldDef{}
 		w.schema.OperationSets = append(w.schema.OperationSets, set)
 		return

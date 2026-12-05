@@ -41,6 +41,10 @@ const RowFeatureFileParam = "file"
 // backlinks are returned.
 const RowFeatureLimitParam = "limit"
 
+// RowFeatureVariantParam is the optional query parameter that selects a
+// derivative variant (such as thumb or preview) on GET .../files/{file} (#933).
+const RowFeatureVariantParam = "variant"
+
 // The operations a @rowFeatureOperations set serves, by the names its
 // operations and permissions options take.
 const (

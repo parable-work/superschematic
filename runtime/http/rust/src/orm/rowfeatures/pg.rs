@@ -8,11 +8,12 @@ use tokio_postgres::types::ToSql;
 
 use super::shared::{AttachmentsIn, BeginFile, FileOnto, ReferencesIn, RowHost, Sql};
 use super::{
-    Attachment, AttachmentBucketRef, Backlinks, Download, FileRef, PendingFile, Processed,
-    ProcessingKind, Reference, RowRef, Upload,
+    Attachment, AttachmentBucketRef, AttachmentsHolder, Backlinks, Download, FileRef,
+    FinishProcessingInput, PendingFile, Processed, ProcessingKind, Reference, RowRef, Upload,
 };
 use crate::orm::postgres::{cell_value, failure, CoreClient, Repositories};
 use crate::orm::{Column, Definition, Error, FindOptions, Values};
+use crate::providers::FileProcessor;
 use crate::queue::codec::{param_text, Text};
 
 /// The Postgres repositories as the members' host.
@@ -221,16 +222,38 @@ impl<'r, 'a, C: CoreClient> Attachments<'r, 'a, C> {
         self.0.begin(input, bucket.into(), expires_in).await
     }
 
-    /// Checks an upload's bytes against the size and SHA-256 its `begin`
-    /// declared, and makes the file ready; a file whose bytes differ is
-    /// removed, and its object with it once the released message's worker
-    /// runs.
+    /// Returns the `@attachments` holder policy for `table`, if declared (#933).
+    pub fn holder(&self, table: &str) -> Option<&AttachmentsHolder> {
+        self.0.holder_for(table)
+    }
+
+    /// Checks an upload's bytes against the size, SHA-256, magic bytes, and
+    /// pixel caps (#933), and makes the file ready or stages it as `processing`.
     pub async fn complete<'b>(
         &self,
         file: &FileRef,
         bucket: impl Into<AttachmentBucketRef<'b>>,
     ) -> Result<Attachment, Error> {
-        self.0.complete(file, bucket.into().raw()).await
+        self.0.complete(file, bucket.into(), None).await
+    }
+
+    /// Completes an upload with an optional [`FileProcessor`] for inline
+    /// sanitization and derivative generation (#933).
+    pub async fn complete_with_processor<'b>(
+        &self,
+        file: &FileRef,
+        bucket: impl Into<AttachmentBucketRef<'b>>,
+        processor: Option<&dyn FileProcessor>,
+    ) -> Result<Attachment, Error> {
+        self.0.complete(file, bucket.into(), processor).await
+    }
+
+    /// Transitions a `processing` attachment to `ready` or `failed` (#933).
+    pub async fn finish_processing(
+        &self,
+        input: &FinishProcessingInput,
+    ) -> Result<Attachment, Error> {
+        self.0.finish_processing(input).await
     }
 
     /// The ready files of `row`, oldest first.
@@ -252,7 +275,24 @@ impl<'r, 'a, C: CoreClient> Attachments<'r, 'a, C> {
         bucket: impl Into<AttachmentBucketRef<'b>>,
         expires_in: Option<Duration>,
     ) -> Result<Download, Error> {
-        self.0.download(file, bucket.into().raw(), expires_in).await
+        self.0
+            .download_variant(file, bucket.into().raw(), None, expires_in)
+            .await
+    }
+
+    /// Signs a download URL for either the original file or a named
+    /// derivative variant (`?variant=thumb|preview`, #933). Refuses
+    /// `processing` attachments with HTTP 409 `attachment_processing`.
+    pub async fn download_variant<'b>(
+        &self,
+        file: &FileRef,
+        bucket: impl Into<AttachmentBucketRef<'b>>,
+        variant: Option<&str>,
+        expires_in: Option<Duration>,
+    ) -> Result<Download, Error> {
+        self.0
+            .download_variant(file, bucket.into().raw(), variant, expires_in)
+            .await
     }
 
     /// Sets the file's caption, or clears it with `None`.

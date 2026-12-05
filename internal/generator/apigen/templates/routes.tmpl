@@ -80,6 +80,9 @@ import (
 {{- if .HasTriageEndpoints }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/inbound"
 {{- end }}
+{{- if .HasErasureEndpoints }}
+	runtimeerasure "{{ $.Naming.HTTPRuntimeGoModule }}/erasure"
+{{- end }}
 {{- if .RoutesNeedPaging }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/paging"
 {{- end }}
@@ -199,6 +202,12 @@ type Config struct {
 	// Inbound is the inbound path of {{ .Deps.Database }} (#746): the triage
 	// operations run through it as the request's caller.
 	Inbound *inbound.Inbound
+{{- end }}
+{{- if .HasErasureEndpoints }}
+
+	// Erasure is the staged cross-store erasure executor (#926) serving
+	// @erasureOperations routes.
+	Erasure *runtimeerasure.Executor
 {{- end }}
 
 	// Logger is the base logger for request-scoped logging
@@ -401,6 +410,11 @@ func (c *Config) Validate() error {
 {{- if .HasTriageEndpoints }}
 	if c.Inbound == nil {
 		return fmt.Errorf("Config.Inbound is required: the triage operations of {{ .SchemaName }} run through it (#746)")
+	}
+{{- end }}
+{{- if .HasErasureEndpoints }}
+	if c.Erasure == nil {
+		return fmt.Errorf("Config.Erasure is required: the erasure operations of {{ .SchemaName }} run through it (#926)")
 	}
 {{- end }}
 	if c.Logger == nil {
@@ -902,6 +916,7 @@ func conformanceRouteMiddleware(route, operation string, requiresAuth, hasRequir
 {{- else if .RowFeatureOperation }}create{{ .HandlerName }}(&{{ .RowFeatureRoutes }}{rowFeatureRoutes{db: cfg.DB{{ if .RowFeatureTakesBucket }}, bucket: cfg.Attachments{{ end }}}}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else if .AccessGrantsOperation }}create{{ .HandlerName }}(&accessGrantRoutes{db: cfg.DB}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else if .TriageOperation }}create{{ .HandlerName }}(&triageRoutes{inbound: cfg.Inbound}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
+{{- else if .ErasureOperation }}create{{ .HandlerName }}(&erasureRoutes{exec: cfg.Erasure}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else }}create{{ .HandlerName }}(cfg.Implementations.{{ toGoName .Namespace }}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- end }}
 {{- end }}
@@ -1149,6 +1164,11 @@ var {{ .VarName }} = {{ .Literal }}
 // It runs {{ .Operation }} of the inbound path's triage of {{ .Database }} (#746), through the
 // method of triage.go that serves it: no implementation method serves it.
 {{- end }}
+{{- with .ErasureOperation }}
+//
+// It runs {{ .Op }} of {{ .Root }}'s cross-store erasure pipeline (#926), through the
+// method of erasure.go that serves it: no implementation method serves it.
+{{- end }}
 {{- if or .BehaviorOperation .ServedTable }}
 func create{{ .HandlerName }}(db orm.DatabaseInterface{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- else if .GraphRoutes }}
@@ -1159,6 +1179,8 @@ func create{{ .HandlerName }}(impl *{{ .RowFeatureRoutes }}{{ if .Subscribable }
 func create{{ .HandlerName }}(impl *accessGrantRoutes{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- else if .TriageOperation }}
 func create{{ .HandlerName }}(impl *triageRoutes{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
+{{- else if .ErasureOperation }}
+func create{{ .HandlerName }}(impl *erasureRoutes{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- else }}
 func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- end }}
