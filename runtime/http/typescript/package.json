@@ -50,6 +50,10 @@
       "types": "./dist/identity/index.d.ts",
       "import": "./dist/identity/index.js"
     },
+    "./keysig": {
+      "types": "./dist/keysig.d.ts",
+      "import": "./dist/keysig.js"
+    },
     "./gcs": {
       "types": "./dist/gcs.d.ts",
       "import": "./dist/gcs.js"

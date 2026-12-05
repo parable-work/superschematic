@@ -215,6 +215,10 @@ name = "serviceauth_parity"
 required-features = ["server"]
 
 [[test]]
+name = "keysig_parity"
+required-features = ["server"]
+
+[[test]]
 name = "shutdown"
 required-features = ["server"]
 

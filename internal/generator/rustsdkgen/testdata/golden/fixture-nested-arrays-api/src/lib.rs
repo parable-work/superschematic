@@ -9,8 +9,9 @@ pub mod runtime;
 pub mod sdk;
 
 pub use client::{
-    ClientConfig, ClientIdentity, RefreshTokenCallback, RefreshTokenFuture, ServiceCredential, ServiceTokenFuture,
-    ServiceTokenSource, TokenProvider, TokenProviderFuture,
+    ClientConfig, ClientIdentity, RefreshTokenCallback, RefreshTokenFuture, RequestSigner,
+    RequestSignerFuture, ServiceCredential, ServiceTokenFuture, ServiceTokenSource,
+    SignRequestInput, TokenProvider, TokenProviderFuture,
 };
 pub use errors::{ApiProblem, ClientTooOld, SDKError};
 pub use runtime::{

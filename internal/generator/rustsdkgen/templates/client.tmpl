@@ -53,6 +53,22 @@ pub(crate) type RequestBodyShaper = Arc<dyn Fn(&mut Value) + Send + Sync>;
 pub type TokenProviderFuture = Pin<Box<dyn Future<Output = Result<Option<String>, SDKError>> + Send>>;
 pub type TokenProvider = Arc<dyn Fn() -> TokenProviderFuture + Send + Sync>;
 
+/// Outgoing request metadata passed to a [`RequestSigner`] callback (#929).
+#[derive(Clone, Debug)]
+pub struct SignRequestInput {
+    pub method: String,
+    pub url: String,
+    pub host: String,
+    pub path_and_query: String,
+    pub body: Vec<u8>,
+}
+
+pub type RequestSignerFuture =
+    Pin<Box<dyn Future<Output = Result<Vec<(String, String)>, SDKError>> + Send>>;
+/// Provider-neutral request signer returning headers to attach to every
+/// outgoing request (#929).
+pub type RequestSigner = Arc<dyn Fn(SignRequestInput) -> RequestSignerFuture + Send + Sync>;
+
 pub type RefreshTokenFuture = Pin<Box<dyn Future<Output = Result<String, SDKError>> + Send>>;
 pub type RefreshTokenCallback = Arc<dyn Fn() -> RefreshTokenFuture + Send + Sync>;
 
@@ -147,6 +163,9 @@ pub struct ClientConfig {
     pub auth_token_provider: Option<TokenProvider>,
     pub refresh_auth_token: Option<RefreshTokenCallback>,
     pub auth_header: Option<String>,
+    /// Optional provider-neutral request signer called on every outgoing
+    /// request with its method, full URL, host, path+query, and raw body (#929).
+    pub request_signer: Option<RequestSigner>,
     pub service_credential: Option<ServiceCredential>,
     /// The client this SDK runs in (D143): every call then sends
     /// `X-Client-Version: <name>/<version>`, and an API that lists the
@@ -197,6 +216,7 @@ pub struct HttpClient {
     follow_redirects: bool,
     base_url: Url,
     auth: Arc<AuthState>,
+    request_signer: Option<RequestSigner>,
     service: Option<Arc<ServiceState>>,
     request_interceptor: Option<RequestInterceptor>,
     transport: Option<Transport>,
@@ -397,6 +417,7 @@ impl HttpClient {
                 refresh_token_callback: config.refresh_auth_token,
                 auth_header,
             }),
+            request_signer: config.request_signer,
             service,
             request_interceptor: config.request_interceptor,
             transport: config.transport,
@@ -880,14 +901,48 @@ impl HttpClient {
     /// The transport is handed the reqwest client the request was built on,
     /// the pool's at that time.
     async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response, SDKError> {
-        let response = match &self.transport {
-            Some(transport) => {
-                let (client, request) = request.build_split();
-                transport(client, request.map_err(SDKError::from)?)
-                    .await
-                    .map_err(SDKError::from)
+        let (client, request) = request.build_split();
+        let mut built_request = request.map_err(SDKError::from)?;
+        if let Some(signer) = &self.request_signer {
+            if !built_request.headers().contains_key(AUTHORIZATION) {
+                let method = built_request.method().as_str().to_string();
+                let url_str = built_request.url().to_string();
+                let host = built_request.url().authority().to_ascii_lowercase();
+                let path_and_query = match built_request.url().query() {
+                    Some(q) => format!("{}?{q}", built_request.url().path()),
+                    None => built_request.url().path().to_string(),
+                };
+                let body = built_request
+                    .body()
+                    .and_then(|b| b.as_bytes())
+                    .map(|b| b.to_vec())
+                    .unwrap_or_default();
+                let signed_headers = signer(SignRequestInput {
+                    method,
+                    url: url_str,
+                    host,
+                    path_and_query,
+                    body,
+                })
+                .await?;
+                for (name, value) in signed_headers {
+                    let hn = HeaderName::from_bytes(name.as_bytes()).map_err(|err| {
+                        SDKError::request(format!("invalid signed header name {name:?}: {err}"))
+                    })?;
+                    let hv = HeaderValue::from_str(&value).map_err(|err| {
+                        SDKError::request(format!(
+                            "invalid signed header value for {name:?}: {err}"
+                        ))
+                    })?;
+                    built_request.headers_mut().insert(hn, hv);
+                }
             }
-            None => request.send().await.map_err(SDKError::from),
+        }
+        let response = match &self.transport {
+            Some(transport) => transport(client, built_request)
+                .await
+                .map_err(SDKError::from),
+            None => client.execute(built_request).await.map_err(SDKError::from),
         }?;
         self.follow_keep_alive(response.version(), response.headers());
         if let Some(observer) = &self.response_observer {

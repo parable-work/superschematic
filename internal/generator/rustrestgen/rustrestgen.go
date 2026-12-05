@@ -720,6 +720,10 @@ type APIOutput struct {
 	// Deps.providers the Providers an environment configures. Nil for an
 	// API with neither.
 	Providers *ProvidersInfo
+	// AuthProviderFiles and AuthProviderMods are emitted when the selected
+	// AuthProvider implements apigen.RustAuthProvider.
+	AuthProviderFiles []apigen.RenderedFile
+	AuthProviderMods  []string
 	// Deps is what src/deps.rs's Deps holds beside the config and the span
 	// (D57), which the dispatch layer sets (SetDeps). Nil writes no
 	// src/deps.rs, and the crate is the one it was before.
@@ -1368,8 +1372,18 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 		output.IdentityEndpoints = append(output.IdentityEndpoints, info)
 	}
 
-	if output.Identity, err = identityOf(schema, opts, output.HasAuth, api.Registration, api.RoleReview); err != nil {
-		return nil, err
+	if api.Auth.User == nil || api.Auth.Identity {
+		if output.Identity, err = identityOf(schema, opts, output.HasAuth, api.Registration, api.RoleReview); err != nil {
+			return nil, err
+		}
+	}
+	if rustProvider, ok := api.Provider.(apigen.RustAuthProvider); ok {
+		files, mods, perr := rustProvider.RustFiles(api)
+		if perr != nil {
+			return nil, fmt.Errorf("rustrestgen: auth provider %s: %w", api.Provider.Name(), perr)
+		}
+		output.AuthProviderFiles = files
+		output.AuthProviderMods = mods
 	}
 	if len(output.IdentityEndpoints) > 0 && output.Identity == nil {
 		return nil, fmt.Errorf("rustrestgen: %s serves the user model's routes, which need its authDb's User table; no authDb with one was given", opts.SchemaName)
@@ -1608,6 +1622,15 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 	for _, file := range files {
 		if err := generateFile(file.templateName, filepath.Join(outputDir, file.outputName), output); err != nil {
 			return fmt.Errorf("generate %s: %w", file.outputName, err)
+		}
+	}
+	for _, f := range output.AuthProviderFiles {
+		target := filepath.Join(outputDir, f.Path)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return fmt.Errorf("mkdir %s: %w", filepath.Dir(target), err)
+		}
+		if err := os.WriteFile(target, f.Content, 0o644); err != nil {
+			return fmt.Errorf("write %s: %w", f.Path, err)
 		}
 	}
 

@@ -223,6 +223,14 @@ path for when the store is unavailable.
   serves MCP makes the API its own OAuth 2.1 authorization server (#695):
   discovery, a consent page and grants narrowed as a key is. Do not put an
   identity provider in front of it.
+  For keypair-signed requests (`Authorization: KeySig v1, ...` with Ed25519
+  or BIP-340 Schnorr) and stateless federated `X-Identity-Voucher` JWS
+  instead of bearer sessions, set `auth_provider = "keyauth"` with
+  `[extension.keyauth]` in `superschematic.toml` and mark the binding table
+  with `@publicKeyBindings()` from `@superschematic/keyauth` (docs:
+  `guides/keyauth/`). All four generated SDKs accept a provider-neutral
+  request-signer hook (`SignRequest` / `signRequest` / `request_signer`)
+  paired with each runtime's `withKeypairSigner` helper.
 - **Row-level multi-tenancy is declared.** Mark one DB table
   `@tenant({ hostField })` (single UUID key), an empty membership class
   `@tenantMembers()`, scoped tables `@tenantScoped()`, and global tables

@@ -12,6 +12,7 @@ from .client import (
     EncryptedRequestOptions,
     FilePart,
     PublicEncryptionKey,
+    RequestSigner,
     ServiceCredential,
 )
 from .errors import (
@@ -33,6 +34,7 @@ __all__ = [
     "ClientConfig",
     "ClientIdentity",
     "PublicEncryptionKey",
+    "RequestSigner",
     "ServiceCredential",
     "EncryptedRequestOptions",
     "FilePart",

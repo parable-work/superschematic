@@ -68,6 +68,9 @@ pub mod ifc;
 pub mod in_process;
 mod jws;
 mod jwt;
+/// Request-bound keypair HTTP signing (KeySig v1), immutable agent owner
+/// pinning, and stateless federated identity vouchers (#929).
+pub mod keysig;
 // A request in and a response out with no transport, and the block_on a
 // host with no runtime drives it with (D116).
 pub mod handle;

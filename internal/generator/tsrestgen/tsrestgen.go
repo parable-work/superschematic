@@ -889,8 +889,12 @@ type APIOutput struct {
 	// FileDownload (D81): the interfaces import the runtime's FileDownload.
 	HasDownloads bool
 	// Identity is the user model (D50), nil when the API's authDb has no
-	// User table.
+	// User table or the selected AuthProvider disables the identity runtime.
 	Identity *IdentityInfo
+	// AuthProviderFiles and AuthProviderExports are emitted when the selected
+	// AuthProvider implements apigen.TypeScriptAuthProvider.
+	AuthProviderFiles   []apigen.RenderedFile
+	AuthProviderExports []string
 
 	// TableBehaviors reports whether the API's database, found in
 	// Options.Dependencies or Options.AuthDB, has a table that composes
@@ -1454,7 +1458,7 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 		Workers:               workersOf(schema, opts.Dependencies),
 	}
 
-	if opts.AuthDB != nil && opts.AuthDB.UserTable() != nil {
+	if opts.AuthDB != nil && opts.AuthDB.UserTable() != nil && (apiOutput.Auth.User == nil || apiOutput.Auth.Identity) {
 		output.Identity = &IdentityInfo{
 			AuthDB:           opts.AuthDB.Name,
 			DescriptorModule: opts.Naming.NpmTypesPackage(opts.AuthDB.Name) + "/identity",
@@ -1467,6 +1471,15 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 			output.Identity.OAuth = oauthLiteral(cfg)
 			output.Identity.OAuthAdministration = apigen.IdentityOAuthAdministration(schema)
 		}
+	}
+
+	if tsProvider, ok := apiOutput.Provider.(apigen.TypeScriptAuthProvider); ok {
+		files, exports, err := tsProvider.TypeScriptFiles(apiOutput)
+		if err != nil {
+			return nil, fmt.Errorf("tsrestgen: auth provider %s: %w", apiOutput.Provider.Name(), err)
+		}
+		output.AuthProviderFiles = files
+		output.AuthProviderExports = exports
 	}
 
 	output.TableBehaviors = databaseHasTableBehaviors(schema, opts)
@@ -3037,6 +3050,16 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 	if !output.HasEnvConfig {
 		if err := os.Remove(filepath.Join(outputDir, ConfigFile)); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove stale %s: %w", ConfigFile, err)
+		}
+	}
+
+	for _, f := range output.AuthProviderFiles {
+		target := filepath.Join(outputDir, f.Path)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return fmt.Errorf("mkdir %s: %w", filepath.Dir(target), err)
+		}
+		if err := os.WriteFile(target, f.Content, 0o644); err != nil {
+			return fmt.Errorf("write %s: %w", f.Path, err)
 		}
 	}
 
