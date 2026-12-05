@@ -102,6 +102,7 @@ kinds, decorators, documents, generators, auth providers and subcommands.`, name
 	root.AddCommand(newBehaviorsCmd(a))
 	root.AddCommand(newStackCmd(a))
 	root.AddCommand(newIdentityCmd(a))
+	root.AddCommand(newErasureCmd(a))
 	root.AddCommand(newEnvCmd(a))
 	root.AddCommand(newCatalogCmd(a))
 	root.AddCommand(newInitCmd(a))
