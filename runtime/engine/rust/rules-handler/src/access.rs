@@ -46,8 +46,17 @@ use superschematic_rules::{Action as CoreAction, Caller, PermissionMatcher, Refu
 use crate::document::Model;
 use crate::handler::{Context, Handler, Request};
 
-/// The one namespace development mode keeps, which every question names.
-pub const NAMESPACE: &str = "default";
+/// The default namespace used when a caller or request does not name one.
+pub const DEFAULT_NAMESPACE: &str = superschematic_rules::DEFAULT_NAMESPACE;
+
+/// Backward-compatible alias for [`DEFAULT_NAMESPACE`].
+pub const NAMESPACE: &str = DEFAULT_NAMESPACE;
+
+/// Maximum byte length of a valid namespace identifier.
+pub const MAX_NAMESPACE_LEN: usize = superschematic_rules::MAX_NAMESPACE_LEN;
+
+/// Returns whether `namespace` is a valid namespace identifier.
+pub use superschematic_rules::is_valid_namespace;
 
 /// The subject under which background runner requests (`Request::Change`
 /// and `Request::Deadline`) run so the access policy sees them as a
@@ -91,20 +100,54 @@ impl Action {
     }
 }
 
-/// One question the handler asks the policy: who asks, what of which type,
-/// and for a behavior's operation, its name; or, for an operation of the
-/// namespace as a whole (D77's primitive 3), its behavior in place of a
-/// type (`schema` empty).
-#[derive(Clone, Copy, Debug)]
+/// One question the handler asks the policy: who asks, what of which type
+/// in which namespace, and for a behavior's operation, its name; or, for an
+/// operation of the namespace as a whole (D77's primitive 3), its behavior
+/// in place of a type (`schema` empty).
+#[derive(Clone, Debug)]
 pub struct Question<'a> {
     pub caller: &'a Caller,
     pub action: Action,
+    pub namespace: String,
     pub schema: &'a str,
     pub operation: Option<&'a str>,
     pub behavior: Option<&'a str>,
 }
 
-impl Question<'_> {
+impl<'a> Question<'a> {
+    /// Creates a question in [`DEFAULT_NAMESPACE`].
+    pub fn new(caller: &'a Caller, action: Action, schema: &'a str) -> Self {
+        Question {
+            caller,
+            action,
+            namespace: DEFAULT_NAMESPACE.to_owned(),
+            schema,
+            operation: None,
+            behavior: None,
+        }
+    }
+
+    /// Sets the namespace on this question, falling back to [`DEFAULT_NAMESPACE`]
+    /// when empty.
+    pub fn in_namespace(mut self, namespace: impl Into<String>) -> Self {
+        let namespace = namespace.into();
+        self.namespace = if namespace.is_empty() {
+            DEFAULT_NAMESPACE.to_owned()
+        } else {
+            namespace
+        };
+        self
+    }
+
+    /// The effective namespace for this question (`default` when empty).
+    pub fn namespace(&self) -> &str {
+        if self.namespace.is_empty() {
+            DEFAULT_NAMESPACE
+        } else {
+            &self.namespace
+        }
+    }
+
     /// The question as the engine passes it to a policy: `{ principal,
     /// action, namespace, schema?, behavior?, operation? }`.
     pub fn to_json(&self) -> Value {
@@ -114,7 +157,7 @@ impl Question<'_> {
             Value::from(self.caller.subject.as_str()),
         );
         out.insert("action".into(), Value::from(self.action.as_str()));
-        out.insert("namespace".into(), Value::from(NAMESPACE));
+        out.insert("namespace".into(), Value::from(self.namespace()));
         if !self.schema.is_empty() || self.behavior.is_none() {
             out.insert("schema".into(), Value::from(self.schema));
         }
@@ -131,7 +174,7 @@ impl Question<'_> {
     }
 
     /// The refusal of a question the policy did not allow, in the engine's
-    /// words: `<subject> may not <action> <schema> in namespace default`,
+    /// words: `<subject> may not <action> <schema> in namespace <namespace>`,
     /// or `call <operation> (<action>) on <schema>` for an operation.
     pub fn refusal(&self) -> Refusal {
         let what = match (self.schema.is_empty(), self.behavior, self.operation) {
@@ -148,8 +191,9 @@ impl Question<'_> {
             ),
         };
         Refusal::forbidden(format!(
-            "{} may not {what} in namespace {NAMESPACE}",
-            self.caller.subject
+            "{} may not {what} in namespace {}",
+            self.caller.subject,
+            self.namespace()
         ))
     }
 }
@@ -187,7 +231,7 @@ impl Placeholder {
         match self {
             Placeholder::Schema => (!question.schema.is_empty()).then_some(question.schema),
             Placeholder::Action => Some(question.action.as_str()),
-            Placeholder::Namespace => Some(NAMESPACE),
+            Placeholder::Namespace => Some(question.namespace()),
             Placeholder::Operation => question.operation,
             Placeholder::Behavior => question.behavior,
         }
@@ -329,7 +373,12 @@ impl Rule {
         named(&self.action, Some(question.action.as_str()))
             && named(&self.operation, question.operation)
             && behavior
-            && named(&self.namespace, Some(NAMESPACE))
+            && match &self.namespace {
+                None => true,
+                Some(list) => list
+                    .iter()
+                    .any(|item| item == "*" || item == question.namespace()),
+            }
             && named(&self.subject, Some(&caller.subject))
             // A caller standing in is a service's own principal, whose
             // deployable the handler does not know.
@@ -688,21 +737,24 @@ fn rule_json(rule: &Rule) -> Value {
 }
 
 impl Handler<'_> {
-    /// Asks the policy one question of a caller, refusing with `forbidden`.
+    /// Asks the policy one question of a caller in `namespace`, refusing with
+    /// `forbidden`.
     pub(crate) fn ask(
         &self,
+        namespace: &str,
         caller: &Caller,
         action: Action,
         schema: &str,
         operation: Option<&str>,
     ) -> Result<(), Refusal> {
-        self.ask_behavior_on_schema(caller, action, schema, None, operation)
+        self.ask_behavior_on_schema(namespace, caller, action, schema, None, operation)
     }
 
-    /// Asks the policy about a behavior's operation on a schema, refusing
-    /// with `forbidden`.
+    /// Asks the policy about a behavior's operation on a schema in `namespace`,
+    /// refusing with `forbidden`.
     pub(crate) fn ask_behavior_on_schema(
         &self,
+        namespace: &str,
         caller: &Caller,
         action: Action,
         schema: &str,
@@ -713,6 +765,7 @@ impl Handler<'_> {
             &Question {
                 caller,
                 action,
+                namespace: namespace.to_owned(),
                 schema,
                 operation,
                 behavior,
@@ -721,7 +774,8 @@ impl Handler<'_> {
         )
     }
 
-    /// Whether the policy allows a caller a behavior operation on a schema.
+    /// Whether the policy allows a caller a behavior operation on a schema in
+    /// [`DEFAULT_NAMESPACE`].
     pub fn allows_behavior_operation(
         &self,
         caller: &Caller,
@@ -730,7 +784,28 @@ impl Handler<'_> {
         behavior: Option<&str>,
         operation: Option<&str>,
     ) -> bool {
-        self.ask_behavior_on_schema(caller, action, schema, behavior, operation)
+        self.allows_behavior_operation_in(
+            DEFAULT_NAMESPACE,
+            caller,
+            action,
+            schema,
+            behavior,
+            operation,
+        )
+    }
+
+    /// Whether the policy allows a caller a behavior operation on a schema in
+    /// `namespace`.
+    pub fn allows_behavior_operation_in(
+        &self,
+        namespace: &str,
+        caller: &Caller,
+        action: Action,
+        schema: &str,
+        behavior: Option<&str>,
+        operation: Option<&str>,
+    ) -> bool {
+        self.ask_behavior_on_schema(namespace, caller, action, schema, behavior, operation)
             .is_ok()
     }
 
@@ -738,6 +813,7 @@ impl Handler<'_> {
     /// primitive 3): its behavior and name, `read` or `write`.
     pub(crate) fn ask_behavior(
         &self,
+        namespace: &str,
         caller: &Caller,
         action: Action,
         behavior: &str,
@@ -747,6 +823,7 @@ impl Handler<'_> {
             &Question {
                 caller,
                 action,
+                namespace: namespace.to_owned(),
                 schema: "",
                 operation: Some(operation),
                 behavior: Some(behavior),
@@ -813,7 +890,13 @@ impl Handler<'_> {
         };
         self.admit_caller(&context.caller)?;
         match action {
-            Some(action) => self.ask(&context.caller, action, type_name, None),
+            Some(action) => self.ask(
+                context.namespace(),
+                &context.caller,
+                action,
+                type_name,
+                None,
+            ),
             None => Ok(()),
         }
     }
@@ -824,6 +907,7 @@ impl Handler<'_> {
     /// and the core refuses it.
     pub(crate) fn ask_operation(
         &self,
+        namespace: &str,
         model: &Model,
         action: &CoreAction,
         caller: &Caller,
@@ -860,6 +944,7 @@ impl Handler<'_> {
             Action::Read
         };
         self.ask_behavior_on_schema(
+            namespace,
             caller,
             asked,
             &model.name,
@@ -876,16 +961,7 @@ mod tests {
     use superschematic_rules::DottedPermissions;
 
     fn ask(policy: &Policy, caller: &Caller, action: Action, schema: &str) -> bool {
-        policy.allows(
-            &Question {
-                caller,
-                action,
-                schema,
-                operation: None,
-                behavior: None,
-            },
-            &DottedPermissions,
-        )
+        policy.allows(&Question::new(caller, action, schema), &DottedPermissions)
     }
 
     #[test]
@@ -965,6 +1041,7 @@ mod tests {
         let refusal = Question {
             caller: &bob,
             action: Action::Write,
+            namespace: DEFAULT_NAMESPACE.to_owned(),
             schema: "Order",
             operation: Some("transition"),
             behavior: None,
@@ -992,6 +1069,7 @@ mod tests {
                  operation: Option<&'static str>| Question {
             caller: &bob,
             action: Action::Read,
+            namespace: DEFAULT_NAMESPACE.to_owned(),
             schema,
             operation,
             behavior,
@@ -1041,6 +1119,7 @@ mod tests {
             &Question {
                 caller: &ticket_reader,
                 action: Action::Read,
+                namespace: DEFAULT_NAMESPACE.to_owned(),
                 schema: "Ticket",
                 operation: Some("listMessages"),
                 behavior: Some("Comments"),
@@ -1051,11 +1130,43 @@ mod tests {
             &Question {
                 caller: &ticket_reader,
                 action: Action::Read,
+                namespace: DEFAULT_NAMESPACE.to_owned(),
                 schema: "Note",
                 operation: Some("listMessages"),
                 behavior: Some("Comments"),
             },
             &DottedPermissions
         ));
+    }
+
+    #[test]
+    fn policy_rules_match_specific_or_wildcard_namespaces_and_render_placeholder() {
+        let policy = Policy::from_json(&json!({"rules": [
+            {"namespace": "tenant-a", "subject": "alice", "allow": true},
+            {"namespace": "tenant-b", "require": "{namespace}.{schema}.{action}"},
+            {"namespace": "*", "subject": "superadmin", "allow": true}
+        ]}))
+        .expect("policy reads");
+        let alice = Caller::new("alice", Vec::<String>::new());
+        let bob_b = Caller::new("bob", ["tenant-b.Task.read"]);
+        let admin = Caller::new("superadmin", Vec::<String>::new());
+
+        let q_a = Question::new(&alice, Action::Read, "Task").in_namespace("tenant-a");
+        let q_b = Question::new(&alice, Action::Read, "Task").in_namespace("tenant-b");
+        assert!(policy.allows(&q_a, &DottedPermissions));
+        assert!(!policy.allows(&q_b, &DottedPermissions));
+        assert_eq!(q_b.to_json()["namespace"], "tenant-b");
+        assert_eq!(
+            q_b.refusal().message,
+            "alice may not read Task in namespace tenant-b"
+        );
+
+        let bob_read_b = Question::new(&bob_b, Action::Read, "Task").in_namespace("tenant-b");
+        let bob_write_b = Question::new(&bob_b, Action::Write, "Task").in_namespace("tenant-b");
+        assert!(policy.allows(&bob_read_b, &DottedPermissions));
+        assert!(!policy.allows(&bob_write_b, &DottedPermissions));
+
+        let admin_c = Question::new(&admin, Action::Write, "Order").in_namespace("tenant-c");
+        assert!(policy.allows(&admin_c, &DottedPermissions));
     }
 }

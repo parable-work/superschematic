@@ -88,14 +88,23 @@ func (o *ORMInfo) HasPagedQueries() bool {
 // runtime/http/rust/src/orm/queries.rs.
 
 type ormQuery struct {
-	Name     string          `json:"name"`
-	Text     string          `json:"text"`
-	Params   []ormQueryField `json:"params,omitempty"`
-	Row      []ormQueryField `json:"row,omitempty"`
-	OrderBy  *ormQueryOrder  `json:"orderBy,omitempty"`
-	Page     *ormQueryPage   `json:"page,omitempty"`
-	Returns  string          `json:"returns,omitempty"`
-	Audience []ormAudience   `json:"audience,omitempty"`
+	Name     string               `json:"name"`
+	Text     string               `json:"text"`
+	Params   []ormQueryField      `json:"params,omitempty"`
+	Row      []ormQueryField      `json:"row,omitempty"`
+	OrderBy  *ormQueryOrder       `json:"orderBy,omitempty"`
+	Page     *ormQueryPage        `json:"page,omitempty"`
+	Returns  string               `json:"returns,omitempty"`
+	Audience []ormAudience        `json:"audience,omitempty"`
+	Tenant   []ormQueryTenantMark `json:"tenant,omitempty"`
+}
+
+// ormQueryTenantMark is orm::queries::QueryTenantMark (#923).
+type ormQueryTenantMark struct {
+	Alias  string `json:"alias"`
+	Table  string `json:"table"`
+	Column string `json:"column"`
+	Probe  string `json:"probe,omitempty"`
 }
 
 type ormQueryField struct {
@@ -223,6 +232,14 @@ func ormQueryOf(q sqlutil.QueryModel, sqlite bool) ormQuery {
 			Probe:     m.Probe,
 		})
 	}
+	for _, m := range q.Tenant {
+		out.Tenant = append(out.Tenant, ormQueryTenantMark{
+			Alias:  m.Alias,
+			Table:  m.Table,
+			Column: m.Column,
+			Probe:  m.Probe,
+		})
+	}
 	return out
 }
 
@@ -280,6 +297,9 @@ func rustORMQueries(
 				})
 			}
 			typed.Page = page
+		}
+		if len(q.Tenant) > 0 {
+			info.HasTenancy = true
 		}
 		info.Queries = append(info.Queries, typed)
 		if typed.RunsPostgres {

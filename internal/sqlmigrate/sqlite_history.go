@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 /*
@@ -75,12 +76,20 @@ func sqliteHistoryTable(h sqlgen.HistoryTable, origin string, ns *pgNamespace) (
 // and the delete's tombstone.
 func sqliteHistoryTriggers(h sqlgen.HistoryTable, source *Table) []*Trigger {
 	table, history, key := qs(source.Name), qs(h.Name), qs(h.KeyColumn)
+	tenantCol := qs(ir.TenantIDColumn)
 	columns := "(" + key + ", _version, operation, data)"
+	selectPrefix := ""
+	tombstonePrefix := ""
+	if h.TenantScoped {
+		columns = "(" + tenantCol + ", " + key + ", _version, operation, data)"
+		selectPrefix = tenantCol + ", "
+		tombstonePrefix = "OLD." + tenantCol + ", "
+	}
 	captured := func(operation string) string {
-		return "INSERT INTO " + history + " " + columns + " SELECT " + key + ", _version, '" + operation + "', " +
+		return "INSERT INTO " + history + " " + columns + " SELECT " + selectPrefix + key + ", _version, '" + operation + "', " +
 			sqliteHistoryImage(source, "", nil) + " FROM " + table + " WHERE rowid = NEW.rowid;"
 	}
-	tombstone := "INSERT INTO " + history + " " + columns + " VALUES (OLD." + key + ", OLD._version + 1, 'DELETE', " +
+	tombstone := "INSERT INTO " + history + " " + columns + " VALUES (" + tombstonePrefix + "OLD." + key + ", OLD._version + 1, 'DELETE', " +
 		sqliteHistoryImage(source, "OLD.", map[string]string{"_version": "OLD._version + 1"}) + ");"
 	origin := source.Origin
 	return []*Trigger{
@@ -158,8 +167,14 @@ func sqliteSeedHistory(c *change) *Step {
 		statements = append(statements, t.Definition)
 	}
 	key := qs(s.source.PrimaryKey.Columns[0])
-	statements = append(statements, fmt.Sprintf("INSERT INTO %s (%s, _version, operation, data) SELECT %s, _version, 'INSERT', %s FROM %s",
-		qs(s.history.Name), key, key, sqliteHistoryImage(s.source, "", nil), qs(s.source.Name)))
+	if columnNamed(s.history, ir.TenantIDColumn) != nil {
+		tenantCol := qs(ir.TenantIDColumn)
+		statements = append(statements, fmt.Sprintf("INSERT INTO %s (%s, %s, _version, operation, data) SELECT %s, %s, _version, 'INSERT', %s FROM %s",
+			qs(s.history.Name), tenantCol, key, tenantCol, key, sqliteHistoryImage(s.source, "", nil), qs(s.source.Name)))
+	} else {
+		statements = append(statements, fmt.Sprintf("INSERT INTO %s (%s, _version, operation, data) SELECT %s, _version, 'INSERT', %s FROM %s",
+			qs(s.history.Name), key, key, sqliteHistoryImage(s.source, "", nil), qs(s.source.Name)))
+	}
 	step := sqliteStep(c, statements...)
 	blocking(step, fmt.Sprintf("Seeding %s writes one image of every row of %s while the step holds the database's write lock.", s.history.Name, s.source.Name))
 	return step

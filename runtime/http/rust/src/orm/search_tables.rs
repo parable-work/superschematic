@@ -135,6 +135,9 @@ pub struct SearchableDefinition {
     /// (#740).
     #[serde(default)]
     pub config: Option<String>,
+    /// Whether this table and its search index rows are tenant-scoped (#923).
+    #[serde(default)]
+    pub tenant_scoped: bool,
 }
 
 /// A search.
@@ -499,6 +502,14 @@ mod shared {
             .collect()
     }
 
+    pub(super) fn source_is_tenant_scoped(
+        definition: &Definition,
+        table: &str,
+        d: &SearchableDefinition,
+    ) -> bool {
+        d.tenant_scoped || definition.table(table).is_ok_and(|t| t.tenant_scoped)
+    }
+
     pub(super) fn text_of(value: &Value) -> String {
         match value {
             Value::String(text) => text.clone(),
@@ -621,7 +632,7 @@ mod pg {
     };
     #[cfg(feature = "server")]
     use super::shared::request_of;
-    use super::shared::{quoted_of, text_of};
+    use super::shared::{quoted_of, source_is_tenant_scoped, text_of};
     use super::*;
     #[cfg(feature = "server")]
     use crate::auth::Authenticator;
@@ -1060,6 +1071,19 @@ mod pg {
             let p = param(&mut args, Value::Array(scope_forms(scope)));
             conditions.push(format!("si.scope = ANY({p}::text[])"));
         }
+        if sources
+            .iter()
+            .any(|(table, d)| source_is_tenant_scoped(definition, table, d))
+        {
+            if let Some(tc) = repositories.session().tenant.as_ref() {
+                let p = param(&mut args, Value::String(tc.tenant_id().to_owned()));
+                conditions.push(format!("si.\"tenant_id\" = {p}"));
+            } else if !repositories.session().system_bypass {
+                return Err(Error::NoTenant(
+                    "tenant context is required for search_tables".to_owned(),
+                ));
+            }
+        }
         let ranked = rank_index(
             repositories.client(),
             &RankedIndex {
@@ -1226,8 +1250,27 @@ mod pg {
                         ),
                         None => ("NULL::uuid[]".to_owned(), "'followRole'".to_owned()),
                     };
-                    let sql = format!(
-                        "INSERT INTO {index} AS i (source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
+                    let tenant_scoped =
+                        source_is_tenant_scoped(definition, &message.source_table, d);
+                    let sql = if tenant_scoped {
+                        format!(
+                            "INSERT INTO {index} AS i (\"tenant_id\", source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
+       SELECT s.\"tenant_id\", $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, {audience}, {agents}, $8::text, now() FROM {table} AS s WHERE s.{key} = $9::{key_type}
+       ON CONFLICT (\"tenant_id\", source_table, source_key) DO UPDATE SET
+         title = EXCLUDED.title, body = EXCLUDED.body, comments = EXCLUDED.comments, files = EXCLUDED.files, scope = EXCLUDED.scope,
+         audience = EXCLUDED.audience, agents = EXCLUDED.agents, indexed_at = EXCLUDED.indexed_at,
+         embedding = CASE WHEN i.text_hash = EXCLUDED.text_hash THEN i.embedding END,
+         embedding_model = CASE WHEN i.text_hash = EXCLUDED.text_hash THEN i.embedding_model END,
+         text_hash = EXCLUDED.text_hash
+       RETURNING embedding_model",
+                            index = d.index,
+                            table = d.table,
+                            key = d.key,
+                            key_type = d.key_type,
+                        )
+                    } else {
+                        format!(
+                            "INSERT INTO {index} AS i (source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
        SELECT $1::text, $2::text, $3::text, $4::text, $5::text, $6::text, $7::text, {audience}, {agents}, $8::text, now() FROM {table} AS s WHERE s.{key} = $9::{key_type}
        ON CONFLICT (source_table, source_key) DO UPDATE SET
          title = EXCLUDED.title, body = EXCLUDED.body, comments = EXCLUDED.comments, files = EXCLUDED.files, scope = EXCLUDED.scope,
@@ -1236,11 +1279,12 @@ mod pg {
          embedding_model = CASE WHEN i.text_hash = EXCLUDED.text_hash THEN i.embedding_model END,
          text_hash = EXCLUDED.text_hash
        RETURNING embedding_model",
-                        index = d.index,
-                        table = d.table,
-                        key = d.key,
-                        key_type = d.key_type,
-                    );
+                            index = d.index,
+                            table = d.table,
+                            key = d.key,
+                            key_type = d.key_type,
+                        )
+                    };
                     let optional = |text: Option<String>| text.map_or(Value::Null, Value::String);
                     let args = [
                         bound(Value::String(message.source_table.clone())),
@@ -1478,9 +1522,13 @@ mod pg {
         let request = request_of(&parts)?;
         let definition = routes.tables.definition()?;
         let client = routes.tables.pool().get().await.map_err(|err| {
-            ApiError::service_unavailable(format!("the database is unreachable: {err}"))
+            tracing::error!(error = %err, "database unreachable");
+            ApiError::service_unavailable("The database is temporarily unavailable")
         })?;
-        let repositories = Repositories::new(&client, definition)?;
+        let mut repositories = Repositories::new(&client, definition)?;
+        if let Some(tenant) = crate::tenancy::tenant_from_parts(&parts).cloned() {
+            repositories = repositories.with_tenant(tenant);
+        }
         let result =
             search_tables(&repositories, Some(&principal), &request, &routes.options).await?;
         Ok((StatusCode::OK, Json(json!({ "data": result }))).into_response())

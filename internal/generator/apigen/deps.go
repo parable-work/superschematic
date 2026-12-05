@@ -212,6 +212,11 @@ type WorkerInfo struct {
 	// has no method for it; empty for one the implementation handles.
 	// SetDeps sets it.
 	Runtime string
+
+	// TenantScoped reports whether Queue carries a tenant_id column (#923):
+	// worker entrypoints restore tenancy.RestoreForWorker(claim.TenantID)
+	// before invoking the handler.
+	TenantScoped bool
 }
 
 // BehaviorWorkerInfo is what a @behaviorWorker runs (D103): a table's
@@ -261,6 +266,12 @@ type BehaviorWorkerInfo struct {
 	// forwarded directly to the notifier instead of requiring Workers
 	// methods (#713).
 	HasNotifier bool
+
+	// DeadlineTenantScoped, ChangeTenantScoped, and EventTenantScoped report
+	// whether each behavior queue carries a tenant_id column (#923).
+	DeadlineTenantScoped bool
+	ChangeTenantScoped   bool
+	EventTenantScoped    bool
 }
 
 // NotifierBehaviorEvent reports whether events emitted by behavior are
@@ -315,6 +326,17 @@ func BehaviorWorkerOf(schema *ir.Schema, deps map[string]*ir.Schema, w *ir.Worke
 				info.HeardBy = slices.Clone(queue.BehaviorQueue.HeardBy)
 			}
 			info.HasNotifier = dbSchema.UsesNotifications() && dbSchema.NotifierTable(ir.NotifierDispatch) != nil
+			if dbSchema.HasTenancy() {
+				if td := dbSchema.Types[info.DeadlineQueue]; td != nil && td.TenantScoped {
+					info.DeadlineTenantScoped = true
+				}
+				if td := dbSchema.Types[info.ChangeQueue]; td != nil && td.TenantScoped {
+					info.ChangeTenantScoped = true
+				}
+				if td := dbSchema.Types[info.EventQueue]; td != nil && td.TenantScoped {
+					info.EventTenantScoped = true
+				}
+			}
 		}
 	}
 	return info
@@ -446,6 +468,10 @@ func ArmingBehaviors(schema *ir.Schema, deps map[string]*ir.Schema, table string
 // behaviors that arm and hear) and no method.
 func workersOf(schema *ir.Schema, deps map[string]*ir.Schema) []WorkerInfo {
 	var workers []WorkerInfo
+	var dbSchema *ir.Schema
+	if db, _, ok := schema.Database(); ok {
+		dbSchema = deps[db]
+	}
 	for _, worker := range schema.Workers {
 		if worker == nil {
 			continue
@@ -458,6 +484,10 @@ func workersOf(schema *ir.Schema, deps map[string]*ir.Schema) []WorkerInfo {
 		if worker.BehaviorWorker != nil {
 			info.Method = ""
 			info.Behavior = BehaviorWorkerOf(schema, deps, worker)
+		} else if dbSchema != nil && dbSchema.HasTenancy() {
+			if td := dbSchema.Types[worker.Queue]; td != nil && td.TenantScoped {
+				info.TenantScoped = true
+			}
 		}
 		workers = append(workers, info)
 	}

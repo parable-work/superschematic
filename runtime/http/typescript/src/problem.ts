@@ -104,7 +104,33 @@ export class HttpProblem extends Error {
   }
 }
 
+const GENERIC_SERVER_ERROR_DETAIL = 'An unexpected error occurred';
+
+/**
+ * Private brand for the one runtime-generated static 503 message from serviceauth
+ * that existing HTTP parity tests assert verbatim. Not exported from the package root.
+ */
+const PRESERVE_RUNTIME_DETAIL = Symbol('superschematic.problem.preserveRuntimeDetail');
+
+/** @internal Static 503 produced by serviceauth when remote JWKS cannot be fetched. */
+export function runtimeServiceUnavailable(detail: string, extra: HttpProblemOptions = {}): HttpProblem {
+  const problem = serviceUnavailable(detail, extra);
+  (problem as unknown as Record<symbol, boolean>)[PRESERVE_RUNTIME_DETAIL] = true;
+  return problem;
+}
+
 export function problemBody(problem: HttpProblem, requestId: string): ProblemBody {
+  if (problem.status >= 500) {
+    const preserve = (problem as unknown as Record<symbol, unknown>)[PRESERVE_RUNTIME_DETAIL] === true;
+    return {
+      type: 'about:blank',
+      title: statusText(problem.status),
+      status: problem.status,
+      detail: preserve ? problem.message : GENERIC_SERVER_ERROR_DETAIL,
+      ...(problem.code ? { code: problem.code } : {}),
+      requestId,
+    };
+  }
   return {
     ...(problem.extensions ?? {}),
     type: 'about:blank',

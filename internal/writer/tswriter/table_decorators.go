@@ -10,6 +10,13 @@ import (
 	ir "github.com/parable-work/superschematic/ir"
 )
 
+func init() {
+	symbolPackages["tenant"] = "@superschematic/db"
+	symbolPackages["tenantMembers"] = "@superschematic/db"
+	symbolPackages["tenantScoped"] = "@superschematic/db"
+	symbolPackages["tenantGlobal"] = "@superschematic/db"
+}
+
 // emitTableFeatureDecorators writes the declarations of a DB class that
 // turn on a feature of the platform, each as the decorator the registry
 // reads it from: the calendar's sources (D152), events, the notifier and
@@ -55,6 +62,22 @@ func (e *emitter) emitTableFeatureDecorators(def *ir.TypeDef) {
 	}
 	if def.TeamMembers != nil {
 		e.decorator("teamMembers", "", "")
+	}
+	if tenant := def.Tenant; tenant != nil {
+		var parts []string
+		if tenant.HostField != "" {
+			parts = append(parts, "hostField: "+quote(tenant.HostField))
+		}
+		e.decorator("tenant", "", optionalObject(parts))
+	}
+	if def.TenantMembers != nil {
+		e.decorator("tenantMembers", "", "")
+	}
+	if def.TenantScoped {
+		e.decorator("tenantScoped", "", "")
+	}
+	if def.TenantGlobal {
+		e.decorator("tenantGlobal", "", "")
 	}
 	if party := def.Party; party != nil {
 		var parts []string

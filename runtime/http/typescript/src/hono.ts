@@ -11,6 +11,7 @@ import { decodeJsonParam, decodeParams } from './params.js';
 import {
   HttpProblem,
   badRequest,
+  forbidden,
   gatewayTimeout,
   internal,
   notFound,
@@ -34,6 +35,22 @@ import { acceptsEventStream, createSubscriptionHub, serveSubscription, type Subs
 // ctx.principal; streaming callbacks that run lazily after a manual handler
 // returns may re-enter caller context with withCaller.
 export { accessCallerOf, currentAccess, currentCaller, withCaller, type AccessCaller, type Caller } from './caller.js';
+export {
+  NoTenantError,
+  TenantContext,
+  checkTenantId,
+  createTestTenantContext,
+  currentTenant,
+  isSystemBypass,
+  isTenantContext,
+  normalizeTenantHost,
+  restoreWorkerTenantContext,
+  tenantMiddleware,
+  withSystemBypass,
+  withTenant,
+  type TenantMiddlewareOptions,
+  type TenantResolvedFrom,
+} from './tenancy.js';
 
 // A built-in WebhookVerifier: a JWT carrying the body's SHA-256 (D81).
 export { INVALID_SIGNATURE_CODE, jwtBodyHashVerifier } from './webhook.js';
@@ -563,6 +580,9 @@ async function failureResponse(error: unknown, ctx: RequestContext, options: Rou
     if (error.status === 429 && typeof retryAfter === 'number') response.headers.set('retry-after', String(retryAfter));
     return response;
   }
+  if (error instanceof Error && error.name === 'NoTenantError') {
+    return problemResponse(forbidden('Tenant context is required', { cause: error }), ctx.requestId);
+  }
   if (options.onError) {
     const mapped = await options.onError(error, ctx);
     if (mapped instanceof Response) return mapped;
@@ -1045,6 +1065,9 @@ export function errorHandler<E extends Env>(
     const requestId = requestIdOf(c.req.raw);
     if (error instanceof HTTPException) return httpExceptionResponse(error, requestId);
     if (error instanceof HttpProblem) return problemResponse(error, requestId);
+    if (error instanceof Error && error.name === 'NoTenantError') {
+      return problemResponse(forbidden('Tenant context is required', { cause: error }), requestId);
+    }
     const mapped = map?.(error, requestId);
     if (mapped instanceof Response) return mapped;
     if (mapped instanceof HttpProblem) return problemResponse(mapped, requestId);

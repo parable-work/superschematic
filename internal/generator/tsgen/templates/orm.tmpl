@@ -103,6 +103,13 @@ import { ormOf, withRulesCore } from '{{$.Naming.HTTPRuntimeNpmPackage}}/postgre
 import { ormOf } from '{{$.Naming.HTTPRuntimeNpmPackage}}/postgres';
 {{- end}}
 import type { {{join .RuntimeTypes ", "}} } from '{{$.Naming.HTTPRuntimeNpmPackage}}/postgres';
+{{- if .HasTenancy}}
+{{- if .Postgres}}
+export { NoTenantError, TenantContext, currentTenant, withTenant } from '{{$.Naming.HTTPRuntimeNpmPackage}}/postgres';
+{{- else}}
+export { NoTenantError, TenantContext, currentTenant, withTenant } from '{{$.Naming.HTTPRuntimeNpmPackage}}/tenancy';
+{{- end}}
+{{- end}}
 {{- if .UsesTypes}}
 import type * as T from './types';
 {{- end}}
@@ -438,6 +445,12 @@ export const {{.Const}}: TableDefinition = {
     },
   },
 {{- end}}
+{{- if .TenantScoped}}
+  tenantScoped: true,
+{{- if .TenantColumn}}
+  tenantColumn: {{jsonString .TenantColumn}},
+{{- end}}
+{{- end}}
 };
 {{- end}}
 {{- end}}
@@ -503,6 +516,12 @@ export const {{.Const}}: TableDefinition = {
 {{- end}}
 {{- if .Audience}}
   audience: { effective: {{jsonString .Audience.Effective}}, agents: {{jsonString .Audience.Agents}}, probe: {{jsonString .Audience.Probe}} },
+{{- end}}
+{{- if .TenantScoped}}
+  tenantScoped: true,
+{{- if .TenantColumn}}
+  tenantColumn: {{jsonString .TenantColumn}},
+{{- end}}
 {{- end}}
   uniqueKeys: {},
 };
@@ -589,6 +608,13 @@ export const {{.QueriesConst}}: Readonly<Record<string, QueryDefinition>> = {
     audience: [
 {{- range .}}
       { effective: {{jsonString .Effective}}, agents: {{jsonString .Agents}}{{if .Probe}}, probe: {{jsonString .Probe}}{{end}} },
+{{- end}}
+    ],
+{{- end}}
+{{- with .Tenant}}
+    tenant: [
+{{- range .}}
+      { alias: {{jsonString .Alias}}, table: {{jsonString .Table}}, column: {{jsonString .Column}}{{if .Probe}}, probe: {{jsonString .Probe}}{{end}} },
 {{- end}}
     ],
 {{- end}}

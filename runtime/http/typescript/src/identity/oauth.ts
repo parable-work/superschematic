@@ -1,4 +1,5 @@
 import type { AccessLog } from '../access.js';
+import { currentTenant } from '../tenancy.js';
 import { ClientMetadataError, clientMetadataFetcher, isMetadataDocumentUrl, type ClientMetadataFetcher } from './cimd.js';
 import type { IdentityConfig } from './config.js';
 import {
@@ -805,6 +806,11 @@ export class OAuthServer {
     if (now >= grant.expiresAt.getTime()) throw unauthenticated(new Error('the grant has ended'));
     if (user.disabled) throw unauthenticated(new Error('the user is disabled'));
     if (user.pending) throw unauthenticated(new Error('the user waits for approval'));
+    const tenant = currentTenant();
+    if (tenant && this.host.store.hasTenantMembers?.()) {
+      const active = await this.host.store.isTenantMember!(tenant.tenantId, user.id);
+      if (!active) throw identityForbidden('User is not an active member of this tenant');
+    }
     const interval = this.host.config.touchIntervalSeconds * 1000;
     if (grant.lastUsedAt === null || now - grant.lastUsedAt.getTime() >= interval) {
       await store.touchGrant(grant.id, new Date(now), new Date(now - interval));

@@ -142,12 +142,12 @@ fn handler_with_jit_matches_interpreter_across_crud_and_list_filters() {
     ];
 
     for (idx, req) in requests.iter().enumerate() {
-        let ctx = Context {
-            caller: Caller::new("alice", ["orders"]),
-            now: 1_700_000_000_000 + (idx as i64) * 1_000,
-            request: format!("req-{idx}"),
-            id: 100 + idx as u128,
-        };
+        let ctx = Context::new(
+            Caller::new("alice", ["orders"]),
+            1_700_000_000_000 + (idx as i64) * 1_000,
+            format!("req-{idx}"),
+            100 + idx as u128,
+        );
         let want = serve(&plain, &mut plain_store, req, &ctx);
         let got = serve(&jit, &mut jit_store, req, &ctx);
         assert_eq!(

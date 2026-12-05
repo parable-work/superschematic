@@ -62,6 +62,7 @@ pub struct RuntimeStore {
     pub(crate) db: Conn,
     pub(crate) core: Arc<superschematic_rules::Core>,
     pub(crate) declarations: Arc<Declarations>,
+    pub(crate) namespace: String,
     /// The types of the model the database was last read at.
     types: Arc<Types>,
     /// The change queue's messages the last read of it numbered: each
@@ -121,6 +122,7 @@ impl RuntimeStore {
             db,
             core,
             declarations,
+            namespace: superschematic_rules_handler::access::DEFAULT_NAMESPACE.to_owned(),
             types: Arc::new(Types::default()),
             queued: BTreeMap::new(),
             next_seq: 0,
@@ -1298,6 +1300,18 @@ fn millis(value: Option<&Value>) -> i64 {
 }
 
 impl Store for RuntimeStore {
+    fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
+    fn set_namespace(&mut self, namespace: &str) {
+        self.namespace = if namespace.is_empty() {
+            superschematic_rules_handler::access::DEFAULT_NAMESPACE.to_owned()
+        } else {
+            namespace.to_owned()
+        };
+    }
+
     fn due(&mut self, now: i64) -> Result<Vec<DueDeadline>, Refusal> {
         let types = self.types.clone();
         let dialect = self.dialect();

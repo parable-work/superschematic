@@ -20,6 +20,9 @@ CREATE TABLE {{ $table.QuotedName }} (
 {{- range $i, $col := $table.Columns }}{{ if $i }},{{ end }}
   {{ $col.QuotedName }} {{ $col.Type }}{{ if $col.DefaultValue }} DEFAULT {{ $col.DefaultValue }}{{ end }}{{ if not $col.Nullable }} NOT NULL{{ end }}{{ if $col.IsPrimaryKey }} PRIMARY KEY{{ end }}
 {{- end }}
+{{- if $table.PrimaryKeyColumns }},
+  PRIMARY KEY ({{ join $table.PrimaryKeyColumns ", " }})
+{{- end }}
 {{- if $table.Unique }}{{ range $table.Unique }},
   UNIQUE ({{ join . ", " }}){{ end }}
 {{- end }}
@@ -43,9 +46,12 @@ COMMENT ON TABLE {{ $table.QuotedName }} IS '{{ if $table.Doc }}{{ replace $tabl
 {{- range $jt := .JoinTables }}
 
 CREATE TABLE {{ $jt.QuotedName }} (
+{{- if $jt.TenantScoped }}
+  "tenant_id" UUID NOT NULL,
+{{- end }}
   {{ $jt.QuotedLeftColumn }} {{ $jt.LeftColumnType }} NOT NULL,
   {{ $jt.QuotedRightColumn }} {{ $jt.RightColumnType }} NOT NULL,
-  PRIMARY KEY ({{ $jt.QuotedLeftColumn }}, {{ $jt.QuotedRightColumn }})
+  PRIMARY KEY ({{ if $jt.TenantScoped }}"tenant_id", {{ end }}{{ $jt.QuotedLeftColumn }}, {{ $jt.QuotedRightColumn }})
 );
 
 COMMENT ON TABLE {{ $jt.QuotedName }} IS 'Join table for {{ $jt.LeftTable }}.{{ $jt.OriginalField }}';
@@ -66,11 +72,11 @@ CREATE TABLE {{ $history.QuotedDefaultPartition }} PARTITION OF {{ $history.Quot
 {{ end -}}
 
 {{- if eq $history.PartitionBy "month" }}
-CREATE INDEX {{ quote $history.VersionIndexName }} ON {{ $history.QuotedName }} ({{ $history.QuotedKeyColumn }}, _version);
+CREATE INDEX {{ quote $history.VersionIndexName }} ON {{ $history.QuotedName }} ({{ if $history.TenantScoped }}"tenant_id", {{ end }}{{ $history.QuotedKeyColumn }}, _version);
 {{- else }}
-CREATE UNIQUE INDEX {{ quote $history.UniqueIndexName }} ON {{ $history.QuotedName }} ({{ $history.QuotedKeyColumn }}, _version);
+CREATE UNIQUE INDEX {{ quote $history.UniqueIndexName }} ON {{ $history.QuotedName }} ({{ if $history.TenantScoped }}"tenant_id", {{ end }}{{ $history.QuotedKeyColumn }}, _version);
 {{- end }}
-CREATE INDEX {{ quote $history.RecordedIndexName }} ON {{ $history.QuotedName }} ({{ $history.QuotedKeyColumn }}, recorded_at);
+CREATE INDEX {{ quote $history.RecordedIndexName }} ON {{ $history.QuotedName }} ({{ if $history.TenantScoped }}"tenant_id", {{ end }}{{ $history.QuotedKeyColumn }}, recorded_at);
 {{- if gt $history.RetentionDays 0 }}
 -- The prune function filters on recorded_at alone; the index above leads with
 -- the row key and cannot serve it, so retention would seq-scan the whole
@@ -89,9 +95,9 @@ COMMENT ON TABLE {{ $history.QuotedName }} IS 'Version history for {{ $history.S
 
 ALTER TABLE {{ $table.QuotedName }}
   ADD CONSTRAINT {{ quote $fk.ConstraintName }}
-  FOREIGN KEY ({{ $fk.QuotedColumn }})
-  REFERENCES {{ $fk.QuotedRefTable }}({{ $fk.QuotedRefColumn }})
-  ON DELETE {{ if $fk.OnDelete }}{{ $fk.OnDelete }}{{ else }}CASCADE{{ end }};
+  FOREIGN KEY ({{ join $fk.AllQuotedColumns ", " }})
+  REFERENCES {{ $fk.QuotedRefTable }}({{ join $fk.AllQuotedRefColumns ", " }})
+  ON DELETE {{ $fk.OnDeleteClause }};
 {{- end }}
 {{- end }}
 {{- end }}
@@ -99,17 +105,25 @@ ALTER TABLE {{ $table.QuotedName }}
 
 -- Add foreign key constraints for join tables
 {{- range $jt := .JoinTables }}
+{{- if $jt.TenantScoped }}
+
+ALTER TABLE {{ $jt.QuotedName }}
+  ADD CONSTRAINT {{ quote $jt.TenantConstraintName }}
+  FOREIGN KEY ("tenant_id")
+  REFERENCES {{ $jt.QuotedTenantTable }}({{ $jt.QuotedTenantRef }})
+  ON DELETE CASCADE;
+{{- end }}
 
 ALTER TABLE {{ $jt.QuotedName }}
   ADD CONSTRAINT {{ quote $jt.LeftConstraintName }}
-  FOREIGN KEY ({{ $jt.QuotedLeftColumn }})
-  REFERENCES {{ $jt.QuotedLeftTable }}({{ $jt.QuotedLeftRef }})
+  FOREIGN KEY ({{ if $jt.LeftTenantScoped }}"tenant_id", {{ end }}{{ $jt.QuotedLeftColumn }})
+  REFERENCES {{ $jt.QuotedLeftTable }}({{ if $jt.LeftTenantScoped }}"tenant_id", {{ end }}{{ $jt.QuotedLeftRef }})
   ON DELETE CASCADE;
 
 ALTER TABLE {{ $jt.QuotedName }}
   ADD CONSTRAINT {{ quote $jt.RightConstraintName }}
-  FOREIGN KEY ({{ $jt.QuotedRightColumn }})
-  REFERENCES {{ $jt.QuotedRightTable }}({{ $jt.QuotedRightRef }})
+  FOREIGN KEY ({{ if $jt.RightTenantScoped }}"tenant_id", {{ end }}{{ $jt.QuotedRightColumn }})
+  REFERENCES {{ $jt.QuotedRightTable }}({{ if $jt.RightTenantScoped }}"tenant_id", {{ end }}{{ $jt.QuotedRightRef }})
   ON DELETE CASCADE;
 {{- end }}
 {{- end }}
@@ -127,6 +141,18 @@ CREATE {{ if $idx.Unique }}UNIQUE {{ end }}INDEX {{ quote $idx.Name }} ON {{ $ta
 {{- if $table.SearchFields }}
 
 CREATE INDEX {{ quote (searchIndexName $table.Name) }} ON {{ $table.QuotedName }} USING GIN (search_text gin_trgm_ops);
+{{- end }}
+{{- end }}
+{{- if .RLSPolicies }}
+
+-- Enable Row-Level Security for tenant-scoped tables
+{{- range $rls := .RLSPolicies }}
+
+ALTER TABLE {{ $rls.QuotedTableName }} ENABLE ROW LEVEL SECURITY;
+ALTER TABLE {{ $rls.QuotedTableName }} FORCE ROW LEVEL SECURITY;
+CREATE POLICY {{ pgQuote $rls.PolicyName }} ON {{ $rls.QuotedTableName }}
+  USING ({{ $rls.UsingExpr }})
+  WITH CHECK ({{ $rls.WithCheckExpr }});
 {{- end }}
 {{- end }}
 {{- if .HistoryTables }}

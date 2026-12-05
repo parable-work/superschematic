@@ -90,8 +90,9 @@ type SQLiteColumn struct {
 	// References is the table a to-one relation's column points at, and
 	// Probe the read of whether a row of it holds a key, ?1, which names
 	// the column a foreign key refused, since SQLite's refusal names none.
-	References string
-	Probe      string
+	References      string
+	Probe           string
+	RefTenantScoped bool
 
 	// UUID, Timestamp, Boolean, Interval and Numeric say how the column,
 	// or each element of a list, holds its value; JSON is a column that
@@ -249,6 +250,10 @@ func sqliteTableOf(repo *Repository) (*SQLiteTable, error) {
 				column.RelationKey = target.member
 				column.References = target.table
 				column.Probe = "SELECT 1 FROM " + target.quoted + " WHERE " + target.key + " = ?1"
+				if target.tenantScoped {
+					column.Probe += ` AND "tenant_id" = ?2`
+					column.RefTenantScoped = true
+				}
 			}
 			if !rel.IsArray {
 				out.Relations = append(out.Relations, SQLiteRelation{
@@ -338,6 +343,7 @@ func sqliteTableOf(repo *Repository) (*SQLiteTable, error) {
 // them.
 type sqliteTarget struct {
 	member, table, quoted, key string
+	tenantScoped               bool
 }
 
 // relationTarget is rel's target table, and whether the repository knows

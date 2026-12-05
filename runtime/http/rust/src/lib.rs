@@ -119,6 +119,9 @@ pub mod subscribe;
 // feature.
 #[cfg(feature = "otel")]
 pub mod telemetry;
+// Multi-tenancy primitives, opaque TenantContext, and tenant resolution
+// middleware (#923).
+pub mod tenancy;
 mod token_source;
 // Multipart file uploads (D81): extraction, per-field constraints, and JSON
 // field parsing with upload fields set aside.
@@ -214,6 +217,13 @@ pub use service_auth::{
 ))]
 pub use shutdown::CancellationToken;
 pub use shutdown::Shutdown;
+pub use tenancy::{
+    check_tenant_id, normalize_host, tenant_from_extensions, tenant_from_parts, ResolvedFrom,
+    TenancyMode, TenantClaimExtractor, TenantContext, TenantError, TenantHostLookup,
+    TenantKeyLookup, TenantResolutionConfig,
+};
+#[cfg(feature = "server")]
+pub use tenancy::{tenant_layer, TenantLayer, TenantMiddleware};
 pub use token_source::{
     GoogleIdTokenSource, HttpGetter, SignedKeySource, TokenFileSource, TokenFuture, TokenSource,
 };

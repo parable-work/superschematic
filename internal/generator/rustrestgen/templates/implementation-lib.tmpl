@@ -72,13 +72,24 @@ use {{ .CrateIdent }}::types;
 /// API's `Implementations` (`Implementations::new`).
 pub async fn create({{ if not .Namespaces }}_{{ end }}deps: Deps) -> Result<Handlers, Box<dyn std::error::Error + Send + Sync>> {
 {{- if .Namespaces }}
+{{- if .HasPublicNamespaces }}
+    let public_deps = Arc::new(deps.public_deps());
+{{- if .HasNonPublicNamespaces }}
     let deps = Arc::new(deps);
+{{- end }}
+{{- else }}
+    let deps = Arc::new(deps);
+{{- end }}
 {{- end }}
     Ok(Handlers {
 {{- range .Namespaces }}
+{{- if $.IsPublicNamespace . }}
+        {{ toSnakeCase . }}: Arc::new({{ toPascalCase . }}::new(Arc::clone(&public_deps))),
+{{- else }}
         {{ toSnakeCase . }}: Arc::new({{ toPascalCase . }} {
             deps: Arc::clone(&deps),
         }),
+{{- end }}
 {{- end }}
 {{- if .ChecksEndUsers }}
         authenticator: Arc::new(NoCaller),
@@ -94,9 +105,23 @@ pub async fn create({{ if not .Namespaces }}_{{ end }}deps: Deps) -> Result<Hand
 {{- $namespace := . }}
 
 /// Implements {{ toPascalCase . }}Implementation.
+{{- if $.IsPublicNamespace . }}
+/// Receives `PublicDeps` (without `db`) so `@publicRoute` handlers cannot
+/// touch `@tenantScoped` tables at compile time (#923).
+pub struct {{ toPascalCase . }} {
+    pub deps: Arc<PublicDeps>,
+}
+
+impl {{ toPascalCase . }} {
+    pub fn new(deps: Arc<PublicDeps>) -> Self {
+        Self { deps }
+    }
+}
+{{- else }}
 pub struct {{ toPascalCase . }} {
     pub deps: Arc<Deps>,
 }
+{{- end }}
 
 #[async_trait]
 impl {{ toPascalCase . }}Implementation for {{ toPascalCase . }} {

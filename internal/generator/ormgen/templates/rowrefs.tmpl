@@ -12,6 +12,9 @@ import (
 
 	"{{ .Naming.SchemaRuntimeGoModule }}/access"
 	"{{ .Naming.SchemaRuntimeGoModule }}/rowrefs"
+{{- if .HasTenancy }}
+	"{{ .Naming.HTTPRuntimeGoModule }}/tenancy"
+{{- end }}
 {{- if .RowFeatures.UsesTypes }}
 	types "{{ .TypesModule }}"
 {{- end }}
@@ -95,6 +98,13 @@ type rowFeaturesHost struct {
 }
 
 func (h rowFeaturesHost) Query(ctx context.Context, sql string, args ...any) ([]rowrefs.Row, error) {
+{{- if .HasTenancy }}
+	if h.tx == nil {
+		return inTransaction(ctx, h.db, nil, func(tx pgx.Tx) ([]rowrefs.Row, error) {
+			return rowFeaturesHost{db: h.db, tx: h.db.txOf(tx, 0, &txCommit{})}.Query(h.db.tenantCtx(ctx), sql, args...)
+		})
+	}
+{{- end }}
 	var rows pgx.Rows
 	var err error
 	if h.tx != nil {
@@ -123,6 +133,14 @@ func (h rowFeaturesHost) Query(ctx context.Context, sql string, args ...any) ([]
 }
 
 func (h rowFeaturesHost) Exec(ctx context.Context, sql string, args ...any) (int64, error) {
+{{- if .HasTenancy }}
+	if h.tx == nil {
+		return inTransaction(ctx, h.db, nil, func(tx pgx.Tx) (int64, error) {
+			tag, err := tx.Exec(h.db.tenantCtx(ctx), sql, args...)
+			return tag.RowsAffected(), err
+		})
+	}
+{{- end }}
 	var tag pgconn.CommandTag
 	var err error
 	if h.tx != nil {
@@ -159,6 +177,20 @@ func (h rowFeaturesHost) Caller(ctx context.Context) (access.Principal, bool) {
 func (h rowFeaturesHost) NotFound(message string) error {
 	return fmt.Errorf("%w: %s", ErrNotFound, message)
 }
+{{- if .HasTenancy }}
+
+func (h rowFeaturesHost) TenantID(ctx context.Context) (string, bool) {
+	ctx = h.db.tenantCtx(ctx)
+	if tc, ok := tenancy.FromContext(ctx); ok {
+		return tc.TenantID(), true
+	}
+	return "", false
+}
+
+func (h rowFeaturesHost) IsSystemBypass(ctx context.Context) bool {
+	return tenancy.IsSystemBypass(ctx)
+}
+{{- end }}
 {{- if .Queues }}
 
 func (rowFeaturesHost) Wake(queue string) { wakeQueue(queue) }
@@ -319,6 +351,20 @@ func (sqliteRowFeaturesHost) Caller(ctx context.Context) (access.Principal, bool
 func (sqliteRowFeaturesHost) NotFound(message string) error {
 	return rowFeaturesHost{}.NotFound(message)
 }
+{{- if .HasTenancy }}
+
+func (h sqliteRowFeaturesHost) TenantID(ctx context.Context) (string, bool) {
+	ctx = h.db.tenantCtx(ctx)
+	if tc, ok := tenancy.FromContext(ctx); ok {
+		return tc.TenantID(), true
+	}
+	return "", false
+}
+
+func (sqliteRowFeaturesHost) IsSystemBypass(ctx context.Context) bool {
+	return tenancy.IsSystemBypass(ctx)
+}
+{{- end }}
 {{- if .Queues }}
 
 func (sqliteRowFeaturesHost) Wake(queue string) { wakeQueue(queue) }

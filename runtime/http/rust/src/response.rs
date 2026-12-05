@@ -81,25 +81,66 @@ pub fn status_code_name(status: StatusCode) -> &'static str {
     }
 }
 
+fn is_safe_not_implemented_stub(msg: &str) -> bool {
+    let prefix = msg
+        .strip_suffix(" is not implemented")
+        .or_else(|| msg.strip_suffix(" has no manual route handler"));
+    matches!(
+        prefix,
+        Some(name)
+            if !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+    )
+}
+
 /// The problem body of err: `type`, `title`, `status`, `detail`, `code`,
 /// `requestId` when known, and `details` and `errors` when err has them.
 /// Built by hand, so its shape does not change when serde_json's
 /// `arbitrary_precision` or `preserve_order` feature is on.
+///
+/// Closed error boundary: for server errors (`status >= 500`), `details` and
+/// `errors` are always omitted on the wire and `detail` is scrubbed to
+/// `"An unexpected error occurred"` (preserving only the safe static
+/// `"Gateway Timeout"` detail on 504, the static service-auth 503 detail, and
+/// generated `not_implemented` identifier stubs without details/errors) so
+/// internal errors cannot leak to callers.
 pub fn problem_body(err: &ApiError, request_id: Option<&str>) -> Value {
+    let is_server_error = err.status.as_u16() >= 500;
     let mut problem = Map::new();
     problem.insert("type".to_owned(), Value::from("about:blank"));
     problem.insert("title".to_owned(), Value::from(status_title(err.status)));
     problem.insert("status".to_owned(), Value::from(err.status.as_u16()));
-    problem.insert("detail".to_owned(), Value::from(err.message.clone()));
+    let detail = if !is_server_error {
+        err.message.clone()
+    } else if err.status == StatusCode::GATEWAY_TIMEOUT {
+        "Gateway Timeout".to_owned()
+    } else if (err.status == StatusCode::NOT_IMPLEMENTED
+        && err.details.is_none()
+        && err.errors.is_none()
+        && is_safe_not_implemented_stub(&err.message))
+        || (err.status == StatusCode::SERVICE_UNAVAILABLE
+            && err.details.is_none()
+            && err.errors.is_none()
+            && err.message == "Service credential could not be checked")
+    {
+        err.message.clone()
+    } else {
+        "An unexpected error occurred".to_owned()
+    };
+    problem.insert("detail".to_owned(), Value::from(detail));
     problem.insert("code".to_owned(), Value::from(err.code.clone()));
     if let Some(request_id) = request_id {
         problem.insert("requestId".to_owned(), Value::from(request_id));
     }
-    if let Some(details) = &err.details {
-        problem.insert("details".to_owned(), Value::clone(details));
-    }
-    if let Some(errors) = &err.errors {
-        problem.insert("errors".to_owned(), Value::clone(errors));
+    if !is_server_error {
+        if let Some(details) = &err.details {
+            problem.insert("details".to_owned(), Value::clone(details));
+        }
+        if let Some(errors) = &err.errors {
+            problem.insert("errors".to_owned(), Value::clone(errors));
+        }
     }
     Value::Object(problem)
 }
@@ -142,9 +183,33 @@ pub fn problem_bytes_response(
         .and_then(|code| u16::try_from(code).ok())
         .and_then(|code| StatusCode::from_u16(code).ok())
         .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    if let (Some(id), Some(obj)) = (request_id, problem.as_object_mut()) {
-        obj.entry("requestId".to_owned())
-            .or_insert_with(|| Value::from(id));
+    if let Some(obj) = problem.as_object_mut() {
+        if status.as_u16() >= 500 {
+            let preserve_service_auth = status == StatusCode::SERVICE_UNAVAILABLE
+                && obj.get("detail").and_then(Value::as_str)
+                    == Some("Service credential could not be checked");
+            let preserve_not_implemented = status == StatusCode::NOT_IMPLEMENTED
+                && !obj.contains_key("details")
+                && !obj.contains_key("errors")
+                && obj
+                    .get("detail")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_safe_not_implemented_stub);
+            if status == StatusCode::GATEWAY_TIMEOUT {
+                obj.insert("detail".to_owned(), Value::from("Gateway Timeout"));
+            } else if !preserve_service_auth && !preserve_not_implemented {
+                obj.insert(
+                    "detail".to_owned(),
+                    Value::from("An unexpected error occurred"),
+                );
+            }
+            obj.remove("details");
+            obj.remove("errors");
+        }
+        if let Some(id) = request_id {
+            obj.entry("requestId".to_owned())
+                .or_insert_with(|| Value::from(id));
+        }
     }
     let mut response = http::Response::new(Bytes::from(problem.to_string()));
     *response.status_mut() = status;

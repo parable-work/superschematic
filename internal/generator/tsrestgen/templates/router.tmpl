@@ -150,14 +150,25 @@
 import { Hono, type Env } from 'hono';
 {{ .RuntimeImport }}
 import {
+{{- if .HasTenancy }}
+  currentTenant,
+  errorHandler,
+{{- end }}
 {{- if .HasManualMounts }}
   mountManualOperation,
 {{- end }}
   mountOperation,
+{{- if .HasTenancy }}
+  tenantMiddleware,
+  withTenant,
+{{- end }}
 {{- if .HasManualRoutes }}
   type ManualRouteHandler,
 {{- end }}
   type RouterRuntimeOptions,
+{{- if .HasTenancy }}
+  type TenantMiddlewareOptions,
+{{- end }}
 } from '{{ .RuntimePackage }}/hono';
 import { {{ if .MCP }}DEFAULT_OPENAPI_VERSION, {{ end }}mountOpenAPI, type OpenAPIOptions } from '{{ .RuntimePackage }}/openapi';
 {{- if .IdempotencyTable }}
@@ -534,6 +545,14 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
    */
   mcp?: McpOptions;
 {{- end }}
+{{- if .HasTenancy }}
+  /**
+   * Tenant-resolution middleware options (#923). Defaults to mode {{ tsString .TenancyMode }}
+   * and failClosedOnUnknownHost {{ .FailClosedOnUnknownHost }}{{ if .Identity }}, falling back to
+   * options.identity.store when available{{ end }}.
+   */
+  tenancy?: Partial<TenantMiddlewareOptions>;
+{{- end }}
 {{- if .HasManualRoutes }}
   /**
    * Handlers for the @manualRouteRegistration operations. The router mounts
@@ -710,6 +729,34 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   }
 {{- end }}
   const router = new Hono<E>();
+{{- if .HasTenancy }}
+  router.onError(errorHandler());
+  // Multi-tenancy (#923): resolve TenantContext before authentication, route
+  // dispatch, rate limiting, minClientVersions, CORS, OpenAPI, and MCP
+  // (skipping only /healthz and /readyz). Preserves any ambient TenantContext
+  // already active on internal dispatches (such as MCP tool calls).
+  const tenantOptions: TenantMiddlewareOptions = {
+    mode: {{ tsString .TenancyMode }},
+    failClosedOnUnknownHost: {{ .FailClosedOnUnknownHost }},
+{{- if .TenancyIssuerClaim }}
+    issuerClaim: {{ tsString .TenancyIssuerClaim }},
+{{- end }}
+{{- if .Identity }}
+    ...(runtime.identity.store.resolveTenantByHost ? { lookupHost: host => runtime.identity.store.resolveTenantByHost!(host) } : {}),
+    ...(runtime.identity.store.resolveTenantByKey ? { lookupKey: key => runtime.identity.store.resolveTenantByKey!(key) } : {}),
+{{- end }}
+    ...options.tenancy,
+  };
+  const resolveTenant = tenantMiddleware(tenantOptions);
+  router.use('*', async (c, next) => {
+    const active = currentTenant();
+    if (active) {
+      (c as unknown as { set(key: string, value: unknown): void }).set('tenant', active);
+      return withTenant(active, () => next());
+    }
+    return resolveTenant(c, next);
+  });
+{{- end }}
 {{- if .Endpoints }}
   // The per-operation options, each read once: an optional chain on
   // options for every operation deepens TypeScript's flow analysis of

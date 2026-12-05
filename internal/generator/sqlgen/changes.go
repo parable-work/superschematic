@@ -78,6 +78,10 @@ type ChangeTrigger struct {
 	// image's columns, so a soft delete and a restore are heard, and the
 	// image leaves it out.
 	Live string
+
+	// TenantScoped is set when both the hearing table and its change queue
+	// are @tenantScoped, so every insert carries tenant_id (#923).
+	TenantScoped bool
 }
 
 // buildChangeTriggers builds the change trigger of each table of the
@@ -116,6 +120,7 @@ func buildChangeTriggers(tableTypes []*ir.TypeDef, tables []Table, schema *ir.Sc
 			Key:              source.PrimaryKey,
 			Image:            image,
 			Live:             behaviorlayout.LiveColumn(schema, td),
+			TenantScoped:     source.TenantScoped && queue.TenantScoped,
 		}
 		for _, name := range []string{t.FunctionName, t.TriggerName, t.TriggerName + "_" + ir.EnqueueOnInsert, t.TriggerName + "_" + ir.EnqueueOnUpdate, t.TriggerName + "_" + ir.EnqueueOnDelete} {
 			if len(name) > sqlutil.PostgresIdentifierLimit {
@@ -140,9 +145,12 @@ func pgQuote(name string) string {
 // changeColumns are the queue's columns the trigger's insert sets, in
 // order: the message's fields (behaviorlayout's change fields, by D79's
 // column rule), then, on Postgres, due_at and created_at.
-func changeColumns(quote func(string) string, clocked bool) string {
+func changeColumns(quote func(string) string, clocked, tenantScoped bool) string {
 	fields := []string{behaviorlayout.ChangeRowKeyField, behaviorlayout.ChangeWriteField, behaviorlayout.ChangeAtField, behaviorlayout.ChangeBeforeField, behaviorlayout.ChangeAfterField}
-	columns := make([]string, 0, len(fields)+2)
+	columns := make([]string, 0, len(fields)+3)
+	if tenantScoped {
+		columns = append(columns, quote(ir.TenantIDColumn))
+	}
 	for _, field := range fields {
 		columns = append(columns, quote(sqlutil.ColumnNameOf(field)))
 	}
@@ -267,9 +275,13 @@ func (t ChangeTrigger) FunctionSQL() string {
 		fmt.Fprintf(&b, "  IF TG_OP = 'UPDATE' AND NOT (%s) THEN\n    RETURN NULL;\n  END IF;\n", t.moved("IS DISTINCT FROM", pgQuote))
 	}
 	key := pgQuote(t.unquoteKey())
-	columns := changeColumns(pgQuote, true)
+	columns := changeColumns(pgQuote, true, t.TenantScoped)
 	insert := func(row, write, before, after string) string {
-		return fmt.Sprintf("    INSERT INTO %s (%s)\n    VALUES (%s.%s, '%s', %s, %s, %s, %s, %s);\n", pgQuote(t.QueueTable), columns, row, key, write, pgAt, before, after, pgWritten, pgWritten)
+		tenantVal := ""
+		if t.TenantScoped {
+			tenantVal = row + "." + pgQuote(ir.TenantIDColumn) + ", "
+		}
+		return fmt.Sprintf("    INSERT INTO %s (%s)\n    VALUES (%s%s.%s, '%s', %s, %s, %s, %s, %s);\n", pgQuote(t.QueueTable), columns, tenantVal, row, key, write, pgAt, before, after, pgWritten, pgWritten)
 	}
 	b.WriteString("  IF TG_OP = 'INSERT' THEN\n")
 	b.WriteString(insert("NEW", ir.EnqueueOnInsert, "NULL", t.pgImage("NEW")))
@@ -290,7 +302,7 @@ func (t ChangeTrigger) FunctionSQL() string {
 // identifier as the SQLite dialect does.
 func (t ChangeTrigger) SQLiteTriggers(quote func(string) string) []SQLiteTrigger {
 	key := quote(t.unquoteKey())
-	columns := changeColumns(quote, false)
+	columns := changeColumns(quote, false, t.TenantScoped)
 	var out []SQLiteTrigger
 	for _, write := range []string{ir.EnqueueOnInsert, ir.EnqueueOnUpdate, ir.EnqueueOnDelete} {
 		row, before, after := "NEW", "NULL", t.sqliteImage("NEW", quote)
@@ -309,7 +321,11 @@ func (t ChangeTrigger) SQLiteTriggers(quote func(string) string) []SQLiteTrigger
 		if write == ir.EnqueueOnUpdate {
 			fmt.Fprintf(&b, "WHEN %s\n", t.moved("IS NOT", quote))
 		}
-		fmt.Fprintf(&b, "BEGIN\n  INSERT INTO %s (%s)\n  VALUES (%s.%s, '%s', %s, %s, %s);\nEND", quote(t.QueueTable), columns, row, key, write, sqliteAt, before, after)
+		tenantVal := ""
+		if t.TenantScoped {
+			tenantVal = row + "." + quote(ir.TenantIDColumn) + ", "
+		}
+		fmt.Fprintf(&b, "BEGIN\n  INSERT INTO %s (%s)\n  VALUES (%s%s.%s, '%s', %s, %s, %s);\nEND", quote(t.QueueTable), columns, tenantVal, row, key, write, sqliteAt, before, after)
 		out = append(out, SQLiteTrigger{Name: name, Table: t.Table, Definition: b.String()})
 	}
 	return out

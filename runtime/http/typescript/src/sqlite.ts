@@ -19,6 +19,7 @@ export type { QueueQueryable, QueueSource } from './queue-orm.js';
 // database's Encrypted<T> fields.
 export { SQLITE_ORM_RUNTIME, sqliteOrm, sqliteOrmPool, type TransactionalSqlDatabase } from './orm-sqlite.js';
 export { ListLimitError, isIdListUpdate, type IdListUpdate } from './orm.js';
+export { NoTenantError, TenantContext, currentTenant, isSystemBypass, isTenantContext, restoreWorkerTenantContext, withSystemBypass, withTenant, type TenantResolvedFrom } from './tenancy.js';
 export { FieldKeyring, parseFieldKeys } from './fieldcrypt.js';
 
 /*

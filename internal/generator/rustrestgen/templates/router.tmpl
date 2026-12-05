@@ -26,7 +26,7 @@ use axum::http::Uri;
 use axum::response::Response;
 #[cfg(feature = "server")]
 use axum::routing::{delete, get, patch, post, put};
-{{- if or .HasAuth .HasServiceCallers }}
+{{- if or .HasAuth .HasServiceCallers .HasTenancy }}
 #[cfg(feature = "server")]
 use axum::Extension;
 {{- end }}
@@ -104,6 +104,13 @@ use {{ .RuntimeCrateIdent }}::subscribe::{
 };
 use {{ .RuntimeCrateIdent }}::subscribe::SubscriptionHub;
 {{- end }}
+{{- if .HasTenancy }}
+#[cfg(feature = "server")]
+use {{ .RuntimeCrateIdent }}::tenancy::tenant_layer;
+use {{ .RuntimeCrateIdent }}::tenancy::{
+    tenant_from_parts, TenancyMode, TenantContext, TenantResolutionConfig,
+};
+{{- end }}
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -161,6 +168,26 @@ pub struct RouterState {
     pub subscriptions: SubscriptionHub,
 {{- end }}
 }
+{{- if .HasTenancy }}
+
+/// Tenant resolution mode configured for {{ .SchemaName }} (#923).
+pub const TENANCY_MODE: TenancyMode = {{ .TenancyModeVariant }};
+
+/// Whether requests for an unknown host fail closed with a uniform 404 (#923).
+pub const FAIL_CLOSED_ON_UNKNOWN_HOST: bool = {{ .FailClosedOnUnknownHost }};
+
+/// Token claim inspected when `TENANCY_MODE` is `TenancyMode::IssuerClaim` (#923).
+pub const TENANCY_ISSUER_CLAIM: &str = {{ rustString .TenancyIssuerClaimValue }};
+
+/// Builds the base `TenantResolutionConfig` for {{ .SchemaName }}; attach the
+/// host lookup, key lookup, or claim extractor before passing it to
+/// `Implementations::new` (#923).
+pub fn tenancy_config() -> TenantResolutionConfig {
+    TenantResolutionConfig::new(TENANCY_MODE)
+        .with_fail_closed_on_unknown_host(FAIL_CLOSED_ON_UNKNOWN_HOST)
+        .with_issuer_claim(TENANCY_ISSUER_CLAIM)
+}
+{{- end }}
 {{- if .HasSubscribableEndpoints }}
 
 #[cfg(feature = "server")]
@@ -346,6 +373,9 @@ fn mount(
     let authenticator: Arc<dyn Authenticator> = implementations.authenticator.clone();
 {{- end }}
 {{- end }}
+{{- if .HasTenancy }}
+    let tenancy = implementations.tenancy.clone();
+{{- end }}
     let state = Arc::new(RouterState {
         implementations,
         route_gate: options.route_gate.clone(),
@@ -445,6 +475,9 @@ fn mount(
 {{- if .Identity.OAuth }}
         .merge(identity_service.oauth_router(&options))
 {{- end }}
+{{- end }}
+{{- if .HasTenancy }}
+        .layer(tenant_layer(tenancy))
 {{- end }}
 }
 {{- if .WebhookProviders }}
@@ -784,6 +817,9 @@ async fn run_{{ .SnakeName }}(
         &state.implementations.tables,
         ctx.principal.clone(),
         ctx.service_caller.clone(),
+{{- if $.HasTenancy }}
+        ctx.tenant.clone(),
+{{- end }}
 {{- if .HasArgs }}
         args,
 {{- end }}
@@ -800,6 +836,9 @@ async fn run_{{ .SnakeName }}(
     let result = crate::graphs::{{ .SnakeName }}(
         &state.implementations.graphs,
         ctx.principal.clone(),
+{{- if $.HasTenancy }}
+        ctx.tenant.clone(),
+{{- end }}
         args,
     )
     .await;
@@ -809,6 +848,9 @@ async fn run_{{ .SnakeName }}(
     let result = crate::rowfeatures::{{ .SnakeName }}(
         &state.implementations.row_features,
         ctx.principal.clone(),
+{{- if $.HasTenancy }}
+        ctx.tenant.clone(),
+{{- end }}
         args,
     )
     .await;
@@ -818,6 +860,9 @@ async fn run_{{ .SnakeName }}(
     let result = crate::accessgrants::{{ .SnakeName }}(
         &state.implementations.access_grants,
         ctx.principal.clone(),
+{{- if $.HasTenancy }}
+        ctx.tenant.clone(),
+{{- end }}
         args,
     )
     .await;
@@ -866,6 +911,9 @@ async fn handle_{{ .SnakeName }}(
 {{- end }}
 {{- if or .AllowsService .RequiresAuth }}
     mcp_gated: Option<Extension<McpGated>>,
+{{- end }}
+{{- if $.HasTenancy }}
+    tenant: Option<Extension<TenantContext>>,
 {{- end }}
 {{- if .PathArgs }}
     uri: Uri,
@@ -956,6 +1004,11 @@ async fn handle_{{ .SnakeName }}(
 {{- if .ServiceStep }}
     ctx.service_caller = service_caller.map(|Extension(caller)| caller);
 {{- end }}
+{{- if $.HasTenancy }}
+    if let Some(Extension(tenant)) = tenant {
+        ctx = ctx.with_tenant(tenant);
+    }
+{{- end }}
 {{- if .PathArgs }}
     ctx.path_params = path_params;
 {{- end }}
@@ -1004,10 +1057,15 @@ async fn handle_{{ .SnakeName }}(
         if let Some(hdrs) = recheck_builder.headers_mut() {
             *hdrs = headers.clone();
         }
-        let (recheck_parts, ()) = recheck_builder
+        let ({{ if $.HasTenancy }}mut {{ end }}recheck_parts, ()) = recheck_builder
             .body(())
             .unwrap_or_else(|_| http::Request::new(()))
             .into_parts();
+{{- if $.HasTenancy }}
+        if let Some(tenant) = ctx.tenant().cloned() {
+            recheck_parts.extensions.insert(tenant);
+        }
+{{- end }}
         let recheck_parts = Arc::new(recheck_parts);
         let recheck_state = Arc::clone(&state);
         let recheck_auth: Option<{{ $.RuntimeCrateIdent }}::subscribe::RecheckAuthFn> =
@@ -1247,6 +1305,11 @@ async fn dispatch_{{ .SnakeName }}(
 {{- if .ServiceStep }}
         ctx.service_caller = service_caller.clone();
 {{- end }}
+{{- if $.HasTenancy }}
+        if let Some(tenant) = tenant_from_parts(&parts).cloned() {
+            ctx = ctx.with_tenant(tenant);
+        }
+{{- end }}
 {{- if .PathArgs }}
         ctx.path_params = path_params;
 {{- end }}
@@ -1382,6 +1445,9 @@ async fn handle_{{ .SnakeName }}(
 {{- if .ServiceStep }}
     service_caller: Option<Extension<ServiceCaller>>,
 {{- end }}
+{{- if $.HasTenancy }}
+    tenant: Option<Extension<TenantContext>>,
+{{- end }}
 {{- if .HasPathCaptures }}
     path_params: Result<Path<HashMap<String, String>>, PathRejection>,
 {{- end }}
@@ -1413,6 +1479,11 @@ async fn handle_{{ .SnakeName }}(
 {{- end }}
 {{- if .ServiceStep }}
     ctx.service_caller = service_caller.map(|Extension(caller)| caller);
+{{- end }}
+{{- if $.HasTenancy }}
+    if let Some(Extension(tenant)) = tenant {
+        ctx = ctx.with_tenant(tenant);
+    }
 {{- end }}
 {{- if .HasPathCaptures }}
     ctx.path_params = path_params;
@@ -1601,6 +1672,49 @@ impl Api {
         &self,
         request: http::Request<Bytes>,
     ) -> http::Response<Bytes> {
+{{- if .HasTenancy }}
+        #[cfg(feature = "server")]
+        {
+            let api = self.clone();
+            let tenancy = self.state.implementations.tenancy.clone();
+            let router = Router::new()
+                .fallback(move |req: axum::extract::Request| {
+                    let api = api.clone();
+                    async move {
+                        let (parts, body) = req.into_parts();
+                        let bytes = match axum::body::to_bytes(body, usize::MAX).await {
+                            Ok(bytes) => bytes,
+                            Err(_) => {
+                                return error_bytes_response(ApiError::bad_request(
+                                    "The request body could not be read",
+                                ))
+                                .map(axum::body::Body::from);
+                            }
+                        };
+                        api.handle_resolved(http::Request::from_parts(parts, bytes))
+                            .await
+                            .map(axum::body::Body::from)
+                    }
+                })
+                .layer(tenant_layer(tenancy));
+            {{ .RuntimeCrateIdent }}::handle::handle(&router, request).await
+        }
+        #[cfg(not(feature = "server"))]
+        {
+            let request =
+                match resolve_tenant_bytes(&self.state.implementations.tenancy, request).await {
+                    Ok(request) => request,
+                    Err(response) => return response,
+                };
+            self.handle_resolved(request).await
+        }
+    }
+
+    async fn handle_resolved(
+        &self,
+        request: http::Request<Bytes>,
+    ) -> http::Response<Bytes> {
+{{- end }}
 {{- if .Identity }}
         let identity_service = Arc::clone(self.state.implementations.authenticator.service());
 {{- if .Identity.OAuth }}
@@ -1624,3 +1738,67 @@ impl Api {
 {{- end }}
     }
 }
+{{- if .HasTenancy }}
+
+#[cfg(not(feature = "server"))]
+async fn resolve_tenant_bytes(
+    config: &TenantResolutionConfig,
+    mut request: http::Request<Bytes>,
+) -> Result<http::Request<Bytes>, http::Response<Bytes>> {
+    if config.should_skip(request.uri().path()) {
+        return Ok(request);
+    }
+    let resolved = match config.mode {
+        TenancyMode::Host => {
+            let raw_host = match request.headers().get(http::header::HOST) {
+                Some(v) => v.to_str().ok().map(str::to_owned),
+                None => request.uri().authority().map(|a| a.as_str().to_owned()),
+            };
+            let normalized = raw_host
+                .as_deref()
+                .and_then(|h| {{ .RuntimeCrateIdent }}::tenancy::normalize_host(h).ok());
+            match (normalized, config.host_lookup.as_ref()) {
+                (Some(host), Some(lookup)) => lookup.resolve_host(&host).await,
+                _ => Ok(None),
+            }
+        }
+        TenancyMode::PathPrefix => {
+            let segment = {{ .RuntimeCrateIdent }}::tenancy::extract_path_prefix(request.uri().path())
+                .filter(|s| {{ .RuntimeCrateIdent }}::tenancy::check_tenant_id(s).is_ok());
+            match (segment, config.key_lookup.as_ref()) {
+                (Some(seg), Some(lookup)) => lookup.resolve_key(seg).await,
+                _ => Ok(None),
+            }
+        }
+        TenancyMode::IssuerClaim => match config.claim_extractor.as_ref() {
+            Some(extractor) => {
+                extractor
+                    .extract_claim(request.headers(), &config.issuer_claim)
+                    .await
+            }
+            None => Ok(None),
+        },
+    };
+    match resolved {
+        Ok(Some(id)) => match TenantContext::restore_for_worker(id) {
+            Ok(tc) => {
+                request.extensions_mut().insert(tc);
+                Ok(request)
+            }
+            Err(_) => Err(error_bytes_response(ApiError::internal(
+                "An unexpected error occurred",
+            ))),
+        },
+        Ok(None) => {
+            if config.fail_closed_on_unknown_host {
+                Err(error_bytes_response(ApiError::not_found("Not found")))
+            } else {
+                Ok(request)
+            }
+        }
+        Err(_) => Err(error_bytes_response(ApiError::internal(
+            "An unexpected error occurred",
+        ))),
+    }
+}
+{{- end }}

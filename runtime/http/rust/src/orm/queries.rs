@@ -14,8 +14,24 @@ use serde_json::Value;
 use super::plan;
 use super::{
     audience_conditions, AccessCaller, Audience, Bound, Column, Definition, Dialect, Error, Marks,
-    Values,
+    Session, Values,
 };
+
+/// One `:tenant(alias)` mark of a declared query (#923), matching
+/// `sqlutil.QueryTenantMark`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueryTenantMark {
+    /// Table alias named inside `:tenant(alias)`.
+    pub alias: String,
+    /// Schema type name of the `@tenantScoped` table or view.
+    pub table: String,
+    /// Qualified tenant column expression (e.g. `"o"."tenant_id"`).
+    pub column: String,
+    /// Optional projection view probe with `%s` for the `WHERE` clause.
+    #[serde(default)]
+    pub probe: String,
+}
 
 /// One declared query (`@query`, D86) as carried in [`Definition::queries`].
 #[derive(Clone, Debug, Deserialize)]
@@ -24,7 +40,8 @@ pub struct Query {
     /// The query's name (`categoryTotals`).
     pub name: String,
     /// The statement, a format string: `%s` for an unpaged `orderBy`, `%%` for
-    /// a literal `%`, and `%A{n}` for `:audience` mark `n`.
+    /// a literal `%`, `%A{n}` for `:audience` mark `n`, and `%T{n}` for
+    /// `:tenant` mark `n`.
     pub text: String,
     /// Parameters in positional order (`$1` / `?1` first).
     #[serde(default)]
@@ -44,6 +61,9 @@ pub struct Query {
     /// `:audience` marks, indexed by the `n` of `%A{n}` (#735).
     #[serde(default)]
     pub audience: Vec<Audience>,
+    /// `:tenant` marks, indexed by the `n` of `%T{n}` (#923).
+    #[serde(default)]
+    pub tenant: Vec<QueryTenantMark>,
 }
 
 /// One parameter or row field of a declared query.
@@ -268,9 +288,10 @@ pub(crate) fn prepare_unpaged(
     definition: &Definition,
     query: &Query,
     params: &Values,
-    access: Option<&AccessCaller>,
+    session: &Session<'_>,
 ) -> Result<PreparedQuery, Error> {
     let (mut args, mut meta) = bind_params(definition.dialect, query, params);
+    let access = session.access.as_ref();
     let sql = if let Some(order) = &query.order_by {
         let value = resolve_order(query, order, params)?;
         let Some(fragment) = order.options.get(value) else {
@@ -284,10 +305,12 @@ pub(crate) fn prepare_unpaged(
         };
         let marked =
             fill_audience_marks(definition, query, &query.text, access, &mut args, &mut meta)?;
+        let marked = fill_tenant_marks(definition, query, &marked, session, &mut args, &mut meta)?;
         plan::fill(&marked, &[&fragment.as_str()])?
     } else {
         let marked =
             fill_audience_marks(definition, query, &query.text, access, &mut args, &mut meta)?;
+        let marked = fill_tenant_marks(definition, query, &marked, session, &mut args, &mut meta)?;
         plan::fill(&marked, &[])?
     };
     Ok(PreparedQuery { sql, args, meta })
@@ -300,7 +323,7 @@ pub(crate) fn prepare_paged(
     params: &Values,
     after: Option<&Values>,
     limit: Option<u32>,
-    access: Option<&AccessCaller>,
+    session: &Session<'_>,
 ) -> Result<PreparedPageQuery, Error> {
     let page = query.page.as_ref().ok_or_else(|| {
         Error::Definition(format!("query {} does not declare paging", query.name))
@@ -363,7 +386,15 @@ pub(crate) fn prepare_paged(
         first
     };
 
-    let marked = fill_audience_marks(definition, query, template, access, &mut args, &mut meta)?;
+    let marked = fill_audience_marks(
+        definition,
+        query,
+        template,
+        session.access.as_ref(),
+        &mut args,
+        &mut meta,
+    )?;
+    let marked = fill_tenant_marks(definition, query, &marked, session, &mut args, &mut meta)?;
     let fetch = limit + 1;
     let sql = plan::fill(&marked, &[&fetch])?;
     Ok(PreparedPageQuery {
@@ -454,6 +485,72 @@ fn fill_audience_marks(
                             out.push_str(&joined);
                         } else {
                             out.push_str("TRUE");
+                        }
+                        i += 3 + rel_end + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        let ch = text[i..].chars().next().unwrap_or_default();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    Ok(out)
+}
+
+fn fill_tenant_marks(
+    definition: &Definition,
+    query: &Query,
+    text: &str,
+    session: &Session<'_>,
+    args: &mut Vec<Bound>,
+    meta: &mut Vec<ParamMeta>,
+) -> Result<String, Error> {
+    if query.tenant.is_empty() {
+        return Ok(text.to_owned());
+    }
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 1 < bytes.len() {
+            if bytes[i + 1] == b'%' {
+                out.push_str("%%");
+                i += 2;
+                continue;
+            }
+            if bytes[i + 1] == b'T' && i + 2 < bytes.len() && bytes[i + 2] == b'{' {
+                if let Some(rel_end) = text[i + 3..].find('}') {
+                    let num_str = &text[i + 3..i + 3 + rel_end];
+                    if let Ok(idx) = num_str.parse::<usize>() {
+                        let mark = query.tenant.get(idx).ok_or_else(|| {
+                            Error::Definition(format!(
+                                "query {}: statement names tenant mark {idx}, which the query does not declare",
+                                query.name
+                            ))
+                        })?;
+                        if let Some(tc) = session.tenant.as_ref() {
+                            args.push(Bound {
+                                value: Value::String(tc.tenant_id().to_owned()),
+                                marks: Marks::TEXT,
+                            });
+                            meta.push(ParamMeta::default());
+                            let ph = plan::fill(&definition.clauses.placeholder, &[&args.len()])?;
+                            let cond = format!("{} = {ph}", mark.column);
+                            let rendered = if !mark.probe.is_empty() {
+                                plan::fill(&mark.probe, &[&format!(" WHERE {cond}")])?
+                            } else {
+                                format!("({cond})")
+                            };
+                            out.push_str(&rendered.replace('%', "%%"));
+                        } else if session.system_bypass {
+                            out.push_str("TRUE");
+                        } else {
+                            return Err(Error::NoTenant(format!(
+                                "query {}: tenant context is required",
+                                query.name
+                            )));
                         }
                         i += 3 + rel_end + 1;
                         continue;
@@ -766,12 +863,10 @@ pub(crate) mod postgres {
     {
         let query = repos.definition().query(name)?;
         let param_values = values(params)?;
-        let prepared = prepare_unpaged(
-            repos.definition(),
-            query,
-            &param_values,
-            repos.session().access.as_ref(),
-        )?;
+        let prepared = prepare_unpaged(repos.definition(), query, &param_values, repos.session())?;
+        if !query.tenant.is_empty() {
+            crate::orm::postgres::apply_tenant_local(repos.client(), repos.session()).await?;
+        }
         let rows = execute(repos, query, &prepared).await?;
         rows.into_iter().map(row::<R>).collect()
     }
@@ -829,8 +924,11 @@ pub(crate) mod postgres {
             &param_values,
             after.as_ref(),
             limit,
-            repos.session().access.as_ref(),
+            repos.session(),
         )?;
+        if !query.tenant.is_empty() {
+            crate::orm::postgres::apply_tenant_local(repos.client(), repos.session()).await?;
+        }
         let raw_rows = execute(repos, query, &prepared.prepared).await?;
         finish_page(raw_rows, prepared.limit, &prepared.key)
     }
@@ -927,12 +1025,7 @@ pub(crate) mod sqlite {
     {
         let query = repos.definition().query(name)?;
         let param_values = values(params)?;
-        let prepared = prepare_unpaged(
-            repos.definition(),
-            query,
-            &param_values,
-            repos.session().access.as_ref(),
-        )?;
+        let prepared = prepare_unpaged(repos.definition(), query, &param_values, repos.session())?;
         let rows = execute(repos, query, &prepared)?;
         rows.into_iter().map(row::<R>).collect()
     }
@@ -987,7 +1080,7 @@ pub(crate) mod sqlite {
             &param_values,
             after.as_ref(),
             limit,
-            repos.session().access.as_ref(),
+            repos.session(),
         )?;
         let raw_rows = execute(repos, query, &prepared.prepared)?;
         finish_page(raw_rows, prepared.limit, &prepared.key)

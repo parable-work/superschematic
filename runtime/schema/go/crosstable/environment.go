@@ -323,11 +323,22 @@ func reachOfRow(ctx context.Context, tx Host, src EnvironmentSource, grants []Co
 	return out, nil
 }
 
-func copyRows(ctx context.Context, h Host, copy EnvironmentCopy, target string, table string, d Searchable, keys []string, grants []CopiedGrant) (map[string]bool, error) {
+func copyRows(ctx context.Context, h Host, copy EnvironmentCopy, envDef *EnvironmentSearch, table string, d Searchable, keys []string, grants []CopiedGrant, tenantID string, filterTenant bool) (map[string]bool, error) {
 	copiedKeys := map[string]bool{}
 	if len(keys) == 0 {
 		return copiedKeys, nil
 	}
+	target := envDef.Index
+	scoped := envDef.TenantScoped || d.TenantScoped
+	envTenantCol := envDef.tenantCol()
+	if envTenantCol == "" && scoped {
+		envTenantCol = d.tenantCol()
+	}
+	srcTenantCol := d.tenantCol()
+	if srcTenantCol == "" && scoped {
+		srcTenantCol = envTenantCol
+	}
+
 	src, _ := h.(EnvironmentSource)
 	live := grants
 	if live == nil && src != nil {
@@ -349,6 +360,21 @@ func copyRows(ctx context.Context, h Host, copy EnvironmentCopy, target string, 
 	readSQL := `SELECT v.version, si.title, si.body, si.comments, si.files, si.scope, si.audience::text[] AS audience, si.agents, si.text_hash, si.embedding, si.embedding_model, si.source_key IS NOT NULL AS present
        FROM (SELECT nextval('` + SearchEnvironmentSequence + `') AS version) AS v
        LEFT JOIN ` + d.Index + ` AS si ON si.source_table = $1 AND si.source_key = $2`
+	if scoped {
+		upsertSQL = `INSERT INTO ` + target + ` AS e (` + envTenantCol + `, database, source_table, source_key, object, title, body, comments, files, scope, audience, agents, reach, text_hash, embedding, embedding_model, version, indexed_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::text[]::uuid[], $12, $13::text[], $14, $15::float8[], $16, $17, now())
+       ON CONFLICT (` + envTenantCol + `, database, source_table, source_key, object) DO UPDATE SET
+         title = EXCLUDED.title, body = EXCLUDED.body, comments = EXCLUDED.comments, files = EXCLUDED.files, scope = EXCLUDED.scope,
+         audience = EXCLUDED.audience, agents = EXCLUDED.agents, reach = EXCLUDED.reach, text_hash = EXCLUDED.text_hash,
+         embedding = EXCLUDED.embedding, embedding_model = EXCLUDED.embedding_model, version = EXCLUDED.version, indexed_at = EXCLUDED.indexed_at
+       WHERE e.version < EXCLUDED.version`
+		readSQL = `SELECT v.version, si.` + srcTenantCol + `::text AS _tenant_id, si.title, si.body, si.comments, si.files, si.scope, si.audience::text[] AS audience, si.agents, si.text_hash, si.embedding, si.embedding_model, si.source_key IS NOT NULL AS present
+       FROM (SELECT nextval('` + SearchEnvironmentSequence + `') AS version) AS v
+       LEFT JOIN ` + d.Index + ` AS si ON si.source_table = $1 AND si.source_key = $2`
+		if filterTenant {
+			readSQL += ` AND si.` + srcTenantCol + ` = $3`
+		}
+	}
 
 	seen := map[string]bool{}
 	for _, key := range keys {
@@ -363,7 +389,11 @@ func copyRows(ctx context.Context, h Host, copy EnvironmentCopy, target string, 
 			if _, err := tx.Query(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, rowLock(copy.Database, table, key)); err != nil {
 				return err
 			}
-			read, err := tx.Query(ctx, readSQL, table, key)
+			readArgs := []any{table, key}
+			if scoped && filterTenant {
+				readArgs = append(readArgs, tenantID)
+			}
+			read, err := tx.Query(ctx, readSQL, readArgs...)
 			if err != nil {
 				return err
 			}
@@ -373,6 +403,10 @@ func copyRows(ctx context.Context, h Host, copy EnvironmentCopy, target string, 
 			row := read[0]
 			present := row["present"] == true
 			version := integer(row, "version")
+			rowTenant := tenantID
+			if scoped && rowTenant == "" {
+				rowTenant = text(row, "_tenant_id")
+			}
 			var args []any
 			if present {
 				reach, err := reachOfRow(ctx, tx, src, live, table, d, key)
@@ -404,6 +438,12 @@ func copyRows(ctx context.Context, h Host, copy EnvironmentCopy, target string, 
 					nil, nil, nil, version,
 				}
 			}
+			if scoped {
+				if rowTenant == "" {
+					return ErrMissingTenant
+				}
+				args = append([]any{rowTenant}, args...)
+			}
 			_, err = indexHost.Exec(indexCtx, upsertSQL, args...)
 			return err
 		})
@@ -414,7 +454,10 @@ func copyRows(ctx context.Context, h Host, copy EnvironmentCopy, target string, 
 	return copiedKeys, nil
 }
 
-func copyGrant(ctx context.Context, h Host, src EnvironmentSource, copy EnvironmentCopy, target string, key string) error {
+func copyGrant(ctx context.Context, h Host, src EnvironmentSource, copy EnvironmentCopy, envDef *EnvironmentSearch, key string, tenantID string, filterTenant bool) error {
+	target := envDef.Index
+	scoped := envDef.TenantScoped
+	tCol := envDef.tenantCol()
 	indexHost := copy.Index.Host
 	indexCtx := indexHost.System(ctx)
 	id := idKey(key)
@@ -432,26 +475,38 @@ func copyGrant(ctx context.Context, h Host, src EnvironmentSource, copy Environm
 			if len(keys) == 0 {
 				return nil
 			}
-			_, err := indexHost.Exec(indexCtx,
-				`UPDATE `+target+` SET reach = ARRAY(SELECT DISTINCT e FROM unnest(array_append(COALESCE(reach, '{}'), $3)) AS e ORDER BY e)
-                 WHERE database = $1 AND source_table = $2 AND object = '`+EnvironmentObjectRow+`' AND text_hash IS NOT NULL AND source_key = ANY($4::text[])`,
-				copy.Database, table, entry, keys)
+			q := `UPDATE ` + target + ` SET reach = ARRAY(SELECT DISTINCT e FROM unnest(array_append(COALESCE(reach, '{}'), $3)) AS e ORDER BY e)
+                 WHERE database = $1 AND source_table = $2 AND object = '` + EnvironmentObjectRow + `' AND text_hash IS NOT NULL AND source_key = ANY($4::text[])`
+			qArgs := []any{copy.Database, table, entry, keys}
+			if scoped && filterTenant {
+				q += ` AND ` + tCol + ` = $5`
+				qArgs = append(qArgs, tenantID)
+			}
+			_, err := indexHost.Exec(indexCtx, q, qArgs...)
 			return err
 		}
-		_, err := indexHost.Exec(indexCtx,
-			`UPDATE `+target+` SET reach = ARRAY(SELECT DISTINCT e FROM unnest(array_append(COALESCE(reach, '{}'), $3)) AS e ORDER BY e)
-             WHERE database = $1 AND source_table = $2 AND object = '`+EnvironmentObjectRow+`' AND text_hash IS NOT NULL`,
-			copy.Database, table, entry)
+		q := `UPDATE ` + target + ` SET reach = ARRAY(SELECT DISTINCT e FROM unnest(array_append(COALESCE(reach, '{}'), $3)) AS e ORDER BY e)
+             WHERE database = $1 AND source_table = $2 AND object = '` + EnvironmentObjectRow + `' AND text_hash IS NOT NULL`
+		qArgs := []any{copy.Database, table, entry}
+		if scoped && filterTenant {
+			q += ` AND ` + tCol + ` = $4`
+			qArgs = append(qArgs, tenantID)
+		}
+		_, err := indexHost.Exec(indexCtx, q, qArgs...)
 		return err
 	}
 	return h.Transaction(ctx, func(tx Host) error {
 		if _, err := tx.Query(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, grantsLock(copy.Database)); err != nil {
 			return err
 		}
-		if _, err := indexHost.Exec(indexCtx,
-			`UPDATE `+target+` SET reach = ARRAY(SELECT e FROM unnest(reach) AS e WHERE e <> $2 AND left(e, length($2) + 1) <> $2 || ':' ORDER BY e)
-             WHERE database = $1 AND EXISTS (SELECT 1 FROM unnest(reach) AS e WHERE e = $2 OR left(e, length($2) + 1) = $2 || ':')`,
-			copy.Database, id); err != nil {
+		clearSQL := `UPDATE ` + target + ` SET reach = ARRAY(SELECT e FROM unnest(reach) AS e WHERE e <> $2 AND left(e, length($2) + 1) <> $2 || ':' ORDER BY e)
+             WHERE database = $1 AND EXISTS (SELECT 1 FROM unnest(reach) AS e WHERE e = $2 OR left(e, length($2) + 1) = $2 || ':')`
+		clearArgs := []any{copy.Database, id}
+		if scoped && filterTenant {
+			clearSQL += ` AND ` + tCol + ` = $3`
+			clearArgs = append(clearArgs, tenantID)
+		}
+		if _, err := indexHost.Exec(indexCtx, clearSQL, clearArgs...); err != nil {
 			return err
 		}
 		loaded, err := src.CopiedGrants(ctx, key)
@@ -491,6 +546,10 @@ func copyGrant(ctx context.Context, h Host, src EnvironmentSource, copy Environm
 					where := []string{"(" + cond + ")"}
 					if d.DeletedAt != "" {
 						where = append(where, d.Table+"."+d.DeletedAt+" IS NULL")
+					}
+					if d.TenantScoped && filterTenant {
+						args = append(args, tenantID)
+						where = append(where, fmt.Sprintf("%s.%s = $%d", d.Table, d.tenantCol(), len(args)))
 					}
 					if after != "" {
 						args = append(args, after)
@@ -534,10 +593,16 @@ func IndexEnvironmentSearch(ctx context.Context, h Host, copy EnvironmentCopy, m
 	if err != nil {
 		return "", err
 	}
+	d, isSearchable := h.Definitions().Searchable[message.SourceTable]
+	scoped := envDef.TenantScoped || (isSearchable && d.TenantScoped)
+	tenantID, filterTenant, err := requireTenant(ctx, h, scoped, true)
+	if err != nil {
+		return "", err
+	}
 	sysCtx := h.System(ctx)
 	if src, ok := h.(EnvironmentSource); ok {
 		if grantsTable := src.GrantsTable(); grantsTable != "" && message.SourceTable == grantsTable {
-			if err := copyGrant(sysCtx, h, src, copy, envDef.Index, message.SourceKey); err != nil {
+			if err := copyGrant(sysCtx, h, src, copy, envDef, message.SourceKey, tenantID, filterTenant); err != nil {
 				return "", err
 			}
 			return IndexedGrant, nil
@@ -547,8 +612,7 @@ func IndexEnvironmentSearch(ctx context.Context, h Host, copy EnvironmentCopy, m
 	if err != nil || done == IndexedUnknown {
 		return done, err
 	}
-	d := h.Definitions().Searchable[message.SourceTable]
-	if _, err := copyRows(sysCtx, h, copy, envDef.Index, message.SourceTable, d, []string{message.SourceKey}, nil); err != nil {
+	if _, err := copyRows(sysCtx, h, copy, envDef, message.SourceTable, d, []string{message.SourceKey}, nil, tenantID, filterTenant); err != nil {
 		return "", err
 	}
 	return done, nil
@@ -566,6 +630,7 @@ func ReindexEnvironmentSearch(ctx context.Context, h Host, copy EnvironmentCopy,
 	if err != nil {
 		return 0, err
 	}
+	origCtx := ctx
 	sysCtx := h.System(ctx)
 	indexHost := copy.Index.Host
 	indexCtx := indexHost.System(ctx)
@@ -590,15 +655,33 @@ func ReindexEnvironmentSearch(ctx context.Context, h Host, copy EnvironmentCopy,
 			continue
 		}
 		d := defs[table]
+		scoped := envDef.TenantScoped || d.TenantScoped
+		tenantID, filterTenant, err := requireTenant(origCtx, h, scoped, true)
+		if err != nil {
+			return count, err
+		}
+		srcTenantCol := d.tenantCol()
+		if srcTenantCol == "" && scoped {
+			srcTenantCol = envDef.tenantCol()
+		}
+		envTenantCol := envDef.tenantCol()
+		if envTenantCol == "" && scoped {
+			envTenantCol = d.tenantCol()
+		}
 		kept := []string{}
 		after := ""
 		for {
-			sql := fmt.Sprintf("SELECT source_key FROM %s WHERE source_table = $1 ORDER BY source_key LIMIT %d", d.Index, batch)
+			where := []string{"source_table = $1"}
 			args := []any{table}
-			if after != "" {
-				sql = fmt.Sprintf("SELECT source_key FROM %s WHERE source_table = $1 AND source_key > $2 ORDER BY source_key LIMIT %d", d.Index, batch)
-				args = append(args, after)
+			if scoped && filterTenant {
+				args = append(args, tenantID)
+				where = append(where, fmt.Sprintf("%s = $%d", srcTenantCol, len(args)))
 			}
+			if after != "" {
+				args = append(args, after)
+				where = append(where, fmt.Sprintf("source_key > $%d", len(args)))
+			}
+			sql := fmt.Sprintf("SELECT source_key FROM %s WHERE %s ORDER BY source_key LIMIT %d", d.Index, strings.Join(where, " AND "), batch)
 			rows, err := h.Query(sysCtx, sql, args...)
 			if err != nil {
 				return count, err
@@ -607,7 +690,7 @@ func ReindexEnvironmentSearch(ctx context.Context, h Host, copy EnvironmentCopy,
 			for i, row := range rows {
 				keys[i] = text(row, "source_key")
 			}
-			copiedKeys, err := copyRows(sysCtx, h, copy, envDef.Index, table, d, keys, grants)
+			copiedKeys, err := copyRows(sysCtx, h, copy, envDef, table, d, keys, grants, tenantID, filterTenant)
 			if err != nil {
 				return count, err
 			}
@@ -618,9 +701,13 @@ func ReindexEnvironmentSearch(ctx context.Context, h Host, copy EnvironmentCopy,
 			}
 			after = keys[len(keys)-1]
 		}
-		if _, err := indexHost.Exec(indexCtx,
-			`DELETE FROM `+envDef.Index+` WHERE database = $1 AND source_table = $2 AND (text_hash IS NULL OR NOT (source_key = ANY($3::text[])))`,
-			copy.Database, table, kept); err != nil {
+		delSQL := `DELETE FROM ` + envDef.Index + ` WHERE database = $1 AND source_table = $2 AND (text_hash IS NULL OR NOT (source_key = ANY($3::text[])))`
+		delArgs := []any{copy.Database, table, kept}
+		if scoped && filterTenant {
+			delSQL += ` AND ` + envTenantCol + ` = $4`
+			delArgs = append(delArgs, tenantID)
+		}
+		if _, err := indexHost.Exec(indexCtx, delSQL, delArgs...); err != nil {
 			return count, err
 		}
 	}
@@ -705,6 +792,28 @@ func SearchEnvironment(ctx context.Context, index EnvironmentIndex, sources map[
 	if err != nil {
 		return empty, err
 	}
+	envScoped := envDef.TenantScoped
+	envTenantCol := envDef.tenantCol()
+	if !envScoped {
+		for _, db := range selected {
+			for _, def := range db.defs {
+				if def.TenantScoped {
+					envScoped = true
+					if envTenantCol == "" {
+						envTenantCol = def.tenantCol()
+					}
+					break
+				}
+			}
+			if envScoped {
+				break
+			}
+		}
+	}
+	tenantID, filterTenant, err := requireTenant(ctx, index.Host, envScoped, true)
+	if err != nil {
+		return empty, err
+	}
 	config := envDef.Config
 	if config == "" {
 		config = "simple"
@@ -724,6 +833,9 @@ func SearchEnvironment(ctx context.Context, index EnvironmentIndex, sources map[
 		conditions = []string{envDef.Document + " @@ q.q"}
 	case len(plan.None) > 0:
 		conditions = []string{"NOT (" + envDef.Document + " @@ (" + query + "))"}
+	}
+	if filterTenant {
+		conditions = append(conditions, "si."+envTenantCol+" = "+param(tenantID))
 	}
 	conditions = append(conditions, "si.object = "+param(EnvironmentObjectRow))
 	branches := make([]string, 0, len(selected))

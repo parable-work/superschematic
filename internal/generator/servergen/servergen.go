@@ -478,6 +478,11 @@ type Worker struct {
 	// QueueFunc builds, calling no NewWorkers.
 	Runtime   string
 	QueueFunc string
+
+	// TenantScoped reports whether Queue carries a tenant_id column (#923):
+	// worker entrypoints restore the tenant context before invoking the
+	// handler. Shared across Go, TypeScript, and Rust servergen.
+	TenantScoped bool
 }
 
 // Background reports whether the entrypoint is a job's, a worker's or a
@@ -691,6 +696,55 @@ type API struct {
 	// Config.Subscriptions when this API serves @subscribable operations
 	// (#696). Empty when none or for a background entrypoint.
 	Subscriptions string
+
+	// Multi-tenancy metadata (#923), shared across Go, TypeScript, and Rust
+	// servergen planning.
+	HasTenancy                bool
+	TenancyMode               string
+	FailClosedOnUnknownHost   bool
+	TenancyIssuerClaim        string
+	TenantTable               string
+	TenantHostField           string
+	TenantHostColumn          string
+	TenantKeyField            string
+	TenantKeyColumn           string
+	TenantKeyIsUUID           bool
+	DefaultTenantLookupFromDB bool
+}
+
+// TenancyModeConst returns the Go tenancy.Mode constant name for a.TenancyMode.
+func (a *API) TenancyModeConst() string {
+	switch a.TenancyMode {
+	case ir.TenancyResolvePathPrefix:
+		return "ModePathPrefix"
+	case ir.TenancyResolveIssuerClaim:
+		return "ModeIssuerClaim"
+	default:
+		return "ModeHost"
+	}
+}
+
+// TenantMiddlewareVar is the variable of the API's tenant middleware in main.go.
+func (a *API) TenantMiddlewareVar() string { return a.Var + "TenantMiddleware" }
+
+// BuildsTenantMiddlewareInMain reports whether main.go constructs a
+// tenancy.Middleware directly (backed by IdentityStore for user-model APIs, or
+// issuer-claim mode when no DB lookup applies).
+func (a *API) BuildsTenantMiddlewareInMain() bool {
+	return a.HasTenancy && (a.Identity || (!a.DefaultTenantLookupFromDB && a.TenancyMode == ir.TenancyResolveIssuerClaim))
+}
+
+// PassesTenantMiddleware reports whether main.go builds and passes a
+// TenantMiddleware variable into RegisterRoutes (and wraps wired routes when
+// present).
+func (a *API) PassesTenantMiddleware() bool {
+	if !a.HasTenancy {
+		return false
+	}
+	if a.BuildsTenantMiddlewareInMain() {
+		return true
+	}
+	return a.DefaultTenantLookupFromDB && a.Wiring != nil && a.Wiring.Serves()
 }
 
 // ConfigDB is the database passed to Config.DB and the API's identity store:
@@ -920,7 +974,7 @@ var reserved = []string{
 	"keywordValue", "apperror", "principal", "stop",
 	"openMemoryStore", "openRedisStore", "redisStore", "redisOptions", "memoryStoreRetryBackoff", "installRedisLog",
 	"isConnectionError", "redis", "maintnotifications", "memorystore", "runtimemcp", "tls", "strconv",
-	"wiredIdentityCORS", "crosstable", "addr", "parts", "port", "defaultPort",
+	"wiredIdentityCORS", "wiredTenancy", "tenancy", "prefixedRedisStore", "crosstable", "addr", "parts", "port", "defaultPort",
 }
 
 // names hands out identifiers no other declaration of main.go takes.
@@ -1013,7 +1067,15 @@ func Plan(in Input) (*Server, error) {
 			grace = ir.DefaultWorkerGraceSeconds
 		}
 		s.Kind, s.Binary = "worker", "worker"
-		s.Worker = &Worker{Name: o.Workers[i].Name, Method: o.Workers[i].Method, Queue: o.Workers[i].Queue, Concurrency: o.Workers[i].Concurrency, GraceSeconds: grace, Behavior: o.Workers[i].Behavior}
+		s.Worker = &Worker{
+			Name:         o.Workers[i].Name,
+			Method:       o.Workers[i].Method,
+			Queue:        o.Workers[i].Queue,
+			Concurrency:  o.Workers[i].Concurrency,
+			GraceSeconds: grace,
+			Behavior:     o.Workers[i].Behavior,
+			TenantScoped: o.Workers[i].TenantScoped,
+		}
 		if o.Workers[i].Runtime != "" {
 			s.Worker.Runtime, s.Worker.QueueFunc = o.Workers[i].Runtime, o.Workers[i].QueueFunc()
 		}
@@ -1065,7 +1127,18 @@ func Plan(in Input) (*Server, error) {
 			Config:  o.HasEnvConfig(),
 			// Deps holds the runtime providers of the API's slots, which
 			// the entrypoint reads from its config (D159, D184).
-			Providers: o.Deps.Providers != nil && o.HasEnvConfig(),
+			Providers:                 o.Deps.Providers != nil && o.HasEnvConfig(),
+			HasTenancy:                o.HasTenancy,
+			TenancyMode:               o.TenancyMode,
+			FailClosedOnUnknownHost:   o.FailClosedOnUnknownHost,
+			TenancyIssuerClaim:        o.TenancyIssuerClaim,
+			TenantTable:               o.TenantTable,
+			TenantHostField:           o.TenantHostField,
+			TenantHostColumn:          o.TenantHostColumn,
+			TenantKeyField:            o.TenantKeyField,
+			TenantKeyColumn:           o.TenantKeyColumn,
+			TenantKeyIsUUID:           o.TenantKeyIsUUID,
+			DefaultTenantLookupFromDB: o.DefaultTenantLookupFromDB(),
 		}
 		if !s.Background() {
 			// A job, worker or deriver serves no request: it mounts no routes,
@@ -2024,6 +2097,15 @@ func templateFuncs() template.FuncMap {
 		},
 		"anyCORS": func(apis []*API) bool {
 			return slices.ContainsFunc(apis, func(a *API) bool { return a.CORS })
+		},
+		"anyTenancy": func(apis []*API) bool {
+			return slices.ContainsFunc(apis, func(a *API) bool { return a.HasTenancy })
+		},
+		"anyMainTenancy": func(apis []*API) bool {
+			return slices.ContainsFunc(apis, func(a *API) bool { return a.BuildsTenantMiddlewareInMain() })
+		},
+		"anyTenancyWired": func(apis []*API) bool {
+			return slices.ContainsFunc(apis, func(a *API) bool { return a.PassesTenantMiddleware() && a.Wiring != nil && a.Wiring.Serves() })
 		},
 		"tsQuote":   tsQuote,
 		"join":      strings.Join,

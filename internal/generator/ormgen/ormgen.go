@@ -277,6 +277,16 @@ type ORMOutput struct {
 	// no notifier: it writes orchestration.go, and go.mod requires the
 	// schema runtime, whose orchestration package holds the host.
 	Orchestration *OrchestrationModel
+
+	// HasTenancy reports whether the DB schema uses first-class row-level
+	// multi-tenancy (#923): go.mod requires the HTTP runtime (for tenancy)
+	// and generated database/repository files enforce tenant scoping.
+	HasTenancy bool
+
+	// HTTPRuntimeReplacePath is the go.mod replace target for the HTTP
+	// runtime Go module, relative to the output directory. Empty omits it;
+	// only written when HasTenancy is true.
+	HTTPRuntimeReplacePath string
 }
 
 // SearchQueueOf returns the SearchQueue of the repository for typeName, or ""
@@ -591,6 +601,12 @@ type Repository struct {
 	// holds.
 	SQLite        *SQLiteTable
 	sqliteTargets map[string]sqliteTarget
+
+	// TenantScoped reports whether this table carries a tenant_id column
+	// and enforces row-level tenant isolation (#923). TenantColumn is the
+	// quoted column name ("tenant_id") when TenantScoped is true.
+	TenantScoped bool
+	TenantColumn string
 
 	// Import requirements computed from the field/relationship shapes so the
 	// repository template emits exactly the imports it uses.
@@ -1692,6 +1708,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		Notifications:            notifier,
 		SQLite:                   opts.SQLite,
 		FindWithTotal:            opts.Naming.Go.CountsOnlyWithTotal(),
+		HasTenancy:               schema.HasTenancy(),
 	}
 	if opts.SQLite {
 		// Each table's repository on SQLite (D116), whose relations name
@@ -1699,7 +1716,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		// whether a target row holds a key.
 		targets := make(map[string]sqliteTarget, len(output.Repositories))
 		for _, repo := range output.Repositories {
-			targets[repo.TypeName] = sqliteTarget{member: repo.PrimaryKeyField, table: repo.TableName, quoted: repo.QuotedTableName, key: repo.QuotedPrimaryKey}
+			targets[repo.TypeName] = sqliteTarget{member: repo.PrimaryKeyField, table: repo.TableName, quoted: repo.QuotedTableName, key: repo.QuotedPrimaryKey, tenantScoped: repo.TenantScoped}
 		}
 		for i := range output.Repositories {
 			repo := &output.Repositories[i]
@@ -1778,9 +1795,14 @@ func SetReplacePaths(output *ORMOutput, paths naming.LocalPaths, outputDir strin
 			return fmt.Errorf("version-graph binding replace path: %w", err)
 		}
 	}
-	if output.RequiresSchemaRuntime() {
+	if output.RequiresSchemaRuntime() || output.HasTenancy {
 		if output.SchemaRuntimeReplacePath, err = naming.RelPath(outputDir, paths.SchemaRuntimeGo); err != nil {
 			return fmt.Errorf("schema runtime replace path: %w", err)
+		}
+	}
+	if output.HasTenancy {
+		if output.HTTPRuntimeReplacePath, err = naming.RelPath(outputDir, paths.HTTPRuntimeGo); err != nil {
+			return fmt.Errorf("http runtime replace path: %w", err)
 		}
 	}
 	if output.Rules != nil {
@@ -1802,8 +1824,11 @@ func SetReleasePins(output *ORMOutput, pins naming.Pins) {
 	if len(output.VersionGraphs) > 0 {
 		modules = append(modules, output.Naming.VersionGraphGoModule)
 	}
-	if output.RequiresSchemaRuntime() {
+	if output.RequiresSchemaRuntime() || output.HasTenancy {
 		modules = append(modules, output.Naming.SchemaRuntimeGoModule)
+	}
+	if output.HasTenancy {
+		modules = append(modules, output.Naming.HTTPRuntimeGoModule)
 	}
 	if output.Rules != nil {
 		modules = append(modules, output.Naming.RulesGoModule)
@@ -2523,6 +2548,8 @@ func attachTable(repo *Repository, table *sqlutil.TableModel) error {
 			repo.VectorFields = append(repo.VectorFields, field)
 		}
 	}
+	repo.TenantScoped = table.TenantScoped
+	repo.TenantColumn = table.TenantColumn
 	repo.GeneratesKey = table.GeneratesKey()
 	repo.Clauses = sqlutil.PostgresClauses()
 	repo.BatchRows = table.BatchRows()
@@ -2533,13 +2560,30 @@ func attachTable(repo *Repository, table *sqlutil.TableModel) error {
 			name += codegen.ToPascalCase(field)
 		}
 		unique := UniqueKey{UniqueKey: key, Const: name}
-		for i, field := range key.Fields {
+		for _, field := range key.Fields {
 			part, err := keyPart(repo, field)
 			if err != nil {
 				return err
 			}
 			unique.KeyParts = append(unique.KeyParts, part)
-			unique.QuotedColumns = append(unique.QuotedColumns, sqlutil.QuoteIdentifier(key.Columns[i]))
+		}
+		// For @tenantScoped tables, sqlutil prepends "tenant_id" to key.Columns
+		// and key.ColumnTypes. Non-expression keys match batch cells against
+		// all key.Columns (including "tenant_id"); expression keys pass only
+		// the declared expression field columns to ExprEval/ExprRows/Held while
+		// scoping by "tenant_id" separately.
+		cols := key.Columns
+		colTypes := key.ColumnTypes
+		if key.Expression && table.TenantScoped && len(cols) == len(key.Fields)+1 && cols[0] == ir.TenantIDColumn {
+			cols = cols[1:]
+			if len(colTypes) == len(key.Fields)+1 {
+				colTypes = colTypes[1:]
+			}
+			unique.Columns = cols
+			unique.ColumnTypes = colTypes
+		}
+		for _, col := range cols {
+			unique.QuotedColumns = append(unique.QuotedColumns, sqlutil.QuoteIdentifier(col))
 		}
 		repo.UniqueKeys = append(repo.UniqueKeys, unique)
 	}

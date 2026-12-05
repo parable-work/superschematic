@@ -1,6 +1,7 @@
 import type { SqlDatabase } from './d1.js';
-import { ormDialect } from './orm.js';
+import { ormDialect, ormTenantScope } from './orm.js';
 import { inSqliteTurn } from './orm-sqlite.js';
+import { NoTenantError, currentTenant } from './tenancy.js';
 import {
   canonicalUUID,
   conflictOf,
@@ -99,9 +100,41 @@ export async function enqueue<M, Enqueue = M>(
   message: Enqueue,
   options?: EnqueueOptions,
 ): Promise<void> {
-  const { text, values, delay } = ormDialect(client) === 'sqlite' ? sqliteEnqueueOf(queue, message, options) : postgresEnqueueOf(queue, message, options);
+  const tenantId = ormTenantScope(client).tenant?.tenantId ?? currentTenant()?.tenantId;
+  const isSqlite = ormDialect(client) === 'sqlite';
+  const { text, values, delay } = isSqlite
+    ? sqliteEnqueueOf(queue, message, options, tenantId)
+    : postgresEnqueueOf(queue, message, options, tenantId);
   try {
-    await client.query({ text, values });
+    const connectable = client as {
+      connect?: () => Promise<{ query(config: { text: string; values: unknown[] }): Promise<unknown>; release(err?: boolean): void }>;
+    };
+    if (!isSqlite && queue.tenantScoped && tenantId !== undefined && typeof connectable.connect === 'function') {
+      const session = await connectable.connect();
+      let begun = false;
+      try {
+        await session.query({ text: 'BEGIN', values: [] });
+        begun = true;
+        await session.query({ text: "SELECT set_config('app.tenant_id', $1, true)", values: [tenantId] });
+        await session.query({ text, values });
+        await session.query({ text: 'COMMIT', values: [] });
+        begun = false;
+        session.release();
+      } catch (err) {
+        let broken = false;
+        if (begun) {
+          try {
+            await session.query({ text: 'ROLLBACK', values: [] });
+          } catch {
+            broken = true;
+          }
+        }
+        session.release(broken);
+        throw err;
+      }
+    } else {
+      await client.query({ text, values });
+    }
   } catch (error) {
     throw new Error(`enqueue on ${queue.table}: ${errorMessage(error)}`, { cause: error });
   }
@@ -115,7 +148,16 @@ export async function enqueue<M, Enqueue = M>(
 }
 
 /** The text and values of the statement that writes message into queue on Postgres, $1 the delay's seconds when it has one. */
-function postgresEnqueueOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueue>, message: Enqueue, options?: EnqueueOptions): { readonly text: string; readonly values: unknown[]; readonly delay: number } {
+function postgresEnqueueOf<M, Enqueue = M>(
+  queue: QueueDefinition<M, Enqueue>,
+  message: Enqueue,
+  options?: EnqueueOptions,
+  tenantId?: string,
+): { readonly text: string; readonly values: unknown[]; readonly delay: number } {
+  const activeTenantId = queue.tenantScoped ? (tenantId ?? currentTenant()?.tenantId) : undefined;
+  if (queue.tenantScoped && (activeTenantId === undefined || activeTenantId === '')) {
+    throw new NoTenantError(`enqueue on ${queue.table}: tenant-scoped queue requires an active TenantContext`);
+  }
   const delay = delayOf(queue.table, queue.statements, options);
   const columns: string[] = [];
   const placeholders: string[] = [];
@@ -148,6 +190,11 @@ function postgresEnqueueOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueue>, m
   if (traceparent !== undefined) {
     columns.push('traceparent');
     values.push(traceparent);
+    placeholders.push(`$${values.length}`);
+  }
+  if (activeTenantId !== undefined) {
+    columns.push('"tenant_id"');
+    values.push(activeTenantId);
     placeholders.push(`$${values.length}`);
   }
   const text =
@@ -252,6 +299,7 @@ export function workerQueueOf<M>(claims: Queue<M>, handle: (message: M) => Promi
         token: claim.token,
         attempt: claim.attempt,
         ...(claim.traceparent !== undefined ? { traceparent: claim.traceparent } : {}),
+        ...(claim.tenantId !== undefined ? { tenantId: claim.tenantId } : {}),
         handle: () => handle(claim.message),
       })),
     extend: (id, token, leaseSeconds) => claims.extend(id, token, leaseSeconds),

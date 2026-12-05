@@ -3,7 +3,7 @@
 // Generated once and never overwritten.
 
 import { notImplemented, type RequestContext } from '{{ .RuntimePackage }}';
-import type { Deps, {{ .Endpoint.ArgsTypeName }}, {{ .Namespace.InterfaceName }} } from '{{ .PackageName }}';
+import type { {{ if and .HasTenancy .Endpoint.PublicRoute }}PublicDeps{{ else }}Deps{{ end }}, {{ .Endpoint.ArgsTypeName }}, {{ .Namespace.InterfaceName }} } from '{{ .PackageName }}';
 {{- if .Endpoint.DocLines }}
 
 /**
@@ -13,7 +13,7 @@ import type { Deps, {{ .Endpoint.ArgsTypeName }}, {{ .Namespace.InterfaceName }}
  */
 {{- end }}
 export async function {{ .FunctionName }}(
-  _deps: Deps,
+  _deps: {{ if and .HasTenancy .Endpoint.PublicRoute }}PublicDeps{{ else }}Deps{{ end }},
   _args: {{ .Endpoint.ArgsTypeName }},
   _ctx: RequestContext,
 ): ReturnType<{{ .Namespace.InterfaceName }}['{{ .Endpoint.Name }}']> {

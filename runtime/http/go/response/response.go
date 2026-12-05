@@ -47,6 +47,10 @@ type inputProblemDetail struct {
 // the bad_request every generated server, Go, TypeScript and Rust, sends.
 const ValidationCode = "bad_request"
 
+// InternalErrorDetail is the uniform client-safe detail message returned for
+// unexpected server-side failures so internal errors never leak to callers.
+const InternalErrorDetail = "An unexpected error occurred"
+
 // writeProblemJSON writes an RFC 9457 Problem Details response.
 func writeProblemJSON(w http.ResponseWriter, v any, status int) {
 	w.Header().Set("Content-Type", "application/problem+json")
@@ -207,6 +211,14 @@ func LoggedErrorWithDetails(w http.ResponseWriter, r *http.Request, status int, 
 		},
 		Details: details,
 	}, status)
+}
+
+// SanitizedInternalError logs err on the request logger and responds with a
+// uniform RFC 9457 500 Problem Details payload whose detail never exposes err.
+func SanitizedInternalError(w http.ResponseWriter, r *http.Request, err error) {
+	logger := requestctx.LoggerFromContext(r.Context())
+	logger.Error("internal error", zap.Error(err))
+	RequestError(w, r, http.StatusInternalServerError, InternalErrorDetail, "internal")
 }
 
 // ValidationErrors sends an RFC 9457 Problem Details validation error

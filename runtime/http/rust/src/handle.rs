@@ -54,9 +54,10 @@ pub async fn handle(router: &Router, request: Request<Bytes>) -> Response<Bytes>
     let (parts, body) = response.into_parts();
     match body.collect().await {
         Ok(collected) => Response::from_parts(parts, collected.to_bytes()),
-        Err(err) => problem(&ApiError::internal(format!(
-            "the response's body could not be read: {err}"
-        ))),
+        Err(err) => {
+            tracing::error!(error = %err, "Failed to read response body");
+            problem(&ApiError::internal("An unexpected error occurred"))
+        }
     }
 }
 

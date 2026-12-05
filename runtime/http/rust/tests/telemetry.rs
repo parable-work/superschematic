@@ -798,6 +798,7 @@ async fn each_message_is_a_consumer_span() {
         token: format!("token-{id}"),
         attempt: 1,
         traceparent: traceparent.map(str::to_string),
+        tenant_id: None,
         message: message.to_string(),
     };
     let queue = Memory {

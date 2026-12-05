@@ -61,6 +61,9 @@ import { sqliteOrm } from '{{$.Naming.HTTPRuntimeNpmPackage}}/d1';
 {{- end}}
 import type { {{join .SQLiteRuntimeTypes ", "}} } from '{{$.Naming.HTTPRuntimeNpmPackage}}/d1';
 import type { {{.Name}}Orm, {{.Name}}Repositories } from './orm';
+{{- if .HasTenancy}}
+export { NoTenantError, TenantContext, currentTenant, withTenant } from '{{$.Naming.HTTPRuntimeNpmPackage}}/d1';
+{{- end}}
 {{- with .SQLite}}
 
 {{- range .Tables}}
@@ -219,6 +222,12 @@ export const {{.Const}}: TableDefinition = {
     },
   },
 {{- end}}
+{{- if .TenantScoped}}
+  tenantScoped: true,
+{{- if .TenantColumn}}
+  tenantColumn: {{jsonString .TenantColumn}},
+{{- end}}
+{{- end}}
 };
 {{- end}}
 {{- end}}
@@ -283,6 +292,13 @@ export const {{.QueriesConst}}: NonNullable<OrmDefinition['queries']> = {
     audience: [
 {{- range .}}
       { effective: {{jsonString .Effective}}, agents: {{jsonString .Agents}}{{if .Probe}}, probe: {{jsonString .Probe}}{{end}}, contains: {{jsonString $q.AudienceContains}}, placeholder: {{jsonString $q.AudiencePlaceholder}} },
+{{- end}}
+    ],
+{{- end}}
+{{- with .Tenant}}
+    tenant: [
+{{- range .}}
+      { alias: {{jsonString .Alias}}, table: {{jsonString .Table}}, column: {{jsonString .Column}}{{if .Probe}}, probe: {{jsonString .Probe}}{{end}} },
 {{- end}}
     ],
 {{- end}}

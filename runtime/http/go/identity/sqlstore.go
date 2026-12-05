@@ -14,6 +14,7 @@ import (
 	superscalar "github.com/parable-work/superscalar/go"
 
 	"github.com/parable-work/superschematic/runtime/http/go/internal/sqldialect"
+	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
 )
 
 // Dialect is the SQL a SQLStore writes.
@@ -76,7 +77,7 @@ type names struct {
 	credential, credentialUser, passwordHash, passwordChangedAt, disabled string
 	pending                                                               string
 	role, roleKey, roleName, rolePermissions                              string
-	grant, grantUser, grantRole, grantedAt                                string
+	grant, grantUser, grantRole, grantedAt, grantTenant                   string
 	apiKey, apiKeyID, apiKeyUser, apiKeyName, apiKeyTokenHash             string
 	apiKeyTokenHint, apiKeyPermissions                                    string
 	apiKeyAllowedOrigins, apiKeyAllowedAddresses                          string
@@ -84,7 +85,7 @@ type names struct {
 	proposal, proposalID, proposalKind, proposalStatus                    string
 	proposalRole, proposalUser, proposalRoleName, proposalPermissions     string
 	proposalProposedBy, proposalProposedAt                                string
-	proposalDecidedBy, proposalDecidedAt                                  string
+	proposalDecidedBy, proposalDecidedAt, proposalTenant                  string
 	oauthGrant, oauthGrantID, oauthGrantUser, oauthGrantClient            string
 	oauthGrantPermissions, oauthGrantResource                             string
 	oauthGrantCreatedAt, oauthGrantExpiresAt                              string
@@ -96,6 +97,9 @@ type names struct {
 	identityPrincipalKind, identityPrincipal, identityTrust               string
 	identityVerifiedAt, identityCreatedAt, identityRevokedAt              string
 	identityLoginOwned                                                    string
+	tenantTable, tenantKey, tenantHost                                    string
+	memberTable, memberID, memberTenant, memberUser                       string
+	memberCreatedAt, memberRevokedAt                                      string
 }
 
 // NewSQLStore builds a store over db from the identity descriptor's JSON.
@@ -144,6 +148,9 @@ func NewSQLStore(db *sql.DB, dialect Dialect, descriptor []byte, opts ...SQLStor
 	if r, g := d.Role, d.RoleGrant; r != nil {
 		s.t.role, s.t.roleKey, s.t.roleName, s.t.rolePermissions = quote(r.Table), quote(r.Columns.Key), quote(r.Columns.Name), quote(r.Columns.Permissions)
 		s.t.grant, s.t.grantUser, s.t.grantRole, s.t.grantedAt = quote(g.Table), quote(g.Columns.User), quote(g.Columns.Role), quote(g.Columns.GrantedAt)
+		if g.Columns.Tenant != "" {
+			s.t.grantTenant = quote(g.Columns.Tenant)
+		}
 	}
 	if k := d.APIKey; k != nil {
 		s.t.apiKey, s.t.apiKeyID, s.t.apiKeyUser, s.t.apiKeyName = quote(k.Table), quote(k.Columns.ID), quote(k.Columns.User), quote(k.Columns.Name)
@@ -167,6 +174,9 @@ func NewSQLStore(db *sql.DB, dialect Dialect, descriptor []byte, opts ...SQLStor
 		s.t.proposalRoleName, s.t.proposalPermissions = quote(p.Columns.RoleName), quote(p.Columns.Permissions)
 		s.t.proposalProposedBy, s.t.proposalProposedAt = quote(p.Columns.ProposedBy), quote(p.Columns.ProposedAt)
 		s.t.proposalDecidedBy, s.t.proposalDecidedAt = quote(p.Columns.DecidedBy), quote(p.Columns.DecidedAt)
+		if p.Columns.Tenant != "" {
+			s.t.proposalTenant = quote(p.Columns.Tenant)
+		}
 	}
 	if ci := d.ChannelIdentity; ci != nil {
 		s.t.identity, s.t.identityID = quote(ci.Table), quote(ci.Columns.ID)
@@ -188,6 +198,20 @@ func NewSQLStore(db *sql.DB, dialect Dialect, descriptor []byte, opts ...SQLStor
 		s.t.oauthToken, s.t.oauthTokenID, s.t.oauthTokenGrant, s.t.oauthTokenKind = quote(tok.Table), quote(tok.Columns.ID), quote(tok.Columns.Grant), quote(tok.Columns.Kind)
 		s.t.oauthTokenHash, s.t.oauthTokenCreatedAt, s.t.oauthTokenExpiresAt = quote(tok.Columns.TokenHash), quote(tok.Columns.CreatedAt), quote(tok.Columns.ExpiresAt)
 		s.t.oauthTokenUsedAt, s.t.oauthTokenRevokedAt = quote(tok.Columns.UsedAt), quote(tok.Columns.RevokedAt)
+	}
+	if td := d.Tenancy; td != nil {
+		s.t.tenantTable, s.t.tenantKey = quote(td.TenantTable), quote(td.TenantKey)
+		if td.HostColumn != "" {
+			s.t.tenantHost = quote(td.HostColumn)
+		}
+		if m := td.Members; m != nil {
+			s.t.memberTable = quote(m.Table)
+			s.t.memberID = quote(m.Columns.ID)
+			s.t.memberTenant = quote(m.Columns.Tenant)
+			s.t.memberUser = quote(m.Columns.User)
+			s.t.memberCreatedAt = quote(m.Columns.CreatedAt)
+			s.t.memberRevokedAt = quote(m.Columns.RevokedAt)
+		}
 	}
 	return s, nil
 }
@@ -386,11 +410,47 @@ type querier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
+// applyTenantLocal sets the Postgres transaction-local tenant GUC so
+// FORCE ROW LEVEL SECURITY policies on tenant-scoped identity tables
+// (UserRoleGrant, UserRoleProposal) match the caller's TenantContext or
+// explicit system bypass without leaking across pooled connections.
+func (s *SQLStore) applyTenantLocal(ctx context.Context, tx *sql.Tx) error {
+	if s.dialect != Postgres || (s.t.grantTenant == "" && s.t.proposalTenant == "") {
+		return nil
+	}
+	if tc, ok := tenancy.FromContext(ctx); ok && !tc.IsZero() {
+		if _, err := tx.ExecContext(ctx, "SELECT set_config('app.tenant_id', $1, true)", tc.TenantID()); err != nil {
+			return fmt.Errorf("identity: set tenant context: %w", err)
+		}
+		return nil
+	}
+	if tenancy.IsSystemBypass(ctx) {
+		if _, err := tx.ExecContext(ctx, "SELECT set_config('app.tenant_bypass', 'on', true)"); err != nil {
+			return fmt.Errorf("identity: set tenant bypass: %w", err)
+		}
+	}
+	return nil
+}
+
+// inTenantRead runs fn inside a transaction carrying the transaction-local
+// tenant GUC on Postgres when identity tables are RLS-protected, and directly
+// against s.db otherwise.
+func (s *SQLStore) inTenantRead(ctx context.Context, fn func(q querier) error) error {
+	if s.dialect == Postgres && (s.t.grantTenant != "" || s.t.proposalTenant != "") {
+		return s.inTx(ctx, func(tx *sql.Tx) error { return fn(tx) })
+	}
+	return fn(s.db)
+}
+
 // inTx runs fn in a transaction, committing when it returns nil.
 func (s *SQLStore) inTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("identity: begin: %w", err)
+	}
+	if err := s.applyTenantLocal(ctx, tx); err != nil {
+		_ = tx.Rollback()
+		return err
 	}
 	if err := fn(tx); err != nil {
 		_ = tx.Rollback()
@@ -504,10 +564,24 @@ func (s *SQLStore) ListUsers(ctx context.Context) ([]User, error) {
 		return nil, fmt.Errorf("identity: list users: %w", err)
 	}
 	if s.HasRoles() {
-		t := s.t
-		grants, err := s.queryRoles(ctx, s.db, "SELECT g."+t.grantUser+", r."+t.roleKey+", r."+t.roleName+", "+s.permissionsRead("r")+
-			" FROM "+t.grant+" g JOIN "+t.role+" r ON r."+t.roleKey+" = g."+t.grantRole, true)
+		tenantID, filterTenant, err := s.tenantForGrant(ctx, true)
 		if err != nil {
+			return nil, err
+		}
+		t := s.t
+		queryStr := "SELECT g." + t.grantUser + ", r." + t.roleKey + ", r." + t.roleName + ", " + s.permissionsRead("r") +
+			" FROM " + t.grant + " g JOIN " + t.role + " r ON r." + t.roleKey + " = g." + t.grantRole
+		var args []any
+		if filterTenant {
+			queryStr += " WHERE g." + t.grantTenant + " = ?"
+			args = append(args, tenantID)
+		}
+		var grants []grantedRole
+		if err := s.inTenantRead(ctx, func(q querier) error {
+			var qerr error
+			grants, qerr = s.queryRoles(ctx, q, queryStr, true, args...)
+			return qerr
+		}); err != nil {
 			return nil, err
 		}
 		byUser := map[string][]Role{}
@@ -538,7 +612,11 @@ func (s *SQLStore) CreateUser(ctx context.Context, nu NewUser) (User, error) {
 	// below, so only the registrations of an empty database take it.
 	first := nu.First != nil
 	if first {
-		if first, err = s.noGrant(ctx, s.db); err != nil {
+		if err := s.inTenantRead(ctx, func(q querier) error {
+			var nerr error
+			first, nerr = s.noGrant(ctx, q)
+			return nerr
+		}); err != nil {
 			return User{}, err
 		}
 	}
@@ -591,10 +669,21 @@ type NewRole struct {
 	Permissions []string
 }
 
-// noGrant reports whether no role grant exists.
+// noGrant reports whether no role grant exists (within the active tenant when
+// grants are tenant-scoped).
 func (s *SQLStore) noGrant(ctx context.Context, q querier) (bool, error) {
+	tenantID, filterTenant, err := s.tenantForGrant(ctx, true)
+	if err != nil {
+		return false, err
+	}
 	var one int
-	switch err := q.QueryRowContext(ctx, "SELECT 1 FROM "+s.t.grant+" LIMIT 1").Scan(&one); {
+	query := "SELECT 1 FROM " + s.t.grant + " LIMIT 1"
+	var args []any
+	if filterTenant {
+		query = s.bind("SELECT 1 FROM " + s.t.grant + " WHERE " + s.t.grantTenant + " = ? LIMIT 1")
+		args = append(args, tenantID)
+	}
+	switch err := q.QueryRowContext(ctx, query, args...).Scan(&one); {
 	case errors.Is(err, sql.ErrNoRows):
 		return true, nil
 	case err != nil:
@@ -607,6 +696,13 @@ func (s *SQLStore) noGrant(ctx context.Context, q querier) (bool, error) {
 // creating the ones no role has the name of, and returns the roles by
 // name.
 func (s *SQLStore) grantNewRoles(ctx context.Context, tx *sql.Tx, user string, roles []NewRole, at time.Time) ([]Role, error) {
+	if len(roles) == 0 {
+		return []Role{}, nil
+	}
+	tenantID, filterTenant, err := s.tenantForGrant(ctx, false)
+	if err != nil {
+		return nil, err
+	}
 	t := s.t
 	granted := []Role{}
 	for _, nr := range roles {
@@ -623,9 +719,16 @@ func (s *SQLStore) grantNewRoles(ctx context.Context, tx *sql.Tx, user string, r
 		}
 		role := found[0].role
 		key, _ := s.roleKey.toDB(role.ID)
-		if _, err := tx.ExecContext(ctx, s.bind("INSERT INTO "+t.grant+" ("+t.grantUser+", "+t.grantRole+", "+t.grantedAt+") VALUES (?, ?, ?) ON CONFLICT ("+t.grantUser+", "+t.grantRole+") DO NOTHING"),
-			user, key, s.timeArg(at)); err != nil {
-			return nil, fmt.Errorf("identity: grant role %s: %w", nr.Name, err)
+		if filterTenant {
+			if _, err := tx.ExecContext(ctx, s.bind("INSERT INTO "+t.grant+" ("+t.grantTenant+", "+t.grantUser+", "+t.grantRole+", "+t.grantedAt+") VALUES (?, ?, ?, ?) ON CONFLICT ("+t.grantTenant+", "+t.grantUser+", "+t.grantRole+") DO NOTHING"),
+				tenantID, user, key, s.timeArg(at)); err != nil {
+				return nil, fmt.Errorf("identity: grant role %s: %w", nr.Name, err)
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, s.bind("INSERT INTO "+t.grant+" ("+t.grantUser+", "+t.grantRole+", "+t.grantedAt+") VALUES (?, ?, ?) ON CONFLICT ("+t.grantUser+", "+t.grantRole+") DO NOTHING"),
+				user, key, s.timeArg(at)); err != nil {
+				return nil, fmt.Errorf("identity: grant role %s: %w", nr.Name, err)
+			}
 		}
 		if !slices.ContainsFunc(granted, func(r Role) bool { return r.Name == role.Name }) {
 			granted = append(granted, role)
@@ -642,7 +745,11 @@ func (s *SQLStore) ApproveUser(ctx context.Context, userID string) error {
 		return ErrNotFound
 	}
 	t := s.t
-	return s.inTx(ctx, func(tx *sql.Tx) error {
+	txCtx := ctx
+	if s.t.grantTenant != "" {
+		txCtx = tenancy.WithSystemBypass(ctx)
+	}
+	return s.inTx(txCtx, func(tx *sql.Tx) error {
 		if found, err := s.exists(ctx, tx, t.user, t.userKey, key); err != nil || !found {
 			return orNotFound(err)
 		}
@@ -913,7 +1020,11 @@ func (s *SQLStore) SetPassword(ctx context.Context, userID, passwordHash string,
 		}
 	}
 	t := s.t
-	return s.inTx(ctx, func(tx *sql.Tx) error {
+	txCtx := ctx
+	if s.t.grantTenant != "" {
+		txCtx = tenancy.WithSystemBypass(ctx)
+	}
+	return s.inTx(txCtx, func(tx *sql.Tx) error {
 		if found, err := s.exists(ctx, tx, t.user, t.userKey, key); err != nil || !found {
 			return orNotFound(err)
 		}
@@ -947,7 +1058,11 @@ func (s *SQLStore) SetDisabled(ctx context.Context, userID string, disabled bool
 		return ErrNotFound
 	}
 	t := s.t
-	return s.inTx(ctx, func(tx *sql.Tx) error {
+	txCtx := ctx
+	if s.t.grantTenant != "" {
+		txCtx = tenancy.WithSystemBypass(ctx)
+	}
+	return s.inTx(txCtx, func(tx *sql.Tx) error {
 		if found, err := s.exists(ctx, tx, t.user, t.userKey, key); err != nil || !found {
 			return orNotFound(err)
 		}
@@ -1636,16 +1751,37 @@ func (s *SQLStore) UserRoles(ctx context.Context, userID string) ([]Role, error)
 	if !ok {
 		return nil, ErrNotFound
 	}
-	return s.userRolesIn(ctx, s.db, key)
+	var roles []Role
+	if err := s.inTenantRead(ctx, func(q querier) error {
+		var rerr error
+		roles, rerr = s.userRolesIn(ctx, q, key)
+		return rerr
+	}); err != nil {
+		return nil, err
+	}
+	return roles, nil
 }
 
 func (s *SQLStore) userRolesIn(ctx context.Context, q querier, key string) ([]Role, error) {
 	if !s.HasRoles() {
 		return []Role{}, nil
 	}
+	tenantID, filterTenant, err := s.tenantForGrant(ctx, true)
+	if err != nil {
+		return nil, err
+	}
 	t := s.t
-	granted, err := s.queryRoles(ctx, q, "SELECT r."+t.roleKey+", r."+t.roleName+", "+s.permissionsRead("r")+
-		" FROM "+t.grant+" g JOIN "+t.role+" r ON r."+t.roleKey+" = g."+t.grantRole+" WHERE g."+t.grantUser+" = ?", false, key)
+	query := "SELECT r." + t.roleKey + ", r." + t.roleName + ", " + s.permissionsRead("r") +
+		" FROM " + t.grant + " g JOIN " + t.role + " r ON r." + t.roleKey + " = g." + t.grantRole
+	var args []any
+	if filterTenant {
+		query += " WHERE g." + t.grantTenant + " = ? AND g." + t.grantUser + " = ?"
+		args = []any{tenantID, key}
+	} else {
+		query += " WHERE g." + t.grantUser + " = ?"
+		args = []any{key}
+	}
+	granted, err := s.queryRoles(ctx, q, query, false, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1755,7 +1891,11 @@ func (s *SQLStore) DeleteRole(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	t := s.t
-	return s.inTx(ctx, func(tx *sql.Tx) error {
+	txCtx := ctx
+	if s.t.grantTenant != "" {
+		txCtx = tenancy.WithSystemBypass(ctx)
+	}
+	return s.inTx(txCtx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, s.bind("DELETE FROM "+t.grant+" WHERE "+t.grantRole+" = ?"), key); err != nil {
 			return fmt.Errorf("identity: delete a role's grants: %w", err)
 		}
@@ -1774,8 +1914,19 @@ func (s *SQLStore) DeleteRole(ctx context.Context, id string) error {
 
 // GrantRole implements Store.
 func (s *SQLStore) GrantRole(ctx context.Context, userID, roleID string, at time.Time) error {
+	tenantID, filterTenant, err := s.tenantForGrant(ctx, false)
+	if err != nil {
+		return err
+	}
 	return s.changeGrant(ctx, userID, roleID, func(tx *sql.Tx, user, role string) error {
 		t := s.t
+		if filterTenant {
+			if _, err := tx.ExecContext(ctx, s.bind("INSERT INTO "+t.grant+" ("+t.grantTenant+", "+t.grantUser+", "+t.grantRole+", "+t.grantedAt+") VALUES (?, ?, ?, ?) ON CONFLICT ("+t.grantTenant+", "+t.grantUser+", "+t.grantRole+") DO NOTHING"),
+				tenantID, user, role, s.timeArg(at)); err != nil {
+				return fmt.Errorf("identity: grant a role: %w", err)
+			}
+			return nil
+		}
 		if _, err := tx.ExecContext(ctx, s.bind("INSERT INTO "+t.grant+" ("+t.grantUser+", "+t.grantRole+", "+t.grantedAt+") VALUES (?, ?, ?) ON CONFLICT ("+t.grantUser+", "+t.grantRole+") DO NOTHING"),
 			user, role, s.timeArg(at)); err != nil {
 			return fmt.Errorf("identity: grant a role: %w", err)
@@ -1786,8 +1937,19 @@ func (s *SQLStore) GrantRole(ctx context.Context, userID, roleID string, at time
 
 // RevokeRole implements Store.
 func (s *SQLStore) RevokeRole(ctx context.Context, userID, roleID string) error {
+	tenantID, filterTenant, err := s.tenantForGrant(ctx, true)
+	if err != nil {
+		return err
+	}
 	return s.changeGrant(ctx, userID, roleID, func(tx *sql.Tx, user, role string) error {
 		t := s.t
+		if filterTenant {
+			if _, err := tx.ExecContext(ctx, s.bind("DELETE FROM "+t.grant+" WHERE "+t.grantTenant+" = ? AND "+t.grantUser+" = ? AND "+t.grantRole+" = ?"),
+				tenantID, user, role); err != nil {
+				return fmt.Errorf("identity: revoke a role: %w", err)
+			}
+			return nil
+		}
 		if _, err := tx.ExecContext(ctx, s.bind("DELETE FROM "+t.grant+" WHERE "+t.grantUser+" = ? AND "+t.grantRole+" = ?"), user, role); err != nil {
 			return fmt.Errorf("identity: revoke a role: %w", err)
 		}
@@ -1810,7 +1972,11 @@ func (s *SQLStore) changeGrant(ctx context.Context, userID, roleID string, chang
 		return ErrNotFound
 	}
 	t := s.t
-	return s.inTx(ctx, func(tx *sql.Tx) error {
+	txCtx := ctx
+	if s.t.grantTenant != "" {
+		txCtx = tenancy.WithSystemBypass(ctx)
+	}
+	return s.inTx(txCtx, func(tx *sql.Tx) error {
 		if found, err := s.exists(ctx, tx, t.user, t.userKey, user); err != nil || !found {
 			return orNotFound(err)
 		}
@@ -1825,6 +1991,10 @@ func (s *SQLStore) changeGrant(ctx context.Context, userID, roleID string, chang
 func (s *SQLStore) Bootstrap(ctx context.Context, b NewBootstrap) (Role, User, error) {
 	if !s.HasRoles() {
 		return Role{}, User{}, ErrNoRoles
+	}
+	tenantID, filterTenant, err := s.tenantForGrant(ctx, false)
+	if err != nil {
+		return Role{}, User{}, err
 	}
 	login, name, err := s.userValues(b.User)
 	if err != nil {
@@ -1845,7 +2015,13 @@ func (s *SQLStore) Bootstrap(ctx context.Context, b NewBootstrap) (Role, User, e
 			}
 		}
 		var one int
-		switch err := tx.QueryRowContext(ctx, "SELECT 1 FROM "+t.grant+" LIMIT 1").Scan(&one); {
+		checkQuery := "SELECT 1 FROM " + t.grant + " LIMIT 1"
+		var checkArgs []any
+		if filterTenant {
+			checkQuery = s.bind("SELECT 1 FROM " + t.grant + " WHERE " + t.grantTenant + " = ? LIMIT 1")
+			checkArgs = append(checkArgs, tenantID)
+		}
+		switch err := tx.QueryRowContext(ctx, checkQuery, checkArgs...).Scan(&one); {
 		case err == nil:
 			return ErrGrantExists
 		case !errors.Is(err, sql.ErrNoRows):
@@ -1859,9 +2035,16 @@ func (s *SQLStore) Bootstrap(ctx context.Context, b NewBootstrap) (Role, User, e
 		if user, userKey, err = s.insertUser(ctx, tx, login, name, b.User); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, s.bind("INSERT INTO "+t.grant+" ("+t.grantUser+", "+t.grantRole+", "+t.grantedAt+") VALUES (?, ?, ?)"),
-			userKey, roleKey, s.timeArg(b.User.At)); err != nil {
-			return fmt.Errorf("identity: grant a role: %w", err)
+		if filterTenant {
+			if _, err := tx.ExecContext(ctx, s.bind("INSERT INTO "+t.grant+" ("+t.grantTenant+", "+t.grantUser+", "+t.grantRole+", "+t.grantedAt+") VALUES (?, ?, ?, ?)"),
+				tenantID, userKey, roleKey, s.timeArg(b.User.At)); err != nil {
+				return fmt.Errorf("identity: grant a role: %w", err)
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, s.bind("INSERT INTO "+t.grant+" ("+t.grantUser+", "+t.grantRole+", "+t.grantedAt+") VALUES (?, ?, ?)"),
+				userKey, roleKey, s.timeArg(b.User.At)); err != nil {
+				return fmt.Errorf("identity: grant a role: %w", err)
+			}
 		}
 		user.Roles = []Role{role}
 		return nil
@@ -1944,6 +2127,10 @@ func (s *SQLStore) CreateRoleProposal(ctx context.Context, np NewRoleProposal) (
 	if !s.HasRoleProposals() {
 		return RoleProposal{}, ErrNoRoleProposals
 	}
+	tenantID, filterTenant, err := s.tenantForProposal(ctx, false)
+	if err != nil {
+		return RoleProposal{}, err
+	}
 	roleDB, ok := s.roleKey.toDB(np.RoleID)
 	if !ok {
 		return RoleProposal{}, ErrNotFound
@@ -1969,7 +2156,7 @@ func (s *SQLStore) CreateRoleProposal(ctx context.Context, np NewRoleProposal) (
 	t := s.t
 	at := np.ProposedAt.UTC()
 	var proposalID string
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		if found, err := s.exists(ctx, tx, t.role, t.roleKey, roleDB); err != nil || !found {
 			return orNotFound(err)
 		}
@@ -1997,10 +2184,15 @@ func (s *SQLStore) CreateRoleProposal(ctx context.Context, np NewRoleProposal) (
 			args = append(args, permissionsJSON(np.Permissions))
 		}
 		args = append(args, proposerDB, s.timeArg(at))
-		query := "INSERT INTO " + t.proposal + " (" +
-			t.proposalKind + ", " + t.proposalStatus + ", " + t.proposalRole + ", " + t.proposalUser + ", " +
-			t.proposalRoleName + ", " + t.proposalPermissions + ", " + t.proposalProposedBy + ", " + t.proposalProposedAt +
-			") VALUES (?, ?, ?, ?, ?, " + permsExpr + ", ?, ?) RETURNING " + t.proposalID
+		cols := t.proposalKind + ", " + t.proposalStatus + ", " + t.proposalRole + ", " + t.proposalUser + ", " +
+			t.proposalRoleName + ", " + t.proposalPermissions + ", " + t.proposalProposedBy + ", " + t.proposalProposedAt
+		vals := "?, ?, ?, ?, ?, " + permsExpr + ", ?, ?"
+		if filterTenant {
+			cols += ", " + t.proposalTenant
+			vals += ", ?"
+			args = append(args, tenantID)
+		}
+		query := "INSERT INTO " + t.proposal + " (" + cols + ") VALUES (" + vals + ") RETURNING " + t.proposalID
 		if err := tx.QueryRowContext(ctx, s.bind(query), args...).Scan(&proposalID); err != nil {
 			return fmt.Errorf("identity: create a role proposal: %w", err)
 		}
@@ -2035,33 +2227,50 @@ func (s *SQLStore) ListRoleProposals(ctx context.Context, status string) ([]Role
 	if !s.HasRoleProposals() {
 		return nil, ErrNoRoleProposals
 	}
+	tenantID, filterTenant, err := s.tenantForProposal(ctx, true)
+	if err != nil {
+		return nil, err
+	}
 	t := s.t
 	query := "SELECT " + s.proposalColumns() + " FROM " + t.proposal + " p"
+	var clauses []string
 	var args []any
+	if filterTenant {
+		clauses = append(clauses, "p."+t.proposalTenant+" = ?")
+		args = append(args, tenantID)
+	}
 	if status != "" {
-		query += " WHERE p." + t.proposalStatus + " = ?"
+		clauses = append(clauses, "p."+t.proposalStatus+" = ?")
 		args = append(args, status)
 	}
+	if len(clauses) > 0 {
+		query += " WHERE " + strings.Join(clauses, " AND ")
+	}
 	query += " ORDER BY p." + t.proposalProposedAt + " DESC, p." + t.proposalID + " DESC"
-	rows, err := s.db.QueryContext(ctx, s.bind(query), args...)
-	if err != nil {
-		return nil, fmt.Errorf("identity: list role proposals: %w", err)
-	}
-	defer func() { _ = rows.Close() }()
 	out := []RoleProposal{}
-	for rows.Next() {
-		var row roleProposalScan
-		if err := rows.Scan(row.dest()...); err != nil {
-			return nil, fmt.Errorf("identity: list role proposals: %w", err)
-		}
-		proposal, err := s.roleProposal(&row)
+	if err := s.inTenantRead(ctx, func(q querier) error {
+		rows, err := q.QueryContext(ctx, s.bind(query), args...)
 		if err != nil {
-			return nil, err
+			return fmt.Errorf("identity: list role proposals: %w", err)
 		}
-		out = append(out, proposal)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("identity: list role proposals: %w", err)
+		defer func() { _ = rows.Close() }()
+		for rows.Next() {
+			var row roleProposalScan
+			if err := rows.Scan(row.dest()...); err != nil {
+				return fmt.Errorf("identity: list role proposals: %w", err)
+			}
+			proposal, err := s.roleProposal(&row)
+			if err != nil {
+				return err
+			}
+			out = append(out, proposal)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("identity: list role proposals: %w", err)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -2070,6 +2279,10 @@ func (s *SQLStore) ListRoleProposals(ctx context.Context, status string) ([]Role
 func (s *SQLStore) ApproveRoleProposal(ctx context.Context, id, reviewerID string, at time.Time) (RoleProposal, error) {
 	if !s.HasRoleProposals() {
 		return RoleProposal{}, ErrNoRoleProposals
+	}
+	tenantID, filterTenant, err := s.tenantForProposal(ctx, true)
+	if err != nil {
+		return RoleProposal{}, err
 	}
 	proposalDB, ok := s.proposalKey.toDB(id)
 	if !ok {
@@ -2082,13 +2295,27 @@ func (s *SQLStore) ApproveRoleProposal(ctx context.Context, id, reviewerID strin
 	t := s.t
 	at = at.UTC()
 	var approved RoleProposal
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
-		query := "SELECT " + s.proposalColumns() + " FROM " + t.proposal + " p WHERE p." + t.proposalID + " = ?"
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
+		cols := s.proposalColumns()
+		if t.proposalTenant != "" {
+			cols += ", CAST(p." + t.proposalTenant + " AS TEXT)"
+		}
+		query := "SELECT " + cols + " FROM " + t.proposal + " p WHERE p." + t.proposalID + " = ?"
+		selectArgs := []any{proposalDB}
+		if filterTenant {
+			query += " AND p." + t.proposalTenant + " = ?"
+			selectArgs = append(selectArgs, tenantID)
+		}
 		if s.dialect == Postgres {
 			query += " FOR UPDATE"
 		}
 		var row roleProposalScan
-		err := tx.QueryRowContext(ctx, s.bind(query), proposalDB).Scan(row.dest()...)
+		dest := row.dest()
+		var rowTenant sql.NullString
+		if t.proposalTenant != "" {
+			dest = append(dest, &rowTenant)
+		}
+		err := tx.QueryRowContext(ctx, s.bind(query), selectArgs...).Scan(dest...)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -2135,15 +2362,34 @@ func (s *SQLStore) ApproveRoleProposal(ctx context.Context, id, reviewerID strin
 			if found, err := s.exists(ctx, tx, t.role, t.roleKey, row.role); err != nil || !found {
 				return orNotFound(err)
 			}
-			if _, err := tx.ExecContext(ctx, s.bind("INSERT INTO "+t.grant+" ("+t.grantUser+", "+t.grantRole+", "+t.grantedAt+") VALUES (?, ?, ?) ON CONFLICT ("+t.grantUser+", "+t.grantRole+") DO NOTHING"),
-				row.user.String, row.role, s.timeArg(at)); err != nil {
-				return fmt.Errorf("identity: apply role grant proposal: %w", err)
+			if t.grantTenant != "" {
+				grantTenantID := tenantID
+				if grantTenantID == "" {
+					grantTenantID = rowTenant.String
+				}
+				if grantTenantID == "" {
+					return ErrMissingTenant
+				}
+				if _, err := tx.ExecContext(ctx, s.bind("INSERT INTO "+t.grant+" ("+t.grantTenant+", "+t.grantUser+", "+t.grantRole+", "+t.grantedAt+") VALUES (?, ?, ?, ?) ON CONFLICT ("+t.grantTenant+", "+t.grantUser+", "+t.grantRole+") DO NOTHING"),
+					grantTenantID, row.user.String, row.role, s.timeArg(at)); err != nil {
+					return fmt.Errorf("identity: apply role grant proposal: %w", err)
+				}
+			} else {
+				if _, err := tx.ExecContext(ctx, s.bind("INSERT INTO "+t.grant+" ("+t.grantUser+", "+t.grantRole+", "+t.grantedAt+") VALUES (?, ?, ?) ON CONFLICT ("+t.grantUser+", "+t.grantRole+") DO NOTHING"),
+					row.user.String, row.role, s.timeArg(at)); err != nil {
+					return fmt.Errorf("identity: apply role grant proposal: %w", err)
+				}
 			}
 		default:
 			return fmt.Errorf("identity: unknown role proposal kind %q", row.kind)
 		}
-		res, err := tx.ExecContext(ctx, s.bind("UPDATE "+t.proposal+" SET "+t.proposalStatus+" = ?, "+t.proposalDecidedBy+" = ?, "+t.proposalDecidedAt+" = ? WHERE "+t.proposalID+" = ? AND "+t.proposalStatus+" = ?"),
-			RoleProposalStatusApproved, reviewerDB, s.timeArg(at), proposalDB, RoleProposalStatusPending)
+		updateQuery := "UPDATE " + t.proposal + " SET " + t.proposalStatus + " = ?, " + t.proposalDecidedBy + " = ?, " + t.proposalDecidedAt + " = ? WHERE " + t.proposalID + " = ? AND " + t.proposalStatus + " = ?"
+		updateArgs := []any{RoleProposalStatusApproved, reviewerDB, s.timeArg(at), proposalDB, RoleProposalStatusPending}
+		if filterTenant {
+			updateQuery += " AND " + t.proposalTenant + " = ?"
+			updateArgs = append(updateArgs, tenantID)
+		}
+		res, err := tx.ExecContext(ctx, s.bind(updateQuery), updateArgs...)
 		if err != nil {
 			return fmt.Errorf("identity: mark role proposal approved: %w", err)
 		}
@@ -2166,6 +2412,10 @@ func (s *SQLStore) DenyRoleProposal(ctx context.Context, id, reviewerID string, 
 	if !s.HasRoleProposals() {
 		return RoleProposal{}, ErrNoRoleProposals
 	}
+	tenantID, filterTenant, err := s.tenantForProposal(ctx, true)
+	if err != nil {
+		return RoleProposal{}, err
+	}
 	proposalDB, ok := s.proposalKey.toDB(id)
 	if !ok {
 		return RoleProposal{}, ErrNotFound
@@ -2177,13 +2427,18 @@ func (s *SQLStore) DenyRoleProposal(ctx context.Context, id, reviewerID string, 
 	t := s.t
 	at = at.UTC()
 	var denied RoleProposal
-	err := s.inTx(ctx, func(tx *sql.Tx) error {
+	err = s.inTx(ctx, func(tx *sql.Tx) error {
 		query := "SELECT " + s.proposalColumns() + " FROM " + t.proposal + " p WHERE p." + t.proposalID + " = ?"
+		selectArgs := []any{proposalDB}
+		if filterTenant {
+			query += " AND p." + t.proposalTenant + " = ?"
+			selectArgs = append(selectArgs, tenantID)
+		}
 		if s.dialect == Postgres {
 			query += " FOR UPDATE"
 		}
 		var row roleProposalScan
-		err := tx.QueryRowContext(ctx, s.bind(query), proposalDB).Scan(row.dest()...)
+		err := tx.QueryRowContext(ctx, s.bind(query), selectArgs...).Scan(row.dest()...)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -2197,8 +2452,13 @@ func (s *SQLStore) DenyRoleProposal(ctx context.Context, id, reviewerID string, 
 		if err != nil {
 			return err
 		}
-		res, err := tx.ExecContext(ctx, s.bind("UPDATE "+t.proposal+" SET "+t.proposalStatus+" = ?, "+t.proposalDecidedBy+" = ?, "+t.proposalDecidedAt+" = ? WHERE "+t.proposalID+" = ? AND "+t.proposalStatus+" = ?"),
-			RoleProposalStatusDenied, reviewerDB, s.timeArg(at), proposalDB, RoleProposalStatusPending)
+		updateQuery := "UPDATE " + t.proposal + " SET " + t.proposalStatus + " = ?, " + t.proposalDecidedBy + " = ?, " + t.proposalDecidedAt + " = ? WHERE " + t.proposalID + " = ? AND " + t.proposalStatus + " = ?"
+		updateArgs := []any{RoleProposalStatusDenied, reviewerDB, s.timeArg(at), proposalDB, RoleProposalStatusPending}
+		if filterTenant {
+			updateQuery += " AND " + t.proposalTenant + " = ?"
+			updateArgs = append(updateArgs, tenantID)
+		}
+		res, err := tx.ExecContext(ctx, s.bind(updateQuery), updateArgs...)
 		if err != nil {
 			return fmt.Errorf("identity: mark role proposal denied: %w", err)
 		}
@@ -2216,5 +2476,114 @@ func (s *SQLStore) DenyRoleProposal(ctx context.Context, id, reviewerID string, 
 	return denied, err
 }
 
+// HasTenancy implements TenantStore (#923).
+func (s *SQLStore) HasTenancy() bool { return s.desc.Tenancy != nil }
+
+// HasTenantMembers implements TenantStore (#923).
+func (s *SQLStore) HasTenantMembers() bool {
+	return s.desc.Tenancy != nil && s.desc.Tenancy.Members != nil
+}
+
+func (s *SQLStore) tenantForGrant(ctx context.Context, allowBypass bool) (string, bool, error) {
+	if s.t.grantTenant == "" {
+		return "", false, nil
+	}
+	if tc, ok := tenancy.FromContext(ctx); ok {
+		return tc.TenantID(), true, nil
+	}
+	if allowBypass && tenancy.IsSystemBypass(ctx) {
+		return "", false, nil
+	}
+	return "", false, ErrMissingTenant
+}
+
+func (s *SQLStore) tenantForProposal(ctx context.Context, allowBypass bool) (string, bool, error) {
+	if s.t.proposalTenant == "" {
+		return "", false, nil
+	}
+	if tc, ok := tenancy.FromContext(ctx); ok {
+		return tc.TenantID(), true, nil
+	}
+	if allowBypass && tenancy.IsSystemBypass(ctx) {
+		return "", false, nil
+	}
+	return "", false, ErrMissingTenant
+}
+
+// IsTenantMember implements TenantStore (#923): reports whether userID holds an
+// active (non-revoked) membership in tenantID.
+func (s *SQLStore) IsTenantMember(ctx context.Context, tenantID, userID string) (bool, error) {
+	if !s.HasTenantMembers() {
+		return false, errors.New("identity: descriptor has no tenant members table")
+	}
+	if tenantID == "" {
+		return false, nil
+	}
+	userKey, ok := s.userKey.toDB(userID)
+	if !ok {
+		return false, nil
+	}
+	t := s.t
+	var one int
+	err := s.db.QueryRowContext(ctx, s.bind("SELECT 1 FROM "+t.memberTable+" WHERE "+t.memberTenant+" = ? AND "+t.memberUser+" = ? AND "+t.memberRevokedAt+" IS NULL LIMIT 1"),
+		tenantID, userKey).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("identity: check tenant membership: %w", err)
+	}
+	return true, nil
+}
+
+// ResolveTenantByHost implements TenantStore (#923): looks up a tenant ID by
+// its normalized host column.
+func (s *SQLStore) ResolveTenantByHost(ctx context.Context, host string) (string, bool, error) {
+	if !s.HasTenancy() || s.t.tenantHost == "" {
+		return "", false, errors.New("identity: descriptor has no tenancy hostColumn")
+	}
+	if host == "" {
+		return "", false, nil
+	}
+	t := s.t
+	var tenantID string
+	err := s.db.QueryRowContext(ctx, s.bind("SELECT CAST("+t.tenantKey+" AS TEXT) FROM "+t.tenantTable+" WHERE LOWER("+t.tenantHost+") = LOWER(?) LIMIT 1"),
+		host).Scan(&tenantID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("identity: resolve tenant by host: %w", err)
+	}
+	return tenantID, true, nil
+}
+
+// ResolveTenantByKey implements TenantStore (#923): looks up a tenant ID by its
+// key column.
+func (s *SQLStore) ResolveTenantByKey(ctx context.Context, key string) (string, bool, error) {
+	if !s.HasTenancy() {
+		return "", false, errors.New("identity: descriptor has no tenancy configuration")
+	}
+	if key == "" {
+		return "", false, nil
+	}
+	t := s.t
+	var tenantID string
+	err := s.db.QueryRowContext(ctx, s.bind("SELECT CAST("+t.tenantKey+" AS TEXT) FROM "+t.tenantTable+" WHERE "+t.tenantKey+" = ? LIMIT 1"),
+		key).Scan(&tenantID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		var sqlState interface{ SQLState() string }
+		if errors.As(err, &sqlState) && sqlState.SQLState() == "22P02" {
+			return "", false, nil
+		}
+		return "", false, fmt.Errorf("identity: resolve tenant by key: %w", err)
+	}
+	return tenantID, true, nil
+}
+
 var _ Store = (*SQLStore)(nil)
 var _ LoginIdentityStore = (*SQLStore)(nil)
+var _ TenantStore = (*SQLStore)(nil)

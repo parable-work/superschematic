@@ -29,7 +29,7 @@ import (
 	"time"
 {{- end }}
 
-{{- if or .TablesWrite .TablesDelete }}
+{{- if or .TablesWrite .TablesDelete .DBHasTenancy }}
 	"github.com/jackc/pgx/v5/pgconn"
 {{- end }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/bodyargs"
@@ -174,6 +174,10 @@ func tableReadError(err error, rows tableRows) error {
 		return NotFoundError(rows.Type, err).WithCode("not_found")
 	case errors.Is(err, orm.ErrNoUserInContext):
 		return UnauthorizedError(err).WithCode("unauthorized")
+{{- if .DBHasTenancy }}
+	case errors.Is(err, orm.ErrNoTenantInContext):
+		return NewAppError(ErrCodeForbidden, "Tenant context is required", err).WithCode("forbidden")
+{{- end }}
 {{- if .Deps.AccessHeld }}
 	case errors.Is(err, orm.ErrAccessRefused):
 		// A party or an agent run made a row its grants do not reach
@@ -185,6 +189,15 @@ func tableReadError(err error, rows tableRows) error {
 		return paging.RefusedCursor()
 {{- end }}
 	}
+{{- if .DBHasTenancy }}
+	var refused *pgconn.PgError
+	if errors.As(err, &refused) {
+		if refused.Code == "42501" {
+			return ForbiddenError(err).WithCode("forbidden")
+		}
+		return SanitizeDatabaseError(err)
+	}
+{{- end }}
 	return err
 }
 {{- if .TablesWrite }}
@@ -202,13 +215,28 @@ func tableWriteError(err error, rows tableRows, parents ...string) error {
 	}
 	var refused *pgconn.PgError
 	if !errors.As(err, &refused) {
+		{{- if .DBHasTenancy }}
+		if mapped := tableReadError(err, rows); mapped != err {
+			return mapped
+		}
+		if strings.Contains(strings.ToLower(err.Error()), "constraint failed") {
+			return SanitizeDatabaseError(err)
+		}
+		return err
+		{{- else }}
 		return tableReadError(err, rows)
+		{{- end }}
 	}
 	switch refused.Code {
 	case "23505":
 		// unique_violation: the detail names the key's columns.
 		var members []string
 		for _, column := range tableKeyColumns(refused.Detail) {
+			{{- if .DBHasTenancy }}
+			if column == "tenant_id" {
+				continue
+			}
+			{{- end }}
 			member, known := rows.Members[column]
 			if !known {
 				members = nil
@@ -271,10 +299,22 @@ func tableWriteError(err error, rows tableRows, parents ...string) error {
 			return ConflictError(rows.Type+" "+field+" conflicts with a concurrent write", err).WithCode("conflict")
 		}
 		if strings.HasSuffix(refused.ConstraintName, "_transition_guard") {
+			{{- if .DBHasTenancy }}
+			return ConflictError("Invalid state transition", err).WithCode("conflict")
+			{{- else }}
 			return ConflictError(refused.Message, err).WithCode("conflict")
+			{{- end }}
 		}
+	{{- if .DBHasTenancy }}
+	case "42501":
+		return ForbiddenError(err).WithCode("forbidden")
+	{{- end }}
 	}
+	{{- if .DBHasTenancy }}
+	return SanitizeDatabaseError(err)
+	{{- else }}
 	return err
+	{{- end }}
 }
 
 // tableKeyDetail reads the columns of the key a constraint's detail names
@@ -311,6 +351,10 @@ func tableDeleteError(err error, rows tableRows) error {
 			if field, known := rows.Fences[refused.ConstraintName]; known {
 				return ConflictError(rows.Type+" "+field+" conflicts with a concurrent write", err).WithCode("conflict")
 			}
+		{{- if .DBHasTenancy }}
+		case "42501":
+			return ForbiddenError(err).WithCode("forbidden")
+		{{- end }}
 		}
 	}
 	return tableReadError(err, rows)

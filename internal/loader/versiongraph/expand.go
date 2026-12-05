@@ -144,21 +144,23 @@ func Expand(schema *ir.Schema) []string {
 
 // graph holds what one root's expansion reads.
 type graph struct {
-	schema  *ir.Schema
-	root    *ir.TypeDef
-	name    string // PascalCase prefix of the generated types
-	table   string // snake_case prefix of the generated tables
-	uuid    string // the root key's UUID scalar
-	actor   ir.TypeRef
-	members []*ir.TypeDef
+	schema       *ir.Schema
+	root         *ir.TypeDef
+	name         string // PascalCase prefix of the generated types
+	table        string // snake_case prefix of the generated tables
+	uuid         string // the root key's UUID scalar
+	actor        ir.TypeRef
+	members      []*ir.TypeDef
+	tenantScoped bool
 }
 
 func newGraph(schema *ir.Schema, root *ir.TypeDef, actor ir.TypeRef) *graph {
 	g := &graph{
-		schema: schema,
-		root:   root,
-		name:   root.VersionGraphName(),
-		actor:  actor,
+		schema:       schema,
+		root:         root,
+		name:         root.VersionGraphName(),
+		actor:        actor,
+		tenantScoped: root.TenantScoped,
 	}
 	g.table = codegen.ToSnakeCase(g.name)
 	for _, fd := range root.Fields {
@@ -169,6 +171,9 @@ func newGraph(schema *ir.Schema, root *ir.TypeDef, actor ir.TypeRef) *graph {
 	for _, td := range schema.Types {
 		if td.GraphMember != nil && td.GraphMember.Graph == root.Name {
 			g.members = append(g.members, td)
+			if td.TenantScoped {
+				g.tenantScoped = true
+			}
 		}
 	}
 	sort.Slice(g.members, func(i, j int) bool { return g.members[i].Name < g.members[j].Name })
@@ -507,6 +512,9 @@ func (g *graph) addType(td *ir.TypeDef) {
 	td.Owner = g.root.Owner
 	td.Role = ir.RoleDBTable
 	td.Origin = ir.OriginVersionGraph
+	if g.tenantScoped && !td.TenantGlobal {
+		td.TenantScoped = true
+	}
 	g.schema.Types[td.Name] = td
 }
 

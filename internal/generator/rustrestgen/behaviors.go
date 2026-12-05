@@ -441,6 +441,9 @@ func (o *APIOutput) BehaviorUses() []string {
 		// transaction of the pool (D156, D181).
 		postgresItems = append(postgresItems, "deadpool_postgres")
 		runtime = append(runtime, "orm")
+	} else if o.HasTenancy && o.HasBehaviorOperations() {
+		// apply_tenant_local sets Postgres transaction-local tenant settings (#923).
+		runtime = append(runtime, "orm")
 	}
 	pool := rustutil.UseLine(o.RuntimeCrateIdent+"::postgres", postgresItems)
 	uses := []string{

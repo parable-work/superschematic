@@ -178,6 +178,10 @@
         "site": {
           "$ref": "#/definitions/SiteConfig",
           "description": "How a Site service builds and what it serves. Only a Site service sets it."
+        },
+        "tenancy": {
+          "$ref": "#/definitions/TenancyConfig",
+          "description": "Row-level multi-tenancy configuration. Only a DB or API service sets it (#923)."
         }
       },
       "required": [
@@ -468,6 +472,42 @@
         }
       },
       "type": "object"
+    },
+    "TenancyConfig": {
+      "additionalProperties": false,
+      "description": "Row-level multi-tenancy configuration for a DB or API service (#923). A DB service may set `table` and `defaultScoped`. An API service may set `resolve`, `failClosedOnUnknownHost`, and `issuerClaim`.",
+      "properties": {
+        "defaultScoped": {
+          "description": "When true, DB tables default to tenant-scoped unless marked tenantGlobal, tenant, or tenantMembers (DB service only).",
+          "type": "boolean"
+        },
+        "failClosedOnUnknownHost": {
+          "description": "Whether an API service fails closed when a request arrives for an unknown host; true when unset (API service only).",
+          "type": "boolean"
+        },
+        "issuerClaim": {
+          "description": "Token claim name identifying the tenant when resolve is \"issuer-claim\" (API service only).",
+          "type": "string"
+        },
+        "resolve": {
+          "$ref": "#/definitions/TenancyResolveMode",
+          "description": "How an API service resolves the active tenant (API service only)."
+        },
+        "table": {
+          "description": "Names the DB schema's tenant table (DB service only).",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "TenancyResolveMode": {
+      "description": "How an API service resolves the active tenant for an incoming request (#923): from the Host header, from a URL path prefix, or from an identity token claim.",
+      "enum": [
+        "host",
+        "path-prefix",
+        "issuer-claim"
+      ],
+      "type": "string"
     },
     "TypeScriptSdkOutputConfig": {
       "additionalProperties": false,

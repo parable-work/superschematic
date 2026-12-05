@@ -59,9 +59,28 @@ type RowRef struct {
 // RowTable is a sub-table of a row: the sub-table, its column of the
 // row's key, and whether that key is a UUID.
 type RowTable struct {
-	Table string `json:"table"`
-	Row   string `json:"row"`
-	UUID  bool   `json:"uuid,omitempty"`
+	Table        string `json:"table"`
+	Row          string `json:"row"`
+	UUID         bool   `json:"uuid,omitempty"`
+	TenantScoped bool   `json:"tenantScoped,omitempty"`
+	TenantColumn string `json:"tenantColumn,omitempty"`
+}
+
+func quoteTenantColumn(col string) string {
+	if col == "" {
+		return `"tenant_id"`
+	}
+	if strings.HasPrefix(col, `"`) && strings.HasSuffix(col, `"`) && len(col) >= 2 {
+		return col
+	}
+	return `"` + strings.ReplaceAll(col, `"`, `""`) + `"`
+}
+
+func (rt RowTable) tenantCol() string {
+	if !rt.TenantScoped {
+		return ""
+	}
+	return quoteTenantColumn(rt.TenantColumn)
 }
 
 // ReferencesHolder is a @references table's sub-table, the tables it may
@@ -76,11 +95,20 @@ type ReferencesHolder struct {
 // column, whether its key is a UUID, and an @audience table's owner and
 // resolved audience columns.
 type ReferenceTarget struct {
-	Table      string `json:"table"`
-	Key        string `json:"key"`
-	UUID       bool   `json:"uuid,omitempty"`
-	Owner      string `json:"owner,omitempty"`
-	Restricted string `json:"restricted,omitempty"`
+	Table        string `json:"table"`
+	Key          string `json:"key"`
+	UUID         bool   `json:"uuid,omitempty"`
+	Owner        string `json:"owner,omitempty"`
+	Restricted   string `json:"restricted,omitempty"`
+	TenantScoped bool   `json:"tenantScoped,omitempty"`
+	TenantColumn string `json:"tenantColumn,omitempty"`
+}
+
+func (t ReferenceTarget) tenantCol() string {
+	if !t.TenantScoped {
+		return ""
+	}
+	return quoteTenantColumn(t.TenantColumn)
 }
 
 // CommentsSource is a table's Comments messages sub-table, whose ref
@@ -105,12 +133,53 @@ type ReferencesDefinition struct {
 // the released queue's table.
 type AttachmentsHolder struct {
 	RowTable
-	MaxFileBytes int64    `json:"maxFileBytes"`
-	MaxRowBytes  int64    `json:"maxRowBytes"`
-	MaxFiles     int      `json:"maxFiles"`
-	MediaTypes   []string `json:"mediaTypes,omitempty"`
-	Released     string   `json:"released"`
-	SearchQueue  string   `json:"searchQueue,omitempty"`
+	MaxFileBytes         int64    `json:"maxFileBytes"`
+	MaxRowBytes          int64    `json:"maxRowBytes"`
+	MaxFiles             int      `json:"maxFiles"`
+	MediaTypes           []string `json:"mediaTypes,omitempty"`
+	Released             string   `json:"released"`
+	ReleasedTenantScoped bool     `json:"releasedTenantScoped,omitempty"`
+	SearchQueue          string   `json:"searchQueue,omitempty"`
+}
+
+// ErrMissingTenant is returned when a tenant-scoped operation runs without an
+// active tenant ID in context and without an explicit system bypass (#923).
+var ErrMissingTenant = errors.New("rowrefs: tenant context required")
+
+// TenantHost is an optional interface implemented by Hosts that support
+// row-level multi-tenancy (#923).
+type TenantHost interface {
+	// TenantID returns the active tenant ID carried by ctx, or false if none.
+	TenantID(ctx context.Context) (string, bool)
+	// IsSystemBypass reports whether ctx carries an explicit system bypass.
+	IsSystemBypass(ctx context.Context) bool
+}
+
+func tenantOf(ctx context.Context, h Host) (string, bool, bool) {
+	if sh, ok := h.(sqliteHost); ok {
+		h = sh.Host
+	}
+	if th, ok := h.(TenantHost); ok {
+		if id, has := th.TenantID(ctx); has && id != "" {
+			return id, true, false
+		}
+		return "", false, th.IsSystemBypass(ctx)
+	}
+	return "", false, false
+}
+
+func requireTenant(ctx context.Context, h Host, scoped bool, allowBypass bool) (tenantID string, filter bool, err error) {
+	if !scoped {
+		return "", false, nil
+	}
+	id, ok, bypass := tenantOf(ctx, h)
+	if ok {
+		return id, true, nil
+	}
+	if allowBypass && bypass {
+		return "", false, nil
+	}
+	return "", false, ErrMissingTenant
 }
 
 // WakeHost is implemented by hosts that wake a queue's worker after a

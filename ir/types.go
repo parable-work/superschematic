@@ -304,6 +304,14 @@ type TypeDef struct {
 	Team        *TeamDef        `json:"team,omitempty" yaml:"team,omitempty"`
 	TeamMembers *TeamMembersDef `json:"teamMembers,omitempty" yaml:"teamMembers,omitempty"`
 
+	// Tenant marks the DB table whose rows are tenants (#923), TenantMembers
+	// marks their membership table, TenantScoped marks a row-level
+	// tenant-scoped table, and TenantGlobal marks an explicitly global table.
+	Tenant        *TenantDef        `json:"tenant,omitempty" yaml:"tenant,omitempty"`
+	TenantMembers *TenantMembersDef `json:"tenantMembers,omitempty" yaml:"tenantMembers,omitempty"`
+	TenantScoped  bool              `json:"tenantScoped,omitempty" yaml:"tenantScoped,omitempty"`
+	TenantGlobal  bool              `json:"tenantGlobal,omitempty" yaml:"tenantGlobal,omitempty"`
+
 	// RowReferences is the @references declaration of a DB table (D154):
 	// the rows each row points at, in a sub-table the loader adds. Nil for
 	// every other type. See [RowReferencesDef].
@@ -708,6 +716,10 @@ type FieldDef struct {
 	// (@public). Operations with @public are allowed in publicAPIRoutes
 	// without @auth or @requirePermission.
 	Public bool `json:"public,omitempty" yaml:"public,omitempty"`
+
+	// PublicAllowTenantGlobalDB marks a @publicRoute operation that may open
+	// the tenant database outside a tenant scope (#923).
+	PublicAllowTenantGlobalDB bool `json:"publicAllowTenantGlobalDb,omitempty" yaml:"publicAllowTenantGlobalDb,omitempty"`
 
 	// Webhook marks an operation a third party calls, not the service's
 	// clients (@webhook): a provider such as Stripe or GitHub posts to it

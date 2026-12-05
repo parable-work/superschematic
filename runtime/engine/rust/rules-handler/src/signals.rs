@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use superschematic_rules::{Action as CoreAction, Refusal, SignalAccess};
 
-use crate::access::{Action, NAMESPACE};
+use crate::access::Action;
 use crate::document::Model;
 use crate::events::EventsQuery;
 use crate::handler::{Context, Handler, Live};
@@ -84,7 +84,7 @@ pub(crate) fn published(
                 .and_then(|model| model.use_of(&signal.use_id))
                 .map_or_else(|| signal.use_id.clone(), |used| used.spec.behavior.clone());
             HostSignal {
-                namespace: NAMESPACE.to_owned(),
+                namespace: context.namespace().to_owned(),
                 schema: type_name,
                 instance_id: signal.row.key.clone().unwrap_or_default(),
                 use_id: (behavior != signal.use_id).then(|| signal.use_id.clone()),
@@ -110,6 +110,7 @@ impl EventsQuery {
     /// type, its row, and its behavior or use.
     pub fn keeps_signal(&self, signal: &HostSignal) -> bool {
         self.signals
+            && self.namespace() == signal.namespace
             && self
                 .schema
                 .as_ref()
@@ -135,7 +136,8 @@ impl Handler<'_> {
         query: &EventsQuery,
         signal: &HostSignal,
     ) -> bool {
-        query.keeps_signal(signal) && self.allows(caller, Action::Read, &signal.schema)
+        query.keeps_signal(signal)
+            && self.allows_in(query.namespace(), caller, Action::Read, &signal.schema)
     }
 
     /// A caller's signal's action, its use resolved by the behavior a route
@@ -189,6 +191,7 @@ impl Handler<'_> {
             _ => Action::Read,
         };
         self.ask(
+            context.namespace(),
             &context.caller,
             asked,
             &model.name,
@@ -215,7 +218,7 @@ mod tests {
     #[test]
     fn a_signal_frames_as_the_engines_stream_message_with_no_id() {
         let signal = HostSignal {
-            namespace: NAMESPACE.into(),
+            namespace: crate::access::DEFAULT_NAMESPACE.into(),
             schema: "Note".into(),
             instance_id: "n1".into(),
             behavior: "Comments".into(),
@@ -230,6 +233,7 @@ mod tests {
             "event: signal\ndata: {\"namespace\":\"default\",\"schema\":\"Note\",\"instanceId\":\"n1\",\"behavior\":\"Comments\",\"name\":\"draft\",\"data\":{\"message\":2,\"offset\":0,\"text\":\"Hi\"},\"from\":\"bob\",\"at\":1000}\n\n"
         );
         let query = EventsQuery {
+            namespace: crate::access::DEFAULT_NAMESPACE.into(),
             after: crate::events::After::Head,
             schema: Some("Note".into()),
             instance_id: None,
@@ -245,6 +249,11 @@ mod tests {
             ..signal.clone()
         };
         assert!(!query.keeps_signal(&other));
+        let other_ns = HostSignal {
+            namespace: "tenant-b".into(),
+            ..signal.clone()
+        };
+        assert!(!query.keeps_signal(&other_ns));
         let closed = EventsQuery {
             signals: false,
             ..query

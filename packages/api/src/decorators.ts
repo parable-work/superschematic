@@ -275,12 +275,41 @@ export const requireOwnership: MethodDecorator = noopMethodDecorator;
 export const auth: ClassDecorator & MethodDecorator = noopClassOrMethodDecorator;
 /** The route's request body travels as an encrypted envelope. */
 export const encrypted: MethodDecorator = noopMethodDecorator;
+/** Options for `@publicRoute(...)` (#923). */
+export type PublicRouteOptions = {
+  /**
+   * Allows this public route to open the tenant database outside a tenant
+   * scope (for example, to query `@tenantGlobal` tables on a public signup or
+   * discovery route). Defaults to false.
+   */
+  readonly allowTenantGlobalDb?: boolean;
+};
+
 /**
  * Anyone may call the route, in an `Authenticated` set too. Refused with
  * `@auth`, `@requirePermission` or `@requireOwnership`. On a
  * @behaviorOperations or @graphOperations class, every route the set serves.
+ *
+ * May be used bare (`@publicRoute`) or called with optional options
+ * (`@publicRoute()`, `@publicRoute({ allowTenantGlobalDb: true })`).
  */
-export const publicRoute: ClassDecorator & MethodDecorator = noopClassOrMethodDecorator;
+export function publicRoute<TFunction extends Function>(target: TFunction): void;
+export function publicRoute<T>(
+  target: object,
+  propertyKey: string | symbol,
+  descriptor: TypedPropertyDescriptor<T>
+): void;
+export function publicRoute(_options?: PublicRouteOptions): ClassDecorator & MethodDecorator;
+export function publicRoute(
+  _targetOrOptions?: Function | object | PublicRouteOptions,
+  _propertyKey?: string | symbol,
+  _descriptor?: PropertyDescriptor
+): (ClassDecorator & MethodDecorator) | void {
+  if (typeof _targetOrOptions === "function" || _propertyKey !== undefined) {
+    return;
+  }
+  return noopClassOrMethodDecorator;
+}
 /** An operation a third party calls: no SDK has a method or a tool for it. */
 export const webhook: MethodDecorator = noopMethodDecorator;
 

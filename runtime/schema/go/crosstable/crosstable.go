@@ -23,8 +23,10 @@ package crosstable
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
@@ -229,6 +231,27 @@ type Searchable struct {
 	// Postgres, simple when empty; search_unaccent folds diacritics
 	// (#740).
 	Config string `json:"config,omitempty"`
+	// TenantScoped reports whether this searchable table and its search index
+	// are row-level tenant-scoped (#923). TenantColumn defaults to "tenant_id".
+	TenantScoped bool   `json:"tenantScoped,omitempty"`
+	TenantColumn string `json:"tenantColumn,omitempty"`
+}
+
+func quoteTenantColumn(col string) string {
+	if col == "" {
+		return `"tenant_id"`
+	}
+	if strings.HasPrefix(col, `"`) && strings.HasSuffix(col, `"`) && len(col) >= 2 {
+		return col
+	}
+	return `"` + strings.ReplaceAll(col, `"`, `""`) + `"`
+}
+
+func (s Searchable) tenantCol() string {
+	if !s.TenantScoped {
+		return ""
+	}
+	return quoteTenantColumn(s.TenantColumn)
 }
 
 // EnvironmentSearch is the environment's search index a search database
@@ -236,9 +259,47 @@ type Searchable struct {
 // weighed words over it as si, and the text search configuration its words
 // are in, simple when empty (search_unaccent folds diacritics).
 type EnvironmentSearch struct {
-	Index    string `json:"index"`
-	Document string `json:"document"`
-	Config   string `json:"config,omitempty"`
+	Index        string `json:"index"`
+	Document     string `json:"document"`
+	Config       string `json:"config,omitempty"`
+	TenantScoped bool   `json:"tenantScoped,omitempty"`
+	TenantColumn string `json:"tenantColumn,omitempty"`
+}
+
+func (e EnvironmentSearch) tenantCol() string {
+	if !e.TenantScoped {
+		return ""
+	}
+	return quoteTenantColumn(e.TenantColumn)
+}
+
+// ErrMissingTenant is returned when a tenant-scoped cross-table operation runs
+// without an active tenant ID in context and without an explicit system bypass
+// (#923).
+var ErrMissingTenant = errors.New("crosstable: tenant context required")
+
+// TenantHost is an optional interface implemented by Hosts that support
+// row-level multi-tenancy (#923).
+type TenantHost interface {
+	// TenantID returns the active tenant ID carried by ctx, or false if none.
+	TenantID(ctx context.Context) (string, bool)
+	// IsSystemBypass reports whether ctx carries an explicit system bypass.
+	IsSystemBypass(ctx context.Context) bool
+}
+
+func requireTenant(ctx context.Context, h Host, scoped bool, allowBypass bool) (tenantID string, filter bool, err error) {
+	if !scoped {
+		return "", false, nil
+	}
+	if th, ok := h.(TenantHost); ok {
+		if id, has := th.TenantID(ctx); has && id != "" {
+			return id, true, nil
+		}
+		if allowBypass && th.IsSystemBypass(ctx) {
+			return "", false, nil
+		}
+	}
+	return "", false, ErrMissingTenant
 }
 
 // CopiedGrant is a grant of a source database whose reach an environment

@@ -248,6 +248,11 @@ impl SqliteConn {
         &self.conn
     }
 
+    /// The path this SQLite connection opened (`:memory:` for in-memory).
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     fn apply_plan(
         &mut self,
         plan: &superschematic_migrate::Plan,

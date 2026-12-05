@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // Search across tables on SQLite (D186), which has no trigger functions,
@@ -113,16 +114,23 @@ func SearchFTS(index string, quote func(string) string, fold bool) (up, down []s
 // as text, when every condition of when holds, unless it holds a ready
 // message: an INSERT ... SELECT, whose WHERE SQLite needs to read the ON
 // CONFLICT that follows as the upsert's.
-func (q SearchQueue) sqliteEnqueue(quote func(string) string, origin, key string, when []string) string {
-	columns := make([]string, len(q.Columns))
-	for i, c := range q.Columns {
-		columns[i] = quote(sqlutil.Unquote(c))
+func (q SearchQueue) sqliteEnqueue(quote func(string) string, origin, key, tenantExpr string, when []string) string {
+	columns := make([]string, 0, len(q.Columns)+1)
+	if q.TenantScoped && tenantExpr != "" {
+		columns = append(columns, quote(ir.TenantIDColumn))
+	}
+	for _, c := range q.Columns {
+		columns = append(columns, quote(sqlutil.Unquote(c)))
 	}
 	where := "1"
 	if len(when) > 0 {
 		where = strings.Join(when, "\n    AND ")
 	}
-	s := fmt.Sprintf("  INSERT INTO %s (%s)\n    SELECT %s, CAST(%s AS TEXT) WHERE %s", quote(sqlutil.Unquote(q.Table)), strings.Join(columns, ", "), sqlutil.QuoteLiteral(origin), key, where)
+	selectPrefix := ""
+	if q.TenantScoped && tenantExpr != "" {
+		selectPrefix = tenantExpr + ", "
+	}
+	s := fmt.Sprintf("  INSERT INTO %s (%s)\n    SELECT %s%s, CAST(%s AS TEXT) WHERE %s", quote(sqlutil.Unquote(q.Table)), strings.Join(columns, ", "), selectPrefix, sqlutil.QuoteLiteral(origin), key, where)
 	if q.SQLiteConflict != "" {
 		s += "\n    " + q.SQLiteConflict
 	}
@@ -135,8 +143,19 @@ func (q SearchQueue) sqliteEnqueue(quote func(string) string, origin, key string
 func (t SearchTrigger) SQLiteTriggers(quote func(string) string) []SQLiteTrigger {
 	q := func(s string) string { return quote(sqlutil.Unquote(s)) }
 	table, index, key := quote(t.Table), q(t.Index), q(t.Key)
+	tenantCol := quote(ir.TenantIDColumn)
 	where := func(row string) string {
-		return fmt.Sprintf("%s = %s AND %s = CAST(%s.%s AS TEXT)", q(t.IndexTable), sqlutil.QuoteLiteral(t.Origin), q(t.IndexKey), row, key)
+		cond := fmt.Sprintf("%s = %s AND %s = CAST(%s.%s AS TEXT)", q(t.IndexTable), sqlutil.QuoteLiteral(t.Origin), q(t.IndexKey), row, key)
+		if t.TenantScoped && t.IndexTenantScoped {
+			cond = fmt.Sprintf("%s = %s.%s AND %s", tenantCol, row, tenantCol, cond)
+		}
+		return cond
+	}
+	tenantExpr := func(row string) string {
+		if t.TenantScoped && t.Queue.TenantScoped {
+			return row + "." + tenantCol
+		}
+		return ""
 	}
 	comment := fmt.Sprintf("  -- The search index row of a row of %s (D155, D186).\n", t.Origin)
 
@@ -145,7 +164,7 @@ func (t SearchTrigger) SQLiteTriggers(quote func(string) string) []SQLiteTrigger
 	if t.DeletedAt != "" {
 		fmt.Fprintf(&insert, "WHEN NEW.%s IS NULL\n", q(t.DeletedAt))
 	}
-	fmt.Fprintf(&insert, "BEGIN\n%s%sEND", comment, t.Queue.sqliteEnqueue(quote, t.Origin, "NEW."+key, nil))
+	fmt.Fprintf(&insert, "BEGIN\n%s%sEND", comment, t.Queue.sqliteEnqueue(quote, t.Origin, "NEW."+key, tenantExpr("NEW"), nil))
 
 	var update strings.Builder
 	fmt.Fprintf(&update, "CREATE TRIGGER %s AFTER UPDATE ON %s FOR EACH ROW\nBEGIN\n%s", quote(t.TriggerName+"_update"), table, comment)
@@ -170,7 +189,7 @@ func (t SearchTrigger) SQLiteTriggers(quote func(string) string) []SQLiteTrigger
 		changed = append(changed, fmt.Sprintf("OLD.%s IS NOT NEW.%s", q(c), q(c)))
 	}
 	when := append(live, "("+strings.Join(changed, "\n      OR ")+")")
-	update.WriteString(t.Queue.sqliteEnqueue(quote, t.Origin, "NEW."+key, when))
+	update.WriteString(t.Queue.sqliteEnqueue(quote, t.Origin, "NEW."+key, tenantExpr("NEW"), when))
 	update.WriteString("END")
 
 	deleteTrigger := fmt.Sprintf("CREATE TRIGGER %s AFTER DELETE ON %s FOR EACH ROW\nBEGIN\n%s  DELETE FROM %s WHERE %s;\nEND",
@@ -189,6 +208,13 @@ func (t SearchTrigger) SQLiteTriggers(quote func(string) string) []SQLiteTrigger
 func (c SearchChildTrigger) SQLiteTriggers(quote func(string) string) []SQLiteTrigger {
 	q := func(s string) string { return quote(sqlutil.Unquote(s)) }
 	table, row := quote(c.Table), q(c.RowColumn)
+	tenantCol := quote(ir.TenantIDColumn)
+	tenantExpr := func(alias string) string {
+		if c.TenantScoped && c.Queue.TenantScoped {
+			return alias + "." + tenantCol
+		}
+		return ""
+	}
 	comment := fmt.Sprintf("  -- The row of %s whose text the write of %s changed (D155, D186).\n", c.Row, c.Origin)
 	trigger := func(event, body string) SQLiteTrigger {
 		name := c.TriggerName + "_" + event
@@ -199,11 +225,11 @@ func (c SearchChildTrigger) SQLiteTriggers(quote func(string) string) []SQLiteTr
 		changed[i] = fmt.Sprintf("OLD.%s IS NOT NEW.%s", q(w), q(w))
 	}
 	moved := fmt.Sprintf("OLD.%s IS NOT NEW.%s", row, row)
-	update := c.Queue.sqliteEnqueue(quote, c.Row, "NEW."+row, []string{"(" + strings.Join(append(changed, moved), " OR ") + ")"}) +
-		c.Queue.sqliteEnqueue(quote, c.Row, "OLD."+row, []string{moved})
+	update := c.Queue.sqliteEnqueue(quote, c.Row, "NEW."+row, tenantExpr("NEW"), []string{"(" + strings.Join(append(changed, moved), " OR ") + ")"}) +
+		c.Queue.sqliteEnqueue(quote, c.Row, "OLD."+row, tenantExpr("OLD"), []string{moved})
 	return []SQLiteTrigger{
-		trigger("insert", c.Queue.sqliteEnqueue(quote, c.Row, "NEW."+row, nil)),
+		trigger("insert", c.Queue.sqliteEnqueue(quote, c.Row, "NEW."+row, tenantExpr("NEW"), nil)),
 		trigger("update", update),
-		trigger("delete", c.Queue.sqliteEnqueue(quote, c.Row, "OLD."+row, nil)),
+		trigger("delete", c.Queue.sqliteEnqueue(quote, c.Row, "OLD."+row, tenantExpr("OLD"), nil)),
 	}
 }

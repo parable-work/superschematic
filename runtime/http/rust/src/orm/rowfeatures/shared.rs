@@ -145,6 +145,14 @@ pub(crate) trait RowHost {
     fn user(&self) -> Option<&str>;
     /// The subject of the caller the reads keep to, when they keep to one.
     fn subject(&self) -> Option<&str>;
+    /// The active tenant id for `@tenantScoped` sub-tables (#923).
+    fn tenant(&self) -> Option<&str> {
+        None
+    }
+    /// Whether `system_bypass` is active on the session (#923).
+    fn system_bypass(&self) -> bool {
+        false
+    }
 }
 
 /// A refusal of the declaration's rules: its code names which.
@@ -238,6 +246,35 @@ pub(super) struct Host<H> {
 impl<H: RowHost> Host<H> {
     fn sql(&self) -> Sql {
         self.inner.sql()
+    }
+
+    fn tenant_scoped(&self, table: &str, holder_flag: bool) -> bool {
+        holder_flag
+            || self
+                .inner
+                .definition()
+                .table(table)
+                .is_ok_and(|t| t.tenant_scoped)
+    }
+
+    fn require_tenant(
+        &self,
+        table: &str,
+        holder_flag: bool,
+        for_insert: bool,
+    ) -> Result<Option<&str>, Error> {
+        if !self.tenant_scoped(table, holder_flag) {
+            return Ok(None);
+        }
+        if let Some(tid) = self.inner.tenant() {
+            return Ok(Some(tid));
+        }
+        if !for_insert && self.inner.system_bypass() {
+            return Ok(None);
+        }
+        Err(Error::NoTenant(format!(
+            "tenant context is required for {table}"
+        )))
     }
 
     async fn rows(&self, sql: &str, args: &[Value]) -> Result<Vec<Vec<Value>>, Error> {
@@ -464,27 +501,47 @@ impl<'d, H: RowHost> ReferencesIn<'d, H> {
                 to.table, to.key
             )));
         };
+        let tenant_id = h.require_tenant(&from.table, holder.tenant_scoped, true)?;
+        let mut held_args = vec![
+            Value::from(from_key.clone()),
+            Value::from(to.table.clone()),
+            Value::from(key_text.clone()),
+            Value::from(role),
+        ];
+        let held_tenant = if let Some(tid) = tenant_id {
+            held_args.push(Value::from(tid));
+            r#" AND "tenant_id" = $5"#
+        } else {
+            ""
+        };
         let held = h
             .row(
                 &format!(
-                    r#"SELECT {columns} FROM {} WHERE {} = $1 AND "target_table" = $2 AND "target_key" = $3 AND "role" = $4"#,
+                    r#"SELECT {columns} FROM {} WHERE {} = $1 AND "target_table" = $2 AND "target_key" = $3 AND "role" = $4{held_tenant}"#,
                     holder.table, holder.row
                 ),
-                &[Value::from(from_key.clone()), Value::from(to.table.clone()), Value::from(key_text.clone()), Value::from(role)],
+                &held_args,
             )
             .await?;
         if let Some(held) = held {
             return Ok(self.reference(&self.wire(from, holder.uuid), &held));
         }
+        let mut count_args = vec![Value::from(from_key.clone())];
+        let count_tenant = if let Some(tid) = tenant_id {
+            count_args.push(Value::from(tid));
+            r#" AND "tenant_id" = $2"#
+        } else {
+            ""
+        };
         let count = h
             .row(
                 &format!(
-                    "SELECT {} AS n FROM {} WHERE {} = $1",
+                    "SELECT {} AS n FROM {} WHERE {} = $1{count_tenant}",
                     h.sql().int("count(*)"),
                     holder.table,
                     holder.row
                 ),
-                &[Value::from(from_key.clone())],
+                &count_args,
             )
             .await?
             .map_or(0, |row| number(&row[0]));
@@ -498,16 +555,39 @@ impl<'d, H: RowHost> ReferencesIn<'d, H> {
                 json!({ "max": holder.max_per_row }),
             ));
         }
-        let inserted = h
-            .row(
+        let inserted = if let Some(tid) = tenant_id {
+            h.row(
+                &format!(
+                    r#"INSERT INTO {} ("tenant_id", {}, "target_table", "target_key", "role", "added_by") VALUES ($1, $2, $3, $4, $5, $6) RETURNING {columns}"#,
+                    holder.table, holder.row
+                ),
+                &[
+                    Value::from(tid),
+                    Value::from(from_key),
+                    Value::from(to.table.clone()),
+                    Value::from(key_text),
+                    Value::from(role),
+                    h.user(),
+                ],
+            )
+            .await?
+        } else {
+            h.row(
                 &format!(
                     r#"INSERT INTO {} ({}, "target_table", "target_key", "role", "added_by") VALUES ($1, $2, $3, $4, $5) RETURNING {columns}"#,
                     holder.table, holder.row
                 ),
-                &[Value::from(from_key), Value::from(to.table.clone()), Value::from(key_text), Value::from(role), h.user()],
+                &[
+                    Value::from(from_key),
+                    Value::from(to.table.clone()),
+                    Value::from(key_text),
+                    Value::from(role),
+                    h.user(),
+                ],
             )
             .await?
-            .ok_or_else(|| Error::Database("the reference's insert returned no row".into()))?;
+        }
+        .ok_or_else(|| Error::Database("the reference's insert returned no row".into()))?;
         Ok(self.reference(&self.wire(from, holder.uuid), &inserted))
     }
 
@@ -522,20 +602,28 @@ impl<'d, H: RowHost> ReferencesIn<'d, H> {
         let from_key = db_key(holder.uuid, &from.key)?;
         let to_key = db_key(target.uuid, &to.key)?;
         self.host.must_see(from, holder.uuid).await?;
+        let tenant_id = self
+            .host
+            .require_tenant(&from.table, holder.tenant_scoped, false)?;
         let mut args = vec![
             Value::from(from_key),
             Value::from(to.table.clone()),
             Value::from(to_key),
         ];
-        let mut role_condition = "";
+        let mut role_condition = String::new();
         if let Some(role) = role {
             args.push(Value::from(role));
-            role_condition = r#" AND "role" = $4"#;
+            role_condition = format!(r#" AND "role" = ${}"#, args.len());
+        }
+        let mut tenant_condition = String::new();
+        if let Some(tid) = tenant_id {
+            args.push(Value::from(tid));
+            tenant_condition = format!(r#" AND "tenant_id" = ${}"#, args.len());
         }
         self.host
             .execute(
                 &format!(
-                    r#"DELETE FROM {} WHERE {} = $1 AND "target_table" = $2 AND "target_key" = {}{role_condition}"#,
+                    r#"DELETE FROM {} WHERE {} = $1 AND "target_table" = $2 AND "target_key" = {}{role_condition}{tenant_condition}"#,
                     holder.table,
                     holder.row,
                     self.host.sql().text("$3")
@@ -549,17 +637,27 @@ impl<'d, H: RowHost> ReferencesIn<'d, H> {
         let holder = self.holder(&row.table)?;
         let from_key = db_key(holder.uuid, &row.key)?;
         self.host.must_see(row, holder.uuid).await?;
+        let tenant_id = self
+            .host
+            .require_tenant(&row.table, holder.tenant_scoped, false)?;
         let from = self.wire(row, holder.uuid);
+        let mut args = vec![Value::from(from_key)];
+        let tenant_cond = if let Some(tid) = tenant_id {
+            args.push(Value::from(tid));
+            r#" AND "tenant_id" = $2"#
+        } else {
+            ""
+        };
         let rows = self
             .host
             .rows(
                 &format!(
-                    r#"SELECT {} FROM {} WHERE {} = $1 ORDER BY "added_at", id"#,
+                    r#"SELECT {} FROM {} WHERE {} = $1{tenant_cond} ORDER BY "added_at", id"#,
                     self.columns(),
                     holder.table,
                     holder.row
                 ),
-                &[Value::from(from_key)],
+                &args,
             )
             .await?;
         let references: Vec<Reference> = rows.iter().map(|r| self.reference(&from, r)).collect();
@@ -622,14 +720,25 @@ impl<'d, H: RowHost> ReferencesIn<'d, H> {
             {
                 continue;
             }
+            let tenant_id = h.require_tenant(table, holder.tenant_scoped, false)?;
+            let mut args = vec![
+                Value::from(row.table.clone()),
+                Value::from(key_text.clone()),
+            ];
+            let tenant_cond = if let Some(tid) = tenant_id {
+                args.push(Value::from(tid));
+                r#" AND "tenant_id" = $3"#
+            } else {
+                ""
+            };
             let rows = h
                 .rows(
                     &format!(
-                        r#"SELECT {} AS holder, "role", "added_at" FROM {} WHERE "target_table" = $1 AND "target_key" = $2 ORDER BY "added_at" DESC LIMIT {MAX_SCAN}"#,
+                        r#"SELECT {} AS holder, "role", "added_at" FROM {} WHERE "target_table" = $1 AND "target_key" = $2{tenant_cond} ORDER BY "added_at" DESC LIMIT {MAX_SCAN}"#,
                         sql.text(&holder.row),
                         holder.table
                     ),
-                    &[Value::from(row.table.clone()), Value::from(key_text.clone())],
+                    &args,
                 )
                 .await?;
             for r in rows {
@@ -958,19 +1067,29 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         lock_row: &str,
     ) -> Result<(&'d AttachmentsHolder, Attachment), Error> {
         let holder = self.holder(&file.table)?;
+        let tenant_id = self
+            .host
+            .require_tenant(&file.table, holder.tenant_scoped, false)?;
         let none = || Error::NotFound(format!("{} holds no file {}", file.table, file.id));
         let Some(id) = parse_uuid(&file.id) else {
             return Err(none());
+        };
+        let mut args = vec![Value::from(id.hyphenated().to_string())];
+        let tenant_cond = if let Some(tid) = tenant_id {
+            args.push(Value::from(tid));
+            r#" AND "tenant_id" = $2"#
+        } else {
+            ""
         };
         let row = self
             .host
             .row(
                 &format!(
-                    "SELECT {} FROM {} WHERE id = $1{lock_row}",
+                    "SELECT {} FROM {} WHERE id = $1{tenant_cond}{lock_row}",
                     self.columns(holder),
                     holder.table
                 ),
-                &[Value::from(id.hyphenated().to_string())],
+                &args,
             )
             .await?
             .ok_or_else(none)?;
@@ -1022,18 +1141,28 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             .lock(&format!("attachments:{}:{key}", holder.table))
             .await?;
         let sql = self.host.sql();
+        let tenant_id = self
+            .host
+            .require_tenant(&row.table, holder.tenant_scoped, false)?;
+        let mut held_args = vec![Value::from(key)];
+        let held_tenant = if let Some(tid) = tenant_id {
+            held_args.push(Value::from(tid));
+            r#" AND "tenant_id" = $2"#
+        } else {
+            ""
+        };
         let held = self
             .host
             .row(
                 &format!(
-                    r#"SELECT {} AS files, {} AS bytes FROM {} WHERE {} = $1 AND ("state" = 'ready' OR "expires_at" > {})"#,
+                    r#"SELECT {} AS files, {} AS bytes FROM {} WHERE {} = $1{held_tenant} AND ("state" = 'ready' OR "expires_at" > {})"#,
                     sql.int("count(*)"),
                     sql.text(r#"COALESCE(sum("size"), 0)"#),
                     holder.table,
                     holder.row,
                     sql.now()
                 ),
-                &[Value::from(key)],
+                &held_args,
             )
             .await?
             .unwrap_or_default();
@@ -1129,29 +1258,56 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         prepared: &PreparedBegin<'d>,
     ) -> Result<Attachment, Error> {
         let holder = prepared.holder;
-        let row = self
+        let tenant_id = self
             .host
-            .row(
-                &format!(
-                    r#"INSERT INTO {} ({}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at", "extraction")
+            .require_tenant(&input.to.table, holder.tenant_scoped, true)?;
+        let row = if let Some(tid) = tenant_id {
+            self.host
+                .row(
+                    &format!(
+                        r#"INSERT INTO {} ("tenant_id", {}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at", "extraction")
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'ready', $9, NULL, 'pending') RETURNING {}"#,
+                        holder.table,
+                        holder.row,
+                        self.columns(holder)
+                    ),
+                    &[
+                        Value::from(tid),
+                        Value::from(prepared.row_key.clone()),
+                        Value::from(input.name.clone()),
+                        Value::from(input.media_type.clone()),
+                        Value::from(input.size.to_string()),
+                        Value::from(input.sha256.clone()),
+                        Value::from(prepared.object_key.clone()),
+                        input.caption.clone().map_or(Value::Null, Value::from),
+                        self.host.user(),
+                    ],
+                )
+                .await?
+        } else {
+            self.host
+                .row(
+                    &format!(
+                        r#"INSERT INTO {} ({}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at", "extraction")
              VALUES ($1, $2, $3, $4, $5, $6, $7, 'ready', $8, NULL, 'pending') RETURNING {}"#,
-                    holder.table,
-                    holder.row,
-                    self.columns(holder)
-                ),
-                &[
-                    Value::from(prepared.row_key.clone()),
-                    Value::from(input.name.clone()),
-                    Value::from(input.media_type.clone()),
-                    Value::from(input.size.to_string()),
-                    Value::from(input.sha256.clone()),
-                    Value::from(prepared.object_key.clone()),
-                    input.caption.clone().map_or(Value::Null, Value::from),
-                    self.host.user(),
-                ],
-            )
-            .await?
-            .ok_or_else(|| Error::Database("the file's insert returned no row".into()))?;
+                        holder.table,
+                        holder.row,
+                        self.columns(holder)
+                    ),
+                    &[
+                        Value::from(prepared.row_key.clone()),
+                        Value::from(input.name.clone()),
+                        Value::from(input.media_type.clone()),
+                        Value::from(input.size.to_string()),
+                        Value::from(input.sha256.clone()),
+                        Value::from(prepared.object_key.clone()),
+                        input.caption.clone().map_or(Value::Null, Value::from),
+                        self.host.user(),
+                    ],
+                )
+                .await?
+        }
+        .ok_or_else(|| Error::Database("the file's insert returned no row".into()))?;
         Ok(Self::attachment(&input.to.table, holder, &row))
     }
 
@@ -1162,30 +1318,58 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         prepared: &PreparedBegin<'d>,
     ) -> Result<Attachment, Error> {
         let holder = prepared.holder;
-        let row = self
+        let tenant_id = self
             .host
-            .row(
-                &format!(
-                    r#"INSERT INTO {} ({}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at")
+            .require_tenant(&input.to.table, holder.tenant_scoped, true)?;
+        let row = if let Some(tid) = tenant_id {
+            self.host
+                .row(
+                    &format!(
+                        r#"INSERT INTO {} ("tenant_id", {}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at")
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending', $9, $10) RETURNING {}"#,
+                        holder.table,
+                        holder.row,
+                        self.columns(holder)
+                    ),
+                    &[
+                        Value::from(tid),
+                        Value::from(prepared.row_key.clone()),
+                        Value::from(input.name.clone()),
+                        Value::from(input.media_type.clone()),
+                        Value::from(input.size.to_string()),
+                        Value::from(input.sha256.clone()),
+                        Value::from(prepared.object_key.clone()),
+                        input.caption.clone().map_or(Value::Null, Value::from),
+                        self.host.user(),
+                        Value::from(rfc3339_millis(prepared.expires_at)),
+                    ],
+                )
+                .await?
+        } else {
+            self.host
+                .row(
+                    &format!(
+                        r#"INSERT INTO {} ({}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "expires_at")
              VALUES ($1, $2, $3, $4, $5, $6, $7, 'pending', $8, $9) RETURNING {}"#,
-                    holder.table,
-                    holder.row,
-                    self.columns(holder)
-                ),
-                &[
-                    Value::from(prepared.row_key.clone()),
-                    Value::from(input.name.clone()),
-                    Value::from(input.media_type.clone()),
-                    Value::from(input.size.to_string()),
-                    Value::from(input.sha256.clone()),
-                    Value::from(prepared.object_key.clone()),
-                    input.caption.clone().map_or(Value::Null, Value::from),
-                    self.host.user(),
-                    Value::from(rfc3339_millis(prepared.expires_at)),
-                ],
-            )
-            .await?
-            .ok_or_else(|| Error::Database("the file's insert returned no row".into()))?;
+                        holder.table,
+                        holder.row,
+                        self.columns(holder)
+                    ),
+                    &[
+                        Value::from(prepared.row_key.clone()),
+                        Value::from(input.name.clone()),
+                        Value::from(input.media_type.clone()),
+                        Value::from(input.size.to_string()),
+                        Value::from(input.sha256.clone()),
+                        Value::from(prepared.object_key.clone()),
+                        input.caption.clone().map_or(Value::Null, Value::from),
+                        self.host.user(),
+                        Value::from(rfc3339_millis(prepared.expires_at)),
+                    ],
+                )
+                .await?
+        }
+        .ok_or_else(|| Error::Database("the file's insert returned no row".into()))?;
         // An upload never completed is released once its URL has expired.
         self.host
             .execute(
@@ -1270,14 +1454,24 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         uploaded: &Uploaded,
     ) -> Result<Attachment, Error> {
         let id = hyphenated(&found.id);
+        let tenant_id = self
+            .host
+            .require_tenant(&file.table, holder.tenant_scoped, false)?;
+        let mut id_args = vec![Value::from(id)];
+        let tenant_cond = if let Some(tid) = tenant_id {
+            id_args.push(Value::from(tid));
+            r#" AND "tenant_id" = $2"#
+        } else {
+            ""
+        };
         if uploaded.size != found.size || uploaded.hash != found.content_hash {
             self.host
                 .execute(
                     &format!(
-                        r#"DELETE FROM {} WHERE id = $1 AND "state" = 'pending'"#,
+                        r#"DELETE FROM {} WHERE id = $1 AND "state" = 'pending'{tenant_cond}"#,
                         holder.table
                     ),
-                    &[Value::from(id)],
+                    &id_args,
                 )
                 .await?;
             let hash = if uploaded.size > found.size {
@@ -1301,12 +1495,12 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             .host
             .row(
                 &format!(
-                    r#"UPDATE {} SET "state" = 'ready', "expires_at" = NULL, "uploaded_at" = {}, "extraction" = 'pending' WHERE id = $1 AND "state" = 'pending' RETURNING {}"#,
+                    r#"UPDATE {} SET "state" = 'ready', "expires_at" = NULL, "uploaded_at" = {}, "extraction" = 'pending' WHERE id = $1 AND "state" = 'pending'{tenant_cond} RETURNING {}"#,
                     holder.table,
                     self.host.sql().now(),
                     self.columns(holder)
                 ),
-                &[Value::from(id)],
+                &id_args,
             )
             .await?
             .ok_or_else(|| {
@@ -1335,16 +1529,26 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
     pub(super) async fn list(&self, row: &RowRef) -> Result<Vec<Attachment>, Error> {
         let holder = self.holder(&row.table)?;
         self.host.must_see(row, holder.uuid).await?;
+        let tenant_id = self
+            .host
+            .require_tenant(&row.table, holder.tenant_scoped, false)?;
+        let mut args = vec![Value::from(db_key(holder.uuid, &row.key)?)];
+        let tenant_cond = if let Some(tid) = tenant_id {
+            args.push(Value::from(tid));
+            r#" AND "tenant_id" = $2"#
+        } else {
+            ""
+        };
         let rows = self
             .host
             .rows(
                 &format!(
-                    r#"SELECT {} FROM {} WHERE {} = $1 AND "state" = 'ready' ORDER BY "uploaded_at", id"#,
+                    r#"SELECT {} FROM {} WHERE {} = $1{tenant_cond} AND "state" = 'ready' ORDER BY "uploaded_at", id"#,
                     self.columns(holder),
                     holder.table,
                     holder.row
                 ),
-                &[Value::from(db_key(holder.uuid, &row.key)?)],
+                &args,
             )
             .await?;
         Ok(rows
@@ -1383,15 +1587,25 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
         if found.preview != ProcessingState::None {
             return Ok(found);
         }
+        let tenant_id = self
+            .host
+            .require_tenant(&file.table, holder.tenant_scoped, false)?;
+        let mut args = vec![Value::from(hyphenated(&found.id))];
+        let tenant_cond = if let Some(tid) = tenant_id {
+            args.push(Value::from(tid));
+            r#" AND "tenant_id" = $2"#
+        } else {
+            ""
+        };
         let row = self
             .host
             .row(
                 &format!(
-                    r#"UPDATE {} SET "preview" = 'pending' WHERE id = $1 AND "preview" = 'none' RETURNING {}"#,
+                    r#"UPDATE {} SET "preview" = 'pending' WHERE id = $1 AND "preview" = 'none'{tenant_cond} RETURNING {}"#,
                     holder.table,
                     self.columns(holder)
                 ),
-                &[Value::from(hyphenated(&found.id))],
+                &args,
             )
             .await?;
         Ok(match row {
@@ -1428,18 +1642,28 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             ));
         }
         let (holder, found) = self.read(file, "").await?;
+        let tenant_id = self
+            .host
+            .require_tenant(&file.table, holder.tenant_scoped, false)?;
+        let mut args = vec![
+            Value::from(hyphenated(&found.id)),
+            caption.map_or(Value::Null, Value::from),
+        ];
+        let tenant_cond = if let Some(tid) = tenant_id {
+            args.push(Value::from(tid));
+            r#" AND "tenant_id" = $3"#
+        } else {
+            ""
+        };
         let row = self
             .host
             .row(
                 &format!(
-                    r#"UPDATE {} SET "caption" = $2 WHERE id = $1 RETURNING {}"#,
+                    r#"UPDATE {} SET "caption" = $2 WHERE id = $1{tenant_cond} RETURNING {}"#,
                     holder.table,
                     self.columns(holder)
                 ),
-                &[
-                    Value::from(hyphenated(&found.id)),
-                    caption.map_or(Value::Null, Value::from),
-                ],
+                &args,
             )
             .await?
             .ok_or_else(|| Error::NotFound(format!("{} holds no file {}", file.table, file.id)))?;
@@ -1448,11 +1672,21 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
 
     pub(super) async fn detach(&self, file: &FileRef) -> Result<(), Error> {
         let (holder, found) = self.read(file, "").await?;
+        let tenant_id = self
+            .host
+            .require_tenant(&file.table, holder.tenant_scoped, false)?;
+        let mut args = vec![Value::from(hyphenated(&found.id))];
+        let tenant_cond = if let Some(tid) = tenant_id {
+            args.push(Value::from(tid));
+            r#" AND "tenant_id" = $2"#
+        } else {
+            ""
+        };
         let removed = self
             .host
             .execute(
-                &format!("DELETE FROM {} WHERE id = $1", holder.table),
-                &[Value::from(hyphenated(&found.id))],
+                &format!("DELETE FROM {} WHERE id = $1{tenant_cond}", holder.table),
+                &args,
             )
             .await?;
         if removed > 0 {
@@ -1481,27 +1715,58 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
             .await?;
         let filed_from = format!("{}:{}:{}", input.file.table, found.key, found.id);
         let id = hyphenated(&found.id);
+        let to_tenant = self
+            .host
+            .require_tenant(&input.to.table, to.tenant_scoped, true)?;
+        let from_tenant = self
+            .host
+            .require_tenant(&input.file.table, from.tenant_scoped, false)?;
+        let mut copy_args = vec![
+            Value::from(db_key(to.uuid, &input.to.key)?),
+            self.host.user(),
+            Value::from(filed_from),
+            Value::from(id.clone()),
+        ];
+        let (ins_tenant_col, sel_tenant_val) = if let Some(tid) = to_tenant {
+            copy_args.push(Value::from(tid));
+            (r#""tenant_id", "#, format!("${}, ", copy_args.len()))
+        } else {
+            ("", String::new())
+        };
+        let from_where_tenant = if let Some(tid) = from_tenant {
+            copy_args.push(Value::from(tid));
+            format!(r#" AND "tenant_id" = ${}"#, copy_args.len())
+        } else {
+            String::new()
+        };
         let row = self
             .host
             .row(
                 &format!(
-                    r#"INSERT INTO {to_table} ({to_row}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "filed_from", "extraction", "extracted_text", "preview", "preview_object")
-             SELECT $1, "name", "media_type", "size", "content_hash", "object_key", "caption", 'ready', $2, $3, "extraction", "extracted_text", "preview", "preview_object" FROM {from_table} WHERE id = $4
+                    r#"INSERT INTO {to_table} ({ins_tenant_col}{to_row}, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "filed_from", "extraction", "extracted_text", "preview", "preview_object")
+             SELECT {sel_tenant_val}$1, "name", "media_type", "size", "content_hash", "object_key", "caption", 'ready', $2, $3, "extraction", "extracted_text", "preview", "preview_object" FROM {from_table} WHERE id = $4{from_where_tenant}
              RETURNING {columns}"#,
                     to_table = to.table,
                     to_row = to.row,
                     from_table = from.table,
                     columns = self.columns(to)
                 ),
-                &[Value::from(db_key(to.uuid, &input.to.key)?), self.host.user(), Value::from(filed_from), Value::from(id.clone())],
+                &copy_args,
             )
             .await?
             .ok_or_else(|| Error::Database("the filed copy's insert returned no row".into()))?;
         if input.r#move {
+            let mut del_args = vec![Value::from(id)];
+            let del_tenant = if let Some(tid) = from_tenant {
+                del_args.push(Value::from(tid));
+                r#" AND "tenant_id" = $2"#
+            } else {
+                ""
+            };
             self.host
                 .execute(
-                    &format!("DELETE FROM {} WHERE id = $1", from.table),
-                    &[Value::from(id)],
+                    &format!("DELETE FROM {} WHERE id = $1{del_tenant}", from.table),
+                    &del_args,
                 )
                 .await?;
         }
@@ -1529,23 +1794,47 @@ impl<'d, H: RowHost> AttachmentsIn<'d, H> {
                     )
                     .await?
                     .map_or(Value::Null, |row| row[0].clone());
-                self.host
-                    .execute(
-                        &format!(
-                            r#"INSERT INTO {table} ({row}, "target_table", "target_key", "role", "added_by") VALUES ($1, $2, $3, $4, $5)
+                let ref_tenant =
+                    self.host
+                        .require_tenant(&input.file.table, holder.tenant_scoped, true)?;
+                if let Some(tid) = ref_tenant {
+                    self.host
+                        .execute(
+                            &format!(
+                                r#"INSERT INTO {table} ("tenant_id", {row}, "target_table", "target_key", "role", "added_by") VALUES ($1, $2, $3, $4, $5, $6)
+             ON CONFLICT ("tenant_id", {row}, "target_table", "target_key", "role") DO NOTHING"#,
+                                table = holder.table,
+                                row = holder.row
+                            ),
+                            &[
+                                Value::from(tid),
+                                Value::from(db_key(holder.uuid, &found.key)?),
+                                Value::from(input.to.table.clone()),
+                                to_key,
+                                Value::from(input.role.clone().unwrap_or_else(|| "filed".into())),
+                                self.host.user(),
+                            ],
+                        )
+                        .await?;
+                } else {
+                    self.host
+                        .execute(
+                            &format!(
+                                r#"INSERT INTO {table} ({row}, "target_table", "target_key", "role", "added_by") VALUES ($1, $2, $3, $4, $5)
              ON CONFLICT ({row}, "target_table", "target_key", "role") DO NOTHING"#,
-                            table = holder.table,
-                            row = holder.row
-                        ),
-                        &[
-                            Value::from(db_key(holder.uuid, &found.key)?),
-                            Value::from(input.to.table.clone()),
-                            to_key,
-                            Value::from(input.role.clone().unwrap_or_else(|| "filed".into())),
-                            self.host.user(),
-                        ],
-                    )
-                    .await?;
+                                table = holder.table,
+                                row = holder.row
+                            ),
+                            &[
+                                Value::from(db_key(holder.uuid, &found.key)?),
+                                Value::from(input.to.table.clone()),
+                                to_key,
+                                Value::from(input.role.clone().unwrap_or_else(|| "filed".into())),
+                                self.host.user(),
+                            ],
+                        )
+                        .await?;
+                }
             }
         }
         let attachment = Self::attachment(&input.to.table, to, &row);

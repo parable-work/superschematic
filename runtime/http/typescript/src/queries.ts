@@ -2,6 +2,7 @@ import { decodeRow, encodeParam, vectorText, type RowField } from './pgcodec.js'
 import { formatDuration, parseDuration } from './queue-core.js';
 import { uuidToDb } from './uuid.js';
 import type { AccessCaller } from './caller.js';
+import { NoTenantError, currentTenant, isSystemBypass, type TenantContext } from './tenancy.js';
 import { NotFoundError, PageKeyError, TooManyRowsError, audienceConditions, fill, type RowPage } from './orm.js';
 
 /*
@@ -46,6 +47,14 @@ export interface QueryAudienceDefinition {
   readonly placeholder?: string;
 }
 
+/** A query's :tenant(alias) mark (#923): the tenant column through its alias, and for a projection's view a probe over its source table. */
+export interface QueryTenantMark {
+  readonly alias: string;
+  readonly table: string;
+  readonly column: string;
+  readonly probe?: string;
+}
+
 /** A query's dynamic sort: the parameter that picks it, each value's fixed ORDER BY fragment (unpaged), and a null parameter's pick. */
 export interface QueryOrderDefinition {
   readonly param: string;
@@ -82,6 +91,8 @@ export interface QueryDefinition {
   readonly returns?: 'one' | 'optional';
   /** The statement's :audience marks, by the n of their %A{n} (#735). */
   readonly audience?: readonly QueryAudienceDefinition[];
+  /** The statement's :tenant(alias) marks, by the n of their %T{n} (#923). */
+  readonly tenant?: readonly QueryTenantMark[];
   /** The SQL dialect of the statement and codecs ('postgres' by default). */
   readonly dialect?: 'postgres' | 'sqlite';
 }
@@ -102,30 +113,69 @@ type Values = Record<string, unknown>;
 /** Whom a query's :audience marks keep to now (#735): every row, or a caller. */
 export type QuerySees = () => 'all' | AccessCaller;
 
-/** The functions of a database's queries, by name, each over run, its marks held to whom sees names. */
-export function queriesOf(defs: Readonly<Record<string, QueryDefinition>>, run: QueryRun, defaultLimit: number, sees: QuerySees = () => 'all'): Record<string, (params?: Values, page?: QueryPageOptions<Values>) => Promise<unknown>> {
+/** Active tenant scope for a query's :tenant marks (#923). */
+export interface QueryTenantScope {
+  readonly tenant: TenantContext | undefined;
+  readonly bypass: boolean;
+}
+
+/** Resolves the active tenant scope for a query's :tenant marks (#923). */
+export type QueryTenant = () => QueryTenantScope;
+
+/** The functions of a database's queries, by name, each over run, its marks held to whom sees and tenantScope name. */
+export function queriesOf(
+  defs: Readonly<Record<string, QueryDefinition>>,
+  run: QueryRun,
+  defaultLimit: number,
+  sees: QuerySees = () => 'all',
+  tenantScope?: QueryTenant
+): Record<string, (params?: Values, page?: QueryPageOptions<Values>) => Promise<unknown>> {
+  const resolveTenant: QueryTenant = tenantScope ?? (() => ({ tenant: currentTenant(), bypass: isSystemBypass() }));
   const out: Record<string, (params?: Values, page?: QueryPageOptions<Values>) => Promise<unknown>> = {};
   for (const [name, def] of Object.entries(defs)) {
-    out[name] = (params?: Values, page?: QueryPageOptions<Values>) => runQuery(name, def, run, defaultLimit, params ?? {}, page ?? {}, sees);
+    out[name] = (params?: Values, page?: QueryPageOptions<Values>) => runQuery(name, def, run, defaultLimit, params ?? {}, page ?? {}, sees, resolveTenant);
   }
   return out;
 }
 
 /**
  * text, a query's format string, with each %A{n} replaced by the audience
- * conditions of its mark for whom the reads keep to, each value appended
- * to args (#735): TRUE for every row. A %% is left for fill.
+ * conditions of its mark for whom the reads keep to, and each %T{n} replaced
+ * by the tenant condition of its mark (#735, #923), each value appended to
+ * args: TRUE for every row under bypass. A %% is left for fill.
  */
-function marked(def: QueryDefinition, text: string, args: unknown[], sees: QuerySees): string {
-  const marks = def.audience;
-  if (!marks || marks.length === 0) return text;
-  const caller = sees();
-  return text.replace(/%%|%A\{(\d+)\}/gu, (verb, n: string | undefined) => {
-    if (n === undefined) return verb;
-    const mark = marks[Number(n)];
-    if (!mark) throw new Error(`orm: the statement names audience mark ${n}, which the query does not declare`);
-    if (caller === 'all') return 'TRUE';
-    return audienceConditions(mark, caller, args, args.length).join(' AND ').replaceAll('%', '%%');
+function marked(def: QueryDefinition, text: string, args: unknown[], sees: QuerySees, tenantScope: QueryTenant): string {
+  const audienceMarks = def.audience;
+  const tenantMarks = def.tenant;
+  const hasAudience = Boolean(audienceMarks && audienceMarks.length > 0);
+  const hasTenant = Boolean(tenantMarks && tenantMarks.length > 0);
+  if (!hasAudience && !hasTenant) return text;
+  const caller = hasAudience ? sees() : 'all';
+  const scope = hasTenant ? tenantScope() : undefined;
+  if (hasTenant && !scope?.tenant && !scope?.bypass) {
+    throw new NoTenantError('query requires an active tenant context or system bypass');
+  }
+  const placeholderPrefix = def.dialect === 'sqlite' ? '?' : '$';
+  return text.replace(/%%|%([AT])\{(\d+)\}/gu, (verb, kind: string | undefined, n: string | undefined) => {
+    if (kind === undefined || n === undefined) return verb;
+    if (kind === 'A') {
+      const mark = audienceMarks?.[Number(n)];
+      if (!mark) throw new Error(`orm: the statement names audience mark ${n}, which the query does not declare`);
+      if (caller === 'all') return 'TRUE';
+      return audienceConditions(mark, caller, args, args.length).join(' AND ').replaceAll('%', '%%');
+    }
+    const mark = tenantMarks?.[Number(n)];
+    if (!mark) throw new Error(`orm: the statement names tenant mark ${n}, which the query does not declare`);
+    if (scope?.tenant) {
+      args.push(scope.tenant.tenantId);
+      const placeholder = `${placeholderPrefix}${args.length}`;
+      if (mark.probe) {
+        return fill(mark.probe, ` WHERE ${mark.column} = ${placeholder}`).replaceAll('%', '%%');
+      }
+      return `(${mark.column} = ${placeholder})`;
+    }
+    if (scope?.bypass) return 'TRUE';
+    throw new NoTenantError(`query requires an active tenant context or system bypass for ${mark.table}`);
   });
 }
 
@@ -173,7 +223,16 @@ function decode<T>(name: string, def: QueryDefinition, row: Values): T {
   }
 }
 
-async function runQuery(name: string, def: QueryDefinition, run: QueryRun, defaultLimit: number, params: Values, page: QueryPageOptions<Values>, sees: QuerySees): Promise<unknown> {
+async function runQuery(
+  name: string,
+  def: QueryDefinition,
+  run: QueryRun,
+  defaultLimit: number,
+  params: Values,
+  page: QueryPageOptions<Values>,
+  sees: QuerySees,
+  tenantScope: QueryTenant
+): Promise<unknown> {
   const args = def.params.map(p => encode(name, def, p, params[p.name], 'parameter'));
   if (def.page) {
     if (page.limit !== undefined && page.limit < 0) throw new Error(`orm: a page of query ${name} holds 1 or more rows, not ${page.limit}`);
@@ -202,7 +261,7 @@ async function runQuery(name: string, def: QueryDefinition, run: QueryRun, defau
       }
       text = after;
     }
-    const { rows } = await run(fill(marked(def, text, args, sees), limit + 1), args);
+    const { rows } = await run(fill(marked(def, text, args, sees, tenantScope), limit + 1), args);
     const decoded = rows.map(row => decode<Values>(name, def, row));
     if (decoded.length <= limit) return { rows: decoded, next: null } satisfies RowPage<Values, Values>;
     const kept = decoded.slice(0, limit);
@@ -218,10 +277,10 @@ async function runQuery(name: string, def: QueryDefinition, run: QueryRun, defau
     if (typeof value !== 'string' || !Object.hasOwn(options, value)) {
       throw new Error(`orm: query ${name} orders by ${Object.keys(options).join(', ')}, not ${JSON.stringify(value)}`);
     }
-    const { rows } = await run(fill(marked(def, def.text, args, sees), options[value]), args);
+    const { rows } = await run(fill(marked(def, def.text, args, sees, tenantScope), options[value]), args);
     return answer(name, def, rows.map(row => decode(name, def, row)));
   }
-  const { rows } = await run(fill(marked(def, def.text, args, sees)), args);
+  const { rows } = await run(fill(marked(def, def.text, args, sees, tenantScope)), args);
   return answer(name, def, rows.map(row => decode(name, def, row)));
 }
 

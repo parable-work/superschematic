@@ -306,6 +306,11 @@ async fn run() -> Result<(), Failure> {
     // (section 9.9){{ end }}.
 {{ .ServiceAuthenticatorLet $.Loopback }}
 {{- end }}
+{{- if .HasTenancy }}
+    // Resolve the active tenant before authentication, routing, rate limiting,
+    // and MCP dispatch (#923).
+{{ .TenancyLet }}
+{{- end }}
 {{ .ImplementationsLet }}
 {{- if and .Wiring .Wiring.Routes }}
     // The routes of its database's runtime parts (#620, #622, #617), beside
@@ -600,3 +605,207 @@ fn stopped_early(served: Result<std::io::Result<()>, tokio::task::JoinError>) ->
         Err(err) => err.to_string(),
     }
 }
+{{- if .AnyPostgresDBTenantLookup }}
+
+/// Direct Postgres lookup adapter over the database's `@tenant` table when an
+/// API has multi-tenancy without the identity runtime (#923).
+#[derive(Clone)]
+struct PostgresTenantLookup {
+    pool: Pool,
+    host_query: Option<&'static str>,
+    key_query: Option<&'static str>,
+}
+
+impl TenantHostLookup for PostgresTenantLookup {
+    fn resolve_host<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        host: &'life1 str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Option<String>, TenantError>>
+                + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        let host = host.to_owned();
+        Box::pin(async move {
+            let Some(query) = self.host_query else {
+                return Ok(None);
+            };
+            let Ok(normalized) = tenancy::normalize_host(&host) else {
+                return Ok(None);
+            };
+            let mut client = self
+                .pool
+                .get()
+                .await
+                .map_err(|err| TenantError::LookupFailed(err.to_string()))?;
+            let tx = client
+                .transaction()
+                .await
+                .map_err(|err| TenantError::LookupFailed(err.to_string()))?;
+            tx.execute("SELECT set_config('app.tenant_bypass', 'on', true)", &[])
+                .await
+                .map_err(|err| TenantError::LookupFailed(err.to_string()))?;
+            let row = tx
+                .query_opt(query, &[&normalized])
+                .await
+                .map_err(|err| TenantError::LookupFailed(err.to_string()))?;
+            Ok(row.map(|r| r.get::<_, String>(0)))
+        })
+    }
+}
+
+impl TenantKeyLookup for PostgresTenantLookup {
+    fn resolve_key<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        key: &'life1 str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Option<String>, TenantError>>
+                + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        let key = key.to_owned();
+        Box::pin(async move {
+            let Some(query) = self.key_query else {
+                return Ok(None);
+            };
+            let mut client = self
+                .pool
+                .get()
+                .await
+                .map_err(|err| TenantError::LookupFailed(err.to_string()))?;
+            let tx = client
+                .transaction()
+                .await
+                .map_err(|err| TenantError::LookupFailed(err.to_string()))?;
+            tx.execute("SELECT set_config('app.tenant_bypass', 'on', true)", &[])
+                .await
+                .map_err(|err| TenantError::LookupFailed(err.to_string()))?;
+            let row = tx
+                .query_opt(query, &[&key])
+                .await
+                .map_err(|err| TenantError::LookupFailed(err.to_string()))?;
+            Ok(row.map(|r| r.get::<_, String>(0)))
+        })
+    }
+}
+{{- end }}
+{{- if .AnySQLiteDBTenantLookup }}
+
+/// Direct SQLite lookup adapter over the database's `@tenant` table when an
+/// API has multi-tenancy without the identity runtime (#923).
+#[derive(Clone)]
+struct SqliteTenantLookup {
+    db: Arc<SqliteFile>,
+    host_query: Option<&'static str>,
+    key_query: Option<&'static str>,
+}
+
+impl TenantHostLookup for SqliteTenantLookup {
+    fn resolve_host<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        host: &'life1 str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Option<String>, TenantError>>
+                + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        let host = host.to_owned();
+        Box::pin(async move {
+            let Some(query) = self.host_query else {
+                return Ok(None);
+            };
+            let Ok(normalized) = tenancy::normalize_host(&host) else {
+                return Ok(None);
+            };
+            self.db
+                .read_async(move |conn| -> Result<Option<String>, orm::Error> {
+                    let mut stmt = conn
+                        .prepare(query)
+                        .map_err(|err| orm::Error::Database(err.to_string()))?;
+                    let mut rows = stmt
+                        .query([normalized.as_str()])
+                        .map_err(|err| orm::Error::Database(err.to_string()))?;
+                    match rows
+                        .next()
+                        .map_err(|err| orm::Error::Database(err.to_string()))?
+                    {
+                        Some(row) => row
+                            .get::<_, String>(0)
+                            .map(Some)
+                            .map_err(|err| orm::Error::Database(err.to_string())),
+                        None => Ok(None),
+                    }
+                })
+                .await
+                .map_err(|err| TenantError::LookupFailed(err.to_string()))
+        })
+    }
+}
+
+impl TenantKeyLookup for SqliteTenantLookup {
+    fn resolve_key<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        key: &'life1 str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Option<String>, TenantError>>
+                + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        let key = key.to_owned();
+        Box::pin(async move {
+            let Some(query) = self.key_query else {
+                return Ok(None);
+            };
+            self.db
+                .read_async(move |conn| -> Result<Option<String>, orm::Error> {
+                    let mut stmt = conn
+                        .prepare(query)
+                        .map_err(|err| orm::Error::Database(err.to_string()))?;
+                    let mut rows = stmt
+                        .query([key.as_str()])
+                        .map_err(|err| orm::Error::Database(err.to_string()))?;
+                    match rows
+                        .next()
+                        .map_err(|err| orm::Error::Database(err.to_string()))?
+                    {
+                        Some(row) => row
+                            .get::<_, String>(0)
+                            .map(Some)
+                            .map_err(|err| orm::Error::Database(err.to_string())),
+                        None => Ok(None),
+                    }
+                })
+                .await
+                .map_err(|err| TenantError::LookupFailed(err.to_string()))
+        })
+    }
+}
+{{- end }}

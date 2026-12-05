@@ -35,6 +35,8 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/permcatalog"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -157,12 +159,13 @@ type EndpointInfo struct {
 	QueryParams []ParamInfo
 	BodyParams  []ParamInfo
 
-	PublicRoute             bool
-	RequiresAuth            bool
-	RequiredPerms           []string
-	PermsLiteral            string
-	ManualRouteRegistration bool
-	BodyLimitBytes          *int
+	PublicRoute               bool
+	PublicAllowTenantGlobalDB bool
+	RequiresAuth              bool
+	RequiredPerms             []string
+	PermsLiteral              string
+	ManualRouteRegistration   bool
+	BodyLimitBytes            *int
 	// RateLimitPerMinute and TimeoutSeconds are @rateLimit and @timeout
 	// (set-level defaults with operation overrides, resolved by apigen);
 	// the adapter applies them with the Go runtime's semantics.
@@ -709,6 +712,28 @@ type NamespaceInfo struct {
 	InterfaceName string // <Namespace>Implementation
 	Property      string // camelCase key in Implementations
 	Endpoints     []EndpointInfo
+	// AllPublic reports whether every implementable endpoint in this namespace
+	// is declared @publicRoute (#923).
+	AllPublic bool
+	// AllowTenantGlobalDB reports whether any endpoint in this namespace sets
+	// @publicRoute({ allowTenantGlobalDb: true }) (#923).
+	AllowTenantGlobalDB bool
+}
+
+// ConstructorName is the per-namespace factory constructor type exported from
+// deps.ts when tenancy is enabled (#923): <Namespace>ImplementationConstructor.
+func (n NamespaceInfo) ConstructorName() string {
+	return n.InterfaceName + "Constructor"
+}
+
+// HasPublicEndpoint reports whether any endpoint in this namespace is @publicRoute.
+func (n NamespaceInfo) HasPublicEndpoint() bool {
+	for _, ep := range n.Endpoints {
+		if ep.PublicRoute {
+			return true
+		}
+	}
+	return false
 }
 
 // IdentityInfo is the user model (D50) as the generated server wires it:
@@ -924,6 +949,16 @@ type APIOutput struct {
 	// otherwise: mcp.ts declares its tools and the router serves them at
 	// POST /api/mcp.
 	MCP *MCPInfo
+
+	// Row-level multi-tenancy (#923), inspected from schema.Tenancy and
+	// dependent DB schemas (authDb / DB dependencies).
+	HasTenancy                   bool
+	DatabaseHasTenancy           bool
+	TenancyMode                  string
+	FailClosedOnUnknownHost      bool
+	TenancyIssuerClaim           string
+	TenantGlobalTables           []string
+	HasPublicAllowTenantGlobalDB bool
 }
 
 // HasUploads reports whether an endpoint's input has file parts (D81).
@@ -1405,6 +1440,7 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 	}
 
 	output.TableBehaviors = databaseHasTableBehaviors(schema, opts)
+	populateTenancy(output, schema, opts)
 
 	keyOf, err := operationKeys(apiOutput.Endpoints)
 	if err != nil {
@@ -1540,7 +1576,26 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 		ns.Endpoints = append(ns.Endpoints, endpoint)
 	}
 	for _, name := range slices.Sorted(maps.Keys(byNamespace)) {
-		output.Namespaces = append(output.Namespaces, *byNamespace[name])
+		ns := *byNamespace[name]
+		if len(ns.Endpoints) > 0 {
+			allPublic := true
+			for _, ep := range ns.Endpoints {
+				if !ep.PublicRoute {
+					allPublic = false
+				}
+				if ep.PublicAllowTenantGlobalDB {
+					ns.AllowTenantGlobalDB = true
+				}
+			}
+			ns.AllPublic = allPublic
+		}
+		output.Namespaces = append(output.Namespaces, ns)
+	}
+	for _, ep := range output.Endpoints {
+		if ep.PublicAllowTenantGlobalDB {
+			output.HasPublicAllowTenantGlobalDB = true
+			break
+		}
 	}
 	output.WebhookProviders = slices.Sorted(maps.Keys(webhookProviders))
 
@@ -1672,6 +1727,114 @@ func databaseOf(schema *ir.Schema, opts Options) *ir.Schema {
 func databaseHasTableBehaviors(schema *ir.Schema, opts Options) bool {
 	_, _, found := databaseOf(schema, opts).FindTableBehavior()
 	return found
+}
+
+// tenantDatabaseOf finds the API's tenant-bearing DB schema across authDb,
+// its primary DB dependency, and sorted dependency schemas (#923).
+func tenantDatabaseOf(schema *ir.Schema, opts Options) *ir.Schema {
+	seen := map[string]bool{}
+	check := func(db *ir.Schema) *ir.Schema {
+		if db == nil || db.Kind != ir.SchemaKindDB || seen[db.Name] {
+			return nil
+		}
+		seen[db.Name] = true
+		if db.HasTenancy() {
+			return db
+		}
+		for _, td := range db.Types {
+			if td != nil && td.TenantScoped {
+				return db
+			}
+		}
+		return nil
+	}
+	if db := check(opts.AuthDB); db != nil {
+		return db
+	}
+	if db := check(databaseOf(schema, opts)); db != nil {
+		return db
+	}
+	for _, name := range slices.Sorted(maps.Keys(opts.Dependencies)) {
+		if db := check(opts.Dependencies[name]); db != nil {
+			return db
+		}
+	}
+	return nil
+}
+
+// populateTenancy inspects schema.Tenancy and dependent DB schemas to fill
+// tenancy fields and @tenantGlobal repository members on output (#923).
+func populateTenancy(output *APIOutput, schema *ir.Schema, opts Options) {
+	if schema == nil {
+		return
+	}
+	tenantDB := tenantDatabaseOf(schema, opts)
+	if tenantDB != nil {
+		output.DatabaseHasTenancy = true
+	}
+	if schema.Tenancy != nil {
+		output.HasTenancy = true
+		mode := schema.Tenancy.Resolve
+		if mode == "" {
+			mode = ir.TenancyResolveHost
+		}
+		output.TenancyMode = mode
+		output.FailClosedOnUnknownHost = schema.Tenancy.FailsClosedOnUnknownHost()
+		output.TenancyIssuerClaim = schema.Tenancy.IssuerClaim
+	}
+	for _, set := range schema.OperationSets {
+		if set == nil {
+			continue
+		}
+		if set.PublicAllowTenantGlobalDB {
+			output.HasPublicAllowTenantGlobalDB = true
+			break
+		}
+		for _, op := range set.Operations {
+			if op != nil && op.PublicAllowTenantGlobalDB {
+				output.HasPublicAllowTenantGlobalDB = true
+				break
+			}
+		}
+		if output.HasPublicAllowTenantGlobalDB {
+			break
+		}
+	}
+	db := databaseOf(schema, opts)
+	if db == nil {
+		db = tenantDB
+	}
+	if db != nil {
+		var globals []string
+		for _, td := range sqlutil.TableTypes(db) {
+			if td.BehaviorTable != nil || td.RowTable != nil || td.SearchIndex {
+				continue
+			}
+			if td.TenantGlobal && !td.TenantScoped {
+				globals = append(globals, tsgen.RepositoryMember(td.Name))
+			}
+		}
+		slices.Sort(globals)
+		output.TenantGlobalTables = globals
+	}
+}
+
+// operationSetOf returns the OperationSet in schema containing op, or nil.
+func operationSetOf(schema *ir.Schema, op *ir.FieldDef) *ir.OperationSet {
+	if schema == nil || op == nil {
+		return nil
+	}
+	for _, set := range schema.OperationSets {
+		if set == nil {
+			continue
+		}
+		for _, member := range set.Operations {
+			if member == op {
+				return set
+			}
+		}
+	}
+	return nil
 }
 
 // useMember is the repository's member the operations of the use op names
@@ -2101,23 +2264,32 @@ func (b *builder) identityEndpoint(ep apigen.EndpointInfo) EndpointInfo {
 
 func (b *builder) endpoint(ep apigen.EndpointInfo) (EndpointInfo, error) {
 	endpoint := EndpointInfo{
-		Name:                    tsutil.ToCamelCase(ep.Name),
-		Namespace:               ep.Namespace,
-		NamespaceProperty:       codegen.ToCamelCase(ep.Namespace),
-		ArgsTypeName:            codegen.ToPascalCase(ep.Name) + "Args",
-		Method:                  strings.ToUpper(ep.Method),
-		Path:                    ep.Path,
-		Description:             ep.Description,
-		Title:                   ep.Title,
-		HasInput:                ep.HasInput,
-		InputType:               ep.InputType,
-		InputRequired:           ep.InputRequired,
-		PublicRoute:             ep.PublicRoute,
-		RequiresAuth:            ep.RequiresAuth,
-		RequiredPerms:           append([]string(nil), ep.RequiredPerms...),
-		PermsLiteral:            tsStringList(ep.RequiredPerms),
-		ManualRouteRegistration: ep.ManualRouteRegistration,
-		WebhookProvider:         ep.WebhookHMACProvider,
+		Name:                      tsutil.ToCamelCase(ep.Name),
+		Namespace:                 ep.Namespace,
+		NamespaceProperty:         codegen.ToCamelCase(ep.Namespace),
+		ArgsTypeName:              codegen.ToPascalCase(ep.Name) + "Args",
+		Method:                    strings.ToUpper(ep.Method),
+		Path:                      ep.Path,
+		Description:               ep.Description,
+		Title:                     ep.Title,
+		HasInput:                  ep.HasInput,
+		InputType:                 ep.InputType,
+		InputRequired:             ep.InputRequired,
+		PublicRoute:               ep.PublicRoute,
+		PublicAllowTenantGlobalDB: ep.Operation != nil && ep.Operation.PublicAllowTenantGlobalDB,
+		RequiresAuth:              ep.RequiresAuth,
+		RequiredPerms:             append([]string(nil), ep.RequiredPerms...),
+		PermsLiteral:              tsStringList(ep.RequiredPerms),
+		ManualRouteRegistration:   ep.ManualRouteRegistration,
+		WebhookProvider:           ep.WebhookHMACProvider,
+	}
+	if set := operationSetOf(b.schema, ep.Operation); set != nil {
+		if set.Public {
+			endpoint.PublicRoute = true
+		}
+		if set.PublicAllowTenantGlobalDB {
+			endpoint.PublicAllowTenantGlobalDB = true
+		}
 	}
 	if ep.Page != nil {
 		page := *ep.Page

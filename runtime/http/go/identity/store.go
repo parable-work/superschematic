@@ -35,6 +35,12 @@ var (
 	// ErrNotPending: ApproveUser found the user not waiting for approval,
 	// or ApproveRoleProposal/DenyRoleProposal found the proposal already decided.
 	ErrNotPending = errors.New("identity: the user is not pending")
+	// ErrTenantAccessDenied: the authenticated user is not an active member
+	// of the active tenant (#923).
+	ErrTenantAccessDenied = errors.New("identity: tenant access denied")
+	// ErrMissingTenant: a tenant-scoped identity operation was called without
+	// an active tenant context and without system bypass (#923).
+	ErrMissingTenant = errors.New("identity: tenant context required")
 )
 
 // The values of RoleProposal.Kind and RoleProposal.Status (#625).
@@ -278,6 +284,24 @@ type LoginIdentityStore interface {
 	// no-op. A taken login is ErrLoginTaken, an unparseable login is
 	// *InvalidLoginError, and a missing user is ErrNotFound.
 	ChangeLogin(ctx context.Context, userID, newLogin, trust string, at time.Time) (User, error)
+}
+
+// TenantStore is an optional interface implemented by a Store that supports
+// row-level multi-tenancy (#923): active tenant membership checks and tenant
+// resolution by host or key. SQLStore implements TenantStore.
+type TenantStore interface {
+	// HasTenancy reports whether the descriptor declares a @tenant table.
+	HasTenancy() bool
+	// HasTenantMembers reports whether the descriptor declares a @tenantMembers
+	// membership table.
+	HasTenantMembers() bool
+	// IsTenantMember reports whether userID holds a live (non-revoked)
+	// membership row in tenantID.
+	IsTenantMember(ctx context.Context, tenantID, userID string) (bool, error)
+	// ResolveTenantByHost looks up a tenant ID by its normalized host column.
+	ResolveTenantByHost(ctx context.Context, host string) (tenantID string, found bool, err error)
+	// ResolveTenantByKey looks up a tenant ID by its primary key column.
+	ResolveTenantByKey(ctx context.Context, key string) (tenantID string, found bool, err error)
 }
 
 // FirstUser is NewUser.First: the first administrator's role and the

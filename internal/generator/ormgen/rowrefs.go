@@ -48,9 +48,10 @@ type RowFeatureTable struct {
 }
 
 type rowTableDef struct {
-	Table string `json:"table"`
-	Row   string `json:"row"`
-	UUID  bool   `json:"uuid,omitempty"`
+	Table        string `json:"table"`
+	Row          string `json:"row"`
+	UUID         bool   `json:"uuid,omitempty"`
+	TenantScoped bool   `json:"tenantScoped,omitempty"`
 }
 
 type referencesHolderDef struct {
@@ -60,11 +61,12 @@ type referencesHolderDef struct {
 }
 
 type referenceTargetDef struct {
-	Table      string `json:"table"`
-	Key        string `json:"key"`
-	UUID       bool   `json:"uuid,omitempty"`
-	Owner      string `json:"owner,omitempty"`
-	Restricted string `json:"restricted,omitempty"`
+	Table        string `json:"table"`
+	Key          string `json:"key"`
+	UUID         bool   `json:"uuid,omitempty"`
+	Owner        string `json:"owner,omitempty"`
+	Restricted   string `json:"restricted,omitempty"`
+	TenantScoped bool   `json:"tenantScoped,omitempty"`
 }
 
 type commentsSourceDef struct {
@@ -76,12 +78,13 @@ type commentsSourceDef struct {
 
 type attachmentsHolderDef struct {
 	rowTableDef
-	MaxFileBytes int64    `json:"maxFileBytes"`
-	MaxRowBytes  int64    `json:"maxRowBytes"`
-	MaxFiles     int      `json:"maxFiles"`
-	MediaTypes   []string `json:"mediaTypes,omitempty"`
-	Released     string   `json:"released"`
-	SearchQueue  string   `json:"searchQueue,omitempty"`
+	MaxFileBytes         int64    `json:"maxFileBytes"`
+	MaxRowBytes          int64    `json:"maxRowBytes"`
+	MaxFiles             int      `json:"maxFiles"`
+	MediaTypes           []string `json:"mediaTypes,omitempty"`
+	Released             string   `json:"released"`
+	ReleasedTenantScoped bool     `json:"releasedTenantScoped,omitempty"`
+	SearchQueue          string   `json:"searchQueue,omitempty"`
 }
 
 // rowFeaturesOf is the row features model of schema's tables, nil for a
@@ -129,7 +132,7 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories 
 			return rowTableDef{}, fmt.Errorf("ormgen: %s, whose rows hold %s, has no repository", row, sub)
 		}
 		read[row] = true
-		return rowTableDef{Table: t.Quoted, Row: rowColumn, UUID: uuidKey(row)}, nil
+		return rowTableDef{Table: t.Quoted, Row: rowColumn, UUID: uuidKey(row), TenantScoped: t.TenantScoped}, nil
 	}
 
 	model := &RowFeaturesModel{}
@@ -175,7 +178,7 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories 
 			if t == nil || repos[name] == nil || !referenceTarget(td) {
 				continue
 			}
-			target := referenceTargetDef{Table: t.Quoted, Key: t.KeyColumn().Quoted, UUID: uuidKey(name)}
+			target := referenceTargetDef{Table: t.Quoted, Key: t.KeyColumn().Quoted, UUID: uuidKey(name), TenantScoped: t.TenantScoped}
 			if a := td.Audience; a != nil {
 				owner := a.Owner
 				if owner == "" {
@@ -219,13 +222,14 @@ func rowFeaturesOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories 
 				searchQueue = td.Searchable.Queue
 			}
 			doc.Holders[td.Name] = attachmentsHolderDef{
-				rowTableDef:  rt,
-				MaxFileBytes: td.Attachments.FileBytes(),
-				MaxRowBytes:  td.Attachments.RowBytes(),
-				MaxFiles:     td.Attachments.Files(),
-				MediaTypes:   slices.Clone(td.Attachments.MediaTypes),
-				Released:     sqlutil.QuoteIdentifier(sqlutil.QueueTableName(queue)),
-				SearchQueue:  searchQueue,
+				rowTableDef:          rt,
+				MaxFileBytes:         td.Attachments.FileBytes(),
+				MaxRowBytes:          td.Attachments.RowBytes(),
+				MaxFiles:             td.Attachments.Files(),
+				MediaTypes:           slices.Clone(td.Attachments.MediaTypes),
+				Released:             sqlutil.QuoteIdentifier(sqlutil.QueueTableName(queue)),
+				ReleasedTenantScoped: queue.TenantScoped && schema.HasTenancy(),
+				SearchQueue:          searchQueue,
 			}
 		}
 		data, err := json.Marshal(doc)

@@ -240,7 +240,10 @@ pub async fn open_with(
     let watch = tokio::spawn(Arc::clone(&inner).watch(up));
     let subscriber = tokio::spawn(Arc::clone(&inner).run_subscriber(receiver));
     inner.lock_tasks().extend([watch, subscriber]);
-    Ok(RedisMemoryStore { inner })
+    Ok(RedisMemoryStore {
+        inner,
+        prefix_override: None,
+    })
 }
 
 /// Opens the store of the API's field named `field`, the connection
@@ -314,12 +317,19 @@ fn connection_info(
 /// its background tasks and connections.
 pub struct RedisMemoryStore {
     inner: Arc<Inner>,
+    prefix_override: Option<String>,
+}
+
+impl RedisMemoryStore {
+    fn full_name(&self, reference: &Ref) -> String {
+        format!("{}:{}", self.name(), reference.name)
+    }
 }
 
 impl std::fmt::Debug for RedisMemoryStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RedisMemoryStore")
-            .field("name", &self.inner.name)
+            .field("name", &self.name())
             .field("available", &self.inner.is_available())
             .finish_non_exhaustive()
     }
@@ -327,7 +337,9 @@ impl std::fmt::Debug for RedisMemoryStore {
 
 impl Drop for RedisMemoryStore {
     fn drop(&mut self) {
-        self.inner.shut();
+        if self.prefix_override.is_none() {
+            self.inner.shut();
+        }
     }
 }
 
@@ -404,10 +416,6 @@ impl Inner {
 
     fn lock_tasks(&self) -> MutexGuard<'_, Vec<JoinHandle<()>>> {
         locked(&self.tasks)
-    }
-
-    fn full_name(&self, reference: &Ref) -> String {
-        format!("{}:{}", self.name, reference.name)
     }
 
     /// `text` without the URL or a token the store sent.
@@ -779,7 +787,7 @@ fn error_outcome(err: &MemoryStoreError) -> &'static str {
 #[async_trait]
 impl MemoryStore for RedisMemoryStore {
     fn name(&self) -> &str {
-        &self.inner.name
+        self.prefix_override.as_deref().unwrap_or(&self.inner.name)
     }
 
     fn available(&self) -> bool {
@@ -799,7 +807,7 @@ impl MemoryStore for RedisMemoryStore {
                 .publish(&channel.declaration, OUTCOME_TOO_LARGE);
             return Err(err);
         }
-        let name = self.inner.full_name(channel);
+        let name = self.full_name(channel);
         let data = data.to_vec();
         let result = self
             .inner
@@ -832,7 +840,7 @@ impl MemoryStore for RedisMemoryStore {
         if inner.closed.load(Ordering::Acquire) {
             return Err(MemoryStoreError::Unavailable);
         }
-        let full = inner.full_name(channel);
+        let full = self.full_name(channel);
         let id = inner.next_id.fetch_add(1, Ordering::Relaxed);
         {
             let mut channels = locked(&inner.channels);
@@ -866,7 +874,7 @@ impl MemoryStore for RedisMemoryStore {
 
     async fn increment(&self, key: &Ref, ttl: Duration) -> Result<i64, MemoryStoreError> {
         let ms = ttl_millis(ttl)?;
-        let name = self.inner.full_name(key);
+        let name = self.full_name(key);
         let result = self
             .inner
             .run(|mut conn| {
@@ -895,7 +903,7 @@ impl MemoryStore for RedisMemoryStore {
     }
 
     async fn count(&self, key: &Ref) -> Result<i64, MemoryStoreError> {
-        let name = self.inner.full_name(key);
+        let name = self.full_name(key);
         let result = match self
             .inner
             .run(|mut conn| {
@@ -921,7 +929,7 @@ impl MemoryStore for RedisMemoryStore {
 
     async fn claim(&self, key: &Ref, ttl: Duration) -> Result<bool, MemoryStoreError> {
         let ms = ttl_millis(ttl)?;
-        let name = self.inner.full_name(key);
+        let name = self.full_name(key);
         let token = claim_token();
         let result = self
             .inner
@@ -948,7 +956,7 @@ impl MemoryStore for RedisMemoryStore {
     }
 
     async fn delete(&self, key: &Ref) -> Result<(), MemoryStoreError> {
-        let name = self.inner.full_name(key);
+        let name = self.full_name(key);
         let result = self
             .inner
             .run(|mut conn| {
@@ -985,6 +993,13 @@ impl MemoryStore for RedisMemoryStore {
             if let Some(inner) = inner.upgrade() {
                 inner.metrics.decode_failure(declaration);
             }
+        }))
+    }
+
+    fn with_name_prefix(&self, prefix: String) -> Option<Arc<dyn MemoryStore>> {
+        Some(Arc::new(Self {
+            inner: Arc::clone(&self.inner),
+            prefix_override: Some(prefix),
         }))
     }
 }

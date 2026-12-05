@@ -17,6 +17,9 @@
 {{- end }}
 
 import { notImplemented{{ if .WebhookProviders }}, unauthorized{{ end }} } from '{{ .RuntimePackage }}';
+{{- if .HasPublicNamespaces }}
+import { publicDepsOf } from '{{ .PackageName }}';
+{{- end }}
 import type {
 {{- if .HasAgents }}
   AgentOptionsConstructor,
@@ -25,7 +28,12 @@ import type {
   AuthenticatorFactory,
 {{- end }}
   Constructor,
+{{- if not .AllNamespacesPublic }}
   Deps,
+{{- end }}
+{{- if .HasPublicNamespaces }}
+  PublicDeps,
+{{- end }}
 {{- if .HasDerivers }}
   DeriversConstructor,
 {{- end }}
@@ -46,7 +54,11 @@ import type {
 /** Builds the implementation of {{ .SchemaName }} from its dependencies. Its type is the generated Constructor. */
 export const create: Constructor = deps => ({
 {{- range .Namespaces }}
+{{- if and $.HasTenancy .AllPublic }}
+  {{ .Property }}: {{ .Property }}Implementation(publicDepsOf(deps)),
+{{- else }}
   {{ .Property }}: {{ .Property }}Implementation(deps),
+{{- end }}
 {{- end }}
 {{- if .WebhookProviders }}
   // The verifier of each @hmacVerified provider, which checks the
@@ -164,7 +176,7 @@ export const createDerivers: DeriversConstructor = deps => ({
 {{- end }}
 {{- range .Namespaces }}
 
-function {{ .Property }}Implementation(deps: Deps): {{ .InterfaceName }} {
+function {{ .Property }}Implementation(deps: {{ if and $.HasTenancy .AllPublic }}PublicDeps{{ else }}Deps{{ end }}): {{ .InterfaceName }} {
   return {
 {{- $ns := . }}
 {{- range .Endpoints }}

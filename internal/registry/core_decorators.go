@@ -178,6 +178,10 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	// access log (core_access.go, D156).
 	specs = append(specs, accessDecorators()...)
 
+	// Row-level multi-tenancy: the tenant table, its membership table, and
+	// per-table scoping markers (core_tenancy.go, #923).
+	specs = append(specs, tenancyDecorators()...)
+
 	// An API's provider slots, each a config field that names a runtime
 	// provider per environment (core_providers.go, D159).
 	specs = append(specs, providersDecorator())
@@ -414,7 +418,12 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	// (core_access_grants_operations.go), which takes the same clause.
 	specs = append(specs, accessGrantsOperationsDecorator())
 	flag(TargetOperationSet, "auth", []string{pkgAPI}, func(n Node) { n.OperationSet.Auth = true })
-	flag(TargetOperationSet, "publicRoute", []string{pkgAPI}, func(n Node) { n.OperationSet.Public = true })
+	specs = append(specs, DecoratorSpec{
+		Name: "publicRoute", Packages: []string{pkgAPI}, Target: TargetOperationSet,
+		Apply: func(n Node, args []any, _ Site) error {
+			return applyPublicRoute(args, &n.OperationSet.Public, &n.OperationSet.PublicAllowTenantGlobalDB)
+		},
+	})
 	specs = append(specs, DecoratorSpec{
 		Name: "requirePermission", Packages: []string{pkgAPI}, Target: TargetOperationSet,
 		Apply: func(n Node, args []any, _ Site) error { return applySetPermissions(args, n.OperationSet) },
@@ -427,7 +436,12 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	opFlag("requireOwnership", func(f *ir.FieldDef) { f.RequireOwnership = true })
 	opFlag("auth", func(f *ir.FieldDef) { f.Auth = true })
 	opFlag("encrypted", func(f *ir.FieldDef) { f.Encrypted = true })
-	opFlag("publicRoute", func(f *ir.FieldDef) { f.Public = true })
+	specs = append(specs, DecoratorSpec{
+		Name: "publicRoute", Packages: []string{pkgAPI}, Target: TargetOperation,
+		Apply: func(n Node, args []any, _ Site) error {
+			return applyPublicRoute(args, &n.Field.Public, &n.Field.PublicAllowTenantGlobalDB)
+		},
+	})
 	opFlag("webhook", func(f *ir.FieldDef) { f.Webhook = true })
 	opFlag("manualRouteRegistration", func(f *ir.FieldDef) { f.ManualRouteRegistration = true })
 	specs = append(specs, DecoratorSpec{
@@ -474,6 +488,36 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	specs = append(specs, behaviorDecorator(r.Behavior, r.BehaviorNames))
 	specs = append(specs, displayDecorator(), fieldDisplayDecorator())
 	return specs
+}
+
+// applyPublicRoute reads bare @publicRoute, @publicRoute(), or
+// @publicRoute({ allowTenantGlobalDb? }) on an operation or operation set
+// (#923).
+func applyPublicRoute(args []any, public *bool, allowTenantGlobalDB *bool) error {
+	*public = true
+	if len(args) == 0 {
+		return nil
+	}
+	if len(args) != 1 {
+		return fmt.Errorf("@publicRoute takes no arguments or one options object: @publicRoute({ allowTenantGlobalDb? })")
+	}
+	obj, ok := args[0].(map[string]any)
+	if !ok {
+		return ArgErrorf(0, "@publicRoute takes no arguments or one options object: @publicRoute({ allowTenantGlobalDb? })")
+	}
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
+		switch key {
+		case "allowTenantGlobalDb":
+			v, ok := obj[key].(bool)
+			if !ok {
+				return ArgErrorf(0, "@publicRoute allowTenantGlobalDb must be a boolean; got %v", obj[key])
+			}
+			*allowTenantGlobalDB = v
+		default:
+			return ArgErrorf(0, "@publicRoute has no option %q; it takes allowTenantGlobalDb", key)
+		}
+	}
+	return nil
 }
 
 // conflictUnit reads @conflictUnit('keyed'). Which fields may carry which

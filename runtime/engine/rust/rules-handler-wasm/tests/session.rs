@@ -286,12 +286,7 @@ fn the_session_answers_alike_through_the_abi_and_as_recorded() {
     let mut steps = Vec::new();
     for (n, request) in script().iter().enumerate() {
         let (request_id, id, uuid) = ids(n);
-        let context = Context {
-            caller: caller(),
-            now: NOW,
-            request: request_id.clone(),
-            id,
-        };
+        let context = Context::new(caller(), NOW, request_id.clone(), id);
         let served = answer(serve(&handler, &mut direct, request, &context));
         let request_json = serde_json::to_value(request).expect("a request of JSON");
         let context_json =

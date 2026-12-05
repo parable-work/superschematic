@@ -1,4 +1,5 @@
 import { postgresPlaceholders } from '../sql-text.js';
+import { currentTenant, isSystemBypass } from '../tenancy.js';
 import { SqlIdentityStore, driveAsync, type SqlRow, type SqlRunner, type SqlStatement, type SqlWork } from './sqlstore.js';
 
 /*
@@ -36,7 +37,10 @@ export function postgresRunner(pool: PgPool): SqlRunner {
   return {
     dialect: 'postgres',
     async run<T>(work: () => SqlWork<T>, transaction: boolean): Promise<T> {
-      if (!transaction) return driveAsync(work(), statement => execute(pool, statement));
+      const tenant = currentTenant();
+      const bypass = !tenant && isSystemBypass();
+      const needsLocal = tenant !== undefined || bypass;
+      if (!transaction && !needsLocal) return driveAsync(work(), statement => execute(pool, statement));
       const client = await pool.connect();
       // A connection whose transaction could not be ended is not returned
       // to the pool.
@@ -45,6 +49,11 @@ export function postgresRunner(pool: PgPool): SqlRunner {
         await client.query({ text: 'BEGIN', values: [] });
         let out: T;
         try {
+          if (tenant !== undefined) {
+            await client.query({ text: "SELECT set_config('app.tenant_id', $1, true)", values: [tenant.tenantId] });
+          } else if (bypass) {
+            await client.query({ text: "SELECT set_config('app.tenant_bypass', 'on', true)", values: [] });
+          }
           out = await driveAsync(work(), statement => execute(client, statement));
         } catch (error) {
           try {

@@ -30,10 +30,13 @@ package {{ toPackageName .SchemaName }}
 {{- end }}
 
 import (
-{{- if .HasSubscribableEndpoints }}
+{{- if or .HasSubscribableEndpoints .DefaultTenantLookupFromDB }}
 	"context"
 {{- end }}
 	"encoding/json"
+{{- if .DefaultTenantLookupFromDB }}
+	"errors"
+{{- end }}
 	"fmt"
 {{- if .RoutesCheckFiniteParams }}
 	"math"
@@ -93,6 +96,9 @@ import (
 {{- end }}
 {{- if .HasSubscribableEndpoints }}
 	runtimesubscribe "{{ $.Naming.HTTPRuntimeGoModule }}/subscribe"
+{{- end }}
+{{- if .DefaultTenantLookupFromDB }}
+	"{{ $.Naming.HTTPRuntimeGoModule }}/tenancy"
 {{- end }}
 {{- range .RawBodyCheckImports }}
 	{{ .Name }} "{{ .Path }}"
@@ -161,6 +167,10 @@ type Config struct {
 {{- else if .HasAccessGrantEndpoints }}
 	// DB is the ORM of {{ .Deps.Database }}, the API's database: the active grants
 	// are read through its ActiveGrants (#735).
+	DB orm.DatabaseInterface
+{{- else if .DefaultTenantLookupFromDB }}
+	// DB is the ORM of {{ .Deps.Database }}, used for default tenant resolution
+	// when TenantMiddleware is not provided (#923).
 	DB orm.DatabaseInterface
 {{- end }}
 {{- if .RowFeatureBucket }}
@@ -306,6 +316,16 @@ type Config struct {
 	// operations (#696). Optional: nil creates an in-process hub for this router.
 	Subscriptions runtimesubscribe.Hub
 {{- end }}
+{{- if .HasTenancy }}
+
+	// TenantMiddleware resolves the active tenant for each incoming request
+	// and attaches an opaque tenancy.Context to r.Context() before
+	// authentication, routing, rate limiting, and MCP dispatch (#923).
+{{- if .DefaultTenantLookupFromDB }}
+	// Optional: nil builds NewTenantMiddlewareFromDB(cfg.DB).
+{{- end }}
+	TenantMiddleware func(gohttp.Handler) gohttp.Handler
+{{- end }}
 
 	// Implementations contains all namespace implementation instances
 	Implementations Implementations
@@ -410,6 +430,15 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("Config.IdempotencyStore is required for @idempotent routes")
 	}
 {{- end }}
+{{- if .DefaultTenantLookupFromDB }}
+	if c.TenantMiddleware == nil && c.DB == nil {
+		return fmt.Errorf("Config.TenantMiddleware or Config.DB is required for tenant-enabled API {{ .SchemaName }}")
+	}
+{{- else if .HasTenancy }}
+	if c.TenantMiddleware == nil {
+		return fmt.Errorf("Config.TenantMiddleware is required for tenant-enabled API {{ .SchemaName }}")
+	}
+{{- end }}
 	if err := c.Implementations.ValidateImplementations(); err != nil {
 		return err
 	}
@@ -495,6 +524,23 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 	// its http.Server's IdleTimeout, so that a generated SDK drops its idle
 	// connection first.
 	r.Use(runtimemiddleware.KeepAliveHint)
+{{- if .HasTenancy }}
+{{- if .IsPublic }}
+
+	// Add logger middleware before tenant resolution so lookup errors are logged.
+	r.Use(LoggerMiddleware(cfg.Logger))
+{{- end }}
+
+	// Resolve the active tenant before CORS, auth, route dispatch, rate
+	// limiting, MinClientVersions, and /api/mcp (#923).
+	tenantMW := cfg.TenantMiddleware
+{{- if .DefaultTenantLookupFromDB }}
+	if tenantMW == nil {
+		tenantMW = NewTenantMiddlewareFromDB(cfg.DB)
+	}
+{{- end }}
+	r.Use(tenantMW)
+{{- end }}
 {{- if .MCP }}
 
 	// The MCP endpoint, whose tools' calls are requests to r's routes
@@ -532,12 +578,14 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 
 {{- if .IsPublic }}
 {{- authSnippet "routesSetupPre" . }}
+{{- if not .HasTenancy }}
 
 	// Add logger middleware for request-scoped logging
 	r.Use(LoggerMiddleware(cfg.Logger))
 
 	// Add database to context for all requests
 	r.Use(DatabaseMiddleware(cfg.DB))
+{{- end }}
 {{- authSnippet "routesSetup" . }}
 {{- end }}
 
@@ -561,17 +609,28 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 		runtimerouting.RegisterGroup(
 			r,
 			protectedAPIRoutes(cfg),
+{{- if and .HasTenancy .IsPublic }}
+			DatabaseMiddleware(cfg.DB),
+{{- end }}
 			cfg.AuthMiddleware,
 {{- authSnippet "routesProtectedMiddleware" . }}
 		)
 {{- else if .HasOptionalAuthMiddleware }}
 		if cfg.AuthMiddleware != nil {
-			runtimerouting.RegisterGroup(r, protectedAPIRoutes(cfg), cfg.AuthMiddleware)
+			runtimerouting.RegisterGroup(r, protectedAPIRoutes(cfg), {{ if and .HasTenancy .IsPublic }}DatabaseMiddleware(cfg.DB), {{ end }}cfg.AuthMiddleware)
 		} else {
+{{- if and .HasTenancy .IsPublic }}
+			runtimerouting.RegisterGroup(r, protectedAPIRoutes(cfg), DatabaseMiddleware(cfg.DB))
+{{- else }}
 			runtimerouting.Register(r, protectedAPIRoutes(cfg))
+{{- end }}
 		}
 {{- else }}
+{{- if and .HasTenancy .IsPublic }}
+		runtimerouting.RegisterGroup(r, protectedAPIRoutes(cfg), DatabaseMiddleware(cfg.DB))
+{{- else }}
 		runtimerouting.Register(r, protectedAPIRoutes(cfg))
+{{- end }}
 {{- end }}
 {{- if .HasManualRoutes }}
 		registerManualRoutes(r, cfg)
@@ -592,6 +651,49 @@ func utilityRoutes(apiVersion, baseURL string) []runtimerouting.Route {
 	}
 	return routes
 }
+{{- if .DefaultTenantLookupFromDB }}
+
+// NewTenantMiddlewareFromDB builds the default tenancy.Middleware for
+// {{ .SchemaName }} backed by db (#923). Unknown hosts fail closed before
+// authentication, routing, and MCP dispatch; only /healthz and /readyz skip.
+func NewTenantMiddlewareFromDB(db orm.DatabaseInterface) func(gohttp.Handler) gohttp.Handler {
+	failClosed := {{ .FailClosedOnUnknownHost }}
+	return tenancy.Middleware(tenancy.MiddlewareConfig{
+		Mode:                    tenancy.{{ .TenancyModeConst }},
+		FailClosedOnUnknownHost: &failClosed,
+		SkipPaths:               []string{"/healthz", "/readyz"},
+{{- if eq .TenancyMode "path-prefix" }}
+		LookupKey: func(ctx context.Context, key string) (string, bool, error) {
+			row, err := db.Get{{ .TenantTable }}Repository().GetOne(orm.AsSystem(ctx), key, nil)
+			if errors.Is(err, orm.ErrNotFound) {
+				return "", false, nil
+			}
+			if err != nil {
+				return "", false, err
+			}
+			return string(row.{{ .TenantKeyGoField }}), true, nil
+		},
+{{- else }}
+		LookupHost: func(ctx context.Context, host string) (string, bool, error) {
+			row, err := db.Get{{ .TenantTable }}Repository().FindOne(orm.AsSystem(ctx), &orm.{{ .TenantTable }}Filter{
+				{{ .TenantHostGoField }}: &orm.StringFilter{Eq: &host},
+			}, nil)
+			if errors.Is(err, orm.ErrNotFound) {
+				return "", false, nil
+			}
+			if err != nil {
+				return "", false, err
+			}
+{{- if .TenantKeyIsUUID }}
+			return row.{{ .TenantKeyGoField }}.ToUUID().String(), true, nil
+{{- else }}
+			return string(row.{{ .TenantKeyGoField }}), true, nil
+{{- end }}
+		},
+{{- end }}
+	})
+}
+{{- end }}
 {{- if .NeedsOptionalAuthHelper }}
 
 // optionalAuthMiddleware returns mw when non-nil, or a pass-through
@@ -608,8 +710,12 @@ func optionalAuthMiddleware(mw func(gohttp.Handler) gohttp.Handler) func(gohttp.
 {{- define "routeMiddlewares" }}
 			{{- $first := authSnippet "routeMiddlewaresFirst" .EndpointInfo }}
 			{{- $afterDecrypt := authSnippet "routeMiddlewaresAfterDecrypt" .EndpointInfo }}
-			{{- if or .Encrypted .RateLimit .BodyLimit .Timeout .Idempotent .RequiredPerms (ne .WebhookHMACProviderTypesExpr "") .Output.HasServiceCallers (ne $first "") (ne $afterDecrypt "") .Output.Deps.AccessLog }}
+			{{- $tenantDB := and .Output.HasTenancy .Output.IsPublic (not .RequiresAuth) (or (not .PublicRoute) .PublicAllowTenantGlobalDB) }}
+			{{- if or $tenantDB .Encrypted .RateLimit .BodyLimit .Timeout .Idempotent .RequiredPerms (ne .WebhookHMACProviderTypesExpr "") .Output.HasServiceCallers (ne $first "") (ne $afterDecrypt "") .Output.Deps.AccessLog }}
 			Middlewares: []runtimerouting.Middleware{
+				{{- if $tenantDB }}
+				DatabaseMiddleware(cfg.DB),
+				{{- end }}
 				{{- $first }}
 				{{- if ne .WebhookHMACProviderTypesExpr "" }}
 				webhookHMACVerifierMiddleware(cfg, {{ .WebhookHMACProviderTypesExpr }}),
@@ -822,9 +928,13 @@ func registerManualRoutes(r chi.Router, cfg Config) {
 		{{- end }}
 	}
 	if cfg.AuthMiddleware != nil {
-		runtimerouting.RegisterGroup(r, protectedManual, cfg.AuthMiddleware)
+		runtimerouting.RegisterGroup(r, protectedManual, {{ if and $.HasTenancy $.IsPublic }}DatabaseMiddleware(cfg.DB), {{ end }}cfg.AuthMiddleware)
 	} else {
+{{- if and $.HasTenancy $.IsPublic }}
+		runtimerouting.RegisterGroup(r, protectedManual, DatabaseMiddleware(cfg.DB))
+{{- else }}
 		runtimerouting.Register(r, protectedManual)
+{{- end }}
 	}
 {{- end }}
 {{- else }}
@@ -843,6 +953,9 @@ func registerManualRoutes(r chi.Router, cfg Config) {
 			{{- template "manualRoute" (route $ .) }}
 			{{- end }}
 		},
+{{- if and $.HasTenancy $.IsPublic }}
+		DatabaseMiddleware(cfg.DB),
+{{- end }}
 		cfg.AuthMiddleware,
 {{- authSnippet "routesProtectedMiddleware" $ }}
 	)

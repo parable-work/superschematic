@@ -272,7 +272,11 @@ over. `{"kind": "plan", ...}` and `{"kind": "publish", ...}` take a
 publish's members (`documents`, `renames`, `allow`, `planned`), and every
 other kind is the handler's request. `superschematic_rules_runtime::tools()`
 lists the `plan` and `publish` tools with their input schemas, for an MCP
-server to list beside the handler's.
+server to list beside the handler's. Over HTTP, `Runtime::http` mounts
+`POST /namespaces/{namespace}/plan`, `POST /namespaces/{namespace}/publish`,
+and the handler's `/namespaces/{namespace}/...` routes (defaulting to
+`default`; any valid 1 to 128 character ASCII namespace is isolated per
+namespace, and invalid namespaces are refused with `400 bad_request`).
 
 ```json
 {"kind": "plan", "documents": [ ... ], "renames": ["task.title=task.summary"]}

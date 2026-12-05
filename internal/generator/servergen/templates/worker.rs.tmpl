@@ -136,6 +136,16 @@ async fn run() -> Result<(), Failure> {
     };
 {{- if .Worker.Runtime }}
 {{ .RuntimeRun }}
+{{- else if .Worker.TenantScoped }}
+    let handle = move |message: Message| {
+        let workers = Arc::clone(&workers);
+        async move {
+            let tenant = tenancy::current_tenant().ok_or_else(|| -> Failure {
+                "tenant-scoped worker message missing tenant_id".into()
+            })?;
+            tenancy::scope_tenant(tenant, workers.{{ .Worker.Method }}(message)).await
+        }
+    };
 {{- else }}
     let handle = move |message: Message| {
         let workers = Arc::clone(&workers);

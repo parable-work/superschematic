@@ -82,7 +82,58 @@ func NewInProcess(name string, opts ...InProcessOption) *InProcess {
 var (
 	_ Store        = (*InProcess)(nil)
 	_ MultiCounter = (*InProcess)(nil)
+	_ Prefixable   = (*InProcess)(nil)
 )
+
+// WithPrefix returns a view over the same in-process backing store using
+// prefix in place of s.Name(). Closing the view does not close s.
+func (s *InProcess) WithPrefix(prefix string) Store {
+	return &prefixedInProcess{base: s, prefix: prefix}
+}
+
+type prefixedInProcess struct {
+	base   *InProcess
+	prefix string
+}
+
+var (
+	_ Store                 = (*prefixedInProcess)(nil)
+	_ MultiCounter          = (*prefixedInProcess)(nil)
+	_ Prefixable            = (*prefixedInProcess)(nil)
+	_ decodeFailureRecorder = (*prefixedInProcess)(nil)
+)
+
+func (p *prefixedInProcess) Name() string                   { return p.prefix }
+func (p *prefixedInProcess) Available() bool                { return p.base.Available() }
+func (p *prefixedInProcess) WithPrefix(prefix string) Store { return p.base.WithPrefix(prefix) }
+func (p *prefixedInProcess) Close() error                   { return nil }
+func (p *prefixedInProcess) DecodeFailed(ctx context.Context, declaration string) {
+	p.base.DecodeFailed(ctx, declaration)
+}
+func (p *prefixedInProcess) Publish(ctx context.Context, ref Ref, data []byte) error {
+	return p.base.publish(ctx, p.prefix, ref, data)
+}
+func (p *prefixedInProcess) Subscribe(ctx context.Context, ref Ref, h func(context.Context, []byte)) (Subscription, error) {
+	return p.base.subscribe(ctx, p.prefix, ref, h)
+}
+func (p *prefixedInProcess) Increment(ctx context.Context, ref Ref, ttl time.Duration) (int64, error) {
+	return p.base.increment(ctx, p.prefix, ref, ttl)
+}
+func (p *prefixedInProcess) Count(ctx context.Context, ref Ref) (int64, error) {
+	return p.base.count(ctx, p.prefix, ref)
+}
+func (p *prefixedInProcess) Counts(ctx context.Context, refs ...Ref) ([]int64, error) {
+	return p.base.counts(ctx, p.prefix, refs...)
+}
+func (p *prefixedInProcess) Claim(ctx context.Context, ref Ref, ttl time.Duration) (bool, error) {
+	return p.base.claim(ctx, p.prefix, ref, ttl)
+}
+func (p *prefixedInProcess) Delete(ctx context.Context, ref Ref) error {
+	return p.base.deleteKey(ctx, p.prefix, ref)
+}
+func (p *prefixedInProcess) TTL(ref Ref) (time.Duration, bool) {
+	return p.base.ttl(p.prefix, ref)
+}
 
 // Name is the store's prefix.
 func (s *InProcess) Name() string { return s.name }
@@ -111,6 +162,10 @@ func (s *InProcess) DecodeFailed(ctx context.Context, declaration string) {
 
 // Publish queues data for every handler of the channel ref names.
 func (s *InProcess) Publish(ctx context.Context, ref Ref, data []byte) error {
+	return s.publish(ctx, s.name, ref, data)
+}
+
+func (s *InProcess) publish(ctx context.Context, prefix string, ref Ref, data []byte) error {
 	if err := CheckRef(ref); err != nil {
 		return err
 	}
@@ -122,7 +177,7 @@ func (s *InProcess) Publish(ctx context.Context, ref Ref, data []byte) error {
 		s.metrics.Publish(ctx, ref.Declaration, OutcomeTooLarge)
 		return fmt.Errorf("memorystore: a %s message is %d bytes, over the %d a message holds", ref.Declaration, len(data), MaxMessageBytes)
 	}
-	msg := inProcessMessage{full: FullName(s.name, ref), data: append([]byte(nil), data...)}
+	msg := inProcessMessage{full: FullName(prefix, ref), data: append([]byte(nil), data...)}
 	select {
 	case s.queue <- msg:
 	case <-ctx.Done():
@@ -138,7 +193,11 @@ func (s *InProcess) Publish(ctx context.Context, ref Ref, data []byte) error {
 
 // Subscribe adds h as a handler of the channel ref names, also while the
 // store is down.
-func (s *InProcess) Subscribe(_ context.Context, ref Ref, h func(context.Context, []byte)) (Subscription, error) {
+func (s *InProcess) Subscribe(ctx context.Context, ref Ref, h func(context.Context, []byte)) (Subscription, error) {
+	return s.subscribe(ctx, s.name, ref, h)
+}
+
+func (s *InProcess) subscribe(_ context.Context, prefix string, ref Ref, h func(context.Context, []byte)) (Subscription, error) {
 	if err := CheckRef(ref); err != nil {
 		return nil, err
 	}
@@ -150,7 +209,7 @@ func (s *InProcess) Subscribe(_ context.Context, ref Ref, h func(context.Context
 	if s.closed.Load() {
 		return nil, ErrUnavailable
 	}
-	full := FullName(s.name, ref)
+	full := FullName(prefix, ref)
 	id, _ := s.fanout.Add(full, ref.Declaration, h)
 	return NewSubscription(func() error {
 		s.fanout.Remove(full, id)
@@ -160,6 +219,10 @@ func (s *InProcess) Subscribe(_ context.Context, ref Ref, h func(context.Context
 
 // Increment adds one to the counter ref names.
 func (s *InProcess) Increment(ctx context.Context, ref Ref, ttl time.Duration) (int64, error) {
+	return s.increment(ctx, s.name, ref, ttl)
+}
+
+func (s *InProcess) increment(ctx context.Context, prefix string, ref Ref, ttl time.Duration) (int64, error) {
 	if err := s.ready(ctx, ref, OpIncrement); err != nil {
 		return 0, err
 	}
@@ -168,7 +231,7 @@ func (s *InProcess) Increment(ctx context.Context, ref Ref, ttl time.Duration) (
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	full := FullName(s.name, ref)
+	full := FullName(prefix, ref)
 	k, ok := s.live(full)
 	if !ok {
 		k = inProcessKey{expires: s.now().Add(ttl.Truncate(time.Millisecond))}
@@ -181,12 +244,16 @@ func (s *InProcess) Increment(ctx context.Context, ref Ref, ttl time.Duration) (
 
 // Count returns the counter ref names, 0 when absent.
 func (s *InProcess) Count(ctx context.Context, ref Ref) (int64, error) {
+	return s.count(ctx, s.name, ref)
+}
+
+func (s *InProcess) count(ctx context.Context, prefix string, ref Ref) (int64, error) {
 	if err := s.ready(ctx, ref, OpCount); err != nil {
 		return 0, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	k, _ := s.live(FullName(s.name, ref))
+	k, _ := s.live(FullName(prefix, ref))
 	s.metrics.Key(ctx, ref.Declaration, OpCount, OutcomeOK)
 	return k.value, nil
 }
@@ -194,6 +261,10 @@ func (s *InProcess) Count(ctx context.Context, ref Ref) (int64, error) {
 // Counts returns the counters refs name, 0 for each that is absent, under
 // one hold of the store's lock.
 func (s *InProcess) Counts(ctx context.Context, refs ...Ref) ([]int64, error) {
+	return s.counts(ctx, s.name, refs...)
+}
+
+func (s *InProcess) counts(ctx context.Context, prefix string, refs ...Ref) ([]int64, error) {
 	for _, ref := range refs {
 		if err := s.ready(ctx, ref, OpCount); err != nil {
 			return nil, err
@@ -203,7 +274,7 @@ func (s *InProcess) Counts(ctx context.Context, refs ...Ref) ([]int64, error) {
 	defer s.mu.Unlock()
 	counts := make([]int64, len(refs))
 	for i, ref := range refs {
-		k, _ := s.live(FullName(s.name, ref))
+		k, _ := s.live(FullName(prefix, ref))
 		counts[i] = k.value
 		s.metrics.Key(ctx, ref.Declaration, OpCount, OutcomeOK)
 	}
@@ -212,6 +283,10 @@ func (s *InProcess) Counts(ctx context.Context, refs ...Ref) ([]int64, error) {
 
 // Claim sets the claim ref names when it is absent.
 func (s *InProcess) Claim(ctx context.Context, ref Ref, ttl time.Duration) (bool, error) {
+	return s.claim(ctx, s.name, ref, ttl)
+}
+
+func (s *InProcess) claim(ctx context.Context, prefix string, ref Ref, ttl time.Duration) (bool, error) {
 	if err := s.ready(ctx, ref, OpClaim); err != nil {
 		return false, err
 	}
@@ -220,7 +295,7 @@ func (s *InProcess) Claim(ctx context.Context, ref Ref, ttl time.Duration) (bool
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	full := FullName(s.name, ref)
+	full := FullName(prefix, ref)
 	s.metrics.Key(ctx, ref.Declaration, OpClaim, OutcomeOK)
 	if _, ok := s.live(full); ok {
 		return false, nil
@@ -231,12 +306,16 @@ func (s *InProcess) Claim(ctx context.Context, ref Ref, ttl time.Duration) (bool
 
 // Delete removes the key ref names.
 func (s *InProcess) Delete(ctx context.Context, ref Ref) error {
+	return s.deleteKey(ctx, s.name, ref)
+}
+
+func (s *InProcess) deleteKey(ctx context.Context, prefix string, ref Ref) error {
 	if err := s.ready(ctx, ref, OpDelete); err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.keys, FullName(s.name, ref))
+	delete(s.keys, FullName(prefix, ref))
 	s.metrics.Key(ctx, ref.Declaration, OpDelete, OutcomeOK)
 	return nil
 }
@@ -244,9 +323,13 @@ func (s *InProcess) Delete(ctx context.Context, ref Ref) error {
 // TTL is how long the key ref names has left, and false when it is
 // absent: what a test reads where a server answers PTTL.
 func (s *InProcess) TTL(ref Ref) (time.Duration, bool) {
+	return s.ttl(s.name, ref)
+}
+
+func (s *InProcess) ttl(prefix string, ref Ref) (time.Duration, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	k, ok := s.live(FullName(s.name, ref))
+	k, ok := s.live(FullName(prefix, ref))
 	if !ok {
 		return 0, false
 	}

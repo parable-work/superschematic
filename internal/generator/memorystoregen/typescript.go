@@ -170,6 +170,16 @@ func (w *tsWriter) imports(runtimePackage string, typesPackage func(string) stri
 func (w *tsWriter) definitions() (string, error) {
 	var b strings.Builder
 	consts := map[string]string{}
+	if w.in.TenantScoped {
+		consts["forTenant"] = "forTenant"
+		w.use("tenantMemoryStore")
+		w.use("type MemoryStore")
+		w.use("type TenantContext")
+		b.WriteString("\n/** Returns a tenant-isolated MemoryStore view over store for tenant. */\n")
+		b.WriteString("export function forTenant(store: MemoryStore, tenant: TenantContext): MemoryStore {\n")
+		b.WriteString("  return tenantMemoryStore(store, tenant);\n")
+		b.WriteString("}\n")
+	}
 	codecs := map[string]bool{}
 	var codecOrder []string
 	for _, decl := range w.in.Declarations {

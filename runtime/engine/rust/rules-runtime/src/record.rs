@@ -155,12 +155,12 @@ pub(crate) fn serve(
     declarations: &Declarations,
 ) -> Result<Types, Refusal> {
     let handler = Handler::new(core, declarations);
-    let context = Context {
-        caller: Caller::new("runtime-publish", Vec::<String>::new()),
-        now: 0,
-        request: String::new(),
-        id: 0,
-    };
+    let context = Context::new(
+        Caller::new("runtime-publish", Vec::<String>::new()),
+        0,
+        String::new(),
+        0,
+    );
     let mut types = BTreeMap::new();
     for (type_name, table) in &record.layout.types {
         let document = type_document(&record.documents, type_name).ok_or_else(|| {

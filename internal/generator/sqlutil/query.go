@@ -69,10 +69,11 @@ type QueryScan struct {
 	// ManyRows says why the statement may return more than one row, as
 	// far as its text tells (queryManyRows, D95), or is empty.
 	ManyRows string
-	// Audience are the :audience(alias) marks, in order, and TableRefs
-	// the tables and views the statement reads, each by the alias it is
-	// read through (#735).
+	// Audience are the :audience(alias) marks, in order, Tenant are the
+	// :tenant(alias) marks, in order (#923), and TableRefs the tables and
+	// views the statement reads, each by the alias it is read through (#735).
 	Audience  []QueryAudienceUse
+	Tenant    []QueryTenantUse
 	TableRefs []QueryTableRef
 }
 
@@ -133,6 +134,21 @@ func ScanQuery(sql string) (QueryScan, error) {
 						return scan, err
 					}
 					scan.Audience = append(scan.Audience, QueryAudienceUse{Alias: alias, Start: i, End: end})
+					words = append(words, queryWord{upper: ":", depth: depth})
+					i = end
+					continue
+				}
+			}
+			if sql[i+1:j] == "tenant" {
+				alias, end, ok, err := scanTenantMark(sql, j)
+				if err != nil {
+					return scan, err
+				}
+				if ok {
+					if err := statement(); err != nil {
+						return scan, err
+					}
+					scan.Tenant = append(scan.Tenant, QueryTenantUse{Alias: alias, Start: i, End: end})
 					words = append(words, queryWord{upper: ":", depth: depth})
 					i = end
 					continue
@@ -603,6 +619,13 @@ type QueryModel struct {
 	Audience []QueryAudienceMark
 	Unmarked []string
 
+	// Tenant are the query's :tenant marks (#923), in the order of their
+	// directives in Text, %T{0} the first; TenantUnmarked the references
+	// to a @tenantScoped table or a view of one that no mark holds, which
+	// verification refuses.
+	Tenant         []QueryTenantMark
+	TenantUnmarked []string
+
 	OrderBy *QueryOrderModel
 	Page    *QueryPageModel
 }
@@ -692,10 +715,13 @@ func (q *QueryModel) SQLiteStatements() []QueryStatement {
 
 func (q *QueryModel) statements(sqlite bool) []QueryStatement {
 	marks := func(text string) string {
-		if len(q.Audience) == 0 {
-			return text
+		if len(q.Audience) > 0 {
+			text = FillAudienceMarks(text, func(i int) string { return q.Audience[i].PrepareCondition() })
 		}
-		return FillAudienceMarks(text, func(i int) string { return q.Audience[i].PrepareCondition() })
+		if len(q.Tenant) > 0 {
+			text = FillTenantMarks(text, func(i int) string { return q.Tenant[i].PrepareCondition() })
+		}
+		return text
 	}
 	base := q.Text
 	if sqlite {
@@ -802,6 +828,7 @@ func QueriesOf(schema *ir.Schema, dependencies map[string]*ir.Schema) ([]QueryMo
 	if err != nil {
 		return nil, err
 	}
+	tenantReads := tenantReadsOf(schema, tables)
 	out := make([]QueryModel, 0, len(defs))
 	for _, td := range defs {
 		q, err := queryOf(schema, td, scalars, sqlTypes, enums, unions)
@@ -813,6 +840,9 @@ func QueriesOf(schema *ir.Schema, dependencies map[string]*ir.Schema) ([]QueryMo
 			return nil, fmt.Errorf("query %s: %w", td.Query.Name, err)
 		}
 		if q.Audience, q.Unmarked, err = audienceMarksOf(scan, audience); err != nil {
+			return nil, fmt.Errorf("query %s: %w", td.Query.Name, err)
+		}
+		if q.Tenant, q.TenantUnmarked, err = tenantMarksOf(scan, tenantReads); err != nil {
 			return nil, fmt.Errorf("query %s: %w", td.Query.Name, err)
 		}
 		named := map[string]bool{}
@@ -950,20 +980,39 @@ func queryOf(schema *ir.Schema, td *ir.TypeDef, scalars map[string]ScalarClass, 
 	positions := map[string]int{}
 	var b, sb strings.Builder
 	at := 0
-	marks := 0
+	audienceMarks := 0
+	tenantMarks := 0
 	// writeMarks writes the text up to before and the directive of each
-	// :audience mark that comes before it (#735).
+	// :audience (#735) and :tenant (#923) mark that comes before it, in
+	// source order.
 	writeMarks := func(before int) {
-		for marks < len(scan.Audience) && scan.Audience[marks].Start < before {
-			use := scan.Audience[marks]
+		for {
+			hasAudience := audienceMarks < len(scan.Audience) && scan.Audience[audienceMarks].Start < before
+			hasTenant := tenantMarks < len(scan.Tenant) && scan.Tenant[tenantMarks].Start < before
+			if !hasAudience && !hasTenant {
+				return
+			}
+			if hasAudience && (!hasTenant || scan.Audience[audienceMarks].Start < scan.Tenant[tenantMarks].Start) {
+				use := scan.Audience[audienceMarks]
+				chunk := strings.ReplaceAll(def.SQL[at:use.Start], "%", "%%")
+				b.WriteString(chunk)
+				sb.WriteString(chunk)
+				dir := QueryAudienceMark{}.directive(audienceMarks)
+				b.WriteString(dir)
+				sb.WriteString(dir)
+				at = use.End
+				audienceMarks++
+				continue
+			}
+			use := scan.Tenant[tenantMarks]
 			chunk := strings.ReplaceAll(def.SQL[at:use.Start], "%", "%%")
 			b.WriteString(chunk)
 			sb.WriteString(chunk)
-			dir := QueryAudienceMark{}.directive(marks)
+			dir := QueryTenantMark{}.Directive(tenantMarks)
 			b.WriteString(dir)
 			sb.WriteString(dir)
 			at = use.End
-			marks++
+			tenantMarks++
 		}
 	}
 	for _, use := range scan.Params {

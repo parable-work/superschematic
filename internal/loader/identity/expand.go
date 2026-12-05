@@ -145,6 +145,9 @@ func Expand(schema *ir.Schema) []string {
 	if user == nil {
 		return nil
 	}
+	if schema.HasTenancy() && !user.TenantScoped {
+		user.TenantGlobal = true
+	}
 	m := &model{schema: schema, user: user}
 	m.addSession()
 	m.addCredential()
@@ -385,9 +388,14 @@ func (m *model) addOAuth() {
 
 // addRoleGrant adds UserRoleGrant: one row per role a user holds, with
 // the @enqueueOnChange declarations the role table makes of its grants
-// (#625), a role grant's event.
+// (#625), a role grant's event. When tenancy is enabled (#923), grants are
+// tenant-scoped so a global user holds roles per tenant.
 func (m *model) addRoleGrant(role *ir.TypeDef) {
-	m.addType(RoleGrantType(m.user, role))
+	td := RoleGrantType(m.user, role)
+	if m.schema.TenantMembersTable() != nil || m.schema.TenantTable() != nil {
+		td.TenantScoped = true
+	}
+	m.addType(td)
 }
 
 // addRoleProposal adds UserRoleProposal (#625): pending and decided proposals
@@ -403,7 +411,7 @@ func (m *model) addRoleProposal(role *ir.TypeDef) {
 		Required: false,
 		Relation: &ir.RelationDef{Type: m.user.Name, OnDelete: setNull},
 	}
-	m.addType(&ir.TypeDef{
+	td := &ir.TypeDef{
 		Name:    ir.IdentityRoleProposalTable,
 		Comment: "A proposed role edit or role grant awaiting or holding a reviewer's decision.",
 		Fields: []*ir.FieldDef{
@@ -424,7 +432,11 @@ func (m *model) addRoleProposal(role *ir.TypeDef) {
 			dateTime(ir.IdentityRoleProposalDecidedAtField, false, "When a reviewer approved or denied the proposal."),
 		},
 		Indexes: []ir.IndexDef{roleProposalStatusIndex()},
-	})
+	}
+	if m.schema.TenantMembersTable() != nil || m.schema.TenantTable() != nil {
+		td.TenantScoped = true
+	}
+	m.addType(td)
 }
 
 // RoleGrantType is the UserRoleGrant table of the user table user and the
@@ -457,11 +469,15 @@ func RoleGrantType(user, role *ir.TypeDef) *ir.TypeDef {
 }
 
 // addType adds td as a DB table owned by the User table's file, and marks
-// it and its fields as the expansion's.
+// it and its fields as the expansion's. When tenancy is enabled (#923),
+// non-scoped identity tables stay global (TenantGlobal = true).
 func (m *model) addType(td *ir.TypeDef) {
 	td.Owner = m.user.Owner
 	td.Role = ir.RoleDBTable
 	td.Origin = ir.OriginIdentity
+	if m.schema.HasTenancy() && !td.TenantScoped {
+		td.TenantGlobal = true
+	}
 	for _, fd := range td.Fields {
 		fd.Origin = ir.OriginIdentity
 	}

@@ -51,6 +51,7 @@ use crate::error::{chain, ApiError};
 use crate::queue::sqlite::{column_value, member_value, utc_timestamp};
 use crate::queue::QueueField;
 use crate::search::{fts_trigram_query, search_text_fts_table, unescape_like_pattern};
+use crate::tenancy::TenantContext;
 use crate::uuid62::{parse_uuid, uuid_to_base62};
 
 /// What runs a table's behaviors on a SQLite connection (D103): the
@@ -140,11 +141,19 @@ impl<'a> Repositories<'a> {
     }
 
     /// The repositories acting as the database's system actor (D87),
-    /// which reads every row (D156).
+    /// which reads every row (D156) and enables `system_bypass` (#923).
     #[must_use]
     pub fn as_system(mut self) -> Self {
         self.session.user = Some(self.definition.system_actor_id().to_owned());
         self.session.access = None;
+        self.session.system_bypass = true;
+        self
+    }
+
+    /// Scopes the repositories to `tenant` for `@tenantScoped` tables (#923).
+    #[must_use]
+    pub fn with_tenant(mut self, tenant: TenantContext) -> Self {
+        self.session.tenant = Some(tenant);
         self
     }
 
@@ -291,6 +300,7 @@ pub struct Tables {
     definition: fn() -> Result<&'static Definition, Error>,
     keys: Option<Arc<dyn FieldKeys>>,
     rules: Option<Arc<dyn Rules>>,
+    tenant: Option<TenantContext>,
 }
 
 impl Tables {
@@ -305,7 +315,16 @@ impl Tables {
             definition,
             keys: None,
             rules: None,
+            tenant: None,
         }
+    }
+
+    /// Returns a clone of these tables scoped to `tenant` (#923).
+    #[must_use]
+    pub fn in_tenant(&self, tenant: TenantContext) -> Self {
+        let mut cloned = self.clone();
+        cloned.tenant = Some(tenant);
+        cloned
     }
 
     /// The tables with the keys of the database's `Encrypted<T>` fields.
@@ -344,6 +363,18 @@ impl Tables {
         (self.definition)()
     }
 
+    /// Runs `operation` for `principal` scoped to `tenant` (#923).
+    pub async fn serve_in_tenant(
+        &self,
+        operation: &'static TableOperation,
+        principal: Option<Principal>,
+        tenant: TenantContext,
+        mut request: TableRequest,
+    ) -> Result<TableOutcome, ApiError> {
+        request.tenant = Some(tenant);
+        self.serve(operation, principal, request).await
+    }
+
     /// Runs `operation` for `principal` in one transaction of the file: a
     /// write's on the writing connection, which commits when the operation
     /// answers and rolls back when it refuses, and a read's on a reading
@@ -357,6 +388,7 @@ impl Tables {
         request: TableRequest,
     ) -> Result<TableOutcome, ApiError> {
         let tables = self.clone();
+        let active_tenant = request.tenant.clone().or_else(|| self.tenant.clone());
         let work = move |connection: &Connection| {
             // The route's caller acts, and runs a behavior's command with
             // the permissions it holds, as the TypeScript server's table
@@ -369,6 +401,9 @@ impl Tables {
                     request.service_caller.as_ref(),
                 ))
                 .with_access(AccessCaller::of(principal.as_ref()));
+            if let Some(tenant) = active_tenant {
+                repositories = repositories.with_tenant(tenant);
+            }
             if let Some(keys) = tables.keys.as_deref() {
                 repositories = repositories.with_keys(keys);
             }

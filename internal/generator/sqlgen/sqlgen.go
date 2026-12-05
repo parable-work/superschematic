@@ -46,17 +46,43 @@ var opclassExtensions = map[string]string{
 	"gist_trgm_ops": "pg_trgm",
 }
 
+// RLSPolicy describes PostgreSQL Row-Level Security configuration for a
+// tenant-scoped table (#923).
+type RLSPolicy struct {
+	TableName       string
+	QuotedTableName string
+	PolicyName      string
+	UsingExpr       string
+	WithCheckExpr   string
+}
+
+const (
+	tenantIDQuoted     = `"tenant_id"`
+	tenantRLSIsolation = `current_setting('app.tenant_bypass', true) = 'on' OR "tenant_id" = NULLIF(current_setting('app.tenant_id', true), '')::uuid`
+)
+
+func buildTenantRLS(tableName string) *RLSPolicy {
+	return &RLSPolicy{
+		TableName:       tableName,
+		QuotedTableName: pgQuote(tableName),
+		PolicyName:      serverConstraintName(tableName + "_tenant_isolation"),
+		UsingExpr:       tenantRLSIsolation,
+		WithCheckExpr:   tenantRLSIsolation,
+	}
+}
+
 // Table represents a database table.
 type Table struct {
-	Name         string
-	QuotedName   string
-	OriginalName string
-	Doc          string
-	Columns      []Column
-	PrimaryKey   string
-	Unique       [][]string
-	ForeignKeys  []ForeignKey
-	Indexes      []Index
+	Name              string
+	QuotedName        string
+	OriginalName      string
+	Doc               string
+	Columns           []Column
+	PrimaryKey        string
+	PrimaryKeyColumns []string
+	Unique            [][]string
+	ForeignKeys       []ForeignKey
+	Indexes           []Index
 
 	// Checks are the CHECK constraints the fields' enums and Validate rules
 	// give their columns, in column order (D83).
@@ -65,6 +91,13 @@ type Table struct {
 	// SearchFields lists column names marked @searchField; they feed the
 	// generated search_text column and its trigram index.
 	SearchFields []string
+
+	// TenantScoped reports whether the table carries a tenant_id column and
+	// row-level tenant isolation (#923). TenantTable is the SQL table name of
+	// the schema's @tenant table, and RLS holds the Postgres RLS policy.
+	TenantScoped bool
+	TenantTable  string
+	RLS          *RLSPolicy
 }
 
 // Index represents a database index.
@@ -96,6 +129,9 @@ type Index struct {
 	// efConstruction and lists, D84), "m = 16, ef_construction = 64", or
 	// empty for the method's defaults.
 	With string
+	// LeadTenant is set on a tenant-scoped unique expression index so
+	// Elements emits ("tenant_id", (<expression>)) (#923).
+	LeadTenant bool
 }
 
 // Elements is the index's element list as CREATE INDEX writes it inside its
@@ -104,7 +140,14 @@ type Index struct {
 func (idx Index) Elements() string {
 	elements := idx.Columns
 	if idx.Expression != "" {
-		elements = []string{"(" + idx.Expression + ")"}
+		expr := "(" + idx.Expression + ")"
+		if idx.Opclass != "" {
+			expr += " " + idx.Opclass
+		}
+		if idx.LeadTenant {
+			return tenantIDQuoted + ", " + expr
+		}
+		return expr
 	}
 	out := make([]string, len(elements))
 	for i, element := range elements {
@@ -157,9 +200,65 @@ type ForeignKey struct {
 	QuotedRefTable  string
 	RefColumn       string
 	QuotedRefColumn string
+	// Columns, QuotedColumns, RefColumns, and QuotedRefColumns hold the full
+	// column lists for multi-column foreign keys (such as composite
+	// same-tenant foreign keys). Empty falls back to the single-column fields.
+	Columns          []string
+	QuotedColumns    []string
+	RefColumns       []string
+	QuotedRefColumns []string
 	// OnDelete is the FK ON DELETE action. Empty is treated as CASCADE by the
 	// template (the historical default).
 	OnDelete string
+	// SetNullColumns and QuotedSetNullColumns name the nullable column subset
+	// for PostgreSQL 15+ ON DELETE SET NULL ("<col>") on composite FKs (#923).
+	SetNullColumns       []string
+	QuotedSetNullColumns []string
+}
+
+// AllColumns returns the unquoted referencing column names.
+func (fk ForeignKey) AllColumns() []string {
+	if len(fk.Columns) > 0 {
+		return fk.Columns
+	}
+	return []string{fk.Column}
+}
+
+// AllQuotedColumns returns the quoted referencing column names.
+func (fk ForeignKey) AllQuotedColumns() []string {
+	if len(fk.QuotedColumns) > 0 {
+		return fk.QuotedColumns
+	}
+	return []string{fk.QuotedColumn}
+}
+
+// AllRefColumns returns the unquoted referenced column names.
+func (fk ForeignKey) AllRefColumns() []string {
+	if len(fk.RefColumns) > 0 {
+		return fk.RefColumns
+	}
+	return []string{fk.RefColumn}
+}
+
+// AllQuotedRefColumns returns the quoted referenced column names.
+func (fk ForeignKey) AllQuotedRefColumns() []string {
+	if len(fk.QuotedRefColumns) > 0 {
+		return fk.QuotedRefColumns
+	}
+	return []string{fk.QuotedRefColumn}
+}
+
+// OnDeleteClause renders the ON DELETE action (without the "ON DELETE "
+// prefix), including the column list for composite SET NULL constraints.
+func (fk ForeignKey) OnDeleteClause() string {
+	action := fk.OnDelete
+	if action == "" {
+		action = "CASCADE"
+	}
+	if action == "SET NULL" && len(fk.QuotedSetNullColumns) > 0 {
+		return "SET NULL (" + strings.Join(fk.QuotedSetNullColumns, ", ") + ")"
+	}
+	return action
 }
 
 // JoinTable represents a many-to-many join table.
@@ -185,10 +284,23 @@ type JoinTable struct {
 	// OriginalField is the schema field that declared the relationship.
 	OriginalField string
 
-	// QuotedLeftRef and QuotedRightRef are the key columns of the two
-	// tables the foreign keys reference.
+	// LeftRef, RightRef, QuotedLeftRef, and QuotedRightRef are the key columns
+	// of the two tables the foreign keys reference.
+	LeftRef        string
+	RightRef       string
 	QuotedLeftRef  string
 	QuotedRightRef string
+
+	// Multi-tenancy metadata when either joined table is @tenantScoped (#923).
+	TenantScoped         bool
+	LeftTenantScoped     bool
+	RightTenantScoped    bool
+	TenantTable          string
+	QuotedTenantTable    string
+	TenantRef            string
+	QuotedTenantRef      string
+	TenantConstraintName string
+	RLS                  *RLSPolicy
 }
 
 // HistoryTable represents the generated append-only history table and capture
@@ -235,6 +347,10 @@ type HistoryTable struct {
 	// nothing is excluded.
 	ExcludedColumns []string
 	ExcludeArray    string
+
+	// TenantScoped and RLS carry multi-tenancy metadata from the source table (#923).
+	TenantScoped bool
+	RLS          *RLSPolicy
 }
 
 // OptimisticTable is the version bump an @optimistic table gets: the
@@ -322,6 +438,31 @@ type DDLOutput struct {
 	// SeedRows are the rows each table's @seedRows declares, in table
 	// order, then declaration order (seed_rows.go, #625).
 	SeedRows []SeedRow
+}
+
+// RLSPolicies returns all non-nil RLS policies across entity/queue tables,
+// join tables, and history tables, in deterministic DDL order.
+func (d *DDLOutput) RLSPolicies() []*RLSPolicy {
+	if d == nil {
+		return nil
+	}
+	var out []*RLSPolicy
+	for i := range d.Tables {
+		if d.Tables[i].RLS != nil {
+			out = append(out, d.Tables[i].RLS)
+		}
+	}
+	for i := range d.JoinTables {
+		if d.JoinTables[i].RLS != nil {
+			out = append(out, d.JoinTables[i].RLS)
+		}
+	}
+	for i := range d.HistoryTables {
+		if d.HistoryTables[i].RLS != nil {
+			out = append(out, d.HistoryTables[i].RLS)
+		}
+	}
+	return out
 }
 
 // Options configures DDL generation.
@@ -478,6 +619,39 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 		}
 	}
 
+	// Ensure all tables have a primary key before tenant scoping and FK naming.
+	for i := range tables {
+		table := &tables[i]
+		if table.PrimaryKey != "" {
+			continue
+		}
+		idColumn := Column{
+			Name:          "id",
+			QuotedName:    sqlutil.QuoteIdentifier("id"),
+			Type:          "UUID",
+			Nullable:      false,
+			IsPrimaryKey:  true,
+			AutoGenerated: true,
+			DefaultValue:  "gen_random_uuid()",
+		}
+		table.Columns = append([]Column{idColumn}, table.Columns...)
+		table.PrimaryKey = idColumn.QuotedName
+	}
+
+	// Apply row-level multi-tenancy DDL transformations (#923) to every
+	// @tenantScoped entity table when a @tenant table is present.
+	if tenantTable := schema.TenantTable(); tenantTable != nil {
+		byTableName := make(map[string]*ir.TypeDef, len(tableTypes))
+		for _, td := range tableTypes {
+			byTableName[sqlutil.TableName(td)] = td
+		}
+		for i, typeDef := range tableTypes {
+			if typeDef.TenantScoped {
+				applyTenantScoping(&tables[i], typeDef, tenantTable, byTableName)
+			}
+		}
+	}
+
 	// Collect join tables for @manyToMany relationships.
 	var joinTables []JoinTable
 	for _, typeDef := range tableTypes {
@@ -511,25 +685,14 @@ func Generate(schema *ir.Schema, opts Options) (*DDLOutput, error) {
 				"join table %s: both foreign keys generate the constraint name %q; shorten one of the joined table names",
 				jt.Name, jt.LeftConstraintName)
 		}
-	}
-
-	// Ensure all tables have a primary key.
-	for i := range tables {
-		table := &tables[i]
-		if table.PrimaryKey != "" {
-			continue
+		if jt.TenantScoped {
+			jt.TenantConstraintName = serverConstraintName("fk_" + jt.Name + "_" + ir.TenantIDColumn)
+			if jt.TenantConstraintName == jt.LeftConstraintName || jt.TenantConstraintName == jt.RightConstraintName {
+				return nil, fmt.Errorf(
+					"join table %s: tenant foreign key generates colliding constraint name %q; shorten one of the joined table names",
+					jt.Name, jt.TenantConstraintName)
+			}
 		}
-		idColumn := Column{
-			Name:          "id",
-			QuotedName:    sqlutil.QuoteIdentifier("id"),
-			Type:          "UUID",
-			Nullable:      false,
-			IsPrimaryKey:  true,
-			AutoGenerated: true,
-			DefaultValue:  "gen_random_uuid()",
-		}
-		table.Columns = append([]Column{idColumn}, table.Columns...)
-		table.PrimaryKey = idColumn.QuotedName
 	}
 
 	historyActorSetting := opts.HistoryActorSetting
@@ -1116,6 +1279,10 @@ func buildHistoryTable(table Table, typeDef *ir.TypeDef, actorSetting string) (H
 		history.ActorColumnType = actor.Type
 		history.ActorSetting = actorSetting
 	}
+	if table.TenantScoped {
+		history.TenantScoped = true
+		history.RLS = buildTenantRLS(historyName)
+	}
 	if cfg != nil {
 		history.PartitionBy = cfg.PartitionBy
 		for i, pin := range cfg.PruneKeepReferencedBy {
@@ -1205,31 +1372,158 @@ func buildForeignKey(typeDef *ir.TypeDef, field *ir.FieldDef, schema *ir.Schema,
 	return column, fk, nil
 }
 
+// applyTenantScoping adds tenant_id, composite same-tenant FKs, tenant-scoped
+// uniques/indexes, composite PK (for shared behavior tables), and Postgres RLS
+// metadata to a @tenantScoped entity table (#923).
+func applyTenantScoping(table *Table, typeDef *ir.TypeDef, tenantTable *ir.TypeDef, byTableName map[string]*ir.TypeDef) {
+	tenantTableName := sqlutil.TableName(tenantTable)
+	tenantPK := sqlutil.KeyColumnOf(tenantTable)
+
+	table.TenantScoped = true
+	table.TenantTable = tenantTableName
+
+	if columnNamed(*table, ir.TenantIDColumn) == nil {
+		table.Columns = append([]Column{{
+			Name:       ir.TenantIDColumn,
+			QuotedName: tenantIDQuoted,
+			Type:       "UUID",
+			Nullable:   false,
+		}}, table.Columns...)
+	}
+
+	pkIdx := -1
+	for i := range table.Columns {
+		if table.Columns[i].IsPrimaryKey {
+			pkIdx = i
+			break
+		}
+	}
+
+	// Prepend tenant_id to every existing table-level UNIQUE constraint.
+	for i, u := range table.Unique {
+		if len(u) == 0 || sqlutil.Unquote(u[0]) != ir.TenantIDColumn {
+			table.Unique[i] = append([]string{tenantIDQuoted}, u...)
+		}
+	}
+
+	if pkIdx >= 0 {
+		pkCol := &table.Columns[pkIdx]
+		if typeDef.BehaviorTable != nil && typeDef.BehaviorTable.RowField == "" {
+			// Shared behavior table (e.g. Numbering counts): composite PK so
+			// each tenant has its own namespace for business keys.
+			pkCol.IsPrimaryKey = false
+			table.PrimaryKeyColumns = []string{tenantIDQuoted, pkCol.QuotedName}
+		} else {
+			// Normal entity table: keep inline PK and add UNIQUE ("tenant_id", <pk>)
+			// so composite same-tenant foreign keys can reference it.
+			target := []string{tenantIDQuoted, pkCol.QuotedName}
+			already := false
+			for _, u := range table.Unique {
+				if len(u) == 2 && u[0] == target[0] && u[1] == target[1] {
+					already = true
+					break
+				}
+			}
+			if !already {
+				table.Unique = append([][]string{target}, table.Unique...)
+			}
+		}
+	}
+
+	// Prepend tenant_id to every unique index.
+	for i := range table.Indexes {
+		idx := &table.Indexes[i]
+		if !idx.Unique {
+			continue
+		}
+		if idx.Expression != "" {
+			idx.LeadTenant = true
+		}
+		if len(idx.Columns) == 0 || sqlutil.Unquote(idx.Columns[0]) != ir.TenantIDColumn {
+			idx.Columns = append([]string{tenantIDQuoted}, idx.Columns...)
+		}
+	}
+
+	// Upgrade to-one FKs targeting another @tenantScoped table to composite
+	// same-tenant foreign keys.
+	for i := range table.ForeignKeys {
+		fk := &table.ForeignKeys[i]
+		if refTD := byTableName[fk.RefTable]; refTD != nil && refTD.TenantScoped {
+			fk.Columns = []string{ir.TenantIDColumn, fk.Column}
+			fk.QuotedColumns = []string{tenantIDQuoted, fk.QuotedColumn}
+			fk.RefColumns = []string{ir.TenantIDColumn, fk.RefColumn}
+			fk.QuotedRefColumns = []string{tenantIDQuoted, fk.QuotedRefColumn}
+			if fk.OnDelete == "SET NULL" {
+				fk.SetNullColumns = []string{fk.Column}
+				fk.QuotedSetNullColumns = []string{pgQuote(fk.Column)}
+			}
+		}
+	}
+
+	// Add FK from tenant_id to the @tenant table.
+	tenantFK := ForeignKey{
+		Column:           ir.TenantIDColumn,
+		QuotedColumn:     tenantIDQuoted,
+		RefTable:         tenantTableName,
+		QuotedRefTable:   sqlutil.QuoteIdentifier(tenantTableName),
+		RefColumn:        tenantPK,
+		QuotedRefColumn:  sqlutil.QuoteIdentifier(tenantPK),
+		Columns:          []string{ir.TenantIDColumn},
+		QuotedColumns:    []string{tenantIDQuoted},
+		RefColumns:       []string{tenantPK},
+		QuotedRefColumns: []string{sqlutil.QuoteIdentifier(tenantPK)},
+		OnDelete:         "CASCADE",
+	}
+	table.ForeignKeys = append([]ForeignKey{tenantFK}, table.ForeignKeys...)
+
+	table.RLS = buildTenantRLS(table.Name)
+}
+
 // buildJoinTable generates a join table for a many-to-many relationship.
 func buildJoinTable(parentTypeName string, field *ir.FieldDef, targetTypeName string, schema *ir.Schema, scalarMapping map[string]string) JoinTable {
 	parentTableName := sqlutil.TableNameOf(schema, parentTypeName)
 	targetTableName := sqlutil.TableNameOf(schema, targetTypeName)
 	joinTableName := parentTableName + "_" + targetTableName
 
-	leftKey := sqlutil.KeyColumnOf(schema.Types[parentTypeName])
-	rightKey := sqlutil.KeyColumnOf(schema.Types[targetTypeName])
-	return JoinTable{
+	leftTD := schema.Types[parentTypeName]
+	rightTD := schema.Types[targetTypeName]
+	leftKey := sqlutil.KeyColumnOf(leftTD)
+	rightKey := sqlutil.KeyColumnOf(rightTD)
+	jt := JoinTable{
 		Name:              joinTableName,
 		QuotedName:        sqlutil.QuoteIdentifier(joinTableName),
 		LeftTable:         parentTableName,
 		QuotedLeftTable:   sqlutil.QuoteIdentifier(parentTableName),
+		LeftRef:           leftKey,
+		RightRef:          rightKey,
 		QuotedLeftRef:     sqlutil.QuoteIdentifier(leftKey),
 		QuotedRightRef:    sqlutil.QuoteIdentifier(rightKey),
 		LeftColumn:        parentTableName + "_id",
 		QuotedLeftColumn:  sqlutil.QuoteIdentifier(parentTableName + "_id"),
-		LeftColumnType:    keyFieldType(schema, schema.Types[parentTypeName], scalarMapping),
+		LeftColumnType:    keyFieldType(schema, leftTD, scalarMapping),
 		RightTable:        targetTableName,
 		QuotedRightTable:  sqlutil.QuoteIdentifier(targetTableName),
 		RightColumn:       targetTableName + "_id",
 		QuotedRightColumn: sqlutil.QuoteIdentifier(targetTableName + "_id"),
-		RightColumnType:   keyFieldType(schema, schema.Types[targetTypeName], scalarMapping),
+		RightColumnType:   keyFieldType(schema, rightTD, scalarMapping),
 		OriginalField:     field.Name,
 	}
+	leftScoped := leftTD != nil && leftTD.TenantScoped
+	rightScoped := rightTD != nil && rightTD.TenantScoped
+	if (leftScoped || rightScoped) && schema.TenantTable() != nil {
+		tenantTable := schema.TenantTable()
+		tenantTableName := sqlutil.TableName(tenantTable)
+		tenantKey := sqlutil.KeyColumnOf(tenantTable)
+		jt.TenantScoped = true
+		jt.LeftTenantScoped = leftScoped
+		jt.RightTenantScoped = rightScoped
+		jt.TenantTable = tenantTableName
+		jt.QuotedTenantTable = sqlutil.QuoteIdentifier(tenantTableName)
+		jt.TenantRef = tenantKey
+		jt.QuotedTenantRef = sqlutil.QuoteIdentifier(tenantKey)
+		jt.RLS = buildTenantRLS(joinTableName)
+	}
+	return jt
 }
 
 // collectExtensions determines which PostgreSQL extensions the DDL requires.

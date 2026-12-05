@@ -380,6 +380,17 @@ pub struct Statements {
     /// key sealed, and their reseal under the current one (D85).
     pub stale: String,
     pub reseal: String,
+    /// Multi-tenancy SQL fragments for `@tenantScoped` tables (#923).
+    #[serde(default)]
+    pub tenant_column: String,
+    #[serde(default)]
+    pub tenant_condition: String,
+    #[serde(default)]
+    pub tenant_and: String,
+    #[serde(default)]
+    pub tenant_set_local: String,
+    #[serde(default)]
+    pub tenant_bypass_local: String,
 }
 
 /// A table, as a types crate's `orm` module describes it.
@@ -499,6 +510,13 @@ pub struct Table {
     /// D108); none for a table that does not implement `Seats`.
     #[serde(default)]
     pub seats: Option<SeatsDefinition>,
+    /// Whether this table is scoped per tenant (`@tenantScoped`, #923).
+    #[serde(default)]
+    pub tenant_scoped: bool,
+    /// SQL column name holding the tenant id when `tenant_scoped` is true;
+    /// defaults to `"tenant_id"`.
+    #[serde(default)]
+    pub tenant_column: Option<String>,
 }
 
 /// One declared seat of a table's `Seats` behavior (D104, D108).
@@ -842,6 +860,19 @@ impl Table {
     pub fn versioned(&self) -> bool {
         self.columns.iter().any(|column| column.name == VERSION)
     }
+
+    /// The SQL column name holding the tenant id for a `@tenantScoped` table;
+    /// defaults to `"tenant_id"`.
+    pub fn tenant_column_name(&self) -> &str {
+        self.tenant_column
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                (!self.statements.tenant_column.is_empty())
+                    .then_some(self.statements.tenant_column.as_str())
+            })
+            .unwrap_or("tenant_id")
+    }
 }
 
 /// The member a row holds its version under, on an `@optimistic` table.
@@ -975,6 +1006,10 @@ pub enum Error {
     TooManyRows(String),
     /// A write that stamps the acting user, with none (D87).
     NoUser,
+    /// A read or write against a `@tenantScoped` table without a
+    /// `TenantContext` (and without `system_bypass` on non-insert operations)
+    /// (#923).
+    NoTenant(String),
     /// `find_page`'s after key holds no key, or its row no longer exists
     /// in an order by another column (D60).
     PageKey(String),
@@ -1068,6 +1103,7 @@ impl fmt::Display for Error {
         match self {
             Error::NotFound(message)
             | Error::TooManyRows(message)
+            | Error::NoTenant(message)
             | Error::PageKey(message)
             | Error::VersionConflict(message)
             | Error::ListLimit(message)
@@ -2035,6 +2071,13 @@ pub struct Session<'a> {
     /// with no principal. `None` reads every row, as a job and the system
     /// do.
     pub access: Option<AccessCaller>,
+    /// The active tenant for `@tenantScoped` tables (#923).
+    pub tenant: Option<crate::tenancy::TenantContext>,
+    /// Opt-in bypass for platform system operations (`as_system`) on Postgres
+    /// (`app.tenant_bypass = 'on'`) and non-insert ORM reads/updates/deletes
+    /// without a tenant (#923). Inserts and upserts on `@tenantScoped` tables
+    /// still always require `tenant`.
+    pub system_bypass: bool,
 }
 
 /// The caller of an operation as the reads hold it (D156): its subject,
@@ -2166,11 +2209,27 @@ impl fmt::Debug for Session<'_> {
             .field("keys", &self.keys.is_some())
             .field("caller", &self.caller)
             .field("access", &self.access)
+            .field("tenant", &self.tenant)
+            .field("system_bypass", &self.system_bypass)
             .finish()
     }
 }
 
 impl Session<'_> {
+    /// Attaches `tenant` to this session for `@tenantScoped` queries and
+    /// Postgres `SET LOCAL app.tenant_id` (#923).
+    pub fn with_tenant(mut self, tenant: crate::tenancy::TenantContext) -> Self {
+        self.tenant = Some(tenant);
+        self
+    }
+
+    /// Marks this session as a platform system-bypass session
+    /// (`app.tenant_bypass = 'on'`) for cross-tenant non-insert operations.
+    pub fn with_system_bypass(mut self, bypass: bool) -> Self {
+        self.system_bypass = bypass;
+        self
+    }
+
     fn traced(&self, sql: &str) {
         if let Some(trace) = self.trace {
             trace(sql);

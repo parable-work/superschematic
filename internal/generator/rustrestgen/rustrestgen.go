@@ -161,6 +161,14 @@ type EndpointInfo struct {
 	// Subscribable is the operation's @subscribable configuration (#696), nil
 	// when undeclared.
 	Subscribable *ir.SubscribableConfig
+
+	// PublicRoute marks an operation declared @publicRoute (or belonging to a
+	// @publicRoute operation set) (#923).
+	PublicRoute bool
+
+	// PublicAllowTenantGlobalDB marks a @publicRoute operation opting into
+	// read/write access to @tenantGlobal tables via PublicDeps.global_db (#923).
+	PublicAllowTenantGlobalDB bool
 }
 
 // PageInfo is a paged operation's @paginated (D60) as the crate renders it.
@@ -772,6 +780,14 @@ type APIOutput struct {
 	// databases are the DB schemas the API reads, by name, which SetDeps
 	// reads the wiring of its database from (wiringOf).
 	databases map[string]*ir.Schema
+
+	// Multi-tenancy metadata from schema.Tenancy and dependent DBs (#923).
+	HasTenancy              bool
+	TenancyMode             string
+	FailClosedOnUnknownHost bool
+	TenancyIssuerClaim      string
+	TenantGlobalTables      []string
+	PublicGlobalDBAllowed   bool
 }
 
 // HasIdempotent reports whether a route the router mounts is @idempotent
@@ -1198,6 +1214,7 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 		}
 	}
 	output.heldDatabases = held
+	applyTenancy(schema, opts.AuthDB, databases, output)
 	for _, database := range databases {
 		for _, td := range database.Types {
 			output.ReadsAcrossTables = output.ReadsAcrossTables || len(td.CalendarSources) > 0 || td.Searchable != nil
@@ -1249,6 +1266,10 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 			return nil, fmt.Errorf("rustrestgen: operation %s.%s is encrypted (an Encrypted operation set, @encrypted, or an EncryptedField<T> result or argument); the Rust router has no decryption step, declare it @manualRouteRegistration and add its route in the service, which decrypts the payload", endpoint.Namespace, endpoint.Name)
 		}
 		info := endpointInfo(endpoint, output.HasServiceCallers)
+		applyEndpointTenancy(schema, endpoint, &info)
+		if info.PublicRoute && info.PublicAllowTenantGlobalDB {
+			output.PublicGlobalDBAllowed = true
+		}
 		if info.WebhookProvider != "" {
 			webhookProviders[info.WebhookProvider] = struct{}{}
 		}
@@ -1319,6 +1340,7 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 	// operation has no Args struct.
 	for _, endpoint := range identityOps {
 		info := endpointInfo(endpoint, output.HasServiceCallers)
+		applyEndpointTenancy(schema, endpoint, &info)
 		output.HasAuth = output.HasAuth || info.RequiresAuth
 		output.HasControls = output.HasControls || info.HasControls()
 		output.IdentityEndpoints = append(output.IdentityEndpoints, info)
@@ -1415,6 +1437,19 @@ func endpointInfo(endpoint apigen.EndpointInfo, serviceStep bool) EndpointInfo {
 		IdentityOperation:  endpoint.IdentityOperation,
 		Autonomy:           autonomy,
 		Subscribable:       endpoint.Subscribable,
+	}
+}
+
+// applyEndpointTenancy annotates info with @publicRoute metadata from the
+// operation and its owning OperationSet (#923).
+func applyEndpointTenancy(schema *ir.Schema, endpoint apigen.EndpointInfo, info *EndpointInfo) {
+	if endpoint.Operation != nil {
+		info.PublicRoute = endpoint.Operation.Public
+		info.PublicAllowTenantGlobalDB = endpoint.Operation.PublicAllowTenantGlobalDB
+	}
+	if opSet := operationSetOf(schema, endpoint.Operation); opSet != nil {
+		info.PublicRoute = info.PublicRoute || opSet.Public
+		info.PublicAllowTenantGlobalDB = info.PublicAllowTenantGlobalDB || opSet.PublicAllowTenantGlobalDB
 	}
 }
 

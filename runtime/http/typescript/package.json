@@ -97,6 +97,10 @@
     "./workers-telemetry": {
       "types": "./dist/workers-telemetry.d.ts",
       "import": "./dist/workers-telemetry.js"
+    },
+    "./tenancy": {
+      "types": "./dist/tenancy.d.ts",
+      "import": "./dist/tenancy.js"
     }
   },
   "files": [

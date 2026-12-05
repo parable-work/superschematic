@@ -258,27 +258,32 @@ how many were replayed and the ones refused. A Rust host calls
 
 ## Routes
 
-The routes are the engine's, under one namespace, `default`. A path that
-names another namespace is `404`.
+The routes are the engine's, under `/namespaces/{namespace}`. Any valid
+`{namespace}` (1 to 128 ASCII letters, digits, `-`, `_`, or `.`, excluding `.`
+and `..`; `default` when unspecified) is routed and isolated: schemas, rows,
+sub-tables, shared tables, deadlines, change queues, event streams, signals,
+access policies and MCP endpoints are kept strictly separate per namespace, so
+a server can map each tenant to its own namespace. An invalid namespace is
+refused with `400 bad_request`.
 
 | Method | Path | What it does |
 |--------|------|--------------|
-| `GET` | `/namespaces/default/schemas` | The live types the caller may read. |
-| `POST` | `/namespaces/default/schemas` | Defines a type from a schema document. |
-| `GET` | `/namespaces/default/schemas/{type}` | The live version's document. |
-| `GET` | `/namespaces/default/schemas/{type}/describe` | The live version as development mode runs it. |
-| `POST` | `/namespaces/default/schemas/{type}/publish` | Publishes the draft. `?discard=true` deletes the rows it fails. |
-| `GET` | `/namespaces/default/schemas/{type}/instances` | A page of rows. |
-| `POST` | `/namespaces/default/schemas/{type}/instances` | A create: `{ "id"?, "data", "behaviors"? }`, `behaviors` being each use's create parameters. |
-| `GET` | `/namespaces/default/schemas/{type}/instances/{id}` | A row. |
-| `PATCH` | `/namespaces/default/schemas/{type}/instances/{id}` | An update, as `application/merge-patch+json`. |
-| `DELETE` | `/namespaces/default/schemas/{type}/instances/{id}` | A delete. |
-| `POST` | `/namespaces/default/schemas/{type}/instances/{id}/operations/{operation}` | A behavior's operation of a row. |
-| `POST` | `/namespaces/default/schemas/{type}/operations/{operation}` | A behavior's operation of the table. |
-| `POST` | `/namespaces/default/schemas/{type}/instances/{id}/signals/{behavior}/{name}` | A caller's signal about a row, its data the body. `204`. |
-| `POST` | `/namespaces/default/behaviors/{behavior}/operations/{operation}` | A behavior's operation of the namespace as a whole. |
-| `GET` | `/namespaces/default/events` | The event queue, with signals beside it on `signals=1`. |
-| `POST` | `/namespaces/default/mcp` | The MCP endpoint. |
+| `GET` | `/namespaces/{namespace}/schemas` | The live types the caller may read in `{namespace}`. |
+| `POST` | `/namespaces/{namespace}/schemas` | Defines a type from a schema document in `{namespace}`. |
+| `GET` | `/namespaces/{namespace}/schemas/{type}` | The live version's document. |
+| `GET` | `/namespaces/{namespace}/schemas/{type}/describe` | The live version as development mode runs it. |
+| `POST` | `/namespaces/{namespace}/schemas/{type}/publish` | Publishes the draft. `?discard=true` deletes the rows it fails. |
+| `GET` | `/namespaces/{namespace}/schemas/{type}/instances` | A page of rows. |
+| `POST` | `/namespaces/{namespace}/schemas/{type}/instances` | A create: `{ "id"?, "data", "behaviors"? }`, `behaviors` being each use's create parameters. |
+| `GET` | `/namespaces/{namespace}/schemas/{type}/instances/{id}` | A row. |
+| `PATCH` | `/namespaces/{namespace}/schemas/{type}/instances/{id}` | An update, as `application/merge-patch+json`. |
+| `DELETE` | `/namespaces/{namespace}/schemas/{type}/instances/{id}` | A delete. |
+| `POST` | `/namespaces/{namespace}/schemas/{type}/instances/{id}/operations/{operation}` | A behavior's operation of a row. |
+| `POST` | `/namespaces/{namespace}/schemas/{type}/operations/{operation}` | A behavior's operation of the table. |
+| `POST` | `/namespaces/{namespace}/schemas/{type}/instances/{id}/signals/{behavior}/{name}` | A caller's signal about a row, its data the body. `204`. |
+| `POST` | `/namespaces/{namespace}/behaviors/{behavior}/operations/{operation}` | A behavior's operation of the namespace as a whole. |
+| `GET` | `/namespaces/{namespace}/events` | The namespace's event queue, with signals beside it on `signals=1`. |
+| `POST` | `/namespaces/{namespace}/mcp` | The namespace's MCP endpoint. |
 
 A success is the envelope `{ "data", "meta": { "requestId" } }`. A row
 carries its version as its `ETag`, and a create answers `201` with the
@@ -331,24 +336,28 @@ Bun.serve({ fetch: request => dev.http(request) });
 setInterval(() => dev.runDue(), 1000);
 ```
 
-- `dev.request(caller, request)` runs one request. A request is the
+- `dev.request(caller, request, namespace?)` runs one request in `namespace`
+  (`'default'` when omitted). A request is the
   handler's, with the type as `type` and a use as `use`: `{ kind: 'list',
   type: 'Order', filter, sort, limit }`. Its answer is typed by its kind.
   A refusal rejects with a `RefusalError`, whose `refusal` carries the
   code, the status, the class, the message and the details.
 - `dev.http(request)` serves the routes above over the Fetch API's
-  `Request` and `Response`. The event stream is a stream of server-sent
+  `Request` and `Response`, routing any valid `/namespaces/{namespace}` path.
+  The event stream is a stream of server-sent
   events. `prefix` mounts the routes under a path.
 - `authenticate` reads a request's caller. `devCallers()` reads the
   `X-Superschematic-Subject` and `X-Superschematic-Permissions` headers,
   with an optional caller for a request that names none. Without a caller
   a request is `401`.
 - The change queue runs after each request. Deadlines fall due on the
-  clock, so call `dev.runDue()` on a timer, or pass `drain: 'whenAsked'`
+  clock, so call `dev.runDue()` (across all namespaces, or `dev.runDue(namespace)`
+  for one) on a timer, or pass `drain: 'whenAsked'`
   and call it yourself.
 - `policy` takes the access policy above, in the same JSON.
-- `dev.tools(caller)` and `dev.callTool(caller, name, args)` are the MCP
-  tools. The MCP endpoint needs a transport: pass `mcp` with a `serve`
+- `dev.tools(caller, namespace?)` and `dev.callTool(caller, name, args, namespace?)`
+  are the MCP tools for `namespace` (`'default'` when omitted). The MCP endpoint
+  needs a transport: pass `mcp` with a `serve`
   that answers a request over the caller's tools, such as `serveMcp` of
   `@superschematic/http-runtime/mcp`. Without one, the endpoint is `404`.
 
@@ -406,10 +415,10 @@ question's.
 
 The policy is asked before anything is read, so a type that does not
 exist is refused to a caller who may not read it. A refusal is
-`403 forbidden`, in the engine's words: `bob may not write Order in
-namespace default`. The behaviors' own permissions still apply after the
-policy allows a request. Their reads of other types are not asked of the
-policy, as a compiled server's are not.
+`403 forbidden`, naming the active namespace: `bob may not write Order in
+namespace tenant-a` (or `namespace default` on the default namespace). The
+behaviors' own permissions still apply after the policy allows a request.
+Cross-type behavior reads also check the policy against the active namespace.
 
 With `Dev`, pass it with `with_policy`. With the server, pass `--policy`.
 
@@ -427,11 +436,12 @@ mark a row read.
 
 ## The event stream
 
-The events behaviors emit, such as Schedules' `run`, are kept in order.
-`GET /namespaces/default/events` reads them as a page,
+The events behaviors emit, such as Schedules' `run`, are kept in order per
+namespace. `GET /namespaces/{namespace}/events` (for example
+`/namespaces/default/events`) reads that namespace's events as a page,
 `{ "events", "next", "more" }`. It takes `after` (a cursor, or `head`),
 `schema`, `instanceId`, `behavior`, `kind` and `limit`. A read of every
-type keeps only the types the caller may read.
+type keeps only the types the caller may read, and never crosses namespaces.
 
 With `Accept: text/event-stream` it is a stream of server-sent events.
 Each event is one message: `id:` is its cursor and `data:` the event. Once
@@ -442,9 +452,10 @@ reconnects sends `Last-Event-ID` and resumes after it.
 ### Signals
 
 A signal is a message about one row that the server delivers to the
-streams open on it and keeps nowhere: a Comments draft's next chunk, or a
-reader typing. A stream opened with `signals=1` sends each signal its
-filters keep, on a type its caller may read, once it has caught up:
+streams open on the same namespace and keeps nowhere: a Comments draft's next
+chunk, or a reader typing. A stream opened with `signals=1` sends each signal
+its filters keep, in that namespace and on a type its caller may read, once it
+has caught up:
 
 ```text
 event: signal
@@ -467,9 +478,10 @@ schema hears none of this one's.
 
 ## MCP
 
-`POST /namespaces/default/mcp` is an MCP endpoint over the streamable HTTP
-transport, stateless, as the generated servers serve theirs. Its tools are
-made from the live types, as the engine makes its own:
+`POST /namespaces/{namespace}/mcp` (for example `/namespaces/default/mcp`) is
+an MCP endpoint over the streamable HTTP transport, stateless, scoped to
+`{namespace}`, as the generated servers serve theirs. Its tools are made from
+the live types of that namespace, as the engine makes its own:
 
 - `<type>_create`, `<type>_get`, `<type>_list`, `<type>_update` and
   `<type>_delete`, such as `order_create`;
@@ -531,9 +543,10 @@ answer lists what it discarded.
 
 ## The layout
 
-The store creates its tables when it opens, and none after:
-`dev_schema_versions`, `dev_schema_drafts`, `dev_instances` (a schema
-column, the own fields as one JSON column and the owned fields as
+The store creates its tables when it opens, and none after, each partitioned by
+`namespace` (defaulting to `'default'`):
+`dev_schema_versions`, `dev_schema_drafts`, `dev_instances` (a namespace and
+schema column, the own fields as one JSON column and the owned fields as
 another), one `dev_sub_<behavior>` per behavior that keeps sub-tables of
 a row, `dev_shared` (the rows of the tables a use keeps for the type as a
 whole, such as Numbering's counts, each with a version of its own),

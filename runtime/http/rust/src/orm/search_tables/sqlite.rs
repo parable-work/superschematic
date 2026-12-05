@@ -47,7 +47,7 @@ use serde_json::{json, Map, Value};
 
 #[cfg(feature = "server")]
 use super::shared::request_of;
-use super::shared::{quoted_of, search_sources_of, text_of};
+use super::shared::{quoted_of, search_sources_of, source_is_tenant_scoped, text_of};
 use super::{
     clean, fts_query, hex_sha256, search_plan, search_tool_request, snippet_parts, whole, Indexed,
     SearchHit, SearchIndexing, SearchOptions, SearchRequest, SearchResult, SearchableDefinition,
@@ -240,6 +240,19 @@ pub fn search_tables(
             .map(|form| param(&mut args, Value::String(form)))
             .collect();
         conditions.push(format!("si.scope IN ({})", placeholders.join(", ")));
+    }
+    if sources
+        .iter()
+        .any(|(table, d)| source_is_tenant_scoped(definition, table, d))
+    {
+        if let Some(tc) = repositories.session().tenant.as_ref() {
+            let p = param(&mut args, Value::String(tc.tenant_id().to_owned()));
+            conditions.push(format!("si.\"tenant_id\" = {p}"));
+        } else if !repositories.session().system_bypass {
+            return Err(Error::NoTenant(
+                "tenant context is required for search_tables".to_owned(),
+            ));
+        }
     }
     let sql = format!(
         "WITH hits AS (
@@ -466,8 +479,24 @@ pub fn index_search(
         ),
         None => ("NULL".to_owned(), "'followRole'".to_owned()),
     };
-    let sql = format!(
-        "INSERT INTO {index} (source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
+    let tenant_scoped = source_is_tenant_scoped(definition, &message.source_table, d);
+    let sql = if tenant_scoped {
+        format!(
+            "INSERT INTO {index} (\"tenant_id\", source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
+       SELECT s.\"tenant_id\", ?1, ?2, ?3, ?4, ?5, ?6, ?7, {audience}, {agents}, ?8, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM {table} AS s WHERE s.{key_column} = ?9
+       ON CONFLICT (\"tenant_id\", source_table, source_key) DO UPDATE SET
+         title = excluded.title, body = excluded.body, comments = excluded.comments, files = excluded.files, scope = excluded.scope,
+         audience = excluded.audience, agents = excluded.agents, indexed_at = excluded.indexed_at,
+         embedding = CASE WHEN {index}.text_hash = excluded.text_hash THEN {index}.embedding END,
+         embedding_model = CASE WHEN {index}.text_hash = excluded.text_hash THEN {index}.embedding_model END,
+         text_hash = excluded.text_hash",
+            index = d.index,
+            table = d.table,
+            key_column = d.key,
+        )
+    } else {
+        format!(
+            "INSERT INTO {index} (source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, {audience}, {agents}, ?8, strftime('%Y-%m-%dT%H:%M:%fZ', 'now') FROM {table} AS s WHERE s.{key_column} = ?9
        ON CONFLICT (source_table, source_key) DO UPDATE SET
          title = excluded.title, body = excluded.body, comments = excluded.comments, files = excluded.files, scope = excluded.scope,
@@ -475,10 +504,11 @@ pub fn index_search(
          embedding = CASE WHEN {index}.text_hash = excluded.text_hash THEN {index}.embedding END,
          embedding_model = CASE WHEN {index}.text_hash = excluded.text_hash THEN {index}.embedding_model END,
          text_hash = excluded.text_hash",
-        index = d.index,
-        table = d.table,
-        key_column = d.key,
-    );
+            index = d.index,
+            table = d.table,
+            key_column = d.key,
+        )
+    };
     let optional = |text: Option<String>| text.map_or(Value::Null, Value::String);
     execute_rows(
         connection,
@@ -639,10 +669,14 @@ async fn answer(routes: Arc<SearchRoutes>, request: Request) -> Result<Response,
         return Err(ApiError::unauthorized("Authentication required"));
     };
     let request = request_of(&parts)?;
+    let tenant = crate::tenancy::tenant_from_parts(&parts).cloned();
     let database = Arc::clone(routes.tables.database());
     let result = database
         .read_async(move |connection| -> Result<SearchResult, ApiError> {
-            let repositories = Repositories::new(connection, routes.tables.definition()?)?;
+            let mut repositories = Repositories::new(connection, routes.tables.definition()?)?;
+            if let Some(tenant) = tenant {
+                repositories = repositories.with_tenant(tenant);
+            }
             Ok(search_tables(
                 &repositories,
                 Some(&principal),

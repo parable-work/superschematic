@@ -156,6 +156,9 @@ import (
 	"syscall"
 	"time"
 {{ template "imports" . }}
+{{- if and .Worker.TenantScoped (not .BehaviorWorker) (not .Worker.Runtime) }}
+	"{{ .Naming.HTTPRuntimeGoModule }}/tenancy"
+{{- end }}
 )
 
 func main() {
@@ -281,6 +284,13 @@ func run(logger *zap.Logger) error {
 					Attempt:     claim.Attempt,
 					Traceparent: claim.Traceparent,
 					Handle: func(ctx context.Context) error {
+{{- if .Worker.TenantScoped }}
+						tc, err := tenancy.RestoreForWorker(claim.TenantID)
+						if err != nil {
+							return err
+						}
+						ctx = tenancy.WithContext(ctx, tc)
+{{- end }}
 						return workers.{{ .Worker.Method }}(ctx, claim.Message)
 					},
 				}

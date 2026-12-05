@@ -128,6 +128,10 @@ type ORMInfo struct {
 	// SQLite is the definitions on SQLite, which orm-sqlite.ts writes, for a
 	// DB service that lists the sqlite dialect (D182); nil otherwise.
 	SQLite *ORMSQLite
+
+	// HasTenancy reports whether the schema declares row-level multi-tenancy
+	// (#923) or has any @tenantScoped table.
+	HasTenancy bool
 }
 
 // RowFeatureMembers is the type of the members the database's ORM and
@@ -344,6 +348,11 @@ type ORMTable struct {
 	// <Type>CreateBehaviors, each by its use's member, and createOne takes in
 	// its options ({ behaviors }); none for a table whose uses take none.
 	CreateBehaviors []ORMCreateBehavior
+
+	// TenantScoped reports whether the table is @tenantScoped (#923), and
+	// TenantColumn is the tenant column name ("tenant_id") when set.
+	TenantScoped bool
+	TenantColumn string
 }
 
 // ORMRelation is a to-one relation as orm.ts writes it: Field, the
@@ -474,6 +483,10 @@ var ormStatements = []string{
 // column adds (D85), which the runtime's TableStatements declares optional.
 var encryptedStatements = []string{"stale", "reseal"}
 
+// tenantStatements are the statements a @tenantScoped table adds (#923),
+// emitted only when non-empty.
+var tenantStatements = []string{"tenantColumn", "tenantCondition", "tenantAnd", "tenantSetLocal", "tenantBypassLocal"}
+
 // ORMMerge is a Mergeable table's merge as orm.ts writes it (D147).
 type ORMMerge struct {
 	Lock         string
@@ -557,7 +570,7 @@ func RepositoryMember(typeName string) string { return lowerFirst(typeName) }
 
 // ormMembers are the members of an ORM a table's repository may not take
 // (the HTTP runtime's ORM_MEMBERS).
-var ormMembers = []string{"actingUser", "withUser", "as", "asSystem", "withBehaviorCaller", "transaction", "query", "exec", "queries", "references", "attachments"}
+var ormMembers = []string{"actingUser", "withUser", "as", "asSystem", "inTenant", "withBehaviorCaller", "transaction", "query", "exec", "queries", "references", "attachments"}
 
 // typeScriptORM is what orm.ts writes for schema, or nil for a schema with
 // no table. output holds the types the rows' members take theirs from, and
@@ -614,6 +627,7 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 		ClearHistoryActor: sqlutil.ClearHistoryActor(opts.Naming.HistoryActorSetting),
 		RequireUpdatedBy:  opts.Actor.RequireUpdatedBy,
 		Postgres:          !opts.NoPostgres,
+		HasTenancy:        schema.HasTenancy(),
 	}
 	if opts.SQLite {
 		out.SQLite = &ORMSQLite{Clauses: sqlutil.SQLiteClauses().AllClauses(), JSONClauses: sqlutil.SQLiteJSONClauses().AllJSONClauses()}
@@ -657,6 +671,11 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 			Fences:       t.Fences,
 			Audience:     t.Audience,
 			Access:       t.Access,
+			TenantScoped: t.TenantScoped,
+			TenantColumn: t.TenantColumn,
+		}
+		if t.TenantScoped {
+			out.HasTenancy = true
 		}
 		if td := schema.Types[t.Type]; td != nil {
 			table.Doc = codegen.DocText(td.Description, td.Comment)
@@ -732,6 +751,11 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 			table.Statements = append(table.Statements, sqlutil.NamedStatement{Name: "nearest", SQL: statements["nearest"]})
 			out.NearestMetrics, out.DefaultNearestK = sqlutil.NearestMetrics(), sqlutil.DefaultNearestK
 			out.NearestSettings, out.NearestSettingsStatement = sqlutil.NearestSettingsOf(), sqlutil.NearestSettings
+		}
+		for _, name := range tenantStatements {
+			if sql := statements[name]; sql != "" {
+				table.Statements = append(table.Statements, sqlutil.NamedStatement{Name: name, SQL: sql})
+			}
 		}
 		for _, c := range t.VectorColumns() {
 			table.VectorFields = append(table.VectorFields, c.Field)
@@ -861,12 +885,14 @@ func ormViews(schema *ir.Schema, opts Options, out *ORMInfo, projections []TypeI
 		}
 		info := infos[v.Type]
 		view := ORMTable{
-			Type:   v.Type,
-			Member: member,
-			Const:  member + "View",
-			Table:  v.Quoted,
-			Key:    v.KeyField,
-			View:   true,
+			Type:         v.Type,
+			Member:       member,
+			Const:        member + "View",
+			Table:        v.Quoted,
+			Key:          v.KeyField,
+			View:         true,
+			TenantScoped: v.TenantScoped,
+			TenantColumn: v.TenantColumn,
 		}
 		if td := schema.Types[v.Type]; td != nil {
 			view.Doc = codegen.DocText(td.Description, td.Comment)
@@ -882,6 +908,11 @@ func ormViews(schema *ir.Schema, opts Options, out *ORMInfo, projections []TypeI
 		}
 		for _, name := range ormStatements {
 			view.Statements = append(view.Statements, sqlutil.NamedStatement{Name: name, SQL: statements[name]})
+		}
+		for _, name := range tenantStatements {
+			if sql := statements[name]; sql != "" {
+				view.Statements = append(view.Statements, sqlutil.NamedStatement{Name: name, SQL: sql})
+			}
 		}
 		for _, c := range v.Columns {
 			column, err := ormColumn(c, info, known, "", nil)

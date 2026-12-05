@@ -87,6 +87,9 @@ pub use orm::{
 {{- if .ORM.Queries}}
 pub use orm::queries::{QueryPage, QueryPageOptions};
 {{- end}}
+{{- if .ORM.HasTenancy}}
+pub use {{.HTTPRuntimeIdent}}::tenancy::TenantContext;
+{{- end}}
 
 {{if gt (len .Scalars) 0 -}}
 #[allow(unused_imports)]
@@ -872,6 +875,16 @@ pub mod postgres {
             .with_rules(std::sync::Arc::new(Rules))
 {{- end}}
     }
+{{- if .ORM.HasTenancy}}
+
+    /// The tables of `{{$.SchemaName}}` over `pool`, scoped to `tenant` (#923).
+    pub fn tables_in_tenant(
+        pool: deadpool_postgres::Pool,
+        tenant: TenantContext,
+    ) -> orm::postgres::Tables {
+        tables(pool).in_tenant(tenant)
+    }
+{{- end}}
 
 {{- if .ORM.HasPostgresQueries}}
 
@@ -939,6 +952,21 @@ pub mod postgres {
         pub fn as_system(self) -> Self {
             Self(self.0.as_system())
         }
+{{- if .ORM.HasTenancy}}
+
+        /// Scopes the repositories to `tenant` for `@tenantScoped` tables and
+        /// Postgres `SET LOCAL app.tenant_id` (#923).
+        #[must_use]
+        pub fn with_tenant(self, tenant: TenantContext) -> Self {
+            Self(self.0.with_tenant(tenant))
+        }
+
+        /// Alias for [`Self::with_tenant`], scoping the repositories to `tenant` (#923).
+        #[must_use]
+        pub fn in_tenant(self, tenant: TenantContext) -> Self {
+            Self(self.0.with_tenant(tenant))
+        }
+{{- end}}
 
         /// The repositories with the keys of the database's `Encrypted<T>`
         /// fields (D85).
@@ -981,6 +1009,41 @@ pub mod postgres {
         pub fn untyped(&self) -> &orm::postgres::Repositories<'a, C> {
             &self.0
         }
+{{- if .ORM.HasTenancy}}
+
+        /// Enqueues `message` into `queue` on this client, forwarding the
+        /// repositories' tenant context when set (#923).
+        pub async fn enqueue<M: serde::Serialize + ?Sized>(
+            &self,
+            queue: &{{.HTTPRuntimeIdent}}::queue::QueueDefinition,
+            message: &M,
+        ) -> Result<(), {{.HTTPRuntimeIdent}}::queue::QueueError> {
+            match self.0.session().tenant.as_ref() {
+                Some(tenant) => {
+                    {{.HTTPRuntimeIdent}}::queue::enqueue_in_tenant(
+                        self.0.client(),
+                        queue,
+                        message,
+                        tenant,
+                    )
+                    .await
+                }
+                None => {{.HTTPRuntimeIdent}}::queue::enqueue(self.0.client(), queue, message).await,
+            }
+        }
+
+        /// Enqueues `message` into a `@tenantScoped` `queue` on this client
+        /// stamped with `tenant` (#923).
+        pub async fn enqueue_in_tenant<M: serde::Serialize + ?Sized>(
+            &self,
+            queue: &{{.HTTPRuntimeIdent}}::queue::QueueDefinition,
+            message: &M,
+            tenant: &TenantContext,
+        ) -> Result<(), {{.HTTPRuntimeIdent}}::queue::QueueError> {
+            {{.HTTPRuntimeIdent}}::queue::enqueue_in_tenant(self.0.client(), queue, message, tenant)
+                .await
+        }
+{{- end}}
 {{- if .ORM.HasPostgresQueries}}
 
         /// The declared queries of `{{$.SchemaName}}` (D86).
@@ -1400,6 +1463,17 @@ pub mod sqlite {
             .with_rules(std::sync::Arc::new(Rules))
 {{- end}}
     }
+{{- if .ORM.HasTenancy}}
+
+    /// The tables of `{{$.SchemaName}}` in the file `database` holds, scoped to
+    /// `tenant` (#923).
+    pub fn tables_in_tenant(
+        database: std::sync::Arc<orm::sqlite::Database>,
+        tenant: TenantContext,
+    ) -> orm::sqlite::Tables {
+        tables(database).in_tenant(tenant)
+    }
+{{- end}}
 
 {{- if .ORM.HasSQLiteQueries}}
 
@@ -1463,6 +1537,20 @@ pub mod sqlite {
         pub fn as_system(self) -> Self {
             Self(self.0.as_system())
         }
+{{- if .ORM.HasTenancy}}
+
+        /// Scopes the repositories to `tenant` for `@tenantScoped` tables (#923).
+        #[must_use]
+        pub fn with_tenant(self, tenant: TenantContext) -> Self {
+            Self(self.0.with_tenant(tenant))
+        }
+
+        /// Alias for [`Self::with_tenant`], scoping the repositories to `tenant` (#923).
+        #[must_use]
+        pub fn in_tenant(self, tenant: TenantContext) -> Self {
+            Self(self.0.with_tenant(tenant))
+        }
+{{- end}}
 
         /// The repositories with the keys of the database's `Encrypted<T>`
         /// fields (D85).
@@ -1505,6 +1593,46 @@ pub mod sqlite {
         pub fn untyped(&self) -> &orm::sqlite::Repositories<'a> {
             &self.0
         }
+{{- if .ORM.HasTenancy}}
+
+        /// Enqueues `message` into `queue` on this connection, forwarding the
+        /// repositories' tenant context when set (#923).
+        pub fn enqueue<M: serde::Serialize + ?Sized>(
+            &self,
+            queue: &{{.HTTPRuntimeIdent}}::queue::QueueDefinition,
+            message: &M,
+        ) -> Result<(), {{.HTTPRuntimeIdent}}::queue::QueueError> {
+            match self.0.session().tenant.as_ref() {
+                Some(tenant) => {{.HTTPRuntimeIdent}}::queue::enqueue_sqlite_in_tenant(
+                    self.0.connection(),
+                    queue,
+                    message,
+                    tenant,
+                ),
+                None => {{.HTTPRuntimeIdent}}::queue::enqueue_sqlite(
+                    self.0.connection(),
+                    queue,
+                    message,
+                ),
+            }
+        }
+
+        /// Enqueues `message` into a `@tenantScoped` `queue` on this connection
+        /// stamped with `tenant` (#923).
+        pub fn enqueue_in_tenant<M: serde::Serialize + ?Sized>(
+            &self,
+            queue: &{{.HTTPRuntimeIdent}}::queue::QueueDefinition,
+            message: &M,
+            tenant: &TenantContext,
+        ) -> Result<(), {{.HTTPRuntimeIdent}}::queue::QueueError> {
+            {{.HTTPRuntimeIdent}}::queue::enqueue_sqlite_in_tenant(
+                self.0.connection(),
+                queue,
+                message,
+                tenant,
+            )
+        }
+{{- end}}
 {{- if .ORM.HasSQLiteQueries}}
 
         /// The declared queries of `{{$.SchemaName}}` on SQLite (D86).

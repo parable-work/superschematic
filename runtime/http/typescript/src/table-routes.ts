@@ -262,11 +262,12 @@ interface DatabaseError {
   readonly message?: string;
 }
 
-/** The SQLSTATEs the handlers answer: a unique key held, a foreign key that names no row, a null a column does not take, and a @fenced or @stateMachine check refusal. */
+/** The SQLSTATEs the handlers answer: a unique key held, a foreign key that names no row, a null a column does not take, a @fenced or @stateMachine check refusal, and an RLS insufficient_privilege refusal. */
 const UNIQUE_VIOLATION = '23505';
 const FOREIGN_KEY_VIOLATION = '23503';
 const NOT_NULL_VIOLATION = '23502';
 const CHECK_VIOLATION = '23514';
+const INSUFFICIENT_PRIVILEGE = '42501';
 
 const SQLSTATE = /^[0-9A-Z]{5}$/u;
 
@@ -387,12 +388,15 @@ function unquoted(column: string): string {
  * words are in. None for a detail that lists none, and for a key over an
  * expression, whose parts are no column.
  */
-function violatedColumns(detail: string | undefined, columns: readonly ColumnShape[]): ColumnShape[] | undefined {
+function violatedColumns(detail: string | undefined, columns: readonly ColumnShape[], tenantColumn?: string): ColumnShape[] | undefined {
   const listed = /\(([^()]*)\)=\(/u.exec(detail ?? '')?.[1];
   if (listed === undefined) return undefined;
+  const skipTenant = tenantColumn !== undefined ? unquoted(tenantColumn) : 'tenant_id';
+  const hasDeclaredTenant = columns.some(candidate => unquoted(candidate.column) === skipTenant);
   const out: ColumnShape[] = [];
   for (const part of listed.split(',')) {
     const name = unquoted(part.trim());
+    if (name === skipTenant && !hasDeclaredTenant) continue;
     const column = columns.find(candidate => unquoted(candidate.column) === name);
     if (!column) return undefined;
     out.push(column);
@@ -431,10 +435,12 @@ function refusalOf(
   columns: readonly ColumnShape[],
   error: unknown,
   fences: readonly FenceShape[] = [],
-  tableName?: string
+  tableName?: string,
+  tenantColumn?: string
 ): unknown {
   if (error instanceof HttpProblem) return error;
   const name = error instanceof Error ? error.name : undefined;
+  if (name === 'NoTenantError') return forbidden('Tenant context is required', { cause: error });
   if (name === 'NotFoundError') return notFound(`${operation.type} not found`, { cause: error });
   if (name === 'VersionConflictError') {
     return conflict(error instanceof Error && error.message !== '' ? error.message : `${operation.type} conflicts with a concurrent write`, { cause: error });
@@ -457,7 +463,7 @@ function refusalOf(
   const body = operation.body ?? [];
   switch (failed.code) {
     case UNIQUE_VIOLATION: {
-      const held = violatedColumns(failed.detail, columns);
+      const held = violatedColumns(failed.detail, columns, tenantColumn);
       return conflict(
         held ? `${operation.type} with that ${listed(held.map(column => column.name))} already exists` : `${operation.type} conflicts with an existing row`,
         { cause: error }
@@ -468,7 +474,7 @@ function refusalOf(
       // another table still points at this one.
       if (operation.kind === 'delete') return conflict(`${operation.type} is still referenced`, { cause: error });
       if (operation.kind !== 'create' && operation.kind !== 'update') return error;
-      for (const column of violatedColumns(failed.detail, columns) ?? []) {
+      for (const column of violatedColumns(failed.detail, columns, tenantColumn) ?? []) {
         const related = column.relation ?? 'row';
         if (operation.parents?.includes(column.name)) return notFound(`${related} not found`, { cause: error });
         if (body.includes(column.name)) return memberRefusal(column.name, 'reference', `names no ${related}`, error);
@@ -501,6 +507,9 @@ function refusalOf(
       }
       return error;
     }
+    case INSUFFICIENT_PRIVILEGE: {
+      return forbidden('Access denied', { cause: error });
+    }
   }
   return error;
 }
@@ -519,6 +528,7 @@ async function inTransaction<T>(orm: object, operation: TableOperation, ctx: Req
   let columns: readonly ColumnShape[] = [];
   let fences: readonly FenceShape[] = [];
   let tableName: string | undefined;
+  let tenantColumn: string | undefined;
   const acting = ctx.principal && uuidValue(ctx.principal.subject) !== undefined ? ctx.principal : null;
   try {
     return await behaviorOperation(() =>
@@ -531,11 +541,12 @@ async function inTransaction<T>(orm: object, operation: TableOperation, ctx: Req
           columns = columnsOf(repository);
           fences = fencesOf(repository);
           tableName = repository.def?.table;
+          tenantColumn = repository.def?.tenantScoped ? (repository.def.tenantColumn ?? 'tenant_id') : undefined;
           return work(repository, tx);
         })
     );
   } catch (error) {
-    throw refusalOf(operation, columns, error, fences, tableName);
+    throw refusalOf(operation, columns, error, fences, tableName, tenantColumn);
   }
 }
 

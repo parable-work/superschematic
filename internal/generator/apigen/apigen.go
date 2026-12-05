@@ -266,6 +266,9 @@ type EndpointInfo struct {
 	// PublicRoute marks an operation declared @publicRoute: intentionally
 	// unauthenticated, as opposed to one that merely declares no auth.
 	PublicRoute bool
+	// PublicAllowTenantGlobalDB marks a @publicRoute operation allowed to
+	// access @tenantGlobal tables via PublicDeps.GlobalDB (#923).
+	PublicAllowTenantGlobalDB bool
 	// ServiceCallers is the operation's effective service clause
 	// (@requireService or @allowService, its own or else its set's, as
 	// ir.EffectiveServiceCallers resolves it); nil when it has none.
@@ -613,6 +616,21 @@ type APIOutput struct {
 	// Naming supplies the module root and runtime module paths the templates
 	// import; the SDK generators derive their package names from it.
 	Naming naming.Naming
+
+	// Tenancy metadata for row-level multi-tenancy (#923). Populated when the
+	// API schema declares tenancy or connects to a tenant-enabled database.
+	HasTenancy              bool
+	DBHasTenancy            bool
+	TenancyMode             string
+	FailClosedOnUnknownHost bool
+	TenancyIssuerClaim      string
+	TenantTable             string
+	TenantHostField         string
+	TenantHostColumn        string
+	TenantKeyField          string
+	TenantKeyColumn         string
+	TenantKeyIsUUID         bool
+	TenantGlobalTables      []TenantGlobalTable
 
 	// NeedsTypesImport reports whether any endpoint interface signature
 	// references the generated types module.
@@ -1219,6 +1237,8 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 		output.setTableDeps()
 	}
 
+	output.populateTenancy(schema, opts)
+
 	if err := output.summarizeEndpoints(); err != nil {
 		return nil, err
 	}
@@ -1622,6 +1642,7 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 		RequiredPerms:                op.Permissions,
 		RequireOwnership:             op.RequireOwnership,
 		PublicRoute:                  op.Public,
+		PublicAllowTenantGlobalDB:    op.PublicAllowTenantGlobalDB || set.PublicAllowTenantGlobalDB,
 		ServiceCallers:               ir.EffectiveServiceCallers(set, op),
 		HasFileUpload:                len(fileUploadFields) > 0,
 		FileUploadFields:             fileUploadFields,

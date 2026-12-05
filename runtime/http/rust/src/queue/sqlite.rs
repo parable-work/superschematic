@@ -133,7 +133,7 @@ pub fn enqueue_sqlite<M>(
 where
     M: Serialize + ?Sized,
 {
-    enqueue_sqlite_in(connection, queue, message, Duration::ZERO)
+    enqueue_sqlite_delayed(connection, queue, message, Duration::ZERO, None)
 }
 
 /// Writes `message` into `queue` as [`enqueue_sqlite`] does, due once
@@ -148,8 +148,61 @@ pub fn enqueue_sqlite_in<M>(
 where
     M: Serialize + ?Sized,
 {
+    enqueue_sqlite_delayed(connection, queue, message, delay, None)
+}
+
+/// Writes `message` into a `@tenantScoped` `queue` on SQLite stamped with
+/// `tenant` (#923).
+pub fn enqueue_sqlite_in_tenant<M>(
+    connection: &Connection,
+    queue: &QueueDefinition,
+    message: &M,
+    tenant: &crate::tenancy::TenantContext,
+) -> Result<(), QueueError>
+where
+    M: Serialize + ?Sized,
+{
+    enqueue_sqlite_delayed(connection, queue, message, Duration::ZERO, Some(tenant))
+}
+
+/// Writes `message` into a `@tenantScoped` `queue` on SQLite stamped with
+/// `tenant`, due once `delay` has passed (#923).
+pub fn enqueue_sqlite_in_tenant_delayed<M>(
+    connection: &Connection,
+    queue: &QueueDefinition,
+    message: &M,
+    delay: Duration,
+    tenant: &crate::tenancy::TenantContext,
+) -> Result<(), QueueError>
+where
+    M: Serialize + ?Sized,
+{
+    enqueue_sqlite_delayed(connection, queue, message, delay, Some(tenant))
+}
+
+fn enqueue_sqlite_delayed<M>(
+    connection: &Connection,
+    queue: &QueueDefinition,
+    message: &M,
+    delay: Duration,
+    explicit_tenant: Option<&crate::tenancy::TenantContext>,
+) -> Result<(), QueueError>
+where
+    M: Serialize + ?Sized,
+{
     let statements = sqlite_statements(queue)?;
     let context = || format!("enqueue on {}", queue.table);
+    let tenant = if queue.tenant_scoped {
+        let resolved = explicit_tenant
+            .cloned()
+            .or_else(crate::tenancy::current_tenant)
+            .ok_or_else(|| {
+                QueueError::Failed(format!("{}: tenant context is required", context()))
+            })?;
+        Some(resolved)
+    } else {
+        explicit_tenant.cloned()
+    };
     let due = super::due_in(&queue.table, statements, delay)?;
     let members = match serde_json::to_value(message) {
         Ok(Value::Object(members)) => members,
@@ -193,6 +246,11 @@ where
     if let Some(tp) = super::current_traceparent() {
         columns.push("traceparent");
         values.push(SqlValue::Text(tp));
+        placeholders.push(format!("?{}", values.len()));
+    }
+    if let Some(tc) = tenant {
+        columns.push("\"tenant_id\"");
+        values.push(SqlValue::Text(tc.tenant_id().to_owned()));
         placeholders.push(format!("?{}", values.len()));
     }
     let sql = if columns.is_empty() {
@@ -721,11 +779,20 @@ fn claim_of<M: DeserializeOwned>(
     } else {
         None
     };
+    let tenant_idx = 4 + definition.fields.len();
+    let tenant_id = if definition.tenant_scoped && row.as_ref().column_count() > tenant_idx {
+        row.get::<_, Option<String>>(tenant_idx)
+            .map_err(ClaimRead::Sql)?
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
     Ok(Claim {
         attempt: u32::try_from(attempt).unwrap_or(0),
         id,
         token,
         traceparent,
+        tenant_id,
         message,
     })
 }

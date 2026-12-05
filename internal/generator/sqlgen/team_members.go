@@ -52,6 +52,12 @@ type TeamMemberCheck struct {
 	// and its quoted primary key column; empty when the schema has none.
 	UserOrigin, UserTable, QuotedUserTable, UserKey string
 
+	// TenantScoped, TeamTenantScoped, and UserTenantScoped record whether the
+	// corresponding tables carry tenant_id (#923).
+	TenantScoped     bool
+	TeamTenantScoped bool
+	UserTenantScoped bool
+
 	FunctionName, TriggerName string
 }
 
@@ -68,6 +74,11 @@ type TeamMemberClear struct {
 	// MembersTable and MembersColumn are the @teamMembers table and its
 	// member column, each quoted.
 	MembersTable, MembersColumn string
+
+	// TenantScoped and MembersTenantScoped record whether the deleted table
+	// and @teamMembers carry tenant_id (#923).
+	TenantScoped        bool
+	MembersTenantScoped bool
 
 	FunctionName, TriggerName string
 }
@@ -108,19 +119,21 @@ func buildTeamMembers(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 	}
 
 	check := TeamMemberCheck{
-		Origin:          membersTD.Name,
-		Table:           membersTable.Name,
-		QuotedTable:     membersTable.QuotedName,
-		Team:            teamCol,
-		Member:          memberCol,
-		MemberColumn:    memberColName,
-		ConstraintName:  serverConstraintName("fk_" + membersTable.Name + "_" + memberColName),
-		TeamOrigin:      teamTD.Name,
-		TeamTable:       teamTable.Name,
-		QuotedTeamTable: teamTable.QuotedName,
-		TeamKey:         teamTable.PrimaryKey,
-		FunctionName:    membersTable.Name + teamMemberCheckSuffix,
-		TriggerName:     "trg_" + membersTable.Name + teamMemberCheckSuffix,
+		Origin:           membersTD.Name,
+		Table:            membersTable.Name,
+		QuotedTable:      membersTable.QuotedName,
+		Team:             teamCol,
+		Member:           memberCol,
+		MemberColumn:     memberColName,
+		ConstraintName:   serverConstraintName("fk_" + membersTable.Name + "_" + memberColName),
+		TeamOrigin:       teamTD.Name,
+		TeamTable:        teamTable.Name,
+		QuotedTeamTable:  teamTable.QuotedName,
+		TeamKey:          teamTable.PrimaryKey,
+		TenantScoped:     membersTable.TenantScoped,
+		TeamTenantScoped: teamTable.TenantScoped,
+		FunctionName:     membersTable.Name + teamMemberCheckSuffix,
+		TriggerName:      "trg_" + membersTable.Name + teamMemberCheckSuffix,
 	}
 	if len(check.TriggerName) > sqlutil.PostgresIdentifierLimit {
 		return nil, nil, fmt.Errorf("sqlgen: @teamMembers on %s: its member check trigger is %s, %d bytes, over PostgreSQL's %d-byte limit; give the table a shorter name (#809)",
@@ -134,6 +147,7 @@ func buildTeamMembers(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 			check.UserTable = userTable.Name
 			check.QuotedUserTable = userTable.QuotedName
 			check.UserKey = userTable.PrimaryKey
+			check.UserTenantScoped = userTable.TenantScoped
 			if userTD.Name != teamTD.Name {
 				targets = append(targets, userTD)
 			}
@@ -145,14 +159,16 @@ func buildTeamMembers(schema *ir.Schema, tableTypes []*ir.TypeDef, tables []Tabl
 	for _, targetTD := range targets {
 		targetTable := byType[targetTD.Name]
 		clear := TeamMemberClear{
-			Origin:        targetTD.Name,
-			Table:         targetTable.Name,
-			QuotedTable:   targetTable.QuotedName,
-			Key:           targetTable.PrimaryKey,
-			MembersTable:  membersTable.QuotedName,
-			MembersColumn: memberCol,
-			FunctionName:  targetTable.Name + teamMemberClearSuffix,
-			TriggerName:   "trg_" + targetTable.Name + teamMemberClearSuffix,
+			Origin:              targetTD.Name,
+			Table:               targetTable.Name,
+			QuotedTable:         targetTable.QuotedName,
+			Key:                 targetTable.PrimaryKey,
+			MembersTable:        membersTable.QuotedName,
+			MembersColumn:       memberCol,
+			TenantScoped:        targetTable.TenantScoped,
+			MembersTenantScoped: membersTable.TenantScoped,
+			FunctionName:        targetTable.Name + teamMemberClearSuffix,
+			TriggerName:         "trg_" + targetTable.Name + teamMemberClearSuffix,
 		}
 		if len(clear.TriggerName) > sqlutil.PostgresIdentifierLimit {
 			return nil, nil, fmt.Errorf("sqlgen: @teamMembers on %s: the delete trigger on %s is %s, %d bytes, over PostgreSQL's %d-byte limit; give the table a shorter name (#809)",
@@ -199,17 +215,24 @@ func (c TeamMemberCheck) FunctionSQL() string {
 	fmt.Fprintf(&b, "      USING ERRCODE = 'foreign_key_violation',\n        COLUMN = %s,\n        CONSTRAINT = %s,\n        DETAIL = format('Key (%s)=(%%s) cannot reference its own team.', NEW.%s);\n",
 		colLiteral, constraintLiteral, detailKey, c.Member)
 	b.WriteString("  END IF;\n")
+	teamCheck := fmt.Sprintf("SELECT 1 FROM %s WHERE %s = NEW.%s", c.QuotedTeamTable, c.TeamKey, c.Member)
+	if c.TenantScoped && c.TeamTenantScoped {
+		teamCheck = fmt.Sprintf("SELECT 1 FROM %s WHERE %s = NEW.%s AND %s = NEW.%s", c.QuotedTeamTable, tenantIDQuoted, tenantIDQuoted, c.TeamKey, c.Member)
+	}
 	if c.UserTable != "" {
-		fmt.Fprintf(&b, "  IF NOT EXISTS (SELECT 1 FROM %s WHERE %s = NEW.%s)\n    AND NOT EXISTS (SELECT 1 FROM %s WHERE %s = NEW.%s)\n  THEN\n",
-			c.QuotedUserTable, c.UserKey, c.Member, c.QuotedTeamTable, c.TeamKey, c.Member)
+		userCheck := fmt.Sprintf("SELECT 1 FROM %s WHERE %s = NEW.%s", c.QuotedUserTable, c.UserKey, c.Member)
+		if c.TenantScoped && c.UserTenantScoped {
+			userCheck = fmt.Sprintf("SELECT 1 FROM %s WHERE %s = NEW.%s AND %s = NEW.%s", c.QuotedUserTable, tenantIDQuoted, tenantIDQuoted, c.UserKey, c.Member)
+		}
+		fmt.Fprintf(&b, "  IF NOT EXISTS (%s)\n    AND NOT EXISTS (%s)\n  THEN\n",
+			userCheck, teamCheck)
 		fmt.Fprintf(&b, "    RAISE EXCEPTION '%s.%s %% names no user or team', NEW.%s\n",
 			raiseFormat(c.Table), raiseFormat(c.MemberColumn), c.Member)
 		fmt.Fprintf(&b, "      USING ERRCODE = 'foreign_key_violation',\n        COLUMN = %s,\n        CONSTRAINT = %s,\n        DETAIL = format('Key (%s)=(%%s) is not present in table %s or %s.', NEW.%s);\n",
 			colLiteral, constraintLiteral, detailKey, raiseFormat(quoteTable(c.UserTable)), raiseFormat(quoteTable(c.TeamTable)), c.Member)
 		b.WriteString("  END IF;\n")
 	} else {
-		fmt.Fprintf(&b, "  IF NOT EXISTS (SELECT 1 FROM %s WHERE %s = NEW.%s) THEN\n",
-			c.QuotedTeamTable, c.TeamKey, c.Member)
+		fmt.Fprintf(&b, "  IF NOT EXISTS (%s) THEN\n", teamCheck)
 		fmt.Fprintf(&b, "    RAISE EXCEPTION '%s.%s %% names no team', NEW.%s\n",
 			raiseFormat(c.Table), raiseFormat(c.MemberColumn), c.Member)
 		fmt.Fprintf(&b, "      USING ERRCODE = 'foreign_key_violation',\n        COLUMN = %s,\n        CONSTRAINT = %s,\n        DETAIL = format('Key (%s)=(%%s) is not present in table %s.', NEW.%s);\n",
@@ -239,7 +262,11 @@ func (c TeamMemberClear) Trigger() Trigger {
 func (c TeamMemberClear) FunctionSQL() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "BEGIN\n  -- The team memberships of the rows of %s a statement deleted (#809).\n", c.Origin)
-	fmt.Fprintf(&b, "  DELETE FROM %s AS m USING old_rows AS o WHERE m.%s = o.%s;\n", c.MembersTable, c.MembersColumn, c.Key)
+	where := fmt.Sprintf("m.%s = o.%s", c.MembersColumn, c.Key)
+	if c.TenantScoped && c.MembersTenantScoped {
+		where = fmt.Sprintf("m.%s = o.%s AND %s", tenantIDQuoted, tenantIDQuoted, where)
+	}
+	fmt.Fprintf(&b, "  DELETE FROM %s AS m USING old_rows AS o WHERE %s;\n", c.MembersTable, where)
 	b.WriteString("  RETURN NULL;\nEND;\n")
 	body := b.String()
 	tag := dollarQuote(body)

@@ -91,11 +91,13 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 		}
 		table.Queue = queueKeyOf(schema, &out.Tables[i])
 		errs = append(errs, sqliteTable(table))
+		m.Triggers = append(m.Triggers, sqliteSameTenantSetNullTriggers(table)...)
 		m.Tables = append(m.Tables, table)
 	}
 	for _, jt := range out.JoinTables {
 		table := joinTable(jt, types[jt.LeftTable], ns)
 		errs = append(errs, sqliteTable(table))
+		m.Triggers = append(m.Triggers, sqliteSameTenantSetNullTriggers(table)...)
 		m.Tables = append(m.Tables, table)
 	}
 	if err := errors.Join(errs...); err != nil {
@@ -340,6 +342,10 @@ func sqliteBumpTrigger(o sqlgen.OptimisticTable) string {
 // list's element. It refuses a column whose type SQLite has no storage for.
 func sqliteTable(t *Table) error {
 	t.Comment = ""
+	// SQLite has no native Row-Level Security.
+	t.RLS = false
+	t.ForceRLS = false
+	t.Policies = nil
 	var errs []error
 	for _, col := range t.Columns {
 		pg := col.Type
@@ -380,4 +386,51 @@ func sqliteTable(t *Table) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// sqliteSameTenantSetNullTriggers rewrites composite same-tenant SET NULL
+// foreign keys on SQLite (which does not support Postgres 15+ ON DELETE SET
+// NULL (<col>)) into a single-column SET NULL foreign key plus BEFORE INSERT
+// and BEFORE UPDATE triggers that enforce same-tenant integrity (#923).
+func sqliteSameTenantSetNullTriggers(t *Table) []*Trigger {
+	var out []*Trigger
+	for _, fk := range t.ForeignKeys {
+		if fk.OnDelete == "SET NULL" &&
+			len(fk.Columns) == 2 && fk.Columns[0] == ir.TenantIDColumn &&
+			len(fk.RefColumns) == 2 && fk.RefColumns[0] == ir.TenantIDColumn {
+			col := fk.Columns[1]
+			refCol := fk.RefColumns[1]
+			fk.Columns = []string{col}
+			fk.RefColumns = []string{refCol}
+			fk.SetNullColumns = nil
+
+			qTable := qs(t.Name)
+			qCol := qs(col)
+			qRef := qs(fk.RefTable)
+			qRefCol := qs(refCol)
+			qTenant := qs(ir.TenantIDColumn)
+			body := fmt.Sprintf(
+				"  SELECT RAISE(ABORT, 'cross-tenant foreign key violation')\n    WHERE NEW.%s IS NOT NULL\n      AND NOT EXISTS (SELECT 1 FROM %s WHERE %s.%s = NEW.%s AND %s.%s = NEW.%s);\n",
+				qCol, qRef, qRef, qRefCol, qCol, qRef, qTenant, qTenant,
+			)
+			for _, ev := range []struct{ suffix, timing string }{
+				{"insert", "BEFORE INSERT"},
+				{"update", "BEFORE UPDATE"},
+			} {
+				name := fmt.Sprintf("trg_%s_%s_same_tenant_%s", t.Name, col, ev.suffix)
+				def := fmt.Sprintf("CREATE TRIGGER %s %s ON %s FOR EACH ROW\nBEGIN\n%sEND",
+					qs(name), ev.timing, qTable, body)
+				out = append(out, &Trigger{
+					Name:       name,
+					Table:      t.Name,
+					Definition: def,
+					Origin:     t.Origin,
+					Refuses:    true,
+				})
+			}
+			continue
+		}
+		fk.SetNullColumns = nil
+	}
+	return out
 }

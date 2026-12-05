@@ -14,6 +14,7 @@ import {
 import { servePostgresClaims, type QueuePool, type QueueQueryable } from './queue-orm.js';
 import { decimalText, decodeVector, numericText, PG_TYPES } from './pgcodec.js';
 import { localDateTimeText, parseArray, parseInterval, parsePoint } from './pgtext.js';
+import { currentTenant } from './tenancy.js';
 
 export { ClaimLostError, formatDuration, parseDuration } from './queue-core.js';
 export { intervalText, parseArray, parseInterval, parsePoint, pointText } from './pgtext.js';
@@ -90,10 +91,52 @@ async function onceMoreOnKeyHeld<T>(query: () => Promise<T>): Promise<T> {
 
 /** The claims of queue over pool, for a worker. */
 export function postgresQueue<M, Enqueue = M>(pool: QueuePool, queue: QueueDefinition<M, Enqueue>): PostgresQueue<M> {
+  // Tenant-scoped Postgres queue tables enforce FORCE ROW LEVEL SECURITY.
+  // Run worker queue queries inside a short transaction setting app.tenant_id
+  // (when an explicit TenantContext is active) or app.tenant_bypass = 'on'
+  // (for platform workers claiming across tenants) so SET LOCAL never leaks
+  // across pooled connections.
+  const runWithRLS = async <T>(fn: (runner: QueueQueryable) => Promise<T>): Promise<T> => {
+    if (!queue.tenantScoped || typeof pool.connect !== 'function') {
+      return fn(pool);
+    }
+    const connected = (await pool.connect()) as Partial<QueueSession> | null | undefined;
+    if (typeof connected?.query !== 'function' || typeof connected.release !== 'function') {
+      return fn(pool);
+    }
+    const session = connected as QueueSession;
+    let begun = false;
+    try {
+      await session.query({ text: 'BEGIN', values: [] });
+      begun = true;
+      const activeTenant = currentTenant();
+      if (activeTenant !== undefined) {
+        await session.query({ text: "SELECT set_config('app.tenant_id', $1, true)", values: [activeTenant.tenantId] });
+      } else {
+        await session.query({ text: "SELECT set_config('app.tenant_bypass', 'on', true)", values: [] });
+      }
+      const value = await fn(session);
+      await session.query({ text: 'COMMIT', values: [] });
+      begun = false;
+      session.release();
+      return value;
+    } catch (error) {
+      let broken = false;
+      if (begun) {
+        try {
+          await session.query({ text: 'ROLLBACK', values: [] });
+        } catch {
+          broken = true;
+        }
+      }
+      session.release(broken);
+      throw error;
+    }
+  };
   const update = async (what: string, statement: string, id: string, token: string, extra: unknown[] = []): Promise<void> => {
     let result: { rowCount: number | null };
     try {
-      result = await onceMoreOnKeyHeld(() => pool.query({ text: statement, values: [id, token, ...extra] }));
+      result = await onceMoreOnKeyHeld(() => runWithRLS((runner) => runner.query({ text: statement, values: [id, token, ...extra] })));
     } catch (error) {
       throw new Error(`${what} message ${id} on ${queue.table}: ${errorMessage(error)}`, { cause: error });
     }
@@ -106,8 +149,10 @@ export function postgresQueue<M, Enqueue = M>(pool: QueuePool, queue: QueueDefin
       if (n <= 0) return [];
       let rows: unknown[];
       try {
-        await pool.query({ text: queue.statements.expire, values: [queue.retries] });
-        ({ rows } = await pool.query({ text: queue.statements.claim, values: [n, leaseSeconds], rowMode: 'array', types: queueTypes }));
+        ({ rows } = await runWithRLS(async (runner) => {
+          await runner.query({ text: queue.statements.expire, values: [queue.retries] });
+          return runner.query({ text: queue.statements.claim, values: [n, leaseSeconds], rowMode: 'array', types: queueTypes });
+        }));
       } catch (error) {
         if (keyHeld(error)) return [];
         throw new Error(`claim on ${queue.table}: ${errorMessage(error)}`, { cause: error });
@@ -128,10 +173,12 @@ export function postgresQueue<M, Enqueue = M>(pool: QueuePool, queue: QueueDefin
       let rows: unknown[];
       try {
         ({ rows } = await onceMoreOnKeyHeld(() =>
-          pool.query({
-            text: queue.statements.fail,
-            values: [id, token, queue.retries, queue.backoffSeconds, cause, queue.maxBackoffSeconds],
-          })
+          runWithRLS((runner) =>
+            runner.query({
+              text: queue.statements.fail,
+              values: [id, token, queue.retries, queue.backoffSeconds, cause, queue.maxBackoffSeconds],
+            })
+          )
         ));
       } catch (error) {
         throw new Error(`fail message ${id} on ${queue.table}: ${errorMessage(error)}`, { cause: error });
@@ -145,7 +192,7 @@ export function postgresQueue<M, Enqueue = M>(pool: QueuePool, queue: QueueDefin
     async prune(limit) {
       if (limit <= 0) return 0;
       try {
-        const { rowCount } = await pool.query({ text: queue.statements.prune, values: [queue.retainSeconds, limit] });
+        const { rowCount } = await runWithRLS((runner) => runner.query({ text: queue.statements.prune, values: [queue.retainSeconds, limit] }));
         return rowCount ?? 0;
       } catch (error) {
         throw new Error(`prune ${queue.table}: ${errorMessage(error)}`, { cause: error });
@@ -188,7 +235,7 @@ export function postgresQueue<M, Enqueue = M>(pool: QueuePool, queue: QueueDefin
       const statement = queue.statements.nextDue;
       if (statement === undefined) return undefined;
       try {
-        const { rows } = await pool.query({ text: statement, values: [], rowMode: 'array' });
+        const { rows } = await runWithRLS((runner) => runner.query({ text: statement, values: [], rowMode: 'array' }));
         const seconds = (rows[0] as unknown[] | undefined)?.[0];
         if (seconds === null || seconds === undefined) return undefined;
         const n = Number(seconds);
@@ -244,11 +291,13 @@ function claimOf<M, Enqueue = M>(queue: QueueDefinition<M, Enqueue>, row: readon
     message[field.name] = value;
   });
   const traceparent = row[3 + queue.fields.length];
+  const tenantId = queue.tenantScoped ? row[4 + queue.fields.length] : undefined;
   return {
     id: String(id),
     token: String(token),
     attempt: Number(attempt),
     ...(typeof traceparent === 'string' && traceparent !== '' ? { traceparent } : {}),
+    ...(typeof tenantId === 'string' && tenantId !== '' ? { tenantId } : {}),
     message: message as M,
   };
 }

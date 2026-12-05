@@ -223,6 +223,28 @@ path for when the store is unavailable.
   serves MCP makes the API its own OAuth 2.1 authorization server (#695):
   discovery, a consent page and grants narrowed as a key is. Do not put an
   identity provider in front of it.
+- **Row-level multi-tenancy is declared.** Mark one DB table
+  `@tenant({ hostField })` (single UUID key), an empty membership class
+  `@tenantMembers()`, scoped tables `@tenantScoped()`, and global tables
+  `@tenantGlobal()`, with `tenancy: { table, defaultScoped }` in the DB
+  `schema.config.ts` and `tenancy: { resolve: "host" | "path-prefix" |
+  "issuer-claim", failClosedOnUnknownHost?, issuerClaim? }` in the API
+  `schema.config.ts` (#923). The build adds `tenant_id`, composite unique
+  keys and same-tenant foreign keys (Postgres 15+ `ON DELETE SET NULL
+  (<col>)`, SQLite guard triggers), forced Postgres RLS keyed off
+  transaction-local `SET LOCAL` `app.tenant_id` / `app.tenant_bypass`,
+  opaque non-deserializable `TenantContext` across Go, TypeScript and Rust,
+  per-tenant `UserRoleGrant` and `@tenantMembers` checks (revoking a
+  member immediately returns 403 for that tenant without disturbing their
+  global session or other tenants), tenant-namespaced `MemoryStore`
+  (`{store}@{tenant}:...`) and `Bucket` (`tenants/<tenantId>/...`),
+  single-tenant queue claim batches with worker tenant restoration, and
+  `PublicDeps` on `@publicRoute` sets (`@publicRoute({ allowTenantGlobalDb:
+  true })` for `@tenantGlobal` tables only). Every `@query` reading a
+  `@tenantScoped` table must place `:tenant(alias)` in `WHERE`/`ON`
+  (verified by `check` and `queries verify`). Adding or removing
+  `@tenantScoped` emits `data-dependent` / `destructive` RLS migration
+  hazards requiring `--allow` (`guides/multi-tenancy/`).
 - **Who may see a row is declared on its table.** A private folder, a
   shared page, a document that inherits its folder's readers:
   `@audience<Doc>({ owner: "ownerId", inheritFrom: "folder", agents:
@@ -414,7 +436,10 @@ path for when the store is unavailable.
   as a server with `cargo run -p superschematic-rules-dev --features
   server --bin superschematic-dev -- --db dev.db` in
   `runtime/engine/rust`: the engine's paths under
-  `/namespaces/default`, an event stream at `/events` and MCP at `/mcp`,
+  `/namespaces/{namespace}` (defaulting to `/namespaces/default`, with any
+  valid 1-128 character ASCII namespace isolated per tenant), per-namespace
+  event streams at `/namespaces/{namespace}/events` and MCP at
+  `/namespaces/{namespace}/mcp`,
   whose tools include `define_schema` and `publish_schema`. A request's
   caller is the `X-Superschematic-Subject` header, or `--as`, and
   `--policy` takes the engine's access policy (`"permission"` or
@@ -422,7 +447,7 @@ path for when the store is unavailable.
   with `@superschematic/rules-handler` (`runtime/rules-handler/typescript`,
   the handler built for WebAssembly): `openDev('dev.db')` from its
   `./sqlite` entry over the same tables on bun:sqlite, then
-  `dev.request(caller, {kind: 'create', type, data})` or
+  `dev.request(caller, {kind: 'create', type, data}, namespace?)` or
   `Bun.serve({fetch: request => dev.http(request)})`, and call
   `dev.runDue()` on a timer so deadlines fall due.
 - **Schemas that change while the app runs, rows that matter?** Runtime

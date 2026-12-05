@@ -100,3 +100,57 @@ func TestReleasedTable(t *testing.T) {
 		t.Error("Indexes does not list the released table's root_entity index")
 	}
 }
+
+func TestExpandPropagatesTenantScoped(t *testing.T) {
+	makeSchema := func(rootScoped, memberScoped bool) *ir.Schema {
+		s := ir.NewSchema("recipes", ir.SchemaKindDB)
+		s.Types["Recipe"] = &ir.TypeDef{
+			Name:         "Recipe",
+			Role:         ir.RoleDBTable,
+			Owner:        "src/recipe.schema.ts",
+			VersionGraph: &ir.VersionGraphConfig{},
+			TenantScoped: rootScoped,
+			Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+			},
+		}
+		s.Types["Part"] = &ir.TypeDef{
+			Name:         "Part",
+			Role:         ir.RoleDBTable,
+			Owner:        "src/recipe.schema.ts",
+			Versioned:    true,
+			TenantScoped: memberScoped,
+			GraphMember:  &ir.GraphMemberConfig{Graph: "Recipe", Order: "rank", Released: true},
+			Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+				{Name: "recipe", TypeRef: ir.TypeRef{Name: "Recipe"}, Required: true, Relation: &ir.RelationDef{Type: "Recipe"}},
+				{Name: "rank", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			},
+		}
+		Expand(s)
+		return s
+	}
+
+	generated := []string{"RecipeRef", "RecipeCommit", "RecipePatch", "RecipeRelease", "RecipeSnapshotEntry", "PartReleased"}
+
+	for _, tc := range []struct {
+		name         string
+		rootScoped   bool
+		memberScoped bool
+		wantScoped   bool
+	}{
+		{"non-tenant", false, false, false},
+		{"root scoped", true, false, true},
+		{"member scoped", false, true, true},
+		{"both scoped", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := makeSchema(tc.rootScoped, tc.memberScoped)
+			for _, name := range generated {
+				if got := s.Types[name].TenantScoped; got != tc.wantScoped {
+					t.Errorf("%s.TenantScoped = %v, want %v", name, got, tc.wantScoped)
+				}
+			}
+		})
+	}
+}

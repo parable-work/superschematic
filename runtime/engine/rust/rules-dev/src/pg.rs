@@ -24,6 +24,7 @@ pub struct PgStore {
     client: Client,
     schema: String,
     layout: Layout,
+    namespace: String,
     open: bool,
 }
 
@@ -123,6 +124,7 @@ impl PgStore {
             client,
             schema: schema.to_owned(),
             layout,
+            namespace: superschematic_rules_handler::access::DEFAULT_NAMESPACE.to_owned(),
             open: false,
         })
     }
@@ -151,8 +153,14 @@ impl PgStore {
         use_id: &str,
         table: &str,
     ) -> Result<Vec<SubRow>, Refusal> {
-        self.layout
-            .sub_rows(&mut self.client, type_name, id, use_id, table)
+        self.layout.sub_rows(
+            &mut self.client,
+            &self.namespace,
+            type_name,
+            id,
+            use_id,
+            table,
+        )
     }
 
     /// The row of a key of a use's shared table, with its version.
@@ -163,8 +171,14 @@ impl PgStore {
         table: &str,
         key: &str,
     ) -> Result<Option<SharedRow>, Refusal> {
-        self.layout
-            .shared_row(&mut self.client, type_name, use_id, table, key)
+        self.layout.shared_row(
+            &mut self.client,
+            &self.namespace,
+            type_name,
+            use_id,
+            table,
+            key,
+        )
     }
 
     /// A row's armed deadlines: each its use, name, time and payload, by
@@ -174,21 +188,38 @@ impl PgStore {
         type_name: &str,
         id: &str,
     ) -> Result<Vec<(String, String, i64, Value)>, Refusal> {
-        self.layout.armed(&mut self.client, type_name, id)
+        self.layout
+            .armed(&mut self.client, &self.namespace, type_name, id)
     }
 }
 
 impl Store for PgStore {
+    fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
+    fn set_namespace(&mut self, namespace: &str) {
+        self.namespace = if namespace.is_empty() {
+            superschematic_rules_handler::access::DEFAULT_NAMESPACE.to_owned()
+        } else {
+            namespace.to_owned()
+        };
+    }
+
+    fn namespaces(&mut self) -> Result<Vec<String>, Refusal> {
+        self.layout.namespaces(&mut self.client)
+    }
+
     fn due(&mut self, now: i64) -> Result<Vec<DueDeadline>, Refusal> {
-        self.layout.due(&mut self.client, now)
+        self.layout.due(&mut self.client, &self.namespace, now)
     }
 
     fn queued(&mut self) -> Result<Vec<QueuedChange>, Refusal> {
-        self.layout.queued(&mut self.client)
+        self.layout.queued(&mut self.client, &self.namespace)
     }
 
     fn events(&mut self, after: i64) -> Result<Vec<QueuedEvent>, Refusal> {
-        self.layout.events(&mut self.client, after)
+        self.layout.events(&mut self.client, &self.namespace, after)
     }
 
     fn begin(&mut self) -> Result<(), Refusal> {
@@ -218,10 +249,10 @@ impl Store for PgStore {
     }
 
     fn read(&mut self, read: &StoreRead) -> Result<StoreAnswer, Refusal> {
-        self.layout.read(&mut self.client, read)
+        self.layout.read(&mut self.client, &self.namespace, read)
     }
 
     fn apply(&mut self, unit: &Unit) -> Result<bool, Refusal> {
-        self.layout.apply(&mut self.client, unit)
+        self.layout.apply(&mut self.client, &self.namespace, unit)
     }
 }

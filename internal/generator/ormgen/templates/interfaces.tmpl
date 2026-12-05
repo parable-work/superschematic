@@ -20,6 +20,9 @@ import (
 {{- if .RowFeatures }}
 	"{{ .Naming.SchemaRuntimeGoModule }}/rowrefs"
 {{- end }}
+{{- if .HasTenancy }}
+	"{{ .Naming.HTTPRuntimeGoModule }}/tenancy"
+{{- end }}
 )
 
 {{- range .Repositories }}
@@ -165,6 +168,9 @@ type DatabaseInterface interface {
 	HasReadReplica() bool
 	ReadReplica() DatabaseInterface
 	ReadOnly() ReadOnlyDatabaseInterface
+	{{- if .HasTenancy }}
+	InTenant(tc tenancy.Context) DatabaseInterface
+	{{- end }}
 	Ping(ctx context.Context) error
 	Close()
 	{{- range .Repositories }}
@@ -264,6 +270,13 @@ func (db *NoOpDatabase) ReadReplica() DatabaseInterface {
 func (db *NoOpDatabase) ReadOnly() ReadOnlyDatabaseInterface {
 	return db
 }
+{{- if .HasTenancy }}
+
+// InTenant returns the no-op database itself.
+func (db *NoOpDatabase) InTenant(_ tenancy.Context) DatabaseInterface {
+	return db
+}
+{{- end }}
 
 // Ping always succeeds for no-op database.
 func (db *NoOpDatabase) Ping(_ context.Context) error {

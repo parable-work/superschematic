@@ -40,6 +40,7 @@ use super::{
 };
 use crate::access::{ActiveGrantsFilter, IssueGrant, IssuedGrant};
 use crate::queue::{QueueDefinition, QueueError};
+use crate::tenancy::TenantContext;
 
 #[cfg(feature = "postgres")]
 use super::postgres;
@@ -230,6 +231,17 @@ impl StoreClient {
             }
         }
     }
+
+    /// Starts a transaction and applies Postgres `SET LOCAL app.tenant_id` for
+    /// `tenant` before returning (#923).
+    pub async fn transaction_in_tenant(
+        &mut self,
+        tenant: &TenantContext,
+    ) -> Result<StoreTx<'_>, Error> {
+        let tx = self.transaction().await?;
+        tx.apply_tenant(tenant).await?;
+        Ok(tx)
+    }
 }
 
 /// A transaction: on Postgres, on a pool's connection; on SQLite, a held
@@ -242,6 +254,36 @@ pub enum StoreTx<'a> {
 }
 
 impl<'a> StoreTx<'a> {
+    /// Applies transaction-local tenant settings (`SET LOCAL app.tenant_id`) on
+    /// Postgres; no-op on SQLite (#923).
+    pub async fn apply_tenant(&self, tenant: &TenantContext) -> Result<(), Error> {
+        match self {
+            #[cfg(feature = "postgres")]
+            StoreTx::Postgres(tx) => {
+                let session = Session::default().with_tenant(tenant.clone());
+                postgres::apply_tenant_local(tx, &session).await
+            }
+            #[cfg(feature = "sqlite")]
+            StoreTx::Sqlite(_, _) => {
+                let _ = tenant;
+                Ok(())
+            }
+        }
+    }
+
+    /// Applies transaction-local system bypass (`SET LOCAL app.tenant_bypass = 'on'`)
+    /// on Postgres; no-op on SQLite (#923).
+    pub async fn apply_system_bypass(&self) -> Result<(), Error> {
+        match self {
+            #[cfg(feature = "postgres")]
+            StoreTx::Postgres(tx) => {
+                let session = Session::default().with_system_bypass(true);
+                postgres::apply_tenant_local(tx, &session).await
+            }
+            #[cfg(feature = "sqlite")]
+            StoreTx::Sqlite(_, _) => Ok(()),
+        }
+    }
     /// The transaction as its statements run in it.
     pub fn db(&self) -> Db<'_, PoolTransaction<'a>> {
         match self {
@@ -428,6 +470,32 @@ impl<'c, C: PgClient> Db<'c, C> {
         }
     }
 
+    /// Writes `message` into a `@tenantScoped` `queue` stamped with `tenant`,
+    /// due once `delay` has passed (#923).
+    pub async fn enqueue_in_tenant<M: Serialize + Sync + ?Sized>(
+        self,
+        queue: &QueueDefinition,
+        message: &M,
+        delay: Duration,
+        tenant: &TenantContext,
+    ) -> Result<(), QueueError> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Db::Postgres(client) => {
+                crate::queue::enqueue_in_tenant_delayed(client, queue, message, delay, tenant).await
+            }
+            #[cfg(feature = "sqlite")]
+            Db::Sqlite(lite, _) => lite
+                .run(true, |connection| {
+                    crate::queue::sqlite::enqueue_sqlite_in_tenant_delayed(
+                        connection, queue, message, delay, tenant,
+                    )
+                    .map_err(Queued)
+                })
+                .map_err(|Queued(err)| err),
+        }
+    }
+
     /// Runs `sql`, statements of no parameters and no rows: a savepoint,
     /// its release or its rollback.
     pub async fn batch_execute(self, sql: &str) -> Result<(), Error> {
@@ -609,13 +677,22 @@ impl<'c, C: PgClient> StoreRepositories<'c, C> {
     }
 
     /// The repositories acting as the database's system actor (D87),
-    /// which reads every row (D156).
+    /// which reads every row (D156) and enables `system_bypass` (#923).
     #[must_use]
     pub fn as_system(mut self) -> Self {
         edit!(self, |r| r.as_system(), |s, d| {
             s.user = Some(d.system_actor_id().to_owned());
             s.access = None;
+            s.system_bypass = true;
         })
+    }
+
+    /// Scopes the repositories to `tenant` for `@tenantScoped` tables and
+    /// Postgres `SET LOCAL app.tenant_id` (#923).
+    #[must_use]
+    pub fn with_tenant(mut self, tenant: TenantContext) -> Self {
+        edit!(self, |r| r.with_tenant(tenant), |s, _d| s.tenant =
+            Some(tenant))
     }
 
     /// The repositories keeping every read and write to what `caller`

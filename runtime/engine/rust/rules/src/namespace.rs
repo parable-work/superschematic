@@ -27,21 +27,78 @@ use crate::refusal::{Refusal, Veto};
 use crate::run::Run;
 use crate::spec::{TypeSpec, UseSpec};
 
-/// The namespace a host of the core keeps, which a refusal of an operation
-/// of the namespace names: development mode keeps one, `default` (D117),
-/// and a table's database is one.
-pub const NAMESPACE: &str = "default";
+/// The default namespace name used when a command or host does not name one.
+pub const DEFAULT_NAMESPACE: &str = "default";
+
+/// Backward-compatible alias for [`DEFAULT_NAMESPACE`].
+pub const NAMESPACE: &str = DEFAULT_NAMESPACE;
+
+/// Maximum byte length of a valid namespace identifier.
+pub const MAX_NAMESPACE_LEN: usize = 128;
+
+/// Returns whether `namespace` is a valid namespace identifier:
+/// 1..=128 ASCII bytes composed of letters, digits, `-`, `_`, or `.`,
+/// excluding `.` and any `..` sequence.
+pub fn is_valid_namespace(namespace: &str) -> bool {
+    !namespace.is_empty()
+        && namespace.len() <= MAX_NAMESPACE_LEN
+        && namespace != "."
+        && !namespace.contains("..")
+        && namespace
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
 
 /// The context of an operation of the namespace as a whole: the run, its
-/// behavior, its operation's name, and whether it writes.
+/// behavior, its operation's name, whether it writes, and the namespace name.
 pub struct NamespaceCx<'r> {
     pub(crate) run: &'r Run<'r>,
     pub(crate) behavior: &'r str,
     pub(crate) operation: &'r str,
     pub(crate) writable: bool,
+    pub(crate) namespace: String,
 }
 
 impl<'r> NamespaceCx<'r> {
+    /// Creates a [`NamespaceCx`] scoped to [`DEFAULT_NAMESPACE`].
+    pub(crate) fn new(
+        run: &'r Run<'r>,
+        behavior: &'r str,
+        operation: &'r str,
+        writable: bool,
+    ) -> Self {
+        Self::in_namespace(run, behavior, operation, writable, DEFAULT_NAMESPACE)
+    }
+
+    /// Creates a [`NamespaceCx`] scoped to `namespace` (falling back to
+    /// [`DEFAULT_NAMESPACE`] when empty).
+    pub(crate) fn in_namespace(
+        run: &'r Run<'r>,
+        behavior: &'r str,
+        operation: &'r str,
+        writable: bool,
+        namespace: impl Into<String>,
+    ) -> Self {
+        let namespace = namespace.into();
+        let namespace = if namespace.is_empty() {
+            DEFAULT_NAMESPACE.to_owned()
+        } else {
+            namespace
+        };
+        NamespaceCx {
+            run,
+            behavior,
+            operation,
+            writable,
+            namespace,
+        }
+    }
+
+    /// The namespace this operation runs in.
+    pub fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
     /// The behavior whose operation it is.
     pub fn behavior(&self) -> &'r str {
         self.behavior
@@ -284,7 +341,7 @@ impl<'r> NamespaceCx<'r> {
             self.behavior,
             self.behavior,
             self.operation,
-            &format!("namespace {NAMESPACE}"),
+            &format!("namespace {}", self.namespace),
             None,
             veto,
         )
@@ -440,5 +497,46 @@ impl<'r> NamespaceCx<'r> {
                 change,
             });
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_and_invalid_namespaces() {
+        for valid in [
+            DEFAULT_NAMESPACE,
+            "acme",
+            "tenant-a",
+            "tenant_1",
+            "org.team-2",
+            "550e8400-e29b-41d4-a716-446655440000",
+            &"a".repeat(MAX_NAMESPACE_LEN),
+        ] {
+            assert!(is_valid_namespace(valid), "expected valid: {valid:?}");
+        }
+        for invalid in [
+            "",
+            ".",
+            "..",
+            "a..b",
+            "a/b",
+            "a\\b",
+            "tenant a",
+            "tenant\ta",
+            "tenant\na",
+            "tenant\x00a",
+            "tenant*",
+            "tenant:a",
+            "caf\u{00e9}",
+            &"a".repeat(MAX_NAMESPACE_LEN + 1),
+        ] {
+            assert!(
+                !is_valid_namespace(invalid),
+                "expected invalid: {invalid:?}"
+            );
+        }
     }
 }

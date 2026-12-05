@@ -20,6 +20,9 @@ type ormEnvironmentSearch struct {
 	// Config is the text search configuration its words are in, when it
 	// is not simple: search_unaccent, which folds diacritics.
 	Config string `json:"config,omitempty"`
+	// TenantScoped and TenantColumn mark a @tenantScoped environment index (#923).
+	TenantScoped bool   `json:"tenantScoped,omitempty"`
+	TenantColumn string `json:"tenantColumn,omitempty"`
 }
 
 // environmentSearchOf writes the schema's EnvironmentSearchDefinition, as
@@ -45,6 +48,10 @@ func environmentSearchOf(schema *ir.Schema, tables []sqlutil.TableModel) (string
 	out := ormEnvironmentSearch{Index: index.Quoted, Document: ir.SearchDocumentIn(config, searchIndexAlias)}
 	if config != ir.SearchTextConfig {
 		out.Config = config
+	}
+	if index.TenantScoped {
+		out.TenantScoped = true
+		out.TenantColumn = index.TenantColumn
 	}
 	data, err := json.Marshal(out)
 	if err != nil {
