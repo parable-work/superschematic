@@ -202,6 +202,10 @@ pub struct TableOperation {
     /// defaults to 500 when absent or zero.
     #[serde(default)]
     pub max: Option<usize>,
+    /// Tombstone masking configuration when reading a `@source` table that
+    /// implements `Moderation` (#931).
+    #[serde(default)]
+    pub tombstone: Option<crate::moderation::ModerationTombstone>,
 }
 
 impl TableOperation {
@@ -918,6 +922,23 @@ fn view_of(
             }
         };
         view.insert(member.clone(), value);
+    }
+    if let Some(tombstone) = &operation.tombstone {
+        let removed_at = row
+            .get("moderationRemovedAt")
+            .or_else(|| row.get("moderation_removed_at"))
+            .and_then(Value::as_str);
+        let tombstone_reason = row
+            .get("moderationTombstoneReason")
+            .or_else(|| row.get("moderation_tombstone_reason"))
+            .and_then(Value::as_str);
+        crate::moderation::apply_tombstone(
+            &mut view,
+            removed_at,
+            tombstone_reason,
+            principal,
+            tombstone,
+        );
     }
     Value::Object(view)
 }

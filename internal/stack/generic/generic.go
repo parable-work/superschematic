@@ -21,15 +21,24 @@
 // The key comes out of the provider as PEM, the private key as PKCS#8 and
 // the public key as SubjectPublicKeyInfo, which the HTTP runtimes' signed
 // token source and verifier read beside a JWK, computing the key's kid as
-// its RFC 7638 thumbprint. Each edge has one key slot: rotation, two slots
-// replaced in turn by the `time` provider (section 9.2), is not built.
+// its RFC 7638 thumbprint.
+//
+// Each edge has two key slots, a and b (section 9.2, KeySlots). Each slot's
+// key is replaced every RotationDays by a Rotating node of the Pulumi
+// `time` provider, the two offset by half of that: the callee accepts both
+// public keys, and the caller signs with the younger private key, the
+// slot that rotates later. Callees deploy first, so a callee holds a new
+// key before any caller signs with it.
 package generic
 
 import (
+	"encoding/json"
 	"errors"
+	"maps"
 
 	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/stack/generic/schemas"
+	"github.com/parable-work/superschematic/internal/stack/generic/timeschemas"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -78,10 +87,171 @@ const (
 	SignedTokenLifetime = 300
 )
 
-// Register adds the generic connectors for http and site edges, with the
-// pinned schema of the key node's type.
-func Register(r *registry.Registry) error {
+// The rotation of an http edge's keys (section 9.2): a Rotating node of the
+// Pulumi `time` provider per key slot.
+const (
+	// RotationPackage is the Pulumi package of the rotation node's type,
+	// whose plugin version a distribution pins for the provisioner
+	// (RotationProviderVersion), and whose plugin it downloads from
+	// RotationPluginDownloadURL.
+	RotationPackage = "time"
+
+	// RotationProviderVersion is the pulumi-time release the rotation
+	// node's type is pinned at (timeschemas/pulumi-time.json).
+	RotationProviderVersion = "0.1.1"
+
+	// RotationPluginDownloadURL is where the Pulumi CLI downloads the time
+	// provider's plugin: pulumi-time is released from pulumiverse, not from
+	// the Pulumi plugin server.
+	RotationPluginDownloadURL = "github://api.github.com/pulumiverse"
+
+	// TypeRotating is the rotation node's type: a timestamp the provider
+	// recreates once its rotation time has passed, which it notices when
+	// it reads the node (ir.Resource.Expires).
+	TypeRotating = "time:index/rotating:Rotating"
+
+	// RotationOutput is the rotation node's output that holds when it
+	// rotates, an RFC 3339 UTC timestamp: what replaces the slot's key
+	// node (ir.Resource.ReplacedBy), and the slot's rotates member.
+	RotationOutput = "rotationRfc3339"
+
+	// RotationDays is how often each key slot is replaced. The two slots
+	// are offset by half of it.
+	RotationDays = 180
+)
+
+// The two key slots of an edge.
+const (
+	SlotA = "a"
+	SlotB = "b"
+)
+
+// KeySlots are the nodes and the derived members of an http edge's two
+// rotating key slots, a and b (section 9.2), whose signed tokens use an
+// Ed25519 key of the Pulumi `tls` provider:
+//
+//   - per slot, a Rotating node, `<key>.<slot>.rotation`, and a key node,
+//     `<key>.<slot>`, which the Rotating node's rotationRfc3339 replaces
+//     (ir.Resource.ReplacedBy), where key is KeyPairID's;
+//   - a's Rotating node rotates every RotationDays from when it is made;
+//   - b's first rotation is half a period after a's, its base timestamp
+//     being a's rotation time and its period half of RotationDays. It
+//     keeps that base when a rotates (ir.Resource.IgnoreChanges), so it
+//     is recreated only when its own time passes, with the base a's
+//     rotation time then holds: from then on each slot rotates every
+//     RotationDays, half a period after the other;
+//   - the caller's credential holds both private keys, each with the time
+//     its slot rotates, and signs with the slot that rotates later, the
+//     younger key;
+//   - the callee accepts both public keys.
+//
+// A stack that deploys less often than every half period may find both
+// slots expired in one deploy, which replaces both keys: calls fail
+// between the callee's rollout and the caller's, as the caller still
+// signs with an old key.
+type KeySlots struct {
+	// Resources are the four nodes: each slot's Rotating node and key.
+	Resources []*ir.Resource
+
+	// Credential is the caller's signed-token credential's slots.
+	Credential *ir.ServiceCredentialSlots
+
+	// Public are the callee's keys: a's, then b's.
+	Public []ir.ServiceAuthKey
+}
+
+// NewKeySlots returns the key slots of the http edges from caller to
+// callee, which two edges from one caller to two APIs of one callee share.
+func NewKeySlots(caller, callee string) KeySlots {
+	key := KeyPairID(caller, callee)
+	var out KeySlots
+	slot := func(name string, rotation map[string]any, ignore []string) ir.ServiceCredentialSlot {
+		id := KeySlotID(key, name)
+		rotationID := RotationID(key, name)
+		rotates := ir.Output{Resource: rotationID, Name: RotationOutput}
+		out.Resources = append(out.Resources,
+			&ir.Resource{
+				ID:            rotationID,
+				Type:          TypeRotating,
+				Properties:    rotation,
+				IgnoreChanges: ignore,
+				Expires:       true,
+				Phase:         ir.PhaseInfrastructure,
+			},
+			&ir.Resource{
+				ID:         id,
+				Type:       TypeKeyPair,
+				Properties: map[string]any{"algorithm": KeyAlgorithm},
+				ReplacedBy: &rotates,
+				Phase:      ir.PhaseInfrastructure,
+			})
+		out.Public = append(out.Public, ir.ServiceAuthKey{PEM: ir.Output{Resource: id, Name: PublicKeyOutput}})
+		return ir.ServiceCredentialSlot{Key: ir.Output{Resource: id, Name: PrivateKeyOutput}, Rotates: rotates}
+	}
+	a := slot(SlotA, map[string]any{"rotationDays": RotationDays}, nil)
+	b := slot(SlotB, map[string]any{
+		"rfc3339":      ir.Output{Resource: RotationID(key, SlotA), Name: RotationOutput},
+		"rotationDays": RotationDays / 2,
+	}, []string{"rfc3339"})
+	out.Credential = &ir.ServiceCredentialSlots{A: a, B: b}
+	return out
+}
+
+// KeySlotID is the ID of a key slot's key node: `<key>.<slot>`, where key
+// is KeyPairID's.
+func KeySlotID(key, slot string) string { return key + "." + slot }
+
+// RotationID is the ID of a key slot's Rotating node:
+// `<key>.<slot>.rotation`.
+func RotationID(key, slot string) string { return KeySlotID(key, slot) + ".rotation" }
+
+// SignedTokenEdge is what a connector of a signed-token http edge returns
+// besides the callee's address: the key slots' nodes, the caller's
+// credential, and the callee's issuer, whose one caller is the caller,
+// serving the APIs it serves. A target's own connector reuses it, as the
+// cloudflare target's Workers connector does (D64).
+func SignedTokenEdge(from, to ir.ResolvedDeployable) ([]*ir.Resource, *ir.ServiceCredential, ir.ServiceAuthIssuer) {
+	slots := NewKeySlots(from.Name, to.Name)
+	serves := make([]string, len(from.Services))
+	for i, ref := range from.Services {
+		serves[i] = ref.Name
+	}
+	return slots.Resources,
+		&ir.ServiceCredential{
+			Source:   ir.CredentialSignedToken,
+			Audience: to.Name,
+			Issuer:   from.Name,
+			Slots:    slots.Credential,
+		},
+		ir.ServiceAuthIssuer{
+			Issuer:             from.Name,
+			Audience:           to.Name,
+			Algorithms:         []string{ir.AlgorithmEdDSA},
+			Keys:               slots.Public,
+			MaxLifetimeSeconds: SignedTokenLifetime,
+			Callers:            []ir.ServiceAuthCaller{{Subject: from.Name, Deployable: from.Name, Serves: serves}},
+		}
+}
+
+// ResourceTypes returns the JSON Schema of the key node's and the rotation
+// node's types, from their pins.
+func ResourceTypes() (map[string]json.RawMessage, error) {
 	types, err := schemas.ResourceTypes(ProviderVersion)
+	if err != nil {
+		return nil, err
+	}
+	rotation, err := timeschemas.ResourceTypes(RotationProviderVersion)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(types, rotation)
+	return types, nil
+}
+
+// Register adds the generic connectors for http and site edges, with the
+// pinned schemas of the key node's and the rotation node's types.
+func Register(r *registry.Registry) error {
+	types, err := ResourceTypes()
 	if err != nil {
 		return err
 	}
@@ -112,18 +282,19 @@ func Register(r *registry.Registry) error {
 }
 
 // connectHTTP reaches the callee at its public address, with a token the
-// caller signs with the edge's Ed25519 key (D37):
+// caller signs with the edge's Ed25519 keys (D37):
 //
-//   - the edge's key node, which the provisioner generates;
+//   - the edge's two key slots (KeySlots), each a Rotating node and a key
+//     node, which the provisioner generates;
 //   - the caller's service endpoint: the callee's public address, and a
 //     signed-token credential whose iss and sub are the caller's deployable
-//     and whose aud is the callee's, signed with the key node's private
-//     key, a secret member its platform sets from its secret store;
-//   - the callee's issuer: the caller as an issuer of its own, its key the
-//     key node's public key, tokens that live at most
+//     and whose aud is the callee's, signed with the younger slot's private
+//     key, each a secret member its platform sets from its secret store;
+//   - the callee's issuer: the caller as an issuer of its own, its keys the
+//     two slots' public keys, tokens that live at most
 //     SignedTokenLifetime seconds, and the caller its one identity.
 //
-// Two edges from one caller to two APIs of one callee share the key node:
+// Two edges from one caller to two APIs of one callee share the slots:
 // the caller is one issuer to the callee. Resolution has checked that the
 // callee is exposed (`cross-provider-unexposed`); Connect refuses one with
 // no public address all the same.
@@ -132,35 +303,11 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 	if !to.Exposed || to.PublicAddress == nil {
 		return registry.Connected{}, errors.New("the generic connector reaches a server only at its public address, and the callee has none: expose it")
 	}
-	key := KeyPairID(from.Name, to.Name)
-	serves := make([]string, len(from.Services))
-	for i, ref := range from.Services {
-		serves[i] = ref.Name
-	}
+	resources, credential, callee := SignedTokenEdge(from, to)
 	return registry.Connected{
-		Resources: []*ir.Resource{{
-			ID:         key,
-			Type:       TypeKeyPair,
-			Properties: map[string]any{"algorithm": KeyAlgorithm},
-			Phase:      ir.PhaseInfrastructure,
-		}},
-		Value: ir.ServiceEndpoint{
-			URL: to.PublicAddress,
-			Credential: &ir.ServiceCredential{
-				Source:   ir.CredentialSignedToken,
-				Audience: to.Name,
-				Issuer:   from.Name,
-				Key:      ir.Output{Resource: key, Name: PrivateKeyOutput},
-			},
-		},
-		Callee: ir.ServiceAuthIssuer{
-			Issuer:             from.Name,
-			Audience:           to.Name,
-			Algorithms:         []string{ir.AlgorithmEdDSA},
-			Keys:               []ir.ServiceAuthKey{{PEM: ir.Output{Resource: key, Name: PublicKeyOutput}}},
-			MaxLifetimeSeconds: SignedTokenLifetime,
-			Callers:            []ir.ServiceAuthCaller{{Subject: from.Name, Deployable: from.Name, Serves: serves}},
-		},
+		Resources: resources,
+		Value:     ir.ServiceEndpoint{URL: to.PublicAddress, Credential: credential},
+		Callee:    callee,
 	}, nil
 }
 
@@ -191,35 +338,11 @@ func connectNetworkHTTP(ctx registry.ConnectorContext) (registry.Connected, erro
 	if targetURL == "" {
 		return registry.Connected{}, errors.New("caller has no resolved private network forward to callee " + to.Name + " on network " + netName)
 	}
-	key := KeyPairID(from.Name, to.Name)
-	serves := make([]string, len(from.Services))
-	for i, ref := range from.Services {
-		serves[i] = ref.Name
-	}
+	resources, credential, callee := SignedTokenEdge(from, to)
 	return registry.Connected{
-		Resources: []*ir.Resource{{
-			ID:         key,
-			Type:       TypeKeyPair,
-			Properties: map[string]any{"algorithm": KeyAlgorithm},
-			Phase:      ir.PhaseInfrastructure,
-		}},
-		Value: ir.ServiceEndpoint{
-			URL: targetURL,
-			Credential: &ir.ServiceCredential{
-				Source:   ir.CredentialSignedToken,
-				Audience: to.Name,
-				Issuer:   from.Name,
-				Key:      ir.Output{Resource: key, Name: PrivateKeyOutput},
-			},
-		},
-		Callee: ir.ServiceAuthIssuer{
-			Issuer:             from.Name,
-			Audience:           to.Name,
-			Algorithms:         []string{ir.AlgorithmEdDSA},
-			Keys:               []ir.ServiceAuthKey{{PEM: ir.Output{Resource: key, Name: PublicKeyOutput}}},
-			MaxLifetimeSeconds: SignedTokenLifetime,
-			Callers:            []ir.ServiceAuthCaller{{Subject: from.Name, Deployable: from.Name, Serves: serves}},
-		},
+		Resources: resources,
+		Value:     ir.ServiceEndpoint{URL: targetURL, Credential: credential},
+		Callee:    callee,
 	}, nil
 }
 
@@ -244,9 +367,10 @@ func connectSite(ctx registry.ConnectorContext) (registry.Connected, error) {
 	return registry.Connected{Value: ir.SiteEndpoint{URL: ctx.To.PublicAddress}}, nil
 }
 
-// KeyPairID is the ID of the key node of the http edges from one
-// deployable to a server of another provider: `<caller>.calls.<callee>.key`,
-// the shape of the local target's key pair's, which no environment holds
-// beside this one for the same two deployables, since one connector serves
-// a pair of platforms.
+// KeyPairID is the prefix of the IDs of the key slots of the http edges
+// from one deployable to a server of another provider,
+// `<caller>.calls.<callee>.key` (KeySlotID, RotationID), the shape of the
+// local target's key pairs', which no environment holds beside these for
+// the same two deployables, since one connector serves a pair of
+// platforms.
 func KeyPairID(caller, callee string) string { return caller + ".calls." + callee + ".key" }

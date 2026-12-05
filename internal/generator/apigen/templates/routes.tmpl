@@ -83,6 +83,9 @@ import (
 {{- if .HasErasureEndpoints }}
 	runtimeerasure "{{ $.Naming.HTTPRuntimeGoModule }}/erasure"
 {{- end }}
+{{- if .HasModerationEndpoints }}
+	"{{ $.Naming.HTTPRuntimeGoModule }}/moderation"
+{{- end }}
 {{- if .RoutesNeedPaging }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/paging"
 {{- end }}
@@ -208,6 +211,12 @@ type Config struct {
 	// Erasure is the staged cross-store erasure executor (#926) serving
 	// @erasureOperations routes.
 	Erasure *runtimeerasure.Executor
+{{- end }}
+{{- if .HasModerationEndpoints }}
+
+	// Moderation is the moderation service (#931): @moderationOperations
+	// routes run through it as the request's caller.
+	Moderation *moderation.Service
 {{- end }}
 
 	// Logger is the base logger for request-scoped logging
@@ -415,6 +424,11 @@ func (c *Config) Validate() error {
 {{- if .HasErasureEndpoints }}
 	if c.Erasure == nil {
 		return fmt.Errorf("Config.Erasure is required: the erasure operations of {{ .SchemaName }} run through it (#926)")
+	}
+{{- end }}
+{{- if .HasModerationEndpoints }}
+	if c.Moderation == nil {
+		return fmt.Errorf("Config.Moderation is required: the moderation operations of {{ .SchemaName }} run through it (#931)")
 	}
 {{- end }}
 	if c.Logger == nil {
@@ -920,6 +934,7 @@ func conformanceRouteMiddleware(route, operation string, requiresAuth, hasRequir
 {{- else if .AccessGrantsOperation }}create{{ .HandlerName }}(&accessGrantRoutes{db: cfg.DB}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else if .TriageOperation }}create{{ .HandlerName }}(&triageRoutes{inbound: cfg.Inbound}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else if .ErasureOperation }}create{{ .HandlerName }}(&erasureRoutes{exec: cfg.Erasure}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
+{{- else if .ModerationOperation }}create{{ .HandlerName }}(&moderationRoutes{service: cfg.Moderation}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- else }}create{{ .HandlerName }}(cfg.Implementations.{{ toGoName .Namespace }}{{ if .Subscribable }}, subscribable{{ .HandlerName }}Route(cfg){{ end }})
 {{- end }}
 {{- end }}
@@ -1172,6 +1187,11 @@ var {{ .VarName }} = {{ .Literal }}
 // It runs {{ .Op }} of {{ .Root }}'s cross-store erasure pipeline (#926), through the
 // method of erasure.go that serves it: no implementation method serves it.
 {{- end }}
+{{- with .ModerationOperation }}
+//
+// It runs {{ .Operation }} for {{ .Table }} (#931), through the method of
+// moderation.go that serves it: no implementation method serves it.
+{{- end }}
 {{- if or .BehaviorOperation .ServedTable }}
 func create{{ .HandlerName }}(db orm.DatabaseInterface{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- else if .GraphRoutes }}
@@ -1184,6 +1204,8 @@ func create{{ .HandlerName }}(impl *accessGrantRoutes{{ if .Subscribable }}, sub
 func create{{ .HandlerName }}(impl *triageRoutes{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- else if .ErasureOperation }}
 func create{{ .HandlerName }}(impl *erasureRoutes{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
+{{- else if .ModerationOperation }}
+func create{{ .HandlerName }}(impl *moderationRoutes{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- else }}
 func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if .Subscribable }}, sub *subscribableRoute{{ end }}) gohttp.HandlerFunc {
 {{- end }}

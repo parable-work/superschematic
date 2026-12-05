@@ -17,7 +17,7 @@
 //! | Reader | Variables | Value |
 //! |--------|-----------|-------|
 //! | [`load_database`] | `<field>_URL`, or `<field>_CLOUD_SQL_INSTANCE`, `_DATABASE` and `_USER` | [`Database`] |
-//! | [`load_service`] | `<field>_URL`, and `<field>_CREDENTIAL_SOURCE`, `_AUDIENCE`, `_TOKEN_FILE`, `_ISSUER`, `_KEY` and `_HEADERS` | [`Service`] |
+//! | [`load_service`] | `<field>_URL`, and `<field>_CREDENTIAL_SOURCE`, `_AUDIENCE`, `_TOKEN_FILE`, `_ISSUER`, `_KEY` or the four `_SLOTS_` variables of two rotating key slots, and `_HEADERS` | [`Service`] |
 //! | [`load_bucket`] | `<field>_NAME` and `<field>_ENDPOINT` | [`Bucket`] |
 //! | [`load_memory_store`] | `<field>_STORE`, `_URL`, `_AUTH`, `_CA` and `_MEMBER` | [`MemoryStore`], `None` when none is set |
 //! | [`load_callers`] | `<field>_ISSUERS` and the members of each issuer under its index | [`crate::ServiceAuthConfig`] |
@@ -157,6 +157,30 @@ pub const SOURCE_SIGNED_TOKEN: &str = "signed-token";
 
 /// The credential members, in the order the messages name them.
 const MEMBERS: [&str; 4] = ["AUDIENCE", "TOKEN_FILE", "ISSUER", "KEY"];
+
+/// The variables of a signed-token credential's two rotating key slots
+/// (docs/stack-model.md, section 9.2), under its `<field>_CREDENTIAL_`
+/// prefix, in the order they are read.
+const SLOT_MEMBERS: [&str; 4] = [
+    "SLOTS_A_KEY",
+    "SLOTS_A_ROTATES",
+    "SLOTS_B_KEY",
+    "SLOTS_B_ROTATES",
+];
+
+/// Whether a key slot's rotation time has its one form: RFC 3339 in UTC and
+/// whole seconds, `2027-06-03T12:00:00Z`, which compares as a string.
+fn is_rotates(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 20
+        && bytes.iter().enumerate().all(|(i, b)| match i {
+            4 | 7 => *b == b'-',
+            10 => *b == b'T',
+            13 | 16 => *b == b':',
+            19 => *b == b'Z',
+            _ => b.is_ascii_digit(),
+        })
+}
 
 impl Source {
     /// The source `<field>_CREDENTIAL_SOURCE` names, if the runtime ships it.
@@ -492,6 +516,15 @@ fn read_database(field: &str, vars: &impl Vars) -> Result<Database, StackConfigE
 /// set without a source, a source the runtimes do not ship, a member the
 /// source reads that is unset or one it does not read that is set, and
 /// headers with an empty name or without `Service-Authorization`.
+///
+/// A signed-token credential reads one key, `<field>_CREDENTIAL_KEY`, or an
+/// edge's two rotating key slots (docs/stack-model.md, section 9.2), each a
+/// key and the time it rotates: `<field>_CREDENTIAL_SLOTS_A_KEY`,
+/// `<field>_CREDENTIAL_SLOTS_A_ROTATES`, and the same for B. The
+/// credential's key is then the younger slot's key, the slot that rotates
+/// later, a's on a tie. A time is RFC 3339 in UTC and whole seconds,
+/// `2027-06-03T12:00:00Z`, as the time provider's Rotating node writes it,
+/// so two compare as strings.
 pub fn load_service(field: &str) -> Result<Service, StackConfigError> {
     read_service(field, &process_vars(field)?)
 }
@@ -523,11 +556,14 @@ fn read_service(field: &str, vars: &impl Vars) -> Result<Service, StackConfigErr
     let prefix = format!("{field}_CREDENTIAL_");
     let members = MEMBERS.map(|name| vars.get(&format!("{prefix}{name}")));
     let headers = vars.get(&format!("{prefix}HEADERS"));
+    let slots = SLOT_MEMBERS.map(|name| vars.get(&format!("{prefix}{name}")));
+    let slotted = slots.iter().any(|value| !value.is_empty());
     let source = vars.get(&format!("{prefix}SOURCE"));
     if source.is_empty() {
         if let Some(name) = MEMBERS
             .iter()
             .zip(members)
+            .chain(SLOT_MEMBERS.iter().zip(slots))
             .find_map(|(name, value)| (!value.is_empty()).then_some(name))
         {
             return Err(StackConfigError::one(format!(
@@ -552,9 +588,16 @@ fn read_service(field: &str, vars: &impl Vars) -> Result<Service, StackConfigErr
         )));
     };
     let mut problems = Vec::new();
+    let signed = source == Source::SignedToken;
     for (name, value) in MEMBERS.iter().zip(members) {
-        let needed = source.reads().contains(name);
-        if needed && value.is_empty() {
+        // The slots stand in for a signed-token credential's key.
+        let needed = source.reads().contains(name) && !(signed && slotted && *name == "KEY");
+        if signed && slotted && *name == "KEY" && !value.is_empty() {
+            problems.push(format!(
+                "environment variable {prefix}KEY is set beside {prefix}SLOTS_; a signed-token \
+                 credential reads one key or two slots"
+            ));
+        } else if needed && value.is_empty() {
             problems.push(format!(
                 "required environment variable {prefix}{name} is not set: a {source} credential \
                  reads it"
@@ -565,6 +608,33 @@ fn read_service(field: &str, vars: &impl Vars) -> Result<Service, StackConfigErr
                  not read"
             ));
         }
+    }
+    let mut slot_key = None;
+    if slotted {
+        for (name, value) in SLOT_MEMBERS.iter().zip(slots) {
+            if !signed {
+                if !value.is_empty() {
+                    problems.push(format!(
+                        "environment variable {prefix}{name} is set, which a {source} credential \
+                         does not read"
+                    ));
+                }
+            } else if value.is_empty() {
+                problems.push(format!(
+                    "required environment variable {prefix}{name} is not set: a signed-token \
+                     credential with slots reads it"
+                ));
+            } else if name.ends_with("_ROTATES") && !is_rotates(value) {
+                problems.push(format!(
+                    "environment variable {prefix}{name} is {}; want an RFC 3339 time in UTC and \
+                     whole seconds, such as 2027-06-03T12:00:00Z",
+                    quote(value)
+                ));
+            }
+        }
+        // The younger slot rotates later; on a tie, a's.
+        let [a_key, a_rotates, b_key, b_rotates] = slots;
+        slot_key = Some(if b_rotates > a_rotates { b_key } else { a_key }.to_string());
     }
     let mut header_names = Vec::new();
     if !headers.is_empty() {
@@ -591,6 +661,7 @@ fn read_service(field: &str, vars: &impl Vars) -> Result<Service, StackConfigErr
     }
     let [audience, token_file, issuer, key] =
         members.map(|value| (!value.is_empty()).then(|| value.to_string()));
+    let key = slot_key.or(key);
     Ok(Service {
         url,
         credential: Some(Credential {

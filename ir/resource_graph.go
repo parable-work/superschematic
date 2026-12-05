@@ -115,6 +115,27 @@ type Resource struct {
 	// plain stack outputs or written to outputs.json.
 	SecretOutputs []string `json:"secretOutputs,omitempty"`
 
+	// ReplacedBy is an output of another node whose every change replaces
+	// this one: a service-auth key slot's key node names its slot's
+	// Rotating node's rotationRfc3339, so the key is replaced when the slot
+	// rotates (docs/stack-model.md, section 9.2). The node depends on the
+	// one it names. A Pulumi provisioner writes it as the
+	// replacementTrigger option.
+	ReplacedBy *Output `json:"replacedBy,omitempty"`
+
+	// IgnoreChanges lists the input properties whose change, once the
+	// node exists, neither updates nor replaces it: a key slot's Rotating
+	// node takes its first rotation time from the other slot's, and keeps
+	// it when the other slot rotates. A Pulumi provisioner writes it as
+	// the ignoreChanges option. Sorted.
+	IgnoreChanges []string `json:"ignoreChanges,omitempty"`
+
+	// Expires marks a node its provider replaces once a time it holds has
+	// passed, which the provider notices only when it reads the node: the
+	// `time` provider's Rotating. A provisioner refreshes such a node
+	// before it applies the graph, so the apply recreates an expired one.
+	Expires bool `json:"expires,omitempty"`
+
 	// Owners name what produced the node: a deployable's name, an edge's
 	// ID, a network's ID, or "dns". Two producers that return the same node
 	// share it. Resolution sets it. Sorted.
@@ -134,6 +155,23 @@ type Output struct {
 func (o Output) MarshalJSON() ([]byte, error) {
 	type plain Output
 	return json.Marshal(map[string]plain{"$output": plain(o)})
+}
+
+// UnmarshalJSON reads what MarshalJSON writes, for a field typed Output
+// such as Resource.ReplacedBy; a value typed any reads a reference
+// through DecodeValue.
+func (o *Output) UnmarshalJSON(data []byte) error {
+	type plain Output
+	var wrapped map[string]plain
+	if err := json.Unmarshal(data, &wrapped); err != nil {
+		return err
+	}
+	inner, ok := wrapped["$output"]
+	if !ok || len(wrapped) != 1 {
+		return fmt.Errorf("an output reference is {\"$output\": {\"resource\", \"name\"}}, not %s", data)
+	}
+	*o = Output(inner)
+	return nil
 }
 
 // Parameter references one of the environment's parameters, whose value

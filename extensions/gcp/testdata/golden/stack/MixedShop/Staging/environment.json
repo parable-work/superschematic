@@ -150,10 +150,34 @@
             "credential": {
               "audience": "shop-pricing",
               "issuer": "Orders",
-              "key": {
-                "$output": {
-                  "resource": "Orders.calls.shop-pricing.key",
-                  "name": "privateKeyPemPkcs8"
+              "slots": {
+                "a": {
+                  "key": {
+                    "$output": {
+                      "resource": "Orders.calls.shop-pricing.key.a",
+                      "name": "privateKeyPemPkcs8"
+                    }
+                  },
+                  "rotates": {
+                    "$output": {
+                      "resource": "Orders.calls.shop-pricing.key.a.rotation",
+                      "name": "rotationRfc3339"
+                    }
+                  }
+                },
+                "b": {
+                  "key": {
+                    "$output": {
+                      "resource": "Orders.calls.shop-pricing.key.b",
+                      "name": "privateKeyPemPkcs8"
+                    }
+                  },
+                  "rotates": {
+                    "$output": {
+                      "resource": "Orders.calls.shop-pricing.key.b.rotation",
+                      "name": "rotationRfc3339"
+                    }
+                  }
                 }
               },
               "source": "signed-token"
@@ -255,7 +279,15 @@
                   {
                     "pem": {
                       "$output": {
-                        "resource": "shop-storefront.calls.shop-api.key",
+                        "resource": "shop-storefront.calls.shop-api.key.a",
+                        "name": "publicKeyPem"
+                      }
+                    }
+                  },
+                  {
+                    "pem": {
+                      "$output": {
+                        "resource": "shop-storefront.calls.shop-api.key.b",
                         "name": "publicKeyPem"
                       }
                     }
@@ -461,10 +493,34 @@
             "credential": {
               "audience": "shop-pricing",
               "issuer": "shop-orders-ship-orders",
-              "key": {
-                "$output": {
-                  "resource": "shop-orders-ship-orders.calls.shop-pricing.key",
-                  "name": "privateKeyPemPkcs8"
+              "slots": {
+                "a": {
+                  "key": {
+                    "$output": {
+                      "resource": "shop-orders-ship-orders.calls.shop-pricing.key.a",
+                      "name": "privateKeyPemPkcs8"
+                    }
+                  },
+                  "rotates": {
+                    "$output": {
+                      "resource": "shop-orders-ship-orders.calls.shop-pricing.key.a.rotation",
+                      "name": "rotationRfc3339"
+                    }
+                  }
+                },
+                "b": {
+                  "key": {
+                    "$output": {
+                      "resource": "shop-orders-ship-orders.calls.shop-pricing.key.b",
+                      "name": "privateKeyPemPkcs8"
+                    }
+                  },
+                  "rotates": {
+                    "$output": {
+                      "resource": "shop-orders-ship-orders.calls.shop-pricing.key.b.rotation",
+                      "name": "rotationRfc3339"
+                    }
+                  }
                 }
               },
               "source": "signed-token"
@@ -526,7 +582,15 @@
                   {
                     "pem": {
                       "$output": {
-                        "resource": "Orders.calls.shop-pricing.key",
+                        "resource": "Orders.calls.shop-pricing.key.a",
+                        "name": "publicKeyPem"
+                      }
+                    }
+                  },
+                  {
+                    "pem": {
+                      "$output": {
+                        "resource": "Orders.calls.shop-pricing.key.b",
                         "name": "publicKeyPem"
                       }
                     }
@@ -553,7 +617,15 @@
                   {
                     "pem": {
                       "$output": {
-                        "resource": "shop-orders-ship-orders.calls.shop-pricing.key",
+                        "resource": "shop-orders-ship-orders.calls.shop-pricing.key.a",
+                        "name": "publicKeyPem"
+                      }
+                    }
+                  },
+                  {
+                    "pem": {
+                      "$output": {
+                        "resource": "shop-orders-ship-orders.calls.shop-pricing.key.b",
                         "name": "publicKeyPem"
                       }
                     }
@@ -606,10 +678,34 @@
             "credential": {
               "audience": "shop-api",
               "issuer": "shop-storefront",
-              "key": {
-                "$output": {
-                  "resource": "shop-storefront.calls.shop-api.key",
-                  "name": "privateKeyPemPkcs8"
+              "slots": {
+                "a": {
+                  "key": {
+                    "$output": {
+                      "resource": "shop-storefront.calls.shop-api.key.a",
+                      "name": "privateKeyPemPkcs8"
+                    }
+                  },
+                  "rotates": {
+                    "$output": {
+                      "resource": "shop-storefront.calls.shop-api.key.a.rotation",
+                      "name": "rotationRfc3339"
+                    }
+                  }
+                },
+                "b": {
+                  "key": {
+                    "$output": {
+                      "resource": "shop-storefront.calls.shop-api.key.b",
+                      "name": "privateKeyPemPkcs8"
+                    }
+                  },
+                  "rotates": {
+                    "$output": {
+                      "resource": "shop-storefront.calls.shop-api.key.b.rotation",
+                      "name": "rotationRfc3339"
+                    }
+                  }
                 }
               },
               "source": "signed-token"
@@ -759,12 +855,77 @@
         ]
       },
       {
-        "id": "Orders.calls.shop-pricing.key",
+        "id": "Orders.calls.shop-pricing.key.a",
         "type": "tls:index/privateKey:PrivateKey",
         "properties": {
           "algorithm": "ED25519"
         },
+        "dependsOn": [
+          "Orders.calls.shop-pricing.key.a.rotation"
+        ],
         "phase": "infrastructure",
+        "replacedBy": {
+          "$output": {
+            "resource": "Orders.calls.shop-pricing.key.a.rotation",
+            "name": "rotationRfc3339"
+          }
+        },
+        "owners": [
+          "http:Orders->shop-pricing"
+        ]
+      },
+      {
+        "id": "Orders.calls.shop-pricing.key.a.rotation",
+        "type": "time:index/rotating:Rotating",
+        "properties": {
+          "rotationDays": 180
+        },
+        "phase": "infrastructure",
+        "expires": true,
+        "owners": [
+          "http:Orders->shop-pricing"
+        ]
+      },
+      {
+        "id": "Orders.calls.shop-pricing.key.b",
+        "type": "tls:index/privateKey:PrivateKey",
+        "properties": {
+          "algorithm": "ED25519"
+        },
+        "dependsOn": [
+          "Orders.calls.shop-pricing.key.b.rotation"
+        ],
+        "phase": "infrastructure",
+        "replacedBy": {
+          "$output": {
+            "resource": "Orders.calls.shop-pricing.key.b.rotation",
+            "name": "rotationRfc3339"
+          }
+        },
+        "owners": [
+          "http:Orders->shop-pricing"
+        ]
+      },
+      {
+        "id": "Orders.calls.shop-pricing.key.b.rotation",
+        "type": "time:index/rotating:Rotating",
+        "properties": {
+          "rfc3339": {
+            "$output": {
+              "resource": "Orders.calls.shop-pricing.key.a.rotation",
+              "name": "rotationRfc3339"
+            }
+          },
+          "rotationDays": 90
+        },
+        "dependsOn": [
+          "Orders.calls.shop-pricing.key.a.rotation"
+        ],
+        "phase": "infrastructure",
+        "ignoreChanges": [
+          "rfc3339"
+        ],
+        "expires": true,
         "owners": [
           "http:Orders->shop-pricing"
         ]
@@ -872,7 +1033,7 @@
         ]
       },
       {
-        "id": "Orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+        "id": "Orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
         "type": "gcp:secretmanager/secretIamMember:SecretIamMember",
         "properties": {
           "member": {
@@ -885,14 +1046,42 @@
           "role": "roles/secretmanager.secretAccessor",
           "secretId": {
             "$output": {
-              "resource": "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+              "resource": "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
               "name": "id"
             }
           }
         },
         "dependsOn": [
           "Orders.account",
-          "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY"
+          "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY"
+        ],
+        "phase": "infrastructure",
+        "owners": [
+          "Orders"
+        ]
+      },
+      {
+        "id": "Orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+        "type": "gcp:secretmanager/secretIamMember:SecretIamMember",
+        "properties": {
+          "member": {
+            "$output": {
+              "resource": "Orders.account",
+              "name": "member"
+            }
+          },
+          "project": "acme-staging",
+          "role": "roles/secretmanager.secretAccessor",
+          "secretId": {
+            "$output": {
+              "resource": "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+              "name": "id"
+            }
+          }
+        },
+        "dependsOn": [
+          "Orders.account",
+          "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY"
         ],
         "phase": "infrastructure",
         "owners": [
@@ -929,25 +1118,25 @@
         ]
       },
       {
-        "id": "Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+        "id": "Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
         "type": "gcp:secretmanager/secretVersion:SecretVersion",
         "properties": {
           "secret": {
             "$output": {
-              "resource": "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+              "resource": "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
               "name": "id"
             }
           },
           "secretData": {
             "$output": {
-              "resource": "Orders.calls.shop-pricing.key",
+              "resource": "Orders.calls.shop-pricing.key.a",
               "name": "privateKeyPemPkcs8"
             }
           }
         },
         "dependsOn": [
-          "Orders.calls.shop-pricing.key",
-          "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY"
+          "Orders.calls.shop-pricing.key.a",
+          "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY"
         ],
         "phase": "infrastructure",
         "owners": [
@@ -955,14 +1144,55 @@
         ]
       },
       {
-        "id": "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+        "id": "Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+        "type": "gcp:secretmanager/secretVersion:SecretVersion",
+        "properties": {
+          "secret": {
+            "$output": {
+              "resource": "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+              "name": "id"
+            }
+          },
+          "secretData": {
+            "$output": {
+              "resource": "Orders.calls.shop-pricing.key.b",
+              "name": "privateKeyPemPkcs8"
+            }
+          }
+        },
+        "dependsOn": [
+          "Orders.calls.shop-pricing.key.b",
+          "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY"
+        ],
+        "phase": "infrastructure",
+        "owners": [
+          "Orders"
+        ]
+      },
+      {
+        "id": "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
         "type": "gcp:secretmanager/secret:Secret",
         "properties": {
           "project": "acme-staging",
           "replication": {
             "auto": {}
           },
-          "secretId": "MixedShop-Staging-orders-SHOP_PRICING_SERVICE_CREDENTIAL_KEY"
+          "secretId": "MixedShop-Staging-orders-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY"
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "Orders"
+        ]
+      },
+      {
+        "id": "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+        "type": "gcp:secretmanager/secret:Secret",
+        "properties": {
+          "project": "acme-staging",
+          "replication": {
+            "auto": {}
+          },
+          "secretId": "MixedShop-Staging-orders-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY"
         },
         "phase": "infrastructure",
         "owners": [
@@ -1042,21 +1272,58 @@
                     "value": "Orders"
                   },
                   {
-                    "name": "SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+                    "name": "SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
                     "valueSource": {
                       "secretKeyRef": {
                         "secret": {
                           "$output": {
-                            "resource": "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+                            "resource": "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
                             "name": "secretId"
                           }
                         },
                         "version": {
                           "$output": {
-                            "resource": "Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+                            "resource": "Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
                             "name": "version"
                           }
                         }
+                      }
+                    }
+                  },
+                  {
+                    "name": "SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_ROTATES",
+                    "value": {
+                      "$output": {
+                        "resource": "Orders.calls.shop-pricing.key.a.rotation",
+                        "name": "rotationRfc3339"
+                      }
+                    }
+                  },
+                  {
+                    "name": "SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+                    "valueSource": {
+                      "secretKeyRef": {
+                        "secret": {
+                          "$output": {
+                            "resource": "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+                            "name": "secretId"
+                          }
+                        },
+                        "version": {
+                          "$output": {
+                            "resource": "Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+                            "name": "version"
+                          }
+                        }
+                      }
+                    }
+                  },
+                  {
+                    "name": "SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_ROTATES",
+                    "value": {
+                      "$output": {
+                        "resource": "Orders.calls.shop-pricing.key.b.rotation",
+                        "name": "rotationRfc3339"
                       }
                     }
                   },
@@ -1164,8 +1431,12 @@
         },
         "dependsOn": [
           "Orders.account",
-          "Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
-          "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+          "Orders.calls.shop-pricing.key.a.rotation",
+          "Orders.calls.shop-pricing.key.b.rotation",
+          "Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
+          "Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+          "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
+          "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
           "network",
           "network.subnet",
           "secret.PaymentsSecrets.STRIPE_KEY",
@@ -1821,13 +2092,22 @@
                   },
                   {
                     "name": "SHOP_API_CALLERS_ISSUERS_1_KEYS",
-                    "value": "1"
+                    "value": "2"
                   },
                   {
                     "name": "SHOP_API_CALLERS_ISSUERS_1_KEYS_0_PEM",
                     "value": {
                       "$output": {
-                        "resource": "shop-storefront.calls.shop-api.key",
+                        "resource": "shop-storefront.calls.shop-api.key.a",
+                        "name": "publicKeyPem"
+                      }
+                    }
+                  },
+                  {
+                    "name": "SHOP_API_CALLERS_ISSUERS_1_KEYS_1_PEM",
+                    "value": {
+                      "$output": {
+                        "resource": "shop-storefront.calls.shop-api.key.b",
                         "name": "publicKeyPem"
                       }
                     }
@@ -1948,7 +2228,8 @@
           "shop-db.database.shop-db",
           "shop-db.instance",
           "shop-media.bucket",
-          "shop-storefront.calls.shop-api.key"
+          "shop-storefront.calls.shop-api.key.a",
+          "shop-storefront.calls.shop-api.key.b"
         ],
         "phase": "rollout",
         "owners": [
@@ -2170,12 +2451,77 @@
         ]
       },
       {
-        "id": "shop-orders-ship-orders.calls.shop-pricing.key",
+        "id": "shop-orders-ship-orders.calls.shop-pricing.key.a",
         "type": "tls:index/privateKey:PrivateKey",
         "properties": {
           "algorithm": "ED25519"
         },
+        "dependsOn": [
+          "shop-orders-ship-orders.calls.shop-pricing.key.a.rotation"
+        ],
         "phase": "infrastructure",
+        "replacedBy": {
+          "$output": {
+            "resource": "shop-orders-ship-orders.calls.shop-pricing.key.a.rotation",
+            "name": "rotationRfc3339"
+          }
+        },
+        "owners": [
+          "http:shop-orders-ship-orders->shop-pricing"
+        ]
+      },
+      {
+        "id": "shop-orders-ship-orders.calls.shop-pricing.key.a.rotation",
+        "type": "time:index/rotating:Rotating",
+        "properties": {
+          "rotationDays": 180
+        },
+        "phase": "infrastructure",
+        "expires": true,
+        "owners": [
+          "http:shop-orders-ship-orders->shop-pricing"
+        ]
+      },
+      {
+        "id": "shop-orders-ship-orders.calls.shop-pricing.key.b",
+        "type": "tls:index/privateKey:PrivateKey",
+        "properties": {
+          "algorithm": "ED25519"
+        },
+        "dependsOn": [
+          "shop-orders-ship-orders.calls.shop-pricing.key.b.rotation"
+        ],
+        "phase": "infrastructure",
+        "replacedBy": {
+          "$output": {
+            "resource": "shop-orders-ship-orders.calls.shop-pricing.key.b.rotation",
+            "name": "rotationRfc3339"
+          }
+        },
+        "owners": [
+          "http:shop-orders-ship-orders->shop-pricing"
+        ]
+      },
+      {
+        "id": "shop-orders-ship-orders.calls.shop-pricing.key.b.rotation",
+        "type": "time:index/rotating:Rotating",
+        "properties": {
+          "rfc3339": {
+            "$output": {
+              "resource": "shop-orders-ship-orders.calls.shop-pricing.key.a.rotation",
+              "name": "rotationRfc3339"
+            }
+          },
+          "rotationDays": 90
+        },
+        "dependsOn": [
+          "shop-orders-ship-orders.calls.shop-pricing.key.a.rotation"
+        ],
+        "phase": "infrastructure",
+        "ignoreChanges": [
+          "rfc3339"
+        ],
+        "expires": true,
         "owners": [
           "http:shop-orders-ship-orders->shop-pricing"
         ]
@@ -2324,21 +2670,58 @@
                       "value": "shop-orders-ship-orders"
                     },
                     {
-                      "name": "SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+                      "name": "SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
                       "valueSource": {
                         "secretKeyRef": {
                           "secret": {
                             "$output": {
-                              "resource": "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+                              "resource": "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
                               "name": "secretId"
                             }
                           },
                           "version": {
                             "$output": {
-                              "resource": "shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+                              "resource": "shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
                               "name": "version"
                             }
                           }
+                        }
+                      }
+                    },
+                    {
+                      "name": "SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_ROTATES",
+                      "value": {
+                        "$output": {
+                          "resource": "shop-orders-ship-orders.calls.shop-pricing.key.a.rotation",
+                          "name": "rotationRfc3339"
+                        }
+                      }
+                    },
+                    {
+                      "name": "SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+                      "valueSource": {
+                        "secretKeyRef": {
+                          "secret": {
+                            "$output": {
+                              "resource": "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+                              "name": "secretId"
+                            }
+                          },
+                          "version": {
+                            "$output": {
+                              "resource": "shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+                              "name": "version"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "name": "SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_ROTATES",
+                      "value": {
+                        "$output": {
+                          "resource": "shop-orders-ship-orders.calls.shop-pricing.key.b.rotation",
+                          "name": "rotationRfc3339"
                         }
                       }
                     },
@@ -2433,8 +2816,12 @@
           "shop-db.database.shop-db",
           "shop-db.instance",
           "shop-orders-ship-orders.account",
-          "shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
-          "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY"
+          "shop-orders-ship-orders.calls.shop-pricing.key.a.rotation",
+          "shop-orders-ship-orders.calls.shop-pricing.key.b.rotation",
+          "shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
+          "shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+          "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
+          "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY"
         ],
         "phase": "rollout",
         "owners": [
@@ -2470,7 +2857,7 @@
         ]
       },
       {
-        "id": "shop-orders-ship-orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+        "id": "shop-orders-ship-orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
         "type": "gcp:secretmanager/secretIamMember:SecretIamMember",
         "properties": {
           "member": {
@@ -2483,14 +2870,42 @@
           "role": "roles/secretmanager.secretAccessor",
           "secretId": {
             "$output": {
-              "resource": "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+              "resource": "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
               "name": "id"
             }
           }
         },
         "dependsOn": [
           "shop-orders-ship-orders.account",
-          "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY"
+          "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY"
+        ],
+        "phase": "infrastructure",
+        "owners": [
+          "shop-orders-ship-orders"
+        ]
+      },
+      {
+        "id": "shop-orders-ship-orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+        "type": "gcp:secretmanager/secretIamMember:SecretIamMember",
+        "properties": {
+          "member": {
+            "$output": {
+              "resource": "shop-orders-ship-orders.account",
+              "name": "member"
+            }
+          },
+          "project": "acme-staging",
+          "role": "roles/secretmanager.secretAccessor",
+          "secretId": {
+            "$output": {
+              "resource": "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+              "name": "id"
+            }
+          }
+        },
+        "dependsOn": [
+          "shop-orders-ship-orders.account",
+          "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY"
         ],
         "phase": "infrastructure",
         "owners": [
@@ -2600,25 +3015,25 @@
         ]
       },
       {
-        "id": "shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+        "id": "shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
         "type": "gcp:secretmanager/secretVersion:SecretVersion",
         "properties": {
           "secret": {
             "$output": {
-              "resource": "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+              "resource": "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
               "name": "id"
             }
           },
           "secretData": {
             "$output": {
-              "resource": "shop-orders-ship-orders.calls.shop-pricing.key",
+              "resource": "shop-orders-ship-orders.calls.shop-pricing.key.a",
               "name": "privateKeyPemPkcs8"
             }
           }
         },
         "dependsOn": [
-          "shop-orders-ship-orders.calls.shop-pricing.key",
-          "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY"
+          "shop-orders-ship-orders.calls.shop-pricing.key.a",
+          "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY"
         ],
         "phase": "infrastructure",
         "owners": [
@@ -2626,14 +3041,55 @@
         ]
       },
       {
-        "id": "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+        "id": "shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+        "type": "gcp:secretmanager/secretVersion:SecretVersion",
+        "properties": {
+          "secret": {
+            "$output": {
+              "resource": "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+              "name": "id"
+            }
+          },
+          "secretData": {
+            "$output": {
+              "resource": "shop-orders-ship-orders.calls.shop-pricing.key.b",
+              "name": "privateKeyPemPkcs8"
+            }
+          }
+        },
+        "dependsOn": [
+          "shop-orders-ship-orders.calls.shop-pricing.key.b",
+          "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY"
+        ],
+        "phase": "infrastructure",
+        "owners": [
+          "shop-orders-ship-orders"
+        ]
+      },
+      {
+        "id": "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
         "type": "gcp:secretmanager/secret:Secret",
         "properties": {
           "project": "acme-staging",
           "replication": {
             "auto": {}
           },
-          "secretId": "MixedShop-Staging-shop-orders-ship-orders-SHOP_PRICING_SERVICE_CREDENTIAL_KEY"
+          "secretId": "MixedShop-Staging-shop-orders-ship-orders-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY"
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "shop-orders-ship-orders"
+        ]
+      },
+      {
+        "id": "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+        "type": "gcp:secretmanager/secret:Secret",
+        "properties": {
+          "project": "acme-staging",
+          "replication": {
+            "auto": {}
+          },
+          "secretId": "MixedShop-Staging-shop-orders-ship-orders-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY"
         },
         "phase": "infrastructure",
         "owners": [
@@ -2716,13 +3172,22 @@
             },
             {
               "name": "SHOP_PRICING_CALLERS_ISSUERS_0_KEYS",
-              "value": "1"
+              "value": "2"
             },
             {
               "name": "SHOP_PRICING_CALLERS_ISSUERS_0_KEYS_0_PEM",
               "value": {
                 "$output": {
-                  "resource": "Orders.calls.shop-pricing.key",
+                  "resource": "Orders.calls.shop-pricing.key.a",
+                  "name": "publicKeyPem"
+                }
+              }
+            },
+            {
+              "name": "SHOP_PRICING_CALLERS_ISSUERS_0_KEYS_1_PEM",
+              "value": {
+                "$output": {
+                  "resource": "Orders.calls.shop-pricing.key.b",
                   "name": "publicKeyPem"
                 }
               }
@@ -2761,13 +3226,22 @@
             },
             {
               "name": "SHOP_PRICING_CALLERS_ISSUERS_1_KEYS",
-              "value": "1"
+              "value": "2"
             },
             {
               "name": "SHOP_PRICING_CALLERS_ISSUERS_1_KEYS_0_PEM",
               "value": {
                 "$output": {
-                  "resource": "shop-orders-ship-orders.calls.shop-pricing.key",
+                  "resource": "shop-orders-ship-orders.calls.shop-pricing.key.a",
+                  "name": "publicKeyPem"
+                }
+              }
+            },
+            {
+              "name": "SHOP_PRICING_CALLERS_ISSUERS_1_KEYS_1_PEM",
+              "value": {
+                "$output": {
+                  "resource": "shop-orders-ship-orders.calls.shop-pricing.key.b",
                   "name": "publicKeyPem"
                 }
               }
@@ -2783,8 +3257,10 @@
           "public": true
         },
         "dependsOn": [
-          "Orders.calls.shop-pricing.key",
-          "shop-orders-ship-orders.calls.shop-pricing.key",
+          "Orders.calls.shop-pricing.key.a",
+          "Orders.calls.shop-pricing.key.b",
+          "shop-orders-ship-orders.calls.shop-pricing.key.a",
+          "shop-orders-ship-orders.calls.shop-pricing.key.b",
           "shop-pricing.account"
         ],
         "phase": "rollout",
@@ -2804,18 +3280,83 @@
         ]
       },
       {
-        "id": "shop-storefront.calls.shop-api.key",
+        "id": "shop-storefront.calls.shop-api.key.a",
         "type": "tls:index/privateKey:PrivateKey",
         "properties": {
           "algorithm": "ED25519"
         },
+        "dependsOn": [
+          "shop-storefront.calls.shop-api.key.a.rotation"
+        ],
         "phase": "infrastructure",
+        "replacedBy": {
+          "$output": {
+            "resource": "shop-storefront.calls.shop-api.key.a.rotation",
+            "name": "rotationRfc3339"
+          }
+        },
         "owners": [
           "http:shop-storefront->shop-api"
         ]
       },
       {
-        "id": "shop-storefront.reads.SHOP_API_SERVICE_CREDENTIAL_KEY",
+        "id": "shop-storefront.calls.shop-api.key.a.rotation",
+        "type": "time:index/rotating:Rotating",
+        "properties": {
+          "rotationDays": 180
+        },
+        "phase": "infrastructure",
+        "expires": true,
+        "owners": [
+          "http:shop-storefront->shop-api"
+        ]
+      },
+      {
+        "id": "shop-storefront.calls.shop-api.key.b",
+        "type": "tls:index/privateKey:PrivateKey",
+        "properties": {
+          "algorithm": "ED25519"
+        },
+        "dependsOn": [
+          "shop-storefront.calls.shop-api.key.b.rotation"
+        ],
+        "phase": "infrastructure",
+        "replacedBy": {
+          "$output": {
+            "resource": "shop-storefront.calls.shop-api.key.b.rotation",
+            "name": "rotationRfc3339"
+          }
+        },
+        "owners": [
+          "http:shop-storefront->shop-api"
+        ]
+      },
+      {
+        "id": "shop-storefront.calls.shop-api.key.b.rotation",
+        "type": "time:index/rotating:Rotating",
+        "properties": {
+          "rfc3339": {
+            "$output": {
+              "resource": "shop-storefront.calls.shop-api.key.a.rotation",
+              "name": "rotationRfc3339"
+            }
+          },
+          "rotationDays": 90
+        },
+        "dependsOn": [
+          "shop-storefront.calls.shop-api.key.a.rotation"
+        ],
+        "phase": "infrastructure",
+        "ignoreChanges": [
+          "rfc3339"
+        ],
+        "expires": true,
+        "owners": [
+          "http:shop-storefront->shop-api"
+        ]
+      },
+      {
+        "id": "shop-storefront.reads.SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY",
         "type": "fake:iam/grant:Grant",
         "properties": {
           "member": {
@@ -2826,7 +3367,7 @@
           },
           "resource": {
             "$output": {
-              "resource": "shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_KEY",
+              "resource": "shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY",
               "name": "id"
             }
           },
@@ -2834,7 +3375,34 @@
         },
         "dependsOn": [
           "shop-storefront.account",
-          "shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_KEY"
+          "shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY"
+        ],
+        "phase": "infrastructure",
+        "owners": [
+          "shop-storefront"
+        ]
+      },
+      {
+        "id": "shop-storefront.reads.SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+        "type": "fake:iam/grant:Grant",
+        "properties": {
+          "member": {
+            "$output": {
+              "resource": "shop-storefront.account",
+              "name": "email"
+            }
+          },
+          "resource": {
+            "$output": {
+              "resource": "shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+              "name": "id"
+            }
+          },
+          "role": "secret.accessor"
+        },
+        "dependsOn": [
+          "shop-storefront.account",
+          "shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY"
         ],
         "phase": "infrastructure",
         "owners": [
@@ -2862,25 +3430,25 @@
         ]
       },
       {
-        "id": "shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_KEY",
+        "id": "shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY",
         "type": "fake:secrets/version:Version",
         "properties": {
           "data": {
             "$output": {
-              "resource": "shop-storefront.calls.shop-api.key",
+              "resource": "shop-storefront.calls.shop-api.key.a",
               "name": "privateKeyPemPkcs8"
             }
           },
           "secret": {
             "$output": {
-              "resource": "shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_KEY",
+              "resource": "shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY",
               "name": "id"
             }
           }
         },
         "dependsOn": [
-          "shop-storefront.calls.shop-api.key",
-          "shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_KEY"
+          "shop-storefront.calls.shop-api.key.a",
+          "shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY"
         ],
         "phase": "infrastructure",
         "owners": [
@@ -2888,10 +3456,47 @@
         ]
       },
       {
-        "id": "shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_KEY",
+        "id": "shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+        "type": "fake:secrets/version:Version",
+        "properties": {
+          "data": {
+            "$output": {
+              "resource": "shop-storefront.calls.shop-api.key.b",
+              "name": "privateKeyPemPkcs8"
+            }
+          },
+          "secret": {
+            "$output": {
+              "resource": "shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+              "name": "id"
+            }
+          }
+        },
+        "dependsOn": [
+          "shop-storefront.calls.shop-api.key.b",
+          "shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY"
+        ],
+        "phase": "infrastructure",
+        "owners": [
+          "shop-storefront"
+        ]
+      },
+      {
+        "id": "shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY",
         "type": "fake:secrets/secret:Secret",
         "properties": {
-          "name": "shop-storefront-SHOP_API_SERVICE_CREDENTIAL_KEY"
+          "name": "shop-storefront-SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY"
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "shop-storefront"
+        ]
+      },
+      {
+        "id": "shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+        "type": "fake:secrets/secret:Secret",
+        "properties": {
+          "name": "shop-storefront-SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY"
         },
         "phase": "infrastructure",
         "owners": [
@@ -2918,11 +3523,38 @@
               "value": "shop-storefront"
             },
             {
-              "name": "SHOP_API_SERVICE_CREDENTIAL_KEY",
+              "name": "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY",
               "secret": {
                 "$output": {
-                  "resource": "shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_KEY",
+                  "resource": "shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY",
                   "name": "id"
+                }
+              }
+            },
+            {
+              "name": "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_ROTATES",
+              "value": {
+                "$output": {
+                  "resource": "shop-storefront.calls.shop-api.key.a.rotation",
+                  "name": "rotationRfc3339"
+                }
+              }
+            },
+            {
+              "name": "SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+              "secret": {
+                "$output": {
+                  "resource": "shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+                  "name": "id"
+                }
+              }
+            },
+            {
+              "name": "SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_ROTATES",
+              "value": {
+                "$output": {
+                  "resource": "shop-storefront.calls.shop-api.key.b.rotation",
+                  "name": "rotationRfc3339"
                 }
               }
             },
@@ -2942,7 +3574,10 @@
         },
         "dependsOn": [
           "shop-storefront.account",
-          "shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_KEY"
+          "shop-storefront.calls.shop-api.key.a.rotation",
+          "shop-storefront.calls.shop-api.key.b.rotation",
+          "shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY",
+          "shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY"
         ],
         "phase": "rollout",
         "owners": [
@@ -2956,14 +3591,20 @@
       "step": "infrastructure",
       "resources": [
         "Orders.account",
-        "Orders.calls.shop-pricing.key",
+        "Orders.calls.shop-pricing.key.a",
+        "Orders.calls.shop-pricing.key.a.rotation",
+        "Orders.calls.shop-pricing.key.b",
+        "Orders.calls.shop-pricing.key.b.rotation",
         "Orders.cloudsql-client.shop-db",
         "Orders.cloudsql-login.shop-db",
         "Orders.database-user.shop-db",
         "Orders.reads.PaymentsSecrets.STRIPE_KEY",
-        "Orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
-        "Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
-        "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+        "Orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
+        "Orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+        "Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
+        "Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+        "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
+        "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
         "network",
         "network.nat",
         "network.router",
@@ -2981,20 +3622,32 @@
         "shop-db.migrator",
         "shop-media.bucket",
         "shop-orders-ship-orders.account",
-        "shop-orders-ship-orders.calls.shop-pricing.key",
+        "shop-orders-ship-orders.calls.shop-pricing.key.a",
+        "shop-orders-ship-orders.calls.shop-pricing.key.a.rotation",
+        "shop-orders-ship-orders.calls.shop-pricing.key.b",
+        "shop-orders-ship-orders.calls.shop-pricing.key.b.rotation",
         "shop-orders-ship-orders.cloudsql-client.shop-db",
         "shop-orders-ship-orders.cloudsql-login.shop-db",
         "shop-orders-ship-orders.database-user.shop-db",
         "shop-orders-ship-orders.reads.PaymentsSecrets.STRIPE_KEY",
-        "shop-orders-ship-orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
-        "shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
-        "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY",
+        "shop-orders-ship-orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
+        "shop-orders-ship-orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+        "shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
+        "shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+        "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY",
+        "shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY",
         "shop-pricing.account",
         "shop-storefront.account",
-        "shop-storefront.calls.shop-api.key",
-        "shop-storefront.reads.SHOP_API_SERVICE_CREDENTIAL_KEY",
-        "shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_KEY",
-        "shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_KEY"
+        "shop-storefront.calls.shop-api.key.a",
+        "shop-storefront.calls.shop-api.key.a.rotation",
+        "shop-storefront.calls.shop-api.key.b",
+        "shop-storefront.calls.shop-api.key.b.rotation",
+        "shop-storefront.reads.SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY",
+        "shop-storefront.reads.SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+        "shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY",
+        "shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+        "shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY",
+        "shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY"
       ]
     },
     {

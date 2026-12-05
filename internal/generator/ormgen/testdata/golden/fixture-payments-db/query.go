@@ -297,6 +297,72 @@ type ArrayDecimalFilter struct {
 	IsNull   *bool // true for IS NULL, false for IS NOT NULL
 }
 
+// appendFilterValue appends a filter operation's condition, sql with its
+// one placeholder numbered after *paramNum, and binds *value, when value is
+// set. A filter's conditions call it, and appendFilterArg, appendFilterIn,
+// appendFilterBetween and appendFilterNull, rather than spell each out, so
+// the package compiles in less time.
+func appendFilterValue[T any](conditions []string, args *[]interface{}, paramNum *int, sql string, value *T) []string {
+	if value == nil {
+		return conditions
+	}
+	return appendFilterArg(conditions, args, paramNum, sql, *value)
+}
+
+// appendFilterArg appends sql with its one placeholder numbered after
+// *paramNum and binds value.
+func appendFilterArg(conditions []string, args *[]interface{}, paramNum *int, sql string, value interface{}) []string {
+	*paramNum++
+	*args = append(*args, value)
+	return append(conditions, fmt.Sprintf(sql, *paramNum))
+}
+
+// appendFilterIn appends sql over a placeholder per value, joined by ", ",
+// and binds each value; no values append nothing.
+func appendFilterIn[T any](conditions []string, args *[]interface{}, paramNum *int, sql string, values []T) []string {
+	if len(values) == 0 {
+		return conditions
+	}
+	placeholders := make([]string, len(values))
+	for i, value := range values {
+		*paramNum++
+		placeholders[i] = fmt.Sprintf("$%d", *paramNum)
+		*args = append(*args, value)
+	}
+	return append(conditions, fmt.Sprintf(sql, strings.Join(placeholders, ", ")))
+}
+
+// appendFilterInText is appendFilterIn binding each value's text, as a
+// state enum's In does.
+func appendFilterInText[T ~string](conditions []string, args *[]interface{}, paramNum *int, sql string, values []T) []string {
+	if len(values) == 0 {
+		return conditions
+	}
+	text := make([]string, len(values))
+	for i, value := range values {
+		text[i] = string(value)
+	}
+	return appendFilterIn(conditions, args, paramNum, sql, text)
+}
+
+// appendFilterBetween appends Between's two conditions, low's then high's.
+func appendFilterBetween(conditions []string, args *[]interface{}, paramNum *int, lowSQL, highSQL string, low, high interface{}) []string {
+	conditions = appendFilterArg(conditions, args, paramNum, lowSQL, low)
+	return appendFilterArg(conditions, args, paramNum, highSQL, high)
+}
+
+// appendFilterNull appends IsNull's condition, isNullSQL when it is true and
+// notNullSQL when false; an unset IsNull appends nothing.
+func appendFilterNull(conditions []string, isNull *bool, isNullSQL, notNullSQL string) []string {
+	if isNull == nil {
+		return conditions
+	}
+	if *isNull {
+		return append(conditions, isNullSQL)
+	}
+	return append(conditions, notNullSQL)
+}
+
 // ErrPageKey is FindPage's error for an After that holds no primary key, or
 // whose row no longer exists in an order by a sort field, which reads the
 // row's value from the table (D60, amended). A key of another order is not
@@ -1114,14 +1180,10 @@ func (f *OrderFilter) conditions(args *[]interface{}, paramOffset int) []string 
 	paramNum := paramOffset
 	if f.Id != nil {
 		if f.Id.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".id = $%d`, paramNum))
-			*args = append(*args, f.Id.Eq.ToUUID())
+			conditions = appendFilterArg(conditions, args, &paramNum, `"order".id = $%d`, f.Id.Eq.ToUUID())
 		}
 		if f.Id.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".id IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, f.Id.Ne.ToUUID())
+			conditions = appendFilterArg(conditions, args, &paramNum, `"order".id IS DISTINCT FROM $%d`, f.Id.Ne.ToUUID())
 		}
 		if len(f.Id.In) > 0 {
 			placeholders := make([]string, len(f.Id.In))
@@ -1141,766 +1203,177 @@ func (f *OrderFilter) conditions(args *[]interface{}, paramOffset int) []string 
 			}
 			conditions = append(conditions, fmt.Sprintf(`("order".id IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
-		if f.Id.IsNull != nil {
-			if *f.Id.IsNull {
-				conditions = append(conditions, `"order".id IS NULL`)
-			} else {
-				conditions = append(conditions, `"order".id IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.Id.IsNull, `"order".id IS NULL`, `"order".id IS NOT NULL`)
 	}
 	if f.Title != nil {
-		if f.Title.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".title = $%d`, paramNum))
-			*args = append(*args, *f.Title.Eq)
-		}
-		if f.Title.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".title IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Title.Ne)
-		}
-		if len(f.Title.In) > 0 {
-			placeholders := make([]string, len(f.Title.In))
-			for i, value := range f.Title.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`"order".title IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.Title.NotIn) > 0 {
-			placeholders := make([]string, len(f.Title.NotIn))
-			for i, value := range f.Title.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`("order".title IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".title = $%d`, f.Title.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".title IS DISTINCT FROM $%d`, f.Title.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `"order".title IN (%s)`, f.Title.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `("order".title IN (%s)) IS NOT TRUE`, f.Title.NotIn)
 		if f.Title.ILike != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".title ILIKE $%d`, paramNum))
-			*args = append(*args, "%"+*f.Title.ILike+"%")
+			conditions = appendFilterArg(conditions, args, &paramNum, `"order".title ILIKE $%d`, "%"+*f.Title.ILike+"%")
 		}
-		if f.Title.IsNull != nil {
-			if *f.Title.IsNull {
-				conditions = append(conditions, `"order".title IS NULL`)
-			} else {
-				conditions = append(conditions, `"order".title IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.Title.IsNull, `"order".title IS NULL`, `"order".title IS NOT NULL`)
 	}
 	if f.TotalCents != nil {
-		if f.TotalCents.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".total_cents = $%d`, paramNum))
-			*args = append(*args, *f.TotalCents.Eq)
-		}
-		if f.TotalCents.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".total_cents IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.TotalCents.Ne)
-		}
-		if f.TotalCents.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".total_cents > $%d`, paramNum))
-			*args = append(*args, *f.TotalCents.Gt)
-		}
-		if f.TotalCents.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".total_cents >= $%d`, paramNum))
-			*args = append(*args, *f.TotalCents.Gte)
-		}
-		if f.TotalCents.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".total_cents < $%d`, paramNum))
-			*args = append(*args, *f.TotalCents.Lt)
-		}
-		if f.TotalCents.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".total_cents <= $%d`, paramNum))
-			*args = append(*args, *f.TotalCents.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".total_cents = $%d`, f.TotalCents.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".total_cents IS DISTINCT FROM $%d`, f.TotalCents.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".total_cents > $%d`, f.TotalCents.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".total_cents >= $%d`, f.TotalCents.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".total_cents < $%d`, f.TotalCents.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".total_cents <= $%d`, f.TotalCents.Lte)
 		if f.TotalCents.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".total_cents >= $%d`, paramNum))
-			*args = append(*args, f.TotalCents.Between.Min)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".total_cents <= $%d`, paramNum))
-			*args = append(*args, f.TotalCents.Between.Max)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `"order".total_cents >= $%d`, `"order".total_cents <= $%d`, f.TotalCents.Between.Min, f.TotalCents.Between.Max)
 		}
-		if len(f.TotalCents.In) > 0 {
-			placeholders := make([]string, len(f.TotalCents.In))
-			for i, value := range f.TotalCents.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`"order".total_cents IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.TotalCents.NotIn) > 0 {
-			placeholders := make([]string, len(f.TotalCents.NotIn))
-			for i, value := range f.TotalCents.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`("order".total_cents IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.TotalCents.IsNull != nil {
-			if *f.TotalCents.IsNull {
-				conditions = append(conditions, `"order".total_cents IS NULL`)
-			} else {
-				conditions = append(conditions, `"order".total_cents IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `"order".total_cents IN (%s)`, f.TotalCents.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `("order".total_cents IN (%s)) IS NOT TRUE`, f.TotalCents.NotIn)
+		conditions = appendFilterNull(conditions, f.TotalCents.IsNull, `"order".total_cents IS NULL`, `"order".total_cents IS NOT NULL`)
 	}
 	if f.PaymentsDue != nil {
-		if f.PaymentsDue.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_due = $%d`, paramNum))
-			*args = append(*args, *f.PaymentsDue.Eq)
-		}
-		if f.PaymentsDue.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_due IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.PaymentsDue.Ne)
-		}
-		if f.PaymentsDue.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_due > $%d`, paramNum))
-			*args = append(*args, *f.PaymentsDue.Gt)
-		}
-		if f.PaymentsDue.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_due >= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsDue.Gte)
-		}
-		if f.PaymentsDue.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_due < $%d`, paramNum))
-			*args = append(*args, *f.PaymentsDue.Lt)
-		}
-		if f.PaymentsDue.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_due <= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsDue.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_due = $%d`, f.PaymentsDue.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_due IS DISTINCT FROM $%d`, f.PaymentsDue.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_due > $%d`, f.PaymentsDue.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_due >= $%d`, f.PaymentsDue.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_due < $%d`, f.PaymentsDue.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_due <= $%d`, f.PaymentsDue.Lte)
 		if f.PaymentsDue.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_due >= $%d`, paramNum))
-			*args = append(*args, f.PaymentsDue.Between.Min)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_due <= $%d`, paramNum))
-			*args = append(*args, f.PaymentsDue.Between.Max)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `"order".payments_due >= $%d`, `"order".payments_due <= $%d`, f.PaymentsDue.Between.Min, f.PaymentsDue.Between.Max)
 		}
-		if len(f.PaymentsDue.In) > 0 {
-			placeholders := make([]string, len(f.PaymentsDue.In))
-			for i, value := range f.PaymentsDue.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_due IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.PaymentsDue.NotIn) > 0 {
-			placeholders := make([]string, len(f.PaymentsDue.NotIn))
-			for i, value := range f.PaymentsDue.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`("order".payments_due IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.PaymentsDue.IsNull != nil {
-			if *f.PaymentsDue.IsNull {
-				conditions = append(conditions, `"order".payments_due IS NULL`)
-			} else {
-				conditions = append(conditions, `"order".payments_due IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `"order".payments_due IN (%s)`, f.PaymentsDue.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `("order".payments_due IN (%s)) IS NOT TRUE`, f.PaymentsDue.NotIn)
+		conditions = appendFilterNull(conditions, f.PaymentsDue.IsNull, `"order".payments_due IS NULL`, `"order".payments_due IS NOT NULL`)
 	}
 	if f.PaymentsAuthorized != nil {
-		if f.PaymentsAuthorized.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_authorized = $%d`, paramNum))
-			*args = append(*args, *f.PaymentsAuthorized.Eq)
-		}
-		if f.PaymentsAuthorized.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_authorized IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.PaymentsAuthorized.Ne)
-		}
-		if f.PaymentsAuthorized.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_authorized > $%d`, paramNum))
-			*args = append(*args, *f.PaymentsAuthorized.Gt)
-		}
-		if f.PaymentsAuthorized.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_authorized >= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsAuthorized.Gte)
-		}
-		if f.PaymentsAuthorized.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_authorized < $%d`, paramNum))
-			*args = append(*args, *f.PaymentsAuthorized.Lt)
-		}
-		if f.PaymentsAuthorized.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_authorized <= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsAuthorized.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_authorized = $%d`, f.PaymentsAuthorized.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_authorized IS DISTINCT FROM $%d`, f.PaymentsAuthorized.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_authorized > $%d`, f.PaymentsAuthorized.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_authorized >= $%d`, f.PaymentsAuthorized.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_authorized < $%d`, f.PaymentsAuthorized.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_authorized <= $%d`, f.PaymentsAuthorized.Lte)
 		if f.PaymentsAuthorized.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_authorized >= $%d`, paramNum))
-			*args = append(*args, f.PaymentsAuthorized.Between.Min)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_authorized <= $%d`, paramNum))
-			*args = append(*args, f.PaymentsAuthorized.Between.Max)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `"order".payments_authorized >= $%d`, `"order".payments_authorized <= $%d`, f.PaymentsAuthorized.Between.Min, f.PaymentsAuthorized.Between.Max)
 		}
-		if len(f.PaymentsAuthorized.In) > 0 {
-			placeholders := make([]string, len(f.PaymentsAuthorized.In))
-			for i, value := range f.PaymentsAuthorized.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_authorized IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.PaymentsAuthorized.NotIn) > 0 {
-			placeholders := make([]string, len(f.PaymentsAuthorized.NotIn))
-			for i, value := range f.PaymentsAuthorized.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`("order".payments_authorized IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.PaymentsAuthorized.IsNull != nil {
-			if *f.PaymentsAuthorized.IsNull {
-				conditions = append(conditions, `"order".payments_authorized IS NULL`)
-			} else {
-				conditions = append(conditions, `"order".payments_authorized IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `"order".payments_authorized IN (%s)`, f.PaymentsAuthorized.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `("order".payments_authorized IN (%s)) IS NOT TRUE`, f.PaymentsAuthorized.NotIn)
+		conditions = appendFilterNull(conditions, f.PaymentsAuthorized.IsNull, `"order".payments_authorized IS NULL`, `"order".payments_authorized IS NOT NULL`)
 	}
 	if f.PaymentsCaptured != nil {
-		if f.PaymentsCaptured.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_captured = $%d`, paramNum))
-			*args = append(*args, *f.PaymentsCaptured.Eq)
-		}
-		if f.PaymentsCaptured.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_captured IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.PaymentsCaptured.Ne)
-		}
-		if f.PaymentsCaptured.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_captured > $%d`, paramNum))
-			*args = append(*args, *f.PaymentsCaptured.Gt)
-		}
-		if f.PaymentsCaptured.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_captured >= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsCaptured.Gte)
-		}
-		if f.PaymentsCaptured.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_captured < $%d`, paramNum))
-			*args = append(*args, *f.PaymentsCaptured.Lt)
-		}
-		if f.PaymentsCaptured.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_captured <= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsCaptured.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_captured = $%d`, f.PaymentsCaptured.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_captured IS DISTINCT FROM $%d`, f.PaymentsCaptured.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_captured > $%d`, f.PaymentsCaptured.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_captured >= $%d`, f.PaymentsCaptured.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_captured < $%d`, f.PaymentsCaptured.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_captured <= $%d`, f.PaymentsCaptured.Lte)
 		if f.PaymentsCaptured.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_captured >= $%d`, paramNum))
-			*args = append(*args, f.PaymentsCaptured.Between.Min)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_captured <= $%d`, paramNum))
-			*args = append(*args, f.PaymentsCaptured.Between.Max)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `"order".payments_captured >= $%d`, `"order".payments_captured <= $%d`, f.PaymentsCaptured.Between.Min, f.PaymentsCaptured.Between.Max)
 		}
-		if len(f.PaymentsCaptured.In) > 0 {
-			placeholders := make([]string, len(f.PaymentsCaptured.In))
-			for i, value := range f.PaymentsCaptured.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_captured IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.PaymentsCaptured.NotIn) > 0 {
-			placeholders := make([]string, len(f.PaymentsCaptured.NotIn))
-			for i, value := range f.PaymentsCaptured.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`("order".payments_captured IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.PaymentsCaptured.IsNull != nil {
-			if *f.PaymentsCaptured.IsNull {
-				conditions = append(conditions, `"order".payments_captured IS NULL`)
-			} else {
-				conditions = append(conditions, `"order".payments_captured IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `"order".payments_captured IN (%s)`, f.PaymentsCaptured.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `("order".payments_captured IN (%s)) IS NOT TRUE`, f.PaymentsCaptured.NotIn)
+		conditions = appendFilterNull(conditions, f.PaymentsCaptured.IsNull, `"order".payments_captured IS NULL`, `"order".payments_captured IS NOT NULL`)
 	}
 	if f.PaymentsRefunded != nil {
-		if f.PaymentsRefunded.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_refunded = $%d`, paramNum))
-			*args = append(*args, *f.PaymentsRefunded.Eq)
-		}
-		if f.PaymentsRefunded.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_refunded IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.PaymentsRefunded.Ne)
-		}
-		if f.PaymentsRefunded.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_refunded > $%d`, paramNum))
-			*args = append(*args, *f.PaymentsRefunded.Gt)
-		}
-		if f.PaymentsRefunded.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_refunded >= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsRefunded.Gte)
-		}
-		if f.PaymentsRefunded.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_refunded < $%d`, paramNum))
-			*args = append(*args, *f.PaymentsRefunded.Lt)
-		}
-		if f.PaymentsRefunded.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_refunded <= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsRefunded.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_refunded = $%d`, f.PaymentsRefunded.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_refunded IS DISTINCT FROM $%d`, f.PaymentsRefunded.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_refunded > $%d`, f.PaymentsRefunded.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_refunded >= $%d`, f.PaymentsRefunded.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_refunded < $%d`, f.PaymentsRefunded.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_refunded <= $%d`, f.PaymentsRefunded.Lte)
 		if f.PaymentsRefunded.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_refunded >= $%d`, paramNum))
-			*args = append(*args, f.PaymentsRefunded.Between.Min)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_refunded <= $%d`, paramNum))
-			*args = append(*args, f.PaymentsRefunded.Between.Max)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `"order".payments_refunded >= $%d`, `"order".payments_refunded <= $%d`, f.PaymentsRefunded.Between.Min, f.PaymentsRefunded.Between.Max)
 		}
-		if len(f.PaymentsRefunded.In) > 0 {
-			placeholders := make([]string, len(f.PaymentsRefunded.In))
-			for i, value := range f.PaymentsRefunded.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_refunded IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.PaymentsRefunded.NotIn) > 0 {
-			placeholders := make([]string, len(f.PaymentsRefunded.NotIn))
-			for i, value := range f.PaymentsRefunded.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`("order".payments_refunded IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.PaymentsRefunded.IsNull != nil {
-			if *f.PaymentsRefunded.IsNull {
-				conditions = append(conditions, `"order".payments_refunded IS NULL`)
-			} else {
-				conditions = append(conditions, `"order".payments_refunded IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `"order".payments_refunded IN (%s)`, f.PaymentsRefunded.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `("order".payments_refunded IN (%s)) IS NOT TRUE`, f.PaymentsRefunded.NotIn)
+		conditions = appendFilterNull(conditions, f.PaymentsRefunded.IsNull, `"order".payments_refunded IS NULL`, `"order".payments_refunded IS NOT NULL`)
 	}
 	if f.PaymentsOutstanding != nil {
-		if f.PaymentsOutstanding.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_outstanding = $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOutstanding.Eq)
-		}
-		if f.PaymentsOutstanding.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_outstanding IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOutstanding.Ne)
-		}
-		if f.PaymentsOutstanding.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_outstanding > $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOutstanding.Gt)
-		}
-		if f.PaymentsOutstanding.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_outstanding >= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOutstanding.Gte)
-		}
-		if f.PaymentsOutstanding.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_outstanding < $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOutstanding.Lt)
-		}
-		if f.PaymentsOutstanding.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_outstanding <= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOutstanding.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_outstanding = $%d`, f.PaymentsOutstanding.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_outstanding IS DISTINCT FROM $%d`, f.PaymentsOutstanding.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_outstanding > $%d`, f.PaymentsOutstanding.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_outstanding >= $%d`, f.PaymentsOutstanding.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_outstanding < $%d`, f.PaymentsOutstanding.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_outstanding <= $%d`, f.PaymentsOutstanding.Lte)
 		if f.PaymentsOutstanding.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_outstanding >= $%d`, paramNum))
-			*args = append(*args, f.PaymentsOutstanding.Between.Min)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_outstanding <= $%d`, paramNum))
-			*args = append(*args, f.PaymentsOutstanding.Between.Max)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `"order".payments_outstanding >= $%d`, `"order".payments_outstanding <= $%d`, f.PaymentsOutstanding.Between.Min, f.PaymentsOutstanding.Between.Max)
 		}
-		if len(f.PaymentsOutstanding.In) > 0 {
-			placeholders := make([]string, len(f.PaymentsOutstanding.In))
-			for i, value := range f.PaymentsOutstanding.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_outstanding IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.PaymentsOutstanding.NotIn) > 0 {
-			placeholders := make([]string, len(f.PaymentsOutstanding.NotIn))
-			for i, value := range f.PaymentsOutstanding.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`("order".payments_outstanding IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.PaymentsOutstanding.IsNull != nil {
-			if *f.PaymentsOutstanding.IsNull {
-				conditions = append(conditions, `"order".payments_outstanding IS NULL`)
-			} else {
-				conditions = append(conditions, `"order".payments_outstanding IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `"order".payments_outstanding IN (%s)`, f.PaymentsOutstanding.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `("order".payments_outstanding IN (%s)) IS NOT TRUE`, f.PaymentsOutstanding.NotIn)
+		conditions = appendFilterNull(conditions, f.PaymentsOutstanding.IsNull, `"order".payments_outstanding IS NULL`, `"order".payments_outstanding IS NOT NULL`)
 	}
 	if f.PaymentsOverpaid != nil {
-		if f.PaymentsOverpaid.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_overpaid = $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOverpaid.Eq)
-		}
-		if f.PaymentsOverpaid.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_overpaid IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOverpaid.Ne)
-		}
-		if f.PaymentsOverpaid.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_overpaid > $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOverpaid.Gt)
-		}
-		if f.PaymentsOverpaid.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_overpaid >= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOverpaid.Gte)
-		}
-		if f.PaymentsOverpaid.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_overpaid < $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOverpaid.Lt)
-		}
-		if f.PaymentsOverpaid.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_overpaid <= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOverpaid.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_overpaid = $%d`, f.PaymentsOverpaid.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_overpaid IS DISTINCT FROM $%d`, f.PaymentsOverpaid.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_overpaid > $%d`, f.PaymentsOverpaid.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_overpaid >= $%d`, f.PaymentsOverpaid.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_overpaid < $%d`, f.PaymentsOverpaid.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_overpaid <= $%d`, f.PaymentsOverpaid.Lte)
 		if f.PaymentsOverpaid.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_overpaid >= $%d`, paramNum))
-			*args = append(*args, f.PaymentsOverpaid.Between.Min)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_overpaid <= $%d`, paramNum))
-			*args = append(*args, f.PaymentsOverpaid.Between.Max)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `"order".payments_overpaid >= $%d`, `"order".payments_overpaid <= $%d`, f.PaymentsOverpaid.Between.Min, f.PaymentsOverpaid.Between.Max)
 		}
-		if len(f.PaymentsOverpaid.In) > 0 {
-			placeholders := make([]string, len(f.PaymentsOverpaid.In))
-			for i, value := range f.PaymentsOverpaid.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_overpaid IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.PaymentsOverpaid.NotIn) > 0 {
-			placeholders := make([]string, len(f.PaymentsOverpaid.NotIn))
-			for i, value := range f.PaymentsOverpaid.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`("order".payments_overpaid IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.PaymentsOverpaid.IsNull != nil {
-			if *f.PaymentsOverpaid.IsNull {
-				conditions = append(conditions, `"order".payments_overpaid IS NULL`)
-			} else {
-				conditions = append(conditions, `"order".payments_overpaid IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `"order".payments_overpaid IN (%s)`, f.PaymentsOverpaid.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `("order".payments_overpaid IN (%s)) IS NOT TRUE`, f.PaymentsOverpaid.NotIn)
+		conditions = appendFilterNull(conditions, f.PaymentsOverpaid.IsNull, `"order".payments_overpaid IS NULL`, `"order".payments_overpaid IS NOT NULL`)
 	}
 	if f.PaymentsCurrency != nil {
-		if f.PaymentsCurrency.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_currency = $%d`, paramNum))
-			*args = append(*args, *f.PaymentsCurrency.Eq)
-		}
-		if f.PaymentsCurrency.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_currency IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.PaymentsCurrency.Ne)
-		}
-		if len(f.PaymentsCurrency.In) > 0 {
-			placeholders := make([]string, len(f.PaymentsCurrency.In))
-			for i, value := range f.PaymentsCurrency.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_currency IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.PaymentsCurrency.NotIn) > 0 {
-			placeholders := make([]string, len(f.PaymentsCurrency.NotIn))
-			for i, value := range f.PaymentsCurrency.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`("order".payments_currency IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_currency = $%d`, f.PaymentsCurrency.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_currency IS DISTINCT FROM $%d`, f.PaymentsCurrency.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `"order".payments_currency IN (%s)`, f.PaymentsCurrency.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `("order".payments_currency IN (%s)) IS NOT TRUE`, f.PaymentsCurrency.NotIn)
 		if f.PaymentsCurrency.ILike != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_currency ILIKE $%d`, paramNum))
-			*args = append(*args, "%"+*f.PaymentsCurrency.ILike+"%")
+			conditions = appendFilterArg(conditions, args, &paramNum, `"order".payments_currency ILIKE $%d`, "%"+*f.PaymentsCurrency.ILike+"%")
 		}
-		if f.PaymentsCurrency.IsNull != nil {
-			if *f.PaymentsCurrency.IsNull {
-				conditions = append(conditions, `"order".payments_currency IS NULL`)
-			} else {
-				conditions = append(conditions, `"order".payments_currency IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.PaymentsCurrency.IsNull, `"order".payments_currency IS NULL`, `"order".payments_currency IS NOT NULL`)
 	}
 	if f.PaymentsState != nil {
-		if f.PaymentsState.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_state = $%d`, paramNum))
-			*args = append(*args, *f.PaymentsState.Eq)
-		}
-		if f.PaymentsState.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_state IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.PaymentsState.Ne)
-		}
-		if len(f.PaymentsState.In) > 0 {
-			placeholders := make([]string, len(f.PaymentsState.In))
-			for i, value := range f.PaymentsState.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_state IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.PaymentsState.NotIn) > 0 {
-			placeholders := make([]string, len(f.PaymentsState.NotIn))
-			for i, value := range f.PaymentsState.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`("order".payments_state IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_state = $%d`, f.PaymentsState.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".payments_state IS DISTINCT FROM $%d`, f.PaymentsState.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `"order".payments_state IN (%s)`, f.PaymentsState.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `("order".payments_state IN (%s)) IS NOT TRUE`, f.PaymentsState.NotIn)
 		if f.PaymentsState.ILike != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".payments_state ILIKE $%d`, paramNum))
-			*args = append(*args, "%"+*f.PaymentsState.ILike+"%")
+			conditions = appendFilterArg(conditions, args, &paramNum, `"order".payments_state ILIKE $%d`, "%"+*f.PaymentsState.ILike+"%")
 		}
-		if f.PaymentsState.IsNull != nil {
-			if *f.PaymentsState.IsNull {
-				conditions = append(conditions, `"order".payments_state IS NULL`)
-			} else {
-				conditions = append(conditions, `"order".payments_state IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.PaymentsState.IsNull, `"order".payments_state IS NULL`, `"order".payments_state IS NOT NULL`)
 	}
 	if f.Status != nil {
 		if f.Status.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".status = $%d`, paramNum))
-			*args = append(*args, string(*f.Status.Eq))
+			conditions = appendFilterArg(conditions, args, &paramNum, `"order".status = $%d`, string(*f.Status.Eq))
 		}
 		if f.Status.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, string(*f.Status.Ne))
+			conditions = appendFilterArg(conditions, args, &paramNum, `"order".status IS DISTINCT FROM $%d`, string(*f.Status.Ne))
 		}
-		if len(f.Status.In) > 0 {
-			placeholders := make([]string, len(f.Status.In))
-			for i, value := range f.Status.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, string(value))
-			}
-			conditions = append(conditions, fmt.Sprintf(`"order".status IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.Status.NotIn) > 0 {
-			placeholders := make([]string, len(f.Status.NotIn))
-			for i, value := range f.Status.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, string(value))
-			}
-			conditions = append(conditions, fmt.Sprintf(`("order".status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
+		conditions = appendFilterInText(conditions, args, &paramNum, `"order".status IN (%s)`, f.Status.In)
+		conditions = appendFilterInText(conditions, args, &paramNum, `("order".status IN (%s)) IS NOT TRUE`, f.Status.NotIn)
 		if f.Status.ILike != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".status ILIKE $%d`, paramNum))
-			*args = append(*args, "%"+*f.Status.ILike+"%")
+			conditions = appendFilterArg(conditions, args, &paramNum, `"order".status ILIKE $%d`, "%"+*f.Status.ILike+"%")
 		}
-		if f.Status.IsNull != nil {
-			if *f.Status.IsNull {
-				conditions = append(conditions, `"order".status IS NULL`)
-			} else {
-				conditions = append(conditions, `"order".status IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.Status.IsNull, `"order".status IS NULL`, `"order".status IS NOT NULL`)
 	}
 	if f.StatusEnteredAt != nil {
-		if f.StatusEnteredAt.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".status_entered_at = $%d`, paramNum))
-			*args = append(*args, *f.StatusEnteredAt.Eq)
-		}
-		if f.StatusEnteredAt.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".status_entered_at IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.StatusEnteredAt.Ne)
-		}
-		if f.StatusEnteredAt.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".status_entered_at > $%d`, paramNum))
-			*args = append(*args, *f.StatusEnteredAt.Gt)
-		}
-		if f.StatusEnteredAt.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".status_entered_at >= $%d`, paramNum))
-			*args = append(*args, *f.StatusEnteredAt.Gte)
-		}
-		if f.StatusEnteredAt.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".status_entered_at < $%d`, paramNum))
-			*args = append(*args, *f.StatusEnteredAt.Lt)
-		}
-		if f.StatusEnteredAt.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".status_entered_at <= $%d`, paramNum))
-			*args = append(*args, *f.StatusEnteredAt.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".status_entered_at = $%d`, f.StatusEnteredAt.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".status_entered_at IS DISTINCT FROM $%d`, f.StatusEnteredAt.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".status_entered_at > $%d`, f.StatusEnteredAt.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".status_entered_at >= $%d`, f.StatusEnteredAt.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".status_entered_at < $%d`, f.StatusEnteredAt.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order".status_entered_at <= $%d`, f.StatusEnteredAt.Lte)
 		if f.StatusEnteredAt.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".status_entered_at >= $%d`, paramNum))
-			*args = append(*args, f.StatusEnteredAt.Between.Start)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order".status_entered_at <= $%d`, paramNum))
-			*args = append(*args, f.StatusEnteredAt.Between.End)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `"order".status_entered_at >= $%d`, `"order".status_entered_at <= $%d`, f.StatusEnteredAt.Between.Start, f.StatusEnteredAt.Between.End)
 		}
-		if len(f.StatusEnteredAt.In) > 0 {
-			placeholders := make([]string, len(f.StatusEnteredAt.In))
-			for i, value := range f.StatusEnteredAt.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`"order".status_entered_at IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.StatusEnteredAt.NotIn) > 0 {
-			placeholders := make([]string, len(f.StatusEnteredAt.NotIn))
-			for i, value := range f.StatusEnteredAt.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`("order".status_entered_at IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.StatusEnteredAt.IsNull != nil {
-			if *f.StatusEnteredAt.IsNull {
-				conditions = append(conditions, `"order".status_entered_at IS NULL`)
-			} else {
-				conditions = append(conditions, `"order".status_entered_at IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `"order".status_entered_at IN (%s)`, f.StatusEnteredAt.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `("order".status_entered_at IN (%s)) IS NOT TRUE`, f.StatusEnteredAt.NotIn)
+		conditions = appendFilterNull(conditions, f.StatusEnteredAt.IsNull, `"order".status_entered_at IS NULL`, `"order".status_entered_at IS NOT NULL`)
 	}
 	if f.Version != nil {
-		if f.Version.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order"._version = $%d`, paramNum))
-			*args = append(*args, *f.Version.Eq)
-		}
-		if f.Version.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order"._version IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Version.Ne)
-		}
-		if f.Version.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order"._version > $%d`, paramNum))
-			*args = append(*args, *f.Version.Gt)
-		}
-		if f.Version.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order"._version >= $%d`, paramNum))
-			*args = append(*args, *f.Version.Gte)
-		}
-		if f.Version.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order"._version < $%d`, paramNum))
-			*args = append(*args, *f.Version.Lt)
-		}
-		if f.Version.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order"._version <= $%d`, paramNum))
-			*args = append(*args, *f.Version.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order"._version = $%d`, f.Version.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order"._version IS DISTINCT FROM $%d`, f.Version.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order"._version > $%d`, f.Version.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order"._version >= $%d`, f.Version.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order"._version < $%d`, f.Version.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `"order"._version <= $%d`, f.Version.Lte)
 		if f.Version.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order"._version >= $%d`, paramNum))
-			*args = append(*args, f.Version.Between.Min)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`"order"._version <= $%d`, paramNum))
-			*args = append(*args, f.Version.Between.Max)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `"order"._version >= $%d`, `"order"._version <= $%d`, f.Version.Between.Min, f.Version.Between.Max)
 		}
-		if len(f.Version.In) > 0 {
-			placeholders := make([]string, len(f.Version.In))
-			for i, value := range f.Version.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`"order"._version IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.Version.NotIn) > 0 {
-			placeholders := make([]string, len(f.Version.NotIn))
-			for i, value := range f.Version.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`("order"._version IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.Version.IsNull != nil {
-			if *f.Version.IsNull {
-				conditions = append(conditions, `"order"._version IS NULL`)
-			} else {
-				conditions = append(conditions, `"order"._version IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `"order"._version IN (%s)`, f.Version.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `("order"._version IN (%s)) IS NOT TRUE`, f.Version.NotIn)
+		conditions = appendFilterNull(conditions, f.Version.IsNull, `"order"._version IS NULL`, `"order"._version IS NOT NULL`)
 	}
 	if f.Refunds != nil {
 		before := len(*args)
@@ -2088,14 +1561,10 @@ func (f *RefundFilter) conditions(args *[]interface{}, paramOffset int) []string
 	paramNum := paramOffset
 	if f.Id != nil {
 		if f.Id.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.id = $%d`, paramNum))
-			*args = append(*args, f.Id.Eq.ToUUID())
+			conditions = appendFilterArg(conditions, args, &paramNum, `refund.id = $%d`, f.Id.Eq.ToUUID())
 		}
 		if f.Id.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.id IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, f.Id.Ne.ToUUID())
+			conditions = appendFilterArg(conditions, args, &paramNum, `refund.id IS DISTINCT FROM $%d`, f.Id.Ne.ToUUID())
 		}
 		if len(f.Id.In) > 0 {
 			placeholders := make([]string, len(f.Id.In))
@@ -2115,777 +1584,184 @@ func (f *RefundFilter) conditions(args *[]interface{}, paramOffset int) []string
 			}
 			conditions = append(conditions, fmt.Sprintf(`(refund.id IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
-		if f.Id.IsNull != nil {
-			if *f.Id.IsNull {
-				conditions = append(conditions, `refund.id IS NULL`)
-			} else {
-				conditions = append(conditions, `refund.id IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.Id.IsNull, `refund.id IS NULL`, `refund.id IS NOT NULL`)
 	}
 	if f.AmountCents != nil {
-		if f.AmountCents.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.amount_cents = $%d`, paramNum))
-			*args = append(*args, *f.AmountCents.Eq)
-		}
-		if f.AmountCents.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.amount_cents IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.AmountCents.Ne)
-		}
-		if f.AmountCents.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.amount_cents > $%d`, paramNum))
-			*args = append(*args, *f.AmountCents.Gt)
-		}
-		if f.AmountCents.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.amount_cents >= $%d`, paramNum))
-			*args = append(*args, *f.AmountCents.Gte)
-		}
-		if f.AmountCents.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.amount_cents < $%d`, paramNum))
-			*args = append(*args, *f.AmountCents.Lt)
-		}
-		if f.AmountCents.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.amount_cents <= $%d`, paramNum))
-			*args = append(*args, *f.AmountCents.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.amount_cents = $%d`, f.AmountCents.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.amount_cents IS DISTINCT FROM $%d`, f.AmountCents.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.amount_cents > $%d`, f.AmountCents.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.amount_cents >= $%d`, f.AmountCents.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.amount_cents < $%d`, f.AmountCents.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.amount_cents <= $%d`, f.AmountCents.Lte)
 		if f.AmountCents.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.amount_cents >= $%d`, paramNum))
-			*args = append(*args, f.AmountCents.Between.Min)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.amount_cents <= $%d`, paramNum))
-			*args = append(*args, f.AmountCents.Between.Max)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `refund.amount_cents >= $%d`, `refund.amount_cents <= $%d`, f.AmountCents.Between.Min, f.AmountCents.Between.Max)
 		}
-		if len(f.AmountCents.In) > 0 {
-			placeholders := make([]string, len(f.AmountCents.In))
-			for i, value := range f.AmountCents.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`refund.amount_cents IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.AmountCents.NotIn) > 0 {
-			placeholders := make([]string, len(f.AmountCents.NotIn))
-			for i, value := range f.AmountCents.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(refund.amount_cents IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.AmountCents.IsNull != nil {
-			if *f.AmountCents.IsNull {
-				conditions = append(conditions, `refund.amount_cents IS NULL`)
-			} else {
-				conditions = append(conditions, `refund.amount_cents IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `refund.amount_cents IN (%s)`, f.AmountCents.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(refund.amount_cents IN (%s)) IS NOT TRUE`, f.AmountCents.NotIn)
+		conditions = appendFilterNull(conditions, f.AmountCents.IsNull, `refund.amount_cents IS NULL`, `refund.amount_cents IS NOT NULL`)
 	}
 	if f.Reason != nil {
-		if f.Reason.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.reason = $%d`, paramNum))
-			*args = append(*args, *f.Reason.Eq)
-		}
-		if f.Reason.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.reason IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Reason.Ne)
-		}
-		if len(f.Reason.In) > 0 {
-			placeholders := make([]string, len(f.Reason.In))
-			for i, value := range f.Reason.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`refund.reason IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.Reason.NotIn) > 0 {
-			placeholders := make([]string, len(f.Reason.NotIn))
-			for i, value := range f.Reason.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(refund.reason IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.reason = $%d`, f.Reason.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.reason IS DISTINCT FROM $%d`, f.Reason.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `refund.reason IN (%s)`, f.Reason.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(refund.reason IN (%s)) IS NOT TRUE`, f.Reason.NotIn)
 		if f.Reason.ILike != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.reason ILIKE $%d`, paramNum))
-			*args = append(*args, "%"+*f.Reason.ILike+"%")
+			conditions = appendFilterArg(conditions, args, &paramNum, `refund.reason ILIKE $%d`, "%"+*f.Reason.ILike+"%")
 		}
-		if f.Reason.IsNull != nil {
-			if *f.Reason.IsNull {
-				conditions = append(conditions, `refund.reason IS NULL`)
-			} else {
-				conditions = append(conditions, `refund.reason IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.Reason.IsNull, `refund.reason IS NULL`, `refund.reason IS NOT NULL`)
 	}
 	if f.PaymentsDue != nil {
-		if f.PaymentsDue.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_due = $%d`, paramNum))
-			*args = append(*args, *f.PaymentsDue.Eq)
-		}
-		if f.PaymentsDue.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_due IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.PaymentsDue.Ne)
-		}
-		if f.PaymentsDue.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_due > $%d`, paramNum))
-			*args = append(*args, *f.PaymentsDue.Gt)
-		}
-		if f.PaymentsDue.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_due >= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsDue.Gte)
-		}
-		if f.PaymentsDue.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_due < $%d`, paramNum))
-			*args = append(*args, *f.PaymentsDue.Lt)
-		}
-		if f.PaymentsDue.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_due <= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsDue.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_due = $%d`, f.PaymentsDue.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_due IS DISTINCT FROM $%d`, f.PaymentsDue.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_due > $%d`, f.PaymentsDue.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_due >= $%d`, f.PaymentsDue.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_due < $%d`, f.PaymentsDue.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_due <= $%d`, f.PaymentsDue.Lte)
 		if f.PaymentsDue.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_due >= $%d`, paramNum))
-			*args = append(*args, f.PaymentsDue.Between.Min)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_due <= $%d`, paramNum))
-			*args = append(*args, f.PaymentsDue.Between.Max)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `refund.payments_due >= $%d`, `refund.payments_due <= $%d`, f.PaymentsDue.Between.Min, f.PaymentsDue.Between.Max)
 		}
-		if len(f.PaymentsDue.In) > 0 {
-			placeholders := make([]string, len(f.PaymentsDue.In))
-			for i, value := range f.PaymentsDue.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_due IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.PaymentsDue.NotIn) > 0 {
-			placeholders := make([]string, len(f.PaymentsDue.NotIn))
-			for i, value := range f.PaymentsDue.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(refund.payments_due IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.PaymentsDue.IsNull != nil {
-			if *f.PaymentsDue.IsNull {
-				conditions = append(conditions, `refund.payments_due IS NULL`)
-			} else {
-				conditions = append(conditions, `refund.payments_due IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `refund.payments_due IN (%s)`, f.PaymentsDue.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(refund.payments_due IN (%s)) IS NOT TRUE`, f.PaymentsDue.NotIn)
+		conditions = appendFilterNull(conditions, f.PaymentsDue.IsNull, `refund.payments_due IS NULL`, `refund.payments_due IS NOT NULL`)
 	}
 	if f.PaymentsAuthorized != nil {
-		if f.PaymentsAuthorized.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_authorized = $%d`, paramNum))
-			*args = append(*args, *f.PaymentsAuthorized.Eq)
-		}
-		if f.PaymentsAuthorized.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_authorized IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.PaymentsAuthorized.Ne)
-		}
-		if f.PaymentsAuthorized.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_authorized > $%d`, paramNum))
-			*args = append(*args, *f.PaymentsAuthorized.Gt)
-		}
-		if f.PaymentsAuthorized.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_authorized >= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsAuthorized.Gte)
-		}
-		if f.PaymentsAuthorized.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_authorized < $%d`, paramNum))
-			*args = append(*args, *f.PaymentsAuthorized.Lt)
-		}
-		if f.PaymentsAuthorized.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_authorized <= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsAuthorized.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_authorized = $%d`, f.PaymentsAuthorized.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_authorized IS DISTINCT FROM $%d`, f.PaymentsAuthorized.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_authorized > $%d`, f.PaymentsAuthorized.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_authorized >= $%d`, f.PaymentsAuthorized.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_authorized < $%d`, f.PaymentsAuthorized.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_authorized <= $%d`, f.PaymentsAuthorized.Lte)
 		if f.PaymentsAuthorized.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_authorized >= $%d`, paramNum))
-			*args = append(*args, f.PaymentsAuthorized.Between.Min)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_authorized <= $%d`, paramNum))
-			*args = append(*args, f.PaymentsAuthorized.Between.Max)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `refund.payments_authorized >= $%d`, `refund.payments_authorized <= $%d`, f.PaymentsAuthorized.Between.Min, f.PaymentsAuthorized.Between.Max)
 		}
-		if len(f.PaymentsAuthorized.In) > 0 {
-			placeholders := make([]string, len(f.PaymentsAuthorized.In))
-			for i, value := range f.PaymentsAuthorized.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_authorized IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.PaymentsAuthorized.NotIn) > 0 {
-			placeholders := make([]string, len(f.PaymentsAuthorized.NotIn))
-			for i, value := range f.PaymentsAuthorized.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(refund.payments_authorized IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.PaymentsAuthorized.IsNull != nil {
-			if *f.PaymentsAuthorized.IsNull {
-				conditions = append(conditions, `refund.payments_authorized IS NULL`)
-			} else {
-				conditions = append(conditions, `refund.payments_authorized IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `refund.payments_authorized IN (%s)`, f.PaymentsAuthorized.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(refund.payments_authorized IN (%s)) IS NOT TRUE`, f.PaymentsAuthorized.NotIn)
+		conditions = appendFilterNull(conditions, f.PaymentsAuthorized.IsNull, `refund.payments_authorized IS NULL`, `refund.payments_authorized IS NOT NULL`)
 	}
 	if f.PaymentsCaptured != nil {
-		if f.PaymentsCaptured.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_captured = $%d`, paramNum))
-			*args = append(*args, *f.PaymentsCaptured.Eq)
-		}
-		if f.PaymentsCaptured.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_captured IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.PaymentsCaptured.Ne)
-		}
-		if f.PaymentsCaptured.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_captured > $%d`, paramNum))
-			*args = append(*args, *f.PaymentsCaptured.Gt)
-		}
-		if f.PaymentsCaptured.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_captured >= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsCaptured.Gte)
-		}
-		if f.PaymentsCaptured.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_captured < $%d`, paramNum))
-			*args = append(*args, *f.PaymentsCaptured.Lt)
-		}
-		if f.PaymentsCaptured.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_captured <= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsCaptured.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_captured = $%d`, f.PaymentsCaptured.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_captured IS DISTINCT FROM $%d`, f.PaymentsCaptured.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_captured > $%d`, f.PaymentsCaptured.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_captured >= $%d`, f.PaymentsCaptured.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_captured < $%d`, f.PaymentsCaptured.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_captured <= $%d`, f.PaymentsCaptured.Lte)
 		if f.PaymentsCaptured.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_captured >= $%d`, paramNum))
-			*args = append(*args, f.PaymentsCaptured.Between.Min)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_captured <= $%d`, paramNum))
-			*args = append(*args, f.PaymentsCaptured.Between.Max)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `refund.payments_captured >= $%d`, `refund.payments_captured <= $%d`, f.PaymentsCaptured.Between.Min, f.PaymentsCaptured.Between.Max)
 		}
-		if len(f.PaymentsCaptured.In) > 0 {
-			placeholders := make([]string, len(f.PaymentsCaptured.In))
-			for i, value := range f.PaymentsCaptured.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_captured IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.PaymentsCaptured.NotIn) > 0 {
-			placeholders := make([]string, len(f.PaymentsCaptured.NotIn))
-			for i, value := range f.PaymentsCaptured.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(refund.payments_captured IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.PaymentsCaptured.IsNull != nil {
-			if *f.PaymentsCaptured.IsNull {
-				conditions = append(conditions, `refund.payments_captured IS NULL`)
-			} else {
-				conditions = append(conditions, `refund.payments_captured IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `refund.payments_captured IN (%s)`, f.PaymentsCaptured.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(refund.payments_captured IN (%s)) IS NOT TRUE`, f.PaymentsCaptured.NotIn)
+		conditions = appendFilterNull(conditions, f.PaymentsCaptured.IsNull, `refund.payments_captured IS NULL`, `refund.payments_captured IS NOT NULL`)
 	}
 	if f.PaymentsRefunded != nil {
-		if f.PaymentsRefunded.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_refunded = $%d`, paramNum))
-			*args = append(*args, *f.PaymentsRefunded.Eq)
-		}
-		if f.PaymentsRefunded.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_refunded IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.PaymentsRefunded.Ne)
-		}
-		if f.PaymentsRefunded.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_refunded > $%d`, paramNum))
-			*args = append(*args, *f.PaymentsRefunded.Gt)
-		}
-		if f.PaymentsRefunded.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_refunded >= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsRefunded.Gte)
-		}
-		if f.PaymentsRefunded.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_refunded < $%d`, paramNum))
-			*args = append(*args, *f.PaymentsRefunded.Lt)
-		}
-		if f.PaymentsRefunded.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_refunded <= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsRefunded.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_refunded = $%d`, f.PaymentsRefunded.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_refunded IS DISTINCT FROM $%d`, f.PaymentsRefunded.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_refunded > $%d`, f.PaymentsRefunded.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_refunded >= $%d`, f.PaymentsRefunded.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_refunded < $%d`, f.PaymentsRefunded.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_refunded <= $%d`, f.PaymentsRefunded.Lte)
 		if f.PaymentsRefunded.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_refunded >= $%d`, paramNum))
-			*args = append(*args, f.PaymentsRefunded.Between.Min)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_refunded <= $%d`, paramNum))
-			*args = append(*args, f.PaymentsRefunded.Between.Max)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `refund.payments_refunded >= $%d`, `refund.payments_refunded <= $%d`, f.PaymentsRefunded.Between.Min, f.PaymentsRefunded.Between.Max)
 		}
-		if len(f.PaymentsRefunded.In) > 0 {
-			placeholders := make([]string, len(f.PaymentsRefunded.In))
-			for i, value := range f.PaymentsRefunded.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_refunded IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.PaymentsRefunded.NotIn) > 0 {
-			placeholders := make([]string, len(f.PaymentsRefunded.NotIn))
-			for i, value := range f.PaymentsRefunded.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(refund.payments_refunded IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.PaymentsRefunded.IsNull != nil {
-			if *f.PaymentsRefunded.IsNull {
-				conditions = append(conditions, `refund.payments_refunded IS NULL`)
-			} else {
-				conditions = append(conditions, `refund.payments_refunded IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `refund.payments_refunded IN (%s)`, f.PaymentsRefunded.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(refund.payments_refunded IN (%s)) IS NOT TRUE`, f.PaymentsRefunded.NotIn)
+		conditions = appendFilterNull(conditions, f.PaymentsRefunded.IsNull, `refund.payments_refunded IS NULL`, `refund.payments_refunded IS NOT NULL`)
 	}
 	if f.PaymentsOutstanding != nil {
-		if f.PaymentsOutstanding.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_outstanding = $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOutstanding.Eq)
-		}
-		if f.PaymentsOutstanding.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_outstanding IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOutstanding.Ne)
-		}
-		if f.PaymentsOutstanding.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_outstanding > $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOutstanding.Gt)
-		}
-		if f.PaymentsOutstanding.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_outstanding >= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOutstanding.Gte)
-		}
-		if f.PaymentsOutstanding.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_outstanding < $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOutstanding.Lt)
-		}
-		if f.PaymentsOutstanding.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_outstanding <= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOutstanding.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_outstanding = $%d`, f.PaymentsOutstanding.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_outstanding IS DISTINCT FROM $%d`, f.PaymentsOutstanding.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_outstanding > $%d`, f.PaymentsOutstanding.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_outstanding >= $%d`, f.PaymentsOutstanding.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_outstanding < $%d`, f.PaymentsOutstanding.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_outstanding <= $%d`, f.PaymentsOutstanding.Lte)
 		if f.PaymentsOutstanding.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_outstanding >= $%d`, paramNum))
-			*args = append(*args, f.PaymentsOutstanding.Between.Min)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_outstanding <= $%d`, paramNum))
-			*args = append(*args, f.PaymentsOutstanding.Between.Max)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `refund.payments_outstanding >= $%d`, `refund.payments_outstanding <= $%d`, f.PaymentsOutstanding.Between.Min, f.PaymentsOutstanding.Between.Max)
 		}
-		if len(f.PaymentsOutstanding.In) > 0 {
-			placeholders := make([]string, len(f.PaymentsOutstanding.In))
-			for i, value := range f.PaymentsOutstanding.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_outstanding IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.PaymentsOutstanding.NotIn) > 0 {
-			placeholders := make([]string, len(f.PaymentsOutstanding.NotIn))
-			for i, value := range f.PaymentsOutstanding.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(refund.payments_outstanding IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.PaymentsOutstanding.IsNull != nil {
-			if *f.PaymentsOutstanding.IsNull {
-				conditions = append(conditions, `refund.payments_outstanding IS NULL`)
-			} else {
-				conditions = append(conditions, `refund.payments_outstanding IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `refund.payments_outstanding IN (%s)`, f.PaymentsOutstanding.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(refund.payments_outstanding IN (%s)) IS NOT TRUE`, f.PaymentsOutstanding.NotIn)
+		conditions = appendFilterNull(conditions, f.PaymentsOutstanding.IsNull, `refund.payments_outstanding IS NULL`, `refund.payments_outstanding IS NOT NULL`)
 	}
 	if f.PaymentsOverpaid != nil {
-		if f.PaymentsOverpaid.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_overpaid = $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOverpaid.Eq)
-		}
-		if f.PaymentsOverpaid.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_overpaid IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOverpaid.Ne)
-		}
-		if f.PaymentsOverpaid.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_overpaid > $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOverpaid.Gt)
-		}
-		if f.PaymentsOverpaid.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_overpaid >= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOverpaid.Gte)
-		}
-		if f.PaymentsOverpaid.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_overpaid < $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOverpaid.Lt)
-		}
-		if f.PaymentsOverpaid.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_overpaid <= $%d`, paramNum))
-			*args = append(*args, *f.PaymentsOverpaid.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_overpaid = $%d`, f.PaymentsOverpaid.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_overpaid IS DISTINCT FROM $%d`, f.PaymentsOverpaid.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_overpaid > $%d`, f.PaymentsOverpaid.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_overpaid >= $%d`, f.PaymentsOverpaid.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_overpaid < $%d`, f.PaymentsOverpaid.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_overpaid <= $%d`, f.PaymentsOverpaid.Lte)
 		if f.PaymentsOverpaid.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_overpaid >= $%d`, paramNum))
-			*args = append(*args, f.PaymentsOverpaid.Between.Min)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_overpaid <= $%d`, paramNum))
-			*args = append(*args, f.PaymentsOverpaid.Between.Max)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `refund.payments_overpaid >= $%d`, `refund.payments_overpaid <= $%d`, f.PaymentsOverpaid.Between.Min, f.PaymentsOverpaid.Between.Max)
 		}
-		if len(f.PaymentsOverpaid.In) > 0 {
-			placeholders := make([]string, len(f.PaymentsOverpaid.In))
-			for i, value := range f.PaymentsOverpaid.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_overpaid IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.PaymentsOverpaid.NotIn) > 0 {
-			placeholders := make([]string, len(f.PaymentsOverpaid.NotIn))
-			for i, value := range f.PaymentsOverpaid.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(refund.payments_overpaid IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.PaymentsOverpaid.IsNull != nil {
-			if *f.PaymentsOverpaid.IsNull {
-				conditions = append(conditions, `refund.payments_overpaid IS NULL`)
-			} else {
-				conditions = append(conditions, `refund.payments_overpaid IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `refund.payments_overpaid IN (%s)`, f.PaymentsOverpaid.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(refund.payments_overpaid IN (%s)) IS NOT TRUE`, f.PaymentsOverpaid.NotIn)
+		conditions = appendFilterNull(conditions, f.PaymentsOverpaid.IsNull, `refund.payments_overpaid IS NULL`, `refund.payments_overpaid IS NOT NULL`)
 	}
 	if f.PaymentsCurrency != nil {
-		if f.PaymentsCurrency.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_currency = $%d`, paramNum))
-			*args = append(*args, *f.PaymentsCurrency.Eq)
-		}
-		if f.PaymentsCurrency.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_currency IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.PaymentsCurrency.Ne)
-		}
-		if len(f.PaymentsCurrency.In) > 0 {
-			placeholders := make([]string, len(f.PaymentsCurrency.In))
-			for i, value := range f.PaymentsCurrency.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_currency IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.PaymentsCurrency.NotIn) > 0 {
-			placeholders := make([]string, len(f.PaymentsCurrency.NotIn))
-			for i, value := range f.PaymentsCurrency.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(refund.payments_currency IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_currency = $%d`, f.PaymentsCurrency.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_currency IS DISTINCT FROM $%d`, f.PaymentsCurrency.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `refund.payments_currency IN (%s)`, f.PaymentsCurrency.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(refund.payments_currency IN (%s)) IS NOT TRUE`, f.PaymentsCurrency.NotIn)
 		if f.PaymentsCurrency.ILike != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_currency ILIKE $%d`, paramNum))
-			*args = append(*args, "%"+*f.PaymentsCurrency.ILike+"%")
+			conditions = appendFilterArg(conditions, args, &paramNum, `refund.payments_currency ILIKE $%d`, "%"+*f.PaymentsCurrency.ILike+"%")
 		}
-		if f.PaymentsCurrency.IsNull != nil {
-			if *f.PaymentsCurrency.IsNull {
-				conditions = append(conditions, `refund.payments_currency IS NULL`)
-			} else {
-				conditions = append(conditions, `refund.payments_currency IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.PaymentsCurrency.IsNull, `refund.payments_currency IS NULL`, `refund.payments_currency IS NOT NULL`)
 	}
 	if f.PaymentsState != nil {
-		if f.PaymentsState.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_state = $%d`, paramNum))
-			*args = append(*args, *f.PaymentsState.Eq)
-		}
-		if f.PaymentsState.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_state IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.PaymentsState.Ne)
-		}
-		if len(f.PaymentsState.In) > 0 {
-			placeholders := make([]string, len(f.PaymentsState.In))
-			for i, value := range f.PaymentsState.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_state IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.PaymentsState.NotIn) > 0 {
-			placeholders := make([]string, len(f.PaymentsState.NotIn))
-			for i, value := range f.PaymentsState.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(refund.payments_state IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_state = $%d`, f.PaymentsState.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.payments_state IS DISTINCT FROM $%d`, f.PaymentsState.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `refund.payments_state IN (%s)`, f.PaymentsState.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(refund.payments_state IN (%s)) IS NOT TRUE`, f.PaymentsState.NotIn)
 		if f.PaymentsState.ILike != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.payments_state ILIKE $%d`, paramNum))
-			*args = append(*args, "%"+*f.PaymentsState.ILike+"%")
+			conditions = appendFilterArg(conditions, args, &paramNum, `refund.payments_state ILIKE $%d`, "%"+*f.PaymentsState.ILike+"%")
 		}
-		if f.PaymentsState.IsNull != nil {
-			if *f.PaymentsState.IsNull {
-				conditions = append(conditions, `refund.payments_state IS NULL`)
-			} else {
-				conditions = append(conditions, `refund.payments_state IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.PaymentsState.IsNull, `refund.payments_state IS NULL`, `refund.payments_state IS NOT NULL`)
 	}
 	if f.Status != nil {
 		if f.Status.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.status = $%d`, paramNum))
-			*args = append(*args, string(*f.Status.Eq))
+			conditions = appendFilterArg(conditions, args, &paramNum, `refund.status = $%d`, string(*f.Status.Eq))
 		}
 		if f.Status.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.status IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, string(*f.Status.Ne))
+			conditions = appendFilterArg(conditions, args, &paramNum, `refund.status IS DISTINCT FROM $%d`, string(*f.Status.Ne))
 		}
-		if len(f.Status.In) > 0 {
-			placeholders := make([]string, len(f.Status.In))
-			for i, value := range f.Status.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, string(value))
-			}
-			conditions = append(conditions, fmt.Sprintf(`refund.status IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.Status.NotIn) > 0 {
-			placeholders := make([]string, len(f.Status.NotIn))
-			for i, value := range f.Status.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, string(value))
-			}
-			conditions = append(conditions, fmt.Sprintf(`(refund.status IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
+		conditions = appendFilterInText(conditions, args, &paramNum, `refund.status IN (%s)`, f.Status.In)
+		conditions = appendFilterInText(conditions, args, &paramNum, `(refund.status IN (%s)) IS NOT TRUE`, f.Status.NotIn)
 		if f.Status.ILike != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.status ILIKE $%d`, paramNum))
-			*args = append(*args, "%"+*f.Status.ILike+"%")
+			conditions = appendFilterArg(conditions, args, &paramNum, `refund.status ILIKE $%d`, "%"+*f.Status.ILike+"%")
 		}
-		if f.Status.IsNull != nil {
-			if *f.Status.IsNull {
-				conditions = append(conditions, `refund.status IS NULL`)
-			} else {
-				conditions = append(conditions, `refund.status IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.Status.IsNull, `refund.status IS NULL`, `refund.status IS NOT NULL`)
 	}
 	if f.StatusEnteredAt != nil {
-		if f.StatusEnteredAt.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.status_entered_at = $%d`, paramNum))
-			*args = append(*args, *f.StatusEnteredAt.Eq)
-		}
-		if f.StatusEnteredAt.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.status_entered_at IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.StatusEnteredAt.Ne)
-		}
-		if f.StatusEnteredAt.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.status_entered_at > $%d`, paramNum))
-			*args = append(*args, *f.StatusEnteredAt.Gt)
-		}
-		if f.StatusEnteredAt.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.status_entered_at >= $%d`, paramNum))
-			*args = append(*args, *f.StatusEnteredAt.Gte)
-		}
-		if f.StatusEnteredAt.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.status_entered_at < $%d`, paramNum))
-			*args = append(*args, *f.StatusEnteredAt.Lt)
-		}
-		if f.StatusEnteredAt.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.status_entered_at <= $%d`, paramNum))
-			*args = append(*args, *f.StatusEnteredAt.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.status_entered_at = $%d`, f.StatusEnteredAt.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.status_entered_at IS DISTINCT FROM $%d`, f.StatusEnteredAt.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.status_entered_at > $%d`, f.StatusEnteredAt.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.status_entered_at >= $%d`, f.StatusEnteredAt.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.status_entered_at < $%d`, f.StatusEnteredAt.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund.status_entered_at <= $%d`, f.StatusEnteredAt.Lte)
 		if f.StatusEnteredAt.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.status_entered_at >= $%d`, paramNum))
-			*args = append(*args, f.StatusEnteredAt.Between.Start)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.status_entered_at <= $%d`, paramNum))
-			*args = append(*args, f.StatusEnteredAt.Between.End)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `refund.status_entered_at >= $%d`, `refund.status_entered_at <= $%d`, f.StatusEnteredAt.Between.Start, f.StatusEnteredAt.Between.End)
 		}
-		if len(f.StatusEnteredAt.In) > 0 {
-			placeholders := make([]string, len(f.StatusEnteredAt.In))
-			for i, value := range f.StatusEnteredAt.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`refund.status_entered_at IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.StatusEnteredAt.NotIn) > 0 {
-			placeholders := make([]string, len(f.StatusEnteredAt.NotIn))
-			for i, value := range f.StatusEnteredAt.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(refund.status_entered_at IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.StatusEnteredAt.IsNull != nil {
-			if *f.StatusEnteredAt.IsNull {
-				conditions = append(conditions, `refund.status_entered_at IS NULL`)
-			} else {
-				conditions = append(conditions, `refund.status_entered_at IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `refund.status_entered_at IN (%s)`, f.StatusEnteredAt.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(refund.status_entered_at IN (%s)) IS NOT TRUE`, f.StatusEnteredAt.NotIn)
+		conditions = appendFilterNull(conditions, f.StatusEnteredAt.IsNull, `refund.status_entered_at IS NULL`, `refund.status_entered_at IS NOT NULL`)
 	}
 	if f.Version != nil {
-		if f.Version.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund._version = $%d`, paramNum))
-			*args = append(*args, *f.Version.Eq)
-		}
-		if f.Version.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund._version IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Version.Ne)
-		}
-		if f.Version.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund._version > $%d`, paramNum))
-			*args = append(*args, *f.Version.Gt)
-		}
-		if f.Version.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund._version >= $%d`, paramNum))
-			*args = append(*args, *f.Version.Gte)
-		}
-		if f.Version.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund._version < $%d`, paramNum))
-			*args = append(*args, *f.Version.Lt)
-		}
-		if f.Version.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund._version <= $%d`, paramNum))
-			*args = append(*args, *f.Version.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund._version = $%d`, f.Version.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund._version IS DISTINCT FROM $%d`, f.Version.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund._version > $%d`, f.Version.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund._version >= $%d`, f.Version.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund._version < $%d`, f.Version.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `refund._version <= $%d`, f.Version.Lte)
 		if f.Version.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund._version >= $%d`, paramNum))
-			*args = append(*args, f.Version.Between.Min)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund._version <= $%d`, paramNum))
-			*args = append(*args, f.Version.Between.Max)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `refund._version >= $%d`, `refund._version <= $%d`, f.Version.Between.Min, f.Version.Between.Max)
 		}
-		if len(f.Version.In) > 0 {
-			placeholders := make([]string, len(f.Version.In))
-			for i, value := range f.Version.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`refund._version IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.Version.NotIn) > 0 {
-			placeholders := make([]string, len(f.Version.NotIn))
-			for i, value := range f.Version.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(refund._version IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.Version.IsNull != nil {
-			if *f.Version.IsNull {
-				conditions = append(conditions, `refund._version IS NULL`)
-			} else {
-				conditions = append(conditions, `refund._version IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `refund._version IN (%s)`, f.Version.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(refund._version IN (%s)) IS NOT TRUE`, f.Version.NotIn)
+		conditions = appendFilterNull(conditions, f.Version.IsNull, `refund._version IS NULL`, `refund._version IS NOT NULL`)
 	}
 	if f.OrderID != nil {
 		if f.OrderID.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.order_id = $%d`, paramNum))
-			*args = append(*args, f.OrderID.Eq.ToUUID())
+			conditions = appendFilterArg(conditions, args, &paramNum, `refund.order_id = $%d`, f.OrderID.Eq.ToUUID())
 		}
 		if f.OrderID.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`refund.order_id IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, f.OrderID.Ne.ToUUID())
+			conditions = appendFilterArg(conditions, args, &paramNum, `refund.order_id IS DISTINCT FROM $%d`, f.OrderID.Ne.ToUUID())
 		}
 		if len(f.OrderID.In) > 0 {
 			placeholders := make([]string, len(f.OrderID.In))
@@ -2905,13 +1781,7 @@ func (f *RefundFilter) conditions(args *[]interface{}, paramOffset int) []string
 			}
 			conditions = append(conditions, fmt.Sprintf(`(refund.order_id IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
-		if f.OrderID.IsNull != nil {
-			if *f.OrderID.IsNull {
-				conditions = append(conditions, `refund.order_id IS NULL`)
-			} else {
-				conditions = append(conditions, `refund.order_id IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.OrderID.IsNull, `refund.order_id IS NULL`, `refund.order_id IS NOT NULL`)
 	}
 	if f.Order != nil {
 		before := len(*args)

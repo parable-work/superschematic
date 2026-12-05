@@ -53,16 +53,17 @@ func TestMixedGolden(t *testing.T) {
 // TestGenericConnectorOnGCP reads what the generic connector and the two
 // platforms make of MixedShop's Staging (D63):
 //
-//   - a Cloud Run caller of a fake server: the edge's key node, a tls
-//     Ed25519 private key; the callee's public address and a signed-token
-//     credential in its variables; its private key, a secret member, from
-//     a Secret Manager secret of the caller's own, whose version holds the
-//     key node's PKCS#8 PEM, mounted with valueSource.secretKeyRef at that
+//   - a Cloud Run caller of a fake server: the edge's two rotating key
+//     slots (section 9.2), each a tls Ed25519 private key its time Rotating
+//     node replaces; the callee's public address and a signed-token
+//     credential in its variables; each slot's private key, a secret
+//     member, from a Secret Manager secret of the caller's own, whose
+//     version holds the key node's PKCS#8 PEM, mounted with valueSource.secretKeyRef at that
 //     version, and the caller's accessor grant; a Cloud Run job's the same;
 //   - a fake caller of a Cloud Run server: the key node, the server's
 //     public address, the key from a fake secret version;
 //   - each callee's callers field: the caller as an issuer of its own, its
-//     key the key node's SubjectPublicKeyInfo PEM, beside Google's issuer
+//     keys the key nodes' SubjectPublicKeyInfo PEMs, beside Google's issuer
 //     on shop-api for the Cloud Run callers the gcp connector serves.
 func TestGenericConnectorOnGCP(t *testing.T) {
 	s, services := mixedShop()
@@ -85,45 +86,74 @@ func TestGenericConnectorOnGCP(t *testing.T) {
 		}
 	}
 
-	key := node(t, env, "Orders.calls.shop-pricing.key")
-	if key.Type != stack.GenericKeyType || key.Properties["algorithm"] != "ED25519" || key.Phase != ir.PhaseInfrastructure {
-		t.Errorf("key node = %s", mustJSON(t, key))
+	// Two rotating key slots per edge (docs/stack-model.md, section 9.2):
+	// per slot a key node, which its Rotating node replaces.
+	for _, slot := range []string{"a", "b"} {
+		id := "Orders.calls.shop-pricing.key." + slot
+		key := node(t, env, id)
+		if key.Type != stack.GenericKeyType || key.Properties["algorithm"] != "ED25519" || key.Phase != ir.PhaseInfrastructure ||
+			key.ReplacedBy == nil || key.ReplacedBy.Resource != id+".rotation" {
+			t.Errorf("key node %s = %s", slot, mustJSON(t, key))
+		}
+		if rotation := node(t, env, id+".rotation"); rotation.Type != stack.GenericRotationType || !rotation.Expires {
+			t.Errorf("rotation node %s = %s", slot, mustJSON(t, rotation))
+		}
+	}
+	slots := func(caller, callee string) string {
+		slot := func(name string) string {
+			id := caller + ".calls." + callee + ".key." + name
+			return `{"key":{"$output":{"resource":"` + id + `","name":"privateKeyPemPkcs8"}},"rotates":{"$output":{"resource":"` + id + `.rotation","name":"rotationRfc3339"}}}`
+		}
+		return `"slots":{"a":` + slot("a") + `,"b":` + slot("b") + `}`
+	}
+	publicKeys := func(caller, callee string) string {
+		key := caller + ".calls." + callee + ".key."
+		return `"keys":[{"pem":{"$output":{"resource":"` + key + `a","name":"publicKeyPem"}}},{"pem":{"$output":{"resource":"` + key + `b","name":"publicKeyPem"}}}]`
 	}
 	wantJSON(t, "Orders' SHOP_PRICING_SERVICE", binding(t, env, "Orders", "SHOP_PRICING_SERVICE").Value,
-		`{"credential":{"audience":"shop-pricing","issuer":"Orders","key":{"$output":{"resource":"Orders.calls.shop-pricing.key","name":"privateKeyPemPkcs8"}},"source":"signed-token"},"url":"https://shop-pricing.staging.acme.dev"}`)
+		`{"credential":{"audience":"shop-pricing","issuer":"Orders",`+slots("Orders", "shop-pricing")+`,"source":"signed-token"},"url":"https://shop-pricing.staging.acme.dev"}`)
 
-	secret := node(t, env, "Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY")
-	if secret.Type != gcp.TypeSecret || mustJSON(t, secret.Properties["secretId"]) != `"MixedShop-Staging-orders-SHOP_PRICING_SERVICE_CREDENTIAL_KEY"` {
-		t.Errorf("secret = %s", mustJSON(t, secret))
+	// Each slot's private key is a secret of the caller's own; the time
+	// it rotates, a plain variable.
+	job := stacktest.ShipOrdersJob
+	for _, slot := range []string{"A", "B"} {
+		variable := "SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_" + slot + "_KEY"
+		keyID := "Orders.calls.shop-pricing.key." + strings.ToLower(slot)
+		secret := node(t, env, "Orders.secret."+variable)
+		if secret.Type != gcp.TypeSecret || mustJSON(t, secret.Properties["secretId"]) != `"MixedShop-Staging-orders-`+variable+`"` {
+			t.Errorf("secret = %s", mustJSON(t, secret))
+		}
+		version := node(t, env, "Orders.secret-version."+variable)
+		wantJSON(t, "secret version", version.Properties,
+			`{"secret":{"$output":{"resource":"Orders.secret.`+variable+`","name":"id"}},"secretData":{"$output":{"resource":"`+keyID+`","name":"privateKeyPemPkcs8"}}}`)
+		grant := node(t, env, "Orders.reads."+variable)
+		if grant.Type != gcp.TypeSecretIAMMember || grant.Properties["role"] != "roles/secretmanager.secretAccessor" {
+			t.Errorf("accessor grant = %s", mustJSON(t, grant))
+		}
+		wantJSON(t, "Orders' key variable", envVar(t, node(t, env, "Orders.service"), variable),
+			`{"name":"`+variable+`","valueSource":{"secretKeyRef":{"secret":{"$output":{"resource":"Orders.secret.`+variable+`","name":"secretId"}},"version":{"$output":{"resource":"Orders.secret-version.`+variable+`","name":"version"}}}}}`)
+		rotates := "SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_" + slot + "_ROTATES"
+		wantJSON(t, "Orders' rotation variable", envVar(t, node(t, env, "Orders.service"), rotates),
+			`{"name":"`+rotates+`","value":{"$output":{"resource":"`+keyID+`.rotation","name":"rotationRfc3339"}}}`)
+		wantJSON(t, "the job's key variable", envVar(t, node(t, env, job+".job"), variable),
+			`{"name":"`+variable+`","valueSource":{"secretKeyRef":{"secret":{"$output":{"resource":"`+job+`.secret.`+variable+`","name":"secretId"}},"version":{"$output":{"resource":"`+job+`.secret-version.`+variable+`","name":"version"}}}}}`)
 	}
-	version := node(t, env, "Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_KEY")
-	wantJSON(t, "secret version", version.Properties,
-		`{"secret":{"$output":{"resource":"Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY","name":"id"}},"secretData":{"$output":{"resource":"Orders.calls.shop-pricing.key","name":"privateKeyPemPkcs8"}}}`)
-	grant := node(t, env, "Orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_KEY")
-	if grant.Type != gcp.TypeSecretIAMMember || grant.Properties["role"] != "roles/secretmanager.secretAccessor" {
-		t.Errorf("accessor grant = %s", mustJSON(t, grant))
-	}
-	wantJSON(t, "Orders' key variable", envVar(t, node(t, env, "Orders.service"), "SHOP_PRICING_SERVICE_CREDENTIAL_KEY"),
-		`{"name":"SHOP_PRICING_SERVICE_CREDENTIAL_KEY","valueSource":{"secretKeyRef":{"secret":{"$output":{"resource":"Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY","name":"secretId"}},"version":{"$output":{"resource":"Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_KEY","name":"version"}}}}}`)
 	wantJSON(t, "Orders' URL variable", envVar(t, node(t, env, "Orders.service"), "SHOP_PRICING_SERVICE_URL"),
 		`{"name":"SHOP_PRICING_SERVICE_URL","value":"https://shop-pricing.staging.acme.dev"}`)
-	job := stacktest.ShipOrdersJob
-	wantJSON(t, "the job's key variable", envVar(t, node(t, env, job+".job"), "SHOP_PRICING_SERVICE_CREDENTIAL_KEY"),
-		`{"name":"SHOP_PRICING_SERVICE_CREDENTIAL_KEY","valueSource":{"secretKeyRef":{"secret":{"$output":{"resource":"`+job+`.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY","name":"secretId"}},"version":{"$output":{"resource":"`+job+`.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_KEY","name":"version"}}}}}`)
 
 	wantJSON(t, "shop-pricing's SHOP_PRICING_CALLERS", binding(t, env, "shop-pricing", "SHOP_PRICING_CALLERS").Value,
-		`{"issuers":[{"algorithms":["EdDSA"],"audience":"shop-pricing","callers":[{"deployable":"Orders","serves":["shop-orders"],"subject":"Orders"}],"issuer":"Orders","keys":[{"pem":{"$output":{"resource":"Orders.calls.shop-pricing.key","name":"publicKeyPem"}}}],"maxLifetimeSeconds":300},`+
-			`{"algorithms":["EdDSA"],"audience":"shop-pricing","callers":[{"deployable":"`+job+`","serves":["shop-orders"],"subject":"`+job+`"}],"issuer":"`+job+`","keys":[{"pem":{"$output":{"resource":"`+job+`.calls.shop-pricing.key","name":"publicKeyPem"}}}],"maxLifetimeSeconds":300}]}`)
+		`{"issuers":[{"algorithms":["EdDSA"],"audience":"shop-pricing","callers":[{"deployable":"Orders","serves":["shop-orders"],"subject":"Orders"}],"issuer":"Orders",`+publicKeys("Orders", "shop-pricing")+`,"maxLifetimeSeconds":300},`+
+			`{"algorithms":["EdDSA"],"audience":"shop-pricing","callers":[{"deployable":"`+job+`","serves":["shop-orders"],"subject":"`+job+`"}],"issuer":"`+job+`",`+publicKeys(job, "shop-pricing")+`,"maxLifetimeSeconds":300}]}`)
 
 	// The fake caller of a Cloud Run server.
 	wantJSON(t, "shop-storefront's SHOP_API_SERVICE", binding(t, env, "shop-storefront", "SHOP_API_SERVICE").Value,
-		`{"credential":{"audience":"shop-api","issuer":"shop-storefront","key":{"$output":{"resource":"shop-storefront.calls.shop-api.key","name":"privateKeyPemPkcs8"}},"source":"signed-token"},"url":"https://shop-api.staging.acme.dev"}`)
-	wantJSON(t, "shop-storefront's key variable", envVar(t, node(t, env, "shop-storefront.service"), "SHOP_API_SERVICE_CREDENTIAL_KEY"),
-		`{"name":"SHOP_API_SERVICE_CREDENTIAL_KEY","secret":{"$output":{"resource":"shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_KEY","name":"id"}}}`)
+		`{"credential":{"audience":"shop-api","issuer":"shop-storefront",`+slots("shop-storefront", "shop-api")+`,"source":"signed-token"},"url":"https://shop-api.staging.acme.dev"}`)
+	wantJSON(t, "shop-storefront's key variable", envVar(t, node(t, env, "shop-storefront.service"), "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY"),
+		`{"name":"SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY","secret":{"$output":{"resource":"shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY","name":"id"}}}`)
 	callers := mustJSON(t, binding(t, env, "shop-api", "SHOP_API_CALLERS").Value)
 	for _, want := range []string{
 		`"issuer":"https://accounts.google.com"`,
-		`{"algorithms":["EdDSA"],"audience":"shop-api","callers":[{"deployable":"shop-storefront","serves":["shop-storefront"],"subject":"shop-storefront"}],"issuer":"shop-storefront","keys":[{"pem":{"$output":{"resource":"shop-storefront.calls.shop-api.key","name":"publicKeyPem"}}}],"maxLifetimeSeconds":300}`,
+		`{"algorithms":["EdDSA"],"audience":"shop-api","callers":[{"deployable":"shop-storefront","serves":["shop-storefront"],"subject":"shop-storefront"}],"issuer":"shop-storefront",` + publicKeys("shop-storefront", "shop-api") + `,"maxLifetimeSeconds":300}`,
 	} {
 		if !strings.Contains(callers, want) {
 			t.Errorf("SHOP_API_CALLERS lacks %s:\n%s", want, callers)

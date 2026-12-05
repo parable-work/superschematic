@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/runtime/http/go/serviceauth"
+	"github.com/parable-work/superschematic/runtime/http/go/stackconfig"
 )
 
 func main() {
@@ -36,12 +37,18 @@ func main() {
 	})
 	mux.HandleFunc("GET /token/{field}", func(w http.ResponseWriter, r *http.Request) {
 		field := r.PathValue("field")
-		if source := os.Getenv(field + "_CREDENTIAL_SOURCE"); source != "signed-token" {
-			http.Error(w, field+" has credential source "+source, http.StatusNotFound)
+		service, err := stackconfig.LoadService(field)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
-		issuer := os.Getenv(field + "_CREDENTIAL_ISSUER")
-		sign, err := serviceauth.SignedToken([]byte(os.Getenv(field+"_CREDENTIAL_KEY")), issuer, issuer, os.Getenv(field+"_CREDENTIAL_AUDIENCE"))
+		c := service.Credential
+		if c == nil || c.Source != stackconfig.SourceSignedToken {
+			http.Error(w, field+" has no signed-token credential", http.StatusNotFound)
+			return
+		}
+		// The younger key slot's key, as a generated entrypoint signs with.
+		sign, err := serviceauth.SignedToken([]byte(c.Key), c.Issuer, c.Issuer, c.Audience)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return

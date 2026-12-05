@@ -169,21 +169,22 @@ func TestAppSettings(t *testing.T) {
 }
 
 // TestAppsOfTheStack: stack.Apps gives each app with its API, its
-// extensions, its calls and its language, whatever the environment.
+// extensions, its readiness path (#654), its calls and its language,
+// whatever the environment.
 func TestAppsOfTheStack(t *testing.T) {
 	s, services := appShop()
-	service(services, "shop-orders").Apps = append(service(services, "shop-orders").Apps, ir.App{Name: "Kiosk"})
+	service(services, "shop-orders").Apps = append(service(services, "shop-orders").Apps, ir.App{Name: "Kiosk", Readiness: "/readyz"})
 	apps, err := stack.Apps(stack.Input{Stack: s, Services: services})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got []string
 	for _, d := range apps {
-		got = append(got, fmt.Sprintf("%s %s %s %s/%s %v", d.Name, d.Language, refNames(d.Calls), d.App.API, d.App.Name, d.App.Extensions))
+		got = append(got, fmt.Sprintf("%s %s %s %s/%s %v %q", d.Name, d.Language, refNames(d.Calls), d.App.API, d.App.Name, d.App.Extensions, d.App.Readiness))
 	}
 	if want := []string{
-		"shop-orders-backoffice RUST shop-api shop-orders/Backoffice [topcoat]",
-		"shop-orders-kiosk RUST shop-api shop-orders/Kiosk []",
+		`shop-orders-backoffice RUST shop-api shop-orders/Backoffice [topcoat] ""`,
+		`shop-orders-kiosk RUST shop-api shop-orders/Kiosk [] "/readyz"`,
 	}; !slices.Equal(got, want) {
 		t.Errorf("apps =\n%q\nwant\n%q", got, want)
 	}
@@ -295,6 +296,12 @@ func TestAppRefusals(t *testing.T) {
 		service(services, "shop-orders").Apps[0].Extensions = []string{"topcoat", "topcoat"}
 		_, errs := resolve(t, reg, s, services, "Staging")
 		mustFail(t, errs, stack.CodeInvalidStack, "app Backoffice of shop-orders: names extension topcoat twice")
+	})
+	t.Run("a readiness that is no path", func(t *testing.T) {
+		s, services := appShop()
+		service(services, "shop-orders").Apps[0].Readiness = "readyz"
+		_, errs := resolve(t, reg, s, services, "Staging")
+		mustFail(t, errs, stack.CodeInvalidStack, `app Backoffice of shop-orders: its readiness "readyz" is not a path`)
 	})
 	t.Run("a target with no app platform", func(t *testing.T) {
 		s, services := appShop()

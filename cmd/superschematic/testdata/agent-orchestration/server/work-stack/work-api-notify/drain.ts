@@ -29,6 +29,10 @@
 // its table's (D80, D68), whatever claims it. A firing that leaves a backlog
 // logs a warning that names the queue (D151).
 //
+// A worker the environment runs on more than one instance has the firing
+// start a run of QueueWake per instance past its own, due at once, so each
+// firing runs that many claim loops (WORKER_INSTANCES, #670).
+//
 // The Worker also exports QueueWake, the class of the worker's Workflow
 // (D151). An enqueue of a message due before the next firing, at once or
 // after a short delay, creates an instance of it through the binding
@@ -47,11 +51,11 @@
 
 import { env, WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from 'cloudflare:workers';
 import { createLogger, type DatabaseConnection } from '@superschematic/http-runtime';
-import { binding, stackEnvOf, stackEnvWithSecrets, installQueueWakes, queueWakesSettled, scheduleSelfWake } from '@superschematic/http-runtime/workers';
+import { binding, stackEnvOf, stackEnvWithSecrets, installQueueWakes, queueWakesSettled, fanOutFiring, scheduleSelfWake } from '@superschematic/http-runtime/workers';
 import { startWorkersTelemetry } from '@superschematic/http-runtime/workers-telemetry';
 import { hyperdrivePool, withHyperdrive } from '@superschematic/http-runtime/hyperdrive';
 import { postgresQueue } from '@superschematic/http-runtime/postgres';
-import { runFiring, WAKE_HORIZON_MS, WAKE_IDLE_MS, workerConcurrency, workerDrainSeconds, workerTickSeconds } from '@superschematic/http-runtime/worker';
+import { runFiring, WAKE_HORIZON_MS, WAKE_IDLE_MS, workerConcurrency, workerDrainSeconds, workerInstances, workerTickSeconds } from '@superschematic/http-runtime/worker';
 import type { Pool } from 'pg';
 import { noticeWorkQueue } from '@schemas/work-db-types/queues';
 import { createOrm as createWorkDbOrm } from '@schemas/work-db-types/orm';
@@ -85,6 +89,12 @@ const concurrency = workerConcurrency(4, stackEnvOf(env));
 const drainSeconds = workerDrainSeconds(50, stackEnvOf(env));
 const tickSeconds = workerTickSeconds(60, stackEnvOf(env));
 
+// How many claim loops each firing runs: one unless WORKER_INSTANCES, which
+// the platform sets when the environment runs more than one instance, says
+// more (#670); a refused value throws here, and Cloudflare refuses the
+// version.
+const instances = workerInstances(1, stackEnvOf(env));
+
 // The wakes the worker's own enqueues send, as its QUEUE_WAKES binding
 // names them (D151): on the cloudflare target, a binding of each other
 // drainer's wake relay (#600); none where the platform binds none.
@@ -96,6 +106,9 @@ installQueueWakes(env);
 export default {
   async scheduled(controller: ScheduledController, _env: unknown, ctx: ExecutionContext): Promise<void> {
     try {
+      // The firing's other instances, one run of the worker's Workflow each,
+      // claim beside it (#670); with one instance it starts none.
+      await fanOutFiring(env, instances, controller.scheduledTime, logger);
       // The firing opens its database connections through Hyperdrive and
       // ends them as it ends (D92).
       await withHyperdrive(() => drain({ cron: controller.cron }));

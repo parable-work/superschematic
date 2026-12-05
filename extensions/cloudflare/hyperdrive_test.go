@@ -109,12 +109,13 @@ func worker(name string) ir.DeployableRef {
 // 40 seconds a firing, within the 60 s of CPU time its settings give one;
 // Production's config may cache reads, its server's
 // compatibility date is one before Node's modules came with no flag, and
-// its sync worker handles one item at a time; Preview extends Staging with
-// a parameter.
+// its sync worker handles one item at a time on each of three instances,
+// whose firings start two runs of its Workflow beside their own claim loop
+// (#670); Preview extends Staging with a parameter.
 func ledgerStack() *ir.Stack {
 	db := financesDB
 	values := map[string]any{"accountId": accountID, "workersSubdomain": "acme", "secretsStoreId": storeID}
-	one := 1
+	one, three := 1, 3
 	return &ir.Stack{
 		Name:   "ledger-stack",
 		Deploy: []ir.ServiceRef{financesAPI, financesDB},
@@ -132,7 +133,7 @@ func ledgerStack() *ir.Stack {
 				Settings: []*ir.DeployableSettings{
 					{Of: ir.DeployableRef{Service: &db}, Values: map[string]any{"hyperdrive": productionHyperdrive, "caching": true}},
 					{Of: stacktest.Of(financesAPI), Values: map[string]any{"compatibilityDate": "2026-06-01"}},
-					{Of: worker("SyncPlaidItem"), Concurrency: &one},
+					{Of: worker("SyncPlaidItem"), Concurrency: &one, Instances: &three},
 				},
 			},
 			{Name: "Preview", Extends: "Staging", Parameters: []string{"pr"}},
@@ -281,7 +282,7 @@ func TestWorkersBindTheirHyperdriveConfig(t *testing.T) {
 // refused by the settings' schema.
 func TestHyperdriveRefusals(t *testing.T) {
 	reg := assemble(t)
-	two := 2
+	two, many := 2, cloudflare.MaxDrainerInstances+1
 	for name, tc := range map[string]struct {
 		env      string
 		edit     func(*ir.Stack, []stack.Service) []stack.Service
@@ -315,14 +316,14 @@ func TestHyperdriveRefusals(t *testing.T) {
 			code: stack.CodeUnrealizable,
 			want: "database Ledger hosts audit-db, finances-db, and a Hyperdrive config reaches one database of its origin; give each DB service a database of its own",
 		},
-		"two instances": {
+		"too many instances": {
 			env: "Staging",
 			edit: func(s *ir.Stack, services []stack.Service) []stack.Service {
-				s.Environments[0].Settings = append(s.Environments[0].Settings, &ir.DeployableSettings{Of: worker("SyncPlaidItem"), Instances: &two})
+				s.Environments[0].Settings = append(s.Environments[0].Settings, &ir.DeployableSettings{Of: worker("SyncPlaidItem"), Instances: &many})
 				return services
 			},
 			code: stack.CodeUnrealizable,
-			want: "worker finances-api-sync-plaid-item runs 2 instances in environment Staging, and on Workers each firing of its Cron Trigger, once a minute, runs one claim loop; raise its concurrency, 2, which a firing handles at a time, and set instances to 1",
+			want: "worker finances-api-sync-plaid-item runs 26 instances in environment Staging, and on Workers each firing of its Cron Trigger starts a claim loop per instance, 25 at most (MaxDrainerInstances), each holding up to 4 connections to its database; raise its concurrency, 2, which each claim loop handles at a time, and set instances to 25 or fewer",
 		},
 		"an instance range": {
 			env: "Staging",
@@ -331,7 +332,7 @@ func TestHyperdriveRefusals(t *testing.T) {
 				return services
 			},
 			code: stack.CodeUnrealizable,
-			want: "worker finances-api-sync-plaid-item may run up to 2 instances (maxInstances) in environment Staging, and no target scales a worker with its queue's depth yet (D53, amended); leave maxInstances out",
+			want: "worker finances-api-sync-plaid-item may run up to 2 instances (maxInstances) in environment Staging, over its 1 (instances), and no target scales a worker with its queue's depth yet (D53, amended); leave maxInstances out or set it to instances",
 		},
 		"a window past its CPU time": {
 			env: "Staging",
