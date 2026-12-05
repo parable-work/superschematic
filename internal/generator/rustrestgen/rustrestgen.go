@@ -788,6 +788,9 @@ type APIOutput struct {
 	TenancyIssuerClaim      string
 	TenantGlobalTables      []string
 	PublicGlobalDBAllowed   bool
+
+	// ConformanceTrace arms the router's runtime conformance seams (#928).
+	ConformanceTrace bool
 }
 
 // HasIdempotent reports whether a route the router mounts is @idempotent
@@ -1058,6 +1061,8 @@ type Options struct {
 	// MCPInstructions is outputs.api.mcpInstructions: domain guidance sent
 	// to MCP clients on initialize unless overridden in RouterOptions.mcp.
 	MCPInstructions string
+	// ConformanceTrace is outputs.api.conformanceTrace (#928).
+	ConformanceTrace bool
 }
 
 // Generate produces Rust REST API metadata for a schema. Each mounted
@@ -1375,6 +1380,7 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 		return nil, err
 	}
 	output.Apps = appsOf(schema)
+	output.ConformanceTrace = opts.ConformanceTrace
 	if opts.MCP {
 		if output.MCP, err = mcpInfo(output, api, opts.Clock); err != nil {
 			return nil, err

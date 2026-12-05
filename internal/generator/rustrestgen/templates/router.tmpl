@@ -104,6 +104,12 @@ use {{ .RuntimeCrateIdent }}::subscribe::{
 };
 use {{ .RuntimeCrateIdent }}::subscribe::SubscriptionHub;
 {{- end }}
+{{- if .ConformanceTrace }}
+#[cfg(feature = "server")]
+use {{ .RuntimeCrateIdent }}::conformance::conformance_layer;
+#[cfg(feature = "server")]
+use {{ .RuntimeCrateIdent }}::conformance::sink_from_env as conformance_sink_from_env;
+{{- end }}
 {{- if .HasTenancy }}
 #[cfg(feature = "server")]
 use {{ .RuntimeCrateIdent }}::tenancy::tenant_layer;
@@ -478,6 +484,15 @@ fn mount(
 {{- end }}
 {{- if .HasTenancy }}
         .layer(tenant_layer(tenancy))
+{{- end }}
+{{- if .ConformanceTrace }}
+        .layer(conformance_layer(
+            {{ rustString .SchemaName }},
+            options
+                .conformance_sink
+                .clone()
+                .or_else(|| conformance_sink_from_env().ok().flatten()),
+        ))
 {{- end }}
 }
 {{- if .WebhookProviders }}

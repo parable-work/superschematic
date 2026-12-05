@@ -314,6 +314,7 @@ func (r run) generateTSTypes() error {
 			NoPostgres:         !r.Outputs.SQLDialect(registry.SQLDialectPostgres),
 			Actor:              r.ormActor(),
 			Clock:              r.Options.Clock,
+			ConformanceTrace:   r.Outputs.SQLConformanceTrace(),
 		})
 		return err
 	}); err != nil {
@@ -435,6 +436,7 @@ func (r run) generateRustTypes() error {
 		SQLite:           r.Outputs.SQLDialect(registry.SQLDialectSQLite),
 		Actor:            r.ormActor(),
 		Clock:            r.Options.Clock,
+		ConformanceTrace: r.Outputs.SQLConformanceTrace(),
 	})
 	if err != nil {
 		return fmt.Errorf("generator: rust types for %s: %w", r.Config.Name, err)
@@ -580,16 +582,17 @@ func (r run) generateORM() error {
 	if err := r.measure("output.orm.generate", func() error {
 		var err error
 		output, err = ormgen.Generate(r.Schema, ormgen.Options{
-			SchemaName:    r.Config.Name,
-			ModulePath:    r.Options.Naming.GoORMModule(r.Config.Name),
-			TypesModule:   r.Options.Naming.GoTypesModule(r.Config.Name),
-			Naming:        r.Options.Naming,
-			Dependencies:  deps,
-			ModuleClosure: closure,
-			SQLite:        r.Outputs.SQLDialect(registry.SQLDialectSQLite),
-			Actor:         r.ormActor(),
-			Registry:      r.Registry,
-			Clock:         r.Options.Clock,
+			SchemaName:       r.Config.Name,
+			ModulePath:       r.Options.Naming.GoORMModule(r.Config.Name),
+			TypesModule:      r.Options.Naming.GoTypesModule(r.Config.Name),
+			Naming:           r.Options.Naming,
+			Dependencies:     deps,
+			ModuleClosure:    closure,
+			SQLite:           r.Outputs.SQLDialect(registry.SQLDialectSQLite),
+			Actor:            r.ormActor(),
+			Registry:         r.Registry,
+			Clock:            r.Options.Clock,
+			ConformanceTrace: r.Outputs.SQLConformanceTrace(),
 		})
 		return err
 	}); err != nil {
@@ -791,8 +794,9 @@ func (r run) typeScriptAPI() (*tsrestgen.APIOutput, *envgen.ConfigOutput, error)
 		Clock:        r.Options.Clock,
 		AuthDB:       authDB,
 		// The router serves the visible @mcp tools at POST /api/mcp (D81).
-		MCP:             r.Outputs.APIEnabled() && r.Outputs.API.MCP,
-		MCPInstructions: r.Outputs.MCPInstructions(),
+		MCP:              r.Outputs.APIEnabled() && r.Outputs.API.MCP,
+		MCPInstructions:  r.Outputs.MCPInstructions(),
+		ConformanceTrace: r.Outputs.APIConformanceTrace(),
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("generator: typescript api for %s: %w", r.Config.Name, err)
@@ -1193,6 +1197,7 @@ func (m *runMemo) buildAPIOutput() (*apigen.APIOutput, error) {
 		WritePermissions: func(op *ir.FieldDef) []string {
 			return behaviorops.WritePermissions(r.Schema, op, deps)
 		},
+		ConformanceTrace: r.Outputs.APIConformanceTrace(),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("generator: api for %s: %w", r.Config.Name, err)
@@ -1754,8 +1759,9 @@ func (r run) rustAPI() (*rustrestgen.APIOutput, *envgen.ConfigOutput, error) {
 		AuthDB:       authDB,
 		// The router serves the visible @mcp tools at POST /api/mcp (D81,
 		// D116).
-		MCP:             r.Outputs.APIEnabled() && r.Outputs.API.MCP,
-		MCPInstructions: r.Outputs.MCPInstructions(),
+		MCP:              r.Outputs.APIEnabled() && r.Outputs.API.MCP,
+		MCPInstructions:  r.Outputs.MCPInstructions(),
+		ConformanceTrace: r.Outputs.APIConformanceTrace(),
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("generator: rust api for %s: %w", r.Config.Name, err)

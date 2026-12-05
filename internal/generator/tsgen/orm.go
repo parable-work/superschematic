@@ -353,6 +353,9 @@ type ORMTable struct {
 	// TenantColumn is the tenant column name ("tenant_id") when set.
 	TenantScoped bool
 	TenantColumn string
+	// StateMachines lists schema field names governed by @stateMachine when
+	// outputs.sql.conformanceTrace is enabled (#928).
+	StateMachines []string
 }
 
 // ORMRelation is a to-one relation as orm.ts writes it: Field, the
@@ -680,6 +683,13 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 		if td := schema.Types[t.Type]; td != nil {
 			table.Doc = codegen.DocText(td.Description, td.Comment)
 			table.ReadOnly, table.ReleasedOf = td.ReleasedOf != "", td.ReleasedOf
+			if opts.ConformanceTrace && len(td.StateMachines) > 0 {
+				for _, sm := range td.StateMachines {
+					if sm != nil && sm.Field != "" {
+						table.StateMachines = append(table.StateMachines, sm.Field)
+					}
+				}
+			}
 			calendar, err := calendarSourcesOf(schema, td, tables)
 			if err != nil {
 				return nil, err

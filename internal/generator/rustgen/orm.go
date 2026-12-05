@@ -297,24 +297,25 @@ type ormActor struct {
 }
 
 type ormTable struct {
-	Name         string                  `json:"name"`
-	Table        string                  `json:"table"`
-	Key          string                  `json:"key"`
-	Columns      []ormColumn             `json:"columns"`
-	Statements   orderedStrings          `json:"statements"`
-	SoftDelete   bool                    `json:"softDelete,omitempty"`
-	HistoryActor bool                    `json:"historyActor,omitempty"`
-	TenantScoped bool                    `json:"tenantScoped,omitempty"`
-	TenantColumn string                  `json:"tenantColumn,omitempty"`
-	Fences       []ormFence              `json:"fences,omitempty"`
-	Search       string                  `json:"search,omitempty"`
-	SearchProbe  string                  `json:"searchProbe,omitempty"`
-	UniqueKeys   map[string]ormUniqueKey `json:"uniqueKeys,omitempty"`
-	ReferencedBy []ormReference          `json:"referencedBy,omitempty"`
-	Relations    []ormRelation           `json:"relations,omitempty"`
-	Unsupported  string                  `json:"unsupported,omitempty"`
-	Behaviors    *ormBehaviors           `json:"behaviors,omitempty"`
-	Merge        *ormMerge               `json:"merge,omitempty"`
+	Name          string                  `json:"name"`
+	Table         string                  `json:"table"`
+	Key           string                  `json:"key"`
+	Columns       []ormColumn             `json:"columns"`
+	Statements    orderedStrings          `json:"statements"`
+	SoftDelete    bool                    `json:"softDelete,omitempty"`
+	HistoryActor  bool                    `json:"historyActor,omitempty"`
+	TenantScoped  bool                    `json:"tenantScoped,omitempty"`
+	TenantColumn  string                  `json:"tenantColumn,omitempty"`
+	StateMachines []string                `json:"stateMachines,omitempty"`
+	Fences        []ormFence              `json:"fences,omitempty"`
+	Search        string                  `json:"search,omitempty"`
+	SearchProbe   string                  `json:"searchProbe,omitempty"`
+	UniqueKeys    map[string]ormUniqueKey `json:"uniqueKeys,omitempty"`
+	ReferencedBy  []ormReference          `json:"referencedBy,omitempty"`
+	Relations     []ormRelation           `json:"relations,omitempty"`
+	Unsupported   string                  `json:"unsupported,omitempty"`
+	Behaviors     *ormBehaviors           `json:"behaviors,omitempty"`
+	Merge         *ormMerge               `json:"merge,omitempty"`
 	// Many are the table's one-to-many relations, which a filter reaches
 	// through, as a row rule's path and a grant's do (D156).
 	Many []ormMany `json:"many,omitempty"`
@@ -716,10 +717,18 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 		if t.TenantScoped {
 			info.HasTenancy = true
 		}
+		var tableStateMachines []string
 		if td := schema.Types[t.Type]; td != nil {
 			typed.Doc = codegen.DocText(td.Description, td.Comment)
 			typed.ReadOnly, typed.ReleasedOf = td.ReleasedOf != "", td.ReleasedOf
 			typed.LiveRoot = t.LiveRoot != ""
+			if opts.ConformanceTrace && len(td.StateMachines) > 0 {
+				for _, sm := range td.StateMachines {
+					if sm != nil && sm.Field != "" {
+						tableStateMachines = append(tableStateMachines, sm.Field)
+					}
+				}
+			}
 		}
 		table := ormTable{
 			Name:  t.Type,
@@ -729,11 +738,12 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 			// soft-deletable table's: the runtime holds each read to the
 			// statements' live condition, which leaves out the rows of a
 			// soft-deleted root, and the repository writes nothing.
-			SoftDelete:   t.SoftDelete || t.LiveRoot != "",
-			TenantScoped: t.TenantScoped,
-			TenantColumn: t.TenantColumn,
-			UniqueKeys:   map[string]ormUniqueKey{},
-			Access:       t.Access,
+			SoftDelete:    t.SoftDelete || t.LiveRoot != "",
+			TenantScoped:  t.TenantScoped,
+			TenantColumn:  t.TenantColumn,
+			StateMachines: tableStateMachines,
+			UniqueKeys:    map[string]ormUniqueKey{},
+			Access:        t.Access,
 		}
 		if a := t.Audience; a != nil {
 			table.Audience = &ormAudience{Effective: a.Effective, Agents: a.Agents, Probe: a.Probe, Resolve: a.Resolve}

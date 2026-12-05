@@ -636,6 +636,9 @@ type APIOutput struct {
 	TenantKeyIsUUID         bool
 	TenantGlobalTables      []TenantGlobalTable
 
+	// ConformanceTrace arms the router's runtime conformance seams (#928).
+	ConformanceTrace bool
+
 	// NeedsTypesImport reports whether any endpoint interface signature
 	// references the generated types module.
 	NeedsTypesImport bool
@@ -1097,6 +1100,10 @@ type Options struct {
 	// dependencies, which apigen cannot call itself (behaviorops imports the
 	// registry, which imports apigen); nil lists none.
 	WritePermissions func(op *ir.FieldDef) []string
+
+	// ConformanceTrace arms the router's runtime conformance seams (#928):
+	// middleware, per-route markers/guards, and SUPERSCHEMATIC_CONFORMANCE_TRACE.
+	ConformanceTrace bool
 }
 
 // Generate extracts REST endpoints from the schema's operation sets and
@@ -1147,6 +1154,7 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 		SystemUserUUID:      "00000000-0000-4000-8000-000000000000",
 		UUIDTypeExpr:        resolveUUIDTypeExpr(schema),
 		TableDerivers:       opts.TableDerivers,
+		ConformanceTrace:    opts.ConformanceTrace,
 	}
 
 	if opts.UpstreamSchema != "" && opts.UpstreamIR == nil {

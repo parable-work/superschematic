@@ -959,6 +959,9 @@ type APIOutput struct {
 	TenancyIssuerClaim           string
 	TenantGlobalTables           []string
 	HasPublicAllowTenantGlobalDB bool
+
+	// ConformanceTrace arms the router's runtime conformance seams (#928).
+	ConformanceTrace bool
 }
 
 // HasUploads reports whether an endpoint's input has file parts (D81).
@@ -1375,6 +1378,8 @@ type Options struct {
 	// MCPInstructions is outputs.api.mcpInstructions: domain guidance sent
 	// to MCP clients on initialize unless overridden in RouterOptions.mcp.
 	MCPInstructions string
+	// ConformanceTrace is outputs.api.conformanceTrace (#928).
+	ConformanceTrace bool
 }
 
 // Generate produces the TypeScript API package metadata from the endpoints
@@ -1625,6 +1630,7 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 	peers[output.TypesPackage] = struct{}{}
 	output.PeerPackages = slices.Sorted(maps.Keys(peers))
 
+	output.ConformanceTrace = opts.ConformanceTrace
 	if opts.MCP {
 		mcp, err := mcpInfo(output, apiOutput, opts.Clock)
 		if err != nil {

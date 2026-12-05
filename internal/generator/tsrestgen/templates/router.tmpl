@@ -150,6 +150,10 @@
 import { Hono, type Env } from 'hono';
 {{ .RuntimeImport }}
 import {
+{{- if .ConformanceTrace }}
+  conformanceMiddleware,
+  conformanceSinkFromEnv,
+{{- end }}
 {{- if .HasTenancy }}
   currentTenant,
   errorHandler,
@@ -729,6 +733,12 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   }
 {{- end }}
   const router = new Hono<E>();
+{{- if .ConformanceTrace }}
+  const conformanceSink = options.conformanceSink ?? conformanceSinkFromEnv();
+  if (conformanceSink) {
+    router.use('*', conformanceMiddleware({{ tsString .SchemaName }}, conformanceSink));
+  }
+{{- end }}
 {{- if .HasTenancy }}
   router.onError(errorHandler());
   // Multi-tenancy (#923): resolve TenantContext before authentication, route

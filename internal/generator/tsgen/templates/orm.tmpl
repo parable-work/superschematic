@@ -451,6 +451,9 @@ export const {{.Const}}: TableDefinition = {
   tenantColumn: {{jsonString .TenantColumn}},
 {{- end}}
 {{- end}}
+{{- if .StateMachines}}
+  stateMachines: [{{range $i, $f := .StateMachines}}{{if $i}}, {{end}}{{jsonString $f}}{{end}}],
+{{- end}}
 };
 {{- end}}
 {{- end}}

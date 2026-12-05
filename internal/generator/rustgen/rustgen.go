@@ -450,6 +450,10 @@ type Options struct {
 
 	// Clock stamps the generated output.
 	Clock codegen.Clock
+
+	// ConformanceTrace arms ORM conformance metadata such as @stateMachine
+	// field names in Table definitions (#928).
+	ConformanceTrace bool
 }
 
 // Generate generates Rust types from a v2 IR schema.

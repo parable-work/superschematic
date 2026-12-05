@@ -61,10 +61,13 @@ import (
 	"github.com/go-chi/chi/v5"
 {{- $routesImports := authSnippet "routesImports" . }}
 {{- $routesImports }}
-{{- if and .HasBehaviorPermissions (not (contains $routesImports "/session\"")) }}
+{{- if and (or .HasBehaviorPermissions .ConformanceTrace) (not (contains $routesImports "/session\"")) }}
 	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
 {{- end }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/clientversion"
+{{- if .ConformanceTrace }}
+	runtimeconformance "{{ $.Naming.HTTPRuntimeGoModule }}/conformance"
+{{- end }}
 {{- if .RoutesNeedFilters }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/filterparse"
 {{- end }}
@@ -327,6 +330,15 @@ type Config struct {
 	TenantMiddleware func(gohttp.Handler) gohttp.Handler
 {{- end }}
 
+{{- if .ConformanceTrace }}
+
+	// ConformanceSink collects runtime conformance trace steps (#928). When
+	// nil, RegisterRoutes checks SUPERSCHEMATIC_CONFORMANCE_TRACE once at
+	// startup; if unset, tracing is a zero-allocation no-op. Never configurable
+	// from HTTP input.
+	ConformanceSink runtimeconformance.Sink
+{{- end }}
+
 	// Implementations contains all namespace implementation instances
 	Implementations Implementations
 }
@@ -523,6 +535,17 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 	// Tell an HTTP/1 caller how long the server keeps an idle connection,
 	// its http.Server's IdleTimeout, so that a generated SDK drops its idle
 	// connection first.
+{{- if .ConformanceTrace }}
+	conformanceSink := cfg.ConformanceSink
+	if conformanceSink == nil {
+		var err error
+		conformanceSink, err = runtimeconformance.SinkFromEnv()
+		if err != nil {
+			return fmt.Errorf("conformance trace sink: %w", err)
+		}
+	}
+	r.Use(runtimeconformance.Middleware({{ printf "%q" .SchemaName }}, conformanceSink))
+{{- end }}
 	r.Use(runtimemiddleware.KeepAliveHint)
 {{- if .HasTenancy }}
 {{- if .IsPublic }}
@@ -706,13 +729,79 @@ func optionalAuthMiddleware(mw func(gohttp.Handler) gohttp.Handler) func(gohttp.
 }
 {{- end }}
 
+{{- if .ConformanceTrace }}
+
+// conformanceRouteMiddleware binds the canonical route/operation marker onto
+// the active conformance request state and, for @auth-only routes without
+// @requirePermission, arms the auth_gate seam (#928). Zero-cost when tracing is
+// disabled.
+func conformanceRouteMiddleware(route, operation string, requiresAuth, hasRequiredPerms bool) func(gohttp.Handler) gohttp.Handler {
+	return func(next gohttp.Handler) gohttp.Handler {
+		return gohttp.HandlerFunc(func(w gohttp.ResponseWriter, r *gohttp.Request) {
+			ctx := r.Context()
+			if !runtimeconformance.Active(ctx) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			runtimeconformance.SetRoute(ctx, route, operation)
+			if !requiresAuth {
+				runtimeconformance.SetAuthVerdict(ctx, runtimeconformance.AuthVerdictAllow)
+				next.ServeHTTP(w, r)
+				return
+			}
+			if hasRequiredPerms {
+				next.ServeHTTP(w, r)
+				return
+			}
+			seam := runtimeconformance.Arm(ctx, "auth_gate")
+			defer seam.Close()
+			caller := runtimesession.GetCaller(ctx)
+			actingFor := ""
+			if caller.ActingFor != nil {
+				actingFor = caller.ActingFor.Subject
+			}
+			runtimeconformance.SetActor(ctx, caller.Subject, string(caller.Kind), actingFor)
+			if !runtimesession.HasPrincipalID(ctx) {
+				runtimeconformance.SetAuthVerdict(ctx, runtimeconformance.AuthVerdictDeny)
+				seam.Record(runtimeconformance.AuthCheckAction{
+					Type:                "AuthCheck",
+					Route:               route,
+					Operation:           operation,
+					RequiredPermissions: []string{},
+					Verdict:             runtimeconformance.VerdictDeny,
+				})
+				RespondError(w, r, gohttp.StatusUnauthorized, "Authentication required")
+				return
+			}
+			var granted []string
+			for _, role := range runtimesession.GetRoles(ctx) {
+				granted = append(granted, role.Permissions...)
+			}
+			runtimeconformance.SetAuthVerdict(ctx, runtimeconformance.AuthVerdictAllow)
+			seam.Record(runtimeconformance.AuthCheckAction{
+				Type:                "AuthCheck",
+				Route:               route,
+				Operation:           operation,
+				RequiredPermissions: []string{},
+				GrantedPermissions:  granted,
+				Verdict:             runtimeconformance.VerdictAllow,
+			})
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+{{- end }}
+
 {{- /* routeMiddlewares lists a route's middlewares in the order they run: chi's With runs the first entry first. Its data is route $ <endpoint>. The cheap refusals come first (the webhook signature, the rate limit, the body limit, the service step, the permission check), then a rate limit that counts per principal (D131), which needs the caller the permission check admitted, so only a request that passes them reaches the payload decryptor, which in a deployment calls a key service. An @idempotent route then keeps the request's key, around the timeout (D140). The timeout wraps the handler. The auth provider's routeMiddlewaresFirst snippet comes before them all, for a step that must run before any other refusal, and its routeMiddlewaresAfterDecrypt snippet after the decryptor and before the idempotency step and the timeout, for a step that reads the request a handler reads, so a key keeps no answer that step refused. A server with a service clause anywhere runs the service step on every route (D37): it verifies a service credential wherever one is present. A route with a clause then applies it, and runs its end-user step after it (Require) or in place of it for a listed caller (AllowOr); such a route sits outside the protected group, so the step includes the AuthMiddleware the group would have run. */ -}}
 {{- define "routeMiddlewares" }}
 			{{- $first := authSnippet "routeMiddlewaresFirst" .EndpointInfo }}
 			{{- $afterDecrypt := authSnippet "routeMiddlewaresAfterDecrypt" .EndpointInfo }}
 			{{- $tenantDB := and .Output.HasTenancy .Output.IsPublic (not .RequiresAuth) (or (not .PublicRoute) .PublicAllowTenantGlobalDB) }}
-			{{- if or $tenantDB .Encrypted .RateLimit .BodyLimit .Timeout .Idempotent .RequiredPerms (ne .WebhookHMACProviderTypesExpr "") .Output.HasServiceCallers (ne $first "") (ne $afterDecrypt "") .Output.Deps.AccessLog }}
+			{{- if or .Output.ConformanceTrace $tenantDB .Encrypted .RateLimit .BodyLimit .Timeout .Idempotent .RequiredPerms (ne .WebhookHMACProviderTypesExpr "") .Output.HasServiceCallers (ne $first "") (ne $afterDecrypt "") .Output.Deps.AccessLog }}
 			Middlewares: []runtimerouting.Middleware{
+				{{- if .Output.ConformanceTrace }}
+				conformanceRouteMiddleware({{ printf "%q" (printf "%s /api%s" .Method .RoutePath) }}, {{ printf "%q" .Name }}, {{ .RequiresAuth }}, {{ if .RequiredPerms }}true{{ else }}false{{ end }}),
+				{{- end }}
 				{{- if $tenantDB }}
 				DatabaseMiddleware(cfg.DB),
 				{{- end }}

@@ -33,6 +33,9 @@ import (
 {{- if .TenantScoped }}
 	"{{ .HTTPRuntimeGoModule }}/tenancy"
 {{- end }}
+{{- if .HasConformanceHooks }}
+	runtimeconformance "{{ .HTTPRuntimeGoModule }}/conformance"
+{{- end }}
 )
 {{- if .BehaviorsWithoutJSON }}
 
@@ -1903,6 +1906,9 @@ func (r *{{ .Name }}) GetOne(ctx context.Context, id {{ .PrimaryKeyType }}, opts
 		return nil, err
 	}
 	{{- end }}
+	{{- if and .HasConformanceHooks (or .TenantScoped .HasAudience) }}
+	r.recordConformanceRead(ctx, []*types.{{ .TypeName }}{result})
+	{{- end }}
 
 	return result, nil
 	{{- end }}
@@ -2347,6 +2353,9 @@ func (r *{{ .Name }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 		return nil, err
 	}
 	{{- end }}
+	{{- if and .HasConformanceHooks (or .TenantScoped .HasAudience) }}
+	r.recordConformanceRead(ctx, []*types.{{ .TypeName }}{result})
+	{{- end }}
 
 	return result, nil
 	{{- end }}
@@ -2499,6 +2508,9 @@ func (r *{{ .Name }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 	if err != nil {
 		return nil, 0, err
 	}
+	{{- if and .HasConformanceHooks (or .TenantScoped .HasAudience) }}
+	r.recordConformanceRead(ctx, results)
+	{{- end }}
 	return results, totalCount, nil
 	{{- end }}
 }
@@ -3401,10 +3413,125 @@ func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }
 	{{- if .SearchQueue }}
 	wakeQueue({{ printf "%q" .SearchQueue }})
 	{{- end }}
+	{{- if .HasConformanceHooks }}
+	r.recordConformanceWrite(ctx, fmt.Sprint(result.{{ toGoName .PrimaryKeyField }}), "created")
+	{{- end }}
 
 	return result, nil
 	{{- end }}
 }
+{{- end }}
+
+
+{{- if .HasConformanceHooks }}
+
+func (r *{{ .Name }}) conformanceTenantLabel(ctx context.Context) string {
+	{{- if .TenantScoped }}
+	if tc, ok := tenancy.FromContext(ctx); ok {
+		return tc.TenantID()
+	}
+	{{- end }}
+	return ""
+}
+{{- if or .TenantScoped .HasAudience }}
+
+func (r *{{ .Name }}) recordConformanceRead(ctx context.Context, rows []*types.{{ .TypeName }}) {
+	if !runtimeconformance.Active(ctx) {
+		return
+	}
+	tenantLabel := r.conformanceTenantLabel(ctx)
+	labels := make([]runtimeconformance.RowLabel, 0, len(rows))
+	for _, row := range rows {
+		if row == nil {
+			continue
+		}
+		labels = append(labels, runtimeconformance.RowLabel{
+			RowID:               fmt.Sprint(row.{{ toGoName .PrimaryKeyField }}),
+			TenantLabel:         tenantLabel,
+			EffectiveAudienceOK: true,
+		})
+	}
+	runtimeconformance.Record(ctx, runtimeconformance.AudienceReadAction{
+		Type:      "AudienceRead",
+		Table:     {{ printf "%q" .TypeName }},
+		RowLabels: labels,
+		Count:     len(labels),
+	})
+}
+{{- end }}
+
+func (r *{{ .Name }}) recordConformanceWrite(ctx context.Context, rowID, kind string) {
+	if !runtimeconformance.Active(ctx) {
+		return
+	}
+	runtimeconformance.Record(ctx, runtimeconformance.WriteRowAction{
+		Type:             "WriteRow",
+		Table:            {{ printf "%q" .TypeName }},
+		RowID:            rowID,
+		TenantLabel:      r.conformanceTenantLabel(ctx),
+		CreatedOrUpdated: kind,
+	})
+}
+{{- if or .StateMachineFields .FenceCAS }}
+
+func (r *{{ .Name }}) recordConformanceUpdate(ctx context.Context, rowID string, prev, next *types.{{ .TypeName }}, update *{{ .TypeName }}Update, accepted bool) {
+	if !runtimeconformance.Active(ctx) {
+		return
+	}
+	{{- range .StateMachineFields }}
+	if update != nil && update.{{ .GoField }} != nil {
+		fromState := ""
+		if prev != nil {
+			{{- if .Nullable }}
+			if prev.{{ .GoField }} != nil {
+				fromState = fmt.Sprint(*prev.{{ .GoField }})
+			}
+			{{- else }}
+			fromState = fmt.Sprint(prev.{{ .GoField }})
+			{{- end }}
+		}
+		toState := ""
+		if next != nil {
+			{{- if .Nullable }}
+			if next.{{ .GoField }} != nil {
+				toState = fmt.Sprint(*next.{{ .GoField }})
+			}
+			{{- else }}
+			toState = fmt.Sprint(next.{{ .GoField }})
+			{{- end }}
+		} else {
+			toState = fmt.Sprint(*update.{{ .GoField }})
+		}
+		runtimeconformance.Record(ctx, runtimeconformance.StateMachineTransitionAction{
+			Type:      "StateMachineTransition",
+			Table:     {{ printf "%q" $.TypeName }},
+			RowID:     rowID,
+			Field:     {{ printf "%q" .Field }},
+			FromState: fromState,
+			ToState:   toState,
+			Accepted:  accepted,
+		})
+	}
+	{{- end }}
+	{{- range .FenceCAS }}
+	if prev != nil && next != nil {
+		prevVal := int64(prev.{{ .GoField }})
+		nextVal := int64(next.{{ .GoField }})
+		if !accepted || nextVal != prevVal {
+			runtimeconformance.Record(ctx, runtimeconformance.FenceAdvanceAction{
+				Type:      "FenceAdvance",
+				Table:     {{ printf "%q" $.TypeName }},
+				RowID:     rowID,
+				Field:     {{ printf "%q" .Field }},
+				PrevValue: prevVal,
+				NextValue: nextVal,
+				Accepted:  accepted,
+			})
+		}
+	}
+	{{- end }}
+}
+{{- end }}
 {{- end }}
 
 
@@ -5453,6 +5580,14 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	if update == nil {
 		update = &{{ .TypeName }}Update{}
 	}
+	{{- if and .HasConformanceHooks (or .StateMachineFields .FenceCAS) }}
+	var conformancePrev *types.{{ .TypeName }}
+	if runtimeconformance.Active(ctx) {
+		if existing, getErr := r.GetOne(ctx, id, nil); getErr == nil {
+			conformancePrev = existing
+		}
+	}
+	{{- end }}
 	{{- if $.HeldByAccess }}
 	if err := r.requireReach(ctx, id{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }}, true); err != nil {
 		return nil, err
@@ -5808,6 +5943,12 @@ func (r *{{ .Name }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	{{- end }}
 	{{- if .SearchQueue }}
 	wakeQueue({{ printf "%q" .SearchQueue }})
+	{{- end }}
+	{{- if .HasConformanceHooks }}
+	{{- if or .StateMachineFields .FenceCAS }}
+	r.recordConformanceUpdate(ctx, fmt.Sprint(result.{{ toGoName .PrimaryKeyField }}), conformancePrev, result, update, true)
+	{{- end }}
+	r.recordConformanceWrite(ctx, fmt.Sprint(result.{{ toGoName .PrimaryKeyField }}), "updated")
 	{{- end }}
 
 	return result, nil

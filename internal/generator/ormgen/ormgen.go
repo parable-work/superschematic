@@ -283,9 +283,12 @@ type ORMOutput struct {
 	// and generated database/repository files enforce tenant scoping.
 	HasTenancy bool
 
+	// ConformanceTrace arms the repositories' runtime conformance seams (#928).
+	ConformanceTrace bool
+
 	// HTTPRuntimeReplacePath is the go.mod replace target for the HTTP
 	// runtime Go module, relative to the output directory. Empty omits it;
-	// only written when HasTenancy is true.
+	// written when HasTenancy or ConformanceTrace is true.
 	HTTPRuntimeReplacePath string
 }
 
@@ -607,6 +610,12 @@ type Repository struct {
 	// quoted column name ("tenant_id") when TenantScoped is true.
 	TenantScoped bool
 	TenantColumn string
+
+	// ConformanceTrace, HasAudience, and StateMachineFields arm repository
+	// conformance hooks when outputs.sql.conformanceTrace is enabled (#928).
+	ConformanceTrace   bool
+	HasAudience        bool
+	StateMachineFields []StateMachineFieldInfo
 
 	// Import requirements computed from the field/relationship shapes so the
 	// repository template emits exactly the imports it uses.
@@ -1392,6 +1401,23 @@ type Options struct {
 
 	// Clock stamps the generated output.
 	Clock codegen.Clock
+
+	// ConformanceTrace arms the repositories' runtime conformance seams (#928).
+	ConformanceTrace bool
+}
+
+// StateMachineFieldInfo describes one @stateMachine field on a repository for
+// conformance tracing (#928).
+type StateMachineFieldInfo struct {
+	Field    string
+	GoField  string
+	Nullable bool
+}
+
+// HasConformanceHooks reports whether this repository emits runtime conformance
+// hooks and therefore imports the http runtime's conformance package (#928).
+func (r Repository) HasConformanceHooks() bool {
+	return r.ConformanceTrace && !r.Released && (r.TenantScoped || r.HasAudience || len(r.Fences) > 0 || len(r.StateMachineFields) > 0)
 }
 
 // Generate generates the Go ORM from a v2 IR schema. Returns nil when the
@@ -1449,6 +1475,27 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		}
 		repo.OwnSelection = opts.Naming.Go.ReadsOwnByDefault()
 		repo.FindWithTotal = opts.Naming.Go.CountsOnlyWithTotal()
+		repo.ConformanceTrace = opts.ConformanceTrace
+		repo.HasAudience = typeDef.Audience != nil
+		if opts.ConformanceTrace && len(typeDef.StateMachines) > 0 {
+			for _, sm := range typeDef.StateMachines {
+				if sm == nil || sm.Field == "" {
+					continue
+				}
+				nullable := false
+				for _, f := range repo.Fields {
+					if f.Name == sm.Field {
+						nullable = !f.IsRequired
+						break
+					}
+				}
+				repo.StateMachineFields = append(repo.StateMachineFields, StateMachineFieldInfo{
+					Field:    sm.Field,
+					GoField:  codegen.ToPascalCase(sm.Field),
+					Nullable: nullable,
+				})
+			}
+		}
 		var searchQueue string
 		if typeDef.Searchable != nil && typeDef.Searchable.Queue != "" {
 			searchQueue = typeDef.Searchable.Queue
@@ -1709,6 +1756,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		SQLite:                   opts.SQLite,
 		FindWithTotal:            opts.Naming.Go.CountsOnlyWithTotal(),
 		HasTenancy:               schema.HasTenancy(),
+		ConformanceTrace:         opts.ConformanceTrace,
 	}
 	if opts.SQLite {
 		// Each table's repository on SQLite (D116), whose relations name
@@ -1800,7 +1848,7 @@ func SetReplacePaths(output *ORMOutput, paths naming.LocalPaths, outputDir strin
 			return fmt.Errorf("schema runtime replace path: %w", err)
 		}
 	}
-	if output.HasTenancy {
+	if output.HasTenancy || output.ConformanceTrace {
 		if output.HTTPRuntimeReplacePath, err = naming.RelPath(outputDir, paths.HTTPRuntimeGo); err != nil {
 			return fmt.Errorf("http runtime replace path: %w", err)
 		}
@@ -1827,7 +1875,7 @@ func SetReleasePins(output *ORMOutput, pins naming.Pins) {
 	if output.RequiresSchemaRuntime() || output.HasTenancy {
 		modules = append(modules, output.Naming.SchemaRuntimeGoModule)
 	}
-	if output.HasTenancy {
+	if output.HasTenancy || output.ConformanceTrace {
 		modules = append(modules, output.Naming.HTTPRuntimeGoModule)
 	}
 	if output.Rules != nil {
