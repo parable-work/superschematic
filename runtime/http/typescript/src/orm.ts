@@ -235,10 +235,10 @@ export interface TableStatements {
   readonly pageAfterKey: string;
   readonly pageAfter: string;
   /**
-   * The keyset of an order by a column that may be null (D112): the key's
-   * row's column %s and the key's placeholder %s, the column %s and a filled
-   * pageAfterKey %s, the column %s and a filled pageAfter %s. Absent in
-   * types written before it.
+   * The index-served UNION ALL keyset statement of an order by a column that
+   * may be null (D112), reading the cursor once in a CTE (_pk) and joining the
+   * non-null and null seek branches. Older generated definitions may carry the
+   * legacy CASE predicate form; findPage handles both.
    */
   readonly pageAfterNulls?: string;
   readonly pageOrder: string;
@@ -3277,6 +3277,10 @@ class TableRepository implements PlainRepository<Values> {
     if (this.def.softDelete && !options.includeDeleted) conditions.push(s.liveCondition);
     const [comparison, direction] = primary.desc ? ['<', 'DESC'] : ['>', 'ASC'];
     let after: unknown;
+    let useNullsUnion = false;
+    let afterPlaceholder = '';
+    let afterKeyClause = '';
+    let pageKeyTenant = '';
     if (options.after) {
       const value = options.after[this.def.key];
       if (value === undefined || value === null || value === '' || (key.uuid && (typeof value !== 'string' || uuidValue(value) === undefined))) {
@@ -3289,12 +3293,22 @@ class TableRepository implements PlainRepository<Values> {
       if (firstIsKey) {
         conditions.push(afterKey);
       } else if (resolved.length === 1) {
-        // The key's row gives the sort field's value. After a null come the
-        // nulls past the key; after a value, every null and the values past
-        // it.
-        let afterValue = fill(s.pageAfter, primary.column.qualified, comparison, primary.pageKey, placeholder, placeholder);
-        if (primary.nulls) afterValue = fill(s.pageAfterNulls!, primary.pageKey, placeholder, primary.column.qualified, afterKey, primary.column.qualified, afterValue);
-        conditions.push(afterValue);
+        if (primary.nulls && s.pageAfterNulls!.startsWith('WITH ')) {
+          useNullsUnion = true;
+          afterPlaceholder = placeholder;
+          afterKeyClause = afterKey;
+          if (tenant) {
+            args.push(tenant.tenantId);
+            pageKeyTenant = ` AND page_key.${this.tenantColumnQuoted()} = ${fill(this.clauses.placeholder, args.length)}`;
+          }
+        } else {
+          // The key's row gives the sort field's value. After a null come the
+          // nulls past the key; after a value, every null and the values past
+          // it.
+          let afterValue = fill(s.pageAfter, primary.column.qualified, comparison, primary.pageKey, placeholder, placeholder);
+          if (primary.nulls) afterValue = fill(s.pageAfterNulls!, primary.pageKey, placeholder, primary.column.qualified, afterKey, primary.column.qualified, afterValue);
+          conditions.push(afterValue);
+        }
       } else {
         const pkPageKey = fill(this.clauses.pageKey, key.column);
         const keysetTerms = hasKey
@@ -3336,7 +3350,18 @@ class TableRepository implements PlainRepository<Values> {
     const selection = TableRepository.selects(options) ? this.selection(options, [], true) : undefined;
     const columns = selection ? this.selectText(selection) : s.qualifiedColumns;
     return this.withTenantTransaction(async repo => {
-      const { rows } = await run(repo.runner, fill(s.page, columns, repo.whereOf(conditions), order, limit + 1), args);
+      const pageSql = useNullsUnion
+        ? fill(
+            s.pageAfterNulls!,
+            primary.pageKey, afterPlaceholder, pageKeyTenant,
+            columns,
+            columns, primary.column.qualified, primary.column.qualified, primary.column.qualified, comparison, afterPlaceholder, conditions.length > 0 ? this.clauses.and + conditions.join(this.clauses.and) : '', order, limit + 1,
+            columns, primary.column.qualified, primary.column.qualified, conditions.length > 0 ? this.clauses.and + conditions.join(this.clauses.and) : '', order, limit + 1,
+            columns, primary.column.qualified, primary.column.qualified, afterKeyClause, conditions.length > 0 ? this.clauses.and + conditions.join(this.clauses.and) : '', order, limit + 1,
+            direction, direction, limit + 1,
+          )
+        : fill(s.page, columns, repo.whereOf(conditions), order, limit + 1);
+      const { rows } = await run(repo.runner, pageSql, args);
       if (rows.length === 0 && options.after && !firstIsKey) {
         // A key whose row no longer exists places no row: only then is the
         // page empty without being the last.

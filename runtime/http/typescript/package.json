@@ -38,6 +38,10 @@
       "types": "./dist/providers/pi-runner.d.ts",
       "import": "./dist/providers/pi-runner.js"
     },
+    "./acp": {
+      "types": "./dist/providers/acp.d.ts",
+      "import": "./dist/providers/acp.js"
+    },
     "./sandbox-tools": {
       "types": "./dist/providers/sandbox-tools.d.ts",
       "import": "./dist/providers/sandbox-tools.js"

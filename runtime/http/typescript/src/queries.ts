@@ -253,11 +253,13 @@ async function runQuery(
     let text = first;
     if (page.after) {
       for (const member of key) {
-        const value = page.after[member];
-        if (value === undefined || value === null) throw new PageKeyError(`the key of query ${name} holds no ${member}`);
         const field = def.row.find(f => f.name === member);
         if (!field) throw new Error(`orm: query ${name} pages by ${member}, which is no field of its row`);
-        args.push(encode(name, def, field, value, 'page key'));
+        const value = page.after[member];
+        if (field.required) {
+          if (value === undefined || value === null) throw new PageKeyError(`the key of query ${name} holds no ${member}`);
+        }
+        args.push(encode(name, def, field, value ?? null, 'page key'));
       }
       text = after;
     }
@@ -267,7 +269,7 @@ async function runQuery(
     const kept = decoded.slice(0, limit);
     const last = kept[limit - 1]!;
     const next: Values = {};
-    for (const member of key) next[member] = last[member];
+    for (const member of key) next[member] = last[member] ?? null;
     return { rows: kept, next } satisfies RowPage<Values, Values>;
   }
   if (def.orderBy) {

@@ -282,6 +282,20 @@ type tableBuilder struct {
 	reveals    map[string]string
 	tombstones map[string]string
 	operation  string
+
+	// helperPrefix overrides the "table" prefix on generated filter helper
+	// functions (Text, Texts, Time, Times, Contains) when emitting
+	// filters.go beside tables.go (D112).
+	helperPrefix string
+}
+
+// helperName returns the generated filter helper name for suffix ("Text",
+// "Texts", "Time", "Times", "Contains"), defaulting to the "table" prefix.
+func (b *tableBuilder) helperName(suffix string) string {
+	if b.helperPrefix != "" {
+		return b.helperPrefix + suffix
+	}
+	return "table" + suffix
 }
 
 // UnservedTableOperation is a table operation the Go server writes no
@@ -1691,9 +1705,9 @@ func (b *tableBuilder) filterOf(owner string, view *tableView, field FilterField
 	text := func(expr string, list bool) string {
 		b.info.UsesTexts = true
 		if list {
-			return "tableTexts(" + expr + ")"
+			return b.helperName("Texts") + "(" + expr + ")"
 		}
-		return "tableText(" + expr + ")"
+		return b.helperName("Text") + "(" + expr + ")"
 	}
 	same := func(expr string, _ bool) string { return expr }
 	var filterType string
@@ -1736,9 +1750,9 @@ func (b *tableBuilder) filterOf(owner string, view *tableView, field FilterField
 		b.info.UsesTime = true
 		convert = func(expr string, list bool) string {
 			if list {
-				return "tableTimes(" + expr + ")"
+				return b.helperName("Times") + "(" + expr + ")"
 			}
-			return "tableTime(" + expr + ")"
+			return b.helperName("Time") + "(" + expr + ")"
 		}
 	default:
 		return "", nil, b.unfiltered(owner, view, field, column)
@@ -1773,7 +1787,7 @@ func (b *tableBuilder) filterOperators(owner string, view *tableView, field Filt
 				return nil, b.unfiltered(owner, view, field, column)
 			}
 			b.info.UsesContains = true
-			members = append(members, "ILike: tableContains(filter.Contains)")
+			members = append(members, "ILike: "+b.helperName("Contains")+"(filter.Contains)")
 		case ir.FilterOpIsNull:
 			if !held[sqlutil.FilterIsNull] {
 				return nil, b.unfiltered(owner, view, field, column)

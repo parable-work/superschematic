@@ -346,8 +346,10 @@ func firstOption(order *ir.QueryOrderBy) string {
 	return ""
 }
 
-// checkQueryPage checks a paged query's key: one or more required row
-// fields, each one value a keyset compares, which tell its rows apart.
+// checkQueryPage checks a paged query's key: one or more row fields, each one
+// value a keyset compares, whose final tiebreaker field is required so every
+// row has a unique position; leading key fields may be nullable and order
+// nulls last in either direction (D86, D112).
 func checkQueryPage(schema *ir.Schema, td *ir.TypeDef, def *ir.QueryDef, row *ir.TypeDef, r *Result) {
 	checkQueryKeyFields(schema, td, def, row, def.Page.Key, "query "+def.Name, r)
 }
@@ -355,15 +357,15 @@ func checkQueryPage(schema *ir.Schema, td *ir.TypeDef, def *ir.QueryDef, row *ir
 func checkQueryKeyFields(schema *ir.Schema, td *ir.TypeDef, def *ir.QueryDef, row *ir.TypeDef, keys []string, where string, r *Result) {
 	sqlTypes := sqlutil.ScalarSQLTypes(schema)
 	seen := map[string]bool{}
-	for _, name := range keys {
+	for i, name := range keys {
 		f := sqlutil.FieldNamed(row, name)
 		switch {
 		case f == nil:
 			r.errorf(td.Owner, "%s: %s pages by %s, which is no field of its row type %s", td.Name, where, name, def.Row)
 		case seen[name]:
 			r.errorf(td.Owner, "%s: %s pages by %s twice", td.Name, where, name)
-		case !f.Required:
-			r.errorf(td.Owner, "%s: %s pages by %s, which may be null; a page key is required, as a row's key is", td.Name, where, name)
+		case !f.Required && i == len(keys)-1:
+			r.errorf(td.Owner, "%s: %s pages by %s, which may be null; the final tiebreaker key field is required so every row has a unique position", td.Name, where, name)
 		case f.TypeRef.IsArray || f.TypeRef.IsMap || f.JsonField || f.TypeRef.Name == "Generic.JSON" || f.TypeRef.Name == ir.VectorScalarName || sqlutil.IsJSONFieldType(schema, f.TypeRef.Name) || sqlutil.IsUnionType(schema, f.TypeRef.Name) || strings.HasPrefix(strings.ToUpper(sqlutil.ColumnType(schema, f, sqlTypes)), "POINT"):
 			r.errorf(td.Owner, "%s: %s pages by %s, a list, a map, a union, a point, a JSON value or a vector; a page key is one value that sorts", td.Name, where, name)
 		}

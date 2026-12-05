@@ -145,14 +145,22 @@ WHERE (:prefix::text IS NULL OR name LIKE :prefix) /* :z */ GROUP BY name ORDER 
 				},
 			}
 		}, "query totals's order option amount omits the page tiebreaker field name"},
-		{"a page by a nullable field", func(s *ir.Schema) {
+		{"a page by a nullable final tiebreaker field", func(s *ir.Schema) {
 			q := s.Types["Totals"].Query
 			q.OrderBy = nil
 			q.SQL = strings.Replace(q.SQL, " ORDER BY :order", "", 1)
 			s.Types["TotalsParams"].Fields = s.Types["TotalsParams"].Fields[:1]
 			s.Types["TotalsRow"].Fields[0].Required = false
-			q.Page = &ir.QueryPage{Key: []string{"name", "nope"}}
+			q.Page = &ir.QueryPage{Key: []string{"total", "name"}}
 		}, "query totals pages by name, which may be null"},
+		{"a page with a nullable leading key and required tiebreaker", func(s *ir.Schema) {
+			q := s.Types["Totals"].Query
+			q.OrderBy = nil
+			q.SQL = strings.Replace(q.SQL, " ORDER BY :order", "", 1)
+			s.Types["TotalsParams"].Fields = s.Types["TotalsParams"].Fields[:1]
+			s.Types["TotalsRow"].Fields[0].Required = false
+			q.Page = &ir.QueryPage{Key: []string{"name", "total"}}
+		}, ""},
 		{"a page by a map field", func(s *ir.Schema) {
 			q := s.Types["Totals"].Query
 			q.OrderBy = nil

@@ -437,6 +437,9 @@ func (r *DocumentListEntryRepository) FindPage(ctx context.Context, filter *Docu
 		comparison, direction = "<", "DESC"
 	}
 	var key any
+	useNullsUnion := false
+	afterPlaceholder := ""
+	afterKeyClause := ""
 	if opts.After != nil {
 		var err error
 		if key, err = opts.After.arg(); err != nil {
@@ -448,13 +451,15 @@ func (r *DocumentListEntryRepository) FindPage(ctx context.Context, filter *Docu
 		if firstIsKey {
 			conditions = append(conditions, afterKey)
 		} else if len(terms) == 1 {
-			after := fmt.Sprintf(`(%s, document_list.id) %s ((SELECT %s FROM document_list AS page_key WHERE page_key.id = %s), %s)`,
-				terms[0].sql, comparison, terms[0].key, placeholder, placeholder)
 			if terms[0].nulls {
-				after = fmt.Sprintf(`CASE (SELECT %s IS NULL FROM document_list AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END`,
-					terms[0].key, placeholder, terms[0].sql, afterKey, terms[0].sql, after)
+				useNullsUnion = true
+				afterPlaceholder = placeholder
+				afterKeyClause = afterKey
+			} else {
+				after := fmt.Sprintf(`(%s, document_list.id) %s ((SELECT %s FROM document_list AS page_key WHERE page_key.id = %s), %s)`,
+					terms[0].sql, comparison, terms[0].key, placeholder, placeholder)
+				conditions = append(conditions, after)
 			}
-			conditions = append(conditions, after)
 		} else {
 			conditions = append(conditions, pageMultiAfter(`document_list`, `page_key.id`, placeholder, keysetTerms))
 		}
@@ -471,7 +476,16 @@ func (r *DocumentListEntryRepository) FindPage(ctx context.Context, filter *Docu
 	} else {
 		orderByClause = pageMultiOrder(terms, hasKey, `document_list.id`)
 	}
-	query := fmt.Sprintf(`SELECT %s FROM document_list%s%s LIMIT %d`, `"document_list"."id", "document_list"."title"`, documentListEntryWhere(conditions), orderByClause, limit+1)
+	var query string
+	if useNullsUnion {
+		baseAnd := ""
+		if len(conditions) > 0 {
+			baseAnd = " AND " + strings.Join(conditions, " AND ")
+		}
+		query = fillPageAfterNulls(`WITH _pk AS (SELECT %s AS _v FROM document_list AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, document_list.id AS _page_key FROM document_list WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, document_list.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, document_list.id AS _page_key FROM document_list WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, document_list.id AS _page_key FROM document_list WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS document_list`, terms[0].key, afterPlaceholder, "", `"document_list"."id", "document_list"."title"`, terms[0].sql, comparison, afterKeyClause, baseAnd, orderByClause, direction, limit+1)
+	} else {
+		query = fmt.Sprintf(`SELECT %s FROM document_list%s%s LIMIT %d`, `"document_list"."id", "document_list"."title"`, documentListEntryWhere(conditions), orderByClause, limit+1)
+	}
 	rows, err := r.read(ctx, query, args)
 	if err != nil {
 		return nil, err

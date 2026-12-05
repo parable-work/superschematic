@@ -448,7 +448,7 @@ func (o *APIOutput) DepsExports() string {
 // table operations, graph operations and, on a database whose rows keep
 // to a caller, behavior operations read through (D106, D138, D181).
 func (o *APIOutput) HasDatabaseTypes() bool {
-	return o.Deps != nil && o.Deps.DatabaseTypesCrate != "" && (len(o.Workers) > 0 || len(o.BehaviorWorkers) > 0 || o.HasTableOperations() || o.HasGraphOperations() || o.HasRowFeatureOperations() || o.HasAccessGrantOperations() || o.HasTriageOperations() || o.HasFileProcessing() || o.BehaviorsHeld() || o.HasWiring() || o.HasPublicGlobalDB())
+	return o.Deps != nil && o.Deps.DatabaseTypesCrate != "" && (len(o.Workers) > 0 || len(o.BehaviorWorkers) > 0 || o.HasTableOperations() || o.HasGraphOperations() || o.HasRowFeatureOperations() || o.HasAccessGrantOperations() || o.HasTriageOperations() || o.HasFileProcessing() || o.BehaviorsHeld() || o.HasWiring() || o.HasPublicGlobalDB() || o.HasFilterCopies())
 }
 
 // DatabaseTypesDependency is the Cargo.toml dependency on the database's
@@ -477,7 +477,7 @@ func (o *APIOutput) DatabaseTypesDependency() *DependencyCrate {
 // the repositories (BehaviorsHeld, D181), or that builds its database's
 // runtime parts (HasWiring); empty for any other crate.
 func (o *APIOutput) DependencyFeatures(name string) string {
-	if o.Deps == nil || name != o.Deps.DatabaseTypesCrate || (!o.HasTableOperations() && !o.HasGraphOperations() && !o.HasRowFeatureOperations() && !o.HasAccessGrantOperations() && !o.HasTriageOperations() && !o.HasFileProcessing() && !o.HasDerivers() && !o.ReadsAcrossTables && !o.BehaviorsHeld() && !o.HasWiring() && !o.HasPublicGlobalDB()) {
+	if o.Deps == nil || name != o.Deps.DatabaseTypesCrate || (!o.HasTableOperations() && !o.HasGraphOperations() && !o.HasRowFeatureOperations() && !o.HasAccessGrantOperations() && !o.HasTriageOperations() && !o.HasFileProcessing() && !o.HasDerivers() && !o.ReadsAcrossTables && !o.BehaviorsHeld() && !o.HasWiring() && !o.HasPublicGlobalDB() && !o.HasFilterCopies()) {
 		return ""
 	}
 	return `, features = ["` + o.DatabaseDialect() + `"]`

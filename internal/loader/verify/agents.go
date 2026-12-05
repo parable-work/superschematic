@@ -1,6 +1,7 @@
 package verify
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/loader/agents"
@@ -98,6 +99,39 @@ func checkAgentFields(td *ir.TypeDef, decorator string, r *Result) {
 		}
 		if fd.TypeRef.Name != want.TypeRef.Name || fd.TypeRef.IsArray != want.TypeRef.IsArray {
 			r.errorf(td.Owner, "%s on %s: %s is the orchestration's field, a %s; declare it as one or leave it to the build", decorator, td.Name, fd.Name, want.TypeRef.Name)
+		}
+	}
+	if td.Agents.Part == ir.AgentDefinitions || td.Agents.Part == ir.AgentRuns {
+		checkAgentExecutionDefaults(td, decorator, r)
+	}
+}
+
+// checkAgentExecutionDefaults validates any schema-level default on
+// executionMode / maxLifetimeSeconds (#930): unknown modes are refused and
+// defaulting executionMode to remote-body without a positive default
+// maxLifetimeSeconds is refused fail-closed.
+func checkAgentExecutionDefaults(td *ir.TypeDef, decorator string, r *Result) {
+	var modeDefault string
+	var maxLifetime *int64
+	for _, fd := range td.Fields {
+		if fd == nil {
+			continue
+		}
+		if fd.Name == "executionMode" && fd.Default != nil && *fd.Default != "" {
+			modeDefault = *fd.Default
+		}
+		if fd.Name == "maxLifetimeSeconds" && fd.Default != nil && *fd.Default != "" {
+			n, err := strconv.ParseInt(*fd.Default, 10, 64)
+			if err != nil {
+				r.errorf(td.Owner, "%s on %s: maxLifetimeSeconds default %q is not an integer (#930)", decorator, td.Name, *fd.Default)
+				return
+			}
+			maxLifetime = &n
+		}
+	}
+	if modeDefault != "" {
+		if err := ir.ValidateAgentExecutionConfig(modeDefault, maxLifetime); err != nil {
+			r.errorf(td.Owner, "%s on %s: %v", decorator, td.Name, err)
 		}
 	}
 }

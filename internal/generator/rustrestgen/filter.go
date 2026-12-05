@@ -42,9 +42,11 @@ type FilterInfo struct {
 // struct.
 type FilterFieldInfo struct {
 	// Name is the item's field, by its JSON name, and Field the member of
-	// the filter's struct.
+	// the filter's struct. Path is the dotted relation path (#811), empty for
+	// an own field of the item.
 	Name  string
 	Field string
+	Path  string
 	// Kind is the field's kind, one of ir.FilterKinds.
 	Kind string
 	// Shape is the runtime's type of the field's filter, which follows its
@@ -217,6 +219,7 @@ func (b *builder) filter(ep apigen.EndpointInfo, info *EndpointInfo, prefix stri
 		filter.Fields = append(filter.Fields, FilterFieldInfo{
 			Name:      field.Name,
 			Field:     member,
+			Path:      field.Path,
 			Kind:      field.Kind,
 			Shape:     field.Shape(),
 			Operators: field.Operators,

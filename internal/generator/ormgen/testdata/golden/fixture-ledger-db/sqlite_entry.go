@@ -795,7 +795,7 @@ var entrySQLite = &sqliteTable{
 		page:                `SELECT %s FROM entry%s%s LIMIT %d`,
 		pageAfterKey:        `entry.id %s %s`,
 		pageAfter:           `(%s, entry.id) %s ((SELECT %s FROM entry AS page_key WHERE page_key.id = %s), %s)`,
-		pageAfterNulls:      `CASE (SELECT %s IS NULL FROM entry AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END`,
+		pageAfterNulls:      `WITH _pk AS (SELECT %s AS _v FROM entry AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, entry.id AS _page_key FROM entry WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, entry.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, entry.id AS _page_key FROM entry WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, entry.id AS _page_key FROM entry WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS entry`,
 		pageOrder:           ` ORDER BY %s %s`,
 		pageOrderNulls:      ` ORDER BY %s %s NULLS LAST`,
 		pageTiebreak:        `, entry.id %s`,
@@ -1215,10 +1215,11 @@ func (r *EntrySQLiteRepository) FindPage(ctx context.Context, filter *EntryFilte
 	}
 	var args []any
 	conditions := filter.sqliteConditions(&args)
+	pageKeyTenant := ""
 	var records []sqliteRecord
 	var err error
 	if len(terms) == 1 {
-		records, err = entrySQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted)
+		records, err = entrySQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
 	} else {
 		if entrySQLite.softDelete && !opts.IncludeDeleted {
 			conditions = append(conditions, entrySQLite.st.liveCondition)

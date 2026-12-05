@@ -21,6 +21,9 @@ export * from './config';
 {{- if .HasApps }}
 export * from './apps';
 {{- end }}
+{{- if .HasFilterCopies }}
+export * from './filters';
+{{- end }}
 {{- range .AuthProviderExports }}
 export * from '{{ . }}';
 {{- end }}

@@ -25,6 +25,7 @@
 //! the Go build (`ir.RuntimeContracts`) and the TypeScript runtime hold
 //! too; a test of this module reads it.
 
+mod acp;
 #[cfg(feature = "http-client")]
 mod agent_runner;
 mod channel;
@@ -38,6 +39,11 @@ mod sandbox;
 mod search;
 mod secret;
 
+pub use acp::{
+    kill_process_group, run_acp_session, AcpCancelHandle, AcpRunnerConfig, AcpRunnerError,
+    AcpSessionOutcome, AcpSessionResult, AcpTranscriptEntry, ACP_PROTOCOL_VERSION,
+    DEFAULT_ACP_MAX_OUTPUT_BYTES,
+};
 #[cfg(feature = "http-client")]
 pub use agent_runner::{
     run_agent_instance, AgentInstanceOptions, AgentInstanceResult, SandboxToolContext,
@@ -78,8 +84,10 @@ pub use registry::{
     ProvidersOptions,
 };
 pub use sandbox::{
-    default_internet_for_profile, profile_allows_bash, sandbox_size_preset, Amount, SandboxCost,
-    SandboxInstance, SandboxLimits, SandboxProvider, SandboxSpec, SandboxState, SandboxStatus,
+    default_internet_for_profile, is_digest_pinned_image, profile_allows_bash, sandbox_size_preset,
+    validate_remote_agent_launch_spec, Amount, RemoteAgentLaunchError, RemoteAgentLaunchResult,
+    RemoteAgentLaunchSpec, RemoteAgentLauncher, SandboxCost, SandboxInstance, SandboxLimits,
+    SandboxProvider, SandboxSpec, SandboxState, SandboxStatus, REMOTE_AGENT_PROTOCOL_VERSION,
 };
 pub use search::{PlaceResult, PlacesQuery, SearchProvider, SearchQuery, SearchResult};
 pub use secret::{SecretValue, SECRET_MASK};

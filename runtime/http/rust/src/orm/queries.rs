@@ -356,12 +356,6 @@ pub(crate) fn prepare_paged(
 
     let template = if let Some(after_values) = after {
         for member in &key {
-            let value = after_values
-                .get(member)
-                .filter(|v| !v.is_null())
-                .ok_or_else(|| {
-                    Error::PageKey(format!("the key of query {} holds no {member}", query.name))
-                })?;
             let field = query
                 .row
                 .iter()
@@ -372,8 +366,19 @@ pub(crate) fn prepare_paged(
                         query.name
                     ))
                 })?;
+            let value = if field.required {
+                after_values
+                    .get(member)
+                    .filter(|v| !v.is_null())
+                    .ok_or_else(|| {
+                        Error::PageKey(format!("the key of query {} holds no {member}", query.name))
+                    })?
+                    .clone()
+            } else {
+                after_values.get(member).cloned().unwrap_or(Value::Null)
+            };
             args.push(Bound {
-                value: value.clone(),
+                value,
                 marks: field.marks(definition.dialect),
             });
             meta.push(ParamMeta {
@@ -1476,6 +1481,121 @@ mod tests {
                 .map(|d| d.title.as_str())
                 .collect::<Vec<_>>(),
             vec!["Public", "AliceOnly"]
+        );
+    }
+
+    #[test]
+    fn sqlite_queries_cover_nullable_page_keys_nulls_last() {
+        #[derive(Debug, Deserialize, PartialEq)]
+        struct DueRow {
+            id: i64,
+            due: Option<String>,
+            title: String,
+        }
+        #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+        struct DueKey {
+            due: Option<String>,
+            id: i64,
+        }
+
+        let def_json = serde_json::json!({
+            "dialect": "sqlite",
+            "defaultLimit": 100,
+            "clauses": {
+                "eq": "%s = ?%d", "ne": "%s IS DISTINCT FROM ?%d", "gt": "%s > ?%d", "gte": "%s >= ?%d",
+                "lt": "%s < ?%d", "lte": "%s <= ?%d", "ilike": "%s LIKE ?%d ESCAPE '\\'",
+                "in": "%s IN (%s)", "noneOf": "(%s IN (%s)) IS NOT TRUE",
+                "isNull": "%s IS NULL", "isNotNull": "%s IS NOT NULL",
+                "search": "%s LIKE ?%d ESCAPE '\\'",
+                "exists": "EXISTS (%s)", "notExists": "NOT EXISTS (%s)",
+                "set": "%s = ?%d", "setNull": "%s = NULL", "pageKey": "page_key.%s",
+                "placeholder": "?%d", "default": "", "or": " OR ", "group": "(%s)",
+                "where": " WHERE ", "and": " AND ", "orderBy": " ORDER BY ",
+                "orderTerm": "%s %s", "limit": " LIMIT %d", "offset": " OFFSET %d",
+                "setExcluded": "%s = EXCLUDED.%s", "excluded": "EXCLUDED.%s",
+                "changed": "(%s) IS DISTINCT FROM (%s)", "never": "FALSE",
+                "null": "NULL", "notIn": "%s NOT IN (%s)"
+            },
+            "tables": [],
+            "queries": [
+                {
+                    "name": "tasksByDueAsc",
+                    "text": "SELECT id, due, title FROM task",
+                    "params": [],
+                    "row": [
+                        { "name": "id", "column": "id", "int64": true, "required": true },
+                        { "name": "due", "column": "due" },
+                        { "name": "title", "column": "title", "required": true }
+                    ],
+                    "page": {
+                        "first": "SELECT * FROM (SELECT id, due, title FROM task\n) AS q ORDER BY q.due ASC NULLS LAST, q.id ASC LIMIT %d",
+                        "after": "SELECT * FROM (SELECT id, due, title FROM task\n) AS q WHERE (((q.due > ?1) OR (q.due IS NULL AND ?1 IS NOT NULL)) OR (((q.due = ?1) OR (q.due IS NULL AND ?1 IS NULL)) AND q.id > ?2)) ORDER BY q.due ASC NULLS LAST, q.id ASC LIMIT %d",
+                        "key": ["due", "id"]
+                    }
+                },
+                {
+                    "name": "tasksByDueDesc",
+                    "text": "SELECT id, due, title FROM task",
+                    "params": [],
+                    "row": [
+                        { "name": "id", "column": "id", "int64": true, "required": true },
+                        { "name": "due", "column": "due" },
+                        { "name": "title", "column": "title", "required": true }
+                    ],
+                    "page": {
+                        "first": "SELECT * FROM (SELECT id, due, title FROM task\n) AS q ORDER BY q.due DESC NULLS LAST, q.id DESC LIMIT %d",
+                        "after": "SELECT * FROM (SELECT id, due, title FROM task\n) AS q WHERE (((q.due < ?1) OR (q.due IS NULL AND ?1 IS NOT NULL)) OR (((q.due = ?1) OR (q.due IS NULL AND ?1 IS NULL)) AND q.id < ?2)) ORDER BY q.due DESC NULLS LAST, q.id DESC LIMIT %d",
+                        "key": ["due", "id"]
+                    }
+                }
+            ]
+        });
+        let def = Definition::parse(&def_json.to_string()).unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE task (id INTEGER PRIMARY KEY, due TEXT, title TEXT NOT NULL);
+             INSERT INTO task (id, due, title) VALUES
+             (1, '2026-05-01', 'Alpha'),
+             (2, '2026-05-01', 'Beta'),
+             (3, '2026-05-02', 'Gamma'),
+             (4, NULL, 'Delta'),
+             (5, NULL, 'Epsilon');",
+        )
+        .unwrap();
+        let repos = crate::orm::sqlite::Repositories::new(&conn, &def).unwrap();
+
+        let walk = |name: &str| -> Vec<String> {
+            let mut out = Vec::new();
+            let mut after: Option<DueKey> = None;
+            for _ in 0..10 {
+                let page = repos
+                    .query_page::<_, DueRow, DueKey>(
+                        name,
+                        &json!({}),
+                        Some(&QueryPageOptions {
+                            after,
+                            limit: Some(1),
+                        }),
+                    )
+                    .unwrap();
+                for r in page.rows {
+                    out.push(r.title);
+                }
+                match page.next {
+                    Some(next) => after = Some(next),
+                    None => break,
+                }
+            }
+            out
+        };
+
+        assert_eq!(
+            walk("tasksByDueAsc"),
+            vec!["Alpha", "Beta", "Gamma", "Delta", "Epsilon"]
+        );
+        assert_eq!(
+            walk("tasksByDueDesc"),
+            vec!["Gamma", "Beta", "Alpha", "Epsilon", "Delta"]
         );
     }
 }

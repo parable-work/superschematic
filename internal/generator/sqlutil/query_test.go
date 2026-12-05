@@ -462,3 +462,77 @@ func TestSQLitePagedSortsAndCodecs(t *testing.T) {
 		t.Errorf("sqStmts[1].SQL = %s, want SQLite row-value cursor comparison", sqStmts[1].SQL)
 	}
 }
+
+// TestNullableQueryPageKeyStatements checks that a paged @query with a nullable
+// leading key column emits NULLS LAST in ORDER BY and a null-aware lexicographic
+// keyset predicate on both Postgres and SQLite (D86, D112).
+func TestNullableQueryPageKeyStatements(t *testing.T) {
+	s := &ir.Schema{
+		Name: "nullpage",
+		Kind: ir.SchemaKindDB,
+		Types: map[string]*ir.TypeDef{
+			"DueParams": {
+				Name: "DueParams",
+				Role: ir.RoleEmbeddedStruct,
+			},
+			"DueRow": {
+				Name: "DueRow",
+				Role: ir.RoleEmbeddedStruct,
+				Fields: []*ir.FieldDef{
+					{Name: "id", TypeRef: ir.TypeRef{Name: "int"}, Required: true},
+					{Name: "due", TypeRef: ir.TypeRef{Name: "string"}, Required: false},
+				},
+			},
+			"ByDueAsc": {
+				Name: "ByDueAsc",
+				Role: ir.RoleQuery,
+				Query: &ir.QueryDef{
+					Name:   "byDueAsc",
+					Params: "DueParams",
+					Row:    "DueRow",
+					SQL:    "SELECT id, due FROM task",
+					Page:   &ir.QueryPage{Key: []string{"due", "id"}, Desc: false},
+				},
+			},
+			"ByDueDesc": {
+				Name: "ByDueDesc",
+				Role: ir.RoleQuery,
+				Query: &ir.QueryDef{
+					Name:   "byDueDesc",
+					Params: "DueParams",
+					Row:    "DueRow",
+					SQL:    "SELECT id, due FROM task",
+					Page:   &ir.QueryPage{Key: []string{"due", "id"}, Desc: true},
+				},
+			},
+		},
+	}
+	queries, err := QueriesOf(s, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byName := map[string]QueryModel{}
+	for _, q := range queries {
+		byName[q.Name] = q
+	}
+	asc := byName["byDueAsc"]
+	if !strings.Contains(asc.Page.First, "ORDER BY q.due ASC NULLS LAST, q.id ASC LIMIT %d") {
+		t.Errorf("asc First = %s", asc.Page.First)
+	}
+	wantAscWhere := "WHERE (((q.due > $1) OR (q.due IS NULL AND $1 IS NOT NULL)) OR (((q.due = $1) OR (q.due IS NULL AND $1 IS NULL)) AND q.id > $2))"
+	if !strings.Contains(asc.Page.After, wantAscWhere) {
+		t.Errorf("asc After = %s, want %s", asc.Page.After, wantAscWhere)
+	}
+	wantAscSQLite := "WHERE (((q.due > ?1) OR (q.due IS NULL AND ?1 IS NOT NULL)) OR (((q.due = ?1) OR (q.due IS NULL AND ?1 IS NULL)) AND q.id > ?2))"
+	if !strings.Contains(asc.Page.SQLiteAfter, wantAscSQLite) {
+		t.Errorf("asc SQLiteAfter = %s, want %s", asc.Page.SQLiteAfter, wantAscSQLite)
+	}
+	desc := byName["byDueDesc"]
+	if !strings.Contains(desc.Page.First, "ORDER BY q.due DESC NULLS LAST, q.id DESC LIMIT %d") {
+		t.Errorf("desc First = %s", desc.Page.First)
+	}
+	wantDescWhere := "WHERE (((q.due < $1) OR (q.due IS NULL AND $1 IS NOT NULL)) OR (((q.due = $1) OR (q.due IS NULL AND $1 IS NULL)) AND q.id < $2))"
+	if !strings.Contains(desc.Page.After, wantDescWhere) {
+		t.Errorf("desc After = %s, want %s", desc.Page.After, wantDescWhere)
+	}
+}

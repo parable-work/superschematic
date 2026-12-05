@@ -1,0 +1,19 @@
+{
+  "name": "@example-providers/k8s-remote-launcher",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Reference zero-backchannel Kubernetes RemoteAgentLauncher (#930): digest-pinned images, immutable per-attempt Secrets, automountServiceAccountToken=false, activeDeadlineSeconds=maxLifetimeSeconds, and label-based single-instance convergence.",
+  "type": "module",
+  "main": "./src/index.ts",
+  "license": "Apache-2.0",
+  "superschematic": {
+    "provider": {
+      "name": "k8s-remote-launcher",
+      "implements": "remote-launcher",
+      "config": {
+        "NAMESPACE": { "optional": true, "description": "Kubernetes namespace for remote agent Jobs and Secrets; defaults to default." },
+        "DEFAULT_IMAGE": { "optional": true, "description": "Default digest-pinned container image (<repo>@sha256:<64-hex>) when a spec omits image." }
+      }
+    }
+  }
+}

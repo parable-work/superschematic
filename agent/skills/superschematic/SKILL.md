@@ -451,17 +451,23 @@ path for when the store is unavailable.
   - Agents that act on rows: the `@agents(...)` tables, and
     `@autonomy(class, mode?)` on each operation an agent may call; a
     money movement is always `ask`, and `externalEgress` defaults to `ask`
-    (D158; `guides/agent-runs/`).
+    (D158; `guides/agent-runs/`). Agent definitions and runs also support
+    `executionMode` (`"turn-loop"`, `"acp-session"`, `"remote-body"`),
+    `idleShutdownSeconds`, `maxLifetimeSeconds` (mandatory for
+    `"remote-body"`), and `singleInstance` (#930).
   - Information-flow control (IFC) for agent runs: `@classificationPolicy`
     and `@classification` on tables declare ordered sensitivity lattices;
     agent runs track observed `@audience` reader sets and clearances
     monotonically in `ifcFlowState` and enforce egress or route
     parameter-bound declassification approvals strictly to authorized
     principals (`guides/agent-ifc/`).
-  - The SMS relay, sandbox, model, credential broker or file processor
-    they use, chosen per environment: the API config's `providers` and
-    `@providers({ SMS: "channel" })` on its `@envVars` class (D159;
-    `guides/runtime-providers/`).
+  - The SMS relay, sandbox, model, credential broker, file processor,
+    search provider, or `remote-launcher` (`RemoteAgentLauncher`) they
+    use, chosen per environment: the API config's `providers` and
+    `@providers({ SMS: "channel", REMOTE: "remote-launcher" })` on its
+    `@envVars` class (D159, #930; `guides/runtime-providers/`). Validate
+    custom sandbox or remote-launcher providers with
+    `superschematic provider test sandbox --provider <path>`.
 - **Payloads you don't control gain keys.** A `@webhook`'s input drops the
   keys its type does not declare; mark any other such type
   `@allowUnknownFields`, rather than a manual route to read the body. A

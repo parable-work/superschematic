@@ -44,12 +44,13 @@ func TestContractsAreTheOnesTheBuildChecks(t *testing.T) {
 		t.Fatalf("Contracts() = %+v, runtime_contracts.json %+v", Contracts(), file.Contracts)
 	}
 	interfaces := map[Interface][]reflect.Type{
-		Credentials: {reflect.TypeFor[CredentialProvider](), reflect.TypeFor[CredentialWriter]()},
-		Channel:     {reflect.TypeFor[ChannelAdapter](), reflect.TypeFor[ChannelStatusReader](), reflect.TypeFor[ChannelInboundReader]()},
-		Sandbox:     {reflect.TypeFor[SandboxProvider]()},
-		Model:       {reflect.TypeFor[ModelProvider]()},
-		Files:       {reflect.TypeFor[FileProcessor]()},
-		Search:      {reflect.TypeFor[SearchProvider](), reflect.TypeFor[PlacesProvider]()},
+		Credentials:    {reflect.TypeFor[CredentialProvider](), reflect.TypeFor[CredentialWriter]()},
+		Channel:        {reflect.TypeFor[ChannelAdapter](), reflect.TypeFor[ChannelStatusReader](), reflect.TypeFor[ChannelInboundReader]()},
+		Sandbox:        {reflect.TypeFor[SandboxProvider]()},
+		Model:          {reflect.TypeFor[ModelProvider]()},
+		Files:          {reflect.TypeFor[FileProcessor]()},
+		Search:         {reflect.TypeFor[SearchProvider](), reflect.TypeFor[PlacesProvider]()},
+		RemoteLauncher: {reflect.TypeFor[RemoteAgentLauncher]()},
 	}
 	for _, c := range file.Contracts {
 		methods := map[string]bool{}

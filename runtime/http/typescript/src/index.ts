@@ -410,6 +410,7 @@ export type {
 export { behaviorCaller, behaviorOperation, behaviorParams, behaviorPreconditions, principalCaller } from './behavior-routes.js';
 export type { BehaviorCaller, BehaviorCallerOptions } from './behavior-routes.js';
 export {
+  copyTableFilter,
   tableAdd,
   tableAddCheck,
   tableCreate,
@@ -425,7 +426,7 @@ export {
   tableUpdate,
   tableUpdateCheck,
 } from './table-routes.js';
-export type { TableOperation, TableOperationKind, TableRequest } from './table-routes.js';
+export type { FilterPathTarget, TableOperation, TableOperationKind, TableRequest } from './table-routes.js';
 export { ListLimitError, isIdListUpdate } from './orm.js';
 export type { IdListUpdate } from './orm.js';
 export {
@@ -775,6 +776,18 @@ export type {
   RestrictionKind,
   RestrictionReader,
 } from './moderation.js';
+export {
+  AGENT_EXECUTION_MODES,
+  runRemoteBodyTether,
+  validateAgentExecutionConfig,
+  type AgentExecutionMode,
+  type RemoteBodyTetherContext,
+  type RemoteBodyTetherOptions,
+  type RemoteBodyTetherResult,
+  type RemoteLeaseClient,
+  type RemoteLeaseDirective,
+  type RemotePresenceClient,
+} from './agents-remote.js';
 export {
   EMPTY_BODY_SHA256,
   FederatedVoucherVerifier,

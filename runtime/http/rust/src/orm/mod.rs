@@ -1571,6 +1571,36 @@ impl<T> From<crate::filter::Equals<T>> for Equals<T> {
     }
 }
 
+impl<T> From<crate::filter::Equals<T>> for Ordered<T> {
+    fn from(filter: crate::filter::Equals<T>) -> Self {
+        Self {
+            eq: filter.eq,
+            ne: filter.ne,
+            gt: None,
+            gte: None,
+            lt: None,
+            lte: None,
+            between: None,
+            in_: filter.in_,
+            not_in: filter.not_in,
+            is_null: filter.is_null,
+        }
+    }
+}
+
+impl<T> From<crate::filter::Equals<T>> for Text<T> {
+    fn from(filter: crate::filter::Equals<T>) -> Self {
+        Self {
+            eq: filter.eq,
+            ne: filter.ne,
+            in_: filter.in_,
+            not_in: filter.not_in,
+            ilike: None,
+            is_null: filter.is_null,
+        }
+    }
+}
+
 impl<T> From<crate::filter::Ordered<T>> for Ordered<T> {
     fn from(filter: crate::filter::Ordered<T>) -> Self {
         Self {
@@ -1598,6 +1628,56 @@ impl<T> From<crate::filter::Text<T>> for Text<T> {
             ilike: filter.contains.as_deref().map(escape_like),
             is_null: filter.is_null,
         }
+    }
+}
+
+/// Parts of a repository filter split for relation-path lowering (#811, D112):
+/// positive operators (evaluated on the related row), `ne`, `not_in`, and
+/// `is_null` (evaluated via `not` on the outer filter).
+pub type PathFilterParts<F, T> = (Option<F>, Option<T>, Option<Vec<T>>, Option<bool>);
+
+impl<T> Equals<T> {
+    /// Splits this filter into positive operators, `ne`, `not_in`, and `is_null`.
+    #[must_use]
+    pub fn into_path_parts(mut self) -> PathFilterParts<Self, T> {
+        let ne = self.ne.take();
+        let not_in = std::mem::take(&mut self.not_in);
+        let is_null = self.is_null.take();
+        let has_positive = self.eq.is_some() || !self.in_.is_empty();
+        let not_in = (!not_in.is_empty()).then_some(not_in);
+        (has_positive.then_some(self), ne, not_in, is_null)
+    }
+}
+
+impl<T> Ordered<T> {
+    /// Splits this filter into positive operators, `ne`, `not_in`, and `is_null`.
+    #[must_use]
+    pub fn into_path_parts(mut self) -> PathFilterParts<Self, T> {
+        let ne = self.ne.take();
+        let not_in = std::mem::take(&mut self.not_in);
+        let is_null = self.is_null.take();
+        let has_positive = self.eq.is_some()
+            || self.gt.is_some()
+            || self.gte.is_some()
+            || self.lt.is_some()
+            || self.lte.is_some()
+            || self.between.is_some()
+            || !self.in_.is_empty();
+        let not_in = (!not_in.is_empty()).then_some(not_in);
+        (has_positive.then_some(self), ne, not_in, is_null)
+    }
+}
+
+impl<T> Text<T> {
+    /// Splits this filter into positive operators, `ne`, `not_in`, and `is_null`.
+    #[must_use]
+    pub fn into_path_parts(mut self) -> PathFilterParts<Self, T> {
+        let ne = self.ne.take();
+        let not_in = std::mem::take(&mut self.not_in);
+        let is_null = self.is_null.take();
+        let has_positive = self.eq.is_some() || self.ilike.is_some() || !self.in_.is_empty();
+        let not_in = (!not_in.is_empty()).then_some(not_in);
+        (has_positive.then_some(self), ne, not_in, is_null)
     }
 }
 
@@ -2525,5 +2605,36 @@ mod tests {
         }
         .into();
         assert_eq!(text.ilike.as_deref(), Some(r"a\_b"));
+    }
+
+    #[test]
+    fn equals_filter_converts_to_text_and_ordered_and_splits_path_parts() {
+        let eq_text: Text<String> = crate::filter::Equals {
+            eq: Some("open".to_owned()),
+            ne: Some("closed".to_owned()),
+            not_in: vec!["archived".to_owned()],
+            is_null: Some(false),
+            ..Default::default()
+        }
+        .into();
+        let (pos, ne, not_in, is_null) = eq_text.into_path_parts();
+        assert_eq!(
+            pos,
+            Some(Text {
+                eq: Some("open".to_owned()),
+                ..Default::default()
+            })
+        );
+        assert_eq!(ne.as_deref(), Some("closed"));
+        assert_eq!(not_in, Some(vec!["archived".to_owned()]));
+        assert_eq!(is_null, Some(false));
+
+        let eq_ord: Ordered<i64> = crate::filter::Equals {
+            eq: Some(7),
+            ..Default::default()
+        }
+        .into();
+        assert_eq!(eq_ord.eq, Some(7));
+        assert_eq!(eq_ord.gt, None);
     }
 }

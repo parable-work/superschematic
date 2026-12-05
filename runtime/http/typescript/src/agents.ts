@@ -142,13 +142,16 @@ import { readCapped } from './read-capped.js';
 import {
   CAPABILITY_PROFILES,
   defaultInternetForProfile,
+  REMOTE_AGENT_PROTOCOL_VERSION,
   SANDBOX_SIZE_LIMITS,
   SANDBOX_SIZES,
   type CapabilityProfile,
+  type RemoteAgentLauncher,
   type SandboxCost,
   type SandboxProvider,
   type SandboxSize,
 } from './providers/sandbox.js';
+import { validateAgentExecutionConfig, type AgentExecutionMode } from './agents-remote.js';
 import type { Attachment, AttachmentsBucket, RowRef } from './rowfeatures.js';
 import type { QueueDefinition } from './queue-core.js';
 import { claimsOver, enqueue, workerQueueOf, type QueueSource } from './queue-orm.js';
@@ -685,6 +688,10 @@ export interface AgentsOptions {
   readonly providers?: Providers;
   /** The sandbox slot of a definition that names none; the only sandbox slot configured unless set. */
   readonly sandboxSlot?: string;
+  /** Optional one-way remote agent launcher slot in options.providers for executionMode="remote-body" (#930). */
+  readonly remoteLauncherSlot?: string;
+  /** Optional direct RemoteAgentLauncher instance overriding providers for executionMode="remote-body" (#930). */
+  readonly remoteLauncher?: RemoteAgentLauncher;
   /** The model slot of a definition that names none; the only model slot configured unless set. */
   readonly modelSlot?: string;
   /** The notifier an approval's request, a budget warning and a tell are raised through. */
@@ -2610,6 +2617,18 @@ export function createAgents(options: AgentsOptions): Agents {
     if (!slot) throw new Error('createAgents: no sandbox slot is configured');
     return { slot, provider: await options.providers.sandbox(slot) };
   };
+  const remoteLauncherOf = async (definition: Values): Promise<{ slot: string; launcher: RemoteAgentLauncher }> => {
+    if (options.remoteLauncher) {
+      return { slot: (definition.sandboxSlot as string | null) ?? options.remoteLauncherSlot ?? 'REMOTE', launcher: options.remoteLauncher };
+    }
+    if (!options.providers) throw new Error('createAgents: no providers, and a remote-body run needs a RemoteAgentLauncher (#930)');
+    const slot =
+      (definition.sandboxSlot as string | null) ??
+      options.remoteLauncherSlot ??
+      options.providers.configured('remote-launcher')[0]?.slot;
+    if (!slot) throw new Error('createAgents: no remote-launcher slot is configured (#930)');
+    return { slot, launcher: await options.providers.remoteLauncher(slot) };
+  };
   const modelOf = async (definition: Values) => {
     if (!options.providers) throw new Error('createAgents: no providers, and a run needs a model provider (D159)');
     const slot = (definition.modelSlot as string | null) ?? options.modelSlot ?? options.providers.configured('model')[0]?.slot;
@@ -2647,6 +2666,17 @@ export function createAgents(options: AgentsOptions): Agents {
     } catch (err) {
       // A lease that lapsed is Lease's to expire; one never taken has nothing to give back.
       log.warn(`a run's lease ${operation} did not hold`, { run: runId, detail: err instanceof Error ? err.message : String(err) });
+    }
+  };
+
+  /** Sends a Lease directive to a remote-body run (e.g. `stop`) when the runs table implements Lease (#930). */
+  const leaseDirect = async (runId: string, name: string, data?: Readonly<Record<string, unknown>>): Promise<void> => {
+    const runsRepo = runs();
+    if (!runsRepo.lease?.direct) return;
+    try {
+      await runsRepo.lease.direct(runId, { name, ...(data ? { data } : {}), dedupeKey: `${name}:${runId}` }, { caller: dispatcher });
+    } catch (err) {
+      log.warn(`a run's lease direct(${name}) did not send`, { run: runId, detail: err instanceof Error ? err.message : String(err) });
     }
   };
 
@@ -2744,7 +2774,8 @@ export function createAgents(options: AgentsOptions): Agents {
     for (const grant of await activeGrants(orm, { holder: runId, now: now() })) await revokeGrant(orm, String(grant.id), now());
     let cost = Number(run.cost ?? 0);
     let spent = 0;
-    if (run.instance && run.sandboxSlot && options.providers) {
+    const isRemoteBody = String(run.executionMode ?? '') === 'remote-body';
+    if (!isRemoteBody && run.instance && run.sandboxSlot && options.providers) {
       try {
         const provider = await options.providers.sandbox(String(run.sandboxSlot));
         spent = sandboxCostOf(await provider.cost(String(run.instance)));
@@ -2844,7 +2875,13 @@ export function createAgents(options: AgentsOptions): Agents {
       }
       return;
     }
-    if (run.instance && run.sandboxSlot && options.providers) {
+    const isRemoteBody = String(run.executionMode ?? '') === 'remote-body';
+    if (isRemoteBody) {
+      // Zero-backchannel remote body (#930): never call sandbox.cancel. Instead,
+      // deliver a Lease stop directive (if Lease is present) and let finish()
+      // immediately revoke the run's grant tokens to cut off API/MCP access.
+      await leaseDirect(runId, 'stop', { outcome, ...(detail ? { detail } : {}) });
+    } else if (run.instance && run.sandboxSlot && options.providers) {
       try {
         await (await options.providers.sandbox(String(run.sandboxSlot))).cancel(String(run.instance));
       } catch (err) {
@@ -2900,6 +2937,16 @@ export function createAgents(options: AgentsOptions): Agents {
       actingFor: request.actingFor?.subject ?? request.party?.key ?? null,
       actingForTable: request.actingFor?.table ?? request.party?.table ?? null,
       targets,
+      ...(definition.executionMode ? { executionMode: String(definition.executionMode) } : {}),
+      ...(definition.idleShutdownSeconds !== undefined && definition.idleShutdownSeconds !== null
+        ? { idleShutdownSeconds: Number(definition.idleShutdownSeconds) }
+        : {}),
+      ...(definition.maxLifetimeSeconds !== undefined && definition.maxLifetimeSeconds !== null
+        ? { maxLifetimeSeconds: Number(definition.maxLifetimeSeconds) }
+        : {}),
+      ...(definition.singleInstance !== undefined && definition.singleInstance !== null
+        ? { singleInstance: Boolean(definition.singleInstance) }
+        : {}),
     };
   };
 
@@ -2940,6 +2987,13 @@ export function createAgents(options: AgentsOptions): Agents {
       definition = (await defs().findMany({ inbound: { eq: true } }, { limit: 1, count: false, orderBy: [{ field: 'name' }] })).rows[0] ?? null;
     }
     if (!definition) return refuseRun(request, null, 'refused', 'no such agent');
+    const execErr = validateAgentExecutionConfig({
+      executionMode: definition.executionMode,
+      maxLifetimeSeconds: definition.maxLifetimeSeconds,
+      idleShutdownSeconds: definition.idleShutdownSeconds,
+    });
+    if (execErr) return refuseRun(request, definition, 'refused', execErr);
+    const executionMode: AgentExecutionMode = (definition.executionMode as AgentExecutionMode | null | undefined) ?? 'turn-loop';
     const agentId = String(definition.id);
     const stand = await standing(orm, agentId);
     const fail = async (outcome: string, detail: string) => {
@@ -3061,7 +3115,6 @@ export function createAgents(options: AgentsOptions): Agents {
       })),
     ];
     try {
-      sandbox = await sandboxOf(definition);
       const extra = options.sandboxSpec?.(run, definition) ?? {};
       let sandboxEnv: Record<string, string> = { ...(extra.env ?? {}) };
       let sandboxSecrets: Record<string, SecretValue<string>> = { ...(extra.secrets ?? {}) };
@@ -3087,6 +3140,60 @@ export function createAgents(options: AgentsOptions): Agents {
       const sizePreset = size ? SANDBOX_SIZE_LIMITS[size] : undefined;
       const resolvedCpu = limits.cpuSeconds !== undefined ? Number(limits.cpuSeconds) : sizePreset?.cpuSeconds;
       const resolvedMemory = limits.memoryMb !== undefined ? Number(limits.memoryMb) : sizePreset?.memoryMb;
+      const commonEnv: Record<string, string> = {
+        ...sandboxEnv,
+        AGENT_RUN_ID: runId,
+        AGENT_ENDPOINT: endpoint,
+        AGENT_NAME: String(definition.name),
+        AGENT_PLANE: plane,
+        AGENT_EXECUTION_MODE: executionMode,
+        AGENT_DEFINITION_VERSION: String(definition._version ?? 0),
+        AGENT_CREDENTIALS: JSON.stringify(credList),
+        AGENT_ENABLE_INTERNET: enableInternet ? '1' : '0',
+        ...(limits.maxTurns !== undefined ? { AGENT_MAX_TURNS: String(limits.maxTurns) } : {}),
+        ...(profile ? { AGENT_CAPABILITY_PROFILE: profile } : {}),
+        ...(size ? { AGENT_SANDBOX_SIZE: size } : {}),
+        ...(hasOutOfProcessBroker ? { AGENT_CREDENTIAL_BROKER: '1' } : {}),
+        ...(definition.tools !== undefined && definition.tools !== null ? { AGENT_TOOLS: JSON.stringify(definition.tools) } : {}),
+        ...(options.suspendOnApproval ? { AGENT_SUSPEND_ON_APPROVAL: '1' } : {}),
+        ...(definition.idleShutdownSeconds !== undefined && definition.idleShutdownSeconds !== null
+          ? { AGENT_IDLE_SHUTDOWN_SECONDS: String(definition.idleShutdownSeconds) }
+          : {}),
+      };
+
+      if (executionMode === 'remote-body') {
+        // Zero-backchannel one-way handoff (#930): never enqueue `watch`, never persist
+        // raw bootstrap secrets into DB rows or provider state.
+        const remote = await remoteLauncherOf(definition);
+        const launched = await remote.launcher.launch({
+          protocolVersion: REMOTE_AGENT_PROTOCOL_VERSION,
+          agentId,
+          runId,
+          ...(definition.image ? { image: String(definition.image) } : {}),
+          ...(Array.isArray(definition.command) ? { command: (definition.command as unknown[]).map(String) } : {}),
+          env: commonEnv,
+          secrets: { ...sandboxSecrets, AGENT_RUN_TOKEN: new SecretValue(token) },
+          ...(definition.idleShutdownSeconds !== undefined && definition.idleShutdownSeconds !== null
+            ? { idleShutdownSeconds: Number(definition.idleShutdownSeconds) }
+            : {}),
+          maxLifetimeSeconds: Number(definition.maxLifetimeSeconds),
+          singleInstance: Boolean(definition.singleInstance ?? true),
+          limits: {
+            ...(resolvedCpu !== undefined ? { cpuSeconds: resolvedCpu } : {}),
+            ...(resolvedMemory !== undefined ? { memoryMb: resolvedMemory } : {}),
+          },
+        });
+        await runs().updateOne(runId, {
+          grants,
+          instance: launched.attemptId,
+          sandboxSlot: remote.slot,
+          startedAt: now(),
+          attempts: Number(run.attempts ?? 0) + 1,
+        });
+        return;
+      }
+
+      sandbox = await sandboxOf(definition);
       const instance = await sandbox.provider.start({
         runId,
         ...(definition.image ? { image: String(definition.image) } : {}),
@@ -3094,22 +3201,7 @@ export function createAgents(options: AgentsOptions): Agents {
         ...(profile ? { capabilityProfile: profile } : {}),
         enableInternet,
         ...(size ? { size } : {}),
-        env: {
-          ...sandboxEnv,
-          AGENT_RUN_ID: runId,
-          AGENT_ENDPOINT: endpoint,
-          AGENT_NAME: String(definition.name),
-          AGENT_PLANE: plane,
-          AGENT_DEFINITION_VERSION: String(definition._version ?? 0),
-          AGENT_CREDENTIALS: JSON.stringify(credList),
-          AGENT_ENABLE_INTERNET: enableInternet ? '1' : '0',
-          ...(limits.maxTurns !== undefined ? { AGENT_MAX_TURNS: String(limits.maxTurns) } : {}),
-          ...(profile ? { AGENT_CAPABILITY_PROFILE: profile } : {}),
-          ...(size ? { AGENT_SANDBOX_SIZE: size } : {}),
-          ...(hasOutOfProcessBroker ? { AGENT_CREDENTIAL_BROKER: '1' } : {}),
-          ...(definition.tools !== undefined && definition.tools !== null ? { AGENT_TOOLS: JSON.stringify(definition.tools) } : {}),
-          ...(options.suspendOnApproval ? { AGENT_SUSPEND_ON_APPROVAL: '1' } : {}),
-        },
+        env: commonEnv,
         secrets: { ...sandboxSecrets, AGENT_RUN_TOKEN: new SecretValue(token) },
         limits: {
           ...(limits.wallSeconds !== undefined ? { wallSeconds: Number(limits.wallSeconds) } : { wallSeconds: maxSeconds }),
@@ -3177,6 +3269,7 @@ export function createAgents(options: AgentsOptions): Agents {
   const watch = async (runId: string): Promise<void> => {
     const run = await runs().findOne({ id: { eq: runId } });
     if (!run || !['running', 'waiting'].includes(String(run.status)) || !run.instance || !run.sandboxSlot || !options.providers) return;
+    if (String(run.executionMode ?? '') === 'remote-body') return;
     const provider = await options.providers.sandbox(String(run.sandboxSlot));
     const status = await provider.status(String(run.instance));
     const latest = await runs().findOne({ id: { eq: runId } });

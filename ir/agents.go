@@ -134,6 +134,48 @@ const (
 // AgentTriggers are the triggers, in order.
 var AgentTriggers = []string{AgentTriggerRoute, AgentTriggerAssigned, AgentTriggerSchedule, AgentTriggerPrincipal, AgentTriggerInbound}
 
+// The execution modes an @agents("definitions") or @agents("runs") row may
+// select (#930).
+const (
+	// AgentExecutionTurnLoop is the default D158 server-mediated turn loop
+	// using ModelProvider and polling SandboxProvider.
+	AgentExecutionTurnLoop = "turn-loop"
+	// AgentExecutionACPSession drives an ACP-compliant agent subprocess over
+	// JSON-RPC stdio wired against the API's POST /api/mcp endpoint.
+	AgentExecutionACPSession = "acp-session"
+	// AgentExecutionRemoteBody launches a long-lived remote agent one-way via
+	// RemoteAgentLauncher with zero substrate backchannel; Presence and Lease
+	// are the sole tether and maxLifetimeSeconds is mandatory.
+	AgentExecutionRemoteBody = "remote-body"
+)
+
+// AgentExecutionModes are the valid executionMode values, in order.
+var AgentExecutionModes = []string{AgentExecutionTurnLoop, AgentExecutionACPSession, AgentExecutionRemoteBody}
+
+// IsAgentExecutionMode reports whether mode is a valid executionMode value.
+func IsAgentExecutionMode(mode string) bool {
+	return slices.Contains(AgentExecutionModes, mode)
+}
+
+// ValidateAgentExecutionConfig validates an executionMode and its mandatory
+// substrate TTL backstop (#930). Empty mode defaults to AgentExecutionTurnLoop.
+// remote-body refuses a nil or non-positive maxLifetimeSeconds so a wedged
+// remote body always has a substrate-enforced termination backstop.
+func ValidateAgentExecutionConfig(mode string, maxLifetimeSeconds *int64) error {
+	if mode == "" {
+		mode = AgentExecutionTurnLoop
+	}
+	if !IsAgentExecutionMode(mode) {
+		return fmt.Errorf("executionMode %q is none of %v (#930)", mode, AgentExecutionModes)
+	}
+	if mode == AgentExecutionRemoteBody {
+		if maxLifetimeSeconds == nil || *maxLifetimeSeconds <= 0 {
+			return fmt.Errorf("executionMode %q requires a positive maxLifetimeSeconds as a hard substrate TTL backstop (#930)", AgentExecutionRemoteBody)
+		}
+	}
+	return nil
+}
+
 // OperationAutonomy is the @autonomy declaration of an API operation
 // (D158): the class of operation it is to an agent's autonomy policy, and
 // the autonomy an agent has over it when no policy row names it.

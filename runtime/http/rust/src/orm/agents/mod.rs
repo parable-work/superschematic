@@ -88,6 +88,7 @@ pub mod plane;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod queue;
 pub mod recovery;
+pub mod remote;
 #[cfg(all(feature = "server", any(feature = "postgres", feature = "sqlite")))]
 mod routes;
 #[cfg(all(feature = "server", any(feature = "postgres", feature = "sqlite")))]

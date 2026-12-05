@@ -1131,7 +1131,7 @@ type sqliteSort struct {
 // page reads a page of the rows of conditions in the order of sort, after
 // the row whose key after binds as, when it is not nil: limit+1 rows, the
 // one past the page telling that more follow.
-func (t *sqliteTable) page(ctx context.Context, q sqliteQuerier, conditions []string, args []any, sort sqliteSort, byKey, desc bool, after any, limit int, includeDeleted bool) ([]sqliteRecord, error) {
+func (t *sqliteTable) page(ctx context.Context, q sqliteQuerier, conditions []string, args []any, sort sqliteSort, byKey, desc bool, after any, limit int, includeDeleted bool, pageKeyTenant string) ([]sqliteRecord, error) {
 	if t.softDelete && !includeDeleted {
 		conditions = append(conditions, t.st.liveCondition)
 	}
@@ -1139,26 +1139,25 @@ func (t *sqliteTable) page(ctx context.Context, q sqliteQuerier, conditions []st
 	if desc {
 		comparison, direction = "<", "DESC"
 	}
+	useNullsUnion := false
+	afterPlaceholder := ""
+	afterKeyClause := ""
 	if after != nil {
 		args = append(args, after)
 		placeholder := "?" + strconv.Itoa(len(args))
 		afterKey := fmt.Sprintf(t.st.pageAfterKey, comparison, placeholder)
 		if byKey {
 			conditions = append(conditions, afterKey)
+		} else if sort.nulls {
+			useNullsUnion = true
+			afterPlaceholder = placeholder
+			afterKeyClause = afterKey
 		} else {
 			// The key's row gives the sort field's value: no deleted_at
 			// condition and no filter, so a row soft-deleted or changed
 			// since the page before still places this one.
-			condition := fmt.Sprintf(t.st.pageAfter, sort.sql, comparison, sort.key, placeholder, placeholder)
-			if sort.nulls {
-				condition = fmt.Sprintf(t.st.pageAfterNulls, sort.key, placeholder, sort.sql, afterKey, sort.sql, condition)
-			}
-			conditions = append(conditions, condition)
+			conditions = append(conditions, fmt.Sprintf(t.st.pageAfter, sort.sql, comparison, sort.key, placeholder, placeholder))
 		}
-	}
-	where := ""
-	if len(conditions) > 0 {
-		where = " WHERE " + strings.Join(conditions, " AND ")
 	}
 	order := fmt.Sprintf(t.st.pageOrder, sort.sql, direction)
 	if sort.nulls {
@@ -1167,7 +1166,21 @@ func (t *sqliteTable) page(ctx context.Context, q sqliteQuerier, conditions []st
 	if !byKey {
 		order += fmt.Sprintf(t.st.pageTiebreak, direction)
 	}
-	records, err := t.query(ctx, q, fmt.Sprintf(t.st.page, t.st.qualifiedColumns, where, order, limit+1), args...)
+	var query string
+	if useNullsUnion {
+		baseAnd := ""
+		if len(conditions) > 0 {
+			baseAnd = " AND " + strings.Join(conditions, " AND ")
+		}
+		query = fillPageAfterNulls(t.st.pageAfterNulls, sort.key, afterPlaceholder, pageKeyTenant, t.st.qualifiedColumns, sort.sql, comparison, afterKeyClause, baseAnd, order, direction, limit+1)
+	} else {
+		where := ""
+		if len(conditions) > 0 {
+			where = " WHERE " + strings.Join(conditions, " AND ")
+		}
+		query = fmt.Sprintf(t.st.page, t.st.qualifiedColumns, where, order, limit+1)
+	}
+	records, err := t.query(ctx, q, query, args...)
 	if err != nil {
 		return nil, err
 	}

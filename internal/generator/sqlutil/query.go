@@ -1139,7 +1139,10 @@ func queryOf(schema *ir.Schema, td *ir.TypeDef, scalars map[string]ScalarClass, 
 
 // queryPageStatements are a paged query's statements over text, the
 // query's statement, whose args parameters come first: the first page, and
-// the page after a key, whose values bind next.
+// the page after a key, whose values bind next. Leading key fields may be
+// nullable (D86, D112): their ORDER BY terms carry NULLS LAST in either
+// direction, and After expands into a null-aware lexicographic predicate
+// matching table paging semantics.
 func queryPageStatements(text string, key []QueryField, args int, desc bool, placeholder func(int) string) (first, after string) {
 	comparison, direction := ">", "ASC"
 	if desc {
@@ -1148,9 +1151,15 @@ func queryPageStatements(text string, key []QueryField, args int, desc bool, pla
 	columns := make([]string, len(key))
 	order := make([]string, len(key))
 	values := make([]string, len(key))
+	hasNullable := false
 	for i, f := range key {
 		columns[i] = QueryPageAlias + "." + QuoteIdentifier(f.Column)
-		order[i] = columns[i] + " " + direction
+		if f.Nullable {
+			hasNullable = true
+			order[i] = columns[i] + " " + direction + " NULLS LAST"
+		} else {
+			order[i] = columns[i] + " " + direction
+		}
 		values[i] = placeholder(args + i + 1)
 	}
 	// The subquery ends on a line of its own, so a comment on the query's
@@ -1158,7 +1167,34 @@ func queryPageStatements(text string, key []QueryField, args int, desc bool, pla
 	from := "SELECT * FROM (" + text + "\n) AS " + QueryPageAlias
 	orderBy := " ORDER BY " + strings.Join(order, ", ") + " LIMIT %d"
 	first = from + orderBy
-	after = from + " WHERE (" + strings.Join(columns, ", ") + ") " + comparison + " (" + strings.Join(values, ", ") + ")" + orderBy
+	if !hasNullable {
+		after = from + " WHERE (" + strings.Join(columns, ", ") + ") " + comparison + " (" + strings.Join(values, ", ") + ")" + orderBy
+		return first, after
+	}
+	// Putting col <cmp> val and col = val before val IS NULL / IS NOT NULL lets
+	// Postgres infer every key parameter's type on PREPARE without explicit casts.
+	branches := make([]string, 0, len(key))
+	prefixes := make([]string, 0, len(key))
+	for i, f := range key {
+		col, val := columns[i], values[i]
+		var afterTerm, eqTerm string
+		if f.Nullable {
+			afterTerm = "((" + col + " " + comparison + " " + val + ") OR (" + col + " IS NULL AND " + val + " IS NOT NULL))"
+			eqTerm = "((" + col + " = " + val + ") OR (" + col + " IS NULL AND " + val + " IS NULL))"
+		} else {
+			afterTerm = col + " " + comparison + " " + val
+			eqTerm = col + " = " + val
+		}
+		if len(prefixes) == 0 {
+			branches = append(branches, afterTerm)
+		} else {
+			branches = append(branches, "("+strings.Join(prefixes, " AND ")+" AND "+afterTerm+")")
+		}
+		if i+1 < len(key) {
+			prefixes = append(prefixes, eqTerm)
+		}
+	}
+	after = from + " WHERE (" + strings.Join(branches, " OR ") + ")" + orderBy
 	return first, after
 }
 

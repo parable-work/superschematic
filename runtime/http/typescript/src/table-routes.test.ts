@@ -4,6 +4,7 @@ import {
   HttpProblem,
   ListLimitError,
   SecretValue,
+  copyTableFilter,
   decodeCursor,
   encodeCursor,
   problemBody,
@@ -1815,5 +1816,65 @@ describe('member-list add and remove table operations (#814)', () => {
     } finally {
       db.close();
     }
+  });
+});
+
+describe('copyTableFilter whole-filter helper (D112)', () => {
+  interface HandWrittenFilter {
+    readonly title?: { readonly eq?: string; readonly contains?: string };
+    readonly priority?: { readonly gte?: number; readonly ne?: number; readonly isNull?: boolean };
+    readonly teamKey?: { readonly eq?: string; readonly ne?: string; readonly isNull?: boolean };
+    readonly commentBody?: { readonly contains?: string; readonly notIn?: readonly string[]; readonly isNull?: boolean };
+    readonly or?: readonly Omit<HandWrittenFilter, 'or'>[];
+  }
+
+  interface FakeIssueOrmFilter {
+    title?: { eq?: string; ilike?: string };
+    priority?: { gte?: number; ne?: number; isNull?: boolean };
+    allOf?: FakeIssueOrmFilter[];
+    anyOf?: FakeIssueOrmFilter[];
+    not?: FakeIssueOrmFilter;
+    team?: { key?: { eq?: string; isNull?: boolean } };
+    comments?: { body?: { ilike?: string; in?: readonly string[]; isNull?: boolean } };
+  }
+
+  test('copies plain fields, escapes contains, lowers relation paths, and converts OR groups into typed ORM filter', () => {
+    const filter: HandWrittenFilter = {
+      title: { contains: '50%_done\\now' },
+      priority: { gte: 2, ne: 5 },
+      teamKey: { eq: 'ENG', ne: 'OPS', isNull: true },
+      commentBody: { contains: 'urgent_bug', notIn: ['spam'], isNull: false },
+      or: [
+        { title: { eq: 'Alpha' }, teamKey: { eq: 'CORE' } },
+        { priority: { isNull: true } },
+      ],
+    };
+    const ormFilter = copyTableFilter<FakeIssueOrmFilter>(filter, {
+      teamKey: { path: 'team.key', required: true },
+      commentBody: { path: 'comments.body', required: false },
+    });
+    expect(ormFilter).toEqual({
+      title: { ilike: '50\\%\\_done\\\\now' },
+      priority: { gte: 2, ne: 5 },
+      allOf: [
+        { team: { key: { eq: 'ENG' } } },
+        { not: { team: { key: { eq: 'OPS' } } } },
+        { not: { team: {} } },
+        { comments: { body: { ilike: 'urgent\\_bug' } } },
+        { not: { comments: { body: { in: ['spam'] } } } },
+        { comments: { body: { isNull: false } } },
+        {
+          anyOf: [
+            { title: { eq: 'Alpha' }, allOf: [{ team: { key: { eq: 'CORE' } } }] },
+            { priority: { isNull: true } },
+          ],
+        },
+      ],
+    });
+  });
+
+  test('returns empty filter when no fields are set and ignores undefined members', () => {
+    const filter: HandWrittenFilter = { title: undefined, or: [] };
+    expect(copyTableFilter<FakeIssueOrmFilter>(filter)).toEqual({});
   });
 });

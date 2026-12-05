@@ -224,7 +224,7 @@ var ticketSQLite = &sqliteTable{
 		page:                `SELECT %s FROM ticket%s%s LIMIT %d`,
 		pageAfterKey:        `ticket.id %s %s`,
 		pageAfter:           `(%s, ticket.id) %s ((SELECT %s FROM ticket AS page_key WHERE page_key.id = %s), %s)`,
-		pageAfterNulls:      `CASE (SELECT %s IS NULL FROM ticket AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END`,
+		pageAfterNulls:      `WITH _pk AS (SELECT %s AS _v FROM ticket AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, ticket.id AS _page_key FROM ticket WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, ticket.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, ticket.id AS _page_key FROM ticket WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, ticket.id AS _page_key FROM ticket WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS ticket`,
 		pageOrder:           ` ORDER BY %s %s`,
 		pageOrderNulls:      ` ORDER BY %s %s NULLS LAST`,
 		pageTiebreak:        `, ticket.id %s`,
@@ -556,10 +556,11 @@ func (r *TicketSQLiteRepository) FindPage(ctx context.Context, filter *TicketFil
 	}
 	var args []any
 	conditions := r.accessConditions(ctx, filter, &args, false)
+	pageKeyTenant := ""
 	var records []sqliteRecord
 	var err error
 	if len(terms) == 1 {
-		records, err = ticketSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted)
+		records, err = ticketSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
 	} else {
 		if ticketSQLite.softDelete && !opts.IncludeDeleted {
 			conditions = append(conditions, ticketSQLite.st.liveCondition)

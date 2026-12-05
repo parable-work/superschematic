@@ -6,8 +6,8 @@ against them; runtime/http/testdata/runtime_contracts.json holds them for
 both, and a test on each side keeps them equal.
 */
 
-/** The runtime interfaces (D159). */
-export type RuntimeInterface = 'credentials' | 'channel' | 'sandbox' | 'model' | 'files' | 'search';
+/** The runtime interfaces (D159, #930). */
+export type RuntimeInterface = 'credentials' | 'channel' | 'sandbox' | 'model' | 'files' | 'search' | 'remote-launcher';
 
 /** What a provider of one interface implements: the operations core calls. */
 export interface RuntimeContract {
@@ -20,7 +20,7 @@ export interface RuntimeContract {
   readonly optional?: readonly string[];
 }
 
-/** The six contracts, in the Go runtime's order. */
+/** The seven contracts, in the Go runtime's order. */
 export const RUNTIME_CONTRACTS: readonly RuntimeContract[] = Object.freeze([
   { interface: 'credentials', title: 'credential provider', required: ['list', 'resolve'], optional: ['write'] },
   { interface: 'channel', title: 'channel adapter', required: ['send', 'health'], optional: ['status', 'inbound'] },
@@ -28,6 +28,7 @@ export const RUNTIME_CONTRACTS: readonly RuntimeContract[] = Object.freeze([
   { interface: 'model', title: 'model provider', required: ['complete'] },
   { interface: 'files', title: 'file processor', required: ['extractText', 'preview'] },
   { interface: 'search', title: 'search provider', required: ['search'], optional: ['places'] },
+  { interface: 'remote-launcher', title: 'remote agent launcher', required: ['launch'] },
 ]);
 
 /** The contract of an interface, or undefined for a name that is none. */

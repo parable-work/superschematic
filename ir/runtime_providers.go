@@ -41,6 +41,11 @@ const (
 	// RuntimeSearch is a search provider: it answers web search queries and
 	// optionally searches places.
 	RuntimeSearch = "search"
+	// RuntimeRemoteLauncher is a one-way remote agent launcher (#930): it
+	// launches a remote-body agent with zero backchannel after launch,
+	// enforcing protocol negotiation, immutable secret delivery,
+	// single-instance convergence, and a hard maxLifetimeSeconds TTL.
+	RuntimeRemoteLauncher = "remote-launcher"
 )
 
 // RuntimeContract is what a provider of one runtime interface implements:
@@ -60,7 +65,7 @@ type RuntimeContract struct {
 	Optional []string `json:"optional,omitempty"`
 }
 
-// RuntimeContracts are the six runtime interfaces, in a fixed order.
+// RuntimeContracts are the seven runtime interfaces, in a fixed order.
 var RuntimeContracts = []RuntimeContract{
 	{Interface: RuntimeCredentials, Title: "credential provider", Required: []string{"list", "resolve"}, Optional: []string{"write"}},
 	{Interface: RuntimeChannel, Title: "channel adapter", Required: []string{"send", "health"}, Optional: []string{"status", "inbound"}},
@@ -68,6 +73,7 @@ var RuntimeContracts = []RuntimeContract{
 	{Interface: RuntimeModel, Title: "model provider", Required: []string{"complete"}},
 	{Interface: RuntimeFiles, Title: "file processor", Required: []string{"extractText", "preview"}},
 	{Interface: RuntimeSearch, Title: "search provider", Required: []string{"search"}, Optional: []string{"places"}},
+	{Interface: RuntimeRemoteLauncher, Title: "remote agent launcher", Required: []string{"launch"}},
 }
 
 // RuntimeContractOf returns the contract of the interface named name.

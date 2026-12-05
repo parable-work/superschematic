@@ -293,7 +293,7 @@ func rustORMQueries(
 					Name:     toRustFieldName(k.Name),
 					Rename:   renameOf(k.Name),
 					Type:     baseType(fi),
-					Optional: len(p.Options) > 0 && !p.SharedKey[k.Name],
+					Optional: k.Nullable || (len(p.Options) > 0 && !p.SharedKey[k.Name]),
 				})
 			}
 			typed.Page = page

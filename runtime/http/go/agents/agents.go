@@ -301,8 +301,10 @@ type Options struct {
 	Providers *providers.Providers
 	// SandboxSlot and ModelSlot are the slots of a definition that names
 	// none; the only one configured unless set.
-	SandboxSlot string
-	ModelSlot   string
+	SandboxSlot        string
+	RemoteLauncherSlot string
+	RemoteLauncher     providers.RemoteAgentLauncher
+	ModelSlot          string
 	// Notifier raises an approval's request, a budget warning and a tell;
 	// SetNotifier gives it to a dispatcher built before it.
 	Notifier *notify.Notifier
@@ -1097,7 +1099,7 @@ func (a *Agents) finish(ctx context.Context, runID, outcome, detail string) erro
 	}
 	cost := run.Int("cost")
 	var spent int64
-	if run.Str("instance") != "" && run.Str("sandboxSlot") != "" && a.opts.Providers != nil {
+	if run.Str("executionMode") != ExecutionModeRemoteBody && run.Str("instance") != "" && run.Str("sandboxSlot") != "" && a.opts.Providers != nil {
 		if provider, err := a.opts.Providers.Sandbox(ctx, run.Str("sandboxSlot")); err != nil {
 			a.log.Warn("a sandbox cost was not read", zap.String("run", runID), zap.Error(err))
 		} else if c, err := provider.Cost(ctx, run.Str("instance")); err != nil {
@@ -1204,7 +1206,11 @@ func (a *Agents) Cancel(ctx context.Context, runID, outcome, detail string) erro
 	if err != nil || run == nil || ended(run.Str("status")) {
 		return err
 	}
-	if run.Str("instance") != "" && run.Str("sandboxSlot") != "" && a.opts.Providers != nil {
+	if run.Str("executionMode") == ExecutionModeRemoteBody {
+		// Zero-backchannel remote body (#930): deliver a Lease stop directive
+		// and let finish() immediately revoke grants instead of calling sandbox.Cancel.
+		a.leaseDirect(ctx, runID, "stop", map[string]any{"outcome": outcome, "detail": detail})
+	} else if run.Str("instance") != "" && run.Str("sandboxSlot") != "" && a.opts.Providers != nil {
 		provider, err := a.opts.Providers.Sandbox(ctx, run.Str("sandboxSlot"))
 		if err == nil {
 			err = provider.Cancel(ctx, run.Str("instance"))
@@ -1270,6 +1276,18 @@ func (a *Agents) runFields(request Request, definition orchestration.Row, target
 	}
 	if targets == nil {
 		fields["targets"] = []rowrefs.RowRef{}
+	}
+	if mode := definition.Str("executionMode"); mode != "" {
+		fields["executionMode"] = mode
+	}
+	if v, ok := definition["idleShutdownSeconds"]; ok && v != nil {
+		fields["idleShutdownSeconds"] = orchestration.IntOf(v)
+	}
+	if v, ok := definition["maxLifetimeSeconds"]; ok && v != nil {
+		fields["maxLifetimeSeconds"] = orchestration.IntOf(v)
+	}
+	if v, ok := definition["singleInstance"].(bool); ok {
+		fields["singleInstance"] = v
 	}
 	return fields
 }
@@ -1484,6 +1502,10 @@ func (a *Agents) start(ctx context.Context, request Request) error {
 	if definition == nil {
 		return a.refuseRun(ctx, request, nil, "refused", "no such agent")
 	}
+	executionMode, execErr := validateDefinitionExecution(definition)
+	if execErr != nil {
+		return a.refuseRun(ctx, request, definition, "refused", execErr.Error())
+	}
 	agentID := definition.Str("id")
 	stand, err := a.standingOf(ctx, agentID)
 	if err != nil {
@@ -1627,6 +1649,56 @@ func (a *Agents) start(ctx context.Context, request Request) error {
 		}
 	}
 	attempts := run.Int("attempts") + 1
+	if executionMode == ExecutionModeRemoteBody {
+		slot, launcher, err := a.remoteLauncherOf(ctx, definition)
+		if err == nil {
+			maxLife := int(definition.Int("maxLifetimeSeconds"))
+			idleSec := int(definition.Int("idleShutdownSeconds"))
+			singleInst := true
+			if v, ok := definition["singleInstance"].(bool); ok {
+				singleInst = v
+			}
+			env := map[string]string{
+				"AGENT_RUN_ID":             runID,
+				"AGENT_ENDPOINT":           a.endpoint,
+				"AGENT_NAME":               definition.Str("name"),
+				"AGENT_PLANE":              a.Plane(),
+				"AGENT_EXECUTION_MODE":     ExecutionModeRemoteBody,
+				"AGENT_DEFINITION_VERSION": fmt.Sprint(definition.Int("_version")),
+			}
+			if idleSec > 0 {
+				env["AGENT_IDLE_SHUTDOWN_SECONDS"] = fmt.Sprint(idleSec)
+			}
+			var res providers.RemoteAgentLaunchResult
+			res, err = launcher.Launch(ctx, providers.RemoteAgentLaunchSpec{
+				ProtocolVersion:     providers.RemoteAgentProtocolVersion,
+				AgentID:             definition.Str("id"),
+				RunID:               runID,
+				Image:               definition.Str("image"),
+				Command:             definition.Strings("command"),
+				Env:                 env,
+				Secrets:             map[string]providers.SecretValue{"AGENT_RUN_TOKEN": providers.NewSecret(token)},
+				IdleShutdownSeconds: idleSec,
+				MaxLifetimeSeconds:  maxLife,
+				SingleInstance:      singleInst,
+			})
+			if err == nil {
+				// Zero backchannel: persist only non-secret attemptId, never enqueue watch.
+				return a.write(a.self(ctx), a.host, a.runs, runID, map[string]any{"grants": grants, "instance": res.AttemptID, "sandboxSlot": slot, "startedAt": a.now(), "attempts": attempts})
+			}
+		}
+		detail := err.Error()
+		a.log.Warn("a remote agent body did not launch", zap.String("run", runID), zap.String("detail", a.redactText(detail, token)))
+		for _, id := range grants {
+			if revokeErr := a.host.RevokeGrant(ctx, id, a.now()); revokeErr != nil {
+				return revokeErr
+			}
+		}
+		if writeErr := a.write(a.self(ctx), a.host, a.runs, runID, map[string]any{"grants": grants, "attempts": attempts}); writeErr != nil {
+			return writeErr
+		}
+		return a.retry(ctx, runID, request, a.redactText(detail, token))
+	}
 	instance, slot, startErr := a.startInstance(ctx, run, definition, runID, token, maxSeconds, limits)
 	if startErr != nil {
 		detail := startErr.Error()
@@ -1885,7 +1957,7 @@ func (a *Agents) watch(ctx context.Context, runID string) error {
 	if err != nil || run == nil {
 		return err
 	}
-	if status := run.Str("status"); (status != "running" && status != "waiting") || run.Str("instance") == "" || run.Str("sandboxSlot") == "" || a.opts.Providers == nil {
+	if status := run.Str("status"); (status != "running" && status != "waiting") || run.Str("executionMode") == ExecutionModeRemoteBody || run.Str("instance") == "" || run.Str("sandboxSlot") == "" || a.opts.Providers == nil {
 		return nil
 	}
 	provider, err := a.opts.Providers.Sandbox(ctx, run.Str("sandboxSlot"))

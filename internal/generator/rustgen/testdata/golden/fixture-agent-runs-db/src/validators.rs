@@ -669,7 +669,11 @@ pub fn parse_account_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> R
 }
 
 /// The fields `Agent` declares, by their wire names.
-pub const AGENT_FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "image", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "ifcMode", "ifcMaxClearance", "allowUntrustedInternetWithConfidentialReads", "inbound", "createdAt", "_version"];
+pub const AGENT_FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "executionMode", "idleShutdownSeconds", "maxLifetimeSeconds", "singleInstance", "image", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "ifcMode", "ifcMaxClearance", "allowUntrustedInternetWithConfidentialReads", "inbound", "createdAt", "_version"];
+
+static AGENT_EXECUTION_MODE_PATTERN: rt::Pattern = rt::Pattern::new("^(turn-loop|acp-session|remote-body)$");
+
+static AGENT_EXECUTION_MODE_RULES: &[rt::Rule] = &[rt::Rule::Pattern(&AGENT_EXECUTION_MODE_PATTERN, "invalid format")];
 
 /// Validates a JSON value as `Agent`. A null value passes; the errors
 /// are empty when the value is valid.
@@ -733,6 +737,29 @@ pub fn validate_agent(value: &Value) -> ValidationErrors {
     {
         let field = value.get("sandboxSlot");
         rt::expect_string(&mut errors, "sandboxSlot", field);
+    }
+    {
+        let field = value.get("executionMode");
+        rt::expect_string(&mut errors, "executionMode", field);
+        if let Some(value) = field {
+            rt::check_value_rules(&mut errors, "executionMode", value, AGENT_EXECUTION_MODE_RULES);
+        }
+    }
+    {
+        let field = value.get("idleShutdownSeconds");
+        if !rt::is_absent(field) {
+            errors.set_result("idleShutdownSeconds", scalars::validate_generic_int64(field));
+        }
+    }
+    {
+        let field = value.get("maxLifetimeSeconds");
+        if !rt::is_absent(field) {
+            errors.set_result("maxLifetimeSeconds", scalars::validate_generic_int64(field));
+        }
+    }
+    {
+        let field = value.get("singleInstance");
+        rt::expect_boolean(&mut errors, "singleInstance", field);
     }
     {
         let field = value.get("image");
@@ -1801,7 +1828,11 @@ pub fn parse_agent_control_budget_meters_bytes(bytes: &[u8], unknown_fields: rt:
 }
 
 /// The fields `AgentRun` declares, by their wire names.
-pub const AGENT_RUN_FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "ifcFlowState", "ifcEgressBlocks", "ifcDeclassifications", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "usageIntegrity", "pricingIdentity", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "parentRunId", "rootRunId", "depth", "createdAt", "startedAt", "endedAt", "_version"];
+pub const AGENT_RUN_FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "executionMode", "idleShutdownSeconds", "maxLifetimeSeconds", "singleInstance", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "ifcFlowState", "ifcEgressBlocks", "ifcDeclassifications", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "usageIntegrity", "pricingIdentity", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "parentRunId", "rootRunId", "depth", "createdAt", "startedAt", "endedAt", "_version"];
+
+static AGENT_RUN_EXECUTION_MODE_PATTERN: rt::Pattern = rt::Pattern::new("^(turn-loop|acp-session|remote-body)$");
+
+static AGENT_RUN_EXECUTION_MODE_RULES: &[rt::Rule] = &[rt::Rule::Pattern(&AGENT_RUN_EXECUTION_MODE_PATTERN, "invalid format")];
 
 /// Validates a JSON value as `AgentRun`. A null value passes; the errors
 /// are empty when the value is valid.
@@ -2002,6 +2033,29 @@ pub fn validate_agent_run(value: &Value) -> ValidationErrors {
     {
         let field = value.get("modelSlot");
         rt::expect_string(&mut errors, "modelSlot", field);
+    }
+    {
+        let field = value.get("executionMode");
+        rt::expect_string(&mut errors, "executionMode", field);
+        if let Some(value) = field {
+            rt::check_value_rules(&mut errors, "executionMode", value, AGENT_RUN_EXECUTION_MODE_RULES);
+        }
+    }
+    {
+        let field = value.get("idleShutdownSeconds");
+        if !rt::is_absent(field) {
+            errors.set_result("idleShutdownSeconds", scalars::validate_generic_int64(field));
+        }
+    }
+    {
+        let field = value.get("maxLifetimeSeconds");
+        if !rt::is_absent(field) {
+            errors.set_result("maxLifetimeSeconds", scalars::validate_generic_int64(field));
+        }
+    }
+    {
+        let field = value.get("singleInstance");
+        rt::expect_boolean(&mut errors, "singleInstance", field);
     }
     {
         let field = value.get("outcome");

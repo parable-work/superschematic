@@ -169,6 +169,8 @@ type QueryKeyField struct {
 	GoName     string
 	GoType     string
 	Optional   bool
+	NeedsCheck bool
+	TakeAddr   bool
 	Bind       string
 	SQLiteBind string
 }
@@ -381,25 +383,40 @@ func queriesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames ma
 				}
 				f := extractField(k.Def, schema, scalars, unionNames, shapes)
 				goName := codegen.ToPascalCase(k.Name)
-				expr := "after." + goName
-				if optional {
-					expr = "*after." + goName
-				}
-				bind, err := queryBind(f, k.Class, expr)
-				if err != nil {
-					return QueryKeyField{}, fmt.Errorf("ormgen: query %s: page key %s: %w", q.Name, k.Name, err)
-				}
+				goPtr := f.GoPointer()
 				goType := f.ValueGoType()
-				if optional {
+				if goPtr || optional {
 					goType = "*" + goType
+				}
+				needsCheck := optional && !k.Nullable
+				takeAddr := optional && !goPtr
+				var bindStmt, sqliteBindStmt string
+				if optional && !goPtr && k.Nullable {
+					// A Nullable<string> with non-pointer Go shape in an optional
+					// orderBy key: nil pointer or empty string both bind SQL NULL.
+					bindStmt = fmt.Sprintf("if after.%s == nil { args = append(args, nil) } else { args = append(args, queryText(*after.%s)) }", goName, goName)
+					sqliteBindStmt = fmt.Sprintf("if after.%s == nil { args = append(args, nil) } else { args = append(args, querySQLiteText(*after.%s)) }", goName, goName)
+				} else {
+					expr := "after." + goName
+					if optional && !goPtr {
+						expr = "*after." + goName
+					}
+					bind, err := queryBind(f, k.Class, expr)
+					if err != nil {
+						return QueryKeyField{}, fmt.Errorf("ormgen: query %s: page key %s: %w", q.Name, k.Name, err)
+					}
+					bindStmt = "args = append(args, " + bind + ")"
+					sqliteBindStmt = "args = append(args, " + querySQLiteBind(f, k.Class, expr) + ")"
 				}
 				return QueryKeyField{
 					Name:       k.Name,
 					GoName:     goName,
 					GoType:     goType,
 					Optional:   optional,
-					Bind:       "args = append(args, " + bind + ")",
-					SQLiteBind: "args = append(args, " + querySQLiteBind(f, k.Class, expr) + ")",
+					NeedsCheck: needsCheck,
+					TakeAddr:   takeAddr,
+					Bind:       bindStmt,
+					SQLiteBind: sqliteBindStmt,
 				}, nil
 			}
 			allKey := p.AllKey

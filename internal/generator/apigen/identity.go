@@ -55,7 +55,16 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 		moderation = moderation || endpoint.ModerationOperation() != nil
 	}
 	if !identity && !behavior && !table && !graph && !rowFeature && !grants && !triage && !erasureOps && !moderation {
-		return output, nil
+		filterCopies, err := planFilterCopies(output)
+		if err != nil {
+			return nil, err
+		}
+		if filterCopies == nil {
+			return output, nil
+		}
+		view := *output
+		view.FilterCopies = filterCopies
+		return &view, nil
 	}
 	// The row feature operations go to RowFeatureEndpoints, and
 	// rowfeatures.go serves them (#723).
@@ -198,6 +207,11 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 	if table {
 		view.Tables = tables.info
 	}
+	filterCopies, err := planFilterCopies(&view)
+	if err != nil {
+		return nil, err
+	}
+	view.FilterCopies = filterCopies
 	imports, err := rawBodyCheckImports(view.HandlerEndpoints())
 	if err != nil {
 		return nil, err

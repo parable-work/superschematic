@@ -200,6 +200,9 @@ func has(iface Interface, op string, instance any) bool {
 			_, ok := instance.(PlacesProvider)
 			return ok
 		}
+	case RemoteLauncher:
+		_, ok := instance.(RemoteAgentLauncher)
+		return ok && op == "launch"
 	}
 	return false
 }
@@ -219,6 +222,8 @@ func goInterfaceOf(iface Interface) string {
 		return "providers.FileProcessor"
 	case Search:
 		return "providers.SearchProvider"
+	case RemoteLauncher:
+		return "providers.RemoteAgentLauncher"
 	}
 	return string(iface)
 }

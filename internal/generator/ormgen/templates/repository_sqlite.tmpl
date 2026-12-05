@@ -1024,16 +1024,18 @@ func (r *{{ $repo }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 	}
 	{{- end }}
 	conditions := {{ if $.HeldByAccess }}r.accessConditions(ctx, filter, &args, false){{ else }}filter.sqliteConditions(&args){{ end }}
+	pageKeyTenant := ""
 	{{- if .TenantScoped }}
 	if hasTenant {
 		args = append(args, tenantID)
 		conditions = append([]string{fmt.Sprintf({{ $v }}.st.tenantCondition, len(args))}, conditions...)
+		pageKeyTenant = fmt.Sprintf(` AND page_key."%s" = ?%d`, {{ $v }}.st.tenantColumn, len(args))
 	}
 	{{- end }}
 	var records []sqliteRecord
 	var err error
 	if len(terms) == 1 {
-		records, err = {{ $v }}.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted)
+		records, err = {{ $v }}.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
 	} else {
 		if {{ $v }}.softDelete && !opts.IncludeDeleted {
 			conditions = append(conditions, {{ $v }}.st.liveCondition)

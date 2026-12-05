@@ -649,6 +649,9 @@ type APIOutput struct {
 	rustapigen.APIOutputBase
 	// Endpoints are the operations the router mounts.
 	Endpoints []EndpointInfo
+	// FilterCopies holds whole-filter copy impls for filtered list operations
+	// whose items source from a table in a dependency database (D112).
+	FilterCopies []FilterCopyInfo
 	// ManualEndpoints are the @manualRouteRegistration operations: a method
 	// each of the ManualRoutes trait, whose handlers
 	// build_router_with_manual_routes mounts, as a stack's server does with
@@ -1275,6 +1278,7 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 	webhookProviders := make(map[string]struct{})
 	// The @graphOperations sets the router serves (D138), by class.
 	graphSets := make(map[string]*GraphSetInfo)
+	filterTableCache := make(map[string]*rustDBTableCache)
 	var err error
 	for _, endpoint := range implemented {
 		// The Go router decrypts an encrypted operation's body with the
@@ -1366,6 +1370,9 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 			namespaceSet[info.Namespace] = struct{}{}
 		}
 		output.Endpoints = append(output.Endpoints, info)
+		if fc, ok := buildRustFilterCopy(schema, output.databases, opts.AuthDB, endpoint, info, filterTableCache); ok {
+			output.FilterCopies = append(output.FilterCopies, fc)
+		}
 	}
 	// The runtime's handlers decode their own arguments, so a user model's
 	// operation has no Args struct.
@@ -1608,6 +1615,7 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 		{"apps.tmpl", "apps.rs", output.HasApps()},
 		{output.BehaviorsTemplate(), "behaviors.rs", output.HasBehaviors()},
 		{"tables.tmpl", TablesFile, output.HasTableOperations()},
+		{"filters.tmpl", FiltersFile, output.HasFilterCopies()},
 		{"graphs.tmpl", GraphsFile, output.HasGraphOperations()},
 		{"rowfeatures.tmpl", RowFeaturesFile, output.HasRowFeatureOperations()},
 		{"accessgrants.tmpl", AccessGrantsFile, output.HasAccessGrantOperations()},

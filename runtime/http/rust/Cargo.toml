@@ -97,6 +97,10 @@ tracing-opentelemetry = { version = "0.34.0", default-features = false, optional
 # (redis 1.8.1 reads every certificate of a PEM bundle on either).
 redis = { version = "1.8.1", default-features = false, features = ["tokio-comp", "tokio-native-tls-comp"], optional = true }
 
+# Unix process-group containment (setsid + killpg) for the ACP bridge runner (#930).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [features]
 default = ["server"]
 # The HTTP server transport: axum routers, middleware, tower CORS and telemetry

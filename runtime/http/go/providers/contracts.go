@@ -12,12 +12,13 @@ type Interface string
 
 // The runtime interfaces, ir's names.
 const (
-	Credentials Interface = ir.RuntimeCredentials
-	Channel     Interface = ir.RuntimeChannel
-	Sandbox     Interface = ir.RuntimeSandbox
-	Model       Interface = ir.RuntimeModel
-	Files       Interface = ir.RuntimeFiles
-	Search      Interface = ir.RuntimeSearch
+	Credentials    Interface = ir.RuntimeCredentials
+	Channel        Interface = ir.RuntimeChannel
+	Sandbox        Interface = ir.RuntimeSandbox
+	Model          Interface = ir.RuntimeModel
+	Files          Interface = ir.RuntimeFiles
+	Search         Interface = ir.RuntimeSearch
+	RemoteLauncher Interface = ir.RuntimeRemoteLauncher
 )
 
 // Contract is what a provider of one interface implements: the

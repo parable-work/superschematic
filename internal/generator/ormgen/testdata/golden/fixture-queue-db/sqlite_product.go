@@ -180,7 +180,7 @@ var productSQLite = &sqliteTable{
 		page:                `SELECT %s FROM product%s%s LIMIT %d`,
 		pageAfterKey:        `product.id %s %s`,
 		pageAfter:           `(%s, product.id) %s ((SELECT %s FROM product AS page_key WHERE page_key.id = %s), %s)`,
-		pageAfterNulls:      `CASE (SELECT %s IS NULL FROM product AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END`,
+		pageAfterNulls:      `WITH _pk AS (SELECT %s AS _v FROM product AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, product.id AS _page_key FROM product WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, product.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, product.id AS _page_key FROM product WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, product.id AS _page_key FROM product WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS product`,
 		pageOrder:           ` ORDER BY %s %s`,
 		pageOrderNulls:      ` ORDER BY %s %s NULLS LAST`,
 		pageTiebreak:        `, product.id %s`,
@@ -451,10 +451,11 @@ func (r *ProductSQLiteRepository) FindPage(ctx context.Context, filter *ProductF
 	}
 	var args []any
 	conditions := filter.sqliteConditions(&args)
+	pageKeyTenant := ""
 	var records []sqliteRecord
 	var err error
 	if len(terms) == 1 {
-		records, err = productSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted)
+		records, err = productSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
 	} else {
 		if productSQLite.softDelete && !opts.IncludeDeleted {
 			conditions = append(conditions, productSQLite.st.liveCondition)
