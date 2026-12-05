@@ -11,10 +11,12 @@ import {
   workerConcurrency,
   workerDrain,
   workerDrainSeconds,
+  workerInstances,
   workerTickSeconds,
   WORKER_CONCURRENCY_VARIABLE,
   WORKER_DRAIN_SECONDS_VARIABLE,
   WORKER_IDLE_SECONDS_VARIABLE,
+  WORKER_INSTANCES_VARIABLE,
   WORKER_MODE_VARIABLE,
   WORKER_SLOTS_VARIABLE,
   WORKER_TICK_SECONDS_VARIABLE,
@@ -486,6 +488,16 @@ describe('workerTickSeconds', () => {
     expect(workerTickSeconds(60, { [WORKER_TICK_SECONDS_VARIABLE]: '900' })).toBe(900);
     expect(() => workerTickSeconds(60, { [WORKER_TICK_SECONDS_VARIABLE]: '0' })).toThrow('WORKER_TICK_SECONDS is "0"; it is a whole number of seconds, one or more');
     expect(() => workerTickSeconds(60, { [WORKER_TICK_SECONDS_VARIABLE]: '15m' })).toThrow('a whole number of seconds');
+  });
+});
+
+describe('workerInstances', () => {
+  test("reads how many claim loops a drainer's firing runs, or the default, and refuses invalid values (#670)", () => {
+    expect(workerInstances(1, {})).toBe(1);
+    expect(workerInstances(1, { [WORKER_INSTANCES_VARIABLE]: '' })).toBe(1);
+    expect(workerInstances(1, { [WORKER_INSTANCES_VARIABLE]: '3' })).toBe(3);
+    expect(() => workerInstances(1, { [WORKER_INSTANCES_VARIABLE]: '0' })).toThrow('WORKER_INSTANCES is "0"; it is a whole number, one or more');
+    expect(() => workerInstances(1, { [WORKER_INSTANCES_VARIABLE]: 'two' })).toThrow('a whole number, one or more');
   });
 });
 

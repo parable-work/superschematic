@@ -249,15 +249,27 @@ func TestStackDeployMixedHostRolloutAndOperations(t *testing.T) {
 	prov := &secretCapableProvisioner{
 		events: &events,
 		outputs: map[string]map[string]any{
-			"imessage-api.calls.events-api.key": {
+			// Each edge's two rotating key slots (section 9.2).
+			"imessage-api.calls.events-api.key.a": {
 				"publicKeyPem": "-----BEGIN PUBLIC KEY-----\nPUBKEY\n-----END PUBLIC KEY-----\n",
 			},
-			"main-api.calls.imessage-api.key": {
+			"imessage-api.calls.events-api.key.b": {
+				"publicKeyPem": "-----BEGIN PUBLIC KEY-----\nPUBKEYB\n-----END PUBLIC KEY-----\n",
+			},
+			"imessage-api.calls.events-api.key.a.rotation": {"rotationRfc3339": "2027-06-30T12:00:00Z"},
+			"imessage-api.calls.events-api.key.b.rotation": {"rotationRfc3339": "2027-03-31T12:00:00Z"},
+			"main-api.calls.imessage-api.key.a": {
 				"publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMAINPUB\n-----END PUBLIC KEY-----\n",
 			},
+			"main-api.calls.imessage-api.key.b": {
+				"publicKeyPem": "-----BEGIN PUBLIC KEY-----\nMAINPUBB\n-----END PUBLIC KEY-----\n",
+			},
+			"main-api.calls.imessage-api.key.a.rotation": {"rotationRfc3339": "2027-06-30T12:00:00Z"},
+			"main-api.calls.imessage-api.key.b.rotation": {"rotationRfc3339": "2027-03-31T12:00:00Z"},
 		},
 		secretValues: map[string]string{
-			"imessage-api.calls.events-api.key.privateKeyPemPkcs8": "-----BEGIN PRIVATE KEY-----\nED25519SECRET\n-----END PRIVATE KEY-----\n",
+			"imessage-api.calls.events-api.key.a.privateKeyPemPkcs8": "-----BEGIN PRIVATE KEY-----\nED25519SECRET\n-----END PRIVATE KEY-----\n",
+			"imessage-api.calls.events-api.key.b.privateKeyPemPkcs8": "-----BEGIN PRIVATE KEY-----\nED25519SECRETB\n-----END PRIVATE KEY-----\n",
 		},
 	}
 	state := &memState{}
@@ -381,7 +393,7 @@ func TestStackDeployMixedHostRolloutAndOperations(t *testing.T) {
 	// Verify Ed25519 private key from SecretOutputReader AND caller public key reached the host env!
 	var foundKey, foundCallerPub bool
 	for k, v := range gotEnv {
-		if strings.HasSuffix(k, "_CREDENTIAL_KEY") && strings.Contains(v, "ED25519SECRET") {
+		if strings.HasSuffix(k, "_CREDENTIAL_SLOTS_A_KEY") && strings.Contains(v, "ED25519SECRET") {
 			foundKey = true
 		}
 		if strings.Contains(k, "IMESSAGE_API_CALLERS") && strings.Contains(v, "MAINPUB") {

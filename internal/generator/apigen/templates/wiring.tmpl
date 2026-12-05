@@ -51,6 +51,9 @@ import (
 {{- if $w.Inbound }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/inbound"
 {{- end }}
+{{- if $w.ModerationRestrictionsTable }}
+	"{{ $.Naming.HTTPRuntimeGoModule }}/moderation"
+{{- end }}
 {{- if $w.Files }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/fileprocessing"
 {{- end }}
@@ -316,18 +319,23 @@ func ProcessPendingFiles(ctx context.Context, deps Deps, wiring Wiring) (filepro
 {{- else }}
 // as it is: the database keeps no grants.
 {{- end }}
-{{- if $w.Teams }}
-// The caller it establishes then gets its teams, read on every call
-// (#735), so an audience that names a team admits each of its members.
+{{- if or $w.Teams $w.ModerationRestrictionsTable }}
 func Authenticator(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring, inner func(http.Handler) http.Handler) func(http.Handler) http.Handler {
+	mw := authenticator(deps, db, wiring, inner)
+{{- if $w.Teams }}
 {{- if gt $.SubscriptionsSingleflightAuthCacheMs 0 }}
-	return session.TeamAuthenticatorWithTTL(db, authenticator(deps, db, wiring, inner), {{ $.SubscriptionsSingleflightAuthCacheMs }}*time.Millisecond)
+	mw = session.TeamAuthenticatorWithTTL(db, mw, {{ $.SubscriptionsSingleflightAuthCacheMs }}*time.Millisecond)
 {{- else }}
-	return session.TeamAuthenticator(db, authenticator(deps, db, wiring, inner))
+	mw = session.TeamAuthenticator(db, mw)
 {{- end }}
+{{- end }}
+{{- if $w.ModerationRestrictionsTable }}
+	mw = moderation.Authenticator(moderation.NewORMRestrictions(db, {{ printf "%q" $w.ModerationRestrictionsTable }}), mw, moderation.AuthenticatorOptions{})
+{{- end }}
+	return mw
 }
 
-// authenticator is Authenticator but the caller's teams.
+// authenticator is Authenticator before team and moderation wrappers.
 func authenticator(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring, inner func(http.Handler) http.Handler) func(http.Handler) http.Handler {
 {{- else }}
 func Authenticator(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring, inner func(http.Handler) http.Handler) func(http.Handler) http.Handler {

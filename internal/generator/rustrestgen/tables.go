@@ -109,6 +109,7 @@ type tableOperation struct {
 	Member             string                           `json:"member,omitempty"`
 	Of                 string                           `json:"of,omitempty"`
 	Max                int                              `json:"max,omitempty"`
+	Tombstone          *ir.ModerationTombstone          `json:"tombstone,omitempty"`
 }
 
 // UnservedTable is a table operation the Rust server writes no handler for
@@ -329,6 +330,7 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 		}
 	}
 
+	data.Tombstone = op.Tombstone
 	if op.Kind == ir.TableOperationList {
 		if info.Page == nil {
 			return refuse("that lists %s and is not @paginated", op.Type)
@@ -479,7 +481,7 @@ func (o *APIOutput) TableArgs() []string {
 // table operation, which it serves from the table's repository (D106).
 // Its namespace's trait has no method for it.
 func (e EndpointInfo) RouterServed() bool {
-	return e.Behavior != nil || e.Table != nil || e.Graph != nil || e.RowFeature != nil || e.AccessGrants != nil || e.Triage != nil || e.Erasure != nil
+	return e.Behavior != nil || e.Table != nil || e.Graph != nil || e.RowFeature != nil || e.AccessGrants != nil || e.Triage != nil || e.Erasure != nil || e.Moderation != nil
 }
 
 // checkTableDeps refuses table operations the crate cannot serve: an API

@@ -682,6 +682,12 @@ type ResolvedApp struct {
 	// build the app, and resolves it as usual.
 	Extensions []string `json:"extensions,omitempty"`
 
+	// Readiness is the path the app's program answers with 200 once it is
+	// ready, as `@app` declares it (ir.App.Readiness), or empty when it
+	// declares none and the app is ready once its port accepts a
+	// connection.
+	Readiness string `json:"readiness,omitempty"`
+
 	// Enabled is false when the environment's settings turn the app off:
 	// it is in the environment, with its edges, and its target runs
 	// nothing for it.

@@ -907,6 +907,14 @@ async fn run_{{ .SnakeName }}(
         args,
     )
     .await;
+{{- else if .Moderation }}
+    // {{ .Namespace }}.{{ .Name }} (#931): run through Implementations.moderation.
+    let result = crate::moderation::{{ .SnakeName }}(
+        state.implementations.moderation.as_ref(),
+        ctx.principal.clone(),
+        args,
+    )
+    .await;
 {{- else }}
 {{- if and .Page .Page.Sort }}
     // The page's next names the sort it was read in (D60, amended).

@@ -302,26 +302,38 @@ The generic connector reaches the callee at its public address, so the
 callee's server must be exposed: resolution refuses an http edge across
 providers to one the stack does not expose with
 `cross-provider-unexposed`, and one whose platform gives no public
-address with `lowering`. For an http edge it adds a key node, the Pulumi
-`tls` provider's `PrivateKey` with the `ED25519` algorithm, which the core
-pins and registers (`internal/stack/generic/schemas`), and derives:
+address with `lowering`. For an http edge it adds two key slots, a and b,
+each a key node, the Pulumi `tls` provider's `PrivateKey` with the
+`ED25519` algorithm, and a rotation node, the Pulumi `time` provider's
+`Rotating`, which replaces the key every 180 days, b's 90 days after a's.
+The core pins and registers both types (`internal/stack/generic/schemas`
+and `timeschemas`), and derives:
 
 - for the caller, the callee's public address and a `signed-token`
   credential, `iss` and `sub` the caller's deployable and `aud` the
-  callee's, whose `Key` references the node's `privateKeyPemPkcs8`, a
-  secret member, which the caller's platform sets from its secret store;
-- for the callee, an issuer that is the caller, with the node's
-  `publicKeyPem` as its one key (`ir.ServiceAuthKey.PEM`), EdDSA and a
+  callee's, whose `Slots` hold each slot's key, a reference to its node's
+  `privateKeyPemPkcs8` and a secret member, which the caller's platform
+  sets from its secret store, and the time the slot rotates. The caller
+  signs with the slot that rotates later, the younger key;
+- for the callee, an issuer that is the caller, with both key nodes'
+  `publicKeyPem` as its keys (`ir.ServiceAuthKey.PEM`), EdDSA and a
   lifetime of 300 seconds.
+
+A target's own connector of a signed-token edge reuses these with
+`stack.GenericSignedTokenEdge`, as the cloudflare target's Workers
+connector does.
 
 The HTTP runtimes read both PEMs: a signed-token source signs with the
 PKCS#8 key, its `kid` the key's RFC 7638 thumbprint, and the callers
 reader turns the SubjectPublicKeyInfo key into a JWK with the same `kid`.
 A platform that can be called from another provider gives its exposed
 servers a `PublicAddressOf`; one that can call out sets secret members
-from its store. Each edge has one key slot today; rotation is not built.
-A distribution that links the pulumi provisioner pins the `tls` provider
-for it, `stack.GenericKeyPackage` at `stack.GenericKeyProviderVersion`.
+from its store. A distribution that links the pulumi provisioner pins the
+`tls` provider for it, `stack.GenericKeyPackage` at
+`stack.GenericKeyProviderVersion`, and the `time` provider,
+`stack.GenericRotationPackage` at `stack.GenericRotationProviderVersion`,
+whose plugin it downloads from `stack.GenericRotationPluginDownloadURL`
+(`pulumi.Extension.PluginDownloadURLs`).
 
 ## A target
 

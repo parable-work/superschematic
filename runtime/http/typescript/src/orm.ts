@@ -516,6 +516,8 @@ export interface TableDefinition {
    * or the membership of the @team table's teams (#735).
    */
   readonly access?: 'grants' | 'log' | 'roles' | 'teamMembers';
+  /** What the table is to composable moderation (#931): one of its four structural parts. */
+  readonly moderation?: 'reports' | 'restrictions' | 'audit' | 'escalations';
   /**
    * On the @teamMembers table (#735), the statement that reads the teams
    * the ids of its one parameter are members of, through every nesting

@@ -113,6 +113,10 @@ func TestDerivedValuesThatBreakTheContract(t *testing.T) {
 		{"missing audience", EdgeHTTP, ServiceEndpoint{URL: "http://x", Credential: &ServiceCredential{Source: CredentialGoogleIDToken}}, "credential.audience is missing"},
 		{"a member the source does not read", EdgeHTTP, ServiceEndpoint{URL: "http://x", Credential: &ServiceCredential{Source: CredentialTokenFile, TokenFile: "/t", Audience: "x"}}, "credential.audience is set, which a token-file source does not read"},
 		{"signed token without key", EdgeHTTP, ServiceEndpoint{URL: "http://x", Credential: &ServiceCredential{Source: CredentialSignedToken, Audience: "a", Issuer: "b"}}, "credential.key is missing"},
+		{"a key and slots", EdgeHTTP, ServiceEndpoint{URL: "http://x", Credential: &ServiceCredential{Source: CredentialSignedToken, Audience: "a", Issuer: "b", Key: "k", Slots: &ServiceCredentialSlots{A: ServiceCredentialSlot{Key: "k", Rotates: "t"}, B: ServiceCredentialSlot{Key: "k", Rotates: "t"}}}}, "credential.key and credential.slots are both set"},
+		{"slots on another source", EdgeHTTP, ServiceEndpoint{URL: "http://x", Credential: &ServiceCredential{Source: CredentialTokenFile, TokenFile: "/t", Slots: &ServiceCredentialSlots{}}}, "credential.slots is set, which a token-file source does not read"},
+		{"a slot without its rotation", EdgeHTTP, ServiceEndpoint{URL: "http://x", Credential: &ServiceCredential{Source: CredentialSignedToken, Audience: "a", Issuer: "b", Slots: &ServiceCredentialSlots{A: ServiceCredentialSlot{Key: "k", Rotates: "t"}, B: ServiceCredentialSlot{Key: "k"}}}}, "credential.slots.b.rotates is null"},
+		{"a third slot", EdgeHTTP, map[string]any{"url": "http://x", "credential": map[string]any{"source": "signed-token", "audience": "a", "issuer": "b", "slots": map[string]any{"c": map[string]any{}}}}, "credential.slots has no member c"},
 		{"headers without the service header", EdgeHTTP, ServiceEndpoint{URL: "http://x", Credential: &ServiceCredential{Source: CredentialTokenFile, TokenFile: "/t", Headers: []string{"Authorization"}}}, "lacks Service-Authorization"},
 		{"a header that is not a name", EdgeHTTP, ServiceEndpoint{URL: "http://x", Credential: &ServiceCredential{Source: CredentialTokenFile, TokenFile: "/t", Headers: []string{"Service-Authorization", "A, B"}}}, "headers[1]"},
 		{"a header twice", EdgeHTTP, ServiceEndpoint{URL: "http://x", Credential: &ServiceCredential{Source: CredentialTokenFile, TokenFile: "/t", Headers: []string{"Service-Authorization", "service-authorization"}}}, "twice"},
@@ -221,7 +225,43 @@ func TestDerivedVariablesMarkSecretMembers(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("variables:\n got %#v\nwant %#v", got, want)
 	}
-	secrets := []string{"credential.key", "r2.token"}
+	// Two rotating key slots (section 9.2): each slot's key is a secret,
+	// and the time it rotates a plain variable.
+	slotA := Output{Resource: "Orders.calls.Edge.key.a", Name: "privateKeyPemPkcs8"}
+	slotB := Output{Resource: "Orders.calls.Edge.key.b", Name: "privateKeyPemPkcs8"}
+	rotatesA := Output{Resource: "Orders.calls.Edge.key.a.rotation", Name: "rotationRfc3339"}
+	rotatesB := Output{Resource: "Orders.calls.Edge.key.b.rotation", Name: "rotationRfc3339"}
+	slotted := ServiceEndpoint{
+		URL: "https://shop-edge.acme.dev",
+		Credential: &ServiceCredential{
+			Source: CredentialSignedToken, Audience: "shop-edge", Issuer: "Orders",
+			Slots: &ServiceCredentialSlots{
+				A: ServiceCredentialSlot{Key: slotA, Rotates: rotatesA},
+				B: ServiceCredentialSlot{Key: slotB, Rotates: rotatesB},
+			},
+		},
+	}
+	if err := CheckDerivedValue(EdgeHTTP, slotted); err != nil {
+		t.Fatalf("slots: %v", err)
+	}
+	got, err = DerivedVariables("SHOP_EDGE_SERVICE", slotted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want = []DerivedVariable{
+		{Name: "SHOP_EDGE_SERVICE_CREDENTIAL_AUDIENCE", Value: "shop-edge"},
+		{Name: "SHOP_EDGE_SERVICE_CREDENTIAL_ISSUER", Value: "Orders"},
+		{Name: "SHOP_EDGE_SERVICE_CREDENTIAL_SLOTS_A_KEY", Value: slotA, Secret: true},
+		{Name: "SHOP_EDGE_SERVICE_CREDENTIAL_SLOTS_A_ROTATES", Value: rotatesA},
+		{Name: "SHOP_EDGE_SERVICE_CREDENTIAL_SLOTS_B_KEY", Value: slotB, Secret: true},
+		{Name: "SHOP_EDGE_SERVICE_CREDENTIAL_SLOTS_B_ROTATES", Value: rotatesB},
+		{Name: "SHOP_EDGE_SERVICE_CREDENTIAL_SOURCE", Value: "signed-token"},
+		{Name: "SHOP_EDGE_SERVICE_URL", Value: "https://shop-edge.acme.dev"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("slot variables:\n got %#v\nwant %#v", got, want)
+	}
+	secrets := []string{"credential.key", "credential.slots.a.key", "credential.slots.b.key", "r2.token"}
 	for _, path := range secrets {
 		if !SecretDerivedMember(path) {
 			t.Errorf("%s is no secret member", path)

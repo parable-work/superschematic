@@ -43,7 +43,7 @@ import (
 	runtimeresponse "{{ $.Naming.HTTPRuntimeGoModule }}/response"
 	"{{ $.Naming.HTTPRuntimeGoModule }}/serviceauth"
 {{- end }}
-{{- if or .TablesRequireCaller .Tables.UsesRowRules .Tables.UsesRowSubject .Tables.UsesRowLift .Tables.UsesRowCreate .Tables.Reveals (and .Tables.Rules (not .HasBehaviorEndpoints)) }}
+{{- if or .TablesRequireCaller .Tables.UsesRowRules .Tables.UsesRowSubject .Tables.UsesRowLift .Tables.UsesRowCreate .Tables.Reveals .Tables.Tombstones (and .Tables.Rules (not .HasBehaviorEndpoints)) }}
 	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
 {{- end }}
 {{- if .Tables.Rules }}
@@ -606,7 +606,25 @@ func {{ .Func }}(ctx context.Context, tx orm.TxInterface, operation string, row 
 	return nil
 }
 {{- end }}
-{{- if .Tables.Reveals }}
+{{- range $tomb := .Tables.Tombstones }}
+
+// {{ .Func }} masks tombstoned Moderation content on non-moderator reads (#931).
+func {{ .Func }}(ctx context.Context, row *{{ .RowType }}, view *types.{{ .View }}) {
+	if tableRevealed(ctx, {{ printf "%q" .ModeratorPermission }}) {
+		return
+	}
+{{- if .HasRemovedBy }}
+	view.ModerationRemovedBy = {{ if .RemovedByPointer }}nil{{ else }}""{{ end }}
+{{- end }}
+	if row.ModerationRemovedAt == nil {
+		return
+	}
+{{- if .FieldMember }}
+	view.{{ .FieldMember }} = {{ if .FieldPointer }}nil{{ else }}""{{ end }}
+{{- end }}
+}
+{{- end }}
+{{- if or .Tables.Reveals .Tables.Tombstones }}
 
 // tableRevealed reports whether the request's caller holds permission, a
 // reveal permission (D156), by a grant that covers it.

@@ -83,6 +83,8 @@ pub mod mcp;
 // in-process store and the typed channels and keys, and with the
 // `memorystore-redis` feature the Redis client.
 pub mod memorystore;
+// Composable Moderation runtime, identity-seam enforcement, and tombstones (#931).
+pub mod moderation;
 // A stack server's JSON-line log (D57), with the `logging` feature.
 #[cfg(feature = "logging")]
 pub mod logging;

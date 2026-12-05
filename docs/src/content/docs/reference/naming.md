@@ -1380,7 +1380,9 @@ statements the TypeScript and Rust repositories send.
 `array` binds the ids as one `uuid[]` parameter, `column =
 ANY($1::uuid[])` and `(column = ANY($1::uuid[])) IS NOT TRUE`, so a
 statement's parameters do not grow with the ids it filters by, and 200 ids
-are one parameter:
+are one parameter. The ids bind as their text, which the statement casts,
+so the parameter encodes over pgx's simple query protocol (a pool behind
+PgBouncer, say) as well as the extended one:
 
 ```toml
 [go]
@@ -1391,6 +1393,57 @@ Both keep the same rows, a row whose column is null among those `NotIn`
 keeps, and an empty or nil list adds no condition under either value.
 Every other filter, and a repository on SQLite, binds as before. Any other
 value fails the load.
+
+### `go.orm_upserts`
+
+Default: `on`
+
+Whether the Go ORM's repositories have upserts. `on` gives each table's
+repository, its interface and its no-op repository `UpsertOne`,
+`UpsertOneResult` and `UpsertMany`, as the TypeScript and Rust
+repositories have.
+
+`off` leaves the three out of every table, on Postgres and on SQLite,
+with the code only they run. An upsert is a large share of a repository's
+code, so a big schema's ORM package compiles in markedly less time. A
+project whose Go code calls no upsert, such as one whose code another
+compiler's output shaped, sets it:
+
+```toml
+[go]
+orm_upserts = "off"
+```
+
+Every other method, `CreateOne`, `CreateMany` and the updates among them,
+is the same under either value. Code that calls an upsert fails to compile
+under `off`. Any other value fails the load.
+
+### `go.orm_find_page`
+
+Default: `on`
+
+Whether the Go ORM's repositories and projections have `FindPage`, the
+read of a page after a key in a sort order. `on` gives each one, its
+interface and its no-op repository `FindPage`, with
+`Parse<Type>Sort`, which reads a sort as a page request writes it.
+
+`off` leaves `FindPage` and `Parse<Type>Sort` out of every repository and
+projection, on Postgres and SQLite, with the code only they run, so a big
+schema's ORM package compiles in less time. The `<Type>Sort`,
+`<Type>PageOptions`, `<Type>Page` and `<Type>PageKey` types stay, and
+`FindMany`, with its `OrderBy`, `Limit` and `Offset`, is the same under
+either value. A project whose Go code pages with `FindMany`, such as one
+whose code another compiler's output shaped, sets it with
+[`go.orm_upserts`](#goorm_upserts):
+
+```toml
+[go]
+orm_upserts = "off"
+orm_find_page = "off"
+```
+
+Code that calls `FindPage` fails to compile under `off`. Any other value
+fails the load.
 
 ### `go.enum_text_methods`
 

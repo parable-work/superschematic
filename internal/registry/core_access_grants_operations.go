@@ -41,6 +41,8 @@ func applyAccessGrantsOperations(args []any, set *ir.OperationSet) error {
 		return fmt.Errorf("@accessGrantsOperations contradicts @userAdministration on the same class: a class takes one of them")
 	case set.ErasureOperations != nil:
 		return fmt.Errorf("@accessGrantsOperations contradicts @erasureOperations on the same class: a class takes one of them")
+	case set.ModerationOperations != nil:
+		return fmt.Errorf("@accessGrantsOperations contradicts @moderationOperations on the same class: a class takes one of them")
 	}
 	if len(args) > 1 {
 		return fmt.Errorf("@accessGrantsOperations takes its options alone: @accessGrantsOperations({ permission: \"access.admin\" })")

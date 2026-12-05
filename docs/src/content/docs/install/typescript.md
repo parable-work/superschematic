@@ -53,7 +53,9 @@ make cli
 3. The HTTP runtime, `@superschematic/http-runtime`, is TypeScript: its
    build links the superscalar binding the first step staged.
 
-Then `superschematic init --superschematic <checkout>` writes a schemas
+Then `superschematic init --superschematic <checkout>` (or
+`superschematic init --template api-auth --language typescript --superschematic <checkout>`
+for a wired starter) writes a schemas
 root whose naming file points at the checkout, and `superschematic stack
 dev` runs the project: Postgres in Docker, each TypeScript server on Bun,
 and each site's build, or its dev server

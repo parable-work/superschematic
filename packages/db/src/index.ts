@@ -96,6 +96,8 @@ export type {
   Lease,
   LeaseOn,
   ManyToMany,
+  Moderation,
+  ModerationOn,
   Numbering,
   NumberingConfig,
   Aliased,
@@ -178,6 +180,8 @@ export type { ErasureApproval, ErasurePart, ErasureRetentionEntry, ErasureRootOp
 export { attachments, references } from "./rowrefs";
 export { channelIdentities, event, notifier } from "./notifications";
 export type { EventOptions, EventRaise, NotifierPart, Urgency } from "./notifications";
+export { moderation } from "./moderation";
+export type { ModerationPart } from "./moderation";
 export { AGENT_EXECUTION_MODES, agents } from "./agents";
 export type { AgentExecutionMode, AgentsPart, RemoteBodyAgentConfig } from "./agents";
 export { conversations, party, runRequests } from "./parties";

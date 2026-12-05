@@ -250,6 +250,8 @@ type {{ .TypeName }}Sort struct {
 	Then []{{ .TypeName }}Sort
 }
 
+{{- if not $.OmitFindPage }}
+
 // Parse{{ .TypeName }}Sort reads a sort as a page request writes it, "{{ .SortExample }}",
 // "-{{ .SortExample }}", or comma-separated terms: an error for empty segments,
 // duplicate fields, or any field {{ .TypeName }} cannot be sorted by.
@@ -276,13 +278,15 @@ func Parse{{ .TypeName }}Sort(text string) ({{ .TypeName }}Sort, error) {
 		first.Then = terms[1:]
 	}
 	return first, nil
-}
+}{{- end }}
 
 // {{ .TypeName }}PageKey is the position of a {{ .TypeName }} row in a FindPage order:
 // the row's {{ $pk.Name }}, as a cursor holds it.
 type {{ .TypeName }}PageKey struct {
 	{{ toGoName $pk.Name }} {{ $pk.GoType }} `json:"{{ $pk.Name }}"`
 }
+
+{{- if not $.OmitFindPage }}
 
 // arg is the key's {{ $pk.Name }} as the repository binds its column. A key without
 // one is ErrPageKey.
@@ -292,7 +296,7 @@ func (k *{{ .TypeName }}PageKey) arg() (any, error) {
 		return nil, fmt.Errorf("%w: the {{ .TypeName }} key holds no {{ $pk.Name }}", ErrPageKey)
 	}
 	return {{ $pk.KeyArg (printf "k.%s" (toGoName $pk.Name)) }}, nil
-}
+}{{- end }}
 
 // {{ .TypeName }}PageOptions are FindPage's options.
 type {{ .TypeName }}PageOptions struct {
@@ -439,6 +443,8 @@ func (r *{{ .Name }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 	return rows, total, nil
 }
 
+{{- if not $.OmitFindPage }}
+
 // FindPage reads a page of the rows filter finds, in opts.Sort's order,
 // ties broken by {{ $pk.Name }} in the same direction: up to opts.Limit rows after
 // opts.After, and Next when more follow, as a table's FindPage reads them.
@@ -580,7 +586,7 @@ func (r *{{ .Name }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 		page.Next = &{{ .TypeName }}PageKey{ {{- toGoName $pk.Name }}: page.Rows[limit-1].{{ toGoName $pk.Name -}} }
 	}
 	return page, nil
-}
+}{{- end }}
 
 // {{ lowerFirst .TypeName }}Where is the WHERE of conditions, or nothing without one.
 func {{ lowerFirst .TypeName }}Where(conditions []string) string {
@@ -641,6 +647,11 @@ func (r *{{ .Name }}) read(ctx context.Context, query string, args []interface{}
 
 {{- define "projectionCondition" }}
 {{- if eq .Op "in" }}
+{{- if .ValueIsElement }}
+		conditions = appendFilterIn(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Field }}.{{ .Member }})
+{{- else if .ValueIsText }}
+		conditions = appendFilterInText(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Field }}.{{ .Member }})
+{{- else }}
 		if len({{ .Field }}.{{ .Member }}) > 0 {
 			placeholders := make([]string, len({{ .Field }}.{{ .Member }}))
 			for i, {{ .Loop }} := range {{ .Field }}.{{ .Member }} {
@@ -650,34 +661,22 @@ func (r *{{ .Name }}) read(ctx context.Context, query string, args []interface{}
 			}
 			conditions = append(conditions, fmt.Sprintf({{ goRawString .SQL }}, strings.Join(placeholders, ", ")))
 		}
+{{- end }}
 {{- else if eq .Op "uuidArray" }}
 		if len({{ .Field }}.{{ .Member }}) > 0 {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf({{ goRawString .SQL }}, paramNum))
-			*args = append(*args, {{ .Value }})
+			conditions = appendFilterArg(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Value }})
 		}
 {{- else if eq .Op "between" }}
 		if {{ .Field }}.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf({{ goRawString .SQL }}, paramNum))
-			*args = append(*args, {{ .Field }}.Between.{{ .Min }})
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf({{ goRawString .SQL2 }}, paramNum))
-			*args = append(*args, {{ .Field }}.Between.{{ .Max }})
+			conditions = appendFilterBetween(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ goRawString .SQL2 }}, {{ .Field }}.Between.{{ .Min }}, {{ .Field }}.Between.{{ .Max }})
 		}
 {{- else if eq .Op "isNull" }}
-		if {{ .Field }}.IsNull != nil {
-			if *{{ .Field }}.IsNull {
-				conditions = append(conditions, {{ goRawString .SQL }})
-			} else {
-				conditions = append(conditions, {{ goRawString .SQL2 }})
-			}
-		}
+		conditions = appendFilterNull(conditions, {{ .Field }}.IsNull, {{ goRawString .SQL }}, {{ goRawString .SQL2 }})
+{{- else if .ValueIsDeref }}
+		conditions = appendFilterValue(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Field }}.{{ .Member }})
 {{- else }}
 		if {{ .Field }}.{{ .Member }} != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf({{ goRawString .SQL }}, paramNum))
-			*args = append(*args, {{ .Value }})
+			conditions = appendFilterArg(conditions, args, &paramNum, {{ goRawString .SQL }}, {{ .Value }})
 		}
 {{- end }}
 {{- end }}

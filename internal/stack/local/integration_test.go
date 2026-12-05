@@ -287,7 +287,10 @@ func TestLocalStackRuns(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkToken(t, string(token), fmt.Sprint(outputs["ledger-worker.calls.ledger-api.key"]["publicJwk"]), "ledger-worker", "ledger-api")
+	// The worker signs with the younger of its edge's two key slots, a's,
+	// which rotates a period after it was made, b's first half a period
+	// (section 9.2).
+	checkToken(t, string(token), fmt.Sprint(outputs["ledger-worker.calls.ledger-api.key.a"]["publicJwk"]), "ledger-worker", "ledger-api")
 
 	// The provisioner created ledger-api's bucket on the emulator, which
 	// takes an object.

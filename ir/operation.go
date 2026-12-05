@@ -94,6 +94,12 @@ type OperationSet struct {
 	// [ErasureOperationsConfig].
 	ErasureOperations *ErasureOperationsConfig `json:"erasureOperations,omitempty" yaml:"erasureOperations,omitempty"`
 
+	// ModerationOperations is @moderationOperations(Table, { ... }) on a
+	// class with no methods (#931): the loader fills Operations with the
+	// moderation report, queue, and act routes. Nil for every other set.
+	// See [ModerationOperationsConfig].
+	ModerationOperations *ModerationOperationsConfig `json:"moderationOperations,omitempty" yaml:"moderationOperations,omitempty"`
+
 	// Auth, Permissions and Public are a @behaviorOperations set's and a
 	// @graphOperations set's user clause, @auth, @requirePermission and
 	// @publicRoute on its class
