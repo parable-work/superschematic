@@ -68,19 +68,15 @@ var passageSortColumns = map[PassageSortField]struct {
 	PassageSortByTopic: {`passage.topic`, `page_key.topic`, true},
 }
 
-// buildPassageOrderByClause builds an ORDER BY clause for Passage.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildPassageOrderByClause(orderBy []PassageOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolvePassageOrderBy resolves a single PassageOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolvePassageOrderBy(order PassageOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -88,14 +84,36 @@ func buildPassageOrderByClause(orderBy []PassageOrderBy, quotedTable string) str
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	return "", false
+}
 
+// buildPassageOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for Passage (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildPassageOrderByPlan(orderBy []PassageOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolvePassageOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildPassageOrderByClause builds an ORDER BY clause for Passage.
+func buildPassageOrderByClause(orderBy []PassageOrderBy, quotedTable string) string {
+	_, clause := buildPassageOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func passageUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -430,20 +448,19 @@ func (r *PassageRepository) FindOne(ctx context.Context, filter *PassageFilter, 
 	// Build WHERE clause
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
+
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildPassageOrderByPlan(opts.OrderBy, `passage`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"passage"."id", "passage"."title", "passage"."topic", "passage"."embedding", "passage"."title_embedding", "passage"."rates", "passage"."deleted_at"`
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
-			whereClause = " WHERE deleted_at IS NULL"
-		} else {
-			whereClause += " AND deleted_at IS NULL"
-		}
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `passage.deleted_at IS NULL`, orderJoins != "")
 	}
 
-	// Build ORDER BY clause
-	orderByClause := buildPassageOrderByClause(opts.OrderBy, `passage`)
-
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM passage%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM passage%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -578,23 +595,19 @@ func (r *PassageRepository) FindMany(ctx context.Context, filter *PassageFilter,
 	// Build WHERE clause
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
+
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildPassageOrderByPlan(opts.OrderBy, `passage`)
 	// Apply soft-delete filter unless IncludeDeleted is set
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
-			whereClause = " WHERE deleted_at IS NULL"
-		} else {
-			whereClause += " AND deleted_at IS NULL"
-		}
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `passage.deleted_at IS NULL`, orderJoins != "")
 	}
-
-	// Build ORDER BY clause
-	orderByClause := buildPassageOrderByClause(opts.OrderBy, `passage`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM passage%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM passage%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -637,16 +650,53 @@ func (r *PassageRepository) findRelated(ctx context.Context, filter *PassageFilt
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildPassageOrderByPlan(opts.OrderBy, `passage`)
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
-			whereClause = " WHERE deleted_at IS NULL"
-		} else {
-			whereClause += " AND deleted_at IS NULL"
-		}
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `passage.deleted_at IS NULL`, orderJoins != "")
 	}
-	orderByClause := buildPassageOrderByClause(opts.OrderBy, `passage`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM passage%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM passage%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields, nil)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *PassageRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *PassageFilter, opts *PassageFindOptions) ([]*types.Passage, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for Passage must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.Passage{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := passageFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, PassageAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "passage")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildPassageOrderByPlan(opts.OrderBy, `passage`)
+	if !opts.IncludeDeleted {
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `passage.deleted_at IS NULL`, orderJoins != "")
+	}
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `passage.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM passage%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields, nil)
 }
 
@@ -1490,7 +1540,7 @@ func (r *PassageRepository) UpsertMany(ctx context.Context, inputs []*types.Pass
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Passage]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (PassageFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Passage], error) {

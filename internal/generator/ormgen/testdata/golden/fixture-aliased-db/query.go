@@ -456,7 +456,9 @@ const (
 	CompanyOrderByVersion CompanyOrderByField = "_version"
 )
 
-// CompanyOrderBy specifies ordering for Company queries
+// CompanyOrderBy specifies ordering for Company queries.
+// Set Field to order by a column of Company, or set a to-one relation
+// field to order through that relation (#664).
 type CompanyOrderBy struct {
 	Field CompanyOrderByField
 	Desc  bool
@@ -607,6 +609,8 @@ type ContactFields struct {
 	Company bool
 	// CompanyNested selects fields for the related Company
 	CompanyNested CompanyFields
+	// CompanyIncludeDeleted includes soft-deleted Company rows when hydrating company (#664)
+	CompanyIncludeDeleted bool
 }
 
 // ToStringSlice converts ContactFields to []string for internal use.
@@ -669,10 +673,13 @@ const (
 	ContactOrderByEmail ContactOrderByField = "email"
 )
 
-// ContactOrderBy specifies ordering for Contact queries
+// ContactOrderBy specifies ordering for Contact queries.
+// Set Field to order by a column of Contact, or set a to-one relation
+// field to order through that relation (#664).
 type ContactOrderBy struct {
-	Field ContactOrderByField
-	Desc  bool
+	Field   ContactOrderByField
+	Desc    bool
+	Company *CompanyOrderBy
 }
 
 // ContactGetOptions contains options for Contact GetOne operations
@@ -876,7 +883,9 @@ const (
 	TagOrderByVersion TagOrderByField = "_version"
 )
 
-// TagOrderBy specifies ordering for Tag queries
+// TagOrderBy specifies ordering for Tag queries.
+// Set Field to order by a column of Tag, or set a to-one relation
+// field to order through that relation (#664).
 type TagOrderBy struct {
 	Field TagOrderByField
 	Desc  bool

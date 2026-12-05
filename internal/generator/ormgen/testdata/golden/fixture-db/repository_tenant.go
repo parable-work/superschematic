@@ -145,19 +145,15 @@ var tenantSortColumns = map[TenantSortField]struct {
 	TenantSortBySeatCount: {`tenant.seat_count`, `page_key.seat_count`, false},
 }
 
-// buildTenantOrderByClause builds an ORDER BY clause for Tenant.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildTenantOrderByClause(orderBy []TenantOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveTenantOrderBy resolves a single TenantOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveTenantOrderBy(order TenantOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -165,14 +161,36 @@ func buildTenantOrderByClause(orderBy []TenantOrderBy, quotedTable string) strin
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	return "", false
+}
 
+// buildTenantOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for Tenant (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildTenantOrderByPlan(orderBy []TenantOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveTenantOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildTenantOrderByClause builds an ORDER BY clause for Tenant.
+func buildTenantOrderByClause(orderBy []TenantOrderBy, quotedTable string) string {
+	_, clause := buildTenantOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func tenantUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -761,11 +779,14 @@ func (r *TenantRepository) FindOne(ctx context.Context, filter *TenantFilter, op
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildTenantOrderByClause(opts.OrderBy, `tenant`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildTenantOrderByPlan(opts.OrderBy, `tenant`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"tenant"."created_at", "tenant"."updated_at", "tenant"."id", "tenant"."name", "tenant"."slug", "tenant"."email", "tenant"."status", "tenant"."is_active", "tenant"."seat_count", "tenant"."metadata", "tenant"."_version"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM tenant%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM tenant%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -912,14 +933,14 @@ func (r *TenantRepository) FindMany(ctx context.Context, filter *TenantFilter, o
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildTenantOrderByClause(opts.OrderBy, `tenant`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildTenantOrderByPlan(opts.OrderBy, `tenant`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM tenant%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM tenant%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -962,9 +983,47 @@ func (r *TenantRepository) findRelated(ctx context.Context, filter *TenantFilter
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildTenantOrderByClause(opts.OrderBy, `tenant`)
+	orderJoins, orderByClause := buildTenantOrderByPlan(opts.OrderBy, `tenant`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM tenant%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM tenant%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *TenantRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *TenantFilter, opts *TenantFindOptions) ([]*types.Tenant, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for Tenant must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.Tenant{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := tenantFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, TenantAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "tenant")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildTenantOrderByPlan(opts.OrderBy, `tenant`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `tenant.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM tenant%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -1157,14 +1216,29 @@ func (r *TenantRepository) hydrateHasMany(ctx context.Context, results []*types.
 				return fmt.Errorf("no database connection available for users hydration")
 			}
 
+			if fields.UsersLimit < 0 {
+				return fmt.Errorf("orm: include limit for Tenant.users must be non-negative, not %d", fields.UsersLimit)
+			}
 			// The other recursion point: these children hydrate their own relations.
 			// This block only runs on an explicit nested selection, so the cycle half
 			// of the guard does not apply and only the depth cap can refuse it.
 			if hydrationCtx, allowed := enterRelationHydration(ctx, "Tenant", "users", "TenantUser", false); allowed {
-				children, err := repo.findRelated(hydrationCtx, &TenantUserFilter{TenantID: &UUIDFilter{In: parentIDs}}, &TenantUserFindOptions{
-					Fields: childFields,
-					Limit:  1000000,
-				})
+				childFilter := &TenantUserFilter{TenantID: &UUIDFilter{In: parentIDs}}
+				childOpts := &TenantUserFindOptions{
+					Fields:         childFields,
+					OrderBy:        fields.UsersOrderBy,
+					IncludeDeleted: fields.UsersIncludeDeleted,
+					Limit:          1000000,
+				}
+				var (
+					children []*types.TenantUser
+					err      error
+				)
+				if fields.UsersLimit > 0 {
+					children, err = repo.findRelatedPerParent(hydrationCtx, `tenant_user.tenant_id`, fields.UsersLimit, childFilter, childOpts)
+				} else {
+					children, err = repo.findRelated(hydrationCtx, childFilter, childOpts)
+				}
 				if err != nil {
 					return fmt.Errorf("failed to fetch users: %w", err)
 				}
@@ -1917,7 +1991,7 @@ func (r *TenantRepository) UpsertMany(ctx context.Context, inputs []*types.Tenan
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Tenant]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (TenantFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Tenant], error) {

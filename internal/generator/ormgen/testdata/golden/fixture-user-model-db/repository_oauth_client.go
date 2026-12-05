@@ -80,19 +80,15 @@ var oAuthClientSortColumns = map[OAuthClientSortField]struct {
 	OAuthClientSortByLastUsedAt:  {`oauth_client.last_used_at`, `page_key.last_used_at`, true},
 }
 
-// buildOAuthClientOrderByClause builds an ORDER BY clause for OAuthClient.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildOAuthClientOrderByClause(orderBy []OAuthClientOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveOAuthClientOrderBy resolves a single OAuthClientOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveOAuthClientOrderBy(order OAuthClientOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -100,14 +96,36 @@ func buildOAuthClientOrderByClause(orderBy []OAuthClientOrderBy, quotedTable str
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	return "", false
+}
 
+// buildOAuthClientOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for OAuthClient (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildOAuthClientOrderByPlan(orderBy []OAuthClientOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveOAuthClientOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildOAuthClientOrderByClause builds an ORDER BY clause for OAuthClient.
+func buildOAuthClientOrderByClause(orderBy []OAuthClientOrderBy, quotedTable string) string {
+	_, clause := buildOAuthClientOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func oAuthClientUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -520,11 +538,14 @@ func (r *OAuthClientRepository) FindOne(ctx context.Context, filter *OAuthClient
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildOAuthClientOrderByClause(opts.OrderBy, `oauth_client`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildOAuthClientOrderByPlan(opts.OrderBy, `oauth_client`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"oauth_client"."id", "oauth_client"."client_id", "oauth_client"."kind", "oauth_client"."name", "oauth_client"."uri", "oauth_client"."redirect_uris", "oauth_client"."created_at", "oauth_client"."refreshed_at", "oauth_client"."fresh_until", "oauth_client"."last_used_at"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM oauth_client%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM oauth_client%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -703,14 +724,14 @@ func (r *OAuthClientRepository) FindMany(ctx context.Context, filter *OAuthClien
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildOAuthClientOrderByClause(opts.OrderBy, `oauth_client`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildOAuthClientOrderByPlan(opts.OrderBy, `oauth_client`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM oauth_client%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM oauth_client%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -753,9 +774,47 @@ func (r *OAuthClientRepository) findRelated(ctx context.Context, filter *OAuthCl
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildOAuthClientOrderByClause(opts.OrderBy, `oauth_client`)
+	orderJoins, orderByClause := buildOAuthClientOrderByPlan(opts.OrderBy, `oauth_client`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM oauth_client%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM oauth_client%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *OAuthClientRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *OAuthClientFilter, opts *OAuthClientFindOptions) ([]*types.OAuthClient, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for OAuthClient must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.OAuthClient{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := oAuthClientFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, OAuthClientAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "oauth_client")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildOAuthClientOrderByPlan(opts.OrderBy, `oauth_client`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `oauth_client.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM oauth_client%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -1712,7 +1771,7 @@ func (r *OAuthClientRepository) UpsertMany(ctx context.Context, inputs []*types.
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.OAuthClient]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (OAuthClientFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.OAuthClient], error) {

@@ -748,19 +748,15 @@ var accountSortColumns = map[AccountSortField]struct {
 	AccountSortByStatusEnteredAt: {`account.status_entered_at`, `page_key.status_entered_at`, true},
 }
 
-// buildAccountOrderByClause builds an ORDER BY clause for Account.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildAccountOrderByClause(orderBy []AccountOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveAccountOrderBy resolves a single AccountOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveAccountOrderBy(order AccountOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -768,14 +764,44 @@ func buildAccountOrderByClause(orderBy []AccountOrderBy, quotedTable string) str
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.Workspace != nil {
+		nextPath := "workspace"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `workspace_id`, `workspace`, `id`, ``)
+		return resolveWorkspaceOrderBy(*order.Workspace, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildAccountOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for Account (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildAccountOrderByPlan(orderBy []AccountOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveAccountOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildAccountOrderByClause builds an ORDER BY clause for Account.
+func buildAccountOrderByClause(orderBy []AccountOrderBy, quotedTable string) string {
+	_, clause := buildAccountOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func accountUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -1033,8 +1059,9 @@ func (r *AccountRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 			}
 
 			relMap, err := r.batchWorkspaceByIDs(ctx, []types.IdentityUUID{*tempRelWorkspace}, &WorkspaceFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.WorkspaceIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch workspace: %w", err)
@@ -1210,11 +1237,14 @@ func (r *AccountRepository) FindOne(ctx context.Context, filter *AccountFilter, 
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildAccountOrderByClause(opts.OrderBy, `account`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildAccountOrderByPlan(opts.OrderBy, `account`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"account"."id", "account"."name", "account"."workspace_id", "account"."status", "account"."status_entered_at", "account"."_version"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM account%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM account%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -1327,8 +1357,9 @@ func (r *AccountRepository) FindOne(ctx context.Context, filter *AccountFilter, 
 			}
 
 			relMap, err := r.batchWorkspaceByIDs(ctx, []types.IdentityUUID{*tempRelWorkspace}, &WorkspaceFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.WorkspaceIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch workspace: %w", err)
@@ -1373,14 +1404,14 @@ func (r *AccountRepository) FindMany(ctx context.Context, filter *AccountFilter,
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildAccountOrderByClause(opts.OrderBy, `account`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildAccountOrderByPlan(opts.OrderBy, `account`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM account%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM account%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -1423,9 +1454,47 @@ func (r *AccountRepository) findRelated(ctx context.Context, filter *AccountFilt
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildAccountOrderByClause(opts.OrderBy, `account`)
+	orderJoins, orderByClause := buildAccountOrderByPlan(opts.OrderBy, `account`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM account%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM account%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *AccountRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *AccountFilter, opts *AccountFindOptions) ([]*types.Account, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for Account must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.Account{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := accountFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, AccountAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "account")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildAccountOrderByPlan(opts.OrderBy, `account`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `account.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM account%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -1561,8 +1630,9 @@ func (r *AccountRepository) findRows(ctx context.Context, method, query string, 
 		}
 
 		workspaceMap, err := r.batchWorkspaceByIDs(ctx, workspaceIDs, &WorkspaceFindOptions{
-			Fields: childFields,
-			Limit:  len(workspaceIDs),
+			Fields:         childFields,
+			Limit:          len(workspaceIDs),
+			IncludeDeleted: fields.WorkspaceIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch workspace: %w", err)

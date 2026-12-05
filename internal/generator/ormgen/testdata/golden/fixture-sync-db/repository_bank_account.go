@@ -57,19 +57,15 @@ var bankAccountSortColumns = map[BankAccountSortField]struct {
 	BankAccountSortByName: {`bank_account."name"`, `page_key."name"`, false},
 }
 
-// buildBankAccountOrderByClause builds an ORDER BY clause for BankAccount.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildBankAccountOrderByClause(orderBy []BankAccountOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveBankAccountOrderBy resolves a single BankAccountOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveBankAccountOrderBy(order BankAccountOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -77,14 +73,36 @@ func buildBankAccountOrderByClause(orderBy []BankAccountOrderBy, quotedTable str
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	return "", false
+}
 
+// buildBankAccountOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for BankAccount (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildBankAccountOrderByPlan(orderBy []BankAccountOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveBankAccountOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildBankAccountOrderByClause builds an ORDER BY clause for BankAccount.
+func buildBankAccountOrderByClause(orderBy []BankAccountOrderBy, quotedTable string) string {
+	_, clause := buildBankAccountOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func bankAccountUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -340,11 +358,14 @@ func (r *BankAccountRepository) FindOne(ctx context.Context, filter *BankAccount
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildBankAccountOrderByClause(opts.OrderBy, `bank_account`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildBankAccountOrderByPlan(opts.OrderBy, `bank_account`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"bank_account"."id", "bank_account"."code", "bank_account"."name"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM bank_account%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM bank_account%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -444,14 +465,14 @@ func (r *BankAccountRepository) FindMany(ctx context.Context, filter *BankAccoun
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildBankAccountOrderByClause(opts.OrderBy, `bank_account`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildBankAccountOrderByPlan(opts.OrderBy, `bank_account`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM bank_account%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM bank_account%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -494,9 +515,47 @@ func (r *BankAccountRepository) findRelated(ctx context.Context, filter *BankAcc
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildBankAccountOrderByClause(opts.OrderBy, `bank_account`)
+	orderJoins, orderByClause := buildBankAccountOrderByPlan(opts.OrderBy, `bank_account`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM bank_account%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM bank_account%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *BankAccountRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *BankAccountFilter, opts *BankAccountFindOptions) ([]*types.BankAccount, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for BankAccount must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.BankAccount{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := bankAccountFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, BankAccountAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "bank_account")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildBankAccountOrderByPlan(opts.OrderBy, `bank_account`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `bank_account.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM bank_account%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -1142,7 +1201,7 @@ func (r *BankAccountRepository) UpsertMany(ctx context.Context, inputs []*types.
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.BankAccount]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (BankAccountFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.BankAccount], error) {

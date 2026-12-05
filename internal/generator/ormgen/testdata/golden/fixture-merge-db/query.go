@@ -451,7 +451,9 @@ const (
 	AddressOrderByLine AddressOrderByField = "line"
 )
 
-// AddressOrderBy specifies ordering for Address queries
+// AddressOrderBy specifies ordering for Address queries.
+// Set Field to order by a column of Address, or set a to-one relation
+// field to order through that relation (#664).
 type AddressOrderBy struct {
 	Field AddressOrderByField
 	Desc  bool
@@ -599,6 +601,12 @@ type BoardFields struct {
 	Title bool
 	// LabelsNested selects fields for related Label records
 	LabelsNested *LabelFields
+	// LabelsIncludeDeleted includes soft-deleted Label rows when hydrating labels (#664)
+	LabelsIncludeDeleted bool
+	// LabelsOrderBy orders the hydrated Label rows per parent (#664)
+	LabelsOrderBy []LabelOrderBy
+	// LabelsLimit caps the hydrated Label rows per parent when > 0 (#664)
+	LabelsLimit int
 }
 
 // ToStringSlice converts BoardFields to []string for internal use.
@@ -656,7 +664,9 @@ const (
 	BoardOrderByTitle BoardOrderByField = "title"
 )
 
-// BoardOrderBy specifies ordering for Board queries
+// BoardOrderBy specifies ordering for Board queries.
+// Set Field to order by a column of Board, or set a to-one relation
+// field to order through that relation (#664).
 type BoardOrderBy struct {
 	Field BoardOrderByField
 	Desc  bool
@@ -807,6 +817,12 @@ type CustomerFields struct {
 	Version         bool
 	// AddressesNested selects fields for related Address records
 	AddressesNested *AddressFields
+	// AddressesIncludeDeleted includes soft-deleted Address rows when hydrating addresses (#664)
+	AddressesIncludeDeleted bool
+	// AddressesOrderBy orders the hydrated Address rows per parent (#664)
+	AddressesOrderBy []AddressOrderBy
+	// AddressesLimit caps the hydrated Address rows per parent when > 0 (#664)
+	AddressesLimit int
 }
 
 // ToStringSlice converts CustomerFields to []string for internal use.
@@ -883,7 +899,9 @@ const (
 	CustomerOrderByVersion         CustomerOrderByField = "_version"
 )
 
-// CustomerOrderBy specifies ordering for Customer queries
+// CustomerOrderBy specifies ordering for Customer queries.
+// Set Field to order by a column of Customer, or set a to-one relation
+// field to order through that relation (#664).
 type CustomerOrderBy struct {
 	Field CustomerOrderByField
 	Desc  bool
@@ -1035,6 +1053,8 @@ type CustomerProfileFields struct {
 	Customer bool
 	// CustomerNested selects fields for the related Customer
 	CustomerNested CustomerFields
+	// CustomerIncludeDeleted includes soft-deleted Customer rows when hydrating customer (#664)
+	CustomerIncludeDeleted bool
 }
 
 // ToStringSlice converts CustomerProfileFields to []string for internal use.
@@ -1096,10 +1116,13 @@ const (
 	CustomerProfileOrderByBio CustomerProfileOrderByField = "bio"
 )
 
-// CustomerProfileOrderBy specifies ordering for CustomerProfile queries
+// CustomerProfileOrderBy specifies ordering for CustomerProfile queries.
+// Set Field to order by a column of CustomerProfile, or set a to-one relation
+// field to order through that relation (#664).
 type CustomerProfileOrderBy struct {
-	Field CustomerProfileOrderByField
-	Desc  bool
+	Field    CustomerProfileOrderByField
+	Desc     bool
+	Customer *CustomerOrderBy
 }
 
 // CustomerProfileGetOptions contains options for CustomerProfile GetOne operations
@@ -1297,7 +1320,9 @@ const (
 	DocumentOrderByTitle DocumentOrderByField = "title"
 )
 
-// DocumentOrderBy specifies ordering for Document queries
+// DocumentOrderBy specifies ordering for Document queries.
+// Set Field to order by a column of Document, or set a to-one relation
+// field to order through that relation (#664).
 type DocumentOrderBy struct {
 	Field DocumentOrderByField
 	Desc  bool
@@ -1446,10 +1471,14 @@ type DocumentLabelFields struct {
 	Document bool
 	// DocumentNested selects fields for the related Document
 	DocumentNested DocumentFields
+	// DocumentIncludeDeleted includes soft-deleted Document rows when hydrating document (#664)
+	DocumentIncludeDeleted bool
 	// Label selects the label_id foreign key field
 	Label bool
 	// LabelNested selects fields for the related Label
 	LabelNested LabelFields
+	// LabelIncludeDeleted includes soft-deleted Label rows when hydrating label (#664)
+	LabelIncludeDeleted bool
 }
 
 // ToStringSlice converts DocumentLabelFields to []string for internal use.
@@ -1512,10 +1541,14 @@ const (
 	DocumentLabelOrderById DocumentLabelOrderByField = "id"
 )
 
-// DocumentLabelOrderBy specifies ordering for DocumentLabel queries
+// DocumentLabelOrderBy specifies ordering for DocumentLabel queries.
+// Set Field to order by a column of DocumentLabel, or set a to-one relation
+// field to order through that relation (#664).
 type DocumentLabelOrderBy struct {
-	Field DocumentLabelOrderByField
-	Desc  bool
+	Field    DocumentLabelOrderByField
+	Desc     bool
+	Document *DocumentOrderBy
+	Label    *LabelOrderBy
 }
 
 // DocumentLabelGetOptions contains options for DocumentLabel GetOne operations
@@ -1664,6 +1697,8 @@ type LabelFields struct {
 	Parent bool
 	// ParentNested selects fields for the related Label
 	ParentNested *LabelFields
+	// ParentIncludeDeleted includes soft-deleted Label rows when hydrating parent (#664)
+	ParentIncludeDeleted bool
 }
 
 // ToStringSlice converts LabelFields to []string for internal use.
@@ -1736,10 +1771,13 @@ const (
 	LabelOrderByDeletedBy LabelOrderByField = "deleted_by"
 )
 
-// LabelOrderBy specifies ordering for Label queries
+// LabelOrderBy specifies ordering for Label queries.
+// Set Field to order by a column of Label, or set a to-one relation
+// field to order through that relation (#664).
 type LabelOrderBy struct {
-	Field LabelOrderByField
-	Desc  bool
+	Field  LabelOrderByField
+	Desc   bool
+	Parent *LabelOrderBy
 }
 
 // LabelGetOptions contains options for Label GetOne operations
@@ -1886,6 +1924,8 @@ type LabelCodeFields struct {
 	Label bool
 	// LabelNested selects fields for the related Label
 	LabelNested LabelFields
+	// LabelIncludeDeleted includes soft-deleted Label rows when hydrating label (#664)
+	LabelIncludeDeleted bool
 }
 
 // ToStringSlice converts LabelCodeFields to []string for internal use.
@@ -1947,10 +1987,13 @@ const (
 	LabelCodeOrderByCode LabelCodeOrderByField = "code"
 )
 
-// LabelCodeOrderBy specifies ordering for LabelCode queries
+// LabelCodeOrderBy specifies ordering for LabelCode queries.
+// Set Field to order by a column of LabelCode, or set a to-one relation
+// field to order through that relation (#664).
 type LabelCodeOrderBy struct {
 	Field LabelCodeOrderByField
 	Desc  bool
+	Label *LabelOrderBy
 }
 
 // LabelCodeGetOptions contains options for LabelCode GetOne operations
@@ -2101,6 +2144,8 @@ type LabelNoteFields struct {
 	Label bool
 	// LabelNested selects fields for the related Label
 	LabelNested LabelFields
+	// LabelIncludeDeleted includes soft-deleted Label rows when hydrating label (#664)
+	LabelIncludeDeleted bool
 }
 
 // ToStringSlice converts LabelNoteFields to []string for internal use.
@@ -2178,10 +2223,13 @@ const (
 	LabelNoteOrderByUpdatedBy LabelNoteOrderByField = "updated_by"
 )
 
-// LabelNoteOrderBy specifies ordering for LabelNote queries
+// LabelNoteOrderBy specifies ordering for LabelNote queries.
+// Set Field to order by a column of LabelNote, or set a to-one relation
+// field to order through that relation (#664).
 type LabelNoteOrderBy struct {
 	Field LabelNoteOrderByField
 	Desc  bool
+	Label *LabelOrderBy
 }
 
 // LabelNoteGetOptions contains options for LabelNote GetOne operations
@@ -2329,10 +2377,14 @@ type LabelPairFields struct {
 	First bool
 	// FirstNested selects fields for the related Label
 	FirstNested LabelFields
+	// FirstIncludeDeleted includes soft-deleted Label rows when hydrating first (#664)
+	FirstIncludeDeleted bool
 	// Second selects the second_id foreign key field
 	Second bool
 	// SecondNested selects fields for the related Label
 	SecondNested LabelFields
+	// SecondIncludeDeleted includes soft-deleted Label rows when hydrating second (#664)
+	SecondIncludeDeleted bool
 }
 
 // ToStringSlice converts LabelPairFields to []string for internal use.
@@ -2395,10 +2447,14 @@ const (
 	LabelPairOrderById LabelPairOrderByField = "id"
 )
 
-// LabelPairOrderBy specifies ordering for LabelPair queries
+// LabelPairOrderBy specifies ordering for LabelPair queries.
+// Set Field to order by a column of LabelPair, or set a to-one relation
+// field to order through that relation (#664).
 type LabelPairOrderBy struct {
-	Field LabelPairOrderByField
-	Desc  bool
+	Field  LabelPairOrderByField
+	Desc   bool
+	First  *LabelOrderBy
+	Second *LabelOrderBy
 }
 
 // LabelPairGetOptions contains options for LabelPair GetOne operations
@@ -2546,6 +2602,8 @@ type LabelSlotFields struct {
 	Label bool
 	// LabelNested selects fields for the related Label
 	LabelNested LabelFields
+	// LabelIncludeDeleted includes soft-deleted Label rows when hydrating label (#664)
+	LabelIncludeDeleted bool
 }
 
 // ToStringSlice converts LabelSlotFields to []string for internal use.
@@ -2613,10 +2671,13 @@ const (
 	LabelSlotOrderByOpen LabelSlotOrderByField = "open"
 )
 
-// LabelSlotOrderBy specifies ordering for LabelSlot queries
+// LabelSlotOrderBy specifies ordering for LabelSlot queries.
+// Set Field to order by a column of LabelSlot, or set a to-one relation
+// field to order through that relation (#664).
 type LabelSlotOrderBy struct {
 	Field LabelSlotOrderByField
 	Desc  bool
+	Label *LabelOrderBy
 }
 
 // LabelSlotGetOptions contains options for LabelSlot GetOne operations
@@ -2764,6 +2825,8 @@ type PurchaseFields struct {
 	Customer bool
 	// CustomerNested selects fields for the related Customer
 	CustomerNested CustomerFields
+	// CustomerIncludeDeleted includes soft-deleted Customer rows when hydrating customer (#664)
+	CustomerIncludeDeleted bool
 }
 
 // ToStringSlice converts PurchaseFields to []string for internal use.
@@ -2825,10 +2888,13 @@ const (
 	PurchaseOrderByTotal PurchaseOrderByField = "total"
 )
 
-// PurchaseOrderBy specifies ordering for Purchase queries
+// PurchaseOrderBy specifies ordering for Purchase queries.
+// Set Field to order by a column of Purchase, or set a to-one relation
+// field to order through that relation (#664).
 type PurchaseOrderBy struct {
-	Field PurchaseOrderByField
-	Desc  bool
+	Field    PurchaseOrderByField
+	Desc     bool
+	Customer *CustomerOrderBy
 }
 
 // PurchaseGetOptions contains options for Purchase GetOne operations
@@ -2977,6 +3043,8 @@ type SubscriptionFields struct {
 	Label bool
 	// LabelNested selects fields for the related Label
 	LabelNested LabelFields
+	// LabelIncludeDeleted includes soft-deleted Label rows when hydrating label (#664)
+	LabelIncludeDeleted bool
 }
 
 // ToStringSlice converts SubscriptionFields to []string for internal use.
@@ -3048,10 +3116,13 @@ const (
 	SubscriptionOrderByDeletedBy  SubscriptionOrderByField = "deleted_by"
 )
 
-// SubscriptionOrderBy specifies ordering for Subscription queries
+// SubscriptionOrderBy specifies ordering for Subscription queries.
+// Set Field to order by a column of Subscription, or set a to-one relation
+// field to order through that relation (#664).
 type SubscriptionOrderBy struct {
 	Field SubscriptionOrderByField
 	Desc  bool
+	Label *LabelOrderBy
 }
 
 // SubscriptionGetOptions contains options for Subscription GetOne operations

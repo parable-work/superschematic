@@ -2208,17 +2208,7 @@ func (r *{{ .Name }}) FindOne(ctx context.Context, filter *{{ .TypeName }}Filter
 	{{- if .ReadsLive }}
 	// Apply soft-delete filter unless IncludeDeleted is set
 	if !opts.IncludeDeleted {
-		if orderJoins != "" {
-			if whereClause == "" {
-				whereClause = " WHERE " + {{ goRawString .SQL.LiveCondition }}
-			} else {
-				whereClause += " AND " + {{ goRawString .SQL.LiveCondition }}
-			}
-		} else if whereClause == "" {
-			whereClause = {{ printf "%q" .SQL.LiveWhere }}
-		} else {
-			whereClause += {{ printf "%q" .SQL.Live }}
-		}
+		whereClause = appendLiveWhere(whereClause, {{ printf "%q" .SQL.LiveWhere }}, {{ printf "%q" .SQL.Live }}, {{ goRawString .SQL.LiveCondition }}, orderJoins != "")
 	}
 	{{- end }}
 
@@ -2467,17 +2457,7 @@ func (r *{{ .Name }}) FindMany(ctx context.Context, filter *{{ .TypeName }}Filte
 	{{- if .ReadsLive }}
 	// Apply soft-delete filter unless IncludeDeleted is set
 	if !opts.IncludeDeleted {
-		if orderJoins != "" {
-			if whereClause == "" {
-				whereClause = " WHERE " + {{ goRawString .SQL.LiveCondition }}
-			} else {
-				whereClause += " AND " + {{ goRawString .SQL.LiveCondition }}
-			}
-		} else if whereClause == "" {
-			whereClause = {{ printf "%q" .SQL.LiveWhere }}
-		} else {
-			whereClause += {{ printf "%q" .SQL.Live }}
-		}
+		whereClause = appendLiveWhere(whereClause, {{ printf "%q" .SQL.LiveWhere }}, {{ printf "%q" .SQL.Live }}, {{ goRawString .SQL.LiveCondition }}, orderJoins != "")
 	}
 	{{- end }}
 	{{- if .FindWithTotal }}
@@ -2603,17 +2583,7 @@ func (r *{{ .Name }}) findRelated(ctx context.Context, filter *{{ .TypeName }}Fi
 	orderJoins, orderByClause := build{{ .TypeName }}OrderByPlan(opts.OrderBy, `{{ .QuotedTableName }}`)
 	{{- if .ReadsLive }}
 	if !opts.IncludeDeleted {
-		if orderJoins != "" {
-			if whereClause == "" {
-				whereClause = " WHERE " + {{ goRawString .SQL.LiveCondition }}
-			} else {
-				whereClause += " AND " + {{ goRawString .SQL.LiveCondition }}
-			}
-		} else if whereClause == "" {
-			whereClause = {{ printf "%q" .SQL.LiveWhere }}
-		} else {
-			whereClause += {{ printf "%q" .SQL.Live }}
-		}
+		whereClause = appendLiveWhere(whereClause, {{ printf "%q" .SQL.LiveWhere }}, {{ printf "%q" .SQL.Live }}, {{ goRawString .SQL.LiveCondition }}, orderJoins != "")
 	}
 	{{- end }}
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
@@ -2670,17 +2640,7 @@ func (r *{{ .Name }}) findRelatedPerParent(ctx context.Context, partitionBy stri
 	orderJoins, orderByClause := build{{ .TypeName }}OrderByPlan(opts.OrderBy, `{{ .QuotedTableName }}`)
 	{{- if .ReadsLive }}
 	if !opts.IncludeDeleted {
-		if orderJoins != "" {
-			if whereClause == "" {
-				whereClause = " WHERE " + {{ goRawString .SQL.LiveCondition }}
-			} else {
-				whereClause += " AND " + {{ goRawString .SQL.LiveCondition }}
-			}
-		} else if whereClause == "" {
-			whereClause = {{ printf "%q" .SQL.LiveWhere }}
-		} else {
-			whereClause += {{ printf "%q" .SQL.Live }}
-		}
+		whereClause = appendLiveWhere(whereClause, {{ printf "%q" .SQL.LiveWhere }}, {{ printf "%q" .SQL.Live }}, {{ goRawString .SQL.LiveCondition }}, orderJoins != "")
 	}
 	{{- end }}
 	if orderByClause == "" {

@@ -535,7 +535,9 @@ const (
 	OrderOrderByVersion             OrderOrderByField = "_version"
 )
 
-// OrderOrderBy specifies ordering for Order queries
+// OrderOrderBy specifies ordering for Order queries.
+// Set Field to order by a column of Order, or set a to-one relation
+// field to order through that relation (#664).
 type OrderOrderBy struct {
 	Field OrderOrderByField
 	Desc  bool
@@ -708,6 +710,8 @@ type RefundFields struct {
 	Order bool
 	// OrderNested selects fields for the related Order
 	OrderNested OrderFields
+	// OrderIncludeDeleted includes soft-deleted Order rows when hydrating order (#664)
+	OrderIncludeDeleted bool
 }
 
 // ToStringSlice converts RefundFields to []string for internal use.
@@ -841,10 +845,13 @@ const (
 	RefundOrderByVersion             RefundOrderByField = "_version"
 )
 
-// RefundOrderBy specifies ordering for Refund queries
+// RefundOrderBy specifies ordering for Refund queries.
+// Set Field to order by a column of Refund, or set a to-one relation
+// field to order through that relation (#664).
 type RefundOrderBy struct {
 	Field RefundOrderByField
 	Desc  bool
+	Order *OrderOrderBy
 }
 
 // RefundGetOptions contains options for Refund GetOne operations

@@ -61,19 +61,15 @@ var subscriptionSortColumns = map[SubscriptionSortField]struct {
 	SubscriptionSortBySubscriber: {`subscription.subscriber`, `page_key.subscriber`, false},
 }
 
-// buildSubscriptionOrderByClause builds an ORDER BY clause for Subscription.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildSubscriptionOrderByClause(orderBy []SubscriptionOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveSubscriptionOrderBy resolves a single SubscriptionOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveSubscriptionOrderBy(order SubscriptionOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -81,14 +77,44 @@ func buildSubscriptionOrderByClause(orderBy []SubscriptionOrderBy, quotedTable s
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.Label != nil {
+		nextPath := "label"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `label_id`, `label`, `id`, `deleted_at`)
+		return resolveLabelOrderBy(*order.Label, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildSubscriptionOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for Subscription (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildSubscriptionOrderByPlan(orderBy []SubscriptionOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveSubscriptionOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildSubscriptionOrderByClause builds an ORDER BY clause for Subscription.
+func buildSubscriptionOrderByClause(orderBy []SubscriptionOrderBy, quotedTable string) string {
+	_, clause := buildSubscriptionOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func subscriptionUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -327,8 +353,9 @@ func (r *SubscriptionRepository) GetOne(ctx context.Context, id types.IdentityUU
 			}
 
 			relMap, err := r.batchLabelByIDs(ctx, []types.IdentityUUID{*tempRelLabel}, &LabelFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.LabelIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch label: %w", err)
@@ -493,20 +520,19 @@ func (r *SubscriptionRepository) FindOne(ctx context.Context, filter *Subscripti
 	// Build WHERE clause
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
+
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildSubscriptionOrderByPlan(opts.OrderBy, `subscription`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"subscription"."id", "subscription"."subscriber", "subscription"."label_id", "subscription"."deleted_at", "subscription"."deleted_by"`
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
-			whereClause = " WHERE deleted_at IS NULL"
-		} else {
-			whereClause += " AND deleted_at IS NULL"
-		}
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `subscription.deleted_at IS NULL`, orderJoins != "")
 	}
 
-	// Build ORDER BY clause
-	orderByClause := buildSubscriptionOrderByClause(opts.OrderBy, `subscription`)
-
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM subscription%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM subscription%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -603,8 +629,9 @@ func (r *SubscriptionRepository) FindOne(ctx context.Context, filter *Subscripti
 			}
 
 			relMap, err := r.batchLabelByIDs(ctx, []types.IdentityUUID{*tempRelLabel}, &LabelFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.LabelIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch label: %w", err)
@@ -648,23 +675,19 @@ func (r *SubscriptionRepository) FindMany(ctx context.Context, filter *Subscript
 	// Build WHERE clause
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
+
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildSubscriptionOrderByPlan(opts.OrderBy, `subscription`)
 	// Apply soft-delete filter unless IncludeDeleted is set
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
-			whereClause = " WHERE deleted_at IS NULL"
-		} else {
-			whereClause += " AND deleted_at IS NULL"
-		}
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `subscription.deleted_at IS NULL`, orderJoins != "")
 	}
-
-	// Build ORDER BY clause
-	orderByClause := buildSubscriptionOrderByClause(opts.OrderBy, `subscription`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM subscription%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM subscription%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -707,16 +730,53 @@ func (r *SubscriptionRepository) findRelated(ctx context.Context, filter *Subscr
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildSubscriptionOrderByPlan(opts.OrderBy, `subscription`)
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
-			whereClause = " WHERE deleted_at IS NULL"
-		} else {
-			whereClause += " AND deleted_at IS NULL"
-		}
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `subscription.deleted_at IS NULL`, orderJoins != "")
 	}
-	orderByClause := buildSubscriptionOrderByClause(opts.OrderBy, `subscription`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM subscription%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM subscription%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *SubscriptionRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *SubscriptionFilter, opts *SubscriptionFindOptions) ([]*types.Subscription, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for Subscription must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.Subscription{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := subscriptionFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, SubscriptionAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "subscription")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildSubscriptionOrderByPlan(opts.OrderBy, `subscription`)
+	if !opts.IncludeDeleted {
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `subscription.deleted_at IS NULL`, orderJoins != "")
+	}
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `subscription.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM subscription%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -839,8 +899,9 @@ func (r *SubscriptionRepository) findRows(ctx context.Context, method, query str
 		}
 
 		labelMap, err := r.batchLabelByIDs(ctx, labelIDs, &LabelFindOptions{
-			Fields: childFields,
-			Limit:  len(labelIDs),
+			Fields:         childFields,
+			Limit:          len(labelIDs),
+			IncludeDeleted: fields.LabelIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch label: %w", err)
@@ -1492,7 +1553,7 @@ func (r *SubscriptionRepository) UpsertMany(ctx context.Context, inputs []*types
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Subscription]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (SubscriptionFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Subscription], error) {

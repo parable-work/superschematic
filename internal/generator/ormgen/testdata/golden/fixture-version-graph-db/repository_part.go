@@ -134,19 +134,15 @@ var partSortColumns = map[PartSortField]struct {
 	PartSortByEntityKey: {`part.entity_key`, `page_key.entity_key`, false},
 }
 
-// buildPartOrderByClause builds an ORDER BY clause for Part.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildPartOrderByClause(orderBy []PartOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolvePartOrderBy resolves a single PartOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolvePartOrderBy(order PartOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -154,14 +150,52 @@ func buildPartOrderByClause(orderBy []PartOrderBy, quotedTable string) string {
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.Recipe != nil {
+		nextPath := "recipe"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `recipe_id`, `recipe`, `id`, ``)
+		return resolveRecipeOrderBy(*order.Recipe, alias, nextPath, desc, state)
+	}
+	if order.Ref != nil {
+		nextPath := "ref"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `ref_id`, `recipe_ref`, `id`, `deleted_at`)
+		return resolveRecipeRefOrderBy(*order.Ref, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildPartOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for Part (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildPartOrderByPlan(orderBy []PartOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolvePartOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildPartOrderByClause builds an ORDER BY clause for Part.
+func buildPartOrderByClause(orderBy []PartOrderBy, quotedTable string) string {
+	_, clause := buildPartOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func partUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -833,8 +867,9 @@ func (r *PartRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts
 			}
 
 			relMap, err := r.batchRecipeByIDs(ctx, []types.IdentityUUID{*tempRelRecipe}, &RecipeFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.RecipeIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch recipe: %w", err)
@@ -861,8 +896,9 @@ func (r *PartRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts
 			}
 
 			relMap, err := r.batchRefByIDs(ctx, []types.IdentityUUID{*tempRelRef}, &RecipeRefFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.RefIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch ref: %w", err)
@@ -1057,11 +1093,14 @@ func (r *PartRepository) FindOne(ctx context.Context, filter *PartFilter, opts *
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildPartOrderByClause(opts.OrderBy, `part`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildPartOrderByPlan(opts.OrderBy, `part`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"part"."id", "part"."recipe_id", "part"."parent_key", "part"."rank", "part"."heading", "part"."entity_key", "part"."ref_id", "part"."deleted_on_ref", "part"."_version"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM part%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM part%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -1192,8 +1231,9 @@ func (r *PartRepository) FindOne(ctx context.Context, filter *PartFilter, opts *
 			}
 
 			relMap, err := r.batchRecipeByIDs(ctx, []types.IdentityUUID{*tempRelRecipe}, &RecipeFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.RecipeIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch recipe: %w", err)
@@ -1220,8 +1260,9 @@ func (r *PartRepository) FindOne(ctx context.Context, filter *PartFilter, opts *
 			}
 
 			relMap, err := r.batchRefByIDs(ctx, []types.IdentityUUID{*tempRelRef}, &RecipeRefFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.RefIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch ref: %w", err)
@@ -1266,14 +1307,14 @@ func (r *PartRepository) FindMany(ctx context.Context, filter *PartFilter, opts 
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildPartOrderByClause(opts.OrderBy, `part`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildPartOrderByPlan(opts.OrderBy, `part`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM part%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM part%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -1316,9 +1357,47 @@ func (r *PartRepository) findRelated(ctx context.Context, filter *PartFilter, op
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildPartOrderByClause(opts.OrderBy, `part`)
+	orderJoins, orderByClause := buildPartOrderByPlan(opts.OrderBy, `part`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM part%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM part%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *PartRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *PartFilter, opts *PartFindOptions) ([]*types.Part, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for Part must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.Part{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := partFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, PartAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "part")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildPartOrderByPlan(opts.OrderBy, `part`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `part.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM part%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -1475,8 +1554,9 @@ func (r *PartRepository) findRows(ctx context.Context, method, query string, arg
 		}
 
 		recipeMap, err := r.batchRecipeByIDs(ctx, recipeIDs, &RecipeFindOptions{
-			Fields: childFields,
-			Limit:  len(recipeIDs),
+			Fields:         childFields,
+			Limit:          len(recipeIDs),
+			IncludeDeleted: fields.RecipeIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch recipe: %w", err)
@@ -1514,8 +1594,9 @@ func (r *PartRepository) findRows(ctx context.Context, method, query string, arg
 		}
 
 		refMap, err := r.batchRefByIDs(ctx, refIDs, &RecipeRefFindOptions{
-			Fields: childFields,
-			Limit:  len(refIDs),
+			Fields:         childFields,
+			Limit:          len(refIDs),
+			IncludeDeleted: fields.RefIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch ref: %w", err)
@@ -2280,7 +2361,7 @@ func (r *PartRepository) UpsertMany(ctx context.Context, inputs []*types.Part, o
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Part]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (PartFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Part], error) {

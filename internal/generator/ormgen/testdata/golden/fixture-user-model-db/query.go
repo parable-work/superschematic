@@ -497,7 +497,9 @@ const (
 	OAuthClientOrderByLastUsedAt   OAuthClientOrderByField = "last_used_at"
 )
 
-// OAuthClientOrderBy specifies ordering for OAuthClient queries
+// OAuthClientOrderBy specifies ordering for OAuthClient queries.
+// Set Field to order by a column of OAuthClient, or set a to-one relation
+// field to order through that relation (#664).
 type OAuthClientOrderBy struct {
 	Field OAuthClientOrderByField
 	Desc  bool
@@ -664,14 +666,20 @@ type OAuthCodeFields struct {
 	Client bool
 	// ClientNested selects fields for the related OAuthClient
 	ClientNested OAuthClientFields
+	// ClientIncludeDeleted includes soft-deleted OAuthClient rows when hydrating client (#664)
+	ClientIncludeDeleted bool
 	// User selects the user_id foreign key field
 	User bool
 	// UserNested selects fields for the related User
 	UserNested UserFields
+	// UserIncludeDeleted includes soft-deleted User rows when hydrating user (#664)
+	UserIncludeDeleted bool
 	// Grant selects the grant_id foreign key field
 	Grant bool
 	// GrantNested selects fields for the related OAuthGrant
 	GrantNested OAuthGrantFields
+	// GrantIncludeDeleted includes soft-deleted OAuthGrant rows when hydrating grant (#664)
+	GrantIncludeDeleted bool
 }
 
 // ToStringSlice converts OAuthCodeFields to []string for internal use.
@@ -800,10 +808,15 @@ const (
 	OAuthCodeOrderByUsedAt        OAuthCodeOrderByField = "used_at"
 )
 
-// OAuthCodeOrderBy specifies ordering for OAuthCode queries
+// OAuthCodeOrderBy specifies ordering for OAuthCode queries.
+// Set Field to order by a column of OAuthCode, or set a to-one relation
+// field to order through that relation (#664).
 type OAuthCodeOrderBy struct {
-	Field OAuthCodeOrderByField
-	Desc  bool
+	Field  OAuthCodeOrderByField
+	Desc   bool
+	Client *OAuthClientOrderBy
+	User   *UserOrderBy
+	Grant  *OAuthGrantOrderBy
 }
 
 // OAuthCodeGetOptions contains options for OAuthCode GetOne operations
@@ -965,10 +978,14 @@ type OAuthGrantFields struct {
 	User bool
 	// UserNested selects fields for the related User
 	UserNested UserFields
+	// UserIncludeDeleted includes soft-deleted User rows when hydrating user (#664)
+	UserIncludeDeleted bool
 	// Client selects the client_id foreign key field
 	Client bool
 	// ClientNested selects fields for the related OAuthClient
 	ClientNested OAuthClientFields
+	// ClientIncludeDeleted includes soft-deleted OAuthClient rows when hydrating client (#664)
+	ClientIncludeDeleted bool
 }
 
 // ToStringSlice converts OAuthGrantFields to []string for internal use.
@@ -1066,10 +1083,14 @@ const (
 	OAuthGrantOrderByRevokedAt   OAuthGrantOrderByField = "revoked_at"
 )
 
-// OAuthGrantOrderBy specifies ordering for OAuthGrant queries
+// OAuthGrantOrderBy specifies ordering for OAuthGrant queries.
+// Set Field to order by a column of OAuthGrant, or set a to-one relation
+// field to order through that relation (#664).
 type OAuthGrantOrderBy struct {
-	Field OAuthGrantOrderByField
-	Desc  bool
+	Field  OAuthGrantOrderByField
+	Desc   bool
+	User   *UserOrderBy
+	Client *OAuthClientOrderBy
 }
 
 // OAuthGrantGetOptions contains options for OAuthGrant GetOne operations
@@ -1225,6 +1246,8 @@ type OAuthTokenFields struct {
 	Grant bool
 	// GrantNested selects fields for the related OAuthGrant
 	GrantNested OAuthGrantFields
+	// GrantIncludeDeleted includes soft-deleted OAuthGrant rows when hydrating grant (#664)
+	GrantIncludeDeleted bool
 }
 
 // ToStringSlice converts OAuthTokenFields to []string for internal use.
@@ -1315,10 +1338,13 @@ const (
 	OAuthTokenOrderByRevokedAt OAuthTokenOrderByField = "revoked_at"
 )
 
-// OAuthTokenOrderBy specifies ordering for OAuthToken queries
+// OAuthTokenOrderBy specifies ordering for OAuthToken queries.
+// Set Field to order by a column of OAuthToken, or set a to-one relation
+// field to order through that relation (#664).
 type OAuthTokenOrderBy struct {
 	Field OAuthTokenOrderByField
 	Desc  bool
+	Grant *OAuthGrantOrderBy
 }
 
 // OAuthTokenGetOptions contains options for OAuthToken GetOne operations
@@ -1529,7 +1555,9 @@ const (
 	RoleOrderByPermissions RoleOrderByField = "permissions"
 )
 
-// RoleOrderBy specifies ordering for Role queries
+// RoleOrderBy specifies ordering for Role queries.
+// Set Field to order by a column of Role, or set a to-one relation
+// field to order through that relation (#664).
 type RoleOrderBy struct {
 	Field RoleOrderByField
 	Desc  bool
@@ -1684,6 +1712,8 @@ type SessionFields struct {
 	User bool
 	// UserNested selects fields for the related User
 	UserNested UserFields
+	// UserIncludeDeleted includes soft-deleted User rows when hydrating user (#664)
+	UserIncludeDeleted bool
 }
 
 // ToStringSlice converts SessionFields to []string for internal use.
@@ -1768,10 +1798,13 @@ const (
 	SessionOrderByRevokedAt  SessionOrderByField = "revoked_at"
 )
 
-// SessionOrderBy specifies ordering for Session queries
+// SessionOrderBy specifies ordering for Session queries.
+// Set Field to order by a column of Session, or set a to-one relation
+// field to order through that relation (#664).
 type SessionOrderBy struct {
 	Field SessionOrderByField
 	Desc  bool
+	User  *UserOrderBy
 }
 
 // SessionGetOptions contains options for Session GetOne operations
@@ -1987,7 +2020,9 @@ const (
 	UserOrderByCreatedAt   UserOrderByField = "created_at"
 )
 
-// UserOrderBy specifies ordering for User queries
+// UserOrderBy specifies ordering for User queries.
+// Set Field to order by a column of User, or set a to-one relation
+// field to order through that relation (#664).
 type UserOrderBy struct {
 	Field UserOrderByField
 	Desc  bool
@@ -2149,6 +2184,8 @@ type UserApiKeyFields struct {
 	User bool
 	// UserNested selects fields for the related User
 	UserNested UserFields
+	// UserIncludeDeleted includes soft-deleted User rows when hydrating user (#664)
+	UserIncludeDeleted bool
 }
 
 // ToStringSlice converts UserApiKeyFields to []string for internal use.
@@ -2264,10 +2301,13 @@ const (
 	UserApiKeyOrderByRevokedAt        UserApiKeyOrderByField = "revoked_at"
 )
 
-// UserApiKeyOrderBy specifies ordering for UserApiKey queries
+// UserApiKeyOrderBy specifies ordering for UserApiKey queries.
+// Set Field to order by a column of UserApiKey, or set a to-one relation
+// field to order through that relation (#664).
 type UserApiKeyOrderBy struct {
 	Field UserApiKeyOrderByField
 	Desc  bool
+	User  *UserOrderBy
 }
 
 // UserApiKeyGetOptions contains options for UserApiKey GetOne operations
@@ -2424,6 +2464,8 @@ type UserCredentialFields struct {
 	User bool
 	// UserNested selects fields for the related User
 	UserNested UserFields
+	// UserIncludeDeleted includes soft-deleted User rows when hydrating user (#664)
+	UserIncludeDeleted bool
 }
 
 // ToStringSlice converts UserCredentialFields to []string for internal use.
@@ -2503,10 +2545,13 @@ const (
 	UserCredentialOrderByPendingAt         UserCredentialOrderByField = "pending_at"
 )
 
-// UserCredentialOrderBy specifies ordering for UserCredential queries
+// UserCredentialOrderBy specifies ordering for UserCredential queries.
+// Set Field to order by a column of UserCredential, or set a to-one relation
+// field to order through that relation (#664).
 type UserCredentialOrderBy struct {
 	Field UserCredentialOrderByField
 	Desc  bool
+	User  *UserOrderBy
 }
 
 // UserCredentialGetOptions contains options for UserCredential GetOne operations
@@ -2656,10 +2701,14 @@ type UserRoleGrantFields struct {
 	User bool
 	// UserNested selects fields for the related User
 	UserNested UserFields
+	// UserIncludeDeleted includes soft-deleted User rows when hydrating user (#664)
+	UserIncludeDeleted bool
 	// Role selects the role_id foreign key field
 	Role bool
 	// RoleNested selects fields for the related Role
 	RoleNested RoleFields
+	// RoleIncludeDeleted includes soft-deleted Role rows when hydrating role (#664)
+	RoleIncludeDeleted bool
 }
 
 // ToStringSlice converts UserRoleGrantFields to []string for internal use.
@@ -2728,10 +2777,14 @@ const (
 	UserRoleGrantOrderByGrantedAt UserRoleGrantOrderByField = "granted_at"
 )
 
-// UserRoleGrantOrderBy specifies ordering for UserRoleGrant queries
+// UserRoleGrantOrderBy specifies ordering for UserRoleGrant queries.
+// Set Field to order by a column of UserRoleGrant, or set a to-one relation
+// field to order through that relation (#664).
 type UserRoleGrantOrderBy struct {
 	Field UserRoleGrantOrderByField
 	Desc  bool
+	User  *UserOrderBy
+	Role  *RoleOrderBy
 }
 
 // UserRoleGrantGetOptions contains options for UserRoleGrant GetOne operations
