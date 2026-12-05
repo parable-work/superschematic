@@ -46,6 +46,8 @@ var tableOperationCases = []string{
 	"a row rule on a list of ids keeps out who is not in it",
 	"a list operation adds and removes the caller, idempotently",
 	"a list operation adds and removes a member with max, row rule and concurrency",
+	"a merge folds one label into another and answers the label that stays",
+	"a merge of a label that is not there, or into one, is not found, and one into itself is a conflict",
 	"the operation the project writes reaches its implementation",
 }
 
@@ -274,14 +276,6 @@ func authenticate(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-// labels is the stub for mergeLabel, which Go leaves to the implementation
-// (D147).
-type labels struct{}
-
-func (labels) MergeLabel(ctx context.Context, id types.IdentityUUID, into types.IdentityUUID) (*types.LabelView, error) {
-	return nil, api.NotImplementedError("Labels.MergeLabel")
 }
 
 // teams is the project's implementation of summarizeTeam, the one
@@ -569,7 +563,7 @@ func TestTableOperations(t *testing.T) {
 		if err := api.RegisterRoutes(router, api.Config{
 			DB:              db,
 			Logger:          zap.NewNop(),
-			Implementations: api.Implementations{Labels: labels{}, Teams: teams{db: db}},
+			Implementations: api.Implementations{Teams: teams{db: db}},
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -643,11 +637,8 @@ func TestTableOperations(t *testing.T) {
 
 	t.Run("the interface holds only the operation the project writes", func(t *testing.T) {
 		got := reflect.TypeOf(api.Implementations{})
-		if got.NumField() != 2 || got.Field(0).Name != "Labels" || got.Field(1).Name != "Teams" {
-			t.Errorf("Implementations = %v, want Labels and Teams alone", got)
-		}
-		if got := reflect.TypeOf((*api.LabelsImplementation)(nil)).Elem(); got.NumMethod() != 1 || got.Method(0).Name != "MergeLabel" {
-			t.Errorf("LabelsImplementation = %v, want MergeLabel alone", got)
+		if got.NumField() != 1 || got.Field(0).Name != "Teams" {
+			t.Errorf("Implementations = %v, want Teams alone", got)
 		}
 		if got := reflect.TypeOf((*api.TeamsImplementation)(nil)).Elem(); got.NumMethod() != 1 || got.Method(0).Name != "SummarizeTeam" {
 			t.Errorf("TeamsImplementation = %v, want SummarizeTeam alone", got)
@@ -1590,6 +1581,44 @@ func TestTableOperations(t *testing.T) {
 		}
 	})
 
+	// A merge (D147): the label of the path's key folded into the label of
+	// {into}, through the repositories' merge, answering the one that stays.
+	labeler := as(alice + ":labels.write")
+	t.Run("a merge folds one label into another and answers the label that stays", func(t *testing.T) {
+		skipMergeOnSQLite(t)
+		from := labeler.post("/labels", map[string]any{"name": "defect"}).data(t)
+		into := labeler.post("/labels", map[string]any{"name": "bug"}).data(t)
+		stayed := labeler.post("/labels/"+fmt.Sprint(from["id"])+"/merge/"+fmt.Sprint(into["id"]), nil).data(t)
+		if uuid(t, stayed["id"]) != uuid(t, into["id"]) || stayed["name"] != "bug" || len(stayed) != 2 {
+			t.Errorf("the merge answered %v, want the label bug", stayed)
+		}
+		refused(t, "a read of the label merged away", labeler.get("/labels/"+fmt.Sprint(from["id"])), 404, "not_found", "Label not found")
+		if got := labeler.get("/labels/" + fmt.Sprint(into["id"])).data(t); got["name"] != "bug" {
+			t.Errorf("the label that stays reads %v", got)
+		}
+		if rows, err := reads.count(ctx, "label", uuid(t, from["id"])); err != nil || rows != 0 {
+			t.Errorf("the label merged away is %d rows (%v), want none", rows, err)
+		}
+	})
+
+	t.Run("a merge of a label that is not there, or into one, is not found, and one into itself is a conflict", func(t *testing.T) {
+		skipMergeOnSQLite(t)
+		kept := labeler.post("/labels", map[string]any{"name": "triage"}).data(t)
+		id := fmt.Sprint(kept["id"])
+		refused(t, "a merge of a label no row holds", labeler.post("/labels/"+missing+"/merge/"+id, nil), 404, "not_found", "Label not found")
+		refused(t, "a merge into a label no row holds", labeler.post("/labels/"+id+"/merge/"+missing, nil), 404, "not_found", "Label not found")
+		// Each server words the conflict its own way, with one code and status.
+		got := labeler.post("/labels/"+id+"/merge/"+id, nil)
+		t.Logf("a merge of a label into itself: %d %s", got.status, got.raw)
+		if got.status != http.StatusConflict || got.body["code"] != "conflict" || got.body["status"] != float64(http.StatusConflict) {
+			t.Errorf("a merge of a label into itself: %d %s, want a 409 conflict", got.status, got.raw)
+		}
+		if got := labeler.get("/labels/" + id).data(t); got["name"] != "triage" {
+			t.Errorf("the label merged into itself reads %v", got)
+		}
+		refused(t, "a merge without labels.write", ada.post("/labels/"+id+"/merge/"+id, nil), 403, "", "Insufficient permissions")
+	})
+
 	t.Run("the operation the project writes reaches its implementation", func(t *testing.T) {
 		got := ada.get("/teams/" + fmt.Sprint(core["id"]) + "/summary").data(t)
 		// Crash on every save is started, Fix typo deleted: two are open.
@@ -1597,6 +1626,16 @@ func TestTableOperations(t *testing.T) {
 			t.Errorf("the summary = %v, want two open issues", got)
 		}
 	})
+}
+
+// skipMergeOnSQLite skips a merge's case over the Go repositories on
+// SQLite, which hold no Mergeable table: they merge on Postgres alone
+// (D147).
+func skipMergeOnSQLite(t *testing.T) {
+	t.Helper()
+	if openSQLite != nil {
+		t.Skip("the Go repositories merge on Postgres alone (D147), and a Mergeable table has no repository on SQLite")
+	}
 }
 
 // maps is a copy of query.
@@ -1730,12 +1769,6 @@ import (
 	types "example.com/schemas/types/go/fixture-tracker-api"
 )
 
-type encLabelsImpl struct{}
-
-func (encLabelsImpl) MergeLabel(context.Context, types.IdentityUUID, types.IdentityUUID) (*types.LabelView, error) {
-	return nil, api.NotImplementedError("Labels.MergeLabel")
-}
-
 type encTeamsImpl struct{}
 
 func (encTeamsImpl) SummarizeTeam(context.Context, types.IdentityUUID) (*types.TeamSummary, error) {
@@ -1796,7 +1829,7 @@ func TestEncryptedTableOperations(t *testing.T) {
 	if err := api.RegisterRoutes(r, api.Config{
 		Logger:          zap.NewNop(),
 		DB:              db,
-		Implementations: api.Implementations{Labels: encLabelsImpl{}, Teams: encTeamsImpl{}},
+		Implementations: api.Implementations{Teams: encTeamsImpl{}},
 	}); err != nil {
 		t.Fatal(err)
 	}

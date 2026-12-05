@@ -93,7 +93,6 @@ func (c *Config) Validate() error {
 //		DB:     db,
 //		Logger: logger,
 //		Implementations: fixturetrackerapi.Implementations{
-//			Labels: &myLabelsImpl{},
 //			Teams: &myTeamsImpl{},
 //		},
 //	})
@@ -268,7 +267,7 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 		{
 			Method:  "POST",
 			Path:    "/labels/{id}/merge/{into}",
-			Handler: createLabelsMergeLabelHandler(cfg.Implementations.Labels),
+			Handler: createLabelsMergeLabelHandler(cfg.DB),
 			Middlewares: []runtimerouting.Middleware{
 				runtimesession.RequirePermissions("labels.write"),
 			},
@@ -1108,7 +1107,11 @@ func createLabelsGetLabelHandler(db orm.DatabaseInterface) gohttp.HandlerFunc {
 // createLabelsMergeLabelHandler creates a handler for POST /api/labels/{id}/merge/{into}
 //
 // Folds one label into another (D147).
-func createLabelsMergeLabelHandler(impl LabelsImplementation) gohttp.HandlerFunc {
+//
+// It serves the merge of Label, a table of fixture-tracker-db, from its
+// repository in one transaction (D106): no implementation method serves
+// it.
+func createLabelsMergeLabelHandler(db orm.DatabaseInterface) gohttp.HandlerFunc {
 	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
 		// Extract path parameters, each percent-decoded once
 		IdStr, err := runtimerouting.PathParam(r, "id")
@@ -1147,12 +1150,10 @@ func createLabelsMergeLabelHandler(impl LabelsImplementation) gohttp.HandlerFunc
 			return
 		}
 
-		// Call implementation
-		result, err := impl.MergeLabel(callerContext(r.Context()), Id, Into)
+		// Serve the operation from its table, as the request's caller (D106)
+		result, err := tableLabelsMergeLabel(r.Context(), db, Id, Into)
 		if err != nil {
-			// Get logger from context and use proper error handling
-			logger := LoggerFromContext(r.Context())
-			RespondAppError(w, logger, err)
+			respondTableError(w, r, err)
 			return
 		}
 

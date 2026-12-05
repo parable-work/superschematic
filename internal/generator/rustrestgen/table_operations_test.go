@@ -17,9 +17,9 @@ import (
 // TestTableOperationKindsCompleteness walks every kind in
 // ir.TableOperationKinds and verifies rustrestgen handles every one: either
 // serving it in src/tables.rs or explicitly leaving it to the implementation
-// by name in UnservedTables (merge is left to the implementation on purpose,
-// D147). Adding a new TableOperationKind without wiring it into rustrestgen
-// fails this test.
+// by name in UnservedTables. Adding a new TableOperationKind without wiring
+// it into rustrestgen fails this test. A merge (D147) is served by the path's
+// key and {into}.
 func TestTableOperationKindsCompleteness(t *testing.T) {
 	reg := registry.New(naming.Default())
 	db, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-tracker-db"), loader.WithRegistry(reg))
@@ -99,8 +99,12 @@ func TestTableOperationKindsCompleteness(t *testing.T) {
 
 	// Kinds rustrestgen intentionally leaves to the implementation by name,
 	// with a substring its unserved reason names.
-	expectedUnserved := map[string]string{
-		ir.TableOperationMerge: "merge_into",
+	// None today: a merge (D147) is served over merge_into.
+	expectedUnserved := map[string]string{}
+	if merge := rustByOp["labels.mergeLabel"].Table; merge == nil {
+		t.Errorf("rustrestgen: labels.mergeLabel has no handler in tables.rs")
+	} else if len(merge.Path) != 2 || merge.Path[0].Name != "id" || merge.Path[1].Name != ir.TableOperationInto || !strings.Contains(merge.Literal, `"kind":"merge"`) {
+		t.Errorf("rustrestgen: labels.mergeLabel's table operation is %+v, want a merge by {id} and {into}", merge)
 	}
 
 	for _, kind := range ir.TableOperationKinds {

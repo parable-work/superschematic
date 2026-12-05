@@ -619,7 +619,7 @@ pub struct MergeStep {
     /// What holds the reference.
     pub field: String,
     /// On a relation of the table to itself, reads whether the row that
-    /// stays references the row merged away through it.
+    /// stays sits under the row merged away through it, at any depth.
     #[serde(default)]
     pub self_reference: Option<String>,
     /// Run first, counted nowhere: an Aliased use's insert of the name of
@@ -1083,8 +1083,9 @@ pub enum Error {
     /// says it. Boxed, so a result that may hold one stays small.
     Refused(Box<Refusal>),
     /// A merge the repository refuses before it writes (D147): of a row
-    /// into itself (`self`), into a row that references the one merged
-    /// away through a relation of the table to itself (`self_reference`),
+    /// into itself (`self`), into a row that sits under the one merged
+    /// away, at any depth, through a relation of the table to itself
+    /// (`self_reference`),
     /// or, opened for a caller (D156), one that would repoint or delete a
     /// row of another table the caller may not write (`out_of_reach`),
     /// which a table operation answers 403.

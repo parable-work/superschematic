@@ -1004,7 +1004,7 @@ export const labelTable: TableDefinition = {
       {
         source: "Label",
         field: "parent",
-        selfReference: "SELECT 1 FROM label WHERE label.id = $2 AND label.parent_id = $1",
+        selfReference: "WITH RECURSIVE merge_above(id) AS (SELECT label.parent_id FROM label WHERE label.id = $2 UNION SELECT label.parent_id FROM label JOIN merge_above ON label.id = merge_above.id) SELECT 1 FROM merge_above WHERE merge_above.id = $1 LIMIT 1",
         repoint: { sql: "UPDATE label SET parent_id = $2 WHERE label.parent_id = $1" },
         reach: { type: "Label", rows: "SELECT 1 FROM label WHERE label.parent_id = $1" },
       },

@@ -60,7 +60,14 @@ pub enum Kind {
     Add,
     /// Removes one member id from an ID-list column (#814).
     Remove,
+    /// One row folded into another through the repository's `merge_into`
+    /// (D147): the row of the path's key into the row of `{into}`.
+    Merge,
 }
+
+/// The path parameter of a merge that names the row that stays (D147),
+/// the loader's `ir.TableOperationInto`.
+pub const MERGE_INTO_PARAM: &str = "into";
 
 /// The moves one state of a `@stateMachine` allows (D118).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -1124,6 +1131,7 @@ impl<C: Client> Routes<'_, C> {
                 .mutate_member(request, false)
                 .await
                 .map(TableOutcome::Row),
+            Kind::Merge => self.merge(request).await.map(TableOutcome::Row),
         }
     }
 
@@ -1912,6 +1920,41 @@ impl<C: Client> Routes<'_, C> {
             .await
             .map_err(|err| self.refused(err))?;
         Ok(view)
+    }
+
+    /// A merge (D147): the live row under the path's key folded into the
+    /// live row of `{into}`, 404 for either that holds none, through the
+    /// repository's `merge_into`, in the route's transaction, as the
+    /// TypeScript server's `tableMerge` serves it. A merge of a row into
+    /// itself, or into a row that sits under it through a relation of the
+    /// table to itself, is 409, and one that would repoint or delete a row
+    /// of another table the caller may not write is 403 (D156). It answers
+    /// the view of the row that stays, as the merge left it.
+    async fn merge(&self, request: &TableRequest) -> Result<Value, ApiError> {
+        let key = self.operation.key.as_deref().ok_or_else(|| {
+            ApiError::internal(format!(
+                "table operation: a merge of {} names no key",
+                self.operation.table
+            ))
+        })?;
+        let from = self.live_row(request).await?;
+        let mut stays = request.clone();
+        let into = request
+            .path
+            .get(MERGE_INTO_PARAM)
+            .cloned()
+            .unwrap_or(Value::Null);
+        stays.path.insert(key.to_owned(), into);
+        let into = self.live_row(&stays).await?;
+        let table_key = &self.runner.table.key;
+        let from = from.get(table_key).cloned().unwrap_or(Value::Null);
+        let into = into.get(table_key).cloned().unwrap_or(Value::Null);
+        self.runner
+            .merge_into(&from, &into)
+            .await
+            .map_err(|err| self.refused(err))?;
+        let row = self.live_row(&stays).await?;
+        self.view(&row).await
     }
 
     /// An `add` or `remove` member-list mutation (#814): reads the live row

@@ -337,6 +337,21 @@ func TestMergeIntoOnPostgres(t *testing.T) {
 		if _, err := db.Label.MergeInto(ctx, parent, child); !errors.Is(err, ErrMergeSelfReference) {
 			t.Errorf("a merge into a row that references it = %v, want ErrMergeSelfReference", err)
 		}
+		// grandchild sits under child: merged into grandchild, parent's
+		// child would sit under grandchild, and grandchild under it.
+		grandchild := label(t, "grandchild")
+		exec(t, "UPDATE label SET parent_id = $1 WHERE id = $2", child.ToUUID(), grandchild.ToUUID())
+		if _, err := db.Label.MergeInto(ctx, parent, grandchild); !errors.Is(err, ErrMergeSelfReference) {
+			t.Errorf("a merge into a row two steps under it = %v, want ErrMergeSelfReference", err)
+		}
+		// A cycle the rows already hold ends the walk: child and grandchild
+		// sit under one another, and parent is under neither.
+		exec(t, "UPDATE label SET parent_id = $1 WHERE id = $2", grandchild.ToUUID(), child.ToUUID())
+		other := label(t, "other")
+		if _, err := db.Label.MergeInto(ctx, other, grandchild); err != nil {
+			t.Errorf("a merge into a row of a cycle the merged row is not in = %v, want none", err)
+		}
+		exec(t, "UPDATE label SET parent_id = $1 WHERE id = $2", parent.ToUUID(), child.ToUUID())
 		missing, err := types.ParseIdentityUUID(uuid.New().String())
 		if err != nil {
 			t.Fatal(err)

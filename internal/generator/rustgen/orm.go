@@ -97,6 +97,11 @@ type ORMInfo struct {
 	Parties bool
 	Agents  bool
 
+	// Mergeable is whether a table of the database implements Mergeable
+	// (D147), whose merge_into answers the runtime's MergeResult, which
+	// orm.rs names beside the repositories' other types.
+	Mergeable bool
+
 	// HasVariants is true when any table or projection row holds a variant
 	// field (D149), whose TryFrom calls variant_by to read the discriminator.
 	HasVariants bool
@@ -973,6 +978,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 		mergeable := false
 		if td := schema.Types[t.Type]; td != nil && td.Mergeable {
 			mergeable = true
+			info.Mergeable = true
 			plan, err := sqlutil.MergePlanOf(schema, tables, t.Type)
 			if err != nil {
 				return nil, err

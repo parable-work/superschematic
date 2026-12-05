@@ -386,7 +386,7 @@ export interface MergeStatement {
 export interface MergeStep {
   readonly source: string;
   readonly field: string;
-  /** On a relation of the table to itself, reads whether the row that stays references the row merged away through it. */
+  /** On a relation of the table to itself, reads whether the row that stays sits under the row merged away through it, at any depth. */
   readonly selfReference?: string;
   /** Run first and counted nowhere: an Aliased use's insert of the name of the row merged away as an alias of the row that stays (D147). */
   readonly before?: readonly MergeStatement[];
@@ -445,8 +445,8 @@ export interface MergeableRepository<Key> {
    * back-reference too. Then it deletes from as deleteOne does.
    * NotFoundError when either is no live row, or in an operation one the
    * caller may not write (D156); MergeError when they are one row, when
-   * into references from through a relation of the table to itself (it
-   * checks no longer cycle), and in an operation when a row it would
+   * into sits under from, at any depth, through a relation of the table to
+   * itself, and in an operation when a row it would
    * repoint or delete is one the caller may not write (out_of_reach,
    * naming its table); NoUserError, before it writes, when it stamps a row
    * deleted and no user acts. Its writes of the referencing tables are
@@ -5451,14 +5451,15 @@ class TableRepository implements PlainRepository<Values> {
     const from = this.encode(input.from, keyColumn, 'from');
     const into = this.encode(input.into, keyColumn, 'into');
     if (String(from) === String(into)) throw new MergeError('self', `${this.def.name} ${String(input.from)} cannot be merged into itself`);
-    // A row the caller may not write is not there (D156): each of the two,
-    // as a delete of from and an update of into would ask, before a
-    // statement repoints a row of another table.
-    await this.requireReach(input.from, true);
-    await this.requireReach(input.into, true);
-    // The merge stamps a row deleted, which records who deleted it.
-    if (merge.requiresUser) this.requireUser();
     const fold = async (repo: TableRepository): Promise<MergeResult> => {
+      // A row the caller may not write is not there (D156): each of the two,
+      // as a delete of from and an update of into would ask, before a
+      // statement repoints a row of another table. repo is this repository
+      // in the merge's transaction, with its viewer and its peers.
+      await repo.requireReach(input.from, true);
+      await repo.requireReach(input.into, true);
+      // The merge stamps a row deleted, which records who deleted it.
+      if (merge.requiresUser) repo.requireUser();
       const runner = repo.runner;
       // Both rows, locked in key order, so two merges of one pair wait for one another.
       const locked = await run(runner, merge.lock, [from, into]);
@@ -5475,7 +5476,7 @@ class TableRepository implements PlainRepository<Values> {
         if (step.reach === undefined) continue;
         // The conditions are written by the repository of the step's
         // table, which keeps to the same caller; the read runs here.
-        const held = this.peerOfType(step.reach.type);
+        const held = repo.peerOfType(step.reach.type);
         const values: unknown[] = [from];
         const conditions = held.accessConditions(values, 1, true);
         if (conditions.length === 0) continue;
@@ -5500,7 +5501,7 @@ class TableRepository implements PlainRepository<Values> {
         if (step.selfReference !== undefined && (await run(runner, step.selfReference, [from, into])).rows.length > 0) {
           throw new MergeError(
             'self_reference',
-            `${this.def.name} ${String(input.into)} references ${String(input.from)} through ${step.field}, and would reference itself: point it elsewhere first`
+            `${this.def.name} ${String(input.into)} sits under ${String(input.from)} through ${step.field}, and would sit under itself: point it elsewhere first`
           );
         }
         for (const before of step.before ?? []) await run(runner, before.sql, args(before));
@@ -5926,7 +5927,7 @@ class TableRepository implements PlainRepository<Values> {
     return this.atomically(async repo => {
       const result = await runTableOperation(repo.rulesHost(), repo.def.name, useId, operation, params, options.caller ?? repo.caller());
       const row = this.behaviors?.uses.find(use => use.id === useId)?.operations.find(op => op.name === operation)?.answersRow;
-      return row === undefined ? result : this.keepAnsweredRow(result, row);
+      return row === undefined ? result : repo.keepAnsweredRow(result, row);
     });
   }
 

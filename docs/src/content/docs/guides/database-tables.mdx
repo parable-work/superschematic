@@ -1466,10 +1466,12 @@ field, dotted (`Board.labels`). `from` itself is in neither count. A merge that 
 nothing: in a caller's transaction it runs in a savepoint, so the
 transaction goes on without it. It is refused when `from` and `into` are
 one row (`ErrMergeSelf`, a `MergeError` with code `self`), when either is
-no live row (`ErrNotFound`, `NotFoundError`), and when `into` references
-`from` through a relation of the table to itself, which the repoint would
-turn on itself (`ErrMergeSelfReference`, code `self_reference`): point
-`into` elsewhere first. A merge that stamps a row deleted, `from` on a
+no live row (`ErrNotFound`, `NotFoundError`), and when `into` sits under
+`from` through a relation of the table to itself, referencing it or a row
+under it at any depth, which the repoint would turn on itself or into a
+cycle (`ErrMergeSelfReference`, code `self_reference`): point `into`
+elsewhere first. The walk up from `into` visits each row once, so a cycle
+the rows already hold ends it. A merge that stamps a row deleted, `from` on a
 soft-deletable table or a refused row of one, needs an acting user as a
 soft delete does, and fails before it writes without one
 (`ErrNoUserInContext`, `NoUserError`). Under per-record access a merge
@@ -1478,10 +1480,6 @@ keeps to the rows its caller may write
 
 What a merge does not do:
 
-- It checks no cycle longer than that one. With `C` under `from` and
-  `into` under `C`, the merge leaves `into` under `C` and `C` under
-  `into`: a tree kept in a relation of the table to itself is yours to
-  check before you merge.
 - A Derived field of a referencing table whose input is the repointed
   relation is not hashed again by the merge: it is stale at its row's
   next write through the core, as after any set-based write.
@@ -1510,7 +1508,8 @@ away. And a unique `@index` that lists no `keys` on a table that
 references it: the merge could not tell whether the index holds the
 relation's column, so list the fields its `expression` reads. The repositories run it on
 Postgres in Go and in TypeScript, and the Rust repositories on Postgres
-and on SQLite (`merge_into(&from, &into)`), each in a savepoint of the
+and on SQLite (`merge_into(&from, &into)`, answering the `MergeResult` a
+types crate's `orm` names), each in a savepoint of the
 caller's transaction. On Postgres a Rust client outside a transaction is
 refused; on SQLite the savepoint is the merge's own transaction when the
 caller opened none, and the lock is SQLite's one writer, which holds the

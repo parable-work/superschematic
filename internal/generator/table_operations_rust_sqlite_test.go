@@ -176,8 +176,7 @@ use api::database_types::IdentityUUID;
 use api::runtime::orm::sqlite::{rusqlite, Database};
 use api::runtime::{ApiError, Authenticator, Principal, RequestContext};
 use api::{
-    build_router, Handlers, Implementations, LabelsImplementation, LabelsMergeLabelArgs,
-    TeamsImplementation, TeamsSummarizeTeamArgs,
+    build_router, Handlers, Implementations, TeamsImplementation, TeamsSummarizeTeamArgs,
 };
 use async_trait::async_trait;
 use axum::body::Body;
@@ -217,19 +216,6 @@ impl Authenticator for Bearer {
     }
 }
 
-struct Labels;
-
-#[async_trait]
-impl LabelsImplementation for Labels {
-    async fn merge_label(
-        &self,
-        _ctx: RequestContext,
-        _args: LabelsMergeLabelArgs,
-    ) -> Result<api::types::LabelView, ApiError> {
-        Err(ApiError::not_implemented("labels.merge_label is not implemented"))
-    }
-}
-
 struct Teams;
 
 #[async_trait]
@@ -260,7 +246,6 @@ fn server(name: &str) -> (Router, Arc<Database>, std::path::PathBuf) {
         .expect("apply DDL");
     let db = Arc::new(Database::open(&path).expect("open sqlite"));
     let handlers = Handlers {
-        labels: Arc::new(Labels),
         teams: Arc::new(Teams),
         authenticator: Arc::new(Bearer),
     };

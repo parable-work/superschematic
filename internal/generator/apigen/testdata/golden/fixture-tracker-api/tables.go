@@ -289,6 +289,25 @@ func tableDeleteError(err error, rows tableRows) error {
 	return tableReadError(err, rows)
 }
 
+// tableMergeError is tableReadError for a merge (D147): 409 conflict for a
+// merge of a row into itself, or into a row that sits under it through a
+// relation of the table to itself, and for a row of another table that
+// still references the row merged away under a foreign key that restricts
+// its delete; each before the transaction kept anything.
+func tableMergeError(err error, rows tableRows) error {
+	switch {
+	case errors.Is(err, orm.ErrMergeSelf):
+		return ConflictError(rows.Type+" cannot be merged into itself", err).WithCode("conflict")
+	case errors.Is(err, orm.ErrMergeSelfReference):
+		return ConflictError(rows.Type+" cannot be merged into a row that sits under it: point that row elsewhere first", err).WithCode("conflict")
+	}
+	var refused *pgconn.PgError
+	if errors.As(err, &refused) && refused.Code == "23503" {
+		return ConflictError(rows.Type+" is still referenced", err).WithCode("conflict")
+	}
+	return tableReadError(err, rows)
+}
+
 // respondTableError answers err, a table operation's (D106): a body its
 // table refuses at a member as the 400 a field validation error of the
 // input gets; and any other error as the server answers an
@@ -1023,6 +1042,38 @@ func tableLabelsGetLabel(ctx context.Context, db orm.DatabaseInterface, Id types
 	})
 	if err != nil {
 		return nil, tableReadError(err, rowsOfLabel)
+	}
+	return result, nil
+}
+
+// tableLabelsMergeLabel serves POST /api/labels/{id}/merge/{into} from Label (D106):
+// the live row whose key is the path's folded into the live row of {into}
+// through MergeInto (D147), as the view of the row that stays.
+func tableLabelsMergeLabel(ctx context.Context, db orm.DatabaseInterface, Id types.IdentityUUID, Into types.IdentityUUID) (*types.LabelView, error) {
+	var result *types.LabelView
+	err := runTableOperation(ctx, db, func(ctx context.Context, tx orm.TxInterface) error {
+		repo := tx.GetLabelRepository()
+		from, err := repo.FindOne(ctx, &orm.LabelFilter{Id: &orm.UUIDFilter{Eq: &Id}}, nil)
+		if err != nil {
+			return err
+		}
+		into, err := repo.FindOne(ctx, &orm.LabelFilter{Id: &orm.UUIDFilter{Eq: &Into}}, nil)
+		if err != nil {
+			return err
+		}
+		if _, err := repo.MergeInto(ctx, *from.Id, *into.Id); err != nil {
+			return err
+		}
+		row, err := repo.FindOne(ctx, &orm.LabelFilter{Id: &orm.UUIDFilter{Eq: &Into}}, nil)
+		if err != nil {
+			return err
+		}
+		view := asLabelView(row)
+		result = &view
+		return nil
+	})
+	if err != nil {
+		return nil, tableMergeError(err, rowsOfLabel)
 	}
 	return result, nil
 }

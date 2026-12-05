@@ -1095,3 +1095,38 @@ fn blueprint_refuses_child_unique_conflicts_against_store_and_siblings() {
     assert_eq!(host.list("Run", Value::Null).len(), 1);
     assert_eq!(host.list("Step", Value::Null).len(), 1);
 }
+
+/// A company named through Aliased (D147), whose name a create gives.
+fn company() -> Value {
+    json!({"name": "Company", "behaviors": [{"name": "Aliased", "field": "name"}], "fields": [
+        {"name": "city", "typeRef": {"name": "string"}}
+    ]})
+}
+
+#[test]
+fn a_create_gives_an_aliased_name_and_an_update_cannot() {
+    let mut host = Host::new();
+    host.publish(company());
+    let acme = host
+        .create("Company", json!({"name": "Acme", "city": "Oslo"}))
+        .expect("a create gives the name");
+    assert_eq!(acme["name"], "Acme");
+    assert_eq!(acme["city"], "Oslo");
+    let id = acme["id"].as_str().expect("an id").to_owned();
+    assert_eq!(host.get("Company", &id).expect("read")["name"], "Acme");
+
+    // The name is held to its kind at the create, as an own field is.
+    let wrong = host.create("Company", json!({"name": 7})).unwrap_err();
+    assert_eq!(wrong.code, Code::InvalidInstance, "{}", wrong.message);
+
+    // A name another row holds, in its normalized form, is taken.
+    let taken = host.create("Company", json!({"name": "acme"})).unwrap_err();
+    assert!(taken.message.contains("name"), "{}", taken.message);
+
+    // An update changes the name through rename alone.
+    let refused = host
+        .update("Company", &id, json!({"name": "Other"}))
+        .unwrap_err();
+    assert_eq!(refused.code, Code::InvalidInstance, "{}", refused.message);
+    assert_eq!(host.get("Company", &id).expect("read")["name"], "Acme");
+}

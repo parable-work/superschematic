@@ -102,6 +102,18 @@ impl CompiledModel {
                     continue;
                 }
             }
+            if name != &model.key.name {
+                if let Some(given) = validate::given_at_create(model, name, val, mode) {
+                    match given {
+                        Ok(Some(stored)) => {
+                            out.insert(name.clone(), stored);
+                        }
+                        Ok(None) => {}
+                        Err(found) => issues.extend(found),
+                    }
+                    continue;
+                }
+            }
             push_unexpected_key_issue(model, name, &mut issues);
         }
 

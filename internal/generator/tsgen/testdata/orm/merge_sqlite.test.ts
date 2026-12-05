@@ -142,6 +142,10 @@ describe('SQLite (openSqlite)', () => {
     const selfReference = await refusal(orm.label.mergeInto({ from: parent, into: child }));
     expect(selfReference).toBeInstanceOf(MergeError);
     expect(selfReference).toMatchObject({ code: 'self_reference' });
+    // grandchild sits two steps under parent: merged into it, child and grandchild would sit under one another.
+    const grandchild = await label('grandchild');
+    await orm.label.updateOne(grandchild, { parentId: child } as never);
+    expect(await refusal(orm.label.mergeInto({ from: parent, into: grandchild }))).toMatchObject({ name: 'MergeError', code: 'self_reference' });
     const missing = await label('missing');
     await orm.label.hardDeleteOne(missing);
     await expect(orm.label.mergeInto({ from: missing, into: parent })).rejects.toThrow(NotFoundError);

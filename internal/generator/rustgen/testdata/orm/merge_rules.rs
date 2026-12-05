@@ -7,7 +7,7 @@
 //! its unique index holds live rows alone; a code the index over an
 //! expression would refuse is deleted; a note is repointed with who changed
 //! it; the label merged away is deleted softly; a merge of a label into
-//! itself, into a label under it, of one gone, by a party whose grant
+//! itself, into a label under it or under its child, of one gone, by a party whose grant
 //! reaches one of the two labels alone (D156, D181), and by one whose
 //! grants reach both labels and none of the rows that reference them, is
 //! refused and writes nothing; and a customer, whose status is a Workflow,
@@ -94,6 +94,12 @@ macro_rules! cases {
             .expect("a label under defect");
         let refused = $run!(labels.merge_into(&key(&defect), &key(&child)));
         assert!(matches!(refused, Err(Error::Merge { code: "self_reference", .. })), "{refused:?}");
+        // A label two steps under defect: merged into it, defect's child
+        // and it would sit under one another.
+        let grandchild = $run!(labels.untyped().create_one(&values(json!({"name": "grandchild", "parentId": child["id"]}))))
+            .expect("a label under the child");
+        let refused = $run!(labels.merge_into(&key(&defect), &key(&grandchild)));
+        assert!(matches!(refused, Err(Error::Merge { code: "self_reference", .. })), "{refused:?}");
         let held = $run!(tags.untyped().find_many(Some(&values(json!({"labelId": {"eq": defect["id"]}}))), &FindOptions::default()))
             .expect("the defect's documents");
         assert_eq!(held.rows.len(), 2, "a refused merge wrote: {:?}", held.rows);
@@ -148,7 +154,8 @@ macro_rules! cases {
         let kept = $run!(labels.untyped().get_one(&defect["id"]));
         assert!(kept.is_ok(), "a merge the caller may not make deleted the defect: {kept:?}");
 
-        let merged = $run!(labels.merge_into(&key(&defect), &key(&bug))).expect("merge defect into bug");
+        // What it answers is named by the types crate (orm::MergeResult).
+        let merged: db::orm::MergeResult = $run!(labels.merge_into(&key(&defect), &key(&bug))).expect("merge defect into bug");
         assert_eq!(
             counts(&merged),
             json!({

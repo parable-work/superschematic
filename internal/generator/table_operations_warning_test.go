@@ -79,27 +79,19 @@ func TestARustServerServesItsTableOperations(t *testing.T) {
 	}
 
 	result, dir := build(APILanguageRust)
-	sawRustMergeWarning := false
 	for _, warning := range result.Warnings {
 		if strings.Contains(warning, "@tableOperation") {
-			if strings.Contains(warning, "labels.mergeLabel") {
-				sawRustMergeWarning = true
-				continue
-			}
 			t.Errorf("a Rust build warned of a table operation it serves: %s", warning)
 		}
-	}
-	if !sawRustMergeWarning {
-		t.Errorf("expected Rust build warning for unserved merge table operation, got %v", result.Warnings)
 	}
 	interfaces, err := os.ReadFile(filepath.Join(dir, "src", "interfaces.rs"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(interfaces), "fn summarize_team(") || !strings.Contains(string(interfaces), "fn merge_label(") {
-		t.Errorf("the Rust trait lacks summarize_team or merge_label:\n%s", interfaces)
+	if !strings.Contains(string(interfaces), "fn summarize_team(") {
+		t.Errorf("the Rust trait lacks summarize_team:\n%s", interfaces)
 	}
-	for _, method := range []string{"fn list_issues(", "fn update_issue(", "fn delete_comment(", "fn create_team(", "fn create_label(", "fn get_label("} {
+	for _, method := range []string{"fn list_issues(", "fn update_issue(", "fn delete_comment(", "fn create_team(", "fn create_label(", "fn get_label(", "fn merge_label("} {
 		if strings.Contains(string(interfaces), method) {
 			t.Errorf("the Rust trait holds %s, an operation the router serves", method)
 		}
@@ -111,6 +103,9 @@ func TestARustServerServesItsTableOperations(t *testing.T) {
 	for _, want := range []string{
 		"pub(crate) async fn issues_list_issues(",
 		"pub(crate) async fn notes_update_note(",
+		// A merge (D147), by the path's key and {into}.
+		"pub(crate) async fn labels_merge_label(",
+		`request.path_arg("into", &args.into)?;`,
 		`"by":["owner","sharedWith"],"overridePermission":"notes.admin"`,
 		"database_types::orm::postgres::tables(db)",
 	} {
@@ -131,27 +126,19 @@ func TestARustServerServesItsTableOperations(t *testing.T) {
 		}
 	}
 
-	// The Go server serves every table operation but merge (D147), so it
-	// warns of mergeLabel alone.
+	// The Go server serves every table operation, merge (D147) among them,
+	// so it warns of none.
 	result, dir = build(APILanguageGo)
-	sawGoMergeWarning := false
 	for _, warning := range result.Warnings {
 		if strings.Contains(warning, "@tableOperation") {
-			if strings.Contains(warning, "Labels.mergeLabel") {
-				sawGoMergeWarning = true
-				continue
-			}
 			t.Errorf("a Go build warned of a table operation it serves: %s", warning)
 		}
-	}
-	if !sawGoMergeWarning {
-		t.Errorf("expected Go build warning for unserved merge table operation, got %v", result.Warnings)
 	}
 	goInterfaces, err := os.ReadFile(filepath.Join(dir, "interfaces.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(goInterfaces), "SummarizeTeam(") || !strings.Contains(string(goInterfaces), "MergeLabel(") || strings.Contains(string(goInterfaces), "UpdateIssue(") {
+	if !strings.Contains(string(goInterfaces), "SummarizeTeam(") || strings.Contains(string(goInterfaces), "MergeLabel(") || strings.Contains(string(goInterfaces), "UpdateIssue(") {
 		t.Errorf("the Go interface holds unexpected methods:\n%s", goInterfaces)
 	}
 }

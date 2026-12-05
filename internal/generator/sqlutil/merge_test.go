@@ -78,9 +78,9 @@ func TestMergePlanOfEnumeratesRelationsAndKeys(t *testing.T) {
 	}
 
 	// A relation of the table to itself: no key holds it, and the row that
-	// stays must not reference the row merged away.
+	// stays must not sit under the row merged away, at any depth.
 	parent := byStep["Label.parent"]
-	if want := "SELECT 1 FROM label WHERE label.id = $2 AND label.parent_id = $1"; parent.SelfReference != want || len(parent.Collisions) != 0 {
+	if want := "WITH RECURSIVE merge_above(id) AS (SELECT label.parent_id FROM label WHERE label.id = $2 UNION SELECT label.parent_id FROM label JOIN merge_above ON label.id = merge_above.id) SELECT 1 FROM merge_above WHERE merge_above.id = $1 LIMIT 1"; parent.SelfReference != want || len(parent.Collisions) != 0 {
 		t.Errorf("Label.parent = %+v, want the read %s and no collision", parent, want)
 	}
 

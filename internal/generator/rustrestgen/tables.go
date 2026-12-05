@@ -138,7 +138,7 @@ type UnservedTable struct {
 
 // tableInfo is the table operation endpoint serves, or nil for any other
 // operation, and for one the Rust server writes no handler for yet, with
-// why (merge, D147). The loader
+// why: every kind has a handler today, a merge's (D147) among them. The loader
 // fills an operation's TableOperation and refuses what no handler serves;
 // IR that did not go through it is refused here, naming the operation,
 // since a handler written from half of it would serve something else.
@@ -151,9 +151,6 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 	refuse := func(format string, args ...any) (*TableInfo, string, error) {
 		return nil, "", fmt.Errorf("rustrestgen: %s is a @tableOperation (D106) %s", owner, fmt.Sprintf(format, args...))
 	}
-	unserved := func(format string, args ...any) (*TableInfo, string, error) {
-		return nil, fmt.Sprintf(format, args...), nil
-	}
 	if !slices.Contains(ir.TableOperationKinds, op.Kind) || op.Type == "" || op.Database == "" {
 		return refuse("whose kind, table and database are not all set (kind %q, type %q, database %q); the loader fills an operation's tableOperation and checks it, so load the schema before generating", op.Kind, op.Type, op.Database)
 	}
@@ -161,7 +158,9 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 		if op.Projection {
 			return refuse("whose merge is over a projection")
 		}
-		return unserved("it merges one row of %s into another (D147), which the TypeScript server serves and the Rust server writes no handler of yet: implement it over merge_into", op.Type)
+		if len(op.By) > 0 || len(op.Parents) > 0 {
+			return refuse("whose merge takes a row rule or a parent, which no merge holds (D147)")
+		}
 	}
 	if op.Projection {
 		if op.Kind != ir.TableOperationRead && op.Kind != ir.TableOperationList {
@@ -223,6 +222,14 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 		data.Parents = append(data.Parents, parent.Param)
 		table.Path = append(table.Path, *arg)
 	}
+	if op.Kind == ir.TableOperationMerge {
+		// The row that stays (D147), by the table's key.
+		arg := pathArg(ir.TableOperationInto)
+		if arg == nil {
+			return refuse("whose route, %s %s, has no path parameter %q for the row it merges into", info.Method, info.Path, ir.TableOperationInto)
+		}
+		table.Path = append(table.Path, *arg)
+	}
 	if memberOp && op.Of == "" {
 		arg := pathArg(ir.TableOperationMemberParam)
 		if arg == nil {
@@ -231,7 +238,7 @@ func tableInfo(schema *ir.Schema, databases map[string]*ir.Schema, authDB *ir.Sc
 		table.Path = append(table.Path, *arg)
 	}
 	if len(info.PathArgs) != len(table.Path) {
-		return refuse("whose route, %s %s, has a path parameter that is neither its key, a parent, nor a member", info.Method, info.Path)
+		return refuse("whose route, %s %s, has a path parameter that is neither its key, a parent, a member, nor a merge's into", info.Method, info.Path)
 	}
 
 	view := schema.Types[endpoint.OutputType]

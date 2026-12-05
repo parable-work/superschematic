@@ -1479,14 +1479,15 @@ A merge (`@rest(HttpMethod.POST, "labels/{id}/merge/{into}")`, `mergeLabel(id:
 Identity.UUID, into: Identity.UUID): LabelView`) reads both live rows, 404
 for either that holds none, and runs [the
 merge](/superschematic/guides/database-tables/#merging-rows) in the route's
-transaction. A merge of a row into itself, or into a row that references
-it through a relation of the table to itself, is 409, and one that would
+transaction. A merge of a row into itself, or into a row that sits under
+it, at any depth, through a relation of the table to itself, is 409, and one that would
 repoint or delete a row of another table its caller may not write is 403
 (`out_of_reach`), naming the table and nothing of the row. It takes no row rule
 and no parent in its path, since it reaches both rows by their keys. The
-TypeScript server serves it; the Go and Rust servers write no handler of
-it yet, so the operation stays in the implementation's interface, to write
-over `MergeInto` and `merge_into`. A TypeScript server whose database
+TypeScript, Go and Rust servers each serve it, over their repositories'
+`mergeInto`, `MergeInto` and `merge_into`; the Go repositories merge on
+Postgres alone, so a Go server over SQLite has no Mergeable table to
+merge. A TypeScript server whose database
 lists sqlite first opens it on SQLite, where its repositories merge no
 rows yet, so the build refuses the merge there (D182). The route reads
 both rows as its caller, and the TypeScript, Go and Rust repositories'

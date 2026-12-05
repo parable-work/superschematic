@@ -9,8 +9,7 @@ use api::database_types::orm::{Equals, FindOptions, IssueFilter, Text};
 use api::runtime::orm::sqlite::{rusqlite, Database};
 use api::runtime::{ApiError, Authenticator, Principal, RequestContext};
 use api::{
-    build_router, Api, Handlers, Implementations, LabelsImplementation, LabelsMergeLabelArgs,
-    TeamsImplementation, TeamsSummarizeTeamArgs,
+    build_router, Api, Handlers, Implementations, TeamsImplementation, TeamsSummarizeTeamArgs,
 };
 use async_trait::async_trait;
 use axum::body::Body;
@@ -43,20 +42,6 @@ impl Authenticator for Bearer {
             let permissions: Vec<&str> = held.split(',').filter(|p| !p.is_empty()).collect();
             Principal::new(subject, permissions)
         }))
-    }
-}
-
-/// Stub for mergeLabel, which Rust leaves to the implementation (D147).
-struct Labels;
-
-#[async_trait]
-impl LabelsImplementation for Labels {
-    async fn merge_label(
-        &self,
-        _ctx: RequestContext,
-        _args: LabelsMergeLabelArgs,
-    ) -> Result<api::types::LabelView, ApiError> {
-        Err(ApiError::not_implemented("labels.merge_label is not implemented"))
     }
 }
 
@@ -119,7 +104,6 @@ fn implementations(name: &str) -> (Implementations, std::path::PathBuf) {
         .expect("create the tables");
     let db = Arc::new(Database::open(&path).expect("open the file"));
     let handlers = Handlers {
-        labels: Arc::new(Labels),
         teams: Arc::new(Teams { db: Arc::clone(&db) }),
         authenticator: Arc::new(Bearer),
     };
@@ -256,6 +240,38 @@ async fn the_router_serves_its_tables_from_a_sqlite_file() {
     let refused = patch(issue.clone(), json!({"title": null})).await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST);
     assert_eq!(refused.body["errors"]["title"][0]["validator"], "required");
+
+    // A merge (D147): a label folded into another through the SQLite
+    // repositories' merge_into, answering the one that stays; a merge of a
+    // label gone, or into one, is not found, and one into itself conflicts.
+    let labeler = format!("{ADA}:labels.write");
+    let defect = call(&router, &labeler, Method::POST, "/labels", Some(json!({"name": "defect"})))
+        .await
+        .data()
+        .clone();
+    let bug = call(&router, &labeler, Method::POST, "/labels", Some(json!({"name": "bug"})))
+        .await
+        .data()
+        .clone();
+    let (from, into) = (
+        defect["id"].as_str().expect("the defect's id"),
+        bug["id"].as_str().expect("the bug's id"),
+    );
+    let merge = |from: &str, into: &str| format!("/labels/{from}/merge/{into}");
+    let stayed = call(&router, &labeler, Method::POST, &merge(from, into), None).await.data().clone();
+    assert_eq!(stayed, bug);
+    call(&router, &labeler, Method::GET, &format!("/labels/{from}"), None)
+        .await
+        .refused(404, "Label not found");
+    call(&router, &labeler, Method::POST, &merge(from, into), None)
+        .await
+        .refused(404, "Label not found");
+    call(&router, &labeler, Method::POST, &merge(into, from), None)
+        .await
+        .refused(404, "Label not found");
+    let itself = call(&router, &labeler, Method::POST, &merge(into, into), None).await;
+    assert_eq!(itself.status, StatusCode::CONFLICT, "{}", itself.body);
+    assert_eq!(call(&router, &labeler, Method::GET, &format!("/labels/{into}"), None).await.data(), &bug);
 
     // The operation the project writes reaches its implementation, which
     // reads through the repositories.
