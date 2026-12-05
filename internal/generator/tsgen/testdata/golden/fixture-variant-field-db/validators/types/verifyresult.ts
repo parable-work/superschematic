@@ -175,6 +175,15 @@ export function applyVerifyResultDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a VerifyResult with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeVerifyResultScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a VerifyResult from JSON wire format into runtime types
  */
 

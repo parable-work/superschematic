@@ -166,6 +166,15 @@ export function applyRoleDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a Role with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeRoleScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a Role from JSON wire format into runtime types
  */
 

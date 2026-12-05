@@ -20,7 +20,7 @@ import { validateTemporalDateTimeRequired, validateTemporalDateTime } from '../s
 
 import { parseTemporalDateTime as parseTemporalDateTimeFromLib } from 'superscalar/scalars';
 
-import { parseUserFromJSON, validateUser } from './user';
+import { parseUserFromJSON, validateUser, normalizeUserScalars } from './user';
 
 /**
  * Validates a UserApiKey object
@@ -231,6 +231,10 @@ function parseUserApiKeyInput(
   // Apply @default values from the schema for keys absent from the payload,
   // in the document and in every object nested in it.
 
+  if (candidate["user"] !== null && candidate["user"] !== undefined) {
+    candidate["user"] = normalizeUserScalars(candidate["user"]);
+  }
+
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
       (fieldName) => !UserApiKeyKnownFields.has(fieldName)
@@ -285,6 +289,24 @@ export function parseUserApiKeyYamlNonStrict(input: string | unknown): UserApiKe
  */
 export function applyUserApiKeyDefaults(input: unknown): unknown {
   return input;
+}
+
+/**
+ * Returns a copy of a UserApiKey with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeUserApiKeyScalars(input: unknown): unknown {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const candidate: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+
+  if (candidate["user"] !== null && candidate["user"] !== undefined) {
+    candidate["user"] = normalizeUserScalars(candidate["user"]);
+  }
+
+  return candidate;
 }
 
 /**

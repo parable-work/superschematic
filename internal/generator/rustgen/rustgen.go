@@ -1347,7 +1347,7 @@ func usesScalarLib(output *ModuleOutput) bool {
 	if output.HasVersionedTypes {
 		return true
 	}
-	if v := output.Validators; v != nil && (v.CallsCore || v.ParsesCore || v.ValidatesJSON) {
+	if v := output.Validators; v != nil && (v.CallsCore || v.ParsesCore || v.ValidatesJSON || v.NormalizesCore) {
 		return true
 	}
 	for _, union := range output.Unions {

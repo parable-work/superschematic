@@ -33,6 +33,8 @@ func customTemplateFuncs() template.FuncMap {
 		"hasStringValidator": func(s ScalarInfo) bool {
 			return s.TSType() == "string" && s.Primitive == ir.LanguageString
 		},
+		"isNormalizableScalar":      isNormalizableScalar,
+		"isNormalizableScalarField": isNormalizableScalarField,
 		"containsString": func(values []string, target string) bool {
 			for _, value := range values {
 				if value == target {
@@ -86,6 +88,36 @@ func customTemplateFuncs() template.FuncMap {
 // isAnyJSONField reports whether field's scalar holds any JSON value.
 func isAnyJSONField(field FieldInfo) bool {
 	return field.IsScalar && field.ScalarInfo != nil && field.ScalarInfo.IsAnyJSON
+}
+
+// isNormalizableScalar reports whether s is a string-backed scalar with a
+// custom normalize step that decoders normalize before validation, excluding
+// Temporal.Duration whose wire text rules are checked as sent (D31, amended).
+func isNormalizableScalar(s ScalarInfo) bool {
+	return s.HasCustomNormalize &&
+		s.TSType() == "string" &&
+		s.Primitive == ir.LanguageString &&
+		!s.Traits.IsDurationLike &&
+		!s.HasJSONParse &&
+		!s.IsAnyJSON &&
+		s.StructuredJSON == ""
+}
+
+// isNormalizableScalarField reports whether field holds a string-backed scalar
+// with a custom normalize step.
+func isNormalizableScalarField(field FieldInfo) bool {
+	return field.IsScalar && field.ScalarInfo != nil && isNormalizableScalar(*field.ScalarInfo)
+}
+
+// typeHasNormalizableScalars reports whether any field on t directly holds a
+// normalizable string-backed scalar.
+func typeHasNormalizableScalars(t *TypeInfo) bool {
+	for _, f := range t.Fields {
+		if isNormalizableScalarField(f) {
+			return true
+		}
+	}
+	return false
 }
 
 // listValidations returns a field's list-size rules (listMin, listMax). On a
@@ -552,6 +584,59 @@ func defaultedNames(output *ModuleOutput, nestedModules, unionModules map[string
 	return defaulted
 }
 
+// normalizedNames returns the object types and unions whose values
+// normalize<Name>Scalars can change: a type with a normalizable scalar field,
+// or with a field of such a type or union, and a union with such a member. A
+// type or union a dependency declares counts as one, since its fields are not
+// known here.
+func normalizedNames(output *ModuleOutput, nestedModules, unionModules map[string]string) map[string]bool {
+	normalized := make(map[string]bool)
+	for name := range nestedModules {
+		normalized[name] = true
+	}
+	for name := range unionModules {
+		normalized[name] = true
+	}
+	local := make(map[string]bool, len(output.Types))
+	for i := range output.Types {
+		local[output.Types[i].Name] = true
+	}
+	for changed := true; changed; {
+		changed = false
+		for i := range output.Types {
+			t := &output.Types[i]
+			if normalized[t.Name] {
+				continue
+			}
+			reaches := typeHasNormalizableScalars(t)
+			for _, f := range t.Fields {
+				if !f.IsScalar && normalized[f.Type] {
+					reaches = true
+					break
+				}
+			}
+			if reaches {
+				normalized[t.Name] = true
+				changed = true
+			}
+		}
+		for i := range output.Unions {
+			u := &output.Unions[i]
+			if normalized[u.Name] {
+				continue
+			}
+			for _, member := range u.Members {
+				if normalized[member.Name] || !local[member.Name] {
+					normalized[u.Name] = true
+					changed = true
+					break
+				}
+			}
+		}
+	}
+	return normalized
+}
+
 // typeDefaultNestedTypes returns the unique types of the nested object
 // fields whose values apply<Type>Defaults fills: a field of a nested
 // generated type (nestedTypeNames), or of the type itself, that holds a
@@ -689,9 +774,10 @@ func unionImports(names []string, modules map[string]string) []ModuleImport {
 
 // typeNeedsJSONParse returns true if the type has any fields that need
 // runtime transformation when parsing from JSON: DateTime-like scalars that
-// must be converted from string to Date, nested object types that need
-// recursive parsing, unions, whose member is read by its own parser, or an
-// @omitEmpty list or map, whose absent key reads as empty.
+// must be converted from string to Date, string-backed scalars with custom
+// normalization, nested object types that need recursive parsing, unions,
+// whose member is read by its own parser, or an @omitEmpty list or map,
+// whose absent key reads as empty.
 func typeNeedsJSONParse(t *TypeInfo, generatedTypeNames map[string]bool) bool {
 	for _, f := range t.Fields {
 		if f.OmitEmpty {
@@ -699,6 +785,9 @@ func typeNeedsJSONParse(t *TypeInfo, generatedTypeNames map[string]bool) bool {
 		}
 		if f.IsScalar && f.ScalarInfo != nil &&
 			f.ScalarInfo.TSType() == "JSDate" && f.ScalarInfo.HasParseFromJSON {
+			return true
+		}
+		if isNormalizableScalarField(f) {
 			return true
 		}
 		if !f.IsScalar && f.Type != "" && f.Type != t.Name && generatedTypeNames[f.Type] {

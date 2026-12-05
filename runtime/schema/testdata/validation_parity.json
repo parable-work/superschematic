@@ -22,6 +22,24 @@
         "hasCustomNormalize": true,
         "hasCustomValidate": true
       },
+      "Design.Color": {
+        "name": "Design.Color",
+        "description": "CSS color value normalized to 8-digit RGBA hex format (#RRGGBBAA)",
+        "languagePrimitive": "string",
+        "primitive": "String",
+        "typeMappings": {
+          "go": "DesignColor",
+          "json_schema": "string",
+          "python": "str",
+          "rust": "String",
+          "sql": "VARCHAR(9)",
+          "typescript": "string"
+        },
+        "maxLength": 9,
+        "pattern": "^#[0-9A-Fa-f]{8}$",
+        "hasCustomNormalize": true,
+        "hasCustomValidate": true
+      },
       "Embedding.Vector": {
         "name": "Embedding.Vector",
         "description": "Fixed-dimensional float32 vector",
@@ -682,6 +700,12 @@
             "typeRef": {
               "name": "Temporal.Duration",
               "isArray": true
+            }
+          },
+          {
+            "name": "color",
+            "typeRef": {
+              "name": "Design.Color"
             }
           }
         ],
@@ -1382,6 +1406,59 @@
       "core": [
         "email"
       ]
+    },
+    {
+      "name": "color_valid",
+      "type": "ParityMatrix",
+      "payload": {
+        "reqScalarList": [
+          "https://a.test"
+        ],
+        "reqStr": "ok",
+        "reqList": [
+          "a"
+        ],
+        "color": "#FF8800FF"
+      },
+      "want": {}
+    },
+    {
+      "name": "color_bad_format",
+      "type": "ParityMatrix",
+      "payload": {
+        "reqScalarList": [
+          "https://a.test"
+        ],
+        "reqStr": "ok",
+        "reqList": [
+          "a"
+        ],
+        "color": "notcolor"
+      },
+      "want": {
+        "color": [
+          "pattern"
+        ]
+      }
+    },
+    {
+      "name": "color_wrong_type",
+      "type": "ParityMatrix",
+      "payload": {
+        "reqScalarList": [
+          "https://a.test"
+        ],
+        "reqStr": "ok",
+        "reqList": [
+          "a"
+        ],
+        "color": 42
+      },
+      "want": {
+        "color": [
+          "type"
+        ]
+      }
     },
     {
       "name": "req_scalar_list_bad_format",

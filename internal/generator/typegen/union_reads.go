@@ -31,6 +31,9 @@ type UnionReadScalarCheck struct {
 	// Text is the check<Symbol>Text function of a duration scalar, whose
 	// text, not its decoded value, the scalar's rules check; "" otherwise.
 	Text string
+	// Normalize is the canonical scalar name when the scalar normalizes
+	// string-backed values before validation.
+	Normalize string
 }
 
 // buildUnionReads renders the read model for Go. A scalar field's check
@@ -68,6 +71,9 @@ func buildUnionReads(model *codegen.ReadModel, output *ModuleOutput) *UnionReads
 			check.Validate = "validate" + symbol + "Value(value, false)"
 		case isValidatableScalarField(field):
 			check.Validate = "value.Validate()"
+		}
+		if isNormalizableScalarField(field) {
+			check.Normalize = field.ScalarInfo.Name
 		}
 		checkFuncs[name] = check.Func
 		reads.ScalarChecks = append(reads.ScalarChecks, check)

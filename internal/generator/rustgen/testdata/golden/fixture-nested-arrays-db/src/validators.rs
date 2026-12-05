@@ -189,9 +189,14 @@ pub fn validate_board_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_board)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_board(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Board`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_board` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_board` decodes.
 pub fn prepare_board(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -250,9 +255,14 @@ pub fn validate_board_point_required(value: Option<&Value>) -> rt::ScalarResult 
     rt::require_object(value, validate_board_point)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_board_point(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `BoardPoint`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_board_point` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_board_point` decodes.
 pub fn prepare_board_point(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);

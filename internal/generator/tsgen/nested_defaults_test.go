@@ -155,7 +155,7 @@ func TestApplyDefaultsGeneratedShape(t *testing.T) {
 	for _, want := range []string{
 		"export function applyRequestDefaults(input: unknown): unknown {",
 		"import { parseToolboxFromJSON, validateToolbox, applyToolboxDefaults } from './toolbox';",
-		"import { parseBadgeFromJSON, validateBadge, applyBadgeDefaults } from '" + sharedValidators + "';",
+		"import { parseBadgeFromJSON, validateBadge, applyBadgeDefaults, normalizeBadgeScalars } from '" + sharedValidators + "';",
 		"import { parseChoiceFromJSON, validateChoice, applyChoiceDefaults } from '../unions';",
 		// Plain declares no default: its validator is imported without
 		// applyPlainDefaults.
@@ -199,8 +199,8 @@ func TestApplyDefaultsGeneratedShape(t *testing.T) {
 
 	unions := read("validators/unions.ts")
 	for _, want := range []string{
-		"import { parseSlowFromJSON, parseSlowJsonNonStrict, applySlowDefaults } from './types/slow';",
-		"[parseSlowFromJSON, parseSlowJsonNonStrict, applySlowDefaults],",
+		"import { parseSlowFromJSON, parseSlowJsonNonStrict, applySlowDefaults, normalizeSlowScalars } from './types/slow';",
+		"[parseSlowFromJSON, parseSlowJsonNonStrict, applySlowDefaults, normalizeSlowScalars],",
 		"export function applyChoiceDefaults(input: unknown): unknown {",
 		"export function applyOutcomeDefaults(input: unknown): unknown {",
 		"export function applyOutcomeDefaultsBy(by: unknown, input: unknown): unknown {",
@@ -212,7 +212,7 @@ func TestApplyDefaultsGeneratedShape(t *testing.T) {
 	if strings.Contains(unions, "applyChoiceDefaultsBy") {
 		t.Error("validators/unions.ts writes applyChoiceDefaultsBy for a union that is no variant union")
 	}
-	if index := read("index.ts"); !strings.Contains(index, "  applyBadgeDefaults,\n} from '"+sharedValidators+"/types';") {
+	if index := read("index.ts"); !strings.Contains(index, "  applyBadgeDefaults,\n  normalizeBadgeScalars,\n} from '"+sharedValidators+"/types';") {
 		t.Errorf("index.ts does not export the dependency's applyBadgeDefaults:\n%s", index)
 	}
 }

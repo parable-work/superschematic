@@ -229,6 +229,15 @@ export function applyDeskCalendarBookingsDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a DeskCalendarBookings with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeDeskCalendarBookingsScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a DeskCalendarBookings from JSON wire format into runtime types
  */
 

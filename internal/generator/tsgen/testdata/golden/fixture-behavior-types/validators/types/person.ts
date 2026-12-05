@@ -135,6 +135,15 @@ export function applyPersonDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a Person with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizePersonScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a Person from JSON wire format into runtime types
  */
 

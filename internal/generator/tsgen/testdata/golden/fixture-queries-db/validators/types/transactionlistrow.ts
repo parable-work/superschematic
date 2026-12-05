@@ -193,6 +193,15 @@ export function applyTransactionListRowDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a TransactionListRow with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeTransactionListRowScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a TransactionListRow from JSON wire format into runtime types
  */
 

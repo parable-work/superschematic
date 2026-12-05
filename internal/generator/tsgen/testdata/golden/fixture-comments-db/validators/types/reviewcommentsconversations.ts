@@ -164,6 +164,15 @@ export function applyReviewCommentsConversationsDefaults(input: unknown): unknow
 }
 
 /**
+ * Returns a copy of a ReviewCommentsConversations with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeReviewCommentsConversationsScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a ReviewCommentsConversations from JSON wire format into runtime types
  */
 

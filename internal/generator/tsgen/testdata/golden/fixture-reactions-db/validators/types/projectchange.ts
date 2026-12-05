@@ -173,6 +173,15 @@ export function applyProjectChangeDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a ProjectChange with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeProjectChangeScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a ProjectChange from JSON wire format into runtime types
  */
 

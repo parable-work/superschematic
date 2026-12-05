@@ -314,6 +314,15 @@ export function applyBoardDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a Board with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeBoardScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a Board from JSON wire format into runtime types
  */
 

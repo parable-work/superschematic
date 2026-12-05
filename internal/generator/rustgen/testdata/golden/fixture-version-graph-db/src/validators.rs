@@ -456,9 +456,14 @@ pub fn validate_cover_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_cover)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_cover(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Cover`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_cover` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_cover` decodes.
 pub fn prepare_cover(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -560,9 +565,14 @@ pub fn validate_ingredient_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_ingredient)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_ingredient(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Ingredient`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_ingredient` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_ingredient` decodes.
 pub fn prepare_ingredient(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -662,9 +672,14 @@ pub fn validate_note_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_note)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_note(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Note`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_note` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_note` decodes.
 pub fn prepare_note(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -771,9 +786,14 @@ pub fn validate_part_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_part)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_part(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Part`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_part` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_part` decodes.
 pub fn prepare_part(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -871,9 +891,14 @@ pub fn validate_part_released_required(value: Option<&Value>) -> rt::ScalarResul
     rt::require_object(value, validate_part_released)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_part_released(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `PartReleased`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_part_released` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_part_released` decodes.
 pub fn prepare_part_released(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -939,9 +964,14 @@ pub fn validate_recipe_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_recipe)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_recipe(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Recipe`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_recipe` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_recipe` decodes.
 pub fn prepare_recipe(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1154,9 +1184,14 @@ pub fn validate_recipe_commit_required(value: Option<&Value>) -> rt::ScalarResul
     rt::require_object(value, validate_recipe_commit)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_recipe_commit(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `RecipeCommit`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_recipe_commit` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_recipe_commit` decodes.
 pub fn prepare_recipe_commit(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1221,9 +1256,14 @@ pub fn validate_recipe_committed_required(value: Option<&Value>) -> rt::ScalarRe
     rt::require_object(value, validate_recipe_committed)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_recipe_committed(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `RecipeCommitted`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_recipe_committed` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_recipe_committed` decodes.
 pub fn prepare_recipe_committed(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1414,9 +1454,14 @@ pub fn validate_recipe_patch_required(value: Option<&Value>) -> rt::ScalarResult
     rt::require_object(value, validate_recipe_patch)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_recipe_patch(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `RecipePatch`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_recipe_patch` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_recipe_patch` decodes.
 pub fn prepare_recipe_patch(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1475,9 +1520,14 @@ pub fn validate_recipe_published_required(value: Option<&Value>) -> rt::ScalarRe
     rt::require_object(value, validate_recipe_published)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_recipe_published(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `RecipePublished`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_recipe_published` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_recipe_published` decodes.
 pub fn prepare_recipe_published(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1703,9 +1753,14 @@ pub fn validate_recipe_ref_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_recipe_ref)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_recipe_ref(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `RecipeRef`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_recipe_ref` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_recipe_ref` decodes.
 pub fn prepare_recipe_ref(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1794,9 +1849,14 @@ pub fn validate_recipe_release_required(value: Option<&Value>) -> rt::ScalarResu
     rt::require_object(value, validate_recipe_release)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_recipe_release(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `RecipeRelease`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_recipe_release` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_recipe_release` decodes.
 pub fn prepare_recipe_release(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1872,9 +1932,14 @@ pub fn validate_recipe_snapshot_entry_required(value: Option<&Value>) -> rt::Sca
     rt::require_object(value, validate_recipe_snapshot_entry)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_recipe_snapshot_entry(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `RecipeSnapshotEntry`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_recipe_snapshot_entry` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_recipe_snapshot_entry` decodes.
 pub fn prepare_recipe_snapshot_entry(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1995,9 +2060,14 @@ pub fn validate_step_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_step)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_step(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Step`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_step` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_step` decodes.
 pub fn prepare_step(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -2178,9 +2248,14 @@ pub fn validate_tasting_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_tasting)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_tasting(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Tasting`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_tasting` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_tasting` decodes.
 pub fn prepare_tasting(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -2272,9 +2347,14 @@ pub fn validate_utensil_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_utensil)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_utensil(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Utensil`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_utensil` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_utensil` decodes.
 pub fn prepare_utensil(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);

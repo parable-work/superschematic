@@ -22,9 +22,9 @@ import { parseTemporalDateTime as parseTemporalDateTimeFromLib } from 'superscal
 
 import { parseOAuthClientFromJSON, validateOAuthClient } from './oauthclient';
 
-import { parseUserFromJSON, validateUser } from './user';
+import { parseUserFromJSON, validateUser, normalizeUserScalars } from './user';
 
-import { parseOAuthGrantFromJSON, validateOAuthGrant } from './oauthgrant';
+import { parseOAuthGrantFromJSON, validateOAuthGrant, normalizeOAuthGrantScalars } from './oauthgrant';
 
 /**
  * Validates a OAuthCode object
@@ -233,6 +233,14 @@ function parseOAuthCodeInput(
   // Apply @default values from the schema for keys absent from the payload,
   // in the document and in every object nested in it.
 
+  if (candidate["user"] !== null && candidate["user"] !== undefined) {
+    candidate["user"] = normalizeUserScalars(candidate["user"]);
+  }
+
+  if (candidate["grant"] !== null && candidate["grant"] !== undefined) {
+    candidate["grant"] = normalizeOAuthGrantScalars(candidate["grant"]);
+  }
+
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
       (fieldName) => !OAuthCodeKnownFields.has(fieldName)
@@ -287,6 +295,28 @@ export function parseOAuthCodeYamlNonStrict(input: string | unknown): OAuthCode 
  */
 export function applyOAuthCodeDefaults(input: unknown): unknown {
   return input;
+}
+
+/**
+ * Returns a copy of a OAuthCode with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeOAuthCodeScalars(input: unknown): unknown {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const candidate: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+
+  if (candidate["user"] !== null && candidate["user"] !== undefined) {
+    candidate["user"] = normalizeUserScalars(candidate["user"]);
+  }
+
+  if (candidate["grant"] !== null && candidate["grant"] !== undefined) {
+    candidate["grant"] = normalizeOAuthGrantScalars(candidate["grant"]);
+  }
+
+  return candidate;
 }
 
 /**

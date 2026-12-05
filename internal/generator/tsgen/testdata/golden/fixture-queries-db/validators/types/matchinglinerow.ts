@@ -159,6 +159,15 @@ export function applyMatchingLineRowDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a MatchingLineRow with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeMatchingLineRowScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a MatchingLineRow from JSON wire format into runtime types
  */
 

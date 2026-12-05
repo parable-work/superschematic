@@ -168,6 +168,15 @@ export function applyTagLabelAliasesDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a TagLabelAliases with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeTagLabelAliasesScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a TagLabelAliases from JSON wire format into runtime types
  */
 

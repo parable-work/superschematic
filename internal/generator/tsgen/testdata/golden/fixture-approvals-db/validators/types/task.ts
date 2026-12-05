@@ -211,6 +211,15 @@ export function applyTaskDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a Task with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeTaskScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a Task from JSON wire format into runtime types
  */
 

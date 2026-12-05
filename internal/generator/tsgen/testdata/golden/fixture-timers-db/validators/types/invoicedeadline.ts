@@ -172,6 +172,15 @@ export function applyInvoiceDeadlineDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a InvoiceDeadline with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeInvoiceDeadlineScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a InvoiceDeadline from JSON wire format into runtime types
  */
 

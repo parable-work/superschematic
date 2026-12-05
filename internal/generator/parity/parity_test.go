@@ -241,6 +241,10 @@ const parityMatrixSchemaJSON = `{
     "Finance.SignedMoney": {
       "name": "Finance.SignedMoney",
       "languagePrimitive": "number"
+    },
+    "Design.Color": {
+      "name": "Design.Color",
+      "languagePrimitive": "string"
     }
   },
   "enums": {
@@ -382,6 +386,10 @@ const parityMatrixSchemaJSON = `{
         {
           "name": "waits",
           "typeRef": { "name": "Temporal.Duration", "isArray": true }
+        },
+        {
+          "name": "color",
+          "typeRef": { "name": "Design.Color" }
         }
       ]
     },
@@ -1005,6 +1013,24 @@ var vectors = []parityVector{
 		payload: `{"reqScalarList": ["https://a.test"], "reqStr": "ok", "reqList": ["a"], "email": "not an email"}`,
 		want:    map[string][]string{"email": {"parse"}},
 		core:    []string{"email"},
+	},
+	{
+		name:    "color_valid",
+		payload: `{"reqScalarList": ["https://a.test"], "reqStr": "ok", "reqList": ["a"], "color": "#FF8800FF"}`,
+		want:    map[string][]string{},
+	},
+	{
+		// superscalar's Go DesignColor.UnmarshalJSON rejects invalid colors at decode time.
+		name:          "color_bad_format",
+		payload:       `{"reqScalarList": ["https://a.test"], "reqStr": "ok", "reqList": ["a"], "color": "notcolor"}`,
+		want:          map[string][]string{"color": {"pattern"}},
+		decodeRejects: []string{"go"},
+	},
+	{
+		name:          "color_wrong_type",
+		payload:       `{"reqScalarList": ["https://a.test"], "reqStr": "ok", "reqList": ["a"], "color": 42}`,
+		want:          map[string][]string{"color": {"type"}},
+		decodeRejects: []string{"go", "python"},
 	},
 	{
 		name:    "req_scalar_list_bad_format",

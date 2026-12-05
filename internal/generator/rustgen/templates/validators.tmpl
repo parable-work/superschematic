@@ -265,6 +265,26 @@ pub mod scalars {
             .is_some_and(|scalar| scalar.parse(registry, &value.to_string()).is_ok())
     }
 {{- end}}
+{{- if .Validators.NormalizesCore}}
+
+    /// Normalizes a string `Value` in place via the scalar core, leaving it
+    /// unchanged when normalization fails so validation reports the error.
+    pub(super) fn core_normalize(canonical: &str, value: &mut Value) {
+        let Some(text) = value.as_str() else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        let registry = {{.Validators.RegistryExpr}};
+        if let Some(Ok(normalized)) = registry
+            .scalar(canonical)
+            .map(|scalar| scalar.normalize(registry, text))
+        {
+            *value = Value::String(normalized);
+        }
+    }
+{{- end}}
 }
 {{- end}}
 {{- range .Validators.Enums}}
@@ -351,9 +371,27 @@ pub fn {{.Fn}}_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, {{.Fn}})
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn {{.NormalizeFn}}(value: &mut Value) {
+{{- if .NeedsNormalize}}
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+{{- range .Fields}}
+{{- if .NormalizeScalar}}
+{{- template "normalizeScalarField" .}}
+{{- else if .NormalizeNested}}
+{{- template "normalizeNestedField" .}}
+{{- end}}
+{{- end}}
+{{- else}}
+    let _ = value;
+{{- end}}
+}
+
 /// Prepares a JSON value as `{{.Name}}`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `{{.ParseFn}}` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `{{.ParseFn}}` decodes.
 pub fn {{.PrepareFn}}(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object({{if or .Defaults .AllowsUnknownFields}}mut {{end}}object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -367,7 +405,10 @@ pub fn {{.PrepareFn}}(value: Value, unknown_fields: rt::UnknownFields) -> Result
     rt::fill_default(&mut object, {{rustString .Name}}, {{rustString .JSON}}, {{not $type.Strict}});
 {{- end}}
     rt::check_unknown_fields(&object, {{.FieldsID}}, unknown_fields)?;
-    let value = Value::Object(object);
+    let {{if .NeedsNormalize}}mut {{end}}value = Value::Object(object);
+{{- if .NeedsNormalize}}
+    {{.NormalizeFn}}(&mut value);
+{{- end}}
     let errors = {{.Fn}}(&value);
     if !errors.is_empty() {
         return Err(rt::ParseError::Invalid(errors));
@@ -437,12 +478,37 @@ pub fn {{.Fn}}(value: &Value) -> ValidationErrors {
     }
 }
 
+/// Normalizes string-backed scalars of the member `{{.Name}}` picks in place.
+pub fn {{.NormalizeFn}}(value: &mut Value) {
+{{- if .NeedsNormalize}}
+    if !value.is_object() {
+        return;
+    }
+{{- if and .Discriminator $.Naming.Rust.DecodesTaggedUnionsByTag}}
+    let tag = value.get({{rustString .Discriminator}}).and_then(Value::as_str).map(str::to_owned);
+    match tag.as_deref() {
+{{- range .Members}}
+        Some({{rustString .TagValue}}) => {{.NormalizeFn}}(value),
+{{- end}}
+        _ => {}
+    }
+{{- else}}
+    const NORMALIZES: [fn(&mut Value); {{len .Members}}] = [{{range $i, $m := .Members}}{{if $i}}, {{end}}{{$m.NormalizeFn}}{{end}}];
+    if let Some(index) = pick_union_member({{rustString .Name}}, value) {
+        NORMALIZES[index](value);
+    }
+{{- end}}
+{{- else}}
+    let _ = value;
+{{- end}}
+}
+
 /// Prepares a JSON value as `{{.Name}}`: refuses a value that is not an
-/// object, or that no member reads, and validates it as its member
-/// (`{{.Fn}}`), returning the value `{{.ParseFn}}` decodes. A union's
-/// members tolerate keys they do not declare, so unknown_fields is not
-/// read.
-pub fn {{.PrepareFn}}(value: Value, _unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
+/// object, or that no member reads, normalizes its member's scalars, and
+/// validates it as its member (`{{.Fn}}`), returning the value `{{.ParseFn}}`
+/// decodes. A union's members tolerate keys they do not declare, so
+/// unknown_fields is not read.
+pub fn {{.PrepareFn}}({{if .NeedsNormalize}}mut {{end}}value: Value, _unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     if !value.is_object() {
         return Err(rt::ParseError::NotAnObject);
     }
@@ -451,6 +517,9 @@ pub fn {{.PrepareFn}}(value: Value, _unknown_fields: rt::UnknownFields) -> Resul
             "no member of {{.Name}} reads the payload",
         )));
     }
+{{- if .NeedsNormalize}}
+    {{.NormalizeFn}}(&mut value);
+{{- end}}
     let errors = {{.Fn}}(&value);
     if !errors.is_empty() {
         return Err(rt::ParseError::Invalid(errors));
@@ -517,6 +586,24 @@ pub fn {{.Fn}}_by(by: Option<&Value>, value: &Value) -> Result<ValidationErrors,
         Err(rt::ParseError::Invalid(errors)) => Ok(errors),
         _ => Ok(ValidationErrors::new()),
     }
+}
+
+/// Normalizes string-backed scalars of the member of `{{.Name}}` named by its
+/// sibling `{{.By}}` in place.
+pub fn {{.NormalizeFn}}_by(by: Option<&str>, value: &mut Value) {
+{{- if .NeedsNormalize}}
+    if !value.is_object() {
+        return;
+    }
+    match by {
+{{- range .Arms}}
+        Some({{rustString .Value}}) => {{(index $union.Members .Index).NormalizeFn}}(value),
+{{- end}}
+        _ => {}
+    }
+{{- else}}
+    let _ = (by, value);
+{{- end}}
 }
 {{- end}}
 {{- end}}
@@ -801,5 +888,90 @@ pub fn {{.Fn}}_by(by: Option<&Value>, value: &Value) -> Result<ValidationErrors,
         if let Some(items) = rt::as_array(field) {
             rt::{{if $f.IsArrayOfArrays}}require_grid_elements{{else}}require_elements{{end}}(&mut errors, {{$name}}, items);
         }
+{{- end}}
+{{- end}}
+{{- define "normalizeScalarField"}}
+{{- if and .IsMap .IsArray}}
+    if let Some(entries) = object.get_mut({{rustString .Name}}).and_then(Value::as_object_mut) {
+        for entry in entries.values_mut() {
+            if let Some(items) = entry.as_array_mut() {
+                for item in items {
+                    scalars::core_normalize({{rustString .NormalizeScalar}}, item);
+                }
+            }
+        }
+    }
+{{- else if .IsMap}}
+    if let Some(entries) = object.get_mut({{rustString .Name}}).and_then(Value::as_object_mut) {
+        for entry in entries.values_mut() {
+            scalars::core_normalize({{rustString .NormalizeScalar}}, entry);
+        }
+    }
+{{- else if .IsArrayOfArrays}}
+    if let Some(rows) = object.get_mut({{rustString .Name}}).and_then(Value::as_array_mut) {
+        for row in rows {
+            if let Some(items) = row.as_array_mut() {
+                for item in items {
+                    scalars::core_normalize({{rustString .NormalizeScalar}}, item);
+                }
+            }
+        }
+    }
+{{- else if .IsArray}}
+    if let Some(items) = object.get_mut({{rustString .Name}}).and_then(Value::as_array_mut) {
+        for item in items {
+            scalars::core_normalize({{rustString .NormalizeScalar}}, item);
+        }
+    }
+{{- else}}
+    if let Some(entry) = object.get_mut({{rustString .Name}}) {
+        scalars::core_normalize({{rustString .NormalizeScalar}}, entry);
+    }
+{{- end}}
+{{- end}}
+{{- define "normalizeNestedField"}}
+{{- if eq .Kind "variant"}}
+    {
+        let by = object.get({{rustString .By}}).and_then(Value::as_str).map(str::to_owned);
+        if let Some(entry) = object.get_mut({{rustString .Name}}) {
+            {{.NormalizeNested}}(by.as_deref(), entry);
+        }
+    }
+{{- else if and .IsMap .IsArray}}
+    if let Some(entries) = object.get_mut({{rustString .Name}}).and_then(Value::as_object_mut) {
+        for entry in entries.values_mut() {
+            if let Some(items) = entry.as_array_mut() {
+                for item in items {
+                    {{.NormalizeNested}}(item);
+                }
+            }
+        }
+    }
+{{- else if .IsMap}}
+    if let Some(entries) = object.get_mut({{rustString .Name}}).and_then(Value::as_object_mut) {
+        for entry in entries.values_mut() {
+            {{.NormalizeNested}}(entry);
+        }
+    }
+{{- else if .IsArrayOfArrays}}
+    if let Some(rows) = object.get_mut({{rustString .Name}}).and_then(Value::as_array_mut) {
+        for row in rows {
+            if let Some(items) = row.as_array_mut() {
+                for item in items {
+                    {{.NormalizeNested}}(item);
+                }
+            }
+        }
+    }
+{{- else if .IsArray}}
+    if let Some(items) = object.get_mut({{rustString .Name}}).and_then(Value::as_array_mut) {
+        for item in items {
+            {{.NormalizeNested}}(item);
+        }
+    }
+{{- else}}
+    if let Some(entry) = object.get_mut({{rustString .Name}}) {
+        {{.NormalizeNested}}(entry);
+    }
 {{- end}}
 {{- end}}

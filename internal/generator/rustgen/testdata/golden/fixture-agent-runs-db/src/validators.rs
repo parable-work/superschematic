@@ -580,6 +580,24 @@ pub mod scalars {
             None => Err(vec![ValidationError::new("enum", format!("unknown scalar: {canonical}"))]),
         }
     }
+
+    /// Normalizes a string `Value` in place via the scalar core, leaving it
+    /// unchanged when normalization fails so validation reports the error.
+    pub(super) fn core_normalize(canonical: &str, value: &mut Value) {
+        let Some(text) = value.as_str() else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        let registry = superscalar::Registry::builtin();
+        if let Some(Ok(normalized)) = registry
+            .scalar(canonical)
+            .map(|scalar| scalar.normalize(registry, text))
+        {
+            *value = Value::String(normalized);
+        }
+    }
 }
 
 /// The fields `Account` declares, by their wire names.
@@ -611,15 +629,26 @@ pub fn validate_account_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_account)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_account(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(entry) = object.get_mut("email") {
+        scalars::core_normalize("Contact.Email", entry);
+    }
+}
+
 /// Prepares a JSON value as `Account`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_account` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_account` decodes.
 pub fn prepare_account(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
     };
     rt::check_unknown_fields(&object, ACCOUNT_FIELDS, unknown_fields)?;
-    let value = Value::Object(object);
+    let mut value = Value::Object(object);
+    normalize_account(&mut value);
     let errors = validate_account(&value);
     if !errors.is_empty() {
         return Err(rt::ParseError::Invalid(errors));
@@ -633,103 +662,10 @@ pub fn parse_account(value: Value, unknown_fields: rt::UnknownFields) -> Result<
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
 }
 
-mod stream_account {
-    use super::*;
-
-    #[derive(Default)]
-    pub(super) struct Raw {
-        pub(super) f_0: rt::stream::StringVal,
-        pub(super) f_1: rt::stream::StringVal,
-        pub(super) unknown: Vec<String>,
-    }
-
-    #[derive(Clone, Copy)]
-    pub(super) struct Slot {
-        pub(super) track_unknown: bool,
-    }
-    impl<'de> serde::de::DeserializeSeed<'de> for Slot {
-        type Value = rt::stream::ObjectVal<Raw>;
-        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-            struct V(Slot);
-            impl<'de> serde::de::Visitor<'de> for V {
-                type Value = rt::stream::ObjectVal<Raw>;
-                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                    formatter.write_str("a JSON value")
-                }
-                fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
-                fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
-                fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-                    rt::stream::drain_seq(seq)?;
-                    Ok(rt::stream::ObjectVal::WrongType)
-                }
-                #[allow(clippy::too_many_lines)]
-                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    let mut raw = Raw::default();
-                    while let Some(key) = map.next_key::<rt::stream::BorrowedStr<'de>>()? {
-                        match key.as_str() {
-                            "id" => raw.f_0 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "email" => raw.f_1 = map.next_value_seed(rt::stream::StringSlot)?,
-                            _ => {
-                                if self.0.track_unknown {
-                                    rt::stream::record_unknown(&mut raw.unknown, key);
-                                }
-                                let _ = map.next_value::<serde::de::IgnoredAny>()?;
-                            }
-                        }
-                    }
-                    Ok(rt::stream::ObjectVal::Object(raw))
-                }
-            }
-            deserializer.deserialize_any(V(self))
-        }
-    }
-
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn check_raw(raw: &Raw) -> ValidationErrors {
-        let mut errors = ValidationErrors::new();
-        match &raw.f_0 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("id", vec![ValidationError::new("type", "expected string value")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("id", scalars::validate_identity_uuid_str(text)),
-        }
-        match &raw.f_1 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.set("email", vec![ValidationError::required()]),
-            rt::stream::StringVal::WrongType => errors.set("email", vec![ValidationError::new("type", "expected string value")]),
-            rt::stream::StringVal::Value(text) if text.is_empty() => errors.set("email", vec![ValidationError::required()]),
-            rt::stream::StringVal::Value(text) => errors.set_result("email", scalars::validate_contact_email_str(text)),
-        }
-        errors
-    }
-
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn extract(raw: Raw, _fill_defaults: bool) -> Result<crate::types::Account, rt::ParseError> {
-        Ok(crate::types::Account {
-            id: match raw.f_0 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::Uuid>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-            email: match raw.f_1 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("email"))) },
-        })
-    }
-}
-
-/// Parses raw JSON bytes as `Account` in a single streaming pass without
-/// building an intermediate `serde_json::Value` DOM.
+/// Parses raw JSON bytes as `Account`.
 pub fn parse_account_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::Account, rt::ParseError> {
-    let track_unknown = unknown_fields == rt::UnknownFields::Refuse;
-    let raw = rt::stream::parse_object_seed(bytes, stream_account::Slot { track_unknown })?;
-    if unknown_fields == rt::UnknownFields::Refuse && !raw.unknown.is_empty() {
-        let mut unknown = raw.unknown;
-        rt::stream::finalize_unknown(&mut unknown);
-        return Err(rt::ParseError::UnknownFields(unknown));
-    }
-    let errors = stream_account::check_raw(&raw);
-    if !errors.is_empty() {
-        return Err(rt::ParseError::Invalid(errors));
-    }
-    stream_account::extract(raw, false)
+    let value: Value = serde_json::from_slice(bytes).map_err(rt::ParseError::Decode)?;
+    parse_account(value, unknown_fields)
 }
 
 /// The fields `Agent` declares, by their wire names.
@@ -869,9 +805,14 @@ pub fn validate_agent_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_agent)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_agent(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Agent`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_agent` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_agent` decodes.
 pub fn prepare_agent(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1019,9 +960,14 @@ pub fn validate_agent_approval_required(value: Option<&Value>) -> rt::ScalarResu
     rt::require_object(value, validate_agent_approval)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_agent_approval(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `AgentApproval`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_agent_approval` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_agent_approval` decodes.
 pub fn prepare_agent_approval(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1090,9 +1036,14 @@ pub fn validate_agent_budget_required(value: Option<&Value>) -> rt::ScalarResult
     rt::require_object(value, validate_agent_budget)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_agent_budget(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `AgentBudget`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_agent_budget` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_agent_budget` decodes.
 pub fn prepare_agent_budget(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1169,9 +1120,14 @@ pub fn validate_agent_budget_budget_buckets_required(value: Option<&Value>) -> r
     rt::require_object(value, validate_agent_budget_budget_buckets)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_agent_budget_budget_buckets(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `AgentBudgetBudgetBuckets`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_agent_budget_budget_buckets` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_agent_budget_budget_buckets` decodes.
 pub fn prepare_agent_budget_budget_buckets(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1250,9 +1206,14 @@ pub fn validate_agent_budget_budget_holds_required(value: Option<&Value>) -> rt:
     rt::require_object(value, validate_agent_budget_budget_holds)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_agent_budget_budget_holds(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `AgentBudgetBudgetHolds`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_agent_budget_budget_holds` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_agent_budget_budget_holds` decodes.
 pub fn prepare_agent_budget_budget_holds(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1387,9 +1348,14 @@ pub fn validate_agent_budget_budget_meters_required(value: Option<&Value>) -> rt
     rt::require_object(value, validate_agent_budget_budget_meters)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_agent_budget_budget_meters(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `AgentBudgetBudgetMeters`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_agent_budget_budget_meters` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_agent_budget_budget_meters` decodes.
 pub fn prepare_agent_budget_budget_meters(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1487,9 +1453,14 @@ pub fn validate_agent_control_required(value: Option<&Value>) -> rt::ScalarResul
     rt::require_object(value, validate_agent_control)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_agent_control(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `AgentControl`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_agent_control` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_agent_control` decodes.
 pub fn prepare_agent_control(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1568,9 +1539,14 @@ pub fn validate_agent_control_budget_buckets_required(value: Option<&Value>) -> 
     rt::require_object(value, validate_agent_control_budget_buckets)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_agent_control_budget_buckets(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `AgentControlBudgetBuckets`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_agent_control_budget_buckets` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_agent_control_budget_buckets` decodes.
 pub fn prepare_agent_control_budget_buckets(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1649,9 +1625,14 @@ pub fn validate_agent_control_budget_holds_required(value: Option<&Value>) -> rt
     rt::require_object(value, validate_agent_control_budget_holds)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_agent_control_budget_holds(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `AgentControlBudgetHolds`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_agent_control_budget_holds` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_agent_control_budget_holds` decodes.
 pub fn prepare_agent_control_budget_holds(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1786,9 +1767,14 @@ pub fn validate_agent_control_budget_meters_required(value: Option<&Value>) -> r
     rt::require_object(value, validate_agent_control_budget_meters)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_agent_control_budget_meters(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `AgentControlBudgetMeters`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_agent_control_budget_meters` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_agent_control_budget_meters` decodes.
 pub fn prepare_agent_control_budget_meters(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -2174,9 +2160,14 @@ pub fn validate_agent_run_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_agent_run)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_agent_run(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `AgentRun`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_agent_run` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_agent_run` decodes.
 pub fn prepare_agent_run(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -2262,9 +2253,14 @@ pub fn validate_agent_run_deadline_required(value: Option<&Value>) -> rt::Scalar
     rt::require_object(value, validate_agent_run_deadline)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_agent_run_deadline(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `AgentRunDeadline`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_agent_run_deadline` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_agent_run_deadline` decodes.
 pub fn prepare_agent_run_deadline(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -2361,9 +2357,14 @@ pub fn validate_agent_run_lease_directives_required(value: Option<&Value>) -> rt
     rt::require_object(value, validate_agent_run_lease_directives)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_agent_run_lease_directives(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `AgentRunLeaseDirectives`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_agent_run_lease_directives` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_agent_run_lease_directives` decodes.
 pub fn prepare_agent_run_lease_directives(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -2454,9 +2455,14 @@ pub fn validate_agent_run_references_required(value: Option<&Value>) -> rt::Scal
     rt::require_object(value, validate_agent_run_references)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_agent_run_references(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `AgentRunReferences`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_agent_run_references` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_agent_run_references` decodes.
 pub fn prepare_agent_run_references(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -2580,9 +2586,14 @@ pub fn validate_agent_run_request_required(value: Option<&Value>) -> rt::ScalarR
     rt::require_object(value, validate_agent_run_request)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_agent_run_request(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `AgentRunRequest`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_agent_run_request` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_agent_run_request` decodes.
 pub fn prepare_agent_run_request(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -2685,9 +2696,14 @@ pub fn validate_agent_run_retries_attempts_required(value: Option<&Value>) -> rt
     rt::require_object(value, validate_agent_run_retries_attempts)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_agent_run_retries_attempts(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `AgentRunRetriesAttempts`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_agent_run_retries_attempts` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_agent_run_retries_attempts` decodes.
 pub fn prepare_agent_run_retries_attempts(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -2773,9 +2789,14 @@ pub fn validate_autonomy_policy_required(value: Option<&Value>) -> rt::ScalarRes
     rt::require_object(value, validate_autonomy_policy)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_autonomy_policy(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `AutonomyPolicy`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_autonomy_policy` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_autonomy_policy` decodes.
 pub fn prepare_autonomy_policy(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -2909,9 +2930,14 @@ pub fn validate_channel_identity_required(value: Option<&Value>) -> rt::ScalarRe
     rt::require_object(value, validate_channel_identity)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_channel_identity(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `ChannelIdentity`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_channel_identity` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_channel_identity` decodes.
 pub fn prepare_channel_identity(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -3234,9 +3260,14 @@ pub fn validate_channel_trust_required(value: Option<&Value>) -> rt::ScalarResul
     rt::require_object(value, validate_channel_trust)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_channel_trust(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `ChannelTrust`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_channel_trust` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_channel_trust` decodes.
 pub fn prepare_channel_trust(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -3445,9 +3476,14 @@ pub fn validate_conversation_required(value: Option<&Value>) -> rt::ScalarResult
     rt::require_object(value, validate_conversation)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_conversation(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Conversation`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_conversation` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_conversation` decodes.
 pub fn prepare_conversation(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -3641,9 +3677,14 @@ pub fn validate_customer_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_customer)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_customer(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Customer`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_customer` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_customer` decodes.
 pub fn prepare_customer(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -3885,9 +3926,14 @@ pub fn validate_delivery_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_delivery)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_delivery(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Delivery`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_delivery` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_delivery` decodes.
 pub fn prepare_delivery(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -4263,9 +4309,14 @@ pub fn validate_grant_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_grant)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_grant(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Grant`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_grant` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_grant` decodes.
 pub fn prepare_grant(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -4519,9 +4570,14 @@ pub fn validate_invoice_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_invoice)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_invoice(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Invoice`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_invoice` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_invoice` decodes.
 pub fn prepare_invoice(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -4718,9 +4774,14 @@ pub fn validate_message_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_message)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_message(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Message`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_message` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_message` decodes.
 pub fn prepare_message(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -4872,9 +4933,14 @@ pub fn validate_notice_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_notice)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_notice(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Notice`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_notice` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_notice` decodes.
 pub fn prepare_notice(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -4987,9 +5053,14 @@ pub fn validate_notice_preference_required(value: Option<&Value>) -> rt::ScalarR
     rt::require_object(value, validate_notice_preference)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_notice_preference(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `NoticePreference`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_notice_preference` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_notice_preference` decodes.
 pub fn prepare_notice_preference(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -5279,9 +5350,14 @@ pub fn validate_notice_route_required(value: Option<&Value>) -> rt::ScalarResult
     rt::require_object(value, validate_notice_route)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_notice_route(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `NoticeRoute`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_notice_route` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_notice_route` decodes.
 pub fn prepare_notice_route(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -5364,9 +5440,14 @@ pub fn validate_notice_work_required(value: Option<&Value>) -> rt::ScalarResult 
     rt::require_object(value, validate_notice_work)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_notice_work(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `NoticeWork`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_notice_work` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_notice_work` decodes.
 pub fn prepare_notice_work(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -5484,9 +5565,14 @@ pub fn validate_oauth_client_required(value: Option<&Value>) -> rt::ScalarResult
     rt::require_object(value, validate_oauth_client)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_oauth_client(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `OAuthClient`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_oauth_client` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_oauth_client` decodes.
 pub fn prepare_oauth_client(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -5783,15 +5869,29 @@ pub fn validate_oauth_code_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_oauth_code)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_oauth_code(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(entry) = object.get_mut("user") {
+        normalize_account(entry);
+    }
+    if let Some(entry) = object.get_mut("grant") {
+        normalize_oauth_grant(entry);
+    }
+}
+
 /// Prepares a JSON value as `OAuthCode`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_oauth_code` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_oauth_code` decodes.
 pub fn prepare_oauth_code(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
     };
     rt::check_unknown_fields(&object, OAUTH_CODE_FIELDS, unknown_fields)?;
-    let value = Value::Object(object);
+    let mut value = Value::Object(object);
+    normalize_oauth_code(&mut value);
     let errors = validate_oauth_code(&value);
     if !errors.is_empty() {
         return Err(rt::ParseError::Invalid(errors));
@@ -5805,194 +5905,10 @@ pub fn parse_oauth_code(value: Value, unknown_fields: rt::UnknownFields) -> Resu
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
 }
 
-mod stream_oauth_code {
-    use super::*;
-
-    #[derive(Default)]
-    pub(super) struct Raw {
-        pub(super) f_0: rt::stream::StringVal,
-        pub(super) f_1: rt::stream::ObjectVal<stream_oauth_client::Raw>,
-        pub(super) f_2: rt::stream::ObjectVal<stream_account::Raw>,
-        pub(super) f_3: rt::stream::ObjectVal<stream_oauth_grant::Raw>,
-        pub(super) f_4: rt::stream::StringVal,
-        pub(super) f_5: rt::stream::StringVal,
-        pub(super) f_6: rt::stream::StringVal,
-        pub(super) f_7: rt::stream::StringVal,
-        pub(super) f_8: rt::stream::StringVal,
-        pub(super) f_9: rt::stream::StringVal,
-        pub(super) f_10: rt::stream::StringVal,
-        pub(super) f_11: rt::stream::StringVal,
-        pub(super) f_12: rt::stream::StringVal,
-        pub(super) f_13: rt::stream::StringVal,
-        pub(super) unknown: Vec<String>,
-    }
-
-    #[derive(Clone, Copy)]
-    pub(super) struct Slot {
-        pub(super) track_unknown: bool,
-    }
-    impl<'de> serde::de::DeserializeSeed<'de> for Slot {
-        type Value = rt::stream::ObjectVal<Raw>;
-        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-            struct V(Slot);
-            impl<'de> serde::de::Visitor<'de> for V {
-                type Value = rt::stream::ObjectVal<Raw>;
-                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                    formatter.write_str("a JSON value")
-                }
-                fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
-                fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
-                fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-                    rt::stream::drain_seq(seq)?;
-                    Ok(rt::stream::ObjectVal::WrongType)
-                }
-                #[allow(clippy::too_many_lines)]
-                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    let mut raw = Raw::default();
-                    while let Some(key) = map.next_key::<rt::stream::BorrowedStr<'de>>()? {
-                        match key.as_str() {
-                            "id" => raw.f_0 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "client" => raw.f_1 = map.next_value_seed(stream_oauth_client::Slot { track_unknown: false })?,
-                            "user" => raw.f_2 = map.next_value_seed(stream_account::Slot { track_unknown: false })?,
-                            "grant" => raw.f_3 = map.next_value_seed(stream_oauth_grant::Slot { track_unknown: false })?,
-                            "redirectUri" => raw.f_4 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "codeChallenge" => raw.f_5 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "state" => raw.f_6 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "scope" => raw.f_7 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "resource" => raw.f_8 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "nonce" => raw.f_9 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "codeHash" => raw.f_10 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "createdAt" => raw.f_11 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "expiresAt" => raw.f_12 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "usedAt" => raw.f_13 = map.next_value_seed(rt::stream::StringSlot)?,
-                            _ => {
-                                if self.0.track_unknown {
-                                    rt::stream::record_unknown(&mut raw.unknown, key);
-                                }
-                                let _ = map.next_value::<serde::de::IgnoredAny>()?;
-                            }
-                        }
-                    }
-                    Ok(rt::stream::ObjectVal::Object(raw))
-                }
-            }
-            deserializer.deserialize_any(V(self))
-        }
-    }
-
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn check_raw(raw: &Raw) -> ValidationErrors {
-        let mut errors = ValidationErrors::new();
-        match &raw.f_0 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("id", vec![ValidationError::new("type", "expected string value")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("id", scalars::validate_identity_uuid_str(text)),
-        }
-        match &raw.f_1 {
-            rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => errors.push("client", ValidationError::required()),
-            rt::stream::ObjectVal::WrongType => errors.add("client", "type", "expected an object"),
-            rt::stream::ObjectVal::Object(nested) => errors.nest("client", stream_oauth_client::check_raw(nested)),
-        }
-        match &raw.f_2 {
-            rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => {},
-            rt::stream::ObjectVal::WrongType => errors.add("user", "type", "expected an object"),
-            rt::stream::ObjectVal::Object(nested) => errors.nest("user", stream_account::check_raw(nested)),
-        }
-        match &raw.f_3 {
-            rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => {},
-            rt::stream::ObjectVal::WrongType => errors.add("grant", "type", "expected an object"),
-            rt::stream::ObjectVal::Object(nested) => errors.nest("grant", stream_oauth_grant::check_raw(nested)),
-        }
-        match &raw.f_4 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.push("redirectUri", ValidationError::required()),
-            rt::stream::StringVal::WrongType => errors.add("redirectUri", "type", "expected a string"),
-            _ => {}
-        }
-        match &raw.f_5 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.push("codeChallenge", ValidationError::required()),
-            rt::stream::StringVal::WrongType => errors.add("codeChallenge", "type", "expected a string"),
-            _ => {}
-        }
-        if matches!(&raw.f_6, rt::stream::StringVal::WrongType) {
-            errors.add("state", "type", "expected a string");
-        }
-        if matches!(&raw.f_7, rt::stream::StringVal::WrongType) {
-            errors.add("scope", "type", "expected a string");
-        }
-        match &raw.f_8 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.push("resource", ValidationError::required()),
-            rt::stream::StringVal::WrongType => errors.add("resource", "type", "expected a string"),
-            _ => {}
-        }
-        match &raw.f_9 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.push("nonce", ValidationError::required()),
-            rt::stream::StringVal::WrongType => errors.add("nonce", "type", "expected a string"),
-            _ => {}
-        }
-        match &raw.f_10 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("codeHash", vec![ValidationError::new("type", "expected string value")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("codeHash", scalars::validate_crypto_sha256_str(text)),
-        }
-        match &raw.f_11 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.set("createdAt", vec![ValidationError::required()]),
-            rt::stream::StringVal::WrongType => errors.set("createdAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("createdAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        match &raw.f_12 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.set("expiresAt", vec![ValidationError::required()]),
-            rt::stream::StringVal::WrongType => errors.set("expiresAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("expiresAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        match &raw.f_13 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("usedAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("usedAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        errors
-    }
-
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn extract(raw: Raw, _fill_defaults: bool) -> Result<crate::types::OAuthCode, rt::ParseError> {
-        Ok(crate::types::OAuthCode {
-            id: match raw.f_0 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::Uuid>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-            client: match raw.f_1 { rt::stream::ObjectVal::Object(nested) => Some(stream_oauth_client::extract(nested, true)?), rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => None, rt::stream::ObjectVal::WrongType => return rt::stream::decode_type_fail("an object") },
-            user: match raw.f_2 { rt::stream::ObjectVal::Object(nested) => Some(stream_account::extract(nested, true)?), rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => None, rt::stream::ObjectVal::WrongType => return rt::stream::decode_type_fail("an object") },
-            grant: match raw.f_3 { rt::stream::ObjectVal::Object(nested) => Some(stream_oauth_grant::extract(nested, true)?), rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => None, rt::stream::ObjectVal::WrongType => return rt::stream::decode_type_fail("an object") },
-            redirect_uri: match raw.f_4 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("redirectUri"))) },
-            code_challenge: match raw.f_5 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("codeChallenge"))) },
-            state: match raw.f_6 { rt::stream::StringVal::Value(text) => Some(text), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-            scope: match raw.f_7 { rt::stream::StringVal::Value(text) => Some(text), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-            resource: match raw.f_8 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("resource"))) },
-            nonce: match raw.f_9 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("nonce"))) },
-            code_hash: match raw.f_10 { rt::stream::StringVal::Value(text) => Some(text), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-            created_at: match raw.f_11 { rt::stream::StringVal::Value(text) => rt::stream::decode_str::<superscalar::DateTime>(&text)?, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("createdAt"))) },
-            expires_at: match raw.f_12 { rt::stream::StringVal::Value(text) => rt::stream::decode_str::<superscalar::DateTime>(&text)?, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("expiresAt"))) },
-            used_at: match raw.f_13 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::DateTime>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-        })
-    }
-}
-
-/// Parses raw JSON bytes as `OAuthCode` in a single streaming pass without
-/// building an intermediate `serde_json::Value` DOM.
+/// Parses raw JSON bytes as `OAuthCode`.
 pub fn parse_oauth_code_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::OAuthCode, rt::ParseError> {
-    let track_unknown = unknown_fields == rt::UnknownFields::Refuse;
-    let raw = rt::stream::parse_object_seed(bytes, stream_oauth_code::Slot { track_unknown })?;
-    if unknown_fields == rt::UnknownFields::Refuse && !raw.unknown.is_empty() {
-        let mut unknown = raw.unknown;
-        rt::stream::finalize_unknown(&mut unknown);
-        return Err(rt::ParseError::UnknownFields(unknown));
-    }
-    let errors = stream_oauth_code::check_raw(&raw);
-    if !errors.is_empty() {
-        return Err(rt::ParseError::Invalid(errors));
-    }
-    stream_oauth_code::extract(raw, false)
+    let value: Value = serde_json::from_slice(bytes).map_err(rt::ParseError::Decode)?;
+    parse_oauth_code(value, unknown_fields)
 }
 
 /// The fields `OAuthGrant` declares, by their wire names.
@@ -6077,15 +5993,26 @@ pub fn validate_oauth_grant_required(value: Option<&Value>) -> rt::ScalarResult 
     rt::require_object(value, validate_oauth_grant)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_oauth_grant(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(entry) = object.get_mut("user") {
+        normalize_account(entry);
+    }
+}
+
 /// Prepares a JSON value as `OAuthGrant`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_oauth_grant` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_oauth_grant` decodes.
 pub fn prepare_oauth_grant(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
     };
     rt::check_unknown_fields(&object, OAUTH_GRANT_FIELDS, unknown_fields)?;
-    let value = Value::Object(object);
+    let mut value = Value::Object(object);
+    normalize_oauth_grant(&mut value);
     let errors = validate_oauth_grant(&value);
     if !errors.is_empty() {
         return Err(rt::ParseError::Invalid(errors));
@@ -6099,170 +6026,10 @@ pub fn parse_oauth_grant(value: Value, unknown_fields: rt::UnknownFields) -> Res
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
 }
 
-mod stream_oauth_grant {
-    use super::*;
-
-    #[derive(Default)]
-    pub(super) struct Raw {
-        pub(super) f_0: rt::stream::StringVal,
-        pub(super) f_1: rt::stream::ObjectVal<stream_account::Raw>,
-        pub(super) f_2: rt::stream::ObjectVal<stream_oauth_client::Raw>,
-        pub(super) f_3: rt::stream::ListVal<rt::stream::StringVal>,
-        pub(super) f_4: rt::stream::StringVal,
-        pub(super) f_5: rt::stream::StringVal,
-        pub(super) f_6: rt::stream::StringVal,
-        pub(super) f_7: rt::stream::StringVal,
-        pub(super) f_8: rt::stream::StringVal,
-        pub(super) unknown: Vec<String>,
-    }
-
-    #[derive(Clone, Copy)]
-    pub(super) struct Slot {
-        pub(super) track_unknown: bool,
-    }
-    impl<'de> serde::de::DeserializeSeed<'de> for Slot {
-        type Value = rt::stream::ObjectVal<Raw>;
-        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-            struct V(Slot);
-            impl<'de> serde::de::Visitor<'de> for V {
-                type Value = rt::stream::ObjectVal<Raw>;
-                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                    formatter.write_str("a JSON value")
-                }
-                fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
-                fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
-                fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-                    rt::stream::drain_seq(seq)?;
-                    Ok(rt::stream::ObjectVal::WrongType)
-                }
-                #[allow(clippy::too_many_lines)]
-                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    let mut raw = Raw::default();
-                    while let Some(key) = map.next_key::<rt::stream::BorrowedStr<'de>>()? {
-                        match key.as_str() {
-                            "id" => raw.f_0 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "user" => raw.f_1 = map.next_value_seed(stream_account::Slot { track_unknown: false })?,
-                            "client" => raw.f_2 = map.next_value_seed(stream_oauth_client::Slot { track_unknown: false })?,
-                            "permissions" => raw.f_3 = map.next_value_seed(rt::stream::ListSlot(rt::stream::StringSlot))?,
-                            "resource" => raw.f_4 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "createdAt" => raw.f_5 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "expiresAt" => raw.f_6 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "lastUsedAt" => raw.f_7 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "revokedAt" => raw.f_8 = map.next_value_seed(rt::stream::StringSlot)?,
-                            _ => {
-                                if self.0.track_unknown {
-                                    rt::stream::record_unknown(&mut raw.unknown, key);
-                                }
-                                let _ = map.next_value::<serde::de::IgnoredAny>()?;
-                            }
-                        }
-                    }
-                    Ok(rt::stream::ObjectVal::Object(raw))
-                }
-            }
-            deserializer.deserialize_any(V(self))
-        }
-    }
-
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn check_raw(raw: &Raw) -> ValidationErrors {
-        let mut errors = ValidationErrors::new();
-        match &raw.f_0 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("id", vec![ValidationError::new("type", "expected string value")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("id", scalars::validate_identity_uuid_str(text)),
-        }
-        match &raw.f_1 {
-            rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => errors.push("user", ValidationError::required()),
-            rt::stream::ObjectVal::WrongType => errors.add("user", "type", "expected an object"),
-            rt::stream::ObjectVal::Object(nested) => errors.nest("user", stream_account::check_raw(nested)),
-        }
-        match &raw.f_2 {
-            rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => errors.push("client", ValidationError::required()),
-            rt::stream::ObjectVal::WrongType => errors.add("client", "type", "expected an object"),
-            rt::stream::ObjectVal::Object(nested) => errors.nest("client", stream_oauth_client::check_raw(nested)),
-        }
-        match &raw.f_3 {
-            rt::stream::ListVal::WrongType => errors.add("permissions", "type", "expected an array"),
-            rt::stream::ListVal::Absent | rt::stream::ListVal::Null => {}
-            rt::stream::ListVal::Items(items) => {
-                for (index, item) in items.iter().enumerate() {
-                    let path = rt::index_path("permissions", index);
-                    if matches!(item, rt::stream::StringVal::WrongType) {
-                        errors.add(path, "type", "expected a string");
-                    }
-                }
-                for (index, item) in items.iter().enumerate() {
-                    if item.is_null() {
-                        errors.set(rt::index_path("permissions", index), vec![ValidationError::required()]);
-                    }
-                }
-            }
-        }
-        match &raw.f_4 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.push("resource", ValidationError::required()),
-            rt::stream::StringVal::WrongType => errors.add("resource", "type", "expected a string"),
-            _ => {}
-        }
-        match &raw.f_5 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.set("createdAt", vec![ValidationError::required()]),
-            rt::stream::StringVal::WrongType => errors.set("createdAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("createdAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        match &raw.f_6 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.set("expiresAt", vec![ValidationError::required()]),
-            rt::stream::StringVal::WrongType => errors.set("expiresAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("expiresAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        match &raw.f_7 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("lastUsedAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("lastUsedAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        match &raw.f_8 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("revokedAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("revokedAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        errors
-    }
-
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn extract(raw: Raw, _fill_defaults: bool) -> Result<crate::types::OAuthGrant, rt::ParseError> {
-        Ok(crate::types::OAuthGrant {
-            id: match raw.f_0 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::Uuid>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-            user: match raw.f_1 { rt::stream::ObjectVal::Object(nested) => Some(stream_account::extract(nested, true)?), rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => None, rt::stream::ObjectVal::WrongType => return rt::stream::decode_type_fail("an object") },
-            client: match raw.f_2 { rt::stream::ObjectVal::Object(nested) => Some(stream_oauth_client::extract(nested, true)?), rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => None, rt::stream::ObjectVal::WrongType => return rt::stream::decode_type_fail("an object") },
-            permissions: match raw.f_3 { rt::stream::ListVal::Items(items) => Some(items.into_iter().map(|item| -> Result<_, rt::ParseError> { Ok(match item { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("permissions"))) }) }).collect::<Result<Vec<_>, rt::ParseError>>()?), rt::stream::ListVal::Absent | rt::stream::ListVal::Null => None, rt::stream::ListVal::WrongType => return rt::stream::decode_type_fail("an array") },
-            resource: match raw.f_4 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("resource"))) },
-            created_at: match raw.f_5 { rt::stream::StringVal::Value(text) => rt::stream::decode_str::<superscalar::DateTime>(&text)?, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("createdAt"))) },
-            expires_at: match raw.f_6 { rt::stream::StringVal::Value(text) => rt::stream::decode_str::<superscalar::DateTime>(&text)?, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("expiresAt"))) },
-            last_used_at: match raw.f_7 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::DateTime>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-            revoked_at: match raw.f_8 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::DateTime>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-        })
-    }
-}
-
-/// Parses raw JSON bytes as `OAuthGrant` in a single streaming pass without
-/// building an intermediate `serde_json::Value` DOM.
+/// Parses raw JSON bytes as `OAuthGrant`.
 pub fn parse_oauth_grant_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::OAuthGrant, rt::ParseError> {
-    let track_unknown = unknown_fields == rt::UnknownFields::Refuse;
-    let raw = rt::stream::parse_object_seed(bytes, stream_oauth_grant::Slot { track_unknown })?;
-    if unknown_fields == rt::UnknownFields::Refuse && !raw.unknown.is_empty() {
-        let mut unknown = raw.unknown;
-        rt::stream::finalize_unknown(&mut unknown);
-        return Err(rt::ParseError::UnknownFields(unknown));
-    }
-    let errors = stream_oauth_grant::check_raw(&raw);
-    if !errors.is_empty() {
-        return Err(rt::ParseError::Invalid(errors));
-    }
-    stream_oauth_grant::extract(raw, false)
+    let value: Value = serde_json::from_slice(bytes).map_err(rt::ParseError::Decode)?;
+    parse_oauth_grant(value, unknown_fields)
 }
 
 /// The fields `OAuthToken` declares, by their wire names.
@@ -6330,15 +6097,26 @@ pub fn validate_oauth_token_required(value: Option<&Value>) -> rt::ScalarResult 
     rt::require_object(value, validate_oauth_token)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_oauth_token(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(entry) = object.get_mut("grant") {
+        normalize_oauth_grant(entry);
+    }
+}
+
 /// Prepares a JSON value as `OAuthToken`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_oauth_token` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_oauth_token` decodes.
 pub fn prepare_oauth_token(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
     };
     rt::check_unknown_fields(&object, OAUTH_TOKEN_FIELDS, unknown_fields)?;
-    let value = Value::Object(object);
+    let mut value = Value::Object(object);
+    normalize_oauth_token(&mut value);
     let errors = validate_oauth_token(&value);
     if !errors.is_empty() {
         return Err(rt::ParseError::Invalid(errors));
@@ -6352,151 +6130,10 @@ pub fn parse_oauth_token(value: Value, unknown_fields: rt::UnknownFields) -> Res
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
 }
 
-mod stream_oauth_token {
-    use super::*;
-
-    #[derive(Default)]
-    pub(super) struct Raw {
-        pub(super) f_0: rt::stream::StringVal,
-        pub(super) f_1: rt::stream::ObjectVal<stream_oauth_grant::Raw>,
-        pub(super) f_2: rt::stream::StringVal,
-        pub(super) f_3: rt::stream::StringVal,
-        pub(super) f_4: rt::stream::StringVal,
-        pub(super) f_5: rt::stream::StringVal,
-        pub(super) f_6: rt::stream::StringVal,
-        pub(super) f_7: rt::stream::StringVal,
-        pub(super) unknown: Vec<String>,
-    }
-
-    #[derive(Clone, Copy)]
-    pub(super) struct Slot {
-        pub(super) track_unknown: bool,
-    }
-    impl<'de> serde::de::DeserializeSeed<'de> for Slot {
-        type Value = rt::stream::ObjectVal<Raw>;
-        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-            struct V(Slot);
-            impl<'de> serde::de::Visitor<'de> for V {
-                type Value = rt::stream::ObjectVal<Raw>;
-                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                    formatter.write_str("a JSON value")
-                }
-                fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
-                fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
-                fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-                    rt::stream::drain_seq(seq)?;
-                    Ok(rt::stream::ObjectVal::WrongType)
-                }
-                #[allow(clippy::too_many_lines)]
-                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    let mut raw = Raw::default();
-                    while let Some(key) = map.next_key::<rt::stream::BorrowedStr<'de>>()? {
-                        match key.as_str() {
-                            "id" => raw.f_0 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "grant" => raw.f_1 = map.next_value_seed(stream_oauth_grant::Slot { track_unknown: false })?,
-                            "kind" => raw.f_2 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "tokenHash" => raw.f_3 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "createdAt" => raw.f_4 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "expiresAt" => raw.f_5 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "usedAt" => raw.f_6 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "revokedAt" => raw.f_7 = map.next_value_seed(rt::stream::StringSlot)?,
-                            _ => {
-                                if self.0.track_unknown {
-                                    rt::stream::record_unknown(&mut raw.unknown, key);
-                                }
-                                let _ = map.next_value::<serde::de::IgnoredAny>()?;
-                            }
-                        }
-                    }
-                    Ok(rt::stream::ObjectVal::Object(raw))
-                }
-            }
-            deserializer.deserialize_any(V(self))
-        }
-    }
-
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn check_raw(raw: &Raw) -> ValidationErrors {
-        let mut errors = ValidationErrors::new();
-        match &raw.f_0 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("id", vec![ValidationError::new("type", "expected string value")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("id", scalars::validate_identity_uuid_str(text)),
-        }
-        match &raw.f_1 {
-            rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => errors.push("grant", ValidationError::required()),
-            rt::stream::ObjectVal::WrongType => errors.add("grant", "type", "expected an object"),
-            rt::stream::ObjectVal::Object(nested) => errors.nest("grant", stream_oauth_grant::check_raw(nested)),
-        }
-        match &raw.f_2 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.push("kind", ValidationError::required()),
-            rt::stream::StringVal::WrongType => errors.add("kind", "type", "expected a string"),
-            _ => {}
-        }
-        match &raw.f_3 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.set("tokenHash", vec![ValidationError::required()]),
-            rt::stream::StringVal::WrongType => errors.set("tokenHash", vec![ValidationError::new("type", "expected string value")]),
-            rt::stream::StringVal::Value(text) if text.is_empty() => errors.set("tokenHash", vec![ValidationError::required()]),
-            rt::stream::StringVal::Value(text) => errors.set_result("tokenHash", scalars::validate_crypto_sha256_str(text)),
-        }
-        match &raw.f_4 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.set("createdAt", vec![ValidationError::required()]),
-            rt::stream::StringVal::WrongType => errors.set("createdAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("createdAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        match &raw.f_5 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.set("expiresAt", vec![ValidationError::required()]),
-            rt::stream::StringVal::WrongType => errors.set("expiresAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("expiresAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        match &raw.f_6 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("usedAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("usedAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        match &raw.f_7 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("revokedAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("revokedAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        errors
-    }
-
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn extract(raw: Raw, _fill_defaults: bool) -> Result<crate::types::OAuthToken, rt::ParseError> {
-        Ok(crate::types::OAuthToken {
-            id: match raw.f_0 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::Uuid>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-            grant: match raw.f_1 { rt::stream::ObjectVal::Object(nested) => Some(stream_oauth_grant::extract(nested, true)?), rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => None, rt::stream::ObjectVal::WrongType => return rt::stream::decode_type_fail("an object") },
-            kind: match raw.f_2 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("kind"))) },
-            token_hash: match raw.f_3 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("tokenHash"))) },
-            created_at: match raw.f_4 { rt::stream::StringVal::Value(text) => rt::stream::decode_str::<superscalar::DateTime>(&text)?, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("createdAt"))) },
-            expires_at: match raw.f_5 { rt::stream::StringVal::Value(text) => rt::stream::decode_str::<superscalar::DateTime>(&text)?, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("expiresAt"))) },
-            used_at: match raw.f_6 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::DateTime>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-            revoked_at: match raw.f_7 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::DateTime>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-        })
-    }
-}
-
-/// Parses raw JSON bytes as `OAuthToken` in a single streaming pass without
-/// building an intermediate `serde_json::Value` DOM.
+/// Parses raw JSON bytes as `OAuthToken`.
 pub fn parse_oauth_token_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::OAuthToken, rt::ParseError> {
-    let track_unknown = unknown_fields == rt::UnknownFields::Refuse;
-    let raw = rt::stream::parse_object_seed(bytes, stream_oauth_token::Slot { track_unknown })?;
-    if unknown_fields == rt::UnknownFields::Refuse && !raw.unknown.is_empty() {
-        let mut unknown = raw.unknown;
-        rt::stream::finalize_unknown(&mut unknown);
-        return Err(rt::ParseError::UnknownFields(unknown));
-    }
-    let errors = stream_oauth_token::check_raw(&raw);
-    if !errors.is_empty() {
-        return Err(rt::ParseError::Invalid(errors));
-    }
-    stream_oauth_token::extract(raw, false)
+    let value: Value = serde_json::from_slice(bytes).map_err(rt::ParseError::Decode)?;
+    parse_oauth_token(value, unknown_fields)
 }
 
 /// The fields `Reply` declares, by their wire names.
@@ -6615,9 +6252,14 @@ pub fn validate_reply_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_reply)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_reply(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Reply`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_reply` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_reply` decodes.
 pub fn prepare_reply(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -6699,9 +6341,14 @@ pub fn validate_role_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_role)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_role(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Role`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_role` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_role` decodes.
 pub fn prepare_role(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -6904,9 +6551,14 @@ pub fn validate_run_request_required(value: Option<&Value>) -> rt::ScalarResult 
     rt::require_object(value, validate_run_request)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_run_request(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `RunRequest`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_run_request` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_run_request` decodes.
 pub fn prepare_run_request(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -7039,9 +6691,14 @@ pub fn validate_search_index_required(value: Option<&Value>) -> rt::ScalarResult
     rt::require_object(value, validate_search_index)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_search_index(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `SearchIndex`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_search_index` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_search_index` decodes.
 pub fn prepare_search_index(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -7330,9 +6987,14 @@ pub fn validate_search_indexing_required(value: Option<&Value>) -> rt::ScalarRes
     rt::require_object(value, validate_search_indexing)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_search_indexing(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `SearchIndexing`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_search_indexing` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_search_indexing` decodes.
 pub fn prepare_search_indexing(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -7508,15 +7170,26 @@ pub fn validate_session_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_session)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_session(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(entry) = object.get_mut("user") {
+        normalize_account(entry);
+    }
+}
+
 /// Prepares a JSON value as `Session`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_session` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_session` decodes.
 pub fn prepare_session(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
     };
     rt::check_unknown_fields(&object, SESSION_FIELDS, unknown_fields)?;
-    let value = Value::Object(object);
+    let mut value = Value::Object(object);
+    normalize_session(&mut value);
     let errors = validate_session(&value);
     if !errors.is_empty() {
         return Err(rt::ParseError::Invalid(errors));
@@ -7530,143 +7203,10 @@ pub fn parse_session(value: Value, unknown_fields: rt::UnknownFields) -> Result<
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
 }
 
-mod stream_session {
-    use super::*;
-
-    #[derive(Default)]
-    pub(super) struct Raw {
-        pub(super) f_0: rt::stream::StringVal,
-        pub(super) f_1: rt::stream::ObjectVal<stream_account::Raw>,
-        pub(super) f_2: rt::stream::StringVal,
-        pub(super) f_3: rt::stream::StringVal,
-        pub(super) f_4: rt::stream::StringVal,
-        pub(super) f_5: rt::stream::StringVal,
-        pub(super) f_6: rt::stream::StringVal,
-        pub(super) unknown: Vec<String>,
-    }
-
-    #[derive(Clone, Copy)]
-    pub(super) struct Slot {
-        pub(super) track_unknown: bool,
-    }
-    impl<'de> serde::de::DeserializeSeed<'de> for Slot {
-        type Value = rt::stream::ObjectVal<Raw>;
-        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-            struct V(Slot);
-            impl<'de> serde::de::Visitor<'de> for V {
-                type Value = rt::stream::ObjectVal<Raw>;
-                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                    formatter.write_str("a JSON value")
-                }
-                fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
-                fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
-                fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-                    rt::stream::drain_seq(seq)?;
-                    Ok(rt::stream::ObjectVal::WrongType)
-                }
-                #[allow(clippy::too_many_lines)]
-                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    let mut raw = Raw::default();
-                    while let Some(key) = map.next_key::<rt::stream::BorrowedStr<'de>>()? {
-                        match key.as_str() {
-                            "id" => raw.f_0 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "user" => raw.f_1 = map.next_value_seed(stream_account::Slot { track_unknown: false })?,
-                            "tokenHash" => raw.f_2 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "createdAt" => raw.f_3 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "expiresAt" => raw.f_4 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "lastSeenAt" => raw.f_5 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "revokedAt" => raw.f_6 = map.next_value_seed(rt::stream::StringSlot)?,
-                            _ => {
-                                if self.0.track_unknown {
-                                    rt::stream::record_unknown(&mut raw.unknown, key);
-                                }
-                                let _ = map.next_value::<serde::de::IgnoredAny>()?;
-                            }
-                        }
-                    }
-                    Ok(rt::stream::ObjectVal::Object(raw))
-                }
-            }
-            deserializer.deserialize_any(V(self))
-        }
-    }
-
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn check_raw(raw: &Raw) -> ValidationErrors {
-        let mut errors = ValidationErrors::new();
-        match &raw.f_0 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("id", vec![ValidationError::new("type", "expected string value")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("id", scalars::validate_identity_uuid_str(text)),
-        }
-        match &raw.f_1 {
-            rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => errors.push("user", ValidationError::required()),
-            rt::stream::ObjectVal::WrongType => errors.add("user", "type", "expected an object"),
-            rt::stream::ObjectVal::Object(nested) => errors.nest("user", stream_account::check_raw(nested)),
-        }
-        match &raw.f_2 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.set("tokenHash", vec![ValidationError::required()]),
-            rt::stream::StringVal::WrongType => errors.set("tokenHash", vec![ValidationError::new("type", "expected string value")]),
-            rt::stream::StringVal::Value(text) if text.is_empty() => errors.set("tokenHash", vec![ValidationError::required()]),
-            rt::stream::StringVal::Value(text) => errors.set_result("tokenHash", scalars::validate_crypto_sha256_str(text)),
-        }
-        match &raw.f_3 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.set("createdAt", vec![ValidationError::required()]),
-            rt::stream::StringVal::WrongType => errors.set("createdAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("createdAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        match &raw.f_4 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.set("expiresAt", vec![ValidationError::required()]),
-            rt::stream::StringVal::WrongType => errors.set("expiresAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("expiresAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        match &raw.f_5 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("lastSeenAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("lastSeenAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        match &raw.f_6 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("revokedAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("revokedAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        errors
-    }
-
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn extract(raw: Raw, _fill_defaults: bool) -> Result<crate::types::Session, rt::ParseError> {
-        Ok(crate::types::Session {
-            id: match raw.f_0 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::Uuid>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-            user: match raw.f_1 { rt::stream::ObjectVal::Object(nested) => Some(stream_account::extract(nested, true)?), rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => None, rt::stream::ObjectVal::WrongType => return rt::stream::decode_type_fail("an object") },
-            token_hash: match raw.f_2 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("tokenHash"))) },
-            created_at: match raw.f_3 { rt::stream::StringVal::Value(text) => rt::stream::decode_str::<superscalar::DateTime>(&text)?, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("createdAt"))) },
-            expires_at: match raw.f_4 { rt::stream::StringVal::Value(text) => rt::stream::decode_str::<superscalar::DateTime>(&text)?, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("expiresAt"))) },
-            last_seen_at: match raw.f_5 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::DateTime>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-            revoked_at: match raw.f_6 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::DateTime>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-        })
-    }
-}
-
-/// Parses raw JSON bytes as `Session` in a single streaming pass without
-/// building an intermediate `serde_json::Value` DOM.
+/// Parses raw JSON bytes as `Session`.
 pub fn parse_session_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::Session, rt::ParseError> {
-    let track_unknown = unknown_fields == rt::UnknownFields::Refuse;
-    let raw = rt::stream::parse_object_seed(bytes, stream_session::Slot { track_unknown })?;
-    if unknown_fields == rt::UnknownFields::Refuse && !raw.unknown.is_empty() {
-        let mut unknown = raw.unknown;
-        rt::stream::finalize_unknown(&mut unknown);
-        return Err(rt::ParseError::UnknownFields(unknown));
-    }
-    let errors = stream_session::check_raw(&raw);
-    if !errors.is_empty() {
-        return Err(rt::ParseError::Invalid(errors));
-    }
-    stream_session::extract(raw, false)
+    let value: Value = serde_json::from_slice(bytes).map_err(rt::ParseError::Decode)?;
+    parse_session(value, unknown_fields)
 }
 
 /// The fields `Task` declares, by their wire names.
@@ -7724,9 +7264,14 @@ pub fn validate_task_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_task)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_task(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Task`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_task` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_task` decodes.
 pub fn prepare_task(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -7798,9 +7343,14 @@ pub fn validate_task_change_required(value: Option<&Value>) -> rt::ScalarResult 
     rt::require_object(value, validate_task_change)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_task_change(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TaskChange`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_task_change` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_task_change` decodes.
 pub fn prepare_task_change(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -7874,9 +7424,14 @@ pub fn validate_task_comments_conversations_required(value: Option<&Value>) -> r
     rt::require_object(value, validate_task_comments_conversations)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_task_comments_conversations(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TaskCommentsConversations`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_task_comments_conversations` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_task_comments_conversations` decodes.
 pub fn prepare_task_comments_conversations(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -7995,9 +7550,14 @@ pub fn validate_task_comments_deliveries_required(value: Option<&Value>) -> rt::
     rt::require_object(value, validate_task_comments_deliveries)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_task_comments_deliveries(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TaskCommentsDeliveries`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_task_comments_deliveries` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_task_comments_deliveries` decodes.
 pub fn prepare_task_comments_deliveries(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -8074,9 +7634,14 @@ pub fn validate_task_comments_drafts_required(value: Option<&Value>) -> rt::Scal
     rt::require_object(value, validate_task_comments_drafts)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_task_comments_drafts(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TaskCommentsDrafts`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_task_comments_drafts` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_task_comments_drafts` decodes.
 pub fn prepare_task_comments_drafts(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -8181,9 +7746,14 @@ pub fn validate_task_comments_edits_required(value: Option<&Value>) -> rt::Scala
     rt::require_object(value, validate_task_comments_edits)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_task_comments_edits(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TaskCommentsEdits`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_task_comments_edits` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_task_comments_edits` decodes.
 pub fn prepare_task_comments_edits(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -8270,9 +7840,14 @@ pub fn validate_task_comments_follows_required(value: Option<&Value>) -> rt::Sca
     rt::require_object(value, validate_task_comments_follows)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_task_comments_follows(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TaskCommentsFollows`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_task_comments_follows` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_task_comments_follows` decodes.
 pub fn prepare_task_comments_follows(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -8443,9 +8018,14 @@ pub fn validate_task_comments_messages_required(value: Option<&Value>) -> rt::Sc
     rt::require_object(value, validate_task_comments_messages)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_task_comments_messages(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TaskCommentsMessages`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_task_comments_messages` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_task_comments_messages` decodes.
 pub fn prepare_task_comments_messages(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -8530,9 +8110,14 @@ pub fn validate_task_comments_reactions_required(value: Option<&Value>) -> rt::S
     rt::require_object(value, validate_task_comments_reactions)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_task_comments_reactions(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TaskCommentsReactions`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_task_comments_reactions` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_task_comments_reactions` decodes.
 pub fn prepare_task_comments_reactions(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -8605,9 +8190,14 @@ pub fn validate_task_comments_reads_required(value: Option<&Value>) -> rt::Scala
     rt::require_object(value, validate_task_comments_reads)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_task_comments_reads(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TaskCommentsReads`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_task_comments_reads` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_task_comments_reads` decodes.
 pub fn prepare_task_comments_reads(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -8680,9 +8270,14 @@ pub fn validate_task_deadline_required(value: Option<&Value>) -> rt::ScalarResul
     rt::require_object(value, validate_task_deadline)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_task_deadline(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TaskDeadline`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_task_deadline` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_task_deadline` decodes.
 pub fn prepare_task_deadline(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -8755,9 +8350,14 @@ pub fn validate_task_event_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_task_event)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_task_event(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TaskEvent`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_task_event` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_task_event` decodes.
 pub fn prepare_task_event(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -8824,9 +8424,14 @@ pub fn validate_task_note_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_task_note)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_task_note(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TaskNote`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_task_note` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_task_note` decodes.
 pub fn prepare_task_note(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -8955,9 +8560,14 @@ pub fn validate_task_schedules_schedules_required(value: Option<&Value>) -> rt::
     rt::require_object(value, validate_task_schedules_schedules)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_task_schedules_schedules(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TaskSchedulesSchedules`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_task_schedules_schedules` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_task_schedules_schedules` decodes.
 pub fn prepare_task_schedules_schedules(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -9093,15 +8703,26 @@ pub fn validate_user_api_key_required(value: Option<&Value>) -> rt::ScalarResult
     rt::require_object(value, validate_user_api_key)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_user_api_key(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(entry) = object.get_mut("user") {
+        normalize_account(entry);
+    }
+}
+
 /// Prepares a JSON value as `UserApiKey`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_user_api_key` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_user_api_key` decodes.
 pub fn prepare_user_api_key(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
     };
     rt::check_unknown_fields(&object, USER_API_KEY_FIELDS, unknown_fields)?;
-    let value = Value::Object(object);
+    let mut value = Value::Object(object);
+    normalize_user_api_key(&mut value);
     let errors = validate_user_api_key(&value);
     if !errors.is_empty() {
         return Err(rt::ParseError::Invalid(errors));
@@ -9115,220 +8736,10 @@ pub fn parse_user_api_key(value: Value, unknown_fields: rt::UnknownFields) -> Re
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
 }
 
-mod stream_user_api_key {
-    use super::*;
-
-    #[derive(Default)]
-    pub(super) struct Raw {
-        pub(super) f_0: rt::stream::StringVal,
-        pub(super) f_1: rt::stream::ObjectVal<stream_account::Raw>,
-        pub(super) f_2: rt::stream::StringVal,
-        pub(super) f_3: rt::stream::StringVal,
-        pub(super) f_4: rt::stream::StringVal,
-        pub(super) f_5: rt::stream::ListVal<rt::stream::StringVal>,
-        pub(super) f_6: rt::stream::ListVal<rt::stream::StringVal>,
-        pub(super) f_7: rt::stream::ListVal<rt::stream::StringVal>,
-        pub(super) f_8: rt::stream::StringVal,
-        pub(super) f_9: rt::stream::StringVal,
-        pub(super) f_10: rt::stream::StringVal,
-        pub(super) f_11: rt::stream::StringVal,
-        pub(super) unknown: Vec<String>,
-    }
-
-    #[derive(Clone, Copy)]
-    pub(super) struct Slot {
-        pub(super) track_unknown: bool,
-    }
-    impl<'de> serde::de::DeserializeSeed<'de> for Slot {
-        type Value = rt::stream::ObjectVal<Raw>;
-        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-            struct V(Slot);
-            impl<'de> serde::de::Visitor<'de> for V {
-                type Value = rt::stream::ObjectVal<Raw>;
-                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                    formatter.write_str("a JSON value")
-                }
-                fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
-                fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
-                fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-                    rt::stream::drain_seq(seq)?;
-                    Ok(rt::stream::ObjectVal::WrongType)
-                }
-                #[allow(clippy::too_many_lines)]
-                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    let mut raw = Raw::default();
-                    while let Some(key) = map.next_key::<rt::stream::BorrowedStr<'de>>()? {
-                        match key.as_str() {
-                            "id" => raw.f_0 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "user" => raw.f_1 = map.next_value_seed(stream_account::Slot { track_unknown: false })?,
-                            "name" => raw.f_2 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "tokenHash" => raw.f_3 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "tokenHint" => raw.f_4 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "permissions" => raw.f_5 = map.next_value_seed(rt::stream::ListSlot(rt::stream::StringSlot))?,
-                            "allowedOrigins" => raw.f_6 = map.next_value_seed(rt::stream::ListSlot(rt::stream::StringSlot))?,
-                            "allowedAddresses" => raw.f_7 = map.next_value_seed(rt::stream::ListSlot(rt::stream::StringSlot))?,
-                            "createdAt" => raw.f_8 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "expiresAt" => raw.f_9 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "lastUsedAt" => raw.f_10 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "revokedAt" => raw.f_11 = map.next_value_seed(rt::stream::StringSlot)?,
-                            _ => {
-                                if self.0.track_unknown {
-                                    rt::stream::record_unknown(&mut raw.unknown, key);
-                                }
-                                let _ = map.next_value::<serde::de::IgnoredAny>()?;
-                            }
-                        }
-                    }
-                    Ok(rt::stream::ObjectVal::Object(raw))
-                }
-            }
-            deserializer.deserialize_any(V(self))
-        }
-    }
-
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn check_raw(raw: &Raw) -> ValidationErrors {
-        let mut errors = ValidationErrors::new();
-        match &raw.f_0 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("id", vec![ValidationError::new("type", "expected string value")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("id", scalars::validate_identity_uuid_str(text)),
-        }
-        match &raw.f_1 {
-            rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => errors.push("user", ValidationError::required()),
-            rt::stream::ObjectVal::WrongType => errors.add("user", "type", "expected an object"),
-            rt::stream::ObjectVal::Object(nested) => errors.nest("user", stream_account::check_raw(nested)),
-        }
-        match &raw.f_2 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.push("name", ValidationError::required()),
-            rt::stream::StringVal::WrongType => errors.add("name", "type", "expected a string"),
-            _ => {}
-        }
-        if let rt::stream::StringVal::Value(text) = &raw.f_2 {
-            rt::stream::check_str_rules(&mut errors, "name", text, USER_API_KEY_NAME_RULES);
-        }
-        match &raw.f_3 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.set("tokenHash", vec![ValidationError::required()]),
-            rt::stream::StringVal::WrongType => errors.set("tokenHash", vec![ValidationError::new("type", "expected string value")]),
-            rt::stream::StringVal::Value(text) if text.is_empty() => errors.set("tokenHash", vec![ValidationError::required()]),
-            rt::stream::StringVal::Value(text) => errors.set_result("tokenHash", scalars::validate_crypto_sha256_str(text)),
-        }
-        if matches!(&raw.f_4, rt::stream::StringVal::WrongType) {
-            errors.add("tokenHint", "type", "expected a string");
-        }
-        match &raw.f_5 {
-            rt::stream::ListVal::WrongType => errors.add("permissions", "type", "expected an array"),
-            rt::stream::ListVal::Absent | rt::stream::ListVal::Null => {}
-            rt::stream::ListVal::Items(items) => {
-                for (index, item) in items.iter().enumerate() {
-                    let path = rt::index_path("permissions", index);
-                    if matches!(item, rt::stream::StringVal::WrongType) {
-                        errors.add(path, "type", "expected a string");
-                    }
-                }
-                for (index, item) in items.iter().enumerate() {
-                    if item.is_null() {
-                        errors.set(rt::index_path("permissions", index), vec![ValidationError::required()]);
-                    }
-                }
-            }
-        }
-        match &raw.f_6 {
-            rt::stream::ListVal::WrongType => errors.add("allowedOrigins", "type", "expected an array"),
-            rt::stream::ListVal::Absent | rt::stream::ListVal::Null => {}
-            rt::stream::ListVal::Items(items) => {
-                for (index, item) in items.iter().enumerate() {
-                    let path = rt::index_path("allowedOrigins", index);
-                    if matches!(item, rt::stream::StringVal::WrongType) {
-                        errors.add(path, "type", "expected a string");
-                    }
-                }
-                for (index, item) in items.iter().enumerate() {
-                    if item.is_null() {
-                        errors.set(rt::index_path("allowedOrigins", index), vec![ValidationError::required()]);
-                    }
-                }
-            }
-        }
-        match &raw.f_7 {
-            rt::stream::ListVal::WrongType => errors.add("allowedAddresses", "type", "expected an array"),
-            rt::stream::ListVal::Absent | rt::stream::ListVal::Null => {}
-            rt::stream::ListVal::Items(items) => {
-                for (index, item) in items.iter().enumerate() {
-                    let path = rt::index_path("allowedAddresses", index);
-                    if matches!(item, rt::stream::StringVal::WrongType) {
-                        errors.add(path, "type", "expected a string");
-                    }
-                }
-                for (index, item) in items.iter().enumerate() {
-                    if item.is_null() {
-                        errors.set(rt::index_path("allowedAddresses", index), vec![ValidationError::required()]);
-                    }
-                }
-            }
-        }
-        match &raw.f_8 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.set("createdAt", vec![ValidationError::required()]),
-            rt::stream::StringVal::WrongType => errors.set("createdAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("createdAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        match &raw.f_9 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.set("expiresAt", vec![ValidationError::required()]),
-            rt::stream::StringVal::WrongType => errors.set("expiresAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("expiresAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        match &raw.f_10 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("lastUsedAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("lastUsedAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        match &raw.f_11 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("revokedAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("revokedAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        errors
-    }
-
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn extract(raw: Raw, _fill_defaults: bool) -> Result<crate::types::UserApiKey, rt::ParseError> {
-        Ok(crate::types::UserApiKey {
-            id: match raw.f_0 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::Uuid>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-            user: match raw.f_1 { rt::stream::ObjectVal::Object(nested) => Some(stream_account::extract(nested, true)?), rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => None, rt::stream::ObjectVal::WrongType => return rt::stream::decode_type_fail("an object") },
-            name: match raw.f_2 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("name"))) },
-            token_hash: match raw.f_3 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("tokenHash"))) },
-            token_hint: match raw.f_4 { rt::stream::StringVal::Value(text) => Some(text), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-            permissions: match raw.f_5 { rt::stream::ListVal::Items(items) => Some(items.into_iter().map(|item| -> Result<_, rt::ParseError> { Ok(match item { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("permissions"))) }) }).collect::<Result<Vec<_>, rt::ParseError>>()?), rt::stream::ListVal::Absent | rt::stream::ListVal::Null => None, rt::stream::ListVal::WrongType => return rt::stream::decode_type_fail("an array") },
-            allowed_origins: match raw.f_6 { rt::stream::ListVal::Items(items) => Some(items.into_iter().map(|item| -> Result<_, rt::ParseError> { Ok(match item { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("allowedOrigins"))) }) }).collect::<Result<Vec<_>, rt::ParseError>>()?), rt::stream::ListVal::Absent | rt::stream::ListVal::Null => None, rt::stream::ListVal::WrongType => return rt::stream::decode_type_fail("an array") },
-            allowed_addresses: match raw.f_7 { rt::stream::ListVal::Items(items) => Some(items.into_iter().map(|item| -> Result<_, rt::ParseError> { Ok(match item { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("allowedAddresses"))) }) }).collect::<Result<Vec<_>, rt::ParseError>>()?), rt::stream::ListVal::Absent | rt::stream::ListVal::Null => None, rt::stream::ListVal::WrongType => return rt::stream::decode_type_fail("an array") },
-            created_at: match raw.f_8 { rt::stream::StringVal::Value(text) => rt::stream::decode_str::<superscalar::DateTime>(&text)?, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("createdAt"))) },
-            expires_at: match raw.f_9 { rt::stream::StringVal::Value(text) => rt::stream::decode_str::<superscalar::DateTime>(&text)?, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("expiresAt"))) },
-            last_used_at: match raw.f_10 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::DateTime>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-            revoked_at: match raw.f_11 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::DateTime>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-        })
-    }
-}
-
-/// Parses raw JSON bytes as `UserApiKey` in a single streaming pass without
-/// building an intermediate `serde_json::Value` DOM.
+/// Parses raw JSON bytes as `UserApiKey`.
 pub fn parse_user_api_key_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::UserApiKey, rt::ParseError> {
-    let track_unknown = unknown_fields == rt::UnknownFields::Refuse;
-    let raw = rt::stream::parse_object_seed(bytes, stream_user_api_key::Slot { track_unknown })?;
-    if unknown_fields == rt::UnknownFields::Refuse && !raw.unknown.is_empty() {
-        let mut unknown = raw.unknown;
-        rt::stream::finalize_unknown(&mut unknown);
-        return Err(rt::ParseError::UnknownFields(unknown));
-    }
-    let errors = stream_user_api_key::check_raw(&raw);
-    if !errors.is_empty() {
-        return Err(rt::ParseError::Invalid(errors));
-    }
-    stream_user_api_key::extract(raw, false)
+    let value: Value = serde_json::from_slice(bytes).map_err(rt::ParseError::Decode)?;
+    parse_user_api_key(value, unknown_fields)
 }
 
 /// The fields `UserCredential` declares, by their wire names.
@@ -9388,15 +8799,26 @@ pub fn validate_user_credential_required(value: Option<&Value>) -> rt::ScalarRes
     rt::require_object(value, validate_user_credential)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_user_credential(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(entry) = object.get_mut("user") {
+        normalize_account(entry);
+    }
+}
+
 /// Prepares a JSON value as `UserCredential`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_user_credential` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_user_credential` decodes.
 pub fn prepare_user_credential(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
     };
     rt::check_unknown_fields(&object, USER_CREDENTIAL_FIELDS, unknown_fields)?;
-    let value = Value::Object(object);
+    let mut value = Value::Object(object);
+    normalize_user_credential(&mut value);
     let errors = validate_user_credential(&value);
     if !errors.is_empty() {
         return Err(rt::ParseError::Invalid(errors));
@@ -9410,134 +8832,10 @@ pub fn parse_user_credential(value: Value, unknown_fields: rt::UnknownFields) ->
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
 }
 
-mod stream_user_credential {
-    use super::*;
-
-    #[derive(Default)]
-    pub(super) struct Raw {
-        pub(super) f_0: rt::stream::StringVal,
-        pub(super) f_1: rt::stream::ObjectVal<stream_account::Raw>,
-        pub(super) f_2: rt::stream::StringVal,
-        pub(super) f_3: rt::stream::StringVal,
-        pub(super) f_4: rt::stream::StringVal,
-        pub(super) f_5: rt::stream::StringVal,
-        pub(super) unknown: Vec<String>,
-    }
-
-    #[derive(Clone, Copy)]
-    pub(super) struct Slot {
-        pub(super) track_unknown: bool,
-    }
-    impl<'de> serde::de::DeserializeSeed<'de> for Slot {
-        type Value = rt::stream::ObjectVal<Raw>;
-        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-            struct V(Slot);
-            impl<'de> serde::de::Visitor<'de> for V {
-                type Value = rt::stream::ObjectVal<Raw>;
-                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                    formatter.write_str("a JSON value")
-                }
-                fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
-                fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
-                fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-                    rt::stream::drain_seq(seq)?;
-                    Ok(rt::stream::ObjectVal::WrongType)
-                }
-                #[allow(clippy::too_many_lines)]
-                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    let mut raw = Raw::default();
-                    while let Some(key) = map.next_key::<rt::stream::BorrowedStr<'de>>()? {
-                        match key.as_str() {
-                            "id" => raw.f_0 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "user" => raw.f_1 = map.next_value_seed(stream_account::Slot { track_unknown: false })?,
-                            "passwordHash" => raw.f_2 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "passwordChangedAt" => raw.f_3 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "disabledAt" => raw.f_4 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "pendingAt" => raw.f_5 = map.next_value_seed(rt::stream::StringSlot)?,
-                            _ => {
-                                if self.0.track_unknown {
-                                    rt::stream::record_unknown(&mut raw.unknown, key);
-                                }
-                                let _ = map.next_value::<serde::de::IgnoredAny>()?;
-                            }
-                        }
-                    }
-                    Ok(rt::stream::ObjectVal::Object(raw))
-                }
-            }
-            deserializer.deserialize_any(V(self))
-        }
-    }
-
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn check_raw(raw: &Raw) -> ValidationErrors {
-        let mut errors = ValidationErrors::new();
-        match &raw.f_0 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("id", vec![ValidationError::new("type", "expected string value")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("id", scalars::validate_identity_uuid_str(text)),
-        }
-        match &raw.f_1 {
-            rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => errors.push("user", ValidationError::required()),
-            rt::stream::ObjectVal::WrongType => errors.add("user", "type", "expected an object"),
-            rt::stream::ObjectVal::Object(nested) => errors.nest("user", stream_account::check_raw(nested)),
-        }
-        match &raw.f_2 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.push("passwordHash", ValidationError::required()),
-            rt::stream::StringVal::WrongType => errors.add("passwordHash", "type", "expected a string"),
-            _ => {}
-        }
-        match &raw.f_3 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.set("passwordChangedAt", vec![ValidationError::required()]),
-            rt::stream::StringVal::WrongType => errors.set("passwordChangedAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("passwordChangedAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        match &raw.f_4 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("disabledAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("disabledAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        match &raw.f_5 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("pendingAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("pendingAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        errors
-    }
-
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn extract(raw: Raw, _fill_defaults: bool) -> Result<crate::types::UserCredential, rt::ParseError> {
-        Ok(crate::types::UserCredential {
-            id: match raw.f_0 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::Uuid>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-            user: match raw.f_1 { rt::stream::ObjectVal::Object(nested) => Some(stream_account::extract(nested, true)?), rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => None, rt::stream::ObjectVal::WrongType => return rt::stream::decode_type_fail("an object") },
-            password_hash: match raw.f_2 { rt::stream::StringVal::Value(text) => text, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("passwordHash"))) },
-            password_changed_at: match raw.f_3 { rt::stream::StringVal::Value(text) => rt::stream::decode_str::<superscalar::DateTime>(&text)?, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("passwordChangedAt"))) },
-            disabled_at: match raw.f_4 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::DateTime>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-            pending_at: match raw.f_5 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::DateTime>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-        })
-    }
-}
-
-/// Parses raw JSON bytes as `UserCredential` in a single streaming pass without
-/// building an intermediate `serde_json::Value` DOM.
+/// Parses raw JSON bytes as `UserCredential`.
 pub fn parse_user_credential_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::UserCredential, rt::ParseError> {
-    let track_unknown = unknown_fields == rt::UnknownFields::Refuse;
-    let raw = rt::stream::parse_object_seed(bytes, stream_user_credential::Slot { track_unknown })?;
-    if unknown_fields == rt::UnknownFields::Refuse && !raw.unknown.is_empty() {
-        let mut unknown = raw.unknown;
-        rt::stream::finalize_unknown(&mut unknown);
-        return Err(rt::ParseError::UnknownFields(unknown));
-    }
-    let errors = stream_user_credential::check_raw(&raw);
-    if !errors.is_empty() {
-        return Err(rt::ParseError::Invalid(errors));
-    }
-    stream_user_credential::extract(raw, false)
+    let value: Value = serde_json::from_slice(bytes).map_err(rt::ParseError::Decode)?;
+    parse_user_credential(value, unknown_fields)
 }
 
 /// The fields `UserRoleGrant` declares, by their wire names.
@@ -9587,15 +8885,26 @@ pub fn validate_user_role_grant_required(value: Option<&Value>) -> rt::ScalarRes
     rt::require_object(value, validate_user_role_grant)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_user_role_grant(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(entry) = object.get_mut("user") {
+        normalize_account(entry);
+    }
+}
+
 /// Prepares a JSON value as `UserRoleGrant`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_user_role_grant` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_user_role_grant` decodes.
 pub fn prepare_user_role_grant(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
     };
     rt::check_unknown_fields(&object, USER_ROLE_GRANT_FIELDS, unknown_fields)?;
-    let value = Value::Object(object);
+    let mut value = Value::Object(object);
+    normalize_user_role_grant(&mut value);
     let errors = validate_user_role_grant(&value);
     if !errors.is_empty() {
         return Err(rt::ParseError::Invalid(errors));
@@ -9609,116 +8918,8 @@ pub fn parse_user_role_grant(value: Value, unknown_fields: rt::UnknownFields) ->
     serde_json::from_value(value).map_err(rt::ParseError::Decode)
 }
 
-mod stream_user_role_grant {
-    use super::*;
-
-    #[derive(Default)]
-    pub(super) struct Raw {
-        pub(super) f_0: rt::stream::StringVal,
-        pub(super) f_1: rt::stream::ObjectVal<stream_account::Raw>,
-        pub(super) f_2: rt::stream::ObjectVal<stream_role::Raw>,
-        pub(super) f_3: rt::stream::StringVal,
-        pub(super) unknown: Vec<String>,
-    }
-
-    #[derive(Clone, Copy)]
-    pub(super) struct Slot {
-        pub(super) track_unknown: bool,
-    }
-    impl<'de> serde::de::DeserializeSeed<'de> for Slot {
-        type Value = rt::stream::ObjectVal<Raw>;
-        fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-            struct V(Slot);
-            impl<'de> serde::de::Visitor<'de> for V {
-                type Value = rt::stream::ObjectVal<Raw>;
-                fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                    formatter.write_str("a JSON value")
-                }
-                fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
-                fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::Null) }
-                fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> { Ok(rt::stream::ObjectVal::WrongType) }
-                fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-                    rt::stream::drain_seq(seq)?;
-                    Ok(rt::stream::ObjectVal::WrongType)
-                }
-                #[allow(clippy::too_many_lines)]
-                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                    let mut raw = Raw::default();
-                    while let Some(key) = map.next_key::<rt::stream::BorrowedStr<'de>>()? {
-                        match key.as_str() {
-                            "id" => raw.f_0 = map.next_value_seed(rt::stream::StringSlot)?,
-                            "user" => raw.f_1 = map.next_value_seed(stream_account::Slot { track_unknown: false })?,
-                            "role" => raw.f_2 = map.next_value_seed(stream_role::Slot { track_unknown: false })?,
-                            "grantedAt" => raw.f_3 = map.next_value_seed(rt::stream::StringSlot)?,
-                            _ => {
-                                if self.0.track_unknown {
-                                    rt::stream::record_unknown(&mut raw.unknown, key);
-                                }
-                                let _ = map.next_value::<serde::de::IgnoredAny>()?;
-                            }
-                        }
-                    }
-                    Ok(rt::stream::ObjectVal::Object(raw))
-                }
-            }
-            deserializer.deserialize_any(V(self))
-        }
-    }
-
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn check_raw(raw: &Raw) -> ValidationErrors {
-        let mut errors = ValidationErrors::new();
-        match &raw.f_0 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => {}
-            rt::stream::StringVal::WrongType => errors.set("id", vec![ValidationError::new("type", "expected string value")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("id", scalars::validate_identity_uuid_str(text)),
-        }
-        match &raw.f_1 {
-            rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => errors.push("user", ValidationError::required()),
-            rt::stream::ObjectVal::WrongType => errors.add("user", "type", "expected an object"),
-            rt::stream::ObjectVal::Object(nested) => errors.nest("user", stream_account::check_raw(nested)),
-        }
-        match &raw.f_2 {
-            rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => errors.push("role", ValidationError::required()),
-            rt::stream::ObjectVal::WrongType => errors.add("role", "type", "expected an object"),
-            rt::stream::ObjectVal::Object(nested) => errors.nest("role", stream_role::check_raw(nested)),
-        }
-        match &raw.f_3 {
-            rt::stream::StringVal::Absent | rt::stream::StringVal::Null => errors.set("grantedAt", vec![ValidationError::required()]),
-            rt::stream::StringVal::WrongType => errors.set("grantedAt", vec![ValidationError::new("type", "expected a date-time string")]),
-            rt::stream::StringVal::Value(text) => errors.set_result("grantedAt", scalars::validate_temporal_date_time_str(text)),
-        }
-        errors
-    }
-
-    #[allow(clippy::too_many_lines)]
-    pub(super) fn extract(raw: Raw, _fill_defaults: bool) -> Result<crate::types::UserRoleGrant, rt::ParseError> {
-        Ok(crate::types::UserRoleGrant {
-            id: match raw.f_0 { rt::stream::StringVal::Value(text) => Some(rt::stream::decode_str::<superscalar::Uuid>(&text)?), rt::stream::StringVal::Absent | rt::stream::StringVal::Null => None, rt::stream::StringVal::WrongType => return rt::stream::decode_type_fail("a string") },
-            user: match raw.f_1 { rt::stream::ObjectVal::Object(nested) => Some(stream_account::extract(nested, true)?), rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => None, rt::stream::ObjectVal::WrongType => return rt::stream::decode_type_fail("an object") },
-            role: match raw.f_2 { rt::stream::ObjectVal::Object(nested) => Some(stream_role::extract(nested, true)?), rt::stream::ObjectVal::Absent | rt::stream::ObjectVal::Null => None, rt::stream::ObjectVal::WrongType => return rt::stream::decode_type_fail("an object") },
-            granted_at: match raw.f_3 { rt::stream::StringVal::Value(text) => rt::stream::decode_str::<superscalar::DateTime>(&text)?, _ => return Err(rt::ParseError::Decode(<serde_json::Error as serde::de::Error>::missing_field("grantedAt"))) },
-        })
-    }
-}
-
-/// Parses raw JSON bytes as `UserRoleGrant` in a single streaming pass without
-/// building an intermediate `serde_json::Value` DOM.
+/// Parses raw JSON bytes as `UserRoleGrant`.
 pub fn parse_user_role_grant_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Result<crate::types::UserRoleGrant, rt::ParseError> {
-    let track_unknown = unknown_fields == rt::UnknownFields::Refuse;
-    let raw = rt::stream::parse_object_seed(bytes, stream_user_role_grant::Slot { track_unknown })?;
-    if unknown_fields == rt::UnknownFields::Refuse && !raw.unknown.is_empty() {
-        let mut unknown = raw.unknown;
-        rt::stream::finalize_unknown(&mut unknown);
-        return Err(rt::ParseError::UnknownFields(unknown));
-    }
-    let errors = stream_user_role_grant::check_raw(&raw);
-    if !errors.is_empty() {
-        return Err(rt::ParseError::Invalid(errors));
-    }
-    stream_user_role_grant::extract(raw, false)
+    let value: Value = serde_json::from_slice(bytes).map_err(rt::ParseError::Decode)?;
+    parse_user_role_grant(value, unknown_fields)
 }

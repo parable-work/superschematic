@@ -238,6 +238,24 @@ pub mod scalars {
             None => Err(vec![ValidationError::new("enum", format!("unknown scalar: {canonical}"))]),
         }
     }
+
+    /// Normalizes a string `Value` in place via the scalar core, leaving it
+    /// unchanged when normalization fails so validation reports the error.
+    pub(super) fn core_normalize(canonical: &str, value: &mut Value) {
+        let Some(text) = value.as_str() else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        let registry = superscalar::Registry::builtin();
+        if let Some(Ok(normalized)) = registry
+            .scalar(canonical)
+            .map(|scalar| scalar.normalize(registry, text))
+        {
+            *value = Value::String(normalized);
+        }
+    }
 }
 
 /// The fields `Contract` declares, by their wire names.
@@ -276,9 +294,14 @@ pub fn validate_contract_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_contract)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_contract(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Contract`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_contract` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_contract` decodes.
 pub fn prepare_contract(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -469,9 +492,14 @@ pub fn validate_filing_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_filing)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_filing(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Filing`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_filing` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_filing` decodes.
 pub fn prepare_filing(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -543,9 +571,14 @@ pub fn validate_filing_change_required(value: Option<&Value>) -> rt::ScalarResul
     rt::require_object(value, validate_filing_change)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_filing_change(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `FilingChange`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_filing_change` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_filing_change` decodes.
 pub fn prepare_filing_change(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -618,9 +651,14 @@ pub fn validate_filing_deadline_required(value: Option<&Value>) -> rt::ScalarRes
     rt::require_object(value, validate_filing_deadline)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_filing_deadline(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `FilingDeadline`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_filing_deadline` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_filing_deadline` decodes.
 pub fn prepare_filing_deadline(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -693,9 +731,14 @@ pub fn validate_filing_event_required(value: Option<&Value>) -> rt::ScalarResult
     rt::require_object(value, validate_filing_event)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_filing_event(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `FilingEvent`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_filing_event` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_filing_event` decodes.
 pub fn prepare_filing_event(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -844,15 +887,26 @@ pub fn validate_filing_recurrence_occurrences_required(value: Option<&Value>) ->
     rt::require_object(value, validate_filing_recurrence_occurrences)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_filing_recurrence_occurrences(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(entry) = object.get_mut("due") {
+        scalars::core_normalize("Temporal.LocalDateTime", entry);
+    }
+}
+
 /// Prepares a JSON value as `FilingRecurrenceOccurrences`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_filing_recurrence_occurrences` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_filing_recurrence_occurrences` decodes.
 pub fn prepare_filing_recurrence_occurrences(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
     };
     rt::check_unknown_fields(&object, FILING_RECURRENCE_OCCURRENCES_FIELDS, unknown_fields)?;
-    let value = Value::Object(object);
+    let mut value = Value::Object(object);
+    normalize_filing_recurrence_occurrences(&mut value);
     let errors = validate_filing_recurrence_occurrences(&value);
     if !errors.is_empty() {
         return Err(rt::ParseError::Invalid(errors));
@@ -921,9 +975,14 @@ pub fn validate_holiday_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_holiday)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_holiday(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Holiday`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_holiday` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_holiday` decodes.
 pub fn prepare_holiday(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);

@@ -204,6 +204,15 @@ export function applyMatchingLineParamsDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a MatchingLineParams with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeMatchingLineParamsScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a MatchingLineParams from JSON wire format into runtime types
  */
 
