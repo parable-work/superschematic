@@ -49,7 +49,23 @@ writes its boilerplate by hand (D71). Without a directory, it writes
 | `superschematic.toml` | `go_module_root` and `npm_scope`, and a [`[paths]`](/superschematic/reference/naming/#paths) table pointing the generated packages' path dependencies at a superschematic checkout, relative to the parent of the schemas root; `build_context` too when the checkout holds the project |
 | `tsconfig.base.json` | `strict`, `experimentalDecorators` and the options acme-shop's has, with `paths` mapping `@superschematic/*` and `superscalar` to the checkout's sources and `<npm_scope>/*` to `./services/*/src/index.ts` |
 | `.gitignore` | the output root's contents, but for the lockfiles of its Bun and Cargo workspaces: `!/dist/`, `/dist/*`, `!/dist/bun.lock`, `!/dist/Cargo.lock` (D51) |
-| `services/` | empty: [`new service`](#new-service-name---kind-dbapigeneralbucketsitememorystoretasks) adds each service |
+| `services/` | empty by default: [`new service`](#new-service-name---kind-dbapigeneralbucketsitememorystoretasks) adds each service, or `--template` populates a starter scenario |
+
+With `--template`, `init` also writes a starter set of wired services
+under `services/`, with each service's handle (`src/service.generated.ts`)
+ready to import (D71, #648):
+
+| Template | Services written |
+| --- | --- |
+| `empty` | none: the bare schemas root and an empty `services/` (default) |
+| `api-db` | `<project>-db` (`Item` table) and `<project>-api` (`dependencies` + `@tableOperation` CRUD over `Item`) |
+| `api-auth` | `<project>-db` (`User`, `Role` with `@seedRoles`, `Item`) and `<project>-api` (`authDb`, `@userSessions`, `@userAdministration`, `@auth` and `@requirePermission` CRUD over `Item`) |
+| `api-worker` | `<project>-db` (`Item` and `@queue()` `ItemQueued`) and `<project>-api` (`Items` CRUD, `enqueueItem` and `@worker` `ProcessItems`) |
+| `full-stack` | `<project>-db` with sign-in, `<project>-api` wired to it, and `<project>-web` (`Site` wired with `calls: [<Project>Api]`) |
+
+With any non-empty template, `--language` picks the API server's language
+(`go`, `typescript` or `rust`, default `go`); passing `--language` with
+`empty` is an error.
 
 Nothing of superschematic is published yet, so the schema files compile
 against a checkout that `make setup` has prepared: `--superschematic`
@@ -60,13 +76,17 @@ default. Without one, the module root is `example.com/<project>` and the
 scope `@<project>`, the project being the directory that holds the
 schemas root, in lower case.
 
-init writes no file that exists: when any of the three does, it names
-each and writes nothing. It ends with the next command, `superschematic
-new service`.
+init writes no file that exists: when any root file or template service
+file does, it names each and writes nothing. Without `--template` (or
+with `--template empty`) it ends with `superschematic new service`; with
+a scenario template it ends with `superschematic check` and
+`superschematic build-all`.
 
 ```
 superschematic init --superschematic ~/src/superschematic
 superschematic init ./schemas --go-module-root example.com/acme --npm-scope @acme
+superschematic init --template api-auth --superschematic ~/src/superschematic
+superschematic init --template full-stack --language typescript --superschematic ~/src/superschematic
 ```
 
 | Flag | Default | Meaning |
@@ -74,6 +94,8 @@ superschematic init ./schemas --go-module-root example.com/acme --npm-scope @acm
 | `--go-module-root` | `example.com/<project>` | the prefix of every generated Go module path |
 | `--npm-scope` | `@<project>` | the npm scope of the generated packages and of the services' own |
 | `--superschematic` | the checkout that holds the schemas root | the superschematic checkout the schema files and generated packages build against |
+| `--template` | `empty` | starter scenario template to write under `services/`: `api-auth`, `api-db`, `api-worker`, `empty`, or `full-stack` |
+| `--language` | `go` (for templates with an API) | the API server's language for scenario templates: `go`, `typescript` or `rust` |
 
 ## `new service <name> --kind DB|API|General|Bucket|Site|MemoryStore|Tasks`
 

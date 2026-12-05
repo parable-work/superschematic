@@ -1237,8 +1237,9 @@ Most are load errors; knowing them saves a build round-trip:
 Two commands write the boilerplate; don't write these files by hand:
 
 ```sh
-superschematic init --superschematic <checkout>      # writes ./schemas
-superschematic new service shop-db --kind DB         # from the project or schemas root
+superschematic init --superschematic <checkout>                                 # writes ./schemas
+superschematic init --template api-auth --language typescript --superschematic <checkout>
+superschematic new service shop-db --kind DB                                    # from the project or schemas root
 superschematic new service shop-api --kind API
 ```
 
@@ -1247,7 +1248,15 @@ superschematic new service shop-api --kind API
 the checkout's runtimes), `tsconfig.base.json` (whose `paths` map
 `@superschematic/*` and `superscalar` to the checkout and
 `"<npm_scope>/*"` to `./services/*/src/index.ts`), the `.gitignore` for
-`dist/` and an empty `services/`. superschematic is pre-release and
+`dist/` and `services/`. Pass `--template` to scaffold a wired starter
+scenario under `services/` right away: `empty` (default), `api-db`
+(DB + API with `@tableOperation` CRUD), `api-auth` (DB with the core
+user/session/role model + API with `authDb`, `@userSessions`,
+`@userAdministration` and `@auth`/`@requirePermission` CRUD),
+`api-worker` (DB with `@queue()` + API with `@worker`), or `full-stack`
+(DB with sign-in + API + `Site` wired with `calls`). Pair a scenario
+template with `--language go|typescript|rust` (default `go`) to pick the
+API server's language. superschematic is pre-release and
 nothing is published, so it needs a checkout prepared with `make setup`:
 `--superschematic` names it, else the checkout that holds the project.
 
