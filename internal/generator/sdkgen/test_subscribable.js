@@ -99,6 +99,42 @@ const server = Bun.serve({
           { status: 401, headers: { "content-type": "application/problem+json" } }
         );
       }
+
+      if (state.mode === "delta_frames") {
+        const cursorParam = url.searchParams.get("cursor");
+        if (!cursorParam) {
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(sse("item", { subId: "s1", cursor: "c1", data: { id: "o-1", status: "open", total: 10 } }, "c1"));
+                controller.enqueue(sse("eose", { subId: "s1", cursor: "c1" }, "c1"));
+                controller.enqueue(sse("gone", { subId: "s1", cursor: "c2", id: "o-2" }, "c2"));
+                controller.enqueue(sse("closed", { subId: "s1", code: "server_draining" }));
+                controller.close();
+              },
+            }),
+            { headers: { "content-type": "text/event-stream; charset=utf-8" } }
+          );
+        }
+        if (cursorParam === "c2") {
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(sse("reset", { subId: "s1", reason: "cursor_expired" }));
+                controller.close();
+              },
+            }),
+            { headers: { "content-type": "text/event-stream; charset=utf-8" } }
+          );
+        }
+      }
+
+      if (state.mode === "error500") {
+        return new Response(
+          JSON.stringify({ status: 500, code: "internal", detail: "down" }),
+          { status: 500, headers: { "content-type": "application/problem+json" } }
+        );
+      }
     }
 
     return new Response("not found", { status: 404 });
@@ -188,5 +224,102 @@ describe("generated TypeScript SDK @subscribable async iterator", () => {
 
     expect(caught).toBeInstanceOf(AuthenticationError);
     expect(state.requests.length).toBe(1);
+  });
+
+  test("terminates cleanly on persistent 401 even with refreshToken (never spins infinitely)", async () => {
+    state.mode = "error401";
+    state.requests = [];
+    let refreshCalls = 0;
+
+    const sdk = new FixtureSubApiSDK({
+      baseUrl: `http://localhost:${server.port}`,
+      auth: {
+        token: "stale-tok",
+        refreshToken: async () => {
+          refreshCalls += 1;
+          return "still-bad-tok";
+        },
+      },
+    });
+
+    let caught = null;
+    try {
+      for await (const _ of sdk.orders.subscribeGetOrder("o-1", { retryDelayMs: 10 })) {
+        // should not yield
+      }
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(AuthenticationError);
+    expect(refreshCalls).toBe(1);
+    expect(state.requests.length).toBe(2);
+  });
+
+  test("handles item, eose, gone, closed(server_draining), and reset frames with cursor tracking", async () => {
+    state.mode = "delta_frames";
+    state.requests = [];
+
+    const sdk = new FixtureSubApiSDK({
+      baseUrl: `http://localhost:${server.port}`,
+      auth: { token: "tok-1" },
+    });
+
+    const ac = new AbortController();
+    const received = [];
+    const eoses = [];
+    const gones = [];
+    const resets = [];
+    const closeds = [];
+
+    for await (const order of sdk.orders.subscribeGetOrder("o-1", {
+      signal: ac.signal,
+      retryDelayMs: 10,
+      maxRetryDelayMs: 25,
+      onEose: (ev) => eoses.push(ev),
+      onGone: (ev) => gones.push(ev),
+      onReset: (ev) => {
+        resets.push(ev);
+        ac.abort();
+      },
+      onClosed: (ev) => closeds.push(ev),
+    })) {
+      received.push(order);
+    }
+
+    expect(received).toEqual([{ id: "o-1", status: "open", total: 10 }]);
+    expect(eoses).toEqual([{ type: "eose", subId: "s1", cursor: "c1" }]);
+    expect(gones).toEqual([{ type: "gone", subId: "s1", cursor: "c2", id: "o-2" }]);
+    expect(closeds).toEqual([{ type: "closed", subId: "s1", code: "server_draining" }]);
+    expect(resets).toEqual([{ type: "reset", subId: "s1", reason: "cursor_expired" }]);
+    expect(state.requests.length).toBe(2);
+    expect(state.requests[1].lastEventId).toBe("c2");
+  });
+
+  test("enters terminal error state after maxConsecutiveFailures on repeated 5xx", async () => {
+    state.mode = "error500";
+    state.requests = [];
+
+    const sdk = new FixtureSubApiSDK({
+      baseUrl: `http://localhost:${server.port}`,
+      auth: { token: "tok-1" },
+    });
+
+    let caught = null;
+    try {
+      for await (const _ of sdk.orders.subscribeGetOrder("o-1", {
+        retryDelayMs: 10,
+        maxRetryDelayMs: 20,
+        maxConsecutiveFailures: 3,
+      })) {
+        // should not yield
+      }
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).not.toBeNull();
+    expect(caught.statusCode).toBe(500);
+    expect(state.requests.length).toBe(3);
   });
 });

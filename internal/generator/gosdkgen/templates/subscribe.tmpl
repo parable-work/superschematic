@@ -3,14 +3,29 @@ package {{.PackageName}}
 import (
 	"bufio"
 	"context"
+{{- if .MultiplexWebSocketPath}}
+	cryptorand "crypto/rand"
+	"crypto/sha1"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/binary"
+{{- end}}
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"mime"
+{{- if .MultiplexWebSocketPath}}
+	"net"
+{{- end}}
 	"net/http"
 	"net/url"
 	"strings"
+{{- if .MultiplexWebSocketPath}}
+	"sync"
+	"sync/atomic"
+{{- end}}
 	"time"
 
 	"{{.ModulePath}}/runtime"
@@ -22,10 +37,11 @@ const (
 )
 
 // DoSubscribe opens an SSE subscription stream for a @subscribable GET
-// endpoint (#696), calling onData for each `data` frame payload until the
-// caller returns false, ctx is cancelled, or a terminal error occurs.
-// Automatically reconnects with Last-Event-ID on `event: reconnect` and
-// transient network/5xx errors with exponential backoff.
+// endpoint (#696, #927), calling onData for each `data`/`item`/`snapshot`
+// payload until the caller returns false, ctx is cancelled, or a terminal error
+// occurs. Tracks cursor / Last-Event-ID, handles `eose`/`gone`/`reset`/`closed`
+// frames, applies full-jitter exponential backoff, and terminates cleanly on
+// persistent 401/403 or MaxConsecutiveFailures.
 func (c *HTTPClient) DoSubscribe(
 	ctx context.Context,
 	path string,
@@ -33,17 +49,31 @@ func (c *HTTPClient) DoSubscribe(
 	opts *runtime.SubscribeOptions,
 	onData func(raw []byte) bool,
 ) error {
-	var lastEventID string
-	retryDelay := defaultSubscribeRetryDelay
-	maxRetryDelay := defaultSubscribeMaxRetryDelay
-	var extraHeaders http.Header
+	var (
+		lastEventID            string
+		cursor                 string
+		retryDelay             = defaultSubscribeRetryDelay
+		maxRetryDelay          = defaultSubscribeMaxRetryDelay
+		maxConsecutiveFailures int
+		extraHeaders           http.Header
+	)
 	if opts != nil {
 		lastEventID = opts.LastEventID
+		cursor = opts.Cursor
+		if lastEventID == "" {
+			lastEventID = cursor
+		}
+		if cursor == "" {
+			cursor = lastEventID
+		}
 		if opts.RetryDelay > 0 {
 			retryDelay = opts.RetryDelay
 		}
 		if opts.MaxRetryDelay > 0 {
 			maxRetryDelay = opts.MaxRetryDelay
+		}
+		if opts.MaxConsecutiveFailures > 0 {
+			maxConsecutiveFailures = opts.MaxConsecutiveFailures
 		}
 		extraHeaders = opts.Headers
 	}
@@ -51,8 +81,8 @@ func (c *HTTPClient) DoSubscribe(
 		maxRetryDelay = retryDelay
 	}
 
-	requestURL := c.requestURL(path, query)
-	backoff := retryDelay
+	failureAttempt := 0
+	consecutiveFailures := 0
 	alreadyRetriedAuth := false
 	serviceRetried := false
 	freshServiceToken := false
@@ -61,6 +91,17 @@ func (c *HTTPClient) DoSubscribe(
 		if ctx.Err() != nil {
 			return nil
 		}
+
+		reqQuery := url.Values{}
+		for k, vals := range query {
+			cp := make([]string, len(vals))
+			copy(cp, vals)
+			reqQuery[k] = cp
+		}
+		if cursor != "" && reqQuery.Get("cursor") == "" {
+			reqQuery.Set("cursor", cursor)
+		}
+		requestURL := c.requestURL(path, reqQuery)
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
 		if err != nil {
@@ -98,10 +139,14 @@ func (c *HTTPClient) DoSubscribe(
 			if ctx.Err() != nil {
 				return nil
 			}
-			if !waitSubscribeBackoff(ctx, backoff) {
+			consecutiveFailures++
+			if maxConsecutiveFailures > 0 && consecutiveFailures >= maxConsecutiveFailures {
+				return fmt.Errorf("subscription failed after %d consecutive attempts: %w", consecutiveFailures, err)
+			}
+			if !waitSubscribeBackoff(ctx, jitteredSubscribeBackoff(failureAttempt, retryDelay, maxRetryDelay)) {
 				return nil
 			}
-			backoff = nextSubscribeBackoff(backoff, maxRetryDelay)
+			failureAttempt++
 			continue
 		}
 
@@ -141,11 +186,16 @@ func (c *HTTPClient) DoSubscribe(
 		}
 
 		if resp.StatusCode >= 500 {
-			discardBody(resp)
-			if !waitSubscribeBackoff(ctx, backoff) {
+			responseHeaders := resp.Header.Clone()
+			responseBody, _ := c.readResponseBody(resp)
+			consecutiveFailures++
+			if maxConsecutiveFailures > 0 && consecutiveFailures >= maxConsecutiveFailures {
+				return decodeError(resp.StatusCode, responseBody, responseHeaders)
+			}
+			if !waitSubscribeBackoff(ctx, jitteredSubscribeBackoff(failureAttempt, retryDelay, maxRetryDelay)) {
 				return nil
 			}
-			backoff = nextSubscribeBackoff(backoff, maxRetryDelay)
+			failureAttempt++
 			continue
 		}
 
@@ -158,25 +208,41 @@ func (c *HTTPClient) DoSubscribe(
 		alreadyRetriedAuth = false
 		serviceRetried = false
 
-		outcome, err := readSSEStream(resp.Body, resp.Header, &lastEventID, &backoff, retryDelay, onData)
+		outcome, err := readSSEStream(resp.Body, resp.Header, &lastEventID, &cursor, &failureAttempt, &consecutiveFailures, opts, onData)
 		_ = resp.Body.Close()
 		if err != nil {
+			var authErr *AuthenticationError
+			if errors.As(err, &authErr) && !alreadyRetriedAuth && c.refreshTokenProvider() != nil {
+				if _, refreshErr := c.refreshAuthToken(ctx); refreshErr != nil {
+					return err
+				}
+				alreadyRetriedAuth = true
+				continue
+			}
 			return err
 		}
 		switch outcome {
 		case sseStopped:
 			return nil
 		case sseReconnectImmediate:
-			backoff = retryDelay
+			failureAttempt = 0
+			consecutiveFailures = 0
+			continue
+		case sseReconnectDraining:
+			failureAttempt = 0
+			consecutiveFailures = 0
+			if !waitSubscribeBackoff(ctx, jitteredSubscribeBackoff(0, retryDelay, maxRetryDelay)) {
+				return nil
+			}
 			continue
 		case sseDisconnected:
 			if ctx.Err() != nil {
 				return nil
 			}
-			if !waitSubscribeBackoff(ctx, backoff) {
+			if !waitSubscribeBackoff(ctx, jitteredSubscribeBackoff(failureAttempt, retryDelay, maxRetryDelay)) {
 				return nil
 			}
-			backoff = nextSubscribeBackoff(backoff, maxRetryDelay)
+			failureAttempt++
 			continue
 		}
 	}
@@ -187,6 +253,7 @@ type sseReadOutcome int
 const (
 	sseStopped sseReadOutcome = iota
 	sseReconnectImmediate
+	sseReconnectDraining
 	sseDisconnected
 )
 
@@ -194,8 +261,10 @@ func readSSEStream(
 	body io.Reader,
 	headers http.Header,
 	lastEventID *string,
-	backoff *time.Duration,
-	initialBackoff time.Duration,
+	cursor *string,
+	failureAttempt *int,
+	consecutiveFailures *int,
+	opts *runtime.SubscribeOptions,
 	onData func(raw []byte) bool,
 ) (sseReadOutcome, error) {
 	reader := bufio.NewReader(body)
@@ -226,13 +295,98 @@ func readSSEStream(
 		}
 		switch ev {
 		case "data", "message":
-			*backoff = initialBackoff
+			*failureAttempt = 0
+			*consecutiveFailures = 0
 			if !onData([]byte(data)) {
 				return sseStopped, true, nil
 			}
 			return sseStopped, false, nil
+		case "item", "snapshot":
+			*failureAttempt = 0
+			*consecutiveFailures = 0
+			var env struct {
+				Cursor string          `json:"cursor"`
+				Data   json.RawMessage `json:"data"`
+			}
+			payload := []byte(data)
+			if json.Unmarshal(payload, &env) == nil && len(env.Data) > 0 {
+				if env.Cursor != "" {
+					*cursor = env.Cursor
+					*lastEventID = env.Cursor
+				}
+				payload = env.Data
+			}
+			if !onData(payload) {
+				return sseStopped, true, nil
+			}
+			return sseStopped, false, nil
+		case "gone":
+			*failureAttempt = 0
+			*consecutiveFailures = 0
+			var g runtime.SubscriptionGoneEvent
+			_ = json.Unmarshal([]byte(data), &g)
+			if g.Cursor != "" {
+				*cursor = g.Cursor
+				*lastEventID = g.Cursor
+			}
+			if opts != nil && opts.OnGone != nil {
+				opts.OnGone(g)
+			}
+			return sseStopped, false, nil
+		case "eose":
+			*failureAttempt = 0
+			*consecutiveFailures = 0
+			var e runtime.SubscriptionEoseEvent
+			_ = json.Unmarshal([]byte(data), &e)
+			if e.Cursor != "" {
+				*cursor = e.Cursor
+				*lastEventID = e.Cursor
+			}
+			if opts != nil && opts.OnEose != nil {
+				opts.OnEose(e)
+			}
+			return sseStopped, false, nil
+		case "reset":
+			*failureAttempt = 0
+			*consecutiveFailures = 0
+			*cursor = ""
+			*lastEventID = ""
+			var r runtime.SubscriptionResetEvent
+			_ = json.Unmarshal([]byte(data), &r)
+			if r.Reason == "" {
+				r.Reason = "cursor_expired"
+			}
+			if opts != nil && opts.OnReset != nil {
+				opts.OnReset(r)
+			}
+			return sseReconnectImmediate, true, nil
+		case "closed":
+			var cl runtime.SubscriptionClosedEvent
+			_ = json.Unmarshal([]byte(data), &cl)
+			if opts != nil && opts.OnClosed != nil {
+				opts.OnClosed(cl)
+			}
+			switch cl.Code {
+			case "max_lifetime":
+				return sseReconnectImmediate, true, nil
+			case "server_draining":
+				return sseReconnectDraining, true, nil
+			}
+			status := cl.Status
+			if status == 0 {
+				switch cl.Code {
+				case "unauthorized":
+					status = http.StatusUnauthorized
+				case "forbidden":
+					status = http.StatusForbidden
+				default:
+					status = http.StatusInternalServerError
+				}
+			}
+			return sseStopped, true, decodeError(status, []byte(data), headers)
 		case "reconnect":
-			*backoff = initialBackoff
+			*failureAttempt = 0
+			*consecutiveFailures = 0
 			return sseReconnectImmediate, true, nil
 		case "error":
 			status := http.StatusInternalServerError
@@ -293,6 +447,9 @@ func readSSEStream(
 }
 
 func waitSubscribeBackoff(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		d = time.Millisecond
+	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
@@ -303,10 +460,559 @@ func waitSubscribeBackoff(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func nextSubscribeBackoff(current, max time.Duration) time.Duration {
-	next := current * 2
-	if next > max || next <= 0 {
-		return max
+// jitteredSubscribeBackoff implements full-jitter exponential backoff (#927),
+// uniformly drawing from [1ms, min(max, base * 2^attempt)].
+func jitteredSubscribeBackoff(attempt int, base, max time.Duration) time.Duration {
+	if base <= 0 {
+		base = defaultSubscribeRetryDelay
 	}
-	return next
+	if max < base {
+		max = base
+	}
+	shift := min(maxInt(attempt, 0), 20)
+	capDur := base << shift
+	if capDur <= 0 || capDur > max {
+		capDur = max
+	}
+	n := int64(capDur)
+	if n <= 1 {
+		return time.Millisecond
+	}
+	d := time.Duration(rand.Int64N(n))
+	if d < time.Millisecond {
+		return time.Millisecond
+	}
+	return d
 }
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}
+{{- if .MultiplexWebSocketPath}}
+
+// SubscriptionClientOption configures a multiplexed WebSocket SubscriptionClient (#927).
+type SubscriptionClientOption func(*SubscriptionClient)
+
+// WithSubscriptionPath overrides the default multiplex WebSocket endpoint path.
+func WithSubscriptionPath(path string) SubscriptionClientOption {
+	return func(c *SubscriptionClient) {
+		if path != "" {
+			c.path = path
+		}
+	}
+}
+
+// WithSubscriptionBackoff sets the base and max full-jitter reconnect backoff.
+func WithSubscriptionBackoff(base, max time.Duration) SubscriptionClientOption {
+	return func(c *SubscriptionClient) {
+		if base > 0 {
+			c.retryDelay = base
+		}
+		if max > 0 {
+			c.maxRetryDelay = max
+		}
+	}
+}
+
+// WithSubscriptionMaxConsecutiveFailures caps consecutive connection failures.
+func WithSubscriptionMaxConsecutiveFailures(n int) SubscriptionClientOption {
+	return func(c *SubscriptionClient) {
+		if n >= 0 {
+			c.maxConsecutiveFailures = n
+		}
+	}
+}
+
+type multiplexSub struct {
+	subID  string
+	op     string
+	params map[string]any
+	cursor string
+	ch     chan multiplexDelivery
+	closed bool
+}
+
+type multiplexDelivery struct {
+	ev  runtime.SubscriptionEvent
+	err error
+}
+
+// SubscriptionClient pools multiple @subscribable operations over a single
+// RFC 6455 WebSocket connection (#927), tracking independent cursors and
+// reconnecting with full-jitter exponential backoff.
+type SubscriptionClient struct {
+	client                 *HTTPClient
+	path                   string
+	retryDelay             time.Duration
+	maxRetryDelay          time.Duration
+	maxConsecutiveFailures int
+
+	mu      sync.Mutex
+	subs    map[string]*multiplexSub
+	conn    *sdkWSConn
+	running bool
+	closed  bool
+	seq     atomic.Int64
+}
+
+// NewSubscriptionClient creates a single-socket multiplexed WebSocket client (#927).
+func NewSubscriptionClient(client *HTTPClient, opts ...SubscriptionClientOption) *SubscriptionClient {
+	sc := &SubscriptionClient{
+		client:        client,
+		path:          {{printf "%q" .MultiplexWebSocketPath}},
+		retryDelay:    defaultSubscribeRetryDelay,
+		maxRetryDelay: defaultSubscribeMaxRetryDelay,
+		subs:          make(map[string]*multiplexSub),
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(sc)
+		}
+	}
+	if sc.maxRetryDelay < sc.retryDelay {
+		sc.maxRetryDelay = sc.retryDelay
+	}
+	return sc
+}
+
+// Subscribe opens a multiplexed subscription for operation op and delivers frames
+// to onEvent until onEvent returns false, ctx is cancelled, or a terminal error occurs.
+func (sc *SubscriptionClient) Subscribe(
+	ctx context.Context,
+	op string,
+	params map[string]any,
+	cursor string,
+	onEvent func(runtime.SubscriptionEvent) bool,
+) error {
+	subID := fmt.Sprintf("sub-%d", sc.seq.Add(1))
+	sub := &multiplexSub{
+		subID:  subID,
+		op:     op,
+		params: params,
+		cursor: cursor,
+		ch:     make(chan multiplexDelivery, 64),
+	}
+	sc.mu.Lock()
+	if sc.closed {
+		sc.mu.Unlock()
+		return errors.New("subscription client is closed")
+	}
+	sc.subs[subID] = sub
+	conn := sc.conn
+	if !sc.running {
+		sc.running = true
+		go sc.runLoop()
+	}
+	sc.mu.Unlock()
+
+	if conn != nil {
+		sc.sendSub(conn, sub)
+	}
+
+	defer sc.unsubscribe(subID)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case d, ok := <-sub.ch:
+			if !ok {
+				return nil
+			}
+			if d.err != nil {
+				return d.err
+			}
+			if !onEvent(d.ev) {
+				return nil
+			}
+		}
+	}
+}
+
+// Close terminates the underlying WebSocket and all active subscriptions.
+func (sc *SubscriptionClient) Close() error {
+	sc.mu.Lock()
+	sc.closed = true
+	conn := sc.conn
+	sc.conn = nil
+	subs := sc.subs
+	sc.subs = make(map[string]*multiplexSub)
+	sc.mu.Unlock()
+
+	for _, sub := range subs {
+		sc.finishSub(sub, nil)
+	}
+	if conn != nil {
+		return conn.Close()
+	}
+	return nil
+}
+
+func (sc *SubscriptionClient) unsubscribe(subID string) {
+	sc.mu.Lock()
+	sub, ok := sc.subs[subID]
+	if ok {
+		delete(sc.subs, subID)
+	}
+	conn := sc.conn
+	sc.mu.Unlock()
+	if !ok {
+		return
+	}
+	if conn != nil {
+		payload, _ := json.Marshal([]any{"UNSUB", subID})
+		_ = conn.WriteText(payload)
+	}
+	sc.finishSub(sub, nil)
+}
+
+func (sc *SubscriptionClient) finishSub(sub *multiplexSub, err error) {
+	sc.mu.Lock()
+	if sub.closed {
+		sc.mu.Unlock()
+		return
+	}
+	sub.closed = true
+	if err != nil {
+		select {
+		case sub.ch <- multiplexDelivery{err: err}:
+		default:
+		}
+	}
+	close(sub.ch)
+	sc.mu.Unlock()
+}
+
+func (sc *SubscriptionClient) sendSub(conn *sdkWSConn, sub *multiplexSub) {
+	sc.mu.Lock()
+	cur := sub.cursor
+	params := sub.params
+	sc.mu.Unlock()
+	if params == nil {
+		params = map[string]any{}
+	}
+	var frame []any
+	if cur != "" {
+		frame = []any{"SUB", sub.subID, sub.op, params, cur}
+	} else {
+		frame = []any{"SUB", sub.subID, sub.op, params}
+	}
+	payload, _ := json.Marshal(frame)
+	_ = conn.WriteText(payload)
+}
+
+func (sc *SubscriptionClient) runLoop() {
+	attempt := 0
+	consecutiveFailures := 0
+	for {
+		sc.mu.Lock()
+		if sc.closed || len(sc.subs) == 0 {
+			sc.running = false
+			sc.mu.Unlock()
+			return
+		}
+		sc.mu.Unlock()
+
+		conn, status, respBody, respHeaders, err := sc.dial()
+		if err != nil {
+			if status == http.StatusUnauthorized || status == http.StatusForbidden {
+				termErr := decodeError(status, respBody, respHeaders)
+				sc.failAll(termErr)
+				return
+			}
+			consecutiveFailures++
+			if sc.maxConsecutiveFailures > 0 && consecutiveFailures >= sc.maxConsecutiveFailures {
+				sc.failAll(fmt.Errorf("multiplex websocket failed after %d consecutive attempts: %w", consecutiveFailures, err))
+				return
+			}
+			time.Sleep(jitteredSubscribeBackoff(attempt, sc.retryDelay, sc.maxRetryDelay))
+			attempt++
+			continue
+		}
+
+		attempt = 0
+		consecutiveFailures = 0
+		sc.mu.Lock()
+		if sc.closed {
+			sc.running = false
+			sc.mu.Unlock()
+			_ = conn.Close()
+			return
+		}
+		sc.conn = conn
+		active := make([]*multiplexSub, 0, len(sc.subs))
+		for _, s := range sc.subs {
+			active = append(active, s)
+		}
+		sc.mu.Unlock()
+
+		for _, s := range active {
+			sc.sendSub(conn, s)
+		}
+
+		for {
+			msg, readErr := conn.ReadText()
+			if readErr != nil {
+				break
+			}
+			sc.handleFrame(conn, msg)
+		}
+
+		sc.mu.Lock()
+		if sc.conn == conn {
+			sc.conn = nil
+		}
+		sc.mu.Unlock()
+		_ = conn.Close()
+		time.Sleep(jitteredSubscribeBackoff(attempt, sc.retryDelay, sc.maxRetryDelay))
+		attempt++
+	}
+}
+
+func (sc *SubscriptionClient) failAll(err error) {
+	sc.mu.Lock()
+	subs := sc.subs
+	sc.subs = make(map[string]*multiplexSub)
+	sc.running = false
+	sc.mu.Unlock()
+	for _, s := range subs {
+		sc.finishSub(s, err)
+	}
+}
+
+func (sc *SubscriptionClient) handleFrame(conn *sdkWSConn, raw []byte) {
+	var ev runtime.SubscriptionEvent
+	if err := json.Unmarshal(raw, &ev); err != nil || ev.Type == "" || ev.Type == "pong" {
+		return
+	}
+	sc.mu.Lock()
+	sub, ok := sc.subs[ev.SubID]
+	if !ok {
+		sc.mu.Unlock()
+		return
+	}
+	if ev.Cursor != "" && (ev.Type == "item" || ev.Type == "snapshot" || ev.Type == "gone" || ev.Type == "eose") {
+		sub.cursor = ev.Cursor
+	}
+	if ev.Type == "reset" {
+		sub.cursor = ""
+	}
+	sc.mu.Unlock()
+
+	if ev.Type == "closed" {
+		if ev.Code == "server_draining" || ev.Code == "max_lifetime" {
+			sc.deliver(sub, ev)
+			if ev.Code == "max_lifetime" {
+				sc.sendSub(conn, sub)
+			}
+			return
+		}
+		sc.mu.Lock()
+		delete(sc.subs, ev.SubID)
+		sc.mu.Unlock()
+		status := ev.Status
+		if status == 0 {
+			switch ev.Code {
+			case "unauthorized":
+				status = http.StatusUnauthorized
+			case "forbidden":
+				status = http.StatusForbidden
+			default:
+				status = http.StatusInternalServerError
+			}
+		}
+		sc.finishSub(sub, decodeError(status, raw, nil))
+		return
+	}
+	sc.deliver(sub, ev)
+	if ev.Type == "reset" {
+		sc.sendSub(conn, sub)
+	}
+}
+
+func (sc *SubscriptionClient) deliver(sub *multiplexSub, ev runtime.SubscriptionEvent) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	if sub.closed {
+		return
+	}
+	select {
+	case sub.ch <- multiplexDelivery{ev: ev}:
+	default:
+	}
+}
+
+func (sc *SubscriptionClient) dial() (*sdkWSConn, int, []byte, http.Header, error) {
+	rawURL := sc.client.requestURL(sc.path, nil)
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, 0, nil, nil, err
+	}
+	host := u.Host
+	if !strings.Contains(host, ":") {
+		if u.Scheme == "https" || u.Scheme == "wss" {
+			host += ":443"
+		} else {
+			host += ":80"
+		}
+	}
+	var netConn net.Conn
+	if u.Scheme == "https" || u.Scheme == "wss" {
+		netConn, err = tls.Dial("tcp", host, &tls.Config{MinVersion: tls.VersionTLS12})
+	} else {
+		netConn, err = net.DialTimeout("tcp", host, 10*time.Second)
+	}
+	if err != nil {
+		return nil, 0, nil, nil, err
+	}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, rawURL, nil)
+	if err != nil {
+		_ = netConn.Close()
+		return nil, 0, nil, nil, err
+	}
+	_ = sc.client.applyAuth(context.Background(), req)
+	_ = sc.client.applyServiceCredential(context.Background(), req, false)
+	if sc.client.clientVersion != "" {
+		req.Header.Set("X-Client-Version", sc.client.clientVersion)
+	}
+	var keyBytes [16]byte
+	_, _ = cryptorand.Read(keyBytes[:])
+	wsKey := base64.StdEncoding.EncodeToString(keyBytes[:])
+	reqPath := u.RequestURI()
+	if reqPath == "" {
+		reqPath = "/"
+	}
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "GET %s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n", reqPath, u.Host, wsKey)
+	for k, vals := range req.Header {
+		for _, v := range vals {
+			fmt.Fprintf(&sb, "%s: %s\r\n", k, v)
+		}
+	}
+	sb.WriteString("\r\n")
+	if _, err := io.WriteString(netConn, sb.String()); err != nil {
+		_ = netConn.Close()
+		return nil, 0, nil, nil, err
+	}
+	br := bufio.NewReader(netConn)
+	resp, err := http.ReadResponse(br, req)
+	if err != nil {
+		_ = netConn.Close()
+		return nil, 0, nil, nil, err
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		_ = netConn.Close()
+		return nil, resp.StatusCode, body, resp.Header, fmt.Errorf("websocket upgrade failed with status %d", resp.StatusCode)
+	}
+	sum := sha1.Sum([]byte(wsKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	expected := base64.StdEncoding.EncodeToString(sum[:])
+	if resp.Header.Get("Sec-WebSocket-Accept") != expected {
+		_ = netConn.Close()
+		return nil, 0, nil, nil, errors.New("invalid Sec-WebSocket-Accept")
+	}
+	return &sdkWSConn{conn: netConn, br: br}, http.StatusSwitchingProtocols, nil, resp.Header, nil
+}
+
+type sdkWSConn struct {
+	conn net.Conn
+	br   *bufio.Reader
+	wmu  sync.Mutex
+}
+
+func (w *sdkWSConn) WriteText(payload []byte) error {
+	w.wmu.Lock()
+	defer w.wmu.Unlock()
+	var hdr [14]byte
+	hdr[0] = 0x81 // FIN + text
+	n := 2
+	l := len(payload)
+	switch {
+	case l <= 125:
+		hdr[1] = 0x80 | byte(l)
+	case l <= 65535:
+		hdr[1] = 0x80 | 126
+		binary.BigEndian.PutUint16(hdr[2:4], uint16(l))
+		n = 4
+	default:
+		hdr[1] = 0x80 | 127
+		binary.BigEndian.PutUint64(hdr[2:10], uint64(l))
+		n = 10
+	}
+	var mask [4]byte
+	_, _ = cryptorand.Read(mask[:])
+	copy(hdr[n:n+4], mask[:])
+	n += 4
+	masked := make([]byte, l)
+	for i := range payload {
+		masked[i] = payload[i] ^ mask[i%4]
+	}
+	if _, err := w.conn.Write(hdr[:n]); err != nil {
+		return err
+	}
+	_, err := w.conn.Write(masked)
+	return err
+}
+
+func (w *sdkWSConn) ReadText() ([]byte, error) {
+	for {
+		var hdr [2]byte
+		if _, err := io.ReadFull(w.br, hdr[:]); err != nil {
+			return nil, err
+		}
+		opcode := hdr[0] & 0x0f
+		masked := hdr[1]&0x80 != 0
+		length := uint64(hdr[1] & 0x7f)
+		switch length {
+		case 126:
+			var ext [2]byte
+			if _, err := io.ReadFull(w.br, ext[:]); err != nil {
+				return nil, err
+			}
+			length = uint64(binary.BigEndian.Uint16(ext[:]))
+		case 127:
+			var ext [8]byte
+			if _, err := io.ReadFull(w.br, ext[:]); err != nil {
+				return nil, err
+			}
+			length = binary.BigEndian.Uint64(ext[:])
+		}
+		var mask [4]byte
+		if masked {
+			if _, err := io.ReadFull(w.br, mask[:]); err != nil {
+				return nil, err
+			}
+		}
+		payload := make([]byte, length)
+		if length > 0 {
+			if _, err := io.ReadFull(w.br, payload); err != nil {
+				return nil, err
+			}
+		}
+		if masked {
+			for i := range payload {
+				payload[i] ^= mask[i%4]
+			}
+		}
+		switch opcode {
+		case 0x1, 0x2:
+			return payload, nil
+		case 0x8:
+			return nil, io.EOF
+		case 0x9:
+			// Reply Pong.
+			w.wmu.Lock()
+			_, _ = w.conn.Write([]byte{0x8a, 0x80, 0, 0, 0, 0})
+			w.wmu.Unlock()
+		}
+	}
+}
+
+func (w *sdkWSConn) Close() error {
+	return w.conn.Close()
+}
+{{- end}}

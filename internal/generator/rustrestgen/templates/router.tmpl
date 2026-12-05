@@ -99,8 +99,8 @@ use {{ .RuntimeCrateIdent }}::{download_bytes_response, FileSpec};
 #[cfg(feature = "server")]
 use {{ .RuntimeCrateIdent }}::subscribe::{
     accepts_event_stream, error_event_from_api_error, extract_subscription_payload,
-    serve_subscription, OperationSubscribable, ServeSubscriptionParams, SubscriptionCaller,
-    SubscriptionWatch, SubscriptionWatchFilter,
+    serve_subscription, OperationSubscribable, ServeSubscriptionParams, SubscribableMode,
+    SubscriptionCaller, SubscriptionWatch, SubscriptionWatchFilter,
 };
 use {{ .RuntimeCrateIdent }}::subscribe::SubscriptionHub;
 {{- end }}
@@ -198,11 +198,19 @@ pub fn tenancy_config() -> TenantResolutionConfig {
 
 #[cfg(feature = "server")]
 mod subscribable_configs {
-    use super::{OperationSubscribable, SubscriptionWatch, SubscriptionWatchFilter};
+    use super::{OperationSubscribable, SubscribableMode, SubscriptionWatch, SubscriptionWatchFilter};
 {{- range .SubscribableEndpoints }}
     pub static {{ .SubscribableConstName }}: OperationSubscribable = {{ .SubscribableConfigExpr }};
 {{- end }}
 }
+{{- if .HasMultiplexWebSocket }}
+
+/// Configured multiplexed WebSocket subscription endpoint path (outputs.api.subscriptions.multiplexWebSocket, #927).
+pub const MULTIPLEX_WEBSOCKET_PATH: &str = {{ rustString .MultiplexWebSocketPath }};
+
+/// Configured per-connection cap on multiplexed WebSocket subscriptions (#927).
+pub const MULTIPLEX_MAX_SUBS_PER_CONNECTION: usize = {{ .MultiplexMaxSubsPerConnection }};
+{{- end }}
 {{- end }}
 {{ if .ManualEndpoints }}
 /// Mounts every operation except those declared @manualRouteRegistration,
@@ -1058,7 +1066,7 @@ async fn handle_{{ .SnakeName }}(
         return response;
     }
 {{- end }}
-{{- if .Subscribable }}
+{{- if and .Subscribable $.SubscriptionsSSEEnabled }}
     if accepts_event_stream(&headers) {
         let last_event_id = headers
             .get("last-event-id")

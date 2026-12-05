@@ -1,6 +1,7 @@
 import { derivePrincipal, type Authenticator, type Principal } from './auth.js';
 import type { RequestContext } from './operation.js';
 import { ormDialect } from './orm.js';
+import { SingleflightCache } from './singleflight.js';
 import { uuidToDb, uuidValue } from './uuid.js';
 
 /*
@@ -30,6 +31,13 @@ export interface TeamAuthenticatorOptions {
   readonly orm: object;
   /** The authenticator whose principal gets its teams; every request goes to it. */
   readonly inner: Authenticator;
+  /**
+   * Optional short-TTL singleflight cache window in milliseconds (#927).
+   * Defaults to 0 (no caching, preserving strict immediate revocation).
+   */
+  readonly singleflightCacheMs?: number;
+  /** Optional explicit SingleflightCache instance (for shared invalidation / tests). */
+  readonly singleflightCache?: SingleflightCache<string, string[]>;
 }
 
 /** A table's definition as this module reads it. */
@@ -80,12 +88,22 @@ export async function teamsOf(orm: object, ids: readonly string[]): Promise<stri
 export function teamAuthenticator(options: TeamAuthenticatorOptions): Authenticator {
   const { orm, inner } = options;
   if (teamsStatement(orm) === undefined) throw new TypeError('teamAuthenticator: the ORM has no @teamMembers table');
+  const cache =
+    options.singleflightCache ??
+    (options.singleflightCacheMs !== undefined && options.singleflightCacheMs > 0
+      ? new SingleflightCache<string, string[]>({ ttlMs: options.singleflightCacheMs })
+      : undefined);
   const authenticate = async (ctx: RequestContext): Promise<Principal | null> => {
     const principal = await inner(ctx);
     if (principal === null || !principal.subject) return principal;
     const ids = [principal.subject];
     if (principal.kind === 'agent' && principal.actingFor?.subject) ids.push(principal.actingFor.subject);
-    const teams = await teamsOf(orm, ids);
+    const teams = cache
+      ? await cache.getOrLoad(ids.slice().sort().join(','), async loadCtx => {
+          loadCtx.markCheckout();
+          return teamsOf(orm, ids);
+        })
+      : await teamsOf(orm, ids);
     return teams.length === 0 ? principal : derivePrincipal(principal, { ...principal, teams });
   };
   return inner.readsAuthorization ? Object.assign(authenticate, { readsAuthorization: true }) : authenticate;

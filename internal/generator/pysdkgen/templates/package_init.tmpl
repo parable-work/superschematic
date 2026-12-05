@@ -15,6 +15,14 @@ from .client import (
     ServiceCredential,
 {{- if .HasSubscribableEndpoints}}
     SubscribeOptions,
+    SubscriptionClosedEvent,
+    SubscriptionEoseEvent,
+    SubscriptionEvent,
+    SubscriptionGoneEvent,
+    SubscriptionResetEvent,
+{{- if .MultiplexWebSocketPath}}
+    SubscriptionClient,
+{{- end}}
 {{- end}}
 {{- if .HasUnsetArgs}}
     UNSET,
@@ -60,6 +68,14 @@ __all__ = [
 {{- end}}
 {{- if .HasSubscribableEndpoints}}
     "SubscribeOptions",
+    "SubscriptionClosedEvent",
+    "SubscriptionEoseEvent",
+    "SubscriptionEvent",
+    "SubscriptionGoneEvent",
+    "SubscriptionResetEvent",
+{{- if .MultiplexWebSocketPath}}
+    "SubscriptionClient",
+{{- end}}
 {{- end}}
 {{- if .HasUnsetArgs}}
     "UNSET",

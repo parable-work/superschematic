@@ -6,11 +6,19 @@ import (
 	"sort"
 )
 
-// The channel and default limits of @subscribable read operations (#696).
+// The channel and default limits of @subscribable read operations (#696, #927).
 const (
 	// SubscriptionNotifyChannel is the Postgres LISTEN/NOTIFY channel every
 	// @notifyChanges trigger notifies and every subscribable server listens on.
 	SubscriptionNotifyChannel = "superschematic_changes"
+
+	// SubscribableModeSnapshot emits full view payloads whenever the canonical
+	// result changes (#696).
+	SubscribableModeSnapshot = "snapshot"
+
+	// SubscribableModeDelta emits cursor-based row/item diffs with overlap-safe
+	// eose and gone redaction frames (#927).
+	SubscribableModeDelta = "delta"
 
 	// DefaultSubscribableMaxStreamsPerCaller is the default maximum number of
 	// concurrent SSE streams one caller may hold open on one server.
@@ -23,6 +31,14 @@ const (
 	// DefaultSubscribableMaxLifetimeSeconds is the default maximum lifetime
 	// in seconds of one SSE stream before asking the client to reconnect.
 	DefaultSubscribableMaxLifetimeSeconds = 300
+
+	// DefaultSubscribableMaxBackfillRows is the default cap on historical rows
+	// returned during backfill before emitting eose (#927).
+	DefaultSubscribableMaxBackfillRows = 500
+
+	// DefaultSubscribableMaxSubsPerConnection is the default maximum number of
+	// active subscriptions multiplexed over a single WebSocket connection (#927).
+	DefaultSubscribableMaxSubsPerConnection = 64
 )
 
 // NotifyChangesDef is @notifyChanges on a DB table (#696): sqlgen emits a
@@ -36,16 +52,32 @@ type NotifyChangesDef struct {
 	By []string `json:"by,omitempty" yaml:"by,omitempty"`
 }
 
-// SubscribableConfig is @subscribable on an API GET read operation (#696).
-// When a caller sends Accept: text/event-stream, the server opens an SSE
-// stream, runs the operation as the authenticated caller initially and on each
-// matching database change notice, and emits a new data event only when the
-// serialized JSON result changed.
+// SubscribableConfig is @subscribable on an API GET read operation (#696, #927).
+// When a caller sends Accept: text/event-stream (or opens a multiplexed
+// WebSocket subscription), the server runs the operation as the authenticated
+// caller initially and on each matching database change notice.
 type SubscribableConfig struct {
 	// Watches lists explicit DB table class names declared as
 	// @subscribable({ watches: [Order, LineItem] }). Empty when derived from
 	// @tableOperation or the result view's @source.
 	Watches []string `json:"watches,omitempty" yaml:"watches,omitempty"`
+
+	// Mode selects "snapshot" (default, #696) or "delta" (cursor-based row/item
+	// diffs with overlap-safe eose and gone redaction frames, #927).
+	Mode string `json:"mode,omitempty" yaml:"mode,omitempty" jsonschema:"enum=snapshot,enum=delta"`
+
+	// CursorField is the monotonic catch-up cursor field (e.g. "updatedAt"),
+	// required when Mode is "delta" (#927).
+	CursorField string `json:"cursorField,omitempty" yaml:"cursorField,omitempty"`
+
+	// MaxBackfillRows caps the number of rows emitted during backfill before
+	// eose (#927). Nil means [DefaultSubscribableMaxBackfillRows].
+	MaxBackfillRows *int `json:"maxBackfillRows,omitempty" yaml:"maxBackfillRows,omitempty" jsonschema:"minimum=1"`
+
+	// RetentionWindowSeconds bounds how old a resume cursor may be before the
+	// server emits reset("cursor_expired") instead of partial deltas (#927).
+	// Nil means no retention window cutoff.
+	RetentionWindowSeconds *int `json:"retentionWindowSeconds,omitempty" yaml:"retentionWindowSeconds,omitempty" jsonschema:"minimum=1"`
 
 	// MaxStreamsPerCaller caps concurrent open subscription streams per caller.
 	// Nil means [DefaultSubscribableMaxStreamsPerCaller].
@@ -92,6 +124,10 @@ type SubscriptionWatch struct {
 	// OverridePermission is the @tableOperation row rule's override permission,
 	// whose holder bypasses caller-scoped By filters.
 	OverridePermission string `json:"overridePermission,omitempty" yaml:"overridePermission,omitempty"`
+
+	// AudienceScoped is true when the watched table declares @audience (D156, #927),
+	// requiring per-subscriber visibility filtering and gone redaction on fan-out.
+	AudienceScoped bool `json:"audienceScoped,omitempty" yaml:"audienceScoped,omitempty"`
 }
 
 // SubscriptionWatchFilter matches one SQL column in a pg_notify notice's `by`
@@ -104,6 +140,36 @@ type SubscriptionWatchFilter struct {
 	// Param is the path parameter name holding the expected value, or empty
 	// when the expected value is the authenticated caller's subject.
 	Param string `json:"param,omitempty" yaml:"param,omitempty"`
+}
+
+// EffectiveMode returns Mode when set, else [SubscribableModeSnapshot].
+func (c *SubscribableConfig) EffectiveMode() string {
+	if c != nil && c.Mode != "" {
+		return c.Mode
+	}
+	return SubscribableModeSnapshot
+}
+
+// IsDelta reports whether the subscription uses delta mode (#927).
+func (c *SubscribableConfig) IsDelta() bool {
+	return c != nil && c.Mode == SubscribableModeDelta
+}
+
+// EffectiveMaxBackfillRows returns MaxBackfillRows when set, else
+// [DefaultSubscribableMaxBackfillRows].
+func (c *SubscribableConfig) EffectiveMaxBackfillRows() int {
+	if c != nil && c.MaxBackfillRows != nil {
+		return *c.MaxBackfillRows
+	}
+	return DefaultSubscribableMaxBackfillRows
+}
+
+// EffectiveRetentionWindowSeconds returns RetentionWindowSeconds when set, else 0.
+func (c *SubscribableConfig) EffectiveRetentionWindowSeconds() int {
+	if c != nil && c.RetentionWindowSeconds != nil {
+		return *c.RetentionWindowSeconds
+	}
+	return 0
 }
 
 // EffectiveMaxStreamsPerCaller returns MaxStreamsPerCaller when set, else
@@ -133,13 +199,28 @@ func (c *SubscribableConfig) EffectiveMaxLifetimeSeconds() int {
 	return DefaultSubscribableMaxLifetimeSeconds
 }
 
-// ValidateSubscribableConfig validates the limit fields and explicit Watches
-// names of a @subscribable configuration.
+// ValidateSubscribableConfig validates the mode, cursor, limit fields and
+// explicit Watches names of a @subscribable configuration (#696, #927).
 func ValidateSubscribableConfig(owner string, cfg *SubscribableConfig) []error {
 	if cfg == nil {
 		return nil
 	}
 	var errs []error
+	if cfg.Mode != "" && cfg.Mode != SubscribableModeSnapshot && cfg.Mode != SubscribableModeDelta {
+		errs = append(errs, fmt.Errorf("%s: @subscribable mode must be %q or %q, not %q", owner, SubscribableModeSnapshot, SubscribableModeDelta, cfg.Mode))
+	}
+	if cfg.Mode == SubscribableModeDelta && cfg.CursorField == "" {
+		errs = append(errs, fmt.Errorf("%s: @subscribable mode %q requires cursorField", owner, SubscribableModeDelta))
+	}
+	if cfg.Mode == SubscribableModeSnapshot && cfg.CursorField != "" {
+		errs = append(errs, fmt.Errorf("%s: @subscribable cursorField %q is only valid when mode is %q", owner, cfg.CursorField, SubscribableModeDelta))
+	}
+	if cfg.MaxBackfillRows != nil && *cfg.MaxBackfillRows < 1 {
+		errs = append(errs, fmt.Errorf("%s: @subscribable maxBackfillRows must be at least 1, not %d", owner, *cfg.MaxBackfillRows))
+	}
+	if cfg.RetentionWindowSeconds != nil && *cfg.RetentionWindowSeconds < 1 {
+		errs = append(errs, fmt.Errorf("%s: @subscribable retentionWindowSeconds must be at least 1, not %d", owner, *cfg.RetentionWindowSeconds))
+	}
 	if cfg.MaxStreamsPerCaller != nil && *cfg.MaxStreamsPerCaller < 1 {
 		errs = append(errs, fmt.Errorf("%s: @subscribable maxStreamsPerCaller must be at least 1, not %d", owner, *cfg.MaxStreamsPerCaller))
 	}

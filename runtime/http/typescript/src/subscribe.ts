@@ -1,27 +1,41 @@
 import { hasAnyPermission, type PermissionMatcher, type Principal } from './auth.js';
 import { withCaller } from './caller.js';
 import { OperationResult } from './envelope.js';
+import type { MemoryStore, Ref } from './memorystore.js';
 import type { OperationSpec, RequestContext } from './operation.js';
 import { ErrorCode, HttpProblem } from './problem.js';
 
 /*
-Workers-safe Server-Sent Events (SSE) subscription engine for @subscribable
-read operations (#696). Imports nothing from node: or pg so it passes
-scripts/workers-check.mjs cleanly.
+Workers-safe Server-Sent Events (SSE) and registry subscription engine for
+@subscribable read operations (#696, #927). Imports nothing from node: or pg
+so it passes scripts/workers-check.mjs cleanly.
 
-A subscribable GET route keeps its normal JSON response for callers whose
-Accept header does not ask for text/event-stream. When Accept includes
-text/event-stream, serveSubscription:
-  1. Enforces maxStreamsPerCaller per caller (429 Too Many Requests when full).
-  2. Runs the handler as the authenticated caller initially and on each matching
-     change notice from the SubscriptionHub.
-  3. Re-checks authentication, permissions, and grant validity on EVERY re-run,
-     emitting a terminal `event: error` and closing on failure.
-  4. Emits `id: <seq>:<hash>\nevent: data\ndata: <json>\n\n` ONLY when the
-     canonical JSON result actually changed (and honors Last-Event-ID on
-     reconnect to skip resending unchanged data).
-  5. Coalesces bursts to at most one re-run per minIntervalMs and cleanly closes
-     with `event: reconnect` when maxLifetimeSeconds elapses or the hub closes.
+Supports two modes:
+  - "snapshot" (default, #696): emits canonical JSON `event: data` frames with
+    `id: <seq>:<hash>` when the serialized view changes, `event: reconnect` on
+    max lifetime or shutdown, and `event: error` on terminal failures. Uses the
+    overlap-safe Buffering -> Live open sequence so concurrent writes during
+    initial load are never missed.
+  - "delta" (#927): 4-step overlap-safe open sequence with explicit wire frames:
+      1. Authenticate caller (re-checked periodically and on fan-out batches).
+      2. Register subscription in SubscriptionRegistry in `buffering` state
+         BEFORE executing the backfill query.
+      3. Execute backfill (cursor -> latest, capped at maxBackfillRows), emit
+         `reset` ("cursor_expired") if cursor predates retentionWindowSeconds,
+         otherwise emit `item` frames and `eose` with the watermark cursor.
+      4. Drain buffered notices newer than the watermark (re-reading rows as
+         the caller and emitting minimal `gone` `{ subId, cursor, id }` frames
+         with zero row fields when a previously visible row leaves the caller's
+         @audience, grant reach, filter predicate, or is deleted), then
+         transition to `live` state.
+
+Also provides:
+  - Table-indexed SubscriptionRegistry (scopeId + table -> listeners) with
+    local-echo deduplication (origin replicaId) and MemoryStore pub/sub bridge.
+  - Strictly bounded per-connection outbound queue closing stalled consumers
+    with `closed("slow_consumer")`.
+  - Graceful drain close jitter (`hub.drain(drainJitterMs)`) spreading
+    `server_draining` disconnects uniformly over `[0, drainJitterMs]`.
 */
 
 /** Postgres LISTEN/NOTIFY channel carrying @notifyChanges notices. */
@@ -36,11 +50,40 @@ export const DEFAULT_MIN_INTERVAL_MS = 250;
 /** Default maximum lifetime in seconds of one SSE stream before reconnect. */
 export const DEFAULT_MAX_LIFETIME_SECONDS = 300;
 
-/** One database change notice emitted by a @notifyChanges trigger. */
+/** Default maximum backfill rows emitted before eose in delta mode (#927). */
+export const DEFAULT_MAX_BACKFILL_ROWS = 500;
+
+/** Default maximum concurrent subscriptions on one multiplexed WebSocket (#927). */
+export const DEFAULT_MAX_SUBS_PER_CONNECTION = 64;
+
+/** Default maximum queued outbound frames per connection before slow_consumer close (#927). */
+export const DEFAULT_MAX_QUEUE_FRAMES = 256;
+
+/** Default maximum queued outbound bytes per connection before slow_consumer close (#927). */
+export const DEFAULT_MAX_QUEUE_BYTES = 1024 * 1024;
+
+/** Default cap on tracked visible IDs per delta subscription (#927). */
+export const DEFAULT_MAX_TRACKED_VISIBLE_IDS = 10_000;
+
+/** Delivery mode of a @subscribable operation (#696, #927). */
+export type SubscribableMode = 'snapshot' | 'delta';
+
+/** Lifecycle phase of one registered subscription (#927). */
+export type SubscriptionPhase = 'buffering' | 'draining' | 'live' | 'closed';
+
+/** One database change notice emitted by a @notifyChanges trigger or MemoryStore bridge. */
 export interface SubscriptionNotice {
   readonly table: string;
   readonly key: string;
   readonly by?: Readonly<Record<string, string | null>>;
+  /** Optional monotonic sequence / transaction ID for overlap deduplication (#927). */
+  readonly seq?: number;
+  /** Optional originating replica ID for local-echo deduplication (#927). */
+  readonly origin?: string;
+  /** Optional scope partition for `(scopeId, table)` registry fan-out indexing (#927). */
+  readonly scopeId?: string;
+  /** Optional unique event identifier for cross-transport deduplication (#927). */
+  readonly eventId?: string;
 }
 
 /** One column filter narrowing a subscription watch by path param or caller subject. */
@@ -63,33 +106,82 @@ export interface SubscriptionWatchSpec {
   readonly by?: readonly SubscriptionWatchFilter[];
   /** Optional row-rule override permission that bypasses caller-scoped `by` filters. */
   readonly overridePermission?: string;
+  /** True when the watched table declares @audience (#927). */
+  readonly audienceScoped?: boolean;
 }
 
 /** Subscription configuration attached to OperationSpec for @subscribable routes. */
 export interface OperationSubscribable {
   readonly watches: readonly SubscriptionWatchSpec[];
+  readonly mode?: SubscribableMode;
+  readonly cursorField?: string;
+  readonly maxBackfillRows?: number;
+  readonly retentionWindowSeconds?: number;
   readonly maxStreamsPerCaller: number;
   readonly minIntervalMs: number;
   readonly maxLifetimeSeconds: number;
 }
 
+/** Wire frames shared by SSE delta mode and multiplexed WebSocket transport (#927). */
+export type SubscriptionFrame<T = unknown> =
+  | { readonly type: 'item'; readonly subId: string; readonly cursor: string; readonly data: T }
+  | { readonly type: 'snapshot'; readonly subId: string; readonly cursor: string; readonly data: T }
+  | { readonly type: 'gone'; readonly subId: string; readonly cursor: string; readonly id: string }
+  | { readonly type: 'eose'; readonly subId: string; readonly cursor: string }
+  | { readonly type: 'reset'; readonly subId: string; readonly reason: string }
+  | {
+      readonly type: 'closed';
+      readonly subId: string;
+      readonly code: string;
+      readonly status?: number;
+      readonly message?: string;
+    };
+
 /** Listener notified on a table change notice, or undefined for a broadcast wakeup. */
 export type SubscriptionNoticeListener = (notice: SubscriptionNotice | undefined) => void;
 
+/** Callback invoked when the hub shuts down or drains (reason is e.g. 'server_draining'). */
+export type SubscriptionCloseListener = (reason?: string) => void;
+
+/** Options for createSubscriptionHub / createSubscriptionRegistry. */
+export interface SubscriptionHubOptions {
+  /** Stable replica ID used for local-echo deduplication; auto-generated when omitted. */
+  readonly replicaId?: string;
+  /** Optional random source in [0, 1) for deterministic drain jitter tests. */
+  readonly random?: () => number;
+  /** Maximum recent eventIds retained for cross-transport deduplication. Defaults to 4096. */
+  readonly dedupRingSize?: number;
+}
+
 /**
- * In-process fan-out hub and per-caller stream registry shared by all
- * subscribable routes on a server. Backed by Postgres LISTEN in generated
- * Node/Bun servers (createPostgresSubscriptionListener in ./postgres.ts).
+ * In-process fan-out registry and per-caller stream slot coordinator shared by
+ * all subscribable routes on a server (#696, #927). Indexed by `(scopeId, table)`
+ * for O(matching subscribers) fan-out, with local-echo deduplication and
+ * jittered drain on shutdown.
  */
 export interface SubscriptionHub {
-  /** Dispatches a single database change notice to matching active streams. */
+  /** Unique replica identifier used to suppress local pub/sub echoes (#927). */
+  readonly replicaId: string;
+  /** Dispatches a single database change notice to matching active streams (drops local echo). */
   notify(notice: SubscriptionNotice): void;
+  /**
+   * Dispatches a locally committed notice to matching active streams and
+   * notifies any attached remote pub/sub publisher tagged with `origin: replicaId`.
+   */
+  notifyLocal(notice: Omit<SubscriptionNotice, 'origin'>): void;
   /** Wakes every active stream (used after a LISTEN reconnect to prevent stale state). */
   notifyAll(): void;
-  /** Subscribes to change notices; returns an unsubscribe function. */
+  /** Subscribes a wildcard listener to all notices; returns an unsubscribe function. */
   subscribe(listener: SubscriptionNoticeListener): () => void;
-  /** Registers a callback invoked when the hub shuts down; returns an unregister function. */
-  onClose(listener: () => void): () => void;
+  /**
+   * Registers a listener indexed by `(scopeId, table)` for efficient fan-out (#927).
+   * Returns an idempotent unsubscribe function.
+   */
+  register(tables: readonly string[], listener: SubscriptionNoticeListener, scopeId?: string): () => void;
+  /** Registers a publisher hook invoked on `notifyLocal` (used by MemoryStore bridge). */
+  onPublish(listener: (notice: SubscriptionNotice) => void): () => void;
+  /** Registers a callback invoked when the hub shuts down or drains; returns an unregister function. */
+  onClose(listener: SubscriptionCloseListener): () => void;
   /**
    * Reserves one concurrent stream slot for callerKey under maxStreams.
    * Throws 429 Too Many Requests when the caller is already at or above the cap.
@@ -98,28 +190,112 @@ export interface SubscriptionHub {
   acquireSlot(callerKey: string, maxStreams: number): () => void;
   /** Current number of open streams (total, or for one callerKey). */
   openStreamCount(callerKey?: string): number;
-  /** Cleanly ends all active streams with a reconnect event (for graceful shutdown). */
+  /**
+   * Gracefully drains all active streams by spreading `server_draining` close
+   * notifications uniformly over `[0, jitterMs]` (#927). Resolves once every
+   * active stream has been notified.
+   */
+  drain(jitterMs?: number): Promise<void>;
+  /** Cleanly ends all active streams immediately (for tests or zero-jitter shutdown). */
   close(): void;
 }
 
-/** Creates an in-process SubscriptionHub. */
-export function createSubscriptionHub(): SubscriptionHub {
-  const listeners = new Set<SubscriptionNoticeListener>();
-  const closeListeners = new Set<() => void>();
+/** Alias highlighting the table-indexed registry role (#927). */
+export type SubscriptionRegistry = SubscriptionHub;
+
+function generateReplicaId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `rep-${Math.random().toString(36).slice(2)}-${Date.now().toString(36)}`;
+}
+
+function indexKey(scopeId: string, table: string): string {
+  return `${scopeId}\u0000${table}`;
+}
+
+/** Creates an in-process table-indexed SubscriptionHub / SubscriptionRegistry (#696, #927). */
+export function createSubscriptionHub(options: SubscriptionHubOptions = {}): SubscriptionHub {
+  const replicaId = options.replicaId ?? generateReplicaId();
+  const random = options.random ?? Math.random;
+  const dedupRingSize = Math.max(64, options.dedupRingSize ?? 4096);
+
+  const wildcardListeners = new Set<SubscriptionNoticeListener>();
+  const indexedListeners = new Map<string, Set<SubscriptionNoticeListener>>();
+  const allRegistered = new Set<SubscriptionNoticeListener>();
+  const publishListeners = new Set<(notice: SubscriptionNotice) => void>();
+  const closeListeners = new Set<SubscriptionCloseListener>();
   const slots = new Map<string, number>();
 
+  const seenEventIds = new Set<string>();
+  const seenEventRing: string[] = [];
+
+  const rememberEventId = (eventId: string | undefined): boolean => {
+    if (!eventId) return true;
+    if (seenEventIds.has(eventId)) return false;
+    seenEventIds.add(eventId);
+    seenEventRing.push(eventId);
+    if (seenEventRing.length > dedupRingSize) {
+      const oldest = seenEventRing.shift();
+      if (oldest !== undefined) seenEventIds.delete(oldest);
+    }
+    return true;
+  };
+
+  const dispatchNotice = (notice: SubscriptionNotice): void => {
+    const targets = new Set<SubscriptionNoticeListener>();
+    for (const l of wildcardListeners) targets.add(l);
+    const scope = notice.scopeId ?? '';
+    const exact = indexedListeners.get(indexKey(scope, notice.table));
+    if (exact) {
+      for (const l of exact) targets.add(l);
+    }
+    if (scope !== '') {
+      const globalForTable = indexedListeners.get(indexKey('', notice.table));
+      if (globalForTable) {
+        for (const l of globalForTable) targets.add(l);
+      }
+    }
+    for (const listener of targets) {
+      try {
+        listener(notice);
+      } catch {
+        // A failing listener never blocks delivery to other streams.
+      }
+    }
+  };
+
   return {
+    replicaId,
     notify(notice: SubscriptionNotice): void {
-      for (const listener of [...listeners]) {
+      // Local-echo deduplication: drop notices echoed back from our own replica (#927).
+      if (notice.origin !== undefined && notice.origin === replicaId) {
+        return;
+      }
+      if (!rememberEventId(notice.eventId)) {
+        return;
+      }
+      dispatchNotice(notice);
+    },
+    notifyLocal(notice: Omit<SubscriptionNotice, 'origin'>): void {
+      if (!rememberEventId(notice.eventId)) {
+        return;
+      }
+      const tagged: SubscriptionNotice = { ...notice, origin: replicaId };
+      dispatchNotice(tagged);
+      for (const pub of [...publishListeners]) {
         try {
-          listener(notice);
+          pub(tagged);
         } catch {
-          // A failing listener never blocks delivery to other streams.
+          // Ignore individual publisher errors.
         }
       }
     },
     notifyAll(): void {
-      for (const listener of [...listeners]) {
+      const targets = new Set<SubscriptionNoticeListener>();
+      for (const l of wildcardListeners) targets.add(l);
+      for (const l of allRegistered) targets.add(l);
+      for (const listener of targets) {
         try {
           listener(undefined);
         } catch {
@@ -128,12 +304,47 @@ export function createSubscriptionHub(): SubscriptionHub {
       }
     },
     subscribe(listener: SubscriptionNoticeListener): () => void {
-      listeners.add(listener);
+      wildcardListeners.add(listener);
       return () => {
-        listeners.delete(listener);
+        wildcardListeners.delete(listener);
       };
     },
-    onClose(listener: () => void): () => void {
+    register(tables: readonly string[], listener: SubscriptionNoticeListener, scopeId = ''): () => void {
+      if (tables.length === 0) {
+        return this.subscribe(listener);
+      }
+      allRegistered.add(listener);
+      const keys: string[] = [];
+      for (const table of tables) {
+        const key = indexKey(scopeId, table);
+        keys.push(key);
+        let bucket = indexedListeners.get(key);
+        if (!bucket) {
+          bucket = new Set();
+          indexedListeners.set(key, bucket);
+        }
+        bucket.add(listener);
+      }
+      let removed = false;
+      return () => {
+        if (removed) return;
+        removed = true;
+        allRegistered.delete(listener);
+        for (const key of keys) {
+          const bucket = indexedListeners.get(key);
+          if (!bucket) continue;
+          bucket.delete(listener);
+          if (bucket.size === 0) indexedListeners.delete(key);
+        }
+      };
+    },
+    onPublish(listener: (notice: SubscriptionNotice) => void): () => void {
+      publishListeners.add(listener);
+      return () => {
+        publishListeners.delete(listener);
+      };
+    },
+    onClose(listener: SubscriptionCloseListener): () => void {
       closeListeners.add(listener);
       return () => {
         closeListeners.delete(listener);
@@ -163,17 +374,105 @@ export function createSubscriptionHub(): SubscriptionHub {
       for (const count of slots.values()) total += count;
       return total;
     },
+    async drain(jitterMs = 0): Promise<void> {
+      const listeners = [...closeListeners];
+      closeListeners.clear();
+      wildcardListeners.clear();
+      indexedListeners.clear();
+      allRegistered.clear();
+      const spreadMs = Math.max(0, jitterMs);
+      if (listeners.length === 0) return;
+      if (spreadMs <= 0) {
+        for (const listener of listeners) {
+          try {
+            listener('server_draining');
+          } catch {
+            // Ignore individual close errors.
+          }
+        }
+        return;
+      }
+      await Promise.all(
+        listeners.map(listener => {
+          const raw = random();
+          const fraction = Number.isFinite(raw) ? Math.min(1, Math.max(0, raw)) : 0;
+          const delayMs = Math.floor(fraction * spreadMs);
+          if (delayMs <= 0) {
+            try {
+              listener('server_draining');
+            } catch {
+              // Ignore individual close errors.
+            }
+            return Promise.resolve();
+          }
+          return new Promise<void>(resolve => {
+            setTimeout(() => {
+              try {
+                listener('server_draining');
+              } catch {
+                // Ignore individual close errors.
+              }
+              resolve();
+            }, delayMs);
+          });
+        })
+      );
+    },
     close(): void {
-      for (const listener of [...closeListeners]) {
+      const listeners = [...closeListeners];
+      closeListeners.clear();
+      wildcardListeners.clear();
+      indexedListeners.clear();
+      allRegistered.clear();
+      for (const listener of listeners) {
         try {
-          listener();
+          listener('server_draining');
         } catch {
           // Ignore individual close errors.
         }
       }
-      closeListeners.clear();
-      listeners.clear();
     },
+  };
+}
+
+/** Alias for createSubscriptionHub emphasizing the table-indexed registry role (#927). */
+export const createSubscriptionRegistry = createSubscriptionHub;
+
+/**
+ * Bridges a MemoryStore pub/sub channel into a SubscriptionHub with automatic
+ * local-echo deduplication (via hub.replicaId) (#927).
+ * Returns an async teardown function.
+ */
+export async function attachMemoryStoreSubscriptions(
+  store: MemoryStore,
+  ref: Ref,
+  hub: SubscriptionHub
+): Promise<() => Promise<void>> {
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+
+  const unregisterPublish = hub.onPublish(notice => {
+    if (!store.available()) return;
+    const payload = encoder.encode(JSON.stringify(notice));
+    void store.publish(ref, payload).catch(() => {
+      // Best-effort fan-out; local delivery already ran.
+    });
+  });
+
+  const sub = store.available()
+    ? await store.subscribe(ref, data => {
+        const notice = parseSubscriptionNotice(decoder.decode(data));
+        if (notice) {
+          hub.notify(notice);
+        }
+      })
+    : undefined;
+
+  return async () => {
+    unregisterPublish();
+    if (sub) {
+      await sub.unsubscribe().catch(() => {});
+    }
   };
 }
 
@@ -226,7 +525,7 @@ export function acceptsEventStream(headers: Headers): boolean {
   return false;
 }
 
-/** Parses one JSON payload emitted by a @notifyChanges trigger. */
+/** Parses one JSON payload emitted by a @notifyChanges trigger or MemoryStore bridge. */
 export function parseSubscriptionNotice(payload: string): SubscriptionNotice | undefined {
   let raw: unknown;
   try {
@@ -247,7 +546,19 @@ export function parseSubscriptionNotice(payload: string): SubscriptionNotice | u
       else return undefined;
     }
   }
-  return by ? { table: obj.table, key: obj.key, by } : { table: obj.table, key: obj.key };
+  const seq = typeof obj.seq === 'number' && Number.isFinite(obj.seq) ? obj.seq : undefined;
+  const origin = typeof obj.origin === 'string' && obj.origin !== '' ? obj.origin : undefined;
+  const scopeId = typeof obj.scopeId === 'string' && obj.scopeId !== '' ? obj.scopeId : undefined;
+  const eventId = typeof obj.eventId === 'string' && obj.eventId !== '' ? obj.eventId : undefined;
+  return {
+    table: obj.table,
+    key: obj.key,
+    ...(by ? { by } : {}),
+    ...(seq !== undefined ? { seq } : {}),
+    ...(origin !== undefined ? { origin } : {}),
+    ...(scopeId !== undefined ? { scopeId } : {}),
+    ...(eventId !== undefined ? { eventId } : {}),
+  };
 }
 
 /** Reports whether a database change notice can affect a subscription watch. */
@@ -286,6 +597,12 @@ export function matchesWatch(
     if (notice.by && Object.prototype.hasOwnProperty.call(notice.by, filter.column)) {
       if (notice.by[filter.column] !== expected) return false;
     }
+  }
+
+  // @audience tables must never skip wakeups via caller-only filters because
+  // removing a caller from audienceNamed must still trigger a `gone` frame (#927).
+  if (watch.audienceScoped) {
+    return true;
   }
 
   // Caller row-rule filters are ORed, and bypassed when the caller holds overridePermission.
@@ -388,6 +705,104 @@ export interface SubscriptionErrorEvent {
   readonly message: string;
 }
 
+/** One normalized row extracted from a delta subscription result (#927). */
+export interface DeltaItemRecord {
+  readonly id: string;
+  readonly cursor: string;
+  readonly cursorValue: string;
+  readonly data: unknown;
+  readonly hash: string;
+}
+
+/**
+ * Extracts normalized delta items from a shaped operation result (array of rows,
+ * `{ items: [...] }` paged response, or single row object) (#927).
+ */
+export function extractDeltaItems(
+  shaped: unknown,
+  cursorField: string,
+  maxRows?: number
+): DeltaItemRecord[] {
+  let rows: unknown[];
+  if (Array.isArray(shaped)) {
+    rows = shaped;
+  } else if (
+    shaped !== null &&
+    typeof shaped === 'object' &&
+    Array.isArray((shaped as { items?: unknown }).items)
+  ) {
+    rows = (shaped as { items: unknown[] }).items;
+  } else if (shaped !== null && typeof shaped === 'object') {
+    rows = [shaped];
+  } else {
+    return [];
+  }
+
+  const limit = maxRows !== undefined && maxRows > 0 ? Math.min(rows.length, maxRows) : rows.length;
+  const out: DeltaItemRecord[] = [];
+  for (let i = 0; i < limit; i++) {
+    const row = rows[i];
+    if (row === null || typeof row !== 'object') continue;
+    const obj = row as Record<string, unknown>;
+    const rawId = obj.id ?? obj.key ?? obj._id;
+    const canonical = canonicalJson(row);
+    const hash = hashResult(canonical);
+    const id = rawId !== undefined && rawId !== null ? String(rawId) : hash;
+    const rawCursor = cursorField ? obj[cursorField] : undefined;
+    const cursorValue = normalizeCursorValue(rawCursor);
+    const cursor = cursorValue ? `${cursorValue}|${id}` : `0|${id}`;
+    out.push({ id, cursor, cursorValue, data: row, hash });
+  }
+  return out;
+}
+
+function normalizeCursorValue(val: unknown): string {
+  if (val === undefined || val === null) return '';
+  if (val instanceof Date) return val.toISOString();
+  if (typeof val === 'number' && Number.isFinite(val)) return String(val).padStart(20, '0');
+  if (typeof val === 'bigint') return val.toString().padStart(20, '0');
+  return String(val);
+}
+
+/**
+ * Compares two delta cursors (`<value>|<id>`). Returns < 0 if a < b, 0 if equal, > 0 if a > b.
+ */
+export function compareDeltaCursors(a: string, b: string): number {
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
+/**
+ * Checks whether a client's resume cursor is older than `retentionWindowSeconds`
+ * relative to `nowMs` (#927). Recognizes ISO-8601 timestamps and numeric epoch
+ * millisecond prefixes before `|`.
+ */
+export function isDeltaCursorExpired(
+  cursor: string,
+  retentionWindowSeconds: number,
+  nowMs: number
+): boolean {
+  if (!cursor || retentionWindowSeconds <= 0) return false;
+  const sep = cursor.indexOf('|');
+  const head = (sep >= 0 ? cursor.slice(0, sep) : cursor).trim();
+  if (!head) return false;
+  let tsMs: number | undefined;
+  if (/^\d{10,20}$/u.test(head)) {
+    const parsed = Number.parseInt(head, 10);
+    if (Number.isFinite(parsed)) {
+      tsMs = parsed < 10_000_000_000 ? parsed * 1000 : parsed;
+    }
+  } else {
+    const parsed = Date.parse(head);
+    if (Number.isFinite(parsed)) {
+      tsMs = parsed;
+    }
+  }
+  if (tsMs === undefined) return false;
+  const cutoff = nowMs - retentionWindowSeconds * 1000;
+  return tsMs < cutoff;
+}
+
 function shapeResult(result: unknown, spec: OperationSpec): unknown {
   const unwrapped = result instanceof OperationResult ? result.data : result;
   if (spec.outputIsArrayOfArrays) {
@@ -397,7 +812,7 @@ function shapeResult(result: unknown, spec: OperationSpec): unknown {
   return unwrapped ?? null;
 }
 
-async function toErrorEvent(
+export async function toSubscriptionErrorEvent(
   error: unknown,
   ctx: RequestContext,
   onError?: (error: unknown, ctx: RequestContext) => HttpProblem | Response | undefined | Promise<HttpProblem | Response | undefined>
@@ -446,10 +861,22 @@ export interface ServeSubscriptionParams {
   readonly run: () => Promise<unknown>;
   readonly onError?: (error: unknown, ctx: RequestContext) => HttpProblem | Response | undefined | Promise<HttpProblem | Response | undefined>;
   readonly now?: () => number;
+  /** Optional subscription identifier included in delta frames; auto-generated if absent. */
+  readonly subId?: string;
+  /** Optional explicit resume cursor overriding Last-Event-ID / ?cursor=. */
+  readonly cursor?: string;
+  /** Optional scope partition used to index this subscription in SubscriptionRegistry. */
+  readonly scopeId?: string;
+  /** Optional maximum queued outbound frames before closing with slow_consumer (#927). */
+  readonly maxQueueFrames?: number;
+  /** Optional maximum queued outbound bytes before closing with slow_consumer (#927). */
+  readonly maxQueueBytes?: number;
+  /** Optional custom retention check overriding timestamp-based expiry (#927). */
+  readonly isCursorExpired?: (cursor: string) => boolean;
 }
 
 /**
- * Serves one @subscribable GET request as a Server-Sent Events stream.
+ * Serves one @subscribable GET request as a Server-Sent Events stream (#696, #927).
  * Throws 429 Too Many Requests before returning a Response if the caller
  * exceeds subscribable.maxStreamsPerCaller.
  */
@@ -457,6 +884,13 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
   const { ctx, spec, subscribable, hub, signal, recheckAuth, run, onError } = params;
   const permissionMatcher = params.permissionMatcher ?? hasAnyPermission;
   const now = params.now ?? Date.now;
+  const isDelta = subscribable.mode === 'delta';
+  const cursorField = subscribable.cursorField ?? 'updatedAt';
+  const maxBackfillRows = Math.max(1, subscribable.maxBackfillRows ?? DEFAULT_MAX_BACKFILL_ROWS);
+  const retentionWindowSeconds = Math.max(0, subscribable.retentionWindowSeconds ?? 0);
+  const maxQueueFrames = Math.max(1, params.maxQueueFrames ?? DEFAULT_MAX_QUEUE_FRAMES);
+  const maxQueueBytes = Math.max(256, params.maxQueueBytes ?? DEFAULT_MAX_QUEUE_BYTES);
+  const subId = params.subId ?? spec.name ?? 'sub-1';
 
   const callerKey =
     ctx.principal?.subject ??
@@ -464,11 +898,13 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
 
   const releaseSlot = hub.acquireSlot(callerKey, subscribable.maxStreamsPerCaller);
 
-  const lastEventId = ctx.headers.get('last-event-id');
+  const lastEventId = params.cursor ?? ctx.headers.get('last-event-id') ?? ctx.query?.get('cursor') ?? null;
   let lastHash = parseLastEventIdHash(lastEventId);
   let seq = parseLastEventIdSeq(lastEventId);
+  let currentCursor = lastEventId ?? '';
 
   const encoder = new TextEncoder();
+  let phase: SubscriptionPhase = 'buffering';
   let closed = false;
   let running = false;
   let pending = false;
@@ -479,9 +915,23 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
   let unregisterClose: (() => void) | undefined;
   let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
 
+  // Bounded overlap buffer capturing notices that arrive while backfill runs (#927).
+  const bufferedNotices: (SubscriptionNotice | undefined)[] = [];
+  const MAX_BUFFERED_NOTICES = 1024;
+  let bufferOverflowed = false;
+
+  // Tracked visible row IDs -> canonical hash for explicit `gone` redaction (#927).
+  const visibleRows = new Map<string, string>();
+  const maxTrackedVisibleIds = Math.max(DEFAULT_MAX_TRACKED_VISIBLE_IDS, maxBackfillRows * 4);
+
+  // Bounded outbound queue for slow-consumer backpressure (#927).
+  const outboundQueue: Uint8Array[] = [];
+  let queuedBytes = 0;
+
   const cleanup = (closeController: boolean): void => {
     if (closed) return;
     closed = true;
+    phase = 'closed';
     if (debounceTimer !== undefined) {
       clearTimeout(debounceTimer);
       debounceTimer = undefined;
@@ -495,6 +945,8 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
     unregisterClose?.();
     unregisterClose = undefined;
     signal.removeEventListener('abort', onAbort);
+    outboundQueue.length = 0;
+    queuedBytes = 0;
     releaseSlot();
     if (closeController && streamController) {
       try {
@@ -505,22 +957,228 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
     }
   };
 
-  const enqueueFrame = (event: string, data: string, id?: string): boolean => {
+  const flushQueue = (): void => {
+    if (closed || !streamController) return;
+    while (outboundQueue.length > 0 && (streamController.desiredSize === null || streamController.desiredSize > 0)) {
+      const next = outboundQueue.shift()!;
+      queuedBytes -= next.byteLength;
+      try {
+        streamController.enqueue(next);
+      } catch {
+        cleanup(false);
+        return;
+      }
+    }
+  };
+
+  const enqueueFrame = (event: string, data: string, id?: string, isTerminal = false): boolean => {
     if (closed || !streamController) return false;
-    try {
-      streamController.enqueue(encoder.encode(formatSseEvent(event, data, id)));
-      return true;
-    } catch {
-      cleanup(false);
+    const encoded = encoder.encode(formatSseEvent(event, data, id));
+    if (outboundQueue.length === 0 && (streamController.desiredSize === null || streamController.desiredSize > 0)) {
+      try {
+        streamController.enqueue(encoded);
+        return true;
+      } catch {
+        cleanup(false);
+        return false;
+      }
+    }
+    if (!isTerminal && (outboundQueue.length >= maxQueueFrames || queuedBytes + encoded.byteLength > maxQueueBytes)) {
+      // Stalled slow consumer: drop backlog, emit closed("slow_consumer"), and close (#927).
+      outboundQueue.length = 0;
+      queuedBytes = 0;
+      const slowFrame = encoder.encode(
+        formatSseEvent('closed', JSON.stringify({ subId, code: 'slow_consumer' }))
+      );
+      try {
+        streamController.enqueue(slowFrame);
+      } catch {
+        // Ignore enqueue failure during slow-consumer teardown.
+      }
+      cleanup(true);
       return false;
     }
+    outboundQueue.push(encoded);
+    queuedBytes += encoded.byteLength;
+    return true;
   };
 
   const onAbort = (): void => {
     cleanup(true);
   };
 
-  const execute = async (isInitial: boolean): Promise<void> => {
+  const recordVisible = (id: string, hash: string): void => {
+    if (visibleRows.size >= maxTrackedVisibleIds && !visibleRows.has(id)) {
+      const oldest = visibleRows.keys().next().value;
+      if (oldest !== undefined) visibleRows.delete(oldest);
+    }
+    visibleRows.set(id, hash);
+  };
+
+  const nextDeltaCursor = (candidate?: string): string => {
+    seq += 1;
+    if (candidate && candidate > currentCursor) {
+      currentCursor = candidate;
+      return currentCursor;
+    }
+    if (!currentCursor) {
+      currentCursor = `${now()}|${seq}`;
+    } else if (candidate) {
+      currentCursor = candidate;
+    }
+    return currentCursor;
+  };
+
+  const emitDeltaDiff = (items: DeltaItemRecord[], isBackfill: boolean, resumeFrom?: string): boolean => {
+    const presentIds = new Set<string>();
+    let watermark = currentCursor;
+
+    for (const item of items) {
+      presentIds.add(item.id);
+      if (item.cursor > watermark) {
+        watermark = item.cursor;
+      }
+      const prevHash = visibleRows.get(item.id);
+      recordVisible(item.id, item.hash);
+
+      if (isBackfill) {
+        if (resumeFrom && compareDeltaCursors(item.cursor, resumeFrom) <= 0) {
+          continue;
+        }
+        const frame = { subId, cursor: item.cursor, data: item.data };
+        if (!enqueueFrame('item', JSON.stringify(frame), item.cursor)) {
+          return false;
+        }
+      } else if (prevHash === undefined || prevHash !== item.hash) {
+        const frame = { subId, cursor: item.cursor, data: item.data };
+        if (!enqueueFrame('item', JSON.stringify(frame), item.cursor)) {
+          return false;
+        }
+      }
+    }
+
+    if (!isBackfill) {
+      // Emit explicit `gone` redaction frames (ZERO row fields) for any previously
+      // visible ID that exited the caller's @audience, grant reach, filter, or was deleted (#927).
+      for (const prevId of [...visibleRows.keys()]) {
+        if (!presentIds.has(prevId)) {
+          visibleRows.delete(prevId);
+          const goneCursor = nextDeltaCursor(watermark || undefined);
+          const goneFrame = { subId, cursor: goneCursor, id: prevId };
+          if (!enqueueFrame('gone', JSON.stringify(goneFrame), goneCursor)) {
+            return false;
+          }
+        }
+      }
+    }
+
+    if (watermark) {
+      currentCursor = watermark;
+    }
+    return true;
+  };
+
+  const executeDelta = async (isBackfill: boolean): Promise<void> => {
+    if (closed || signal.aborted) {
+      cleanup(true);
+      return;
+    }
+    running = true;
+    pending = false;
+    try {
+      if (!isBackfill) {
+        await recheckAuth();
+        if (closed || signal.aborted) {
+          cleanup(true);
+          return;
+        }
+      }
+
+      let resumeFrom = isBackfill ? currentCursor || undefined : undefined;
+      if (isBackfill && resumeFrom) {
+        const expired =
+          params.isCursorExpired !== undefined
+            ? params.isCursorExpired(resumeFrom)
+            : isDeltaCursorExpired(resumeFrom, retentionWindowSeconds, now());
+        if (expired) {
+          if (!enqueueFrame('reset', JSON.stringify({ subId, reason: 'cursor_expired' }))) {
+            return;
+          }
+          visibleRows.clear();
+          currentCursor = '';
+          resumeFrom = undefined;
+        }
+      }
+
+      let raw: unknown;
+      try {
+        raw = await withCaller(ctx.principal, () => run());
+      } catch (err) {
+        // Single-row subscription whose target left @audience or was deleted returns 404:
+        // emit `gone` with zero row fields instead of leaking or erroring (#927).
+        if (!isBackfill && err instanceof HttpProblem && err.status === 404 && visibleRows.size > 0) {
+          for (const prevId of [...visibleRows.keys()]) {
+            visibleRows.delete(prevId);
+            const goneCursor = nextDeltaCursor();
+            enqueueFrame('gone', JSON.stringify({ subId, cursor: goneCursor, id: prevId }), goneCursor);
+          }
+          lastRunAt = now();
+          return;
+        }
+        throw err;
+      }
+
+      if (closed || signal.aborted) {
+        cleanup(true);
+        return;
+      }
+
+      const shaped = shapeResult(raw, spec);
+      const items = extractDeltaItems(shaped, cursorField, isBackfill ? maxBackfillRows : undefined);
+      if (!emitDeltaDiff(items, isBackfill, resumeFrom)) {
+        return;
+      }
+
+      if (isBackfill) {
+        const watermark = currentCursor || `${now()}|0`;
+        currentCursor = watermark;
+        if (!enqueueFrame('eose', JSON.stringify({ subId, cursor: watermark }), watermark)) {
+          return;
+        }
+      }
+      lastRunAt = now();
+    } catch (error) {
+      if (!closed && !signal.aborted) {
+        const ev = await toSubscriptionErrorEvent(error, ctx, onError);
+        const closedFrame = { subId, code: ev.code, status: ev.status, message: ev.message };
+        enqueueFrame('closed', JSON.stringify(closedFrame), undefined, true);
+      }
+      cleanup(true);
+      return;
+    } finally {
+      running = false;
+    }
+
+    if (isBackfill && !closed && !signal.aborted) {
+      // Step 4: Drain notices buffered during backfill before transitioning to live (#927).
+      phase = 'draining';
+      const hadBuffered = bufferedNotices.length > 0 || bufferOverflowed;
+      bufferedNotices.length = 0;
+      bufferOverflowed = false;
+      phase = 'live';
+      if (hadBuffered || pending) {
+        pending = false;
+        await executeDelta(false);
+        return;
+      }
+    }
+
+    if (pending && !closed && !signal.aborted) {
+      scheduleRun();
+    }
+  };
+
+  const executeSnapshot = async (isInitial: boolean): Promise<void> => {
     if (closed || signal.aborted) {
       cleanup(true);
       return;
@@ -551,8 +1209,8 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
       lastRunAt = now();
     } catch (error) {
       if (!closed && !signal.aborted) {
-        const event = await toErrorEvent(error, ctx, onError);
-        enqueueFrame('error', JSON.stringify(event));
+        const event = await toSubscriptionErrorEvent(error, ctx, onError);
+        enqueueFrame('error', JSON.stringify(event), undefined, true);
       }
       cleanup(true);
       return;
@@ -560,10 +1218,27 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
       running = false;
     }
 
+    if (isInitial && !closed && !signal.aborted) {
+      // Step 4 (overlap-safe drain even in snapshot mode, #927).
+      phase = 'draining';
+      const hadBuffered = bufferedNotices.length > 0 || bufferOverflowed;
+      bufferedNotices.length = 0;
+      bufferOverflowed = false;
+      phase = 'live';
+      if (hadBuffered || pending) {
+        pending = false;
+        await executeSnapshot(false);
+        return;
+      }
+    }
+
     if (pending && !closed && !signal.aborted) {
       scheduleRun();
     }
   };
+
+  const execute = (isInitial: boolean): Promise<void> =>
+    isDelta ? executeDelta(isInitial) : executeSnapshot(isInitial);
 
   const scheduleRun = (): void => {
     if (closed || signal.aborted) return;
@@ -573,7 +1248,9 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
     }
     const minInterval = Math.max(0, subscribable.minIntervalMs);
     const elapsed = now() - lastRunAt;
-    if (minInterval === 0 || elapsed >= minInterval) {
+    const remaining = minInterval - elapsed;
+    // Guard against zero-delay / clock-skew edge cases (#927).
+    if (minInterval === 0 || remaining <= 0) {
       if (debounceTimer !== undefined) {
         clearTimeout(debounceTimer);
         debounceTimer = undefined;
@@ -585,9 +1262,13 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
       debounceTimer = setTimeout(() => {
         debounceTimer = undefined;
         void execute(false);
-      }, minInterval - elapsed);
+      }, remaining);
     }
   };
+
+  const watchTableNames = Array.from(
+    new Set(subscribable.watches.flatMap(w => (w.sqlTable === w.table ? [w.sqlTable] : [w.sqlTable, w.table])))
+  );
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -598,32 +1279,59 @@ export function serveSubscription(params: ServeSubscriptionParams): Response {
       }
       signal.addEventListener('abort', onAbort, { once: true });
 
-      unsubscribeNotice = hub.subscribe(notice => {
-        if (closed) return;
-        if (notice === undefined) {
-          scheduleRun();
-          return;
-        }
-        for (const watch of subscribable.watches) {
-          if (matchesWatch(notice, watch, ctx.pathParams, ctx.principal, permissionMatcher)) {
-            scheduleRun();
+      // Step 2: Register in SubscriptionRegistry in `buffering` state BEFORE backfill (#927).
+      phase = 'buffering';
+      unsubscribeNotice = hub.register(
+        watchTableNames,
+        notice => {
+          if (closed) return;
+          if (notice !== undefined) {
+            let matched = false;
+            for (const watch of subscribable.watches) {
+              if (matchesWatch(notice, watch, ctx.pathParams, ctx.principal, permissionMatcher)) {
+                matched = true;
+                break;
+              }
+            }
+            if (!matched) return;
+          }
+          if (phase === 'buffering' || phase === 'draining') {
+            if (bufferedNotices.length < MAX_BUFFERED_NOTICES) {
+              bufferedNotices.push(notice);
+            } else {
+              bufferOverflowed = true;
+            }
             return;
           }
-        }
-      });
+          scheduleRun();
+        },
+        params.scopeId ?? ''
+      );
 
-      unregisterClose = hub.onClose(() => {
-        enqueueFrame('reconnect', '{}');
+      unregisterClose = hub.onClose(reason => {
+        if (isDelta) {
+          enqueueFrame('closed', JSON.stringify({ subId, code: reason ?? 'server_draining' }), undefined, true);
+        } else {
+          enqueueFrame('reconnect', '{}', undefined, true);
+        }
         cleanup(true);
       });
 
       const maxLifetimeMs = Math.max(1, subscribable.maxLifetimeSeconds) * 1000;
       lifetimeTimer = setTimeout(() => {
-        enqueueFrame('reconnect', '{}');
+        if (isDelta) {
+          enqueueFrame('closed', JSON.stringify({ subId, code: 'max_lifetime' }), undefined, true);
+        } else {
+          enqueueFrame('reconnect', '{}', undefined, true);
+        }
         cleanup(true);
       }, maxLifetimeMs);
 
+      // Step 3: Execute backfill query AFTER registering listener (#927).
       void execute(true);
+    },
+    pull() {
+      flushQueue();
     },
     cancel() {
       cleanup(false);

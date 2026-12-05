@@ -40,11 +40,42 @@
         },
         "scaffoldsOutputDir": {
           "type": "string"
+        },
+        "subscriptions": {
+          "$ref": "#/definitions/ApiSubscriptionsConfig",
+          "description": "Live subscription transport and resilience settings for `@subscribable` operations (#927)."
         }
       },
       "required": [
         "enabled"
       ],
+      "type": "object"
+    },
+    "ApiSubscriptionsConfig": {
+      "additionalProperties": false,
+      "description": "Live subscription transport and resilience settings for `@subscribable` operations (#696, #927).",
+      "properties": {
+        "drainJitterMs": {
+          "description": "Maximum milliseconds over which `closed(\"server_draining\")` frames are spread uniformly on `SIGTERM`/`SIGINT` so fleets do not reconnect in lockstep. Defaults to 0 unless set.",
+          "type": "number"
+        },
+        "maxSubsPerConnection": {
+          "description": "Maximum concurrent subscriptions per multiplexed WebSocket connection. Defaults to 64.",
+          "type": "number"
+        },
+        "multiplexWebSocket": {
+          "description": "Optional single-socket multiplexed WebSocket endpoint path (for example `\"/api/subscriptions\"`). Shares route authentication, `@rateLimit` (counted per `SUB` open), and RFC 9457 error codes.",
+          "type": "string"
+        },
+        "singleflightAuthCacheMs": {
+          "description": "Short-TTL singleflight cache window in milliseconds for hot connect/auth lookups (such as `TeamAuthenticator` and session/grant verification). Defaults to 0 (disabled).",
+          "type": "number"
+        },
+        "sse": {
+          "description": "Enable per-route SSE (`Accept: text/event-stream`). Defaults to true.",
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "CiOutputConfig": {

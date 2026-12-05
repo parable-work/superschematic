@@ -65,6 +65,8 @@ type SDKOutput struct {
 	// HasSubscribableEndpoints gates SubscribeOptions and SyncHTTPClient.subscribe
 	// for @subscribable GET read operations (#696).
 	HasSubscribableEndpoints bool
+	// MultiplexWebSocketPath is outputs.api.subscriptions.multiplexWebSocket (#927).
+	MultiplexWebSocketPath string
 	// RaisesReaderErrors is python.sdk_response_errors = "reader": a
 	// response value its output type cannot read raises the reader's own
 	// error, not SDKError.
@@ -627,6 +629,9 @@ func Generate(apiOutput *apigen.APIOutput, packageName, typesPackage string, clo
 		}
 
 		collectNamespaceImports(importsByNamespace[namespaceName], endpoint)
+	}
+	if apiOutput.HasMultiplexWebSocket() {
+		output.MultiplexWebSocketPath = apiOutput.MultiplexWebSocketPath()
 	}
 
 	// Each namespace's behavior uses become its members (D103), checked

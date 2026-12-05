@@ -637,6 +637,15 @@ type TypeScriptAPI struct {
 	// Teams wraps the router's authenticator in teamAuthenticator, which
 	// puts a caller's teams on its principal (#735).
 	Teams bool
+	// SingleflightAuthCacheMs configures optional short-TTL singleflight
+	// coalescing on teamAuthenticator (#927). 0 disables caching.
+	SingleflightAuthCacheMs int
+	// SubscriptionsDrainJitterMs is outputs.api.subscriptions.drainJitterMs (#927).
+	SubscriptionsDrainJitterMs int
+	// MultiplexWebSocket is outputs.api.subscriptions.multiplexWebSocket (#927).
+	MultiplexWebSocket string
+	// SubscriptionsSSEDisabled is true when outputs.api.subscriptions.sse is false (#927).
+	SubscriptionsSSEDisabled bool
 
 	// CallerKeys is true when a provider the API's config lists calls the
 	// app with its key (#744): the router's authenticator is the API
@@ -1313,6 +1322,15 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				}
 			}
 		}
+		api.SingleflightAuthCacheMs = o.SubscriptionsSingleflightAuthCacheMs()
+		api.SubscriptionsDrainJitterMs = o.SubscriptionsDrainJitterMs()
+		api.SubscriptionsSSEDisabled = o.HasSubscribable() && !o.SubscriptionsSSEEnabled()
+		if o.HasMultiplexWebSocket() && mountRoutes {
+			api.MultiplexWebSocket = o.MultiplexWebSocketPath()
+			if api.Router == "" {
+				api.Router = taken.take(stem + "Router")
+			}
+		}
 		if o.HasGraphs() && needsRouter && api.Database != nil {
 			// The router runs a version graph's operations (D138) through
 			// the graph's facade, which the entrypoint builds over the
@@ -1698,6 +1716,9 @@ func (a *TypeScriptAPI) routerOptions(workers bool) []string {
 		// Multi-tenancy (#923): wire tenant resolution options into buildRouter.
 		out = append(out, tenancy)
 	}
+	if a.SubscriptionsSSEDisabled {
+		out = append(out, "subscriptionsSse: false")
+	}
 	return out
 }
 
@@ -1781,12 +1802,45 @@ func (s *TypeScriptServer) SubscriptionDatabases() []*TypeScriptDatabase {
 	return out
 }
 
+// DrainJitterMs returns the max outputs.api.subscriptions.drainJitterMs across
+// served APIs (#927).
+func (s *TypeScriptServer) DrainJitterMs() int {
+	maxJitter := 0
+	for _, a := range s.APIs {
+		if a.SubscriptionsDrainJitterMs > maxJitter {
+			maxJitter = a.SubscriptionsDrainJitterMs
+		}
+	}
+	return maxJitter
+}
+
+// HasMultiplexWebSocket reports whether any served API configures
+// outputs.api.subscriptions.multiplexWebSocket (#927).
+func (s *TypeScriptServer) HasMultiplexWebSocket() bool {
+	return len(s.MultiplexWebSocketAPIs()) > 0
+}
+
+// MultiplexWebSocketAPIs returns the served APIs that configure a multiplexed
+// WebSocket subscription endpoint (#927).
+func (s *TypeScriptServer) MultiplexWebSocketAPIs() []*TypeScriptAPI {
+	var out []*TypeScriptAPI
+	for _, a := range s.APIs {
+		if a.MultiplexWebSocket != "" {
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
 // RuntimeImports are the names main.ts imports from the HTTP runtime's
 // main entry.
 func (s *TypeScriptServer) RuntimeImports() []string {
 	out := []string{"createLogger"}
-	if s.HasPostgresSubscriptions() {
+	if s.HasPostgresSubscriptions() || s.HasMultiplexWebSocket() {
 		out = append(out, "createSubscriptionHub")
+	}
+	if s.HasMultiplexWebSocket() {
+		out = append(out, "MultiplexSubscriptionSession", "type MultiplexSocket")
 	}
 	if slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool { return a.Callers != "" }) {
 		out = append(out, "serviceAuthenticator")

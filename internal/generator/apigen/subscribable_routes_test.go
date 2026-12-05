@@ -346,3 +346,84 @@ func TestGeneratedSubscribableRouteEndToEnd(t *testing.T) {
 		t.Fatalf("generated Go SSE route test failed: %v\n%s", err, out)
 	}
 }
+
+func TestSubscribableGoDeltaAndMultiplexGeneration(t *testing.T) {
+	apiSchema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-api"))
+	if err != nil {
+		t.Fatalf("load fixture-api: %v", err)
+	}
+	dbSchema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-db"))
+	if err != nil {
+		t.Fatalf("load fixture-db: %v", err)
+	}
+	maxBackfill := 200
+	retention := 1800
+	markGetTenantSubscribable(apiSchema)
+	for _, set := range apiSchema.OperationSets {
+		for _, op := range set.Operations {
+			if op.Name == "getTenant" && op.Subscribable != nil {
+				op.Subscribable.Mode = ir.SubscribableModeDelta
+				op.Subscribable.CursorField = "updatedAt"
+				op.Subscribable.MaxBackfillRows = &maxBackfill
+				op.Subscribable.RetentionWindowSeconds = &retention
+				op.Subscribable.ResolvedWatches[0].AudienceScoped = true
+			}
+		}
+	}
+
+	output, err := apigen.Generate(apiSchema, apigen.Options{
+		Provider:       sessionauth.Provider{},
+		SchemaName:     "fixture-api",
+		ModulePath:     "example.com/schemas/api/fixture-api",
+		TypesModule:    "example.com/schemas/types/go/fixture-api",
+		IsPublic:       true,
+		UpstreamSchema: "fixture-db",
+		UpstreamIR:     dbSchema,
+		Subscriptions: &apigen.SubscriptionsConfig{
+			SSE:                     true,
+			MultiplexWebSocket:      "/api/subscriptions",
+			MaxSubsPerConnection:    32,
+			DrainJitterMs:           3000,
+			SingleflightAuthCacheMs: 1500,
+		},
+	})
+	if err != nil {
+		t.Fatalf("apigen.Generate: %v", err)
+	}
+	if !output.HasMultiplexWebSocket() {
+		t.Fatal("expected HasMultiplexWebSocket() == true")
+	}
+
+	dir := t.TempDir()
+	if err := apigen.WriteAPI(output, dir); err != nil {
+		t.Fatalf("WriteAPI: %v", err)
+	}
+	routesBytes, err := os.ReadFile(filepath.Join(dir, "routes.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(routesBytes), "registerMultiplexSubscriptions(r, cfg)") {
+		t.Errorf("routes.go missing registerMultiplexSubscriptions")
+	}
+	subBytes, err := os.ReadFile(filepath.Join(dir, "subscribable.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	subSrc := string(subBytes)
+	for _, want := range []string{
+		`runtimesubscribe.ModeDelta`,
+		`CursorField:`,
+		`"updatedAt"`,
+		`MaxBackfillRows:`,
+		`200,`,
+		`1800 * time.Second`,
+		`AudienceScoped: true`,
+		`const MultiplexWebSocketPath = "/api/subscriptions"`,
+		`MaxSubsPerConnection: 32`,
+		`runtimesubscribe.MultiplexHandler(`,
+	} {
+		if !strings.Contains(subSrc, want) {
+			t.Errorf("subscribable.go missing %q", want)
+		}
+	}
+}

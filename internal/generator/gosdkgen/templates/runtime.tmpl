@@ -248,17 +248,72 @@ func AllItems[T any](operation string, page PageRequest, fetch func(PageRequest)
 {{- end}}
 {{- if .HasSubscribableEndpoints}}
 
-// SubscribeOptions configures a @subscribable SSE stream (#696).
+// SubscriptionGoneEvent is emitted when a previously visible row leaves caller
+// visibility or is deleted (#927). Carries zero row fields.
+type SubscriptionGoneEvent struct {
+	SubID  string `json:"subId"`
+	Cursor string `json:"cursor"`
+	ID     string `json:"id"`
+}
+
+// SubscriptionEoseEvent marks the end of stored backfill events (#927).
+type SubscriptionEoseEvent struct {
+	SubID  string `json:"subId"`
+	Cursor string `json:"cursor"`
+}
+
+// SubscriptionResetEvent instructs the SDK to clear its cursor and resync (#927).
+type SubscriptionResetEvent struct {
+	SubID  string `json:"subId"`
+	Reason string `json:"reason"`
+}
+
+// SubscriptionClosedEvent marks terminal or drain closure of a subscription (#927).
+type SubscriptionClosedEvent struct {
+	SubID   string `json:"subId"`
+	Code    string `json:"code"`
+	Status  int    `json:"status,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// SubscriptionEvent is one frame yielded by a multiplexed WebSocket subscription (#927).
+type SubscriptionEvent struct {
+	Type    string          `json:"type"`
+	SubID   string          `json:"subId,omitempty"`
+	Cursor  string          `json:"cursor,omitempty"`
+	ID      string          `json:"id,omitempty"`
+	Data    json.RawMessage `json:"data,omitempty"`
+	Reason  string          `json:"reason,omitempty"`
+	Code    string          `json:"code,omitempty"`
+	Status  int             `json:"status,omitempty"`
+	Message string          `json:"message,omitempty"`
+}
+
+// SubscribeOptions configures a @subscribable SSE stream (#696, #927).
 type SubscribeOptions struct {
 	// LastEventID is sent on the first connection so the server suppresses an
 	// unchanged initial frame and resumes sequence numbering.
 	LastEventID string
+	// Cursor is the initial catch-up cursor for delta subscriptions (#927).
+	Cursor string
 	// RetryDelay is the initial reconnect backoff after a transient drop or
 	// 5xx response (default 250ms).
 	RetryDelay time.Duration
 	// MaxRetryDelay caps exponential reconnect backoff (default 10s).
 	MaxRetryDelay time.Duration
+	// MaxConsecutiveFailures caps consecutive transient/network/5xx failures
+	// before returning a terminal error (#927). Persistent 401/403 always fail
+	// immediately.
+	MaxConsecutiveFailures int
 	// Headers carries optional extra HTTP headers sent on each stream request.
 	Headers http.Header
+	// OnGone is called when a `gone` redaction frame arrives (#927).
+	OnGone func(SubscriptionGoneEvent)
+	// OnEose is called when backfill finishes and live streaming begins (#927).
+	OnEose func(SubscriptionEoseEvent)
+	// OnReset is called when the server emits `reset` before resyncing (#927).
+	OnReset func(SubscriptionResetEvent)
+	// OnClosed is called when the server emits a `closed` frame (#927).
+	OnClosed func(SubscriptionClosedEvent)
 }
 {{- end}}

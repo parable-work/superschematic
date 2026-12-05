@@ -503,6 +503,8 @@ type APIOutput struct {
 	// users otherwise than open registration with no roles does (D81), and
 	// nil otherwise: the identity wiring passes it to the runtime.
 	Registration *ir.UserSessionsConfig
+	// Subscriptions carries outputs.api.subscriptions (#927), nil when unset.
+	Subscriptions *SubscriptionsConfig
 	// RoleReview is the API's reviewed role-edits policy (#625), when
 	// enabled on @userAdministration or inherited from the authDb's
 	// UserRole trait; nil otherwise.
@@ -1051,6 +1053,9 @@ type Options struct {
 	// Clock stamps generated file headers.
 	Clock codegen.Clock
 
+	// Subscriptions carries outputs.api.subscriptions (#927), nil when unset.
+	Subscriptions *SubscriptionsConfig
+
 	// OpenAPIHooks edit the OpenAPI document before it is written, in
 	// order. The registry's OpenAPIHooks supplies them.
 	OpenAPIHooks []OpenAPIHook
@@ -1141,6 +1146,7 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 		SchemaName:          opts.SchemaName,
 		ModulePath:          opts.ModulePath,
 		TypesModule:         opts.TypesModule,
+		Subscriptions:       opts.Subscriptions,
 		ModuleDependencies:  append([]string{}, opts.ModuleDependencies...),
 		ORMModule:           ormModule,
 		IsPublic:            opts.IsPublic,

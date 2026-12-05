@@ -914,6 +914,18 @@ func (e *emitter) emitSubscribableDecorator(indent, owner string, config *ir.Sub
 		}
 		members = append(members, "watches: ["+strings.Join(watches, ", ")+"]")
 	}
+	if config.Mode != "" {
+		members = append(members, "mode: "+quote(config.Mode))
+	}
+	if config.CursorField != "" {
+		members = append(members, "cursorField: "+quote(config.CursorField))
+	}
+	if config.MaxBackfillRows != nil {
+		members = append(members, fmt.Sprintf("maxBackfillRows: %d", *config.MaxBackfillRows))
+	}
+	if config.RetentionWindowSeconds != nil {
+		members = append(members, fmt.Sprintf("retentionWindowSeconds: %d", *config.RetentionWindowSeconds))
+	}
 	if config.MaxStreamsPerCaller != nil {
 		members = append(members, fmt.Sprintf("maxStreamsPerCaller: %d", *config.MaxStreamsPerCaller))
 	}

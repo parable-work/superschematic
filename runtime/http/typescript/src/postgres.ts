@@ -985,8 +985,12 @@ export interface PostgresSubscriptionListenerOptions {
 export interface PostgresSubscriptionListener {
   /** Opens the dedicated LISTEN connection (retrying with backoff on drops). */
   start(): Promise<void>;
-  /** Stops reconnecting, closes the LISTEN client, and closes the hub cleanly. */
-  close(): Promise<void>;
+  /**
+   * Stops reconnecting, closes the LISTEN client, and closes or drains the hub
+   * cleanly. When `drainJitterMs > 0`, active streams receive jittered
+   * `server_draining` close notifications spread uniformly over `[0, drainJitterMs]` (#927).
+   */
+  close(drainJitterMs?: number): Promise<void>;
 }
 
 const PG_CHANNEL_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/u;
@@ -1141,7 +1145,7 @@ export function createPostgresSubscriptionListener(
       if (closed) return;
       await connectLoop();
     },
-    async close(): Promise<void> {
+    async close(drainJitterMs = 0): Promise<void> {
       if (closed) return;
       closed = true;
       if (reconnectTimer !== undefined) {
@@ -1152,7 +1156,11 @@ export function createPostgresSubscriptionListener(
       const connector = activeConnector;
       activeClient = undefined;
       activeConnector = undefined;
-      hub.close();
+      if (drainJitterMs > 0) {
+        await hub.drain(drainJitterMs);
+      } else {
+        hub.close();
+      }
       await cleanupClient(client, connector);
     },
   };
