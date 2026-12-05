@@ -7,6 +7,7 @@ import (
 
 	chimiddleware "github.com/go-chi/chi/v5/middleware"
 	"github.com/parable-work/superschematic/runtime/http/go/bodyargs"
+	"github.com/parable-work/superschematic/runtime/http/go/conformance"
 	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/schema/go/validate"
 	"go.uber.org/zap"
@@ -53,10 +54,28 @@ const InternalErrorDetail = "An unexpected error occurred"
 
 // writeProblemJSON writes an RFC 9457 Problem Details response.
 func writeProblemJSON(w http.ResponseWriter, v any, status int) {
+	if status >= 400 {
+		conformance.ObserveErrorWriter(w, status, problemCodeOf(v))
+	}
 	w.Header().Set("Content-Type", "application/problem+json")
 	noStore(w)
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+func problemCodeOf(v any) string {
+	switch d := v.(type) {
+	case problemDetail:
+		return d.Code
+	case detailedProblemDetail:
+		return d.Code
+	case validationProblemDetail:
+		return d.Code
+	case inputProblemDetail:
+		return d.Code
+	default:
+		return ""
+	}
 }
 
 // JSON sends a JSON response.

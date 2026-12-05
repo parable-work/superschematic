@@ -6,6 +6,8 @@ correlation id, and `details` structured user-safe context. Extension members
 are allowed by the RFC and kept at the top level.
 */
 
+import { recordConformanceError } from './conformance.js';
+
 /** Codes for the refusals the runtime itself raises; the Rust runtime uses the same spellings. */
 export const ErrorCode = {
   BAD_REQUEST: 'bad_request',
@@ -144,6 +146,7 @@ export function problemBody(problem: HttpProblem, requestId: string): ProblemBod
 }
 
 export function problemResponse(problem: HttpProblem, requestId: string): Response {
+  recordConformanceError(problem.status, problem.code);
   return new Response(JSON.stringify(problemBody(problem, requestId)), {
     status: problem.status,
     headers: {

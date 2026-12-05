@@ -148,6 +148,7 @@ pub fn problem_body(err: &ApiError, request_id: Option<&str>) -> Value {
 /// The whole response of a refusal: err's problem, `application/problem+json`,
 /// not to be cached, with the headers err carries.
 pub fn error_bytes_response(err: ApiError) -> http::Response<Bytes> {
+    crate::conformance::record_error(err.status.as_u16(), &err.code);
     let mut response = http::Response::new(Bytes::from(problem_body(&err, None).to_string()));
     *response.status_mut() = err.status;
     let headers = response.headers_mut();

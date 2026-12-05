@@ -1,4 +1,5 @@
 import { accessCallerOf, currentAccess, currentCaller, type AccessCaller, type Caller } from './caller.js';
+import { currentConformance, recordConformanceAction } from './conformance.js';
 import { NoTenantError, currentTenant, isSystemBypass, isTenantContext, type TenantContext } from './tenancy.js';
 import type { GrantReach } from './auth.js';
 import { sha256Hex } from './sha256.js';
@@ -523,6 +524,8 @@ export interface TableDefinition {
   readonly seats?: SeatsDefinition;
   /** Whether the table is @tenantScoped and enforces row-level tenant isolation (#923). */
   readonly tenantScoped?: boolean;
+  /** Schema field names governed by @stateMachine on this table (#928). */
+  readonly stateMachines?: readonly string[];
   /** The SQL column holding the tenant identifier on @tenantScoped tables; defaults to 'tenant_id' (#923). */
   readonly tenantColumn?: string;
 }
@@ -2009,6 +2012,101 @@ function actingUser(acting: Acting): string | undefined {
 }
 
 /** The repository of one table over a runner, acting as whom acting resolves to. */
+function recordConformanceRead(def: TableDefinition, rows: readonly Values[], tenant?: TenantContext): void {
+  if (!currentConformance()) return;
+  if (def.audience === undefined && !def.tenantScoped) return;
+  const tenantLabel = tenant?.tenantId;
+  const rowLabels = rows.map(row => ({
+    row_id: String(row[def.key] ?? ''),
+    ...(tenantLabel ? { tenant_label: tenantLabel } : {}),
+    effective_audience_ok: true,
+  }));
+  recordConformanceAction({
+    type: 'AudienceRead',
+    table: def.name,
+    row_labels: rowLabels,
+    count: rowLabels.length,
+  });
+}
+
+function recordConformanceWrite(def: TableDefinition, rowId: string, kind: 'created' | 'updated' | 'deleted', tenant?: TenantContext): void {
+  if (!currentConformance()) return;
+  if (!def.tenantScoped && def.audience === undefined && !def.fences?.length && !def.stateMachines?.length) {
+    return;
+  }
+  const tenantLabel = tenant?.tenantId;
+  recordConformanceAction({
+    type: 'WriteRow',
+    table: def.name,
+    row_id: rowId,
+    ...(tenantLabel ? { tenant_label: tenantLabel } : {}),
+    created_or_updated: kind,
+  });
+}
+
+function recordConformanceFencesAndStates(
+  def: TableDefinition,
+  rowId: string,
+  prevRow: Values | undefined,
+  nextRow: Values | undefined,
+  fences: readonly ExpectedFence[],
+  update: Values,
+  accepted: boolean,
+): void {
+  if (!currentConformance()) return;
+  if (def.stateMachines && def.stateMachines.length > 0) {
+    for (const field of def.stateMachines) {
+      if (!Object.prototype.hasOwnProperty.call(update, field)) continue;
+      const fromVal = prevRow?.[field];
+      const toVal = nextRow ? nextRow[field] : update[field];
+      recordConformanceAction({
+        type: 'StateMachineTransition',
+        table: def.name,
+        row_id: rowId,
+        field,
+        from_state: fromVal === null || fromVal === undefined ? '' : String(fromVal),
+        to_state: toVal === null || toVal === undefined ? '' : String(toVal),
+        accepted,
+      });
+    }
+  }
+  const recordedFences = new Set<string>();
+  for (const { fence, column, expected } of fences) {
+    const field = fence.field ?? column.name;
+    recordedFences.add(field);
+    const nextRaw = nextRow?.[field];
+    const nextVal = accepted && nextRaw !== undefined && nextRaw !== null ? Number(nextRaw) : expected;
+    recordConformanceAction({
+      type: 'FenceAdvance',
+      table: def.name,
+      row_id: rowId,
+      field,
+      prev_value: expected,
+      next_value: nextVal,
+      accepted,
+    });
+  }
+  if (accepted && def.fences && prevRow && nextRow) {
+    for (const fence of def.fences) {
+      const field = fence.field ?? columnKey(fence.column);
+      if (recordedFences.has(field)) continue;
+      const prevVal = Number(prevRow[field] ?? 0);
+      const nextVal = Number(nextRow[field] ?? prevVal);
+      if (nextVal !== prevVal) {
+        recordConformanceAction({
+          type: 'FenceAdvance',
+          table: def.name,
+          row_id: rowId,
+          field,
+          prev_value: prevVal,
+          next_value: nextVal,
+          accepted: true,
+        });
+      }
+    }
+  }
+}
+
 class TableRepository implements PlainRepository<Values> {
   private readonly encrypted: readonly TableColumn[];
   /** The table's layout in the behaviors' layout document, when it composes behaviors (D103). */
@@ -2951,7 +3049,7 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   async findOne(filter: Values | null | undefined, options: FindOptions<string> & ReadSpec = {}): Promise<Values | null> {
-    this.resolveTenantForReadOrModify();
+    const tenant = this.resolveTenantForReadOrModify();
     return this.withTenantTransaction(async repo => {
       // A read that selects or includes lists its columns, as the Go ORM's
       // field selection does; one that does neither selects every column.
@@ -2961,12 +3059,14 @@ class TableRepository implements PlainRepository<Values> {
       const s = repo.def.statements;
       const columns = selection ? repo.selectText(selection) : s.columns;
       const { rows } = await run(repo.runner, fill(s.findOne, columns, where, repo.orderBy(options.orderBy)), args);
-      return rows.length === 0 ? null : (await repo.loaded(rows, options, selection))[0]!;
+      const result = rows.length === 0 ? null : (await repo.loaded(rows, options, selection))[0]!;
+      recordConformanceRead(repo.def, result ? [result] : [], tenant);
+      return result;
     });
   }
 
   async findMany(filter: Values | null | undefined, options: FindOptions<string> & ReadSpec = {}): Promise<{ rows: Values[]; total?: number }> {
-    this.resolveTenantForReadOrModify();
+    const tenant = this.resolveTenantForReadOrModify();
     return this.withTenantTransaction(async repo => {
       const selection = TableRepository.selects(options) ? repo.selection(options, [], false) : undefined;
       const args: unknown[] = [];
@@ -2985,7 +3085,9 @@ class TableRepository implements PlainRepository<Values> {
       }
       const columns = selection ? repo.selectText(selection) : s.qualifiedColumns;
       const { rows } = await run(repo.runner, fill(s.findMany, columns, where, repo.orderBy(options.orderBy), limitOffset), args);
-      return { rows: await repo.loaded(rows, options, selection), total };
+      const loaded = await repo.loaded(rows, options, selection);
+      recordConformanceRead(repo.def, loaded, tenant);
+      return { rows: loaded, total };
     });
   }
 
@@ -3281,11 +3383,12 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   async createOne(input: Values, options?: CreateOptions): Promise<Values> {
-    this.requireTenantForInsert();
+    const tenant = this.requireTenantForInsert();
     if (this.behaviors) {
       const params = this.createParams(options?.behaviors);
       const created = await this.atomically(repo => repo.createThroughCore(input, params));
       await this.requireCreatedReach(created);
+      recordConformanceWrite(this.def, String(created[this.def.key] ?? ''), 'created', tenant);
       return created;
     }
     const given = Object.keys(options?.behaviors ?? {});
@@ -3298,6 +3401,7 @@ class TableRepository implements PlainRepository<Values> {
       const created = await repo.decode(rows[0]!);
       await repo.requireCreatedReach(created);
       repo.wakeSearch(1);
+      recordConformanceWrite(repo.def, String(created[repo.def.key] ?? ''), 'created', tenant);
       return created;
     });
   }
@@ -3568,6 +3672,16 @@ class TableRepository implements PlainRepository<Values> {
       repo.refusePreconditions(options.preconditions);
       const { ordinary, listOps } = repo.splitListOps(update);
       if (listOps.length === 0) {
+        const tracingActive = currentConformance() !== undefined;
+        let prevRow: Values | undefined;
+        if (tracingActive && ((repo.def.stateMachines && repo.def.stateMachines.length > 0) || (repo.def.fences && repo.def.fences.length > 0))) {
+          try {
+            const loadedPrev = await repo.readLiveRow(id, repo.encode(id, repo.keyColumn(), 'key'));
+            prevRow = loadedPrev.decoded;
+          } catch {
+            // Row may not exist; let UPDATE handle NotFoundError.
+          }
+        }
         const args: unknown[] = [];
         const sets = repo.setClauses(await repo.sealedUpdate(update, id, 'update'), args, true);
         if (sets.length === 0) throw new Error(`orm: update ${repo.def.name}: no fields to update`);
@@ -3590,7 +3704,15 @@ class TableRepository implements PlainRepository<Values> {
           text += repo.tenantAndSql(args.length);
         }
         text += s.returning;
-        const { rows } = await run(repo.runner, text, args);
+        let rows: Values[];
+        try {
+          rows = (await run(repo.runner, text, args)).rows;
+        } catch (err) {
+          if (tracingActive) {
+            recordConformanceFencesAndStates(repo.def, String(id), prevRow, undefined, fences, update, false);
+          }
+          throw err;
+        }
         if (rows.length === 0) {
           if (fences.length > 0) {
             const existsArgs: unknown[] = [encodedKey];
@@ -3600,12 +3722,22 @@ class TableRepository implements PlainRepository<Values> {
               existsSql += repo.tenantAndSql(existsArgs.length);
             }
             const exists = await run(repo.runner, existsSql, existsArgs);
-            if (exists.rows.length > 0) throw new VersionConflictError(`${repo.def.name} ${String(id)} is at another version`);
+            if (exists.rows.length > 0) {
+              if (tracingActive) {
+                recordConformanceFencesAndStates(repo.def, String(id), prevRow, undefined, fences, update, false);
+              }
+              throw new VersionConflictError(`${repo.def.name} ${String(id)} is at another version`);
+            }
           }
           throw new NotFoundError(`${repo.def.name} ${String(id)} not found`);
         }
         repo.wakeSearch(1);
-        return repo.decode(rows[0]!);
+        const decoded = await repo.decode(rows[0]!);
+        if (tracingActive) {
+          recordConformanceFencesAndStates(repo.def, String(decoded[repo.def.key] ?? id), prevRow, decoded, fences, update, true);
+          recordConformanceWrite(repo.def, String(decoded[repo.def.key] ?? id), 'updated', tenant);
+        }
+        return decoded;
       }
 
       const encodedKey = repo.encode(id, repo.keyColumn(), 'key');

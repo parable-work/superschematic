@@ -284,18 +284,82 @@ pub async fn check_service_and_auth(
         None => false,
     };
     let principal = if let (Some(authenticator), false) = (user_auth, admitted_by_service) {
-        let principal = authenticator.authenticate(parts).await?;
-        if let Some(operation) = operation {
-            authenticator
-                .called(principal.as_ref(), operation, &parts.method)
-                .await?;
-        }
+        let route = format!("{} {}", parts.method, parts.uri.path());
+        crate::conformance::set_route(&route, operation);
+        let mut seam = crate::conformance::arm_seam("auth_gate");
         let required: Vec<String> = required_permissions
             .iter()
             .map(|permission| (*permission).to_owned())
             .collect();
-        Some(crate::auth::admit(authenticator, principal, &required)?)
+        let principal = match authenticator.authenticate(parts).await {
+            Ok(p) => p,
+            Err(err) => {
+                crate::conformance::set_actor(None, crate::conformance::ACTOR_KIND_ANONYMOUS, None);
+                crate::conformance::set_auth_verdict(crate::conformance::AUTH_VERDICT_DENY);
+                seam.record(crate::conformance::TraceAction::AuthCheck {
+                    route,
+                    operation: operation.map(str::to_owned),
+                    required_permissions: required,
+                    granted_permissions: None,
+                    verdict: crate::conformance::VERDICT_DENY.to_owned(),
+                });
+                return Err(err);
+            }
+        };
+        if let Some(p) = principal.as_ref() {
+            crate::conformance::set_actor(
+                Some(&p.subject),
+                p.kind.as_str(),
+                p.acting_for.as_ref().map(|af| af.subject.as_str()),
+            );
+        } else {
+            crate::conformance::set_actor(None, crate::conformance::ACTOR_KIND_ANONYMOUS, None);
+        }
+        if let Some(operation) = operation {
+            if let Err(err) = authenticator
+                .called(principal.as_ref(), operation, &parts.method)
+                .await
+            {
+                crate::conformance::set_auth_verdict(crate::conformance::AUTH_VERDICT_DENY);
+                seam.record(crate::conformance::TraceAction::AuthCheck {
+                    route,
+                    operation: Some(operation.to_owned()),
+                    required_permissions: required,
+                    granted_permissions: principal.as_ref().map(|p| p.permissions.clone()),
+                    verdict: crate::conformance::VERDICT_DENY.to_owned(),
+                });
+                return Err(err);
+            }
+        }
+        let granted = principal.as_ref().map(|p| p.permissions.clone());
+        match crate::auth::admit(authenticator, principal, &required) {
+            Ok(admitted) => {
+                crate::conformance::set_auth_verdict(crate::conformance::AUTH_VERDICT_ALLOW);
+                seam.record(crate::conformance::TraceAction::AuthCheck {
+                    route,
+                    operation: operation.map(str::to_owned),
+                    required_permissions: required,
+                    granted_permissions: granted,
+                    verdict: crate::conformance::VERDICT_ALLOW.to_owned(),
+                });
+                Some(admitted)
+            }
+            Err(err) => {
+                crate::conformance::set_auth_verdict(crate::conformance::AUTH_VERDICT_DENY);
+                seam.record(crate::conformance::TraceAction::AuthCheck {
+                    route,
+                    operation: operation.map(str::to_owned),
+                    required_permissions: required,
+                    granted_permissions: granted,
+                    verdict: crate::conformance::VERDICT_DENY.to_owned(),
+                });
+                return Err(err);
+            }
+        }
     } else {
+        if admitted_by_service {
+            crate::conformance::set_auth_verdict(crate::conformance::AUTH_VERDICT_ALLOW);
+        }
         None
     };
     Ok((service_caller, principal))

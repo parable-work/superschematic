@@ -53,6 +53,38 @@ export {
 } from './tenancy.js';
 export type { TenantMiddlewareOptions, TenantResolvedFrom } from './tenancy.js';
 export {
+  CONFORMANCE_ENV_VAR,
+  CONFORMANCE_SCHEMA_VERSION,
+  FileConformanceSink,
+  MemoryConformanceSink,
+  armSeam,
+  conformanceMiddleware,
+  conformanceSinkFromEnv,
+  currentConformance,
+  defaultCodeForStatus,
+  hashConformanceLabel,
+  isSanitizedErrorCode,
+  recordConformanceAction,
+  recordConformanceError,
+  setConformanceActor,
+  setConformanceAuthVerdict,
+  setConformanceRoute,
+  setConformanceTenant,
+  withConformanceContext,
+} from './conformance.js';
+export type {
+  ConformanceAbstractState,
+  ConformanceAction,
+  ConformanceActorKind,
+  ConformanceAuthVerdict,
+  ConformanceRequestState,
+  ConformanceRowLabel,
+  ConformanceSink,
+  ConformanceTraceStep,
+  ConformanceVerdict,
+  SeamGuard,
+} from './conformance.js';
+export {
   badRequest,
   conflict,
   forbidden,

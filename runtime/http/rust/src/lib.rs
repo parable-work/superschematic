@@ -121,6 +121,7 @@ pub mod subscribe;
 pub mod telemetry;
 // Multi-tenancy primitives, opaque TenantContext, and tenant resolution
 // middleware (#923).
+pub mod conformance;
 pub mod tenancy;
 mod token_source;
 // Multipart file uploads (D81): extraction, per-field constraints, and JSON

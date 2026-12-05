@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Context, MiddlewareHandler } from 'hono';
+import { armSeam, hashConformanceLabel, setConformanceTenant } from './conformance.js';
 import { requestIdOf } from './envelope.js';
 import { notFound, problemResponse } from './problem.js';
 
@@ -213,39 +214,63 @@ export function tenantMiddleware(options: TenantMiddlewareOptions): MiddlewareHa
       return next();
     }
 
+    const seam = armSeam('tenant_resolve');
     let tenantId: string | null = null;
     let resolvedHost: string | undefined;
+    let claimedTenant: string | undefined;
+    let resolvedCtx: TenantContext | undefined;
 
-    if (options.mode === 'host') {
-      const rawHost = c.req.header('host') ?? hostFromUrl(c.req.url);
-      const normalized = normalizeTenantHost(rawHost);
-      resolvedHost = normalized !== '' ? normalized : undefined;
-      if (normalized !== '' && options.lookupHost) {
-        tenantId = await options.lookupHost(normalized);
-      }
-    } else if (options.mode === 'path-prefix') {
-      const key = firstPathSegment(c.req.path);
-      if (key !== '' && options.lookupKey) {
-        tenantId = await options.lookupKey(key);
-      }
-    } else if (options.mode === 'issuer-claim') {
-      if (options.extractClaim) {
-        const claim = await options.extractClaim(c, claimName);
-        if (claim !== null && claim !== undefined && claim !== '') {
-          tenantId = options.lookupKey ? await options.lookupKey(claim) : claim;
+    try {
+      if (options.mode === 'host') {
+        const rawHost = c.req.header('host') ?? hostFromUrl(c.req.url);
+        const normalized = normalizeTenantHost(rawHost);
+        resolvedHost = normalized !== '' ? normalized : undefined;
+        if (normalized !== '' && options.lookupHost) {
+          tenantId = await options.lookupHost(normalized);
+        }
+      } else if (options.mode === 'path-prefix') {
+        const key = firstPathSegment(c.req.path);
+        if (key !== '' && options.lookupKey) {
+          tenantId = await options.lookupKey(key);
+        }
+      } else if (options.mode === 'issuer-claim') {
+        if (options.extractClaim) {
+          const claim = await options.extractClaim(c, claimName);
+          if (claim !== null && claim !== undefined && claim !== '') {
+            claimedTenant = claim;
+            tenantId = options.lookupKey ? await options.lookupKey(claim) : claim;
+          }
         }
       }
-    }
 
-    if (tenantId === null || tenantId === undefined || tenantId === '') {
-      if (failClosed) {
-        return problemResponse(notFound('Not found'), requestIdOf(c.req.raw));
+      if (tenantId === null || tenantId === undefined || tenantId === '') {
+        seam.record({
+          type: 'TenantResolve',
+          bound_host_label: resolvedHost ? hashConformanceLabel(resolvedHost) : '',
+          ...(claimedTenant ? { claimed_tenant: claimedTenant } : {}),
+          resolved_tenant: '',
+          verdict: 'deny',
+        });
+        if (failClosed) {
+          return problemResponse(notFound('Not found'), requestIdOf(c.req.raw));
+        }
+        return next();
       }
-      return next();
+
+      resolvedCtx = new TenantContext(INTERNAL_CONSTRUCT, tenantId, options.mode, resolvedHost);
+      setConformanceTenant(tenantId);
+      seam.record({
+        type: 'TenantResolve',
+        bound_host_label: resolvedHost ? hashConformanceLabel(resolvedHost) : '',
+        ...(claimedTenant ? { claimed_tenant: claimedTenant } : {}),
+        resolved_tenant: tenantId,
+        verdict: 'allow',
+      });
+    } finally {
+      seam.close();
     }
 
-    const tenantCtx = new TenantContext(INTERNAL_CONSTRUCT, tenantId, options.mode, resolvedHost);
-    (c as unknown as { set(key: string, value: unknown): void }).set('tenant', tenantCtx);
-    return withTenant(tenantCtx, () => next());
+    (c as unknown as { set(key: string, value: unknown): void }).set('tenant', resolvedCtx);
+    return withTenant(resolvedCtx, () => next());
   };
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/parable-work/superschematic/runtime/http/go/conformance"
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 )
 
@@ -27,17 +28,61 @@ func BearerToken(h http.Header) (string, bool) {
 // build their middlewares on it so the two responses stay the same
 // everywhere.
 func Guard(authenticated func(context.Context) bool, allowed func(context.Context) bool) func(http.Handler) http.Handler {
+	return guardWithPermissions(authenticated, allowed, nil)
+}
+
+func guardWithPermissions(authenticated func(context.Context) bool, allowed func(context.Context) bool, required []string) func(http.Handler) http.Handler {
+	reqCopy := append([]string{}, required...)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			ctx := r.Context()
+			seam := conformance.Arm(ctx, "auth_gate")
+			defer seam.Close()
+
+			recordAuth := func(verdict string) {
+				if !conformance.Active(ctx) {
+					return
+				}
+				caller := GetCaller(ctx)
+				actingFor := ""
+				if caller.ActingFor != nil {
+					actingFor = caller.ActingFor.Subject
+				}
+				conformance.SetActor(ctx, caller.Subject, string(caller.Kind), actingFor)
+				conformance.SetAuthVerdict(ctx, verdict)
+				route, op := conformance.RouteOf(ctx)
+				if route == "" {
+					route = r.Method + " " + r.URL.Path
+				}
+				var granted []string
+				for _, role := range GetRoles(ctx) {
+					granted = append(granted, role.Permissions...)
+				}
+				reqPerms := reqCopy
+				if reqPerms == nil {
+					reqPerms = []string{}
+				}
+				seam.Record(conformance.AuthCheckAction{
+					Type:                "AuthCheck",
+					Route:               route,
+					Operation:           op,
+					RequiredPermissions: reqPerms,
+					GrantedPermissions:  granted,
+					Verdict:             verdict,
+				})
+			}
+
 			if !authenticated(ctx) {
+				recordAuth(conformance.VerdictDeny)
 				response.Error(w, http.StatusUnauthorized, "Authentication required")
 				return
 			}
 			if allowed != nil && !allowed(ctx) {
+				recordAuth(conformance.VerdictDeny)
 				response.Error(w, http.StatusForbidden, "Insufficient permissions")
 				return
 			}
+			recordAuth(conformance.VerdictAllow)
 			next.ServeHTTP(w, r)
 		})
 	}
@@ -71,19 +116,19 @@ func WithMatcher(matcher Matcher) func(http.Handler) http.Handler {
 // set, or the package's hierarchical rule (AnyRoleCoversAny) otherwise.
 // 401 when unauthenticated, 403 when not covered.
 func RequirePermissions(permissions ...string) func(http.Handler) http.Handler {
-	return Guard(HasPrincipalID, func(ctx context.Context) bool {
+	return guardWithPermissions(HasPrincipalID, func(ctx context.Context) bool {
 		matcher := GetMatcher(ctx)
 		if matcher == nil {
 			matcher = AnyRoleCoversAny
 		}
 		return matcher(GetRoles(ctx), permissions)
-	})
+	}, permissions)
 }
 
 // RequirePermissionsWith is RequirePermissions with the caller's matcher in
 // place of AnyRoleCoversAny.
 func RequirePermissionsWith(matcher Matcher, permissions ...string) func(http.Handler) http.Handler {
-	return Guard(HasPrincipalID, func(ctx context.Context) bool {
+	return guardWithPermissions(HasPrincipalID, func(ctx context.Context) bool {
 		return matcher(GetRoles(ctx), permissions)
-	})
+	}, permissions)
 }

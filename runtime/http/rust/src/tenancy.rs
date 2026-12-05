@@ -753,14 +753,37 @@ mod middleware {
                 }
 
                 let (mut parts, body) = req.into_parts();
+                let mut seam = crate::conformance::arm_seam("tenant_resolve");
+                let raw_host = parts
+                    .headers
+                    .get(HOST)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|h| normalize_host(h).ok())
+                    .unwrap_or_default();
+                let host_label = crate::conformance::hash_label(&raw_host);
                 let outcome = resolve_parts(&config, &parts).await;
                 match outcome {
                     ResolveOutcome::Resolved(tc) => {
+                        crate::conformance::set_resolved_tenant(tc.tenant_id());
+                        seam.record(crate::conformance::TraceAction::TenantResolve {
+                            bound_host_label: host_label,
+                            claimed_tenant: None,
+                            resolved_tenant: tc.tenant_id().to_owned(),
+                            verdict: crate::conformance::VERDICT_ALLOW.to_owned(),
+                        });
+                        drop(seam);
                         parts.extensions.insert(tc.clone());
                         let req = Request::from_parts(parts, body);
                         scope_tenant(tc, inner.call(req)).await
                     }
                     ResolveOutcome::Unknown => {
+                        seam.record(crate::conformance::TraceAction::TenantResolve {
+                            bound_host_label: host_label,
+                            claimed_tenant: None,
+                            resolved_tenant: String::new(),
+                            verdict: crate::conformance::VERDICT_DENY.to_owned(),
+                        });
+                        drop(seam);
                         if config.fail_closed_on_unknown_host {
                             Ok(uniform_not_found())
                         } else {
@@ -768,7 +791,16 @@ mod middleware {
                             inner.call(req).await
                         }
                     }
-                    ResolveOutcome::Error(err) => Ok(lookup_internal_error(&err)),
+                    ResolveOutcome::Error(err) => {
+                        seam.record(crate::conformance::TraceAction::TenantResolve {
+                            bound_host_label: host_label,
+                            claimed_tenant: None,
+                            resolved_tenant: String::new(),
+                            verdict: crate::conformance::VERDICT_DENY.to_owned(),
+                        });
+                        drop(seam);
+                        Ok(lookup_internal_error(&err))
+                    }
                 }
             })
         }

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/parable-work/superschematic/runtime/http/go/conformance"
 	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
 	"github.com/parable-work/superschematic/runtime/http/go/response"
 	"go.uber.org/zap"
@@ -215,10 +216,26 @@ func Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handler {
 				return
 			}
 
+			seam := conformance.Arm(r.Context(), "tenant_resolve")
+			defer seam.Close()
+			recordTenant := func(hostLabel, claimed, resolved, verdict string) {
+				if verdict == conformance.VerdictAllow && resolved != "" {
+					conformance.SetResolvedTenant(r.Context(), resolved)
+				}
+				seam.Record(conformance.TenantResolveAction{
+					Type:           "TenantResolve",
+					BoundHostLabel: conformance.HashLabel(hostLabel),
+					ClaimedTenant:  claimed,
+					ResolvedTenant: resolved,
+					Verdict:        verdict,
+				})
+			}
+
 			var host string
 			if r.Host != "" {
 				normalized, err := NormalizeHost(r.Host)
 				if err != nil {
+					recordTenant(r.Host, "", "", conformance.VerdictDeny)
 					response.Error(w, http.StatusBadRequest, "Invalid host", "bad_request")
 					return
 				}
@@ -228,30 +245,37 @@ func Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handler {
 			switch cfg.Mode {
 			case ModeHost:
 				if host == "" {
+					recordTenant("", "", "", conformance.VerdictDeny)
 					response.Error(w, http.StatusBadRequest, "Invalid host", "bad_request")
 					return
 				}
 				if cfg.LookupHost == nil {
+					recordTenant(host, "", "", conformance.VerdictDeny)
 					writeInternalError(w, r, "tenancy middleware missing LookupHost", nil)
 					return
 				}
 				tenantID, found, err := cfg.LookupHost(WithSystemBypass(r.Context()), host)
 				if err != nil {
+					recordTenant(host, "", "", conformance.VerdictDeny)
 					writeInternalError(w, r, "tenancy host lookup failed", err)
 					return
 				}
 				if !found {
 					if failClosedHost {
+						recordTenant(host, "", "", conformance.VerdictDeny)
 						writeNotFound(w)
 						return
 					}
+					recordTenant(host, "", "", conformance.VerdictDeny)
 					next.ServeHTTP(w, r)
 					return
 				}
 				if err := CheckTenantID(tenantID); err != nil {
+					recordTenant(host, "", "", conformance.VerdictDeny)
 					writeInternalError(w, r, "tenancy host lookup returned invalid tenant id", err)
 					return
 				}
+				recordTenant(host, "", tenantID, conformance.VerdictAllow)
 				tc := Context{
 					tenantID:     tenantID,
 					resolvedFrom: ResolvedHost,
@@ -261,32 +285,39 @@ func Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handler {
 
 			case ModePathPrefix:
 				if cfg.LookupKey == nil {
+					recordTenant(host, "", "", conformance.VerdictDeny)
 					writeInternalError(w, r, "tenancy middleware missing LookupKey", nil)
 					return
 				}
 				if !strings.HasPrefix(r.URL.Path, prefixBase) {
+					recordTenant(host, "", "", conformance.VerdictDeny)
 					writeNotFound(w)
 					return
 				}
 				rest := strings.TrimPrefix(r.URL.Path, prefixBase)
 				key, remainder, hasSlash := strings.Cut(rest, "/")
 				if key == "" || key == "." || key == ".." || strings.ContainsAny(key, "\\\x00") {
+					recordTenant(host, "", "", conformance.VerdictDeny)
 					writeNotFound(w)
 					return
 				}
 				tenantID, found, err := cfg.LookupKey(WithSystemBypass(r.Context()), key)
 				if err != nil {
+					recordTenant(host, "", "", conformance.VerdictDeny)
 					writeInternalError(w, r, "tenancy key lookup failed", err)
 					return
 				}
 				if !found {
+					recordTenant(host, "", "", conformance.VerdictDeny)
 					writeNotFound(w)
 					return
 				}
 				if err := CheckTenantID(tenantID); err != nil {
+					recordTenant(host, "", "", conformance.VerdictDeny)
 					writeInternalError(w, r, "tenancy key lookup returned invalid tenant id", err)
 					return
 				}
+				recordTenant(host, "", tenantID, conformance.VerdictAllow)
 				tc := Context{
 					tenantID:     tenantID,
 					resolvedFrom: ResolvedPathPrefix,
@@ -303,38 +334,47 @@ func Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handler {
 
 			case ModeIssuerClaim:
 				if cfg.ExtractClaim == nil {
+					recordTenant(host, "", "", conformance.VerdictDeny)
 					writeInternalError(w, r, "tenancy middleware missing ExtractClaim", nil)
 					return
 				}
 				tenantID, ok, err := cfg.ExtractClaim(r, claimName)
 				if err != nil {
+					recordTenant(host, "", "", conformance.VerdictDeny)
 					response.Error(w, http.StatusForbidden, "Access denied", "forbidden")
 					return
 				}
 				if !ok || tenantID == "" {
+					recordTenant(host, "", "", conformance.VerdictDeny)
 					response.Error(w, http.StatusUnauthorized, "Authentication required", "unauthorized")
 					return
 				}
 				if err := CheckTenantID(tenantID); err != nil {
+					recordTenant(host, "", "", conformance.VerdictDeny)
 					response.Error(w, http.StatusForbidden, "Access denied", "forbidden")
 					return
 				}
+				claimed := tenantID
 				if cfg.LookupKey != nil {
 					resolvedID, found, err := cfg.LookupKey(WithSystemBypass(r.Context()), tenantID)
 					if err != nil {
+						recordTenant(host, claimed, "", conformance.VerdictDeny)
 						writeInternalError(w, r, "tenancy claim verification failed", err)
 						return
 					}
 					if !found {
+						recordTenant(host, claimed, "", conformance.VerdictDeny)
 						response.Error(w, http.StatusForbidden, "Access denied", "forbidden")
 						return
 					}
 					if err := CheckTenantID(resolvedID); err != nil {
+						recordTenant(host, claimed, "", conformance.VerdictDeny)
 						writeInternalError(w, r, "tenancy claim verification returned invalid tenant id", err)
 						return
 					}
 					tenantID = resolvedID
 				}
+				recordTenant(host, claimed, tenantID, conformance.VerdictAllow)
 				tc := Context{
 					tenantID:     tenantID,
 					resolvedFrom: ResolvedIssuerClaim,
@@ -343,6 +383,7 @@ func Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r.WithContext(WithContext(r.Context(), tc)))
 
 			default:
+				recordTenant(host, "", "", conformance.VerdictDeny)
 				writeInternalError(w, r, "tenancy middleware invalid mode", nil)
 			}
 		})

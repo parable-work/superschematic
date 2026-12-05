@@ -517,6 +517,9 @@ pub struct Table {
     /// defaults to `"tenant_id"`.
     #[serde(default)]
     pub tenant_column: Option<String>,
+    /// Schema field names governed by `@stateMachine` on this table (#928).
+    #[serde(default)]
+    pub state_machines: Vec<String>,
 }
 
 /// One declared seat of a table's `Seats` behavior (D104, D108).
