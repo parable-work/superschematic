@@ -58,6 +58,9 @@ type Registry struct {
 	// rateLimitKeys are the principal @rateLimit keys extensions name
 	// (D131), in registration order.
 	rateLimitKeys []RateLimitKey
+	// inputDecodeAnswers are the extensions' answers to a body an input
+	// type's decoder refuses, by input type name.
+	inputDecodeAnswers map[string]apigen.InputDecodeAnswer
 	// runtimeFeatures are the features that need a runtime provider
 	// (D159), in registration order.
 	runtimeFeatures []RuntimeFeature
@@ -686,6 +689,46 @@ func (r *Registry) RegisterRateLimitKey(k RateLimitKey) error {
 	r.rateLimitKeys = append(r.rateLimitKeys, k)
 	r.noteExtension(k.Extension)
 	return nil
+}
+
+// RegisterInputDecodeAnswer adds an extension's answer to a request body
+// its input type's decoder refuses (apigen.InputDecodeAnswer): every Go
+// route that decodes that input type answers 400 with the message the
+// answer's function returns for the decoder's error, in place of the
+// refusal every generated server sends. It needs the registering Extension
+// and an answer that passes Validate. One input type takes one answer: a
+// second registration for it is an error that names both extensions.
+func (r *Registry) RegisterInputDecodeAnswer(a apigen.InputDecodeAnswer) error {
+	if err := r.registrable("input decode answer for " + a.InputType); err != nil {
+		return err
+	}
+	if a.Extension == "" {
+		return fmt.Errorf("registry: input decode answer for %q names no extension", a.InputType)
+	}
+	if err := a.Validate(); err != nil {
+		return fmt.Errorf("registry: extension %s: %w", a.Extension, err)
+	}
+	if existing, ok := r.inputDecodeAnswers[a.InputType]; ok {
+		return fmt.Errorf("registry: extension %s registered the input decode answer for %s; extension %s cannot register another",
+			existing.Extension, a.InputType, a.Extension)
+	}
+	if r.inputDecodeAnswers == nil {
+		r.inputDecodeAnswers = map[string]apigen.InputDecodeAnswer{}
+	}
+	r.inputDecodeAnswers[a.InputType] = a
+	r.noteExtension(a.Extension)
+	return nil
+}
+
+// InputDecodeAnswers returns the registered input decode answers by input
+// type name; the api generator reads them as
+// apigen.Options.InputDecodeAnswers.
+func (r *Registry) InputDecodeAnswers() map[string]apigen.InputDecodeAnswer {
+	answers := make(map[string]apigen.InputDecodeAnswer, len(r.inputDecodeAnswers))
+	for name, answer := range r.inputDecodeAnswers {
+		answers[name] = answer
+	}
+	return answers
 }
 
 // RateLimitKeys returns the extensions' principal @rateLimit keys in

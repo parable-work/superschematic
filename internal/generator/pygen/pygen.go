@@ -97,6 +97,19 @@ type ModuleOutput struct {
 	// @versioned or @optimistic table holds no row version, version_.
 	omitsVersionField bool
 
+	// checksFiniteBounds is python.finite_bounded_numbers = "on": validate_all
+	// refuses NaN and infinity in a field with a min or max rule.
+	checksFiniteBounds bool
+
+	// readsJSONNullAsValue is python.required_json_null = "value": None in a
+	// required any-JSON field is JSON null, not a missing value.
+	readsJSONNullAsValue bool
+
+	// parsesDeclaredOnly is python.json_scalar_parse = "declared": a JSON
+	// scalar's wrapper calls the library's parse only when the scalar
+	// declares one.
+	parsesDeclaredOnly bool
+
 	// variants are the types' variant fields (D149), by type and field
 	// name.
 	variants map[string]map[string]*PyVariant
@@ -131,6 +144,10 @@ type ModuleOutput struct {
 	// values (pythonParsesJSON); scalars.py imports json, and superscalar
 	// when it is installed, for it.
 	HasJSONParse bool
+	// HasJSONLibraryParse is true when a scalar's JSON wrapper calls the
+	// scalar library's parse: HasJSONParse, less the scalars
+	// python.json_scalar_parse = "declared" keeps as they are.
+	HasJSONLibraryParse bool
 
 	// Custom superscalar implementation flags (any scalar).
 	HasCustomNormalize bool
@@ -452,6 +469,9 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 		}
 		if pythonParsesJSON(scalar) {
 			output.HasJSONParse = true
+			if scalar.HasCustomParse || !opts.Naming.Python.ParsesDeclaredJSONScalarsOnly() {
+				output.HasJSONLibraryParse = true
+			}
 		}
 		if isPythonDecimal(scalar) {
 			output.HasDecimal = true
@@ -484,6 +504,9 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 
 	objectTypes := codegen.ExtractTypes(schema, output.Scalars, extraction, localObjectRoles...)
 	output.omitsVersionField = !opts.Naming.Python.WritesVersionField()
+	output.checksFiniteBounds = opts.Naming.Python.ChecksFiniteBoundedNumbers()
+	output.readsJSONNullAsValue = opts.Naming.Python.ReadsRequiredJSONNullAsValue()
+	output.parsesDeclaredOnly = opts.Naming.Python.ParsesDeclaredJSONScalarsOnly()
 	if !output.omitsVersionField {
 		objectTypes = codegen.AddVersionFields(objectTypes, extraction)
 	}

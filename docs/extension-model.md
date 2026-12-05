@@ -54,6 +54,7 @@ links is active for every command it runs.
 | MCP tool invocation policy | `RegisterToolInvocationPolicy(ToolInvocationPolicy)` | 3.15 |
 | Behavior | `RegisterBehavior(BehaviorSpec)` | 3.16 |
 | Principal `@rateLimit` key | `RegisterRateLimitKey(RateLimitKey)` | D131 |
+| Answer to an input type's decode refusal | `RegisterInputDecodeAnswer(InputDecodeAnswer)` | 3.10 |
 | Runtime feature that needs a provider | `RegisterRuntimeFeature(RuntimeFeature)` | 13 |
 | Task input resolver | `RegisterTaskResolver(TaskResolverSpec)` | 3.17 |
 | Task section | `RegisterTaskSection(TaskSectionSpec)` | 3.18 |
@@ -189,6 +190,7 @@ Each `Register*` method checks its own spec:
 | `RegisterOpenAPIHook` | an empty name, no `Edit`, a duplicate name |
 | `RegisterToolHook` | an empty name, neither `Edit` nor `Entry`, a duplicate name |
 | `RegisterRateLimitKey` | an empty name, `ip` or `principal`, no `GoPrincipal`, a duplicate name |
+| `RegisterInputDecodeAnswer` | no `Extension`, an input type, import path, package name, function or comment that fails `Validate`, a second answer for the input type |
 | `RegisterScalars` | an empty owner, a nil catalog, a second catalog, a row whose primitive reads as object that the validators would check as a string: no `JSONSchemaType` of `object`, `array` or `any`, a pattern or a length beside `object` or `array`, or upload metadata |
 | `RegisterToolInvocationPolicy` | no `Extension`, a key, value list or default that fails `Validate`, a second policy |
 | `RegisterPlatform`, `RegisterConnector`, `RegisterTarget`, `RegisterDNSPlatform`, `RegisterProvisioner` | the stack model's specs; `docs/stack-model.md`, section 6.7, lists what each refuses |

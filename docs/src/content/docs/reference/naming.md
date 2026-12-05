@@ -1522,7 +1522,44 @@ tagged_union_decode = "tag"
 
 A union with no discriminator, and the structural predicate where it
 reads a discriminated union another union's member holds, pick by the
-predicate under either value. Any other value fails the load.
+predicate under either value; `go.union_member_pick` changes the first.
+Any other value fails the load.
+
+### `go.union_member_pick`
+
+Default: `read`
+
+How a generated union with no discriminator picks its member in its
+wrapper's `UnmarshalJSON`. Such a union's members are told apart by the
+payload's keys and by tags: a field two or more members fix with distinct
+string or enum defaults, such as `kind: Default<Kind, Kind.NEW_MESSAGE>`
+on a field that is not `@internalMetadata`. The candidates are the members
+whose fields include every payload key and whose tag values the payload
+does not contradict, then the members whose tags it allows.
+
+`read` takes the first candidate the payload reads under: each required
+field present and not null, at any depth, each field of its kind, its
+scalars checked by their validators, as the TypeScript, Rust and Python
+unions pick it. A payload that leaves out a required field of a nested
+type reads as no member, and the route refuses the body with `decode
+<Union> union: no member reads the payload`.
+
+`decode` takes the first candidate the payload decodes into with
+`json.Unmarshal`, as the member decodes on its own, so a payload that
+leaves out required fields still picks its member, and the wrapper's
+`Validate`, and a type's that holds the union, names each missing field at
+its path. A payload no candidate decodes into, one whose tag no member
+fixes and one that is no object are refused as before. A project whose Go
+code another compiler's output shaped, and whose clients expect the
+field-by-field refusal, sets it.
+
+```toml
+[go]
+union_member_pick = "decode"
+```
+
+A discriminated union picks by `go.tagged_union_decode` under either
+value. Any other value fails the load.
 
 ### `go.required_keys_method`
 
@@ -2506,6 +2543,84 @@ it.
 ```toml
 [python]
 version_field = "off"
+```
+
+Any other value fails the load.
+
+### `python.finite_bounded_numbers`
+
+Default: `off`
+
+Whether a model's `validate_all` refuses NaN and infinity in a field with a
+`min` or `max` rule. Python's `json` module reads `NaN` and `Infinity`,
+which the Go and TypeScript decoders refuse, and NaN compares false against
+either bound, so under `off` a NaN passes both. `on` adds the error code
+`finite`, message `must be a finite number`, at the field, or at each list
+entry (`field[i]`, `field[i][j]`) that is not finite, before the field's
+own rules, which still run: infinity past a `max` is `finite` and `max`.
+
+```toml
+[python]
+finite_bounded_numbers = "on"
+```
+
+Any other value fails the load.
+
+### `python.required_json_null`
+
+Default: `missing`
+
+What `None` means in a required field of a scalar that holds any JSON
+value (`Generic.JSON`), not a list or a map of them. `missing` reads `None`
+as an absent value: `validate_all` reports `required field`. `value` reads
+it as JSON null, a value like any other: `validate_all` checks it as the
+scalar's type and reports no required error, and the field's own rules run
+only on a value that is not `None`. It is the Python counterpart of
+`tool_any_json_null`.
+
+```toml
+[python]
+required_json_null = "value"
+```
+
+Any other value fails the load.
+
+### `python.sdk_response_errors`
+
+Default: `sdk`
+
+What the Python SDK raises when a response value does not read as its
+output type. `sdk` raises `SDKError`, `SDK contract error: response <path>
+is not a valid <type>: <error>`, chained from the reader's error. `reader`
+raises the reader's own error unchanged: pydantic's `ValidationError` from
+a model's `from_dict_non_strict`, whose `errors()` a caller can read
+(`extra_forbidden` among them). Data that is not the list or map the
+operation answers still raises `SDKError` under either value.
+
+```toml
+[python]
+sdk_response_errors = "reader"
+```
+
+Any other value fails the load.
+
+### `python.json_scalar_parse`
+
+Default: `always`
+
+Which JSON object and array scalars' values the generated wrapper hands
+the scalar library's parse: `Generic.StringMap`, `Embedding.Vector`, a
+project's `json_schema` object scalar. `always` hands it every such value
+as JSON text and decodes the canonical text it returns, which may reorder
+an object's keys. `declared` hands it only the value of a scalar whose
+catalog row declares a parse (`Generic.StringMap`, `Geo.Location`): another
+scalar's wrapper reads a string as JSON text and keeps the value as it is,
+its object keys in their order, and the module does not import that
+scalar's parse.
+
+```toml
+[python]
+json_scalar_parse = "declared"
 ```
 
 Any other value fails the load.

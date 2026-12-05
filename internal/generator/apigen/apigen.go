@@ -174,7 +174,11 @@ type EndpointInfo struct {
 	// JSON before decoding it (RawBodyCheck), ordered by each one's first
 	// field; nil without an input or a registered check.
 	RawBodyChecks []RawBodyCheckCall
-	HasInput      bool
+	// DecodeAnswer words the 400 the route sends when the input type's
+	// decoder refuses the body (InputDecodeAnswer); nil without an input or
+	// a registered answer.
+	DecodeAnswer *InputDecodeAnswer
+	HasInput     bool
 	// InputRequired reports whether the input argument is non-null.
 	InputRequired bool
 	// InputAllowsUnknownFields reports whether every server decodes the
@@ -1045,6 +1049,11 @@ type Options struct {
 	// supplies it from the registered scalar catalog.
 	RawBodyChecks RawBodyChecks
 
+	// InputDecodeAnswers are the extensions' answers to a body an input
+	// type's decoder refuses, by input type name; the registry's
+	// InputDecodeAnswers supplies them.
+	InputDecodeAnswers map[string]InputDecodeAnswer
+
 	// RateLimitKeys are the principal @rateLimit keys extensions name
 	// (D131), beside the core's "ip" and "principal". The registry's
 	// RateLimitKeys supplies them.
@@ -1159,6 +1168,9 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 				return nil, err
 			}
 			endpoint.RawBodyChecks = rawBodyCheckCalls(endpoint.InputTypeFields, opts.RawBodyChecks)
+			if answer, ok := opts.InputDecodeAnswers[endpoint.InputType]; ok && endpoint.InputType != "" {
+				endpoint.DecodeAnswer = &answer
+			}
 			output.Endpoints = append(output.Endpoints, *endpoint)
 		}
 	}

@@ -451,6 +451,32 @@ catalog, err := registry.ScalarCatalogWithRawBodyChecks(catalog, map[string]regi
   of `docs/extension-model.md` and D24 in the [decision log](https://github.com/parable-work/superschematic/blob/e8e685a5149a8897001153fb6cca1100ac90d0c0/docs/DECISIONS.md) have the
   details.
 
+An input type whose clients know another server's answer to a body its
+decoder refuses can name an input decode answer: a Go function the
+generated Go routes call with the decoder's error, whose result is the
+message of the 400 they send.
+
+```go
+err := r.RegisterInputDecodeAnswer(registry.InputDecodeAnswer{
+    InputType:   "TriggerSyncInput",
+    Extension:   "acme",
+    ImportPath:  "example.com/acme/decodeanswers",
+    PackageName: "decodeanswers",
+    Func:        "TriggerSync",
+})
+```
+
+- The function has the signature `func(err error) string`. The route
+  answers `RespondError(w, r, http.StatusBadRequest, decodeanswers.TriggerSync(err))`
+  in place of the refusal every generated server sends, so the message can
+  name the field the decoder refused and leave out the key or value, which
+  may be a secret.
+- It runs in every place the route decodes that input type from JSON,
+  including the `data` part of a multipart request. The checks before the
+  decode, raw-body checks among them, and the type's rules after it answer
+  as for any other input.
+- One input type takes one answer.
+
 ## A document
 
 A document is a sidecar file the loader reads from the service directory

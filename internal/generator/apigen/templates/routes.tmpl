@@ -1515,7 +1515,14 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 			}
 			{{- end }}
 			if err := json.Unmarshal(checked, &input); err != nil {
+				{{- with .DecodeAnswer }}
+				{{- range commentLines .Comment }}
+				{{ . }}
+				{{- end }}
+				RespondError(w, r, gohttp.StatusBadRequest, {{ .PackageName }}.{{ .Func }}(err))
+				{{- else }}
 				RespondInputRefusal(w, r, bodyargs.DecodeRefusal(checked, &input, err{{ decodeRefusalOptions $endpoint }}))
+				{{- end }}
 				return
 			}
 		}
@@ -1572,10 +1579,17 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 		}
 		{{- end }}
 		if err := json.Unmarshal(rawInput, &input); err != nil {
+			{{- with .DecodeAnswer }}
+			{{- range commentLines .Comment }}
+			{{ . }}
+			{{- end }}
+			RespondError(w, r, gohttp.StatusBadRequest, {{ .PackageName }}.{{ .Func }}(err))
+			{{- else }}
 			// A string an enum lacks, which its decoder refuses, is "enum"
 			// at its path beside the type's other rules, as every server
 			// answers it.
 			RespondInputRefusal(w, r, bodyargs.DecodeRefusal(rawInput, &input, err{{ decodeRefusalOptions $endpoint }}))
+			{{- end }}
 			return
 		}
 

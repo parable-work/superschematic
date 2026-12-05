@@ -462,3 +462,24 @@ func TestTheGoTaggedUnionDecodeKey(t *testing.T) {
 		t.Errorf("[go] = %+v, typescript.tagged_union_decode = %q; want go.tagged_union_decode alone \"tag\"", n.Go, n.TypeScript.TaggedUnionDecode)
 	}
 }
+
+// TestTheGoUnionMemberPickKey: go.union_member_pick is "read" unless the
+// file sets "decode", and refuses any other value.
+func TestTheGoUnionMemberPickKey(t *testing.T) {
+	for file, want := range map[string]string{
+		"npm_scope = \"@x\"\n":                   GoUnionMemberPickRead,
+		"[go]\nunion_member_pick = \"read\"\n":   GoUnionMemberPickRead,
+		"[go]\nunion_member_pick = \"decode\"\n": GoUnionMemberPickDecode,
+	} {
+		n, err := Parse([]byte(file), "test")
+		if err != nil {
+			t.Fatalf("%q: %v", file, err)
+		}
+		if n.Go.UnionMemberPick != want || n.Go.PicksUnionMembersByDecode() != (want == GoUnionMemberPickDecode) {
+			t.Errorf("%q: union_member_pick = %q, PicksUnionMembersByDecode() %t; want %q", file, n.Go.UnionMemberPick, n.Go.PicksUnionMembersByDecode(), want)
+		}
+	}
+	if _, err := Parse([]byte("[go]\nunion_member_pick = \"tag\"\n"), "test"); err == nil || !strings.Contains(err.Error(), `go.union_member_pick is "tag": use "read" or "decode"`) {
+		t.Errorf("union_member_pick = \"tag\": err = %v", err)
+	}
+}

@@ -1185,6 +1185,7 @@ func (m *runMemo) buildAPIOutput() (*apigen.APIOutput, error) {
 		IdempotencyTable:   idempotencyTable,
 		ToolInvocation:     r.Registry.ToolInvocationPolicy(),
 		RawBodyChecks:      r.Registry.RawBodyChecks(),
+		InputDecodeAnswers: r.Registry.InputDecodeAnswers(),
 		TableDerivers:      tableDerivers,
 		// The catalog lists Constants' and StateRules' permission under an
 		// operation that updates a row of their table, which the core
