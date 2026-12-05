@@ -10,6 +10,9 @@ pub mod behaviors;
 {{ if .HasTableOperations -}}
 pub mod tables;
 {{ end -}}
+{{ if .HasFilterCopies -}}
+mod filters;
+{{ end -}}
 {{ if .HasGraphOperations -}}
 pub mod graphs;
 {{ end -}}
