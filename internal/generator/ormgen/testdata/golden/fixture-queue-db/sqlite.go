@@ -33,6 +33,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -392,7 +393,7 @@ type sqliteColumn struct {
 	// key a to-one relation's column holds, under member.
 	name, quoted, member, relationKey string
 	// How the column, or each element of a list, holds its value.
-	uuid, timestamp, boolean, interval, numeric, json, jsonNull, list bool
+	uuid, timestamp, boolean, interval, numeric, binary, json, jsonNull, list bool
 	// key is the primary key, written only when set; auto a column the
 	// database fills on a create; zeroUnset one a create leaves to its
 	// default when it holds its zero value; enumDefault the schema
@@ -412,7 +413,7 @@ type sqliteStatements struct {
 	pageOrder, pageOrderNulls, pageTiebreak, pageKeyExists                                string
 	insert, insertMany, update, versionFence, returning, updateMany, updatedAt, updatedBy string
 	upsert, softDelete, softDeleteIfVersion, softDeleteMany, delete, deleteIfVersion      string
-	deleteMany, version                                                                   string
+	deleteMany, version, stale, reseal                                                    string
 }
 
 // sqliteUniqueKey is a key an upsert is keyed by on SQLite.
@@ -685,6 +686,21 @@ func sqliteValueOf(raw json.RawMessage, c *sqliteColumn, element bool) (any, err
 				return nil, fmt.Errorf("%q is no duration: %w", v, err)
 			}
 			return sqliteDurationText(d), nil
+		case c.numeric:
+			canonical, err := scalars.ParseGenericDecimal(v)
+			if err != nil {
+				return nil, fmt.Errorf("%q is no decimal: %w", v, err)
+			}
+			return canonical, nil
+		case c.binary:
+			decoded, err := base64.StdEncoding.DecodeString(v)
+			if err != nil {
+				return nil, fmt.Errorf("%q is no base64 bytes: %w", v, err)
+			}
+			if element {
+				return base64.StdEncoding.EncodeToString(decoded), nil
+			}
+			return decoded, nil
 		}
 		return v, nil
 	case bool:
@@ -694,7 +710,11 @@ func sqliteValueOf(raw json.RawMessage, c *sqliteColumn, element bool) (any, err
 		return sqliteBoolValue(v), nil
 	case json.Number:
 		if c.numeric {
-			return v.String(), nil
+			canonical, err := scalars.ParseGenericDecimal(v.String())
+			if err != nil {
+				return nil, fmt.Errorf("%q is no decimal: %w", v.String(), err)
+			}
+			return canonical, nil
 		}
 		if element {
 			return v, nil
@@ -720,6 +740,15 @@ func sqliteMemberOf(cell any, c *sqliteColumn) (json.RawMessage, error) {
 	if cell == nil {
 		return nil, nil
 	}
+	if c.binary && !c.list {
+		switch v := cell.(type) {
+		case []byte:
+			return json.Marshal(base64.StdEncoding.EncodeToString(v))
+		case string:
+			return json.Marshal(v)
+		}
+		return nil, fmt.Errorf("the column holds no bytes: %v", cell)
+	}
 	if raw, ok := cell.([]byte); ok {
 		cell = string(raw)
 	}
@@ -743,8 +772,15 @@ func sqliteMemberOf(cell any, c *sqliteColumn) (json.RawMessage, error) {
 		case int64:
 			return json.Marshal(strconv.FormatInt(v, 10))
 		case float64:
-			return json.Marshal(strconv.FormatFloat(v, 'f', -1, 64))
+			raw := strconv.FormatFloat(v, 'f', -1, 64)
+			if canonical, err := scalars.ParseGenericDecimal(raw); err == nil {
+				return json.Marshal(canonical)
+			}
+			return json.Marshal(raw)
 		case string:
+			if canonical, err := scalars.ParseGenericDecimal(v); err == nil {
+				return json.Marshal(canonical)
+			}
 			return json.Marshal(v)
 		}
 		return nil, fmt.Errorf("the column holds no decimal: %v", cell)

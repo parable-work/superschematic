@@ -18,6 +18,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 {{ end -}}
 	types "{{ .TypesModule }}"
+{{- if and .EncryptedFields (not .SQLite.Refusal) }}
+	"{{ .SchemaRuntimeGoModule }}/fieldcrypt"
+{{- end }}
 {{- if or (and .SQLite.Refusal (or .DeadlineQueue .ChangeQueue .EventQueue)) (and .HasBehaviors (not .SQLite.Refusal)) }}
 	rules "{{ .RulesGoModule }}"
 {{- end }}
@@ -199,6 +202,7 @@ var {{ $v }} = &sqliteTable{
 		{{- if .Boolean }}, boolean: true{{ end }}
 		{{- if .Interval }}, interval: true{{ end }}
 		{{- if .Numeric }}, numeric: true{{ end }}
+		{{- if .Binary }}, binary: true{{ end }}
 		{{- if .JSON }}, json: true{{ end }}
 		{{- if .JSONNull }}, jsonNull: true{{ end }}
 		{{- if .List }}, list: true{{ end }}
@@ -247,6 +251,10 @@ var {{ $v }} = &sqliteTable{
 		deleteIfVersion:     {{ goRawString .SQLite.Statements.DeleteIfVersion }},
 		deleteMany:          {{ goRawString .SQLite.Statements.DeleteMany }},
 		version:             {{ goRawString .SQLite.Statements.Version }},
+		{{- if .EncryptedFields }}
+		stale:               {{ goRawString .SQLite.Statements.Stale }},
+		reseal:              {{ goRawString .SQLite.Statements.Reseal }},
+		{{- end }}
 		{{- if .TenantScoped }}
 		tenantColumn:        {{ goRawString .SQLite.Statements.TenantColumn }},
 		tenantCondition:     {{ goRawString .SQLite.Statements.TenantCondition }},
@@ -318,14 +326,15 @@ func {{ $v }}Members(fields {{ .TypeName }}Fields) map[string]bool {
 	}
 	{{- end }}
 	{{- end }}
-	{{- if .HasManyToManyRelationships }}
-	{{- range .Relationships }}
-	{{- if and .IsManyToMany .Join }}
-	if fields.{{ toGoName .FieldName }}Nested != nil {
-		keep[{{ printf "%q" $.PrimaryKeyField }}] = true
+	{{- if .HasArrayRelationships }}
+	if {{ $first := true }}{{ range $rel := .Relationships }}{{ if $rel.IsArray }}{{ if not $first }} || {{ end }}{{ $first = false }}fields.{{ toGoName $rel.FieldName }}Nested != nil{{ end }}{{ end }} {
+		keep[{{ printf "%q" .PrimaryKeyField }}] = true
 	}
 	{{- end }}
-	{{- end }}
+	{{- if .EncryptedFields }}
+	if {{ range $i, $f := .EncryptedFields }}{{ if $i }} || {{ end }}fields.{{ toGoName $f.Name }}{{ end }} {
+		keep[{{ printf "%q" .PrimaryKeyField }}] = true
+	}
 	{{- end }}
 	return keep
 }
@@ -342,6 +351,13 @@ func (r *{{ $repo }}) decode(ctx context.Context, records []sqliteRecord, fields
 	if err != nil {
 		return nil, fmt.Errorf("read {{ .TypeName }}: %w", err)
 	}
+	{{- if .EncryptedFields }}
+	for _, row := range rows {
+		if err := r.open(row); err != nil {
+			return nil, err
+		}
+	}
+	{{- end }}
 	{{- if .SQLite.Relations }}
 	if selected {
 		if err := r.hydrate(ctx, rows, fields); err != nil {
@@ -356,12 +372,12 @@ func (r *{{ $repo }}) decode(ctx context.Context, records []sqliteRecord, fields
 		}
 	}
 	{{- end }}
-	{{- range .Relationships }}
-	{{- if and .IsArray (not .IsManyToMany) }}
-	if selected && fields.{{ toGoName .FieldName }}Nested != nil && !fields.{{ toGoName .FieldName }}Nested.IsZero() {
-		return nil, fmt.Errorf("orm: {{ $.TypeName }}'s {{ .FieldName }}, the {{ .TargetType }} rows that point at it, is hydrated on Postgres alone (D116)")
+	{{- if .HasHasManyRelationships }}
+	if selected {
+		if err := r.hydrateHasMany(ctx, rows, fields); err != nil {
+			return nil, err
+		}
 	}
-	{{- end }}
 	{{- end }}
 	return rows, nil
 }
@@ -539,6 +555,192 @@ func (r *{{ $repo }}) hydrateManyToMany(ctx context.Context, rows []*types.{{ .T
 	{{- end }}
 	return nil
 }
+{{- end }}
+{{- if .HasHasManyRelationships }}
+
+// hydrateHasMany reads the one-to-many relations fields selects of rows,
+// mirroring the Postgres repository's hydrateHasMany over each target's
+// SQLite repository (D116).
+func (r *{{ $repo }}) hydrateHasMany(ctx context.Context, results []*types.{{ .TypeName }}, fields {{ .TypeName }}Fields) error {
+	{{- range $i, $rel := .Relationships }}
+	{{- if and $rel.IsArray (not $rel.IsManyToMany) }}
+	if fields.{{ toGoName $rel.FieldName }}Nested != nil {
+		{{- with $rel.Back }}
+		childFields := *fields.{{ toGoName $rel.FieldName }}Nested
+		if childFields.IsZero() {
+			childFields = {{ $rel.TargetType }}Fields{Id: true}
+		}
+		// The relation back groups the rows by their parent's key.
+		childFields.{{ .GoField }} = true
+
+		parentIDSet := make(map[{{ $.UUIDGoType }}]bool, len(results))
+		parentIDs := make([]{{ $.UUIDGoType }}, 0, len(results))
+		for _, result := range results {
+			if result == nil {
+				continue
+			}
+			if resultID, ok := sqliteUUIDOf(result.Id); ok && !parentIDSet[resultID] {
+				parentIDSet[resultID] = true
+				parentIDs = append(parentIDs, resultID)
+			}
+		}
+		childrenByParentID := make(map[{{ $.UUIDGoType }}][]types.{{ $rel.TargetType }}, len(parentIDs))
+		if len(parentIDs) > 0 {
+			repo := &{{ $rel.TargetType }}SQLiteRepository{db: r.db, tx: r.tx}
+			if hydrationCtx, allowed := enterRelationHydration(ctx, "{{ $.TypeName }}", "{{ $rel.FieldName }}", "{{ $rel.TargetType }}", false); allowed {
+				children, err := repo.findRelated(hydrationCtx, &{{ $rel.TargetType }}Filter{ {{- .FilterField }}: &UUIDFilter{In: parentIDs}}, &{{ $rel.TargetType }}FindOptions{
+					Fields: childFields,
+					Limit:  1000000,
+				})
+				if err != nil {
+					return fmt.Errorf("failed to fetch {{ $rel.FieldName }}: %w", err)
+				}
+				for _, child := range children {
+					if child == nil {{- if .Pointer }} || child.{{ .GoField }} == nil{{ end }} {
+						continue
+					}
+					if parentID, ok := sqliteUUIDOf(child.{{ .GoField }}.Id); ok {
+						childrenByParentID[parentID] = append(childrenByParentID[parentID], *child)
+					}
+				}
+			}
+		}
+		for _, result := range results {
+			if result == nil {
+				continue
+			}
+			if resultID, ok := sqliteUUIDOf(result.Id); ok {
+				related := childrenByParentID[resultID]
+				if related == nil {
+					related = []types.{{ $rel.TargetType }}{}
+				}
+				result.{{ toGoName $rel.FieldName }} = related
+			}
+		}
+		{{- else }}
+		return fmt.Errorf("failed to locate hasMany FK filter for {{ $.TypeName }}.{{ $rel.FieldName }}: {{ $rel.TargetType }} has no relation to {{ $.TypeName }}")
+		{{- end }}
+	}
+	{{- end }}
+	{{- end }}
+	return nil
+}
+{{- end }}
+{{- if .EncryptedFields }}
+
+func (r *{{ $repo }}) keyring() *fieldcrypt.Keyring {
+	if r.db != nil {
+		return r.db.fieldKeys
+	}
+	return nil
+}
+
+func (r *{{ $repo }}) open(row *types.{{ .TypeName }}) error {
+	return open{{ .TypeName }}(r.keyring(), row)
+}
+{{- if not .Released }}
+
+func (r *{{ $repo }}) seal(input *types.{{ .TypeName }}) (*types.{{ .TypeName }}, error) {
+	return seal{{ .TypeName }}(r.keyring(), input)
+}
+
+func (r *{{ $repo }}) sealUpdate(id any, update *{{ .TypeName }}Update) (*{{ .TypeName }}Update, error) {
+	return seal{{ .TypeName }}Update(r.keyring(), id, update)
+}
+
+// Reencrypt reseals under the current field key every envelope of
+// {{ .TypeName }} another key of the keyring sealed, batch rows at a time,
+// deleted rows among them, and returns how many rows it resealed (D85).
+func (r *{{ $repo }}) Reencrypt(ctx context.Context, batch int) (int, error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	if _, _, err := {{ $v }}.requireTenant(ctx, false); err != nil {
+		return 0, err
+	}
+	{{- end }}
+	keys := r.keyring()
+	if keys == nil {
+		return 0, &fieldcrypt.Error{Table: {{ printf "%q" .TypeName }}, Field: {{ printf "%q" (index .EncryptedFields 0).Name }}, Err: fieldcrypt.ErrNoKeys}
+	}
+	if batch <= 0 {
+		batch = {{ .DefaultLimit }}
+	}
+	type stale struct {
+		key  {{ if .PrimaryKeyIsUUID }}string{{ else }}{{ .PrimaryKeyType }}{{ end }}
+		held [{{ len .EncryptedFields }}]sql.NullString
+	}
+	resealed := 0
+	for {
+		var found []stale
+		if err := func() error {
+			rows, err := r.q().QueryContext(ctx, {{ $v }}.st.stale, keys.CurrentPrefix(), batch)
+			if err != nil {
+				return fmt.Errorf("failed to read the stale rows: %w", sqliteFailure(err))
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var s stale
+				if err := rows.Scan(&s.key{{ range $i, $f := .EncryptedFields }}, &s.held[{{ $i }}]{{ end }}); err != nil {
+					return fmt.Errorf("failed to scan a stale row: %w", err)
+				}
+				found = append(found, s)
+			}
+			return rows.Err()
+		}(); err != nil {
+			return resealed, err
+		}
+		if len(found) == 0 {
+			return resealed, nil
+		}
+		for _, s := range found {
+			{{- if .PrimaryKeyIsUUID }}
+			row := s.key
+			{{- else }}
+			row, _ := {{ lowerFirst .TypeName }}KeyText(s.key)
+			{{- end }}
+			args := make([]any, 0, {{ len .EncryptedFields }}*2+1)
+			for i, field := range [...]string{ {{- range $i, $f := .EncryptedFields }}{{ if $i }}, {{ end }}{{ printf "%q" $f.Name }}{{ end -}} } {
+				held := s.held[i]
+				if !held.Valid {
+					args = append(args, nil)
+					continue
+				}
+				if keys.Current(held.String) {
+					args = append(args, held.String)
+					continue
+				}
+				cell := {{ lowerFirst .TypeName }}Cell(field, row)
+				plain, err := keys.Open(cell, held.String)
+				if err != nil {
+					return resealed, err
+				}
+				envelope, err := keys.Seal(cell, plain)
+				if err != nil {
+					return resealed, err
+				}
+				args = append(args, envelope)
+			}
+			args = append(args, s.key)
+			for i := range s.held {
+				if s.held[i].Valid {
+					args = append(args, s.held[i].String)
+				} else {
+					args = append(args, nil)
+				}
+			}
+			res, err := r.q().ExecContext(ctx, {{ $v }}.st.reseal, args...)
+			if err != nil {
+				return resealed, fmt.Errorf("failed to reseal a row: %w", sqliteFailure(err))
+			}
+			changed, err := res.RowsAffected()
+			if err != nil {
+				return resealed, err
+			}
+			resealed += int(changed)
+		}
+	}
+}
+{{- end }}
 {{- end }}
 {{- if .SQLite.Relations }}
 
@@ -1465,6 +1667,13 @@ func (r *{{ $repo }}) CreateOne(ctx context.Context, input *{{ .CreateInput }}) 
 	if err := r.stampCreate(ctx, input); err != nil {
 		return nil, err
 	}
+	{{- if .EncryptedFields }}
+	sealedInput, err := r.seal(input)
+	if err != nil {
+		return nil, fmt.Errorf("create {{ .TypeName }}: %w", err)
+	}
+	input = sealedInput
+	{{- end }}
 	record, err := sqliteMembersOf(input)
 	if err != nil {
 		return nil, fmt.Errorf("create {{ .TypeName }}: %w", err)
@@ -1536,6 +1745,13 @@ func (r *{{ $repo }}) CreateMany(ctx context.Context, inputs []*{{ .CreateInput 
 		if err := r.stampCreate(ctx, input); err != nil {
 			return nil, err
 		}
+		{{- if .EncryptedFields }}
+		sealedInput, err := r.seal(input)
+		if err != nil {
+			return nil, fmt.Errorf("create {{ .TypeName }} %d: %w", i, err)
+		}
+		input = sealedInput
+		{{- end }}
 		record, err := sqliteMembersOf(input)
 		if err != nil {
 			return nil, fmt.Errorf("create {{ .TypeName }} %d: %w", i, err)
@@ -1760,6 +1976,12 @@ func (r *{{ $repo }}) updateOneFenced(ctx context.Context, id {{ .PrimaryKeyType
 	{{- if .TenantScoped }}
 	ctx = r.db.tenantCtx(ctx)
 	{{- end }}
+	{{- if .EncryptedFields }}
+	var err error
+	if update, err = r.sealUpdate(id, update); err != nil {
+		return nil, fmt.Errorf("update {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
 	var args []any
 	sets, _, _, err := r.sets(update, &args)
 	if err != nil {
@@ -1838,6 +2060,12 @@ func (r *{{ $repo }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 	{{- if .TenantScoped }}
 	ctx = r.db.tenantCtx(ctx)
 	{{- end }}
+	{{- if .EncryptedFields }}
+	var err error
+	if update, err = r.sealUpdate(id, update); err != nil {
+		return nil, fmt.Errorf("update {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
 	var args []any
 	sets, _, _, err := r.sets(update, &args)
 	if err != nil {
@@ -1909,6 +2137,11 @@ func (r *{{ $repo }}) updateOne(ctx context.Context, id {{ .PrimaryKeyType }}, u
 // UpdateMany sets the members update sets on the live rows filter finds,
 // and answers how many.
 func (r *{{ $repo }}) UpdateMany(ctx context.Context, filter *{{ .TypeName }}Filter, update *{{ .TypeName }}Update) (int, error) {
+	{{- if .EncryptedFields }}
+	if field := {{ lowerFirst .TypeName }}SetsEncrypted(update); field != "" {
+		return 0, &EncryptedWriteError{Table: {{ printf "%q" .TypeName }}, Field: field, Write: "UpdateMany"}
+	}
+	{{- end }}
 	{{- if .TenantScoped }}
 	ctx = r.db.tenantCtx(ctx)
 	tenantID, hasTenant, err := {{ $v }}.requireTenant(ctx, false)
@@ -2119,17 +2352,35 @@ func (r *{{ $repo }}) UpsertOneResult(ctx context.Context, input *{{ .CreateInpu
 		if err := r.stampCreate(ctx, input); err != nil {
 			return err
 		}
+		{{- if .EncryptedFields }}
+		sealedInput, err := r.seal(input)
+		if err != nil {
+			return fmt.Errorf("upsert {{ .TypeName }}: %w", err)
+		}
+		sealing := update
+		plainUpdate := update
+		if update != nil && {{ lowerFirst .TypeName }}SetsEncrypted(update) != "" {
+			copied := *update
+			{{- range .EncryptedFields }}
+			copied.{{ toGoName .Name }} = nil
+			{{- end }}
+			plainUpdate = &copied
+		}
+		record, err := sqliteMembersOf(sealedInput)
+		{{- else }}
+		plainUpdate := update
 		record, err := sqliteMembersOf(input)
+		{{- end }}
 		if err != nil {
 			return fmt.Errorf("upsert {{ .TypeName }}: %w", err)
 		}
 		var args []any
-		sets, compare, next, err := r.sets(update, &args)
+		sets, compare, next, err := r.sets(plainUpdate, &args)
 		if err != nil {
 			return err
 		}
 		if len(sets) > 0 {
-			if sets, args, err = r.stamped(ctx, update, sets, args); err != nil {
+			if sets, args, err = r.stamped(ctx, plainUpdate, sets, args); err != nil {
 				return err
 			}
 		}
@@ -2141,7 +2392,36 @@ func (r *{{ $repo }}) UpsertOneResult(ctx context.Context, input *{{ .CreateInpu
 		if err != nil {
 			return err
 		}
-		out = UpsertResult[*types.{{ .TypeName }}]{Row: rows[0], Status: upserted.status}
+		row, status := rows[0], upserted.status
+		{{- if .EncryptedFields }}
+		if status != UpsertInserted && sealing != nil && {{ lowerFirst .TypeName }}SetsEncrypted(sealing) != "" {
+			encUpdate := &{{ .TypeName }}Update{}
+			changed := !onlyIfChanged
+			{{- range .EncryptedFields }}
+			if sealing.{{ toGoName .Name }} != nil {
+				encUpdate.{{ toGoName .Name }} = sealing.{{ toGoName .Name }}
+				{{- if .DerefValue }}
+				if row.{{ toGoName .Name }} == nil || *row.{{ toGoName .Name }} != *sealing.{{ toGoName .Name }} {
+					changed = true
+				}
+				{{- else }}
+				if row.{{ toGoName .Name }} != *sealing.{{ toGoName .Name }} {
+					changed = true
+				}
+				{{- end }}
+			}
+			{{- end }}
+			if changed {
+				in := &{{ $repo }}{db: r.db, tx: q.(*sql.Tx)}
+				updated, err := in.UpdateOne(ctx, {{ if .PrimaryKeyIsPointer }}*{{ end }}row.{{ toGoName .PrimaryKeyField }}, encUpdate)
+				if err != nil {
+					return err
+				}
+				row, status = updated, UpsertUpdated
+			}
+		}
+		{{- end }}
+		out = UpsertResult[*types.{{ .TypeName }}]{Row: row, Status: status}
 		return nil
 	})
 	{{- if .SearchQueue }}
@@ -2196,9 +2476,13 @@ func (r *{{ $repo }}) UpsertMany(ctx context.Context, inputs []*{{ .CreateInput 
 	}
 	// The columns update names, a relation by its key's column.
 	named := {{ $v }}Members(update)
+	{{- if .EncryptedFields }}
+	encryptedNamed := map[string]bool{ {{- range $i, $f := .EncryptedFields }}{{ if $i }}, {{ end }}{{ printf "%q" $f.Name }}: true{{ end -}} }
+	updatesEncrypted := {{ range $i, $f := .EncryptedFields }}{{ if $i }} || {{ end }}update.{{ toGoName $f.Name }}{{ end }}
+	{{- end }}
 	var set []int
 	for i := range {{ $v }}.columns {
-		if c := &{{ $v }}.columns[i]; named[c.member] && !c.key && !c.auto {
+		if c := &{{ $v }}.columns[i]; named[c.member] && !c.key && !c.auto{{ if .EncryptedFields }} && !encryptedNamed[c.member]{{ end }} {
 			set = append(set, i)
 		}
 	}
@@ -2208,7 +2492,15 @@ func (r *{{ $repo }}) UpsertMany(ctx context.Context, inputs []*{{ .CreateInput 
 			if err := r.stampCreate(ctx, input); err != nil {
 				return err
 			}
+			{{- if .EncryptedFields }}
+			sealedInput, err := r.seal(input)
+			if err != nil {
+				return fmt.Errorf("upsert {{ .TypeName }} %d: %w", i, err)
+			}
+			record, err := sqliteMembersOf(sealedInput)
+			{{- else }}
 			record, err := sqliteMembersOf(input)
+			{{- end }}
 			if err != nil {
 				return fmt.Errorf("upsert {{ .TypeName }} %d: %w", i, err)
 			}
@@ -2240,7 +2532,46 @@ func (r *{{ $repo }}) UpsertMany(ctx context.Context, inputs []*{{ .CreateInput 
 			return err
 		}
 		for i, row := range rows {
-			out = append(out, UpsertResult[*types.{{ .TypeName }}]{Row: row, Status: upserted[i].status})
+			status := upserted[i].status
+			{{- if .EncryptedFields }}
+			if updatesEncrypted && status != UpsertInserted {
+				encUpdate := &{{ .TypeName }}Update{}
+				changed := !opts.OnlyIfChanged
+				{{- range .EncryptedFields }}
+				if update.{{ toGoName .Name }} {
+					{{- if .DerefValue }}
+					if inputs[i].{{ toGoName .Name }} == nil {
+						encUpdate.{{ toGoName .Name }}SetNull = true
+						if row.{{ toGoName .Name }} != nil {
+							changed = true
+						}
+					} else {
+						val := *inputs[i].{{ toGoName .Name }}
+						encUpdate.{{ toGoName .Name }} = &val
+						if row.{{ toGoName .Name }} == nil || *row.{{ toGoName .Name }} != val {
+							changed = true
+						}
+					}
+					{{- else }}
+					val := inputs[i].{{ toGoName .Name }}
+					encUpdate.{{ toGoName .Name }} = &val
+					if row.{{ toGoName .Name }} != val {
+						changed = true
+					}
+					{{- end }}
+				}
+				{{- end }}
+				if changed {
+					in := &{{ $repo }}{db: r.db, tx: q.(*sql.Tx)}
+					updated, err := in.UpdateOne(ctx, {{ if .PrimaryKeyIsPointer }}*{{ end }}row.{{ toGoName .PrimaryKeyField }}, encUpdate)
+					if err != nil {
+						return err
+					}
+					row, status = updated, UpsertUpdated
+				}
+			}
+			{{- end }}
+			out = append(out, UpsertResult[*types.{{ .TypeName }}]{Row: row, Status: status})
 		}
 		return nil
 	})
@@ -2557,6 +2888,224 @@ func (r *{{ $repo }}) upsertManyExpr(ctx context.Context, q sqliteQuerier, recor
 }
 {{- end }}
 {{- end }}
+{{- if .SQLite.Merge }}
+
+// {{ lowerFirst .TypeName }}SQLiteMergeSteps are the relations of the schema that reference {{ .TypeName }}, in SQLite's dialect.
+var {{ lowerFirst .TypeName }}SQLiteMergeSteps = []mergeStep{
+{{- range .SQLite.Merge.Steps }}
+	{
+		source: {{ printf "%q" .Source }},
+		field:  {{ printf "%q" .Field }},
+		{{- if .SelfReference }}
+		selfReference: {{ goRawString .SelfReference }},
+		{{- end }}
+		{{- if .Before }}
+		before: []mergeStatement{
+			{{- range .Before }}
+			{sql: {{ goRawString .SQL }}{{ if .Actor }}, actor: true{{ end }}},
+			{{- end }}
+		},
+		{{- end }}
+		{{- if .Collisions }}
+		collisions: []mergeStatement{
+			{{- range .Collisions }}
+			{sql: {{ goRawString .SQL }}{{ if .Actor }}, actor: true{{ end }}},
+			{{- end }}
+		},
+		{{- end }}
+		{{- if .Repoint.SQL }}
+		repoint: mergeStatement{sql: {{ goRawString .Repoint.SQL }}{{ if .Repoint.Actor }}, actor: true{{ end }}},
+		{{- end }}
+		{{- if and $.HeldByAccess .Reach }}
+		reachType: {{ printf "%q" .Reach.Type }},
+		reachRows: {{ goRawString .Reach.Rows }},
+		{{- end }}
+		{{- if $sq := $.SearchQueueOf .Source }}
+		searchQueue: {{ printf "%q" $sq }},
+		{{- end }}
+	},
+{{- end }}
+}
+
+// MergeInto folds the {{ .TypeName }} row from into the row into on SQLite (D147),
+// in one transaction (or a savepoint of the open transaction), mirroring the
+// Postgres repository's MergeInto.
+func (r *{{ $repo }}) MergeInto(ctx context.Context, from, into {{ .PrimaryKeyType }}) (*MergeResult, error) {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	if _, _, err := {{ $v }}.requireTenant(ctx, true); err != nil {
+		return nil, err
+	}
+	{{- end }}
+	if from == into {
+		return nil, fmt.Errorf("merge {{ .TypeName }} %v: %w", from, ErrMergeSelf)
+	}
+	fromKey, err := {{ $v }}.keyArg(from)
+	if err != nil {
+		return nil, err
+	}
+	intoKey, err := {{ $v }}.keyArg(into)
+	if err != nil {
+		return nil, err
+	}
+	{{- if $.HeldByAccess }}
+	for _, key := range []any{fromKey, intoKey} {
+		if err := r.requireReach(ctx, key, true); err != nil {
+			return nil, fmt.Errorf("merge {{ .TypeName }}: %w", err)
+		}
+	}
+	{{- end }}
+	{{- if .SQLite.Merge.RequiresUser }}
+	if !HasUserID(ctx) {
+		return nil, ErrNoUserInContext
+	}
+	{{- end }}
+	actor := sqliteMergeActor(ctx)
+	var result *MergeResult
+	err = r.within(ctx, func(q sqliteQuerier) (err error) {
+		if _, err := q.ExecContext(ctx, "SAVEPOINT merge_into"); err != nil {
+			return fmt.Errorf("merge {{ .TypeName }}: open a savepoint: %w", sqliteFailure(err))
+		}
+		defer func() {
+			if p := recover(); p != nil {
+				_, _ = q.ExecContext(ctx, "ROLLBACK TO SAVEPOINT merge_into")
+				_, _ = q.ExecContext(ctx, "RELEASE SAVEPOINT merge_into")
+				panic(p)
+			}
+			if err != nil {
+				_, _ = q.ExecContext(ctx, "ROLLBACK TO SAVEPOINT merge_into")
+				_, _ = q.ExecContext(ctx, "RELEASE SAVEPOINT merge_into")
+				return
+			}
+			if _, relErr := q.ExecContext(ctx, "RELEASE SAVEPOINT merge_into"); relErr != nil {
+				result, err = nil, fmt.Errorf("merge {{ .TypeName }}: release the savepoint: %w", sqliteFailure(relErr))
+			}
+		}()
+		rows, err := q.QueryContext(ctx, {{ goRawString .SQLite.Merge.Lock }}, fromKey, intoKey)
+		if err != nil {
+			return fmt.Errorf("merge {{ .TypeName }}: lock the rows: %w", sqliteFailure(err))
+		}
+		hasFrom, hasInto := false, false
+		for rows.Next() {
+			var isFrom int64
+			if err := rows.Scan(&isFrom); err != nil {
+				_ = rows.Close()
+				return fmt.Errorf("merge {{ .TypeName }}: lock the rows: %w", err)
+			}
+			if isFrom != 0 {
+				hasFrom = true
+			} else {
+				hasInto = true
+			}
+		}
+		if err := rows.Close(); err != nil {
+			return fmt.Errorf("merge {{ .TypeName }}: lock the rows: %w", err)
+		}
+		if err := rows.Err(); err != nil {
+			return fmt.Errorf("merge {{ .TypeName }}: lock the rows: %w", err)
+		}
+		if !hasFrom {
+			return fmt.Errorf("merge {{ .TypeName }}: from %v: %w", from, ErrNotFound)
+		}
+		if !hasInto {
+			return fmt.Errorf("merge {{ .TypeName }}: into %v: %w", into, ErrNotFound)
+		}
+		{{- if $.HeldByAccess }}
+		for _, step := range {{ lowerFirst .TypeName }}SQLiteMergeSteps {
+			if step.reachType == "" {
+				continue
+			}
+			args := []any{fromKey}
+			conditions := sqliteAccessConditions(ctx, step.reachType, &args, true)
+			if len(conditions) == 0 {
+				continue
+			}
+			var beyond int64
+			query := "SELECT EXISTS (" + step.reachRows + " AND NOT COALESCE((" + strings.Join(conditions, " AND ") + "), 0))"
+			checkRows, err := q.QueryContext(ctx, query, args...)
+			if err != nil {
+				return fmt.Errorf("merge {{ .TypeName }}: read the access of %s: %w", step.reachType, sqliteFailure(err))
+			}
+			if checkRows.Next() {
+				if scanErr := checkRows.Scan(&beyond); scanErr != nil {
+					_ = checkRows.Close()
+					return fmt.Errorf("merge {{ .TypeName }}: read the access of %s: %w", step.reachType, scanErr)
+				}
+			}
+			_ = checkRows.Close()
+			if err := checkRows.Err(); err != nil {
+				return fmt.Errorf("merge {{ .TypeName }}: read the access of %s: %w", step.reachType, err)
+			}
+			if beyond != 0 {
+				return fmt.Errorf("merge {{ .TypeName }} %v: %s holds a row that references it, which the caller may not write: %w", from, step.reachType, ErrMergeOutOfReach)
+			}
+		}
+		{{- end }}
+		res := &MergeResult{Repointed: map[string]int{}, Deleted: map[string]int{}}
+		for _, step := range {{ lowerFirst .TypeName }}SQLiteMergeSteps {
+			if step.selfReference != "" {
+				found, err := q.QueryContext(ctx, step.selfReference, fromKey, intoKey)
+				if err != nil {
+					return fmt.Errorf("merge {{ .TypeName }}: read %s.%s: %w", step.source, step.field, sqliteFailure(err))
+				}
+				references := found.Next()
+				_ = found.Close()
+				if err := found.Err(); err != nil {
+					return fmt.Errorf("merge {{ .TypeName }}: read %s.%s: %w", step.source, step.field, err)
+				}
+				if references {
+					return fmt.Errorf("merge {{ .TypeName }}: %v references %v through %s, and would reference itself: %w", into, from, step.field, ErrMergeSelfReference)
+				}
+			}
+			for _, before := range step.before {
+				if _, err := before.runSQLite(ctx, q, fromKey, intoKey, actor); err != nil {
+					return fmt.Errorf("merge {{ .TypeName }}: move %s.%s: %w", step.source, step.field, err)
+				}
+			}
+			for _, collision := range step.collisions {
+				n, err := collision.runSQLite(ctx, q, fromKey, intoKey, actor)
+				if err != nil {
+					return fmt.Errorf("merge {{ .TypeName }}: delete the rows of %s a unique index would refuse: %w", step.source, err)
+				}
+				if n > 0 {
+					res.Deleted[step.source] += n
+				}
+			}
+			if step.repoint.sql != "" {
+				n, err := step.repoint.runSQLite(ctx, q, fromKey, intoKey, actor)
+				if err != nil {
+					return fmt.Errorf("merge {{ .TypeName }}: repoint %s.%s: %w", step.source, step.field, err)
+				}
+				if n > 0 {
+					res.Repointed[step.source] += n
+				}
+			}
+		}
+		in := &{{ $repo }}{db: r.db, tx: q.(*sql.Tx)}
+		if err := in.DeleteOne(ctx, from); err != nil {
+			return fmt.Errorf("merge {{ .TypeName }}: delete %v: %w", from, err)
+		}
+		result = res
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	{{- if $.HasMergeSearchWakes }}
+	woken := map[string]bool{}
+	for _, step := range {{ lowerFirst .TypeName }}SQLiteMergeSteps {
+		if step.searchQueue == "" || woken[step.searchQueue] {
+			continue
+		}
+		if result.Repointed[step.source] > 0 || result.Deleted[step.source] > 0 {
+			woken[step.searchQueue] = true
+			wakeQueue(step.searchQueue)
+		}
+	}
+	{{- end }}
+	return result, nil
+}
+{{- end }}
 {{- end }}
 {{- end }}
 
@@ -2832,6 +3381,11 @@ func (r *{{ $repo }}) CreateOne(ctx context.Context, input *{{ .CreateInput }}{{
 		if err := r.stampCreate(ctx, row); err != nil {
 			return err
 		}
+		{{- if .EncryptedFields }}
+		if row, err = r.seal(row); err != nil {
+			return fmt.Errorf("create {{ .TypeName }}: %w", err)
+		}
+		{{- end }}
 		columns, err := pg.createColumns(row)
 		if err != nil {
 			return err
@@ -2912,6 +3466,13 @@ func (r *{{ $repo }}) behaviorUpdateOne(ctx context.Context, id {{ .PrimaryKeyTy
 	if update == nil {
 		update = &{{ .TypeName }}Update{}
 	}
+	{{- if .EncryptedFields }}
+	if sealedUpdate, err := r.sealUpdate(id, update); err != nil {
+		return nil, fmt.Errorf("update {{ .TypeName }}: %w", err)
+	} else {
+		update = sealedUpdate
+	}
+	{{- end }}
 	{{- if $.HeldByAccess }}
 	key, err := {{ $v }}.keyArg(id)
 	if err != nil {
@@ -3168,6 +3729,11 @@ func (r *{{ $repo }}) behaviorUpsertOneTx(ctx context.Context, tx *sql.Tx, input
 	if err := r.stampCreate(ctx, row); err != nil {
 		return none, err
 	}
+	{{- if .EncryptedFields }}
+	if row, err = r.seal(row); err != nil {
+		return none, fmt.Errorf("upsert {{ .TypeName }}: %w", err)
+	}
+	{{- end }}
 	{{ if .OwnedFields }}owned{{ else }}_{{ end }}, err := rules.PrepareCreate(ctx, sqliteRulesHost(tx), {{ printf "%q" .TypeName }}, pg.coreOwn(row), behaviorCaller(ctx), &rules.CreateOptions{ID: pg.createKey(row){{ if .Preconditions }}, ExecuteOptions: rules.ExecuteOptions{Preconditions: behaviorPreconditions(ctx)}{{ end }}})
 	if err != nil {
 		return none, err

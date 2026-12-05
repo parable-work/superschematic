@@ -7023,6 +7023,21 @@ func (input *{{ .TypeName }}Create) row() *types.{{ .TypeName }} {
 	{{- end }}
 	return row
 }
+{{- if .HasBehaviorCreateDefaults }}
+
+// New{{ .TypeName }}Create returns a {{ .TypeName }}Create with required
+// Default<T, V> schema defaults pre-populated so unset fields do not fall back
+// to Go's zero values (D79).
+func New{{ .TypeName }}Create() *{{ .TypeName }}Create {
+	return &{{ .TypeName }}Create{
+		{{- range .OrderedMembers }}
+		{{- if and (not .IsRelationship) (not .Field.IsAuditField) (not .Field.IsInternalMetadata) (or (not .Field.IsOwned) .Field.IsGivenAtCreate) .Field.IsDefaultedRequired }}
+		{{ toGoName .Field.Name }}: {{ .Field.UpsertDefault }},
+		{{- end }}
+		{{- end }}
+	}
+}
+{{- end }}
 {{- range .Uses }}
 {{- $use := . }}
 {{- range .Enums }}

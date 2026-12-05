@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"testing"
 	"time"
 
@@ -20,17 +19,16 @@ var sqliteAccessResultsTest string
 
 // TestTheGoRepositoriesOnSQLiteServePerRecordAccess holds the Go ORM of a
 // database that lists sqlite and declares per-record access (D156) to the
-// same access as on Postgres (D180, D182, #611): every table of a held
-// database has a repository on SQLite, but one SQLite does not hold for a
-// reason of its own (Contract's Encrypted<T> terms), and access_sqlite.go
-// holds their reads and writes to the caller in SQLite's words. Outside
-// -short mode the generated module runs access_results_test.go over a
-// SQLite file: an audience private, named and inherited, a filter through
-// a relation, an agent run's readOnly rows, a party's grants and the rows
-// their role's paths reach, an expired and a revoked grant refused on the
-// next call, and a reveal's row of the access log; with the Postgres at
-// SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL, the same script on Postgres
-// answers alike.
+// same access as on Postgres (D180, D182, #611, #655): every table of a held
+// database has a repository on SQLite, including Contract with Encrypted<T>
+// terms, and access_sqlite.go holds their reads and writes to the caller in
+// SQLite's words. Outside -short mode the generated module runs
+// access_results_test.go over a SQLite file: an audience private, named and
+// inherited, a filter through a relation, an agent run's readOnly rows, a
+// party's grants and the rows their role's paths reach, an expired and a
+// revoked grant refused on the next call, and a reveal's row of the access
+// log; with the Postgres at SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL, the same
+// script on Postgres answers alike.
 func TestTheGoRepositoriesOnSQLiteServePerRecordAccess(t *testing.T) {
 	const fixture = "fixture-access-db"
 	reg := registry.New(naming.Default())
@@ -50,18 +48,11 @@ func TestTheGoRepositoriesOnSQLiteServePerRecordAccess(t *testing.T) {
 	seen := map[string]bool{}
 	for _, repo := range output.Repositories {
 		seen[repo.TypeName] = true
-		refusal := refusalOf(repo)
-		if repo.TypeName == "Contract" {
-			if !strings.Contains(refusal, "Encrypted<T>") {
-				t.Errorf("Contract on SQLite: refusal %q, want its Encrypted<T> field's", refusal)
-			}
-			continue
-		}
-		if refusal != "" {
+		if refusal := refusalOf(repo); refusal != "" {
 			t.Errorf("%s on SQLite is refused: %s", repo.TypeName, refusal)
 		}
 	}
-	for _, name := range []string{"Folder", "Document", "Grant", "AccessEntry", "Request", "Unit"} {
+	for _, name := range []string{"Contract", "Folder", "Document", "Grant", "AccessEntry", "Request", "Unit"} {
 		if !seen[name] {
 			t.Errorf("the ORM of %s has no repository of %s", fixture, name)
 		}

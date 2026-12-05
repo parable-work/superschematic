@@ -6,6 +6,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // The Go ORM's repositories on SQLite (D116), for a database whose DB
@@ -32,6 +33,10 @@ type SQLiteTable struct {
 
 	// Statements are the table's statements on SQLite.
 	Statements sqlutil.TableStatements
+
+	// Merge is what MergeInto runs on SQLite (sqlutil.SQLiteMergePlanOf, D147);
+	// nil for a table that does not implement Mergeable.
+	Merge *sqlutil.MergePlan
 
 	// Clauses are sqlutil.SQLiteClauses, used for list-update clauses (#814).
 	Clauses sqlutil.Clauses
@@ -104,6 +109,7 @@ type SQLiteColumn struct {
 	Boolean   bool
 	Interval  bool
 	Numeric   bool
+	Binary    bool
 	JSON      bool
 	JSONNull  bool
 	List      bool
@@ -212,9 +218,17 @@ type SQLiteRelation struct {
 }
 
 // sqliteTableOf is repo's table on SQLite.
-func sqliteTableOf(repo *Repository) (*SQLiteTable, error) {
+func sqliteTableOf(schema *ir.Schema, tables []sqlutil.TableModel, repo *Repository) (*SQLiteTable, error) {
 	table := repo.Table
 	out := &SQLiteTable{Refusal: sqliteRefusal(repo), DefaultLimit: sqlutil.DefaultLimit, BatchRows: table.BatchRowsOf(sqlutil.SQLiteMaxParameters)}
+	if out.Refusal == "" && repo.Merge != nil {
+		plan, err := sqlutil.SQLiteMergePlanOf(schema, tables, repo.TypeName)
+		if err != nil {
+			out.Refusal = err.Error()
+		} else {
+			out.Merge = plan
+		}
+	}
 	if out.Refusal == "" {
 		out.Statements = sqlutil.SQLiteTableStatementsOf(table)
 		if err := out.Statements.CheckFormats(); err != nil {
@@ -240,6 +254,7 @@ func sqliteTableOf(repo *Repository) (*SQLiteTable, error) {
 			Boolean:     c.Class.BoolLike,
 			Interval:    c.Class.Interval,
 			Numeric:     c.Class.Decimal,
+			Binary:      c.Class.Binary || sqlutil.IsBinaryType(c.SQLType()),
 		}
 		member := repo.OrderedMembers[i]
 		switch {
@@ -368,10 +383,6 @@ func sqliteRefusal(repo *Repository) string {
 		return "it is @versioned with a history kept for some days (retentionDays), which SQLite has no prune of"
 	case len(repo.VectorFields) > 0:
 		return "it has a vector column, which SQLite has no storage for"
-	case len(repo.EncryptedFields) > 0:
-		return "it has an Encrypted<T> field, which the Go repositories do not seal on SQLite yet"
-	case repo.Merge != nil:
-		return "it implements Mergeable, whose MergeInto the Go repositories run on Postgres alone"
 	case repo.Released:
 		return "it holds a version graph's released rows, which the version graph keeps on Postgres alone"
 	}
@@ -390,12 +401,28 @@ func sqliteRefusal(repo *Repository) string {
 // string when binding SQLite args.
 func sqliteConditions(field string, kind sqlutil.FilterKind, qualified string, json, asString bool, clauses sqlutil.Clauses) []SQLiteCondition {
 	on := func(clause string) string { return strings.Replace(clause, "%s", qualified, 1) }
+	rangeOn := on
+	rangeValue := func(expr string) string { return "" }
 	placeholder := clauses.Placeholder
 	eq, ne, in, noneOf := on(clauses.Eq), on(clauses.Ne), on(clauses.In), on(clauses.NoneOf)
 	if json {
 		j := sqlutil.SQLiteJSONClauses()
 		eq, ne, in, noneOf = on(j.Eq), on(j.Ne), on(j.In), on(j.NoneOf)
 		placeholder = j.Value
+	}
+	if kind == sqlutil.FilterDuration {
+		nsExpr := sqlutil.SQLiteDurationNanoseconds(qualified)
+		rangeOn = func(clause string) string { return strings.Replace(clause, "%s", nsExpr, 1) }
+		rangeValue = func(expr string) string { return "int64(" + expr + ")" }
+	}
+	if kind == sqlutil.FilterDecimal {
+		numCol := "CAST(" + qualified + " AS NUMERIC)"
+		numOn := func(clause string) string {
+			s := strings.Replace(clause, "%s", numCol, 1)
+			return strings.Replace(s, "?%d", "CAST(?%d AS NUMERIC)", 1)
+		}
+		eq, ne = numOn(clauses.Eq), numOn(clauses.Ne)
+		rangeOn = numOn
 	}
 	value := func(expr string) string {
 		if asString {
@@ -422,6 +449,12 @@ func sqliteConditions(field string, kind sqlutil.FilterKind, qualified string, j
 		}
 		return expr
 	}
+	valForRange := func(expr string) string {
+		if v := rangeValue(expr); v != "" {
+			return v
+		}
+		return value(expr)
+	}
 	min, max := "Min", "Max"
 	if kind == sqlutil.FilterDateTime || kind == sqlutil.FilterDate {
 		min, max = "Start", "End"
@@ -443,13 +476,13 @@ func sqliteConditions(field string, kind sqlutil.FilterKind, qualified string, j
 		case sqlutil.FilterNe:
 			c.Member, c.SQL, c.Value = "Ne", ne, value("*"+field+".Ne")
 		case sqlutil.FilterGt:
-			c.Member, c.SQL, c.Value = "Gt", on(clauses.Gt), value("*"+field+".Gt")
+			c.Member, c.SQL, c.Value = "Gt", rangeOn(clauses.Gt), valForRange("*"+field+".Gt")
 		case sqlutil.FilterGte:
-			c.Member, c.SQL, c.Value = "Gte", on(clauses.Gte), value("*"+field+".Gte")
+			c.Member, c.SQL, c.Value = "Gte", rangeOn(clauses.Gte), valForRange("*"+field+".Gte")
 		case sqlutil.FilterLt:
-			c.Member, c.SQL, c.Value = "Lt", on(clauses.Lt), value("*"+field+".Lt")
+			c.Member, c.SQL, c.Value = "Lt", rangeOn(clauses.Lt), valForRange("*"+field+".Lt")
 		case sqlutil.FilterLte:
-			c.Member, c.SQL, c.Value = "Lte", on(clauses.Lte), value("*"+field+".Lte")
+			c.Member, c.SQL, c.Value = "Lte", rangeOn(clauses.Lte), valForRange("*"+field+".Lte")
 		case sqlutil.FilterILike:
 			c.Member, c.SQL, c.Value = "ILike", on(clauses.ILike), `"%"+*`+field+`.ILike+"%"`
 		case sqlutil.FilterIn:
@@ -457,8 +490,8 @@ func sqliteConditions(field string, kind sqlutil.FilterKind, qualified string, j
 		case sqlutil.FilterNotIn:
 			c.Op, c.Member, c.SQL, c.Loop, c.Value = sqlutil.FilterIn, "NotIn", noneOf, "value", value("value")
 		case sqlutil.FilterBetween:
-			c.Member, c.SQL, c.SQL2 = "Between", on(clauses.Gte), on(clauses.Lte)
-			c.MinValue, c.MaxValue = value(field+".Between."+min), value(field+".Between."+max)
+			c.Member, c.SQL, c.SQL2 = "Between", rangeOn(clauses.Gte), rangeOn(clauses.Lte)
+			c.MinValue, c.MaxValue = valForRange(field+".Between."+min), valForRange(field+".Between."+max)
 		case sqlutil.FilterIsNull:
 			c.Member, c.SQL, c.SQL2 = "IsNull", on(clauses.IsNull), on(clauses.IsNotNull)
 		}
