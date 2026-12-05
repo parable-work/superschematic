@@ -1,0 +1,28 @@
+# Blind push gateway HTTP client adapter (D159, D185, #932): the Rust port of
+# providers/blind-push-gateway.
+[package]
+name = "blind-push-gateway"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[package.metadata.superschematic.provider]
+name = "blind-push-gateway"
+implements = "channel"
+channelKind = "push"
+operations = ["sendWake", "health"]
+
+[package.metadata.superschematic.provider.config]
+URL = { description = "Base URL of the stateless blind push gateway (for example, a shared APNs/FCM distributor)." }
+TOKEN = { secret = true, description = "Capability bearer token authenticating POST /v1/wake requests to the gateway." }
+
+[dependencies]
+async-trait = "0.1.89"
+serde_json = "1"
+superschematic-http-runtime = { path = "../../../../runtime/http/rust" }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[workspace]

@@ -27,6 +27,7 @@ export {
 } from './credentials.js';
 export type {
   ChannelAdapter,
+  ChannelDeliveryMode,
   ChannelHealth,
   DeliveryState,
   DeliveryStatus,
@@ -35,7 +36,11 @@ export type {
   InboundMessage,
   InboundMessageMetadata,
   OutboundMessage,
+  OutboundWake,
+  PushPlatform,
   SendResult,
+  WakePriority,
+  WakeSendResult,
   WebhookRequest,
 } from './channel.js';
 export {

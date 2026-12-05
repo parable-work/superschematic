@@ -37,4 +37,8 @@ pub use runtime::FileDownload;
 {{- if .HasSubscribableEndpoints}}
 pub use subscribe::{SubscribeOptions, SubscriptionStream};
 {{- end}}
+{{- if .HasPushDevices}}
+pub use sdk::{PullInboxSinceResult, PushDeviceRegistration, RegisterPushDeviceInput, {{.SDKStructName}}};
+{{- else}}
 pub use sdk::{{.SDKStructName}};
+{{- end}}

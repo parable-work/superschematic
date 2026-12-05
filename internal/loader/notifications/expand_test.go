@@ -9,6 +9,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/internal/loader/notifications"
 	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -207,6 +208,9 @@ func TestNotificationsExampleLoads(t *testing.T) {
 		t.Error("Duty keeps no event queue for Recurrence's events")
 	}
 	for _, part := range ir.NotifierParts {
+		if part == ir.NotifierPushDevices {
+			continue
+		}
 		if db.NotifierTable(part) == nil {
 			t.Errorf("tickets-db declares no %s", part)
 		}
@@ -228,6 +232,63 @@ func TestNotificationsExampleLoads(t *testing.T) {
 	used := reg.RuntimeFeaturesUsed(registry.RuntimeFeatureInput{API: api, Databases: map[string]*ir.Schema{db.Name: db}})
 	if len(used) != 1 || used[0].Feature != "notifications" || used[0].Interface != ir.RuntimeChannel {
 		t.Errorf("tickets-api uses %v", used)
+	}
+}
+
+func TestPushDevicesExpandsAndEncryptsTokenWhenConfigured(t *testing.T) {
+	makeSchema := func() *ir.Schema {
+		return &ir.Schema{
+			Name:    "wake-db",
+			Enums:   map[string]*ir.EnumDef{},
+			Scalars: map[string]*ir.ScalarDef{},
+			Types: map[string]*ir.TypeDef{
+				"Notice":      {Name: "Notice", Notifier: &ir.NotifierDef{Part: ir.NotifierInbox}},
+				"Delivery":    {Name: "Delivery", Notifier: &ir.NotifierDef{Part: ir.NotifierDeliveries}},
+				"NoticeRoute": {Name: "NoticeRoute", Notifier: &ir.NotifierDef{Part: ir.NotifierRoutes}},
+				"PushDevice":  {Name: "PushDevice", Notifier: &ir.NotifierDef{Part: ir.NotifierPushDevices}},
+			},
+		}
+	}
+
+	for _, encrypt := range []bool{false, true} {
+		s := makeSchema()
+		if scalars := notifications.Expand(s, notifications.Options{EncryptFields: encrypt}); len(scalars) == 0 {
+			t.Fatalf("Expand(encrypt=%v) returned no notifier scalars", encrypt)
+		}
+		td := s.NotifierTable(ir.NotifierPushDevices)
+		if td == nil {
+			t.Fatalf("expected pushDevices table")
+		}
+		fields := map[string]*ir.FieldDef{}
+		for _, f := range td.Fields {
+			fields[f.Name] = f
+		}
+		for _, required := range []string{
+			"id",
+			ir.PushDevicePrincipalField,
+			ir.PushDevicePlatformField,
+			ir.PushDeviceTokenField,
+			ir.PushDeviceTokenHashField,
+			ir.PushDeviceWakeCapabilityHashField,
+			ir.PushDeviceKeyAttestationField,
+			ir.PushDeviceSessionField,
+			ir.PushDeviceLastSeenAtField,
+			ir.PushDeviceFailedDeliveriesField,
+			ir.PushDeviceRevokedAtField,
+			ir.PushDeviceRevokedReasonField,
+			ir.PushDeviceCreatedAtField,
+		} {
+			if fields[required] == nil {
+				t.Errorf("encrypt=%v: missing auto-filled field %q", encrypt, required)
+			}
+		}
+		tok := fields[ir.PushDeviceTokenField]
+		if tok.EncryptedAtRest != encrypt || tok.Secret != encrypt {
+			t.Errorf("encrypt=%v: deviceToken EncryptedAtRest=%v Secret=%v", encrypt, tok.EncryptedAtRest, tok.Secret)
+		}
+		if len(td.Indexes) < 2 {
+			t.Errorf("expected active + token indexes on PushDevice, got %d", len(td.Indexes))
+		}
 	}
 }
 

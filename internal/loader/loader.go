@@ -306,6 +306,7 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *sch
 		vin.Registry = reg
 		vin.Dialects = sqlDialects(cfg)
 		vin.SearchFoldsDiacritics = searchFoldsDiacritics(cfg)
+		vin.SQLEncryption = sqlEncryption(cfg)
 		vin.SearchEnvironment = searchEnvironment(cfg)
 		vin.SearchEnvironmentIndex = searchEnvironmentIndex(cfg)
 		vin.GoServer = goServer(cfg)
@@ -379,6 +380,7 @@ func LoadServiceWithConfig(servicePath string, opts ...Option) (*ir.Schema, *sch
 		vin.Registry = reg
 		vin.Dialects = sqlDialects(cfg)
 		vin.SearchFoldsDiacritics = searchFoldsDiacritics(cfg)
+		vin.SQLEncryption = sqlEncryption(cfg)
 		vin.SearchEnvironment = searchEnvironment(cfg)
 		vin.SearchEnvironmentIndex = searchEnvironmentIndex(cfg)
 		vin.GoServer = goServer(cfg)
@@ -1228,7 +1230,7 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	// Events, notifications and channels (D153): the fields of the
 	// notifier's classes and the channel identities join the schema before
 	// the pass, so it reads them as its own.
-	if added := notifications.Expand(schema); len(added) > 0 {
+	if added := notifications.Expand(schema, notifications.Options{EncryptFields: vin.SQLEncryption}); len(added) > 0 {
 		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
 			return nil, err
 		}

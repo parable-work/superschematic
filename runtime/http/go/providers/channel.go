@@ -147,13 +147,102 @@ type ChannelHealth struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+// ChannelDeliveryMode is how a channel adapter carries notices (D159, #932):
+// content (default) carries rendered text; wake carries an opaque signal alone.
+type ChannelDeliveryMode string
+
+const (
+	DeliveryModeContent ChannelDeliveryMode = "content"
+	DeliveryModeWake    ChannelDeliveryMode = "wake"
+)
+
+// PushPlatform is the push service a wake device targets (#932).
+type PushPlatform string
+
+const (
+	PushPlatformAPNs    PushPlatform = "apns"
+	PushPlatformFCM     PushPlatform = "fcm"
+	PushPlatformWebPush PushPlatform = "webpush"
+)
+
+// WakePriority is the coarse priority hint carried on an OutboundWake (#932).
+type WakePriority string
+
+const (
+	WakePriorityNormal WakePriority = "normal"
+	WakePriorityUrgent WakePriority = "urgent"
+)
+
+// OutboundWake is a blind wake signal (#932). It structurally carries zero
+// plaintext notice fields (no title, body, subject, table, eventKind, or recordKey).
+type OutboundWake struct {
+	// DeviceHandle is the opaque device routing handle.
+	DeviceHandle string `json:"deviceHandle"`
+	// Platform is the push target ("apns", "fcm", or "webpush").
+	Platform PushPlatform `json:"platform"`
+	// WakeID is an opaque wake nonce so the client knows a new notice arrived.
+	WakeID string `json:"wakeId"`
+	// Priority is a coarse priority hint only ("urgent" or "normal").
+	Priority WakePriority `json:"priority"`
+	// Badge is an optional unread count, omitted in zero-metadata mode.
+	Badge *int `json:"badge,omitempty"`
+	// IdempotencyKey deduplicates retried wakes.
+	IdempotencyKey string `json:"idempotencyKey,omitempty"`
+}
+
+// WakeSendResult is what SendWake answers (#932).
+type WakeSendResult struct {
+	ProviderMessageID string        `json:"providerMessageId"`
+	State             DeliveryState `json:"state"`
+	// TokenInvalid reports that the push service marked the device token
+	// unregistered/dead (APNs 410, FCM UNREGISTERED).
+	TokenInvalid bool `json:"tokenInvalid,omitempty"`
+}
+
 // ChannelAdapter is a channel adapter.
 type ChannelAdapter interface {
-	// Kind is the kind of channel it sends on: "sms", "email", "chat". A
-	// channel kind's trust level is data (D153).
+	// Kind is the kind of channel it sends on: "sms", "email", "chat", "push".
+	// A channel kind's trust level is data (D153).
 	Kind() string
 	Send(ctx context.Context, message OutboundMessage) (SendResult, error)
 	Health(ctx context.Context) (ChannelHealth, error)
+}
+
+// ChannelDeliveryModeProvider optionally declares a channel adapter's delivery
+// mode (#932). Adapters implementing ChannelWakeSender default to DeliveryModeWake.
+type ChannelDeliveryModeProvider interface {
+	DeliveryMode() ChannelDeliveryMode
+}
+
+// ChannelWakeSender is the sendWake operation of a blind wake channel adapter (#932).
+type ChannelWakeSender interface {
+	SendWake(ctx context.Context, wake OutboundWake) (WakeSendResult, error)
+}
+
+// ChannelWakeAdapter is a wake-only channel adapter (#932). It structurally
+// omits Send(ctx, OutboundMessage) so plaintext notice content can never be
+// passed to a blind push wake adapter.
+type ChannelWakeAdapter interface {
+	Kind() string
+	DeliveryMode() ChannelDeliveryMode
+	SendWake(ctx context.Context, wake OutboundWake) (WakeSendResult, error)
+	Health(ctx context.Context) (ChannelHealth, error)
+}
+
+// DeliveryModeOf returns the delivery mode of adapter (#932).
+func DeliveryModeOf(adapter any) ChannelDeliveryMode {
+	if adapter == nil {
+		return DeliveryModeContent
+	}
+	if m, ok := adapter.(ChannelDeliveryModeProvider); ok {
+		if mode := m.DeliveryMode(); mode != "" {
+			return mode
+		}
+	}
+	if _, ok := adapter.(ChannelWakeSender); ok {
+		return DeliveryModeWake
+	}
+	return DeliveryModeContent
 }
 
 // ChannelStatusReader is the optional status operation of a channel
@@ -164,8 +253,8 @@ type ChannelStatusReader interface {
 }
 
 // ChannelInboundReader is the optional inbound operation of a channel
-// adapter: the messages an inbound request carries. A send-only service
-// leaves it out.
+// adapter: the messages an inbound request carries. A send-only or wake
+// service leaves it out.
 type ChannelInboundReader interface {
 	Inbound(ctx context.Context, request WebhookRequest) ([]InboundMessage, error)
 }

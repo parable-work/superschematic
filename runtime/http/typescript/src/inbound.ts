@@ -1038,6 +1038,9 @@ export function createInbound(options: InboundOptions): Inbound {
       };
     }
     try {
+      if (found.adapter.deliveryMode === 'wake' || !found.adapter.send) {
+        throw new InboundError(`channel ${found.adapter.kind} is a wake channel and cannot send message content (#932)`);
+      }
       const sent = await found.adapter.send({
         to: String(row.toAddress),
         body: String(row.body),

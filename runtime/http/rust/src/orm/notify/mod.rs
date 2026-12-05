@@ -69,6 +69,8 @@ mod interpreter;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod notifier;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod push_devices;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod replies;
 #[cfg(all(feature = "server", any(feature = "postgres", feature = "sqlite")))]
 mod routes;
@@ -80,6 +82,11 @@ pub use notifier::{
     AddIdentity, ChannelHealthOf, Clock, Expand, NoticeWork, Notifier, NotifierError,
     NotifierQueue, PasswordReset, PermissionsOf, RaiseInput, RecipientRef, Render, ReplyInput,
     ReplyOutcome, ResetIdentity, SendDirect,
+};
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use push_devices::{
+    PullInboxSinceOptions, PullInboxSinceResult, PushDeviceRegistration, RegisterPushDevice,
+    DEFAULT_PUSH_DEVICE_CAP, DEFAULT_PUSH_DEVICE_FAILURE_CAP,
 };
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use replies::{approval_replies, ReplyAction, ReplyContext};

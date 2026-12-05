@@ -501,7 +501,7 @@ export interface TableDefinition {
   /** The search indexing queue woken when writes to this table trigger search indexing (e.g. @accessGrants in a database with environment search, #604). */
   readonly searchQueue?: string;
   /** What the table is to the notifier (D153): one of its parts, or the table of channel identities; absent for any other table. */
-  readonly notifier?: 'inbox' | 'deliveries' | 'routes' | 'preferences' | 'subscriptions' | 'channelTrust' | 'replies' | 'channelIdentities';
+  readonly notifier?: 'inbox' | 'deliveries' | 'routes' | 'preferences' | 'subscriptions' | 'channelTrust' | 'replies' | 'channelIdentities' | 'pushDevices';
   /** What the table is to the agent orchestration (D158): one of its parts; absent for any other table. */
   readonly agents?: 'definitions' | 'runs' | 'policies' | 'approvals' | 'controls' | 'actions' | 'memory';
   /** The table's @event declarations (D153), which the notifier raises and routes; absent for a table with none. */

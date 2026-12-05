@@ -136,6 +136,11 @@ type Input struct {
 	// expansion reads.
 	SearchFoldsDiacritics bool
 
+	// SQLEncryption reports a DB service whose outputs.sql.encryption
+	// names its field keys (D85): the notifications expansion seals a push
+	// device's token at rest then (#932).
+	SQLEncryption bool
+
 	// SearchEnvironment is outputs.sql.search.environment (#740): the
 	// database's index rows are copied into its environment's index, and
 	// SearchEnvironmentIndex is outputs.sql.search.environmentIndex: the

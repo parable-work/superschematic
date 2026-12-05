@@ -23,3 +23,22 @@ impl crate::identity::EmailVerifier for Notifier {
             .map_err(|err| -> BoxError { Box::new(err) })
     }
 }
+
+#[async_trait]
+impl crate::identity::PushDeviceRevoker for Notifier {
+    async fn revoke_session_push_devices(&self, session_id: &str) -> Result<usize, BoxError> {
+        Notifier::revoke_session_push_devices(self, session_id)
+            .await
+            .map_err(|err| -> BoxError { Box::new(err) })
+    }
+
+    async fn revoke_principal_push_devices(
+        &self,
+        principal_id: &str,
+        keep_session_id: Option<&str>,
+    ) -> Result<usize, BoxError> {
+        Notifier::revoke_principal_push_devices(self, principal_id, keep_session_id)
+            .await
+            .map_err(|err| -> BoxError { Box::new(err) })
+    }
+}

@@ -167,17 +167,110 @@ pub struct ChannelHealth {
     pub detail: Option<String>,
 }
 
-/// A channel adapter. `status` and `inbound` are optional: an adapter
-/// that implements one says so in its definition's `operations` and its
-/// manifest's, and one that does not answers
+/// How a channel adapter carries notices (D159, #932): `content` (default)
+/// carries rendered text; `wake` carries an opaque zero-plaintext signal alone.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChannelDeliveryMode {
+    #[default]
+    Content,
+    Wake,
+}
+
+/// The push service a wake device targets (#932).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PushPlatform {
+    Apns,
+    Fcm,
+    Webpush,
+}
+
+impl PushPlatform {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PushPlatform::Apns => "apns",
+            PushPlatform::Fcm => "fcm",
+            PushPlatform::Webpush => "webpush",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "apns" => Some(PushPlatform::Apns),
+            "fcm" => Some(PushPlatform::Fcm),
+            "webpush" => Some(PushPlatform::Webpush),
+            _ => None,
+        }
+    }
+}
+
+/// Coarse wake priority hint; never an event kind, table, or title (#932).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WakePriority {
+    Normal,
+    Urgent,
+}
+
+/// A blind wake signal (#932). Structurally carries zero plaintext notice
+/// fields (no title, body, subject, table, eventKind, or recordKey).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutboundWake {
+    /// Opaque device routing handle.
+    pub device_handle: String,
+    /// Platform target (`apns`, `fcm`, `webpush`).
+    pub platform: PushPlatform,
+    /// Opaque wake nonce/cursor so the client knows a new notice arrived.
+    pub wake_id: String,
+    /// Coarse priority hint only (`urgent` or `normal`).
+    pub priority: WakePriority,
+    /// Optional unread badge integer (omitted in zero-metadata mode).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<u32>,
+    /// Idempotency key for deduplicating retries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idempotency_key: Option<String>,
+}
+
+/// What `send_wake` answers (#932).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WakeSendResult {
+    pub provider_message_id: String,
+    pub state: DeliveryState,
+    /// True when the push service reported the device token unregistered/dead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub token_invalid: bool,
+}
+
+/// A channel adapter. `status`, `inbound`, and `send_wake` are optional:
+/// an adapter that implements one says so in its definition's `operations`
+/// and its manifest's, and one that does not answers
 /// [`Unsupported`](super::Unsupported).
 #[async_trait]
 pub trait ChannelAdapter: Send + Sync {
-    /// The kind of channel it sends on: `sms`, `email`, `chat`. A channel
-    /// kind's trust level is data (D153).
+    /// The kind of channel it sends on: `sms`, `email`, `chat`, `push`. A
+    /// channel kind's trust level is data (D153).
     fn kind(&self) -> &str;
 
-    async fn send(&self, message: &OutboundMessage) -> Result<SendResult, BoxError>;
+    /// How the adapter carries notices: `Content` (default) or `Wake` (#932).
+    fn delivery_mode(&self) -> ChannelDeliveryMode {
+        ChannelDeliveryMode::Content
+    }
+
+    async fn send(&self, message: &OutboundMessage) -> Result<SendResult, BoxError> {
+        let _ = message;
+        Err(super::unsupported("channel adapter", "send"))
+    }
+
+    /// Required when `delivery_mode() == ChannelDeliveryMode::Wake` (#932).
+    /// Receives zero plaintext title, body, subject, table, or eventKind.
+    async fn send_wake(&self, wake: &OutboundWake) -> Result<WakeSendResult, BoxError> {
+        let _ = wake;
+        Err(super::unsupported("channel adapter", "sendWake"))
+    }
 
     async fn health(&self) -> Result<ChannelHealth, BoxError>;
 

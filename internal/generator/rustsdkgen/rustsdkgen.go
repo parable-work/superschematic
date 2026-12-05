@@ -38,6 +38,7 @@ type SDKOutput struct {
 	HasInputSchemas     bool
 	InputSchemasJSON    string
 	HasAuth             bool
+	HasPushDevices      bool
 	// HasFilteredEndpoints reports whether an operation takes a filter
 	// (D106); src/runtime.rs then carries Equals, Ordered and Text, the
 	// shapes of a field's filter, with check_query_list_item for an in's
@@ -484,6 +485,7 @@ func Generate(apiOutput *apigen.APIOutput, crateName, typesCrate string, clock c
 		typesCrate = names.RustTypesCrate(apiOutput.SchemaName)
 	}
 
+	hasPushDevices := apiOutput.Deps.Wiring != nil && apiOutput.Deps.Wiring.PushDevices
 	output := &SDKOutput{
 		SchemaName:       apiOutput.SchemaName,
 		CrateName:        crateName,
@@ -491,6 +493,8 @@ func Generate(apiOutput *apigen.APIOutput, crateName, typesCrate string, clock c
 		TypesCrateModule: rustutil.CrateNameToModulePath(typesCrate),
 		SDKStructName:    SDKStructName(apiOutput.SchemaName),
 		HasAuth:          apiOutput.HasAuth,
+		HasPushDevices:   hasPushDevices,
+		HasPathParams:    hasPushDevices,
 		Timestamp:        clock.RFC3339(),
 		Version:          "1.0.0",
 	}

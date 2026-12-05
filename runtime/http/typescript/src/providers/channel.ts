@@ -145,14 +145,52 @@ export interface ChannelHealth {
   readonly detail?: string;
 }
 
+/** How a channel adapter carries notices (D159, #932): content (default) carries rendered text; wake carries an opaque zero-plaintext signal alone. */
+export type ChannelDeliveryMode = 'content' | 'wake';
+
+/** The push service a wake device targets (#932). */
+export type PushPlatform = 'apns' | 'fcm' | 'webpush';
+
+/** Coarse wake priority hint; never an event kind, table, or title (#932). */
+export type WakePriority = 'urgent' | 'normal';
+
+/**
+ * A blind wake signal (#932). Structurally carries zero plaintext notice
+ * fields (no title, body, subject, table, eventKind, or recordKey).
+ */
+export interface OutboundWake {
+  /** Opaque device routing handle (never raw user ID or deployment hostname unless configured). */
+  readonly deviceHandle: string;
+  /** Platform target ("apns" | "fcm" | "webpush"). */
+  readonly platform: PushPlatform;
+  /** Opaque wake nonce/cursor so the client knows a new notice arrived without reading PII. */
+  readonly wakeId: string;
+  /** Coarse priority hint only ("urgent" | "normal"); never event kind, table, or title. */
+  readonly priority: WakePriority;
+  /** Optional unread badge integer (omitted when zero-metadata mode is enabled). */
+  readonly badge?: number;
+  /** Idempotency key for deduplicating retries. */
+  readonly idempotencyKey?: string;
+}
+
+/** What sendWake answers (#932). */
+export interface WakeSendResult extends SendResult {
+  /** True when the push service reported the device token unregistered/dead (APNs 410, FCM UNREGISTERED). */
+  readonly tokenInvalid?: boolean;
+}
+
 /** A channel adapter. */
 export interface ChannelAdapter {
-  /** The kind of channel it sends on: "sms", "email", "chat". A channel kind's trust level is data (D153). */
+  /** The kind of channel it sends on: "sms", "email", "chat", "push". A channel kind's trust level is data (D153). */
   readonly kind: string;
-  send(message: OutboundMessage): Promise<SendResult>;
+  /** Delivery mode: "content" (default) or "wake" (#932). */
+  readonly deliveryMode?: ChannelDeliveryMode;
+  send?(message: OutboundMessage): Promise<SendResult>;
+  /** Required when deliveryMode === "wake". Receives zero plaintext title/body/table fields (#932). */
+  sendWake?(wake: OutboundWake): Promise<WakeSendResult>;
   health(): Promise<ChannelHealth>;
   /** The delivery statuses a callback request carries; a service that reports none leaves it out. */
   status?(request: WebhookRequest): Promise<readonly DeliveryStatus[]>;
-  /** The messages an inbound request carries; a send-only service leaves it out. */
+  /** The messages an inbound request carries; a send-only or wake adapter leaves it out. */
   inbound?(request: WebhookRequest): Promise<readonly InboundMessage[]>;
 }

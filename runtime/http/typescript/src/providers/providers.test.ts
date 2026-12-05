@@ -81,7 +81,7 @@ describe('providersFrom', () => {
     expect(providers.configured()).toEqual([{ slot: 'SMS', interface: 'channel', provider: 'relay-b' }]);
     expect(providers.configured('credentials')).toEqual([]);
     const sms = await providers.channel('SMS');
-    expect(await sms.send({ to: '+15550100', body: 'hello' })).toEqual({ providerMessageId: 'relay-b-1', state: 'queued' });
+    expect(await sms.send!({ to: '+15550100', body: 'hello' })).toEqual({ providerMessageId: 'relay-b-1', state: 'queued' });
     expect(await sms.health()).toEqual({ ok: true });
     expect(a.sent).toHaveLength(0);
     expect(b.sent[0]!.url).toBe('http://relay.test');
