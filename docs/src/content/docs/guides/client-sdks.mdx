@@ -482,6 +482,11 @@ holder })`. The events a pool member's rechecks emit reach no SDK.
 The Python SDK also retries a `GET`, `HEAD` or `OPTIONS` that failed on the
 network, and logs each failed request through its logger.
 
+The Go SDK reads at most `MaxResponseSize` bytes of a response body (100 MB
+by default). A longer body fails the call with an error that
+`errors.Is(err, ErrResponseTooLarge)` reports, so a caller can bound the
+memory one answer takes and tell that failure apart from others.
+
 ### Idle connections
 
 A server closes a connection that was idle for its idle timeout. A client

@@ -70,6 +70,10 @@ var (
 	// ErrStreamContentType indicates a streamed success response is not the
 	// media type the operation declares (D167).
 	ErrStreamContentType = errors.New("SDK contract error: unexpected content type in streamed success response")
+	// ErrResponseTooLarge indicates a response body is larger than the
+	// client's MaxResponseSize. The client stops reading at that size, so a
+	// caller can bound the memory that one answer takes.
+	ErrResponseTooLarge = errors.New("response body exceeds the maximum allowed size")
 )
 
 // EnvelopeContractError describes strict success-envelope contract violations.
@@ -778,7 +782,7 @@ func (c *HTTPClient) readResponseBody(resp *http.Response) ([]byte, error) {
 		return nil, fmt.Errorf("close response body: %w", err)
 	}
 	if int64(len(respBody)) > c.maxResponseSize() {
-		return nil, fmt.Errorf("response body exceeds maximum allowed size of %d bytes", c.maxResponseSize())
+		return nil, fmt.Errorf("%w of %d bytes", ErrResponseTooLarge, c.maxResponseSize())
 	}
 	return respBody, nil
 }
