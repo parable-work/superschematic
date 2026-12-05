@@ -1175,8 +1175,15 @@ func (r *FolderRepository) pageKeyExists(ctx context.Context, key any) error {
 	return nil
 }
 
-// CreateOne inserts a new Folder record
+// CreateOne inserts a new Folder record: a party's or an agent run's in a
+// transaction of its own when none is open, so a create its grants do not
+// reach writes nothing (D156)
 func (r *FolderRepository) CreateOne(ctx context.Context, input *types.Folder) (*types.Folder, error) {
+	if r.tx == nil && accessGranted(ctx) {
+		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) (*types.Folder, error) {
+			return (&FolderRepository{tx: tx, txDB: r.database()}).CreateOne(ctx, input)
+		})
+	}
 	// Set audit fields
 	if !HasUserID(ctx) {
 		return nil, ErrNoUserInContext

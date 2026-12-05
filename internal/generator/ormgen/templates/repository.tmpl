@@ -955,7 +955,8 @@ func (r *{{ .Name }}) GetVersion(ctx context.Context, id {{ .PrimaryKeyType }}, 
 // GetVersions retrieves many historical {{ .TypeName }} values in one query
 // (D166). Entry i of the result is the value GetVersion(ctx, keys[i].ID,
 // keys[i].Version) returns, or nil where GetVersion returns ErrNotFound: no
-// such version, or a delete tombstone. A key named twice fills both entries.
+// such version, or a delete tombstone{{ if .HeldByAccess }}, or a row the operation's caller does
+// not see{{ end }}. A key named twice fills both entries.
 func (r *{{ .Name }}) GetVersions(ctx context.Context, keys []VersionKey[{{ .PrimaryKeyType }}]) ([]*types.{{ .TypeName }}, error) {
 	{{- if .TenantScoped }}
 	ctx, tenantID, hasTenant, tenantErr := r.requireTenant(ctx, false)
@@ -976,12 +977,19 @@ func (r *{{ .Name }}) GetVersions(ctx context.Context, keys []VersionKey[{{ .Pri
 	// One parameter per column whatever the key count: the keys join as
 	// arrays, and WITH ORDINALITY says which key each history row answers.
 	query := `SELECT k.position, h.{{ .HistoryDataCol }} FROM unnest($1::{{ .PrimaryKeySQLType }}[], $2::BIGINT[]) WITH ORDINALITY AS k(key_value, key_version, position) JOIN {{ .QuotedHistoryTableName }} h ON h.{{ .QuotedPrimaryKey }} = k.key_value AND h._version = k.key_version WHERE h.{{ .HistoryOperationCol }} <> 'DELETE'`
-	{{- if .TenantScoped }}
+	{{- if or .TenantScoped .HeldByAccess }}
 	queryArgs := []any{ids, versions}
+	{{- if .TenantScoped }}
 	if hasTenant {
 		queryArgs = append(queryArgs, tenantID)
 		query += fmt.Sprintf(` AND h."{{ .SQL.TenantColumn }}" = $%d`, len(queryArgs))
 	}
+	{{- end }}
+	{{- if .HeldByAccess }}
+	// The versions of the rows the caller sees now alone (D156): another's
+	// entry is nil, as for a version that is not there.
+	query += r.reachedKeys(ctx, {{ goRawString (printf "h.%s" .QuotedPrimaryKey) }}, &queryArgs)
+	{{- end }}
 	if err := r.readVersions(ctx, query, values, queryArgs...); err != nil {
 	{{- else }}
 	if err := r.readVersions(ctx, query, values, ids, versions); err != nil {
@@ -1031,12 +1039,19 @@ func (r *{{ .Name }}) GetVersionsWithFields(ctx context.Context, keys []VersionK
 	// The image keeps only the selected columns, so the decoder of a whole
 	// image reads them and leaves every other field zero.
 	query := `SELECT k.position, (SELECT coalesce(jsonb_object_agg(e.key, e.value), '{}'::jsonb) FROM jsonb_each(h.{{ .HistoryDataCol }}) AS e WHERE e.key = ANY($3::TEXT[])) FROM unnest($1::{{ .PrimaryKeySQLType }}[], $2::BIGINT[]) WITH ORDINALITY AS k(key_value, key_version, position) JOIN {{ .QuotedHistoryTableName }} h ON h.{{ .QuotedPrimaryKey }} = k.key_value AND h._version = k.key_version WHERE h.{{ .HistoryOperationCol }} <> 'DELETE'`
-	{{- if .TenantScoped }}
+	{{- if or .TenantScoped .HeldByAccess }}
 	queryArgs := []any{ids, versions, columns}
+	{{- if .TenantScoped }}
 	if hasTenant {
 		queryArgs = append(queryArgs, tenantID)
 		query += fmt.Sprintf(` AND h."{{ .SQL.TenantColumn }}" = $%d`, len(queryArgs))
 	}
+	{{- end }}
+	{{- if .HeldByAccess }}
+	// The versions of the rows the caller sees now alone (D156): another's
+	// entry is nil, as for a version that is not there.
+	query += r.reachedKeys(ctx, {{ goRawString (printf "h.%s" .QuotedPrimaryKey) }}, &queryArgs)
+	{{- end }}
 	if err := r.readVersions(ctx, query, values, queryArgs...); err != nil {
 	{{- else }}
 	if err := r.readVersions(ctx, query, values, ids, versions, columns); err != nil {
@@ -1342,6 +1357,10 @@ func (r *{{ .Name }}) PruneHistoryFunctionName() string {
 // ListAsOfBy{{ toGoName .FieldName }}ID retrieves the latest historical {{ $.TypeName }} values for {{ .FieldName }} at or before ts.
 // A row whose latest history row at ts is a delete tombstone{{ if $.HasSoftDelete }} or a soft-deleted
 // image{{ end }} is left out.
+{{- if $.HeldByAccess }}
+// So is the history of a row the operation's caller does not see now
+// (D156, D180), a row deleted since among them, as GetAsOf's is.
+{{- end }}
 func (r *{{ $.Name }}) ListAsOfBy{{ toGoName .FieldName }}ID(ctx context.Context, {{ lowerFirst .FieldName }}ID {{ $.UUIDGoType }}, ts time.Time, opts *{{ $.TypeName }}HistoryOptions) ([]types.HistoryRecord[*types.{{ $.TypeName }}], error) {
 	{{- if $.TenantScoped }}
 	ctx, tenantID, hasTenant, tenantErr := r.requireTenant(ctx, false)
@@ -1354,21 +1373,22 @@ func (r *{{ $.Name }}) ListAsOfBy{{ toGoName .FieldName }}ID(ctx context.Context
 		})
 	}
 	{{- end }}
-	{{- if $.HeldByAccess }}
-	if accessHeld(ctx, {{ printf "%q" $.TypeName }}) {
-		return nil, fmt.Errorf("orm: ListAsOfBy{{ toGoName .FieldName }}ID of {{ $.TypeName }}: the table's rows keep to the operation's caller (D156), and the history of rows by their {{ .FieldName }} is read as the system actor alone so far (D180)")
-	}
-	{{- end }}
 	if opts == nil {
 		opts = &{{ $.TypeName }}HistoryOptions{}
 	}
-	{{- if $.TenantScoped }}
+	{{- if or $.TenantScoped $.HeldByAccess }}
 	queryArgs := []any{ts, {{ lowerFirst .FieldName }}ID.ToUUID().String()}
 	tenantClause := ""
+	{{- if $.TenantScoped }}
 	if hasTenant {
 		queryArgs = append(queryArgs, tenantID)
 		tenantClause = fmt.Sprintf({{ goRawString $.SQL.TenantAnd }}, len(queryArgs))
 	}
+	{{- end }}
+	{{- if $.HeldByAccess }}
+	// The history of the rows the caller sees now alone (D156).
+	tenantClause += r.reachedKeys(ctx, {{ goRawString (printf "%s.%s" $.QuotedHistoryTableName $.QuotedPrimaryKey) }}, &queryArgs)
+	{{- end }}
 	query := `WITH latest AS (
   SELECT DISTINCT ON ({{ $.QuotedPrimaryKey }}) _version, {{ $.HistoryOperationCol }}, {{ $.HistoryRecordedAtCol }}, {{ $.HistoryDataCol }}
   FROM {{ $.QuotedHistoryTableName }}
@@ -1401,13 +1421,13 @@ ORDER BY {{ $.HistoryRecordedAtCol }} ASC, _version ASC`
 	var rows pgx.Rows
 	var err error
 	if r.tx != nil {
-		{{- if $.TenantScoped }}
+		{{- if or $.TenantScoped $.HeldByAccess }}
 		rows, err = r.tx.Query(ctx, query, queryArgs...)
 		{{- else }}
 		rows, err = r.tx.Query(ctx, query, ts, {{ lowerFirst .FieldName }}ID.ToUUID().String())
 		{{- end }}
 	} else {
-		{{- if $.TenantScoped }}
+		{{- if or $.TenantScoped $.HeldByAccess }}
 		rows, err = r.db.pool.Query(ctx, query, queryArgs...)
 		{{- else }}
 		rows, err = r.db.pool.Query(ctx, query, ts, {{ lowerFirst .FieldName }}ID.ToUUID().String())
@@ -1601,6 +1621,23 @@ func (r *{{ .Name }}) requireReach(ctx context.Context, key any, write bool) err
 	}
 	return nil
 }
+
+{{- if .Versioned }}
+
+// reachedKeys is the condition, " AND " and all, that keeps the history
+// rows whose key column holds to the rows of the table the operation's
+// caller sees now (D156), each value appended to args, its placeholder
+// numbered after theirs: nothing outside an operation and for the system
+// actor. A row deleted since is not one the caller sees.
+func (r *{{ .Name }}) reachedKeys(ctx context.Context, column string, args *[]any) string {
+	paramNum := len(*args)
+	conditions := accessConditions(ctx, {{ printf "%q" .TypeName }}, args, &paramNum, false)
+	if len(conditions) == 0 {
+		return ""
+	}
+	return " AND " + column + " IN (SELECT " + {{ goRawString .QualifiedKey }} + " FROM " + {{ goRawString .QuotedTableName }} + " WHERE " + strings.Join(conditions, " AND ") + ")"
+}
+{{- end }}
 
 // requireCreatedKey returns ErrAccessRefused when a party or an agent run
 // made the row whose key is key, as a statement binds it, outside the rows
@@ -3494,7 +3531,9 @@ or what only a write uses.
 {{ template "behaviorCreateOne" . }}
 {{- else }}
 
-// CreateOne inserts a new {{ .TypeName }} record
+// CreateOne inserts a new {{ .TypeName }} record{{ if and .HeldByAccess (not .TenantScoped) }}: a party's or an agent run's in a
+// transaction of its own when none is open, so a create its grants do not
+// reach writes nothing (D156){{ end }}
 func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }}) (*types.{{ .TypeName }}, error) {
 	{{- if .TenantScoped }}
 	ctx, tenantID, _, tenantErr := r.requireTenant(ctx, true)
@@ -3502,6 +3541,12 @@ func (r *{{ .Name }}) CreateOne(ctx context.Context, input *types.{{ .TypeName }
 		return nil, tenantErr
 	}
 	if r.tx == nil {
+		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) (*types.{{ .TypeName }}, error) {
+			return (&{{ .Name }}{tx: tx, txDB: r.database()}).CreateOne(ctx, input)
+		})
+	}
+	{{- else if .HeldByAccess }}
+	if r.tx == nil && accessGranted(ctx) {
 		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) (*types.{{ .TypeName }}, error) {
 			return (&{{ .Name }}{tx: tx, txDB: r.database()}).CreateOne(ctx, input)
 		})

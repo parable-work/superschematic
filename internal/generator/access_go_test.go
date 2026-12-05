@@ -27,6 +27,7 @@ var goAccessCases = []string{
 	"a member of a nested team sees a row named for the outer team, and stops seeing it once removed",
 	"team memberships validate team and member and clean up on user or team delete",
 	"a document inherits its folder's audience, and follows it when the folder's changes",
+	"a table operation writes a named audience, a list, and reads it back",
 	"an agent run sees what whom it acts for sees, and writes no read-only row",
 	"a row rule follows a path through the table's relations",
 	"a party with a grant reaches only the rows its role's paths allow",
@@ -577,11 +578,9 @@ func TestAccess(t *testing.T) {
 	})
 
 	t.Run("a named row is visible to its owner and to the principals it names", func(t *testing.T) {
-		shared, err := db.GetDocumentRepository().CreateOne(asOwner, &dbtypes.Document{Title: "Shared notes", Audience: "named", AudienceNamed: []dbtypes.IdentityUUID{id(t, namedID)}, AgentAccess: "readOnly"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := "/documents/" + shared.Id.String()
+		// The named audience is set through the table operation (D106).
+		shared := as(owner).ok(http.MethodPost, "/documents", map[string]any{"title": "Shared notes", "audience": "named", "audienceNamed": []string{namedID}, "agentAccess": "readOnly"})
+		path := "/documents/" + shared["id"].(string)
 		is(t, "the owner's read", as(owner).status(http.MethodGet, path, nil), http.StatusOK)
 		is(t, "the named one's read", as(named).status(http.MethodGet, path, nil), http.StatusOK)
 		is(t, "another's read", as(other).status(http.MethodGet, path, nil), http.StatusNotFound)
@@ -616,11 +615,8 @@ func TestAccess(t *testing.T) {
 		wantMembers := []string{namedWire, outer.Id.String()}
 		sort.Strings(wantMembers)
 		equal(t, "inner team members", gotMembers, wantMembers)
-		doc, err := db.GetDocumentRepository().CreateOne(asOwner, &dbtypes.Document{Title: "For the outer team", Audience: "named", AudienceNamed: []dbtypes.IdentityUUID{*outer.Id}, AgentAccess: "readOnly"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := "/documents/" + doc.Id.String()
+		doc := as(owner).ok(http.MethodPost, "/documents", map[string]any{"title": "For the outer team", "audience": "named", "audienceNamed": []string{outer.Id.String()}, "agentAccess": "readOnly"})
+		path := "/documents/" + doc["id"].(string)
 		is(t, "the member's read", as(named).status(http.MethodGet, path, nil), http.StatusOK)
 		if !slices.Contains(texts(as(named).items("/documents"), "title"), "For the outer team") {
 			t.Error("the member does not list it")
@@ -709,9 +705,9 @@ func TestAccess(t *testing.T) {
 		as(owner).ok(http.MethodPatch, "/folders/"+team["id"].(string), map[string]any{"audience": "private"})
 		is(t, "another's read of a private folder's document", as(other).status(http.MethodGet, path, nil), http.StatusNotFound)
 		is(t, "the owner's read", as(owner).status(http.MethodGet, path, nil), http.StatusOK)
-		audience, namedOnes := "named", []dbtypes.IdentityUUID{id(t, otherID)}
-		if _, err := db.GetFolderRepository().UpdateOne(asOwner, id(t, team["id"].(string)), &orm.FolderUpdate{Audience: &audience, AudienceNamed: &namedOnes}); err != nil {
-			t.Fatal(err)
+		changed := as(owner).ok(http.MethodPatch, "/folders/"+team["id"].(string), map[string]any{"audience": "named", "audienceNamed": []string{otherID}})
+		if want := []any{id(t, otherID).String()}; fmt.Sprint(changed["audienceNamed"]) != fmt.Sprint(want) {
+			t.Errorf("the changed folder names %v, want %v", changed["audienceNamed"], want)
 		}
 		is(t, "the named one's read", as(other).status(http.MethodGet, path, nil), http.StatusOK)
 		is(t, "one the folder does not name", as(named).status(http.MethodGet, path, nil), http.StatusNotFound)
@@ -719,6 +715,38 @@ func TestAccess(t *testing.T) {
 		as(owner).ok(http.MethodPatch, path, map[string]any{"audience": "everyone"})
 		as(owner).ok(http.MethodPatch, "/folders/"+team["id"].(string), map[string]any{"audience": "private"})
 		is(t, "a read of a document with its own audience", as(named).status(http.MethodGet, path, nil), http.StatusOK)
+	})
+
+	t.Run("a table operation writes a named audience, a list, and reads it back", func(t *testing.T) {
+		// A create sets the list, an update replaces it, an update that
+		// leaves it out keeps it, and an empty list names no one (D106).
+		folder := as(owner).ok(http.MethodPost, "/folders", map[string]any{"name": "Named", "owner": ownerID, "audience": "named", "audienceNamed": []string{namedID}})
+		if want := []any{id(t, namedID).String()}; fmt.Sprint(folder["audienceNamed"]) != fmt.Sprint(want) {
+			t.Fatalf("the created folder names %v, want %v", folder["audienceNamed"], want)
+		}
+		listed := func(c client) bool { return slices.Contains(texts(c.items("/folders"), "name"), "Named") }
+		if !listed(as(named)) || listed(as(other)) {
+			t.Errorf("the folder named for the named one: it lists it %v, another %v", listed(as(named)), listed(as(other)))
+		}
+		path := "/folders/" + folder["id"].(string)
+		as(owner).ok(http.MethodPatch, path, map[string]any{"audienceNamed": []string{otherID, namedID}})
+		if !listed(as(named)) || !listed(as(other)) {
+			t.Errorf("the folder named for both: the named one lists it %v, another %v", listed(as(named)), listed(as(other)))
+		}
+		renamed := as(owner).ok(http.MethodPatch, path, map[string]any{"name": "Named"})
+		if want := []any{id(t, otherID).String(), id(t, namedID).String()}; fmt.Sprint(renamed["audienceNamed"]) != fmt.Sprint(want) {
+			t.Errorf("an update that leaves the list out names %v, want %v", renamed["audienceNamed"], want)
+		}
+		emptied := as(owner).ok(http.MethodPatch, path, map[string]any{"audienceNamed": []string{}})
+		if names, _ := emptied["audienceNamed"].([]any); len(names) != 0 {
+			t.Errorf("an emptied list names %v", emptied["audienceNamed"])
+		}
+		if listed(as(named)) || listed(as(other)) {
+			t.Errorf("the folder named for no one: the named one lists it %v, another %v", listed(as(named)), listed(as(other)))
+		}
+		if !listed(as(owner)) {
+			t.Error("its owner does not list it")
+		}
 	})
 
 	t.Run("an agent run sees what whom it acts for sees, and writes no read-only row", func(t *testing.T) {

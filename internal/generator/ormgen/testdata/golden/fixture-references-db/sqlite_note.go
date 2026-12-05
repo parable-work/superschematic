@@ -861,7 +861,9 @@ func (r *NoteSQLiteRepository) stampCreate(ctx context.Context, input *types.Not
 	return nil
 }
 
-// CreateOne inserts a new Note record
+// CreateOne inserts a new Note record: a party's or an agent run's in a
+// transaction of its own when none is open, so a create its grants do not
+// reach writes nothing (D156)
 func (r *NoteSQLiteRepository) CreateOne(ctx context.Context, input *types.Note) (*types.Note, error) {
 	if err := r.stampCreate(ctx, input); err != nil {
 		return nil, err
@@ -870,15 +872,23 @@ func (r *NoteSQLiteRepository) CreateOne(ctx context.Context, input *types.Note)
 	if err != nil {
 		return nil, fmt.Errorf("create Note: %w", err)
 	}
-	written, err := noteSQLite.insert(ctx, r.q(), record)
-	if err != nil {
-		return nil, err
+	var rows []*types.Note
+	create := func(q sqliteQuerier) error {
+		written, err := noteSQLite.insert(ctx, q, record)
+		if err != nil {
+			return err
+		}
+		if rows, err = r.decode(ctx, []sqliteRecord{written}, NoteFields{}, false); err != nil {
+			return err
+		}
+		return r.requireCreated(ctx, q, rows)
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{written}, NoteFields{}, false)
-	if err != nil {
-		return nil, err
+	if accessGranted(ctx) {
+		err = r.within(ctx, create)
+	} else {
+		err = create(r.q())
 	}
-	if err := r.requireCreated(ctx, r.q(), rows); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	return rows[0], nil

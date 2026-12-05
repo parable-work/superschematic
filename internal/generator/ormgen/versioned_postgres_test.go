@@ -71,31 +71,43 @@ func TestVersionedWritesOnPostgres(t *testing.T) {
 	if os.Getenv("SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL") == "" {
 		t.Skip("set SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL to run the versioned writes against Postgres")
 	}
+	ormDir, createSQL := generateVersionedPostgresModule(t, recipesVersionedService, recipesVersionedSchema)
+	out := runGeneratedORMModule(t, ormDir, createSQL, "versioned_writes_test.go", versionedWritesORMTest)
+	if !strings.Contains(out, "--- PASS: TestVersionedWritesOnPostgres") {
+		t.Fatal("the generated ORM module did not run TestVersionedWritesOnPostgres")
+	}
+}
+
+// generateVersionedPostgresModule writes the Go types, the ORM and the
+// Postgres DDL of schemaJSON, a DB service named service, into a temporary
+// tree, and returns the ORM module's directory and its create.sql.
+func generateVersionedPostgresModule(t *testing.T, service, schemaJSON string) (string, string) {
+	t.Helper()
 	paths := testpaths.Local(t)
 
 	serviceDir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(serviceDir, "src"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(serviceDir, "schema.config.json"), []byte(`{"name": "versioned-recipes", "kind": "DB", "outputs": {"types": {"go": {"enabled": true}}}}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(serviceDir, "schema.config.json"), []byte(`{"name": "`+service+`", "kind": "DB", "outputs": {"types": {"go": {"enabled": true}}}}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(serviceDir, "src", "recipes.schema.json"), []byte(recipesVersionedSchema), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(serviceDir, "src", "recipes.schema.json"), []byte(schemaJSON), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	schema, err := loader.LoadService(serviceDir)
 	if err != nil {
-		t.Fatalf("load %s: %v", recipesVersionedService, err)
+		t.Fatalf("load %s: %v", service, err)
 	}
 
 	fixedClock := codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
-	typesModule := "example.com/schemas/types/go/" + recipesVersionedService
+	typesModule := "example.com/schemas/types/go/" + service
 	tempRoot := t.TempDir()
-	typesDir := filepath.Join(tempRoot, "types", "go", recipesVersionedService)
-	ormDir := filepath.Join(tempRoot, "orm", recipesVersionedService)
+	typesDir := filepath.Join(tempRoot, "types", "go", service)
+	ormDir := filepath.Join(tempRoot, "orm", service)
 
 	typesOutput, err := typegen.Generate(schema, typegen.Options{
-		SchemaName: recipesVersionedService,
+		SchemaName: service,
 		ModulePath: typesModule,
 		Clock:      fixedClock,
 	})
@@ -110,8 +122,8 @@ func TestVersionedWritesOnPostgres(t *testing.T) {
 	}
 
 	ormOutput, err := Generate(schema, Options{
-		SchemaName:  recipesVersionedService,
-		ModulePath:  "example.com/schemas/orm/" + recipesVersionedService,
+		SchemaName:  service,
+		ModulePath:  "example.com/schemas/orm/" + service,
 		TypesModule: typesModule,
 		Clock:       fixedClock,
 	})
@@ -125,7 +137,7 @@ func TestVersionedWritesOnPostgres(t *testing.T) {
 		t.Fatalf("write orm: %v", err)
 	}
 
-	ddl, err := sqlgen.Generate(schema, sqlgen.Options{SchemaName: recipesVersionedService, Clock: fixedClock})
+	ddl, err := sqlgen.Generate(schema, sqlgen.Options{SchemaName: service, Clock: fixedClock})
 	if err != nil {
 		t.Fatalf("generate ddl: %v", err)
 	}
@@ -134,11 +146,200 @@ func TestVersionedWritesOnPostgres(t *testing.T) {
 		t.Fatalf("write ddl: %v", err)
 	}
 
-	out := runGeneratedORMModule(t, ormDir, filepath.Join(ddlDir, "create.sql"), "versioned_writes_test.go", versionedWritesORMTest)
-	if !strings.Contains(out, "--- PASS: TestVersionedWritesOnPostgres") {
-		t.Fatal("the generated ORM module did not run TestVersionedWritesOnPostgres")
+	return ormDir, filepath.Join(ddlDir, "create.sql")
+}
+
+// TestHeldHistoryOnPostgres runs heldHistoryORMTest in the ORM module of
+// versionedSQLiteSchema on the Postgres at
+// SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL: the history readers of an
+// @audience table keep to the rows the caller sees now (D156, D180), as
+// TestVersionedHistoryOnSQLite holds them to on SQLite, and a party's
+// create outside a transaction that its grants do not reach writes
+// nothing.
+func TestHeldHistoryOnPostgres(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping compile check in -short mode")
+	}
+	if os.Getenv("SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL") == "" {
+		t.Skip("set SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL to run the held history against Postgres")
+	}
+	ormDir, createSQL := generateVersionedPostgresModule(t, versionedSQLiteService, versionedSQLiteSchema)
+	out := runGeneratedORMModule(t, ormDir, createSQL, "held_history_test.go", heldHistoryORMTest)
+	for _, name := range []string{"TestHeldHistoryOnPostgres", "TestHeldCreateOutsideATransactionOnPostgres"} {
+		if !strings.Contains(out, "--- PASS: "+name) {
+			t.Errorf("the generated ORM module did not pass %s", name)
+		}
 	}
 }
+
+const heldHistoryORMTest = `package orm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
+	types "example.com/schemas/types/go/versioned-sqlite-recipes"
+)
+
+func TestHeldHistoryOnPostgres(t *testing.T) {
+	dsn := os.Getenv("SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL to run the generated ORM against Postgres")
+	}
+	db, pool := openRecipesDatabase(t, dsn)
+	ada := mustUUID(t, "00000000-0000-4000-8000-0000000000a1")
+	bob := mustUUID(t, "00000000-0000-4000-8000-0000000000b2")
+	sysCtx := WithUserID(context.Background(), ada)
+	adaCtx := WithPrincipal(sysCtx, access.Principal{Subject: ada.ToUUID().String(), Kind: access.KindUser})
+	bobCtx := WithPrincipal(sysCtx, access.Principal{Subject: bob.ToUUID().String(), Kind: access.KindUser})
+
+	privFolder, err := db.Folder.CreateOne(sysCtx, &types.Folder{Name: "Private", Owner: ada, Audience: "private", AgentAccess: "followRole"})
+	if err != nil {
+		t.Fatalf("create private folder: %v", err)
+	}
+	openFolder, err := db.Folder.CreateOne(sysCtx, &types.Folder{Name: "Open", Owner: ada, Audience: "everyone", AgentAccess: "followRole"})
+	if err != nil {
+		t.Fatalf("create open folder: %v", err)
+	}
+	privDoc, err := db.SecretDoc.CreateOne(sysCtx, &types.SecretDoc{Folder: types.Folder{Id: privFolder.Id}, Title: "Top Secret v1", Audience: "inherit", AgentAccess: "readOnly"})
+	if err != nil {
+		t.Fatalf("create private doc: %v", err)
+	}
+	openDoc, err := db.SecretDoc.CreateOne(sysCtx, &types.SecretDoc{Folder: types.Folder{Id: openFolder.Id}, Title: "Public v1", Audience: "inherit", AgentAccess: "readOnly"})
+	if err != nil {
+		t.Fatalf("create open doc: %v", err)
+	}
+	v2Title := "Top Secret v2"
+	if _, err := db.SecretDoc.UpdateOne(sysCtx, *privDoc.Id, &SecretDocUpdate{Title: &v2Title}); err != nil {
+		t.Fatalf("update private doc: %v", err)
+	}
+	now := dbTime(t, pool)
+
+	// GetVersions and GetVersionsWithFields read the versions of the rows the
+	// caller sees: another's entry is nil, as for a version not there.
+	keys := []VersionKey[types.IdentityUUID]{{ID: *privDoc.Id, Version: 1}, {ID: *openDoc.Id, Version: 1}}
+	if got, err := db.SecretDoc.GetVersions(adaCtx, keys); err != nil || len(got) != 2 || got[0] == nil || got[0].Title != "Top Secret v1" || got[1] == nil {
+		t.Fatalf("ada GetVersions = %+v, %v", got, err)
+	}
+	if got, err := db.SecretDoc.GetVersions(bobCtx, keys); err != nil || len(got) != 2 || got[0] != nil || got[1] == nil || got[1].Title != "Public v1" {
+		t.Fatalf("bob GetVersions = %+v, %v, want the open doc's alone", got, err)
+	}
+	if got, err := db.SecretDoc.GetVersionsWithFields(bobCtx, keys, SecretDocFields{Title: true}); err != nil || len(got) != 2 || got[0] != nil || got[1] == nil || got[1].Title != "Public v1" {
+		t.Fatalf("bob GetVersionsWithFields = %+v, %v, want the open doc's alone", got, err)
+	}
+
+	// ListAsOfByFolderID keeps to the rows the caller sees now; the system
+	// and a context of no principal read every row.
+	if recs, err := db.SecretDoc.ListAsOfByFolderID(adaCtx, *privFolder.Id, now, nil); err != nil || len(recs) != 1 || recs[0].Value.Title != "Top Secret v2" {
+		t.Fatalf("ada ListAsOfByFolderID(priv) = %+v, %v", recs, err)
+	}
+	if recs, err := db.SecretDoc.ListAsOfByFolderID(bobCtx, *privFolder.Id, now, nil); err != nil || len(recs) != 0 {
+		t.Fatalf("bob ListAsOfByFolderID(priv) = %+v, %v, want none", recs, err)
+	}
+	if recs, err := db.SecretDoc.ListAsOfByFolderID(bobCtx, *openFolder.Id, now, nil); err != nil || len(recs) != 1 || recs[0].Value.Title != "Public v1" {
+		t.Fatalf("bob ListAsOfByFolderID(open) = %+v, %v", recs, err)
+	}
+	if recs, err := db.SecretDoc.ListAsOfByFolderID(AsSystem(bobCtx), *privFolder.Id, now, nil); err != nil || len(recs) != 1 || recs[0].Value.Title != "Top Secret v2" {
+		t.Fatalf("AsSystem ListAsOfByFolderID = %+v, %v", recs, err)
+	}
+	// In a transaction, as outside one.
+	err = db.Transaction(bobCtx, func(tx TxInterface) error {
+		recs, err := tx.GetSecretDocRepository().ListAsOfByFolderID(bobCtx, *openFolder.Id, now, nil)
+		if err != nil || len(recs) != 1 {
+			return fmt.Errorf("bob ListAsOfByFolderID(open) in a transaction = %+v, %v", recs, err)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// A row deleted since is not one the caller sees: its history as of
+	// before the delete is the system's alone.
+	if err := db.SecretDoc.DeleteOne(sysCtx, *openDoc.Id); err != nil {
+		t.Fatalf("delete open doc: %v", err)
+	}
+	if recs, err := db.SecretDoc.ListAsOfByFolderID(bobCtx, *openFolder.Id, now, nil); err != nil || len(recs) != 0 {
+		t.Fatalf("bob ListAsOfByFolderID(open) after the delete = %+v, %v, want none", recs, err)
+	}
+	if recs, err := db.SecretDoc.ListAsOfByFolderID(sysCtx, *openFolder.Id, now, nil); err != nil || len(recs) != 1 || recs[0].Value.Title != "Public v1" {
+		t.Fatalf("no-principal ListAsOfByFolderID(open) after the delete = %+v, %v", recs, err)
+	}
+	if got, err := db.SecretDoc.GetVersions(bobCtx, keys); err != nil || len(got) != 2 || got[0] != nil || got[1] != nil {
+		t.Fatalf("bob GetVersions after the delete = %+v, %v, want none", got, err)
+	}
+}
+
+// TestHeldCreateOutsideATransactionOnPostgres: a party's create of a row
+// its grants do not reach is refused, and outside a transaction its own
+// rolls the row back (D156), as CreateMany's does.
+func TestHeldCreateOutsideATransactionOnPostgres(t *testing.T) {
+	dsn := os.Getenv("SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL to run the generated ORM against Postgres")
+	}
+	db, pool := openRecipesDatabase(t, dsn)
+	ada := mustUUID(t, "00000000-0000-4000-8000-0000000000a1")
+	party := mustUUID(t, "00000000-0000-4000-8000-0000000000d4")
+	sysCtx := WithUserID(context.Background(), ada)
+	reached, err := db.Folder.CreateOne(sysCtx, &types.Folder{Name: "Reached", Owner: ada, Audience: "everyone", AgentAccess: "followRole"})
+	if err != nil {
+		t.Fatalf("create the reached folder: %v", err)
+	}
+	other, err := db.Folder.CreateOne(sysCtx, &types.Folder{Name: "Other", Owner: ada, Audience: "everyone", AgentAccess: "followRole"})
+	if err != nil {
+		t.Fatalf("create the other folder: %v", err)
+	}
+	asParty := WithPrincipal(WithUserID(context.Background(), party), access.Principal{
+		Subject: party.ToUUID().String(),
+		Kind:    access.KindParty,
+		Grants: []access.GrantReach{{
+			ID:         "g1",
+			TargetType: "Folder",
+			TargetID:   reached.Id.ToUUID().String(),
+			Reaches:    map[string][]string{"SecretDoc": {"folder"}},
+		}},
+	})
+	docs := func(title string) int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(context.Background(), "SELECT count(*) FROM secret_doc WHERE title = $1", title).Scan(&n); err != nil {
+			t.Fatalf("count the documents: %v", err)
+		}
+		return n
+	}
+	if _, err := db.SecretDoc.CreateOne(asParty, &types.SecretDoc{Folder: types.Folder{Id: other.Id}, Title: "Not reached", Audience: "inherit", AgentAccess: "readOnly"}); !errors.Is(err, ErrAccessRefused) {
+		t.Fatalf("a create of a row the grant does not reach: %v, want ErrAccessRefused", err)
+	}
+	if n := docs("Not reached"); n != 0 {
+		t.Fatalf("the refused create kept %d rows", n)
+	}
+	created, err := db.SecretDoc.CreateOne(asParty, &types.SecretDoc{Folder: types.Folder{Id: reached.Id}, Title: "Reached", Audience: "inherit", AgentAccess: "readOnly"})
+	if err != nil || created.Title != "Reached" {
+		t.Fatalf("a create of a row the grant reaches: %+v, %v", created, err)
+	}
+	if n := docs("Reached"); n != 1 {
+		t.Fatalf("the reached create wrote %d rows, want 1", n)
+	}
+	// In the caller's transaction, the refusal rolls it back too.
+	err = db.Transaction(asParty, func(tx TxInterface) error {
+		_, err := tx.GetSecretDocRepository().CreateOne(asParty, &types.SecretDoc{Folder: types.Folder{Id: other.Id}, Title: "Not reached in a transaction", Audience: "inherit", AgentAccess: "readOnly"})
+		return err
+	})
+	if !errors.Is(err, ErrAccessRefused) {
+		t.Fatalf("a create in a transaction of a row the grant does not reach: %v, want ErrAccessRefused", err)
+	}
+	if n := docs("Not reached in a transaction"); n != 0 {
+		t.Fatalf("the refused create in a transaction kept %d rows", n)
+	}
+}
+` + versionedORMTestHelpers
 
 const versionedWritesORMTest = `package orm
 

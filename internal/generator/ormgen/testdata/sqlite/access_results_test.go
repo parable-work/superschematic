@@ -467,6 +467,7 @@ func TestAccessOnSQLiteAndPostgres(t *testing.T) {
 		"the party gets a unit of another contract":                        "not found",
 		"the party creates a request under another contract's unit":        "access refused",
 		"the party's CreateMany of a row its grant does not reach":         "access refused",
+		"the requests, as a job reads them":                                2,
 		"the expiring grant on the next call after its end":                "grant refused",
 		"the revoked grant on the next call":                               "grant refused",
 		"an unknown token":                                                 "grant refused",

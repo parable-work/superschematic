@@ -1152,8 +1152,15 @@ func (r *NoteRepository) pageKeyExists(ctx context.Context, key any) error {
 	return nil
 }
 
-// CreateOne inserts a new Note record
+// CreateOne inserts a new Note record: a party's or an agent run's in a
+// transaction of its own when none is open, so a create its grants do not
+// reach writes nothing (D156)
 func (r *NoteRepository) CreateOne(ctx context.Context, input *types.Note) (*types.Note, error) {
+	if r.tx == nil && accessGranted(ctx) {
+		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) (*types.Note, error) {
+			return (&NoteRepository{tx: tx, txDB: r.database()}).CreateOne(ctx, input)
+		})
+	}
 	// Set audit fields
 
 	// Build INSERT query

@@ -29,8 +29,9 @@ const versionedSQLiteService = "versioned-sqlite-recipes"
 //     (deletedAt, deletedBy), covering ListAsOfByRecipeID and soft/hard deletes.
 //   - Label and Batch are @versioned with string and Generic.Int64 keys.
 //   - Folder and SecretDoc are @audience + @versioned, verifying requireReach
-//     on GetVersion/ListVersions/GetAsOf and accessHeld refusal on
-//     ListAsOfByFolderID.
+//     on GetVersion/ListVersions/GetAsOf, and that GetVersions and
+//     ListAsOfByFolderID keep to the rows the caller sees now (D180), a row
+//     deleted since among those it does not.
 const versionedSQLiteSchema = `{
   "name": "versioned-sqlite-recipes",
   "kind": "DB",
@@ -862,18 +863,50 @@ func TestSQLiteHistoryAudienceAccess(t *testing.T) {
 		t.Fatalf("bob GetVersion(open, 1) = %+v, %v", got, err)
 	}
 
-	// ListAsOfByFolderID on an @audience table refuses non-system callers (D180) and allows system/no-principal.
-	if _, err := db.SecretDoc.ListAsOfByFolderID(adaCtx, *privFolder.Id, now, nil); err == nil {
-		t.Fatal("ada ListAsOfByFolderID on @audience table returned nil error")
+	// GetVersions and GetVersionsWithFields read the versions of the rows the
+	// caller sees: another's entry is nil, as for a version not there (D180).
+	keys := []VersionKey[types.IdentityUUID]{{ID: *privDoc.Id, Version: 1}, {ID: *openDoc.Id, Version: 1}}
+	if got, err := db.SecretDoc.GetVersions(adaCtx, keys); err != nil || len(got) != 2 || got[0] == nil || got[0].Title != "Top Secret v1" || got[1] == nil {
+		t.Fatalf("ada GetVersions = %+v, %v", got, err)
 	}
-	if _, err := db.SecretDoc.ListAsOfByFolderID(bobCtx, *openFolder.Id, now, nil); err == nil {
-		t.Fatal("bob ListAsOfByFolderID on @audience table returned nil error")
+	if got, err := db.SecretDoc.GetVersions(bobCtx, keys); err != nil || len(got) != 2 || got[0] != nil || got[1] == nil || got[1].Title != "Public v1" {
+		t.Fatalf("bob GetVersions = %+v, %v, want the open doc's alone", got, err)
+	}
+	if got, err := db.SecretDoc.GetVersionsWithFields(bobCtx, keys, SecretDocFields{Title: true}); err != nil || len(got) != 2 || got[0] != nil || got[1] == nil || got[1].Title != "Public v1" {
+		t.Fatalf("bob GetVersionsWithFields = %+v, %v, want the open doc's alone", got, err)
+	}
+
+	// ListAsOfByFolderID on an @audience table keeps to the rows the caller
+	// sees now (D180); the system and a context of no principal read every row.
+	if recs, err := db.SecretDoc.ListAsOfByFolderID(adaCtx, *privFolder.Id, now, nil); err != nil || len(recs) != 1 || recs[0].Value.Title != "Top Secret v2" {
+		t.Fatalf("ada ListAsOfByFolderID(priv) = %+v, %v", recs, err)
+	}
+	if recs, err := db.SecretDoc.ListAsOfByFolderID(bobCtx, *privFolder.Id, now, nil); err != nil || len(recs) != 0 {
+		t.Fatalf("bob ListAsOfByFolderID(priv) = %+v, %v, want none", recs, err)
+	}
+	if recs, err := db.SecretDoc.ListAsOfByFolderID(bobCtx, *openFolder.Id, now, nil); err != nil || len(recs) != 1 || recs[0].Value.Title != "Public v1" {
+		t.Fatalf("bob ListAsOfByFolderID(open) = %+v, %v", recs, err)
 	}
 	if recs, err := db.SecretDoc.ListAsOfByFolderID(AsSystem(bobCtx), *privFolder.Id, now, nil); err != nil || len(recs) != 1 || recs[0].Value.Title != "Top Secret v2" {
 		t.Fatalf("AsSystem ListAsOfByFolderID = %+v, %v", recs, err)
 	}
 	if recs, err := db.SecretDoc.ListAsOfByFolderID(sysCtx, *privFolder.Id, now, nil); err != nil || len(recs) != 1 {
 		t.Fatalf("no-principal ListAsOfByFolderID = %+v, %v", recs, err)
+	}
+
+	// A row deleted since is not one the caller sees: its history as of
+	// before the delete is the system's alone.
+	if err := db.SecretDoc.DeleteOne(sysCtx, *openDoc.Id); err != nil {
+		t.Fatalf("delete open doc: %v", err)
+	}
+	if recs, err := db.SecretDoc.ListAsOfByFolderID(bobCtx, *openFolder.Id, now, nil); err != nil || len(recs) != 0 {
+		t.Fatalf("bob ListAsOfByFolderID(open) after the delete = %+v, %v, want none", recs, err)
+	}
+	if recs, err := db.SecretDoc.ListAsOfByFolderID(sysCtx, *openFolder.Id, now, nil); err != nil || len(recs) != 1 || recs[0].Value.Title != "Public v1" {
+		t.Fatalf("no-principal ListAsOfByFolderID(open) after the delete = %+v, %v", recs, err)
+	}
+	if got, err := db.SecretDoc.GetVersions(bobCtx, keys); err != nil || len(got) != 2 || got[0] != nil || got[1] != nil {
+		t.Fatalf("bob GetVersions after the delete = %+v, %v, want none", got, err)
 	}
 }
 `

@@ -2364,12 +2364,18 @@ type sqliteVersionKey struct {
 	version int64
 }
 
+// sqliteReach is the condition, " AND " and all, that keeps the history
+// rows whose key column holds to the rows an operation's caller sees now
+// (D156), each value appended to args: "" for every row.
+type sqliteReach func(column string, args *[]any) string
+
 // sqliteReadVersions reads the historical rows of keys from historyTable
 // (quoted) matching primaryKey (quoted) and _version, skipping DELETE
 // tombstones, and fills entry i for each key i. Queries are chunked to
 // stay under SQLite's parameter limit (3 parameters per key in the VALUES
-// CTE). When keep is non-nil, only the selected members are decoded.
-func sqliteReadVersions[T any](ctx context.Context, q sqliteQuerier, t *sqliteTable, historyTable, primaryKey, opCol, dataCol string, keys []sqliteVersionKey, keep map[string]bool) ([]*T, error) {
+// CTE, beside reach's). When keep is non-nil, only the selected members are
+// decoded. A non-nil reach keeps the rows read to those it holds.
+func sqliteReadVersions[T any](ctx context.Context, q sqliteQuerier, t *sqliteTable, historyTable, primaryKey, opCol, dataCol string, keys []sqliteVersionKey, keep map[string]bool, reach sqliteReach) ([]*T, error) {
 {{- if .HasTenancy }}
 	tenantID, hasTenant, err := t.requireTenant(ctx, false)
 	if err != nil {
@@ -2380,7 +2386,12 @@ func sqliteReadVersions[T any](ctx context.Context, q sqliteQuerier, t *sqliteTa
 	if len(keys) == 0 {
 		return values, nil
 	}
-	const batch = {{ sqliteMaxParameters }} / 3
+	batch := {{ sqliteMaxParameters }} / 3
+	if reach != nil {
+		var held []any
+		reach("", &held)
+		batch = max(1, ({{ sqliteMaxParameters }}-len(held){{ if .HasTenancy }}-1{{ end }})/3)
+	}
 	for start := 0; start < len(keys); start += batch {
 		chunk := keys[start:min(start+batch, len(keys))]
 		tuples := make([]string, len(chunk))
@@ -2399,6 +2410,9 @@ func sqliteReadVersions[T any](ctx context.Context, q sqliteQuerier, t *sqliteTa
 			query += fmt.Sprintf(" AND h."+t.st.tenantColumn+" = ?%d", len(args))
 		}
 {{- end }}
+		if reach != nil {
+			query += reach("h."+primaryKey, &args)
+		}
 		rows, err := q.QueryContext(ctx, query, args...)
 		if err != nil {
 			return nil, fmt.Errorf("failed to query %s history versions: %w", t.typeName, sqliteFailure(err))

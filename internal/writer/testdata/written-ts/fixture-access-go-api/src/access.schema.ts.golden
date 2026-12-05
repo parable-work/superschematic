@@ -31,6 +31,8 @@ export abstract class CreateDocumentInput {
 
   audience: Nullable<string>;
 
+  audienceNamed: Nullable<Identity.UUID[]>;
+
   agentAccess: Nullable<string>;
 }
 
@@ -42,6 +44,8 @@ export abstract class CreateFolderInput {
   owner: Identity.UUID;
 
   audience: Nullable<string>;
+
+  audienceNamed: Nullable<Identity.UUID[]>;
 }
 
 // What a caller sets to make a request of the unit the path names.
@@ -84,6 +88,8 @@ export abstract class FolderView {
   owner: Identity.UUID;
 
   audience: string;
+
+  audienceNamed: Nullable<Identity.UUID[]>;
 }
 
 // A request about a unit.
@@ -132,6 +138,8 @@ export abstract class UpdateFolderInput {
   name: Nullable<string>;
 
   audience: Nullable<string>;
+
+  audienceNamed: Nullable<Identity.UUID[]>;
 }
 
 export class Folders extends Authenticated {
