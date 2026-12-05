@@ -298,6 +298,14 @@ type TypeDef struct {
 	AccessGrants *AccessGrantsDef `json:"accessGrants,omitempty" yaml:"accessGrants,omitempty"`
 	AccessLog    *AccessLogDef    `json:"accessLog,omitempty" yaml:"accessLog,omitempty"`
 
+	// AuditChain marks a DB table as a tamper-evident, append-only hash-chained
+	// audit log (#925). Nil for every other type.
+	AuditChain *AuditChainDef `json:"auditChain,omitempty" yaml:"auditChain,omitempty"`
+
+	// DecisionReceipt marks an append-only decision receipt table expanded for
+	// Approvals or @versionGraph releases (#925). Set by the loader.
+	DecisionReceipt *DecisionReceiptDef `json:"decisionReceipt,omitempty" yaml:"decisionReceipt,omitempty" jsonschema:"-"`
+
 	// Team marks the DB table whose rows are teams an audience may name
 	// (#735), and TeamMembers the class that is their membership, whose
 	// fields the loader fills. Nil for every other type.

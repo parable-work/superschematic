@@ -59,6 +59,10 @@ type VersionGraphConfig struct {
 	// message, by a trigger, in the transaction that moved it (D138). The
 	// message's root and commit fields take the pointer's.
 	EnqueueOnRelease string `json:"enqueueOnRelease,omitempty" yaml:"enqueueOnRelease,omitempty"`
+
+	// Receipts configures signed, offline-verifiable decision receipts emitted
+	// for releases of this version graph (#925, D138).
+	Receipts *DecisionReceiptsConfig `json:"receipts,omitempty" yaml:"receipts,omitempty"`
 }
 
 // DefaultSnapshotEvery is a version graph's snapshot interval when

@@ -142,10 +142,17 @@ const OriginAccess = "access"
 // schema has at most one.
 type AccessGrantsDef struct{}
 
-// AccessLogDef is the @accessLog declaration of a DB class (D156): the
+// AccessLogDef is the @accessLog declaration of a DB class (D156, #925): the
 // class is the access log, whose fields the loader fills. A schema has at
-// most one.
-type AccessLogDef struct{}
+// most one. When Chained is true, the loader upgrades the table to a
+// tamper-evident hash chain with seq, prevHash, entryHash, createdAt, and
+// immutability triggers (#925).
+type AccessLogDef struct {
+	Chained       bool   `json:"chained,omitempty" yaml:"chained,omitempty"`
+	ScopeField    string `json:"scopeField,omitempty" yaml:"scopeField,omitempty"`
+	SigningKeyEnv string `json:"signingKeyEnv,omitempty" yaml:"signingKeyEnv,omitempty"`
+	RetentionDays int    `json:"retentionDays,omitempty" yaml:"retentionDays,omitempty"`
+}
 
 // The fields of an @accessGrants table, which the loader adds.
 const (

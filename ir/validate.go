@@ -193,6 +193,7 @@ func (s *Schema) validateTypeDef(cfg *validateConfig, td *TypeDef) []error {
 	errs = append(errs, s.validateStateMachines(td)...)
 	errs = append(errs, s.validateFences(td)...)
 	errs = append(errs, validateAudience(td)...)
+	errs = append(errs, validateAudit(td)...)
 	errs = append(errs, validateTeams(td)...)
 	errs = append(errs, validateTenancy(td)...)
 	errs = append(errs, validateRowFeatures(td)...)

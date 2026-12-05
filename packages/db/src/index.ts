@@ -48,6 +48,7 @@ export type {
   TableField,
   VersionedOptions,
   VersionGraphOptions,
+  VersionGraphReceiptsOptions,
 } from "./decorators";
 export type {
   Approvals,
@@ -57,6 +58,7 @@ export type {
   ApprovalsGateOn,
   ApprovalsOn,
   ApprovalsProof,
+  ApprovalsReceiptsOn,
   ApprovalsRequirementGateOn,
   ApprovalsRequirementsFromOn,
   ApprovalsRowsGateOn,
@@ -167,8 +169,8 @@ export type { Mergeable } from "./mergeable";
 export { seedRoles } from "./user";
 export { seedRows } from "./seed";
 export type { SeedRow, SeedRowsOptions, SeedValue } from "./seed";
-export { accessGrants, accessLog, audience, calendarSource, team, teamMembers } from "./access";
-export type { AgentAccessValue, AudienceOptions, AudienceValue, CalendarSourceOptions } from "./access";
+export { accessGrants, accessLog, audience, auditChain, calendarSource, team, teamMembers } from "./access";
+export type { AccessLogOptions, AgentAccessValue, AudienceOptions, AudienceValue, AuditChainOptions, CalendarSourceOptions } from "./access";
 export { tenant, tenantGlobal, tenantMembers, tenantScoped } from "./tenancy";
 export type { TenantOptions } from "./tenancy";
 export { attachments, references } from "./rowrefs";

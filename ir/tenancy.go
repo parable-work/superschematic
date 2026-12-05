@@ -14,6 +14,9 @@ const OriginTenancy = "tenancy"
 // TenantIDColumn is the SQL column name added to tenant-scoped tables.
 const TenantIDColumn = "tenant_id"
 
+// TenantIDField is the camelCase field name corresponding to TenantIDColumn.
+const TenantIDField = "tenantId"
+
 // API tenant resolution modes for [TenancyConfig.Resolve].
 const (
 	// TenancyResolveHost resolves the active tenant from the request Host header.

@@ -353,6 +353,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkFences(schema, in, r)
 	checkAccess(schema, in, r)
 	checkTenancy(schema, in, r)
+	checkAudit(schema, in, r)
 	checkRowFeatures(schema, in, r)
 	checkCalendarSources(schema, r)
 	checkSearchables(schema, in, r)

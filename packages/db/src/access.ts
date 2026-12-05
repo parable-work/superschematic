@@ -86,18 +86,81 @@ export function accessGrants(): ClassDecorator {
   return () => {};
 }
 
+/** The options of @accessLog (D156, #925). */
+export interface AccessLogOptions {
+  /**
+   * When true, upgrades the access log to a tamper-evident hash chain with
+   * seq, prev_hash, entry_hash, created_at, SQL immutability triggers, and
+   * repository append/verifyChain/exportChain methods (#925).
+   */
+  readonly chained?: boolean;
+  /**
+   * Field that partitions independent hash chains (for example, "tenantId").
+   * On tenant-scoped schemas this defaults to "tenantId"; on non-tenant
+   * schemas omitting it uses a single global chain.
+   */
+  readonly scopeField?: string;
+  /**
+   * Name of a Secret<string> field in @envVars holding an Ed25519 signing key
+   * used to sign chain export head checkpoints.
+   */
+  readonly signingKeyEnv?: string;
+  /**
+   * Minimum retention period in days enforced against premature deletion.
+   */
+  readonly retentionDays?: number;
+}
+
 /**
- * Marks the class that is the access log (D156). The build fills its fields:
- * when, what (a reveal, an agent run's read, an API key's call, a grant's
- * call), who and for whom, the credential, the operation, and the row and
- * field read.
+ * Marks the class that is the access log (D156, #925). The build fills its
+ * fields: when, what (a reveal, an agent run's read, an API key's call, a
+ * grant's call), who and for whom, the credential, the operation, and the row
+ * and field read. Pass `{ chained: true }` to make it a tamper-evident hash
+ * chain.
  *
  * ```ts
- * @accessLog()
+ * @accessLog({ chained: true, scopeField: "tenantId", retentionDays: 2555 })
  * export abstract class AccessEntry {}
  * ```
  */
-export function accessLog(): ClassDecorator {
+export function accessLog(_options?: AccessLogOptions): ClassDecorator {
+  return () => {};
+}
+
+/** The options of @auditChain (#925). */
+export interface AuditChainOptions<T> {
+  /**
+   * Field of T that partitions independent hash chains (for example,
+   * "workspaceId" or "tenantId"). On @tenantScoped tables this defaults to
+   * "tenantId"; omitting it on non-tenant tables creates a single global chain.
+   */
+  readonly scopeField?: (keyof T & string) | RelationKeyOf<T>;
+  /**
+   * Name of a Secret<string> field in @envVars holding an Ed25519 signing key
+   * used to sign export head checkpoints.
+   */
+  readonly signingKeyEnv?: string;
+  /**
+   * Minimum retention period in days enforced against premature deletion.
+   */
+  readonly retentionDays?: number;
+}
+
+/**
+ * Marks a DB table as a tamper-evident, append-only hash-chained audit log
+ * (#925). The build adds seq, prevHash, entryHash, and createdAt columns, a
+ * unique (scopeField, seq) index, database immutability triggers, and
+ * repository append, verifyChain, and exportChain methods.
+ *
+ * ```ts
+ * @auditChain<GovernanceAudit>({
+ *   scopeField: "workspaceId",
+ *   signingKeyEnv: "AUDIT_SIGNING_KEY",
+ * })
+ * export abstract class GovernanceAudit { ... }
+ * ```
+ */
+export function auditChain<T = Record<string, unknown>>(_options?: AuditChainOptions<T>): ClassDecorator {
   return () => {};
 }
 

@@ -95,10 +95,16 @@ func checkApprovalsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 			Link   string `json:"link"`
 			In     string `json:"in"`
 		}
+		var floor *struct {
+			Schema string `json:"schema"`
+			Link   string `json:"link"`
+			In     string `json:"in"`
+		}
+		var receipts *ir.DecisionReceiptsConfig
 		for member, into := range map[string]any{
 			"from": &from, "resetOn": &resetOn, "pinOn": &pinOn, "excludeSubjectsIn": &excluded,
 			"excludeCreator": &excludeCreator, "excludeCreatorPerson": &excludeCreatorPerson,
-			"when": &when, "requirementsFrom": &rows,
+			"when": &when, "requirementsFrom": &rows, "floorFrom": &floor, "receipts": &receipts,
 		} {
 			if raw, ok := gate[member]; ok && json.Unmarshal(raw, into) != nil {
 				return
@@ -128,6 +134,31 @@ func checkApprovalsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 				return
 			}
 		}
+		if receipts != nil {
+			target := schema.Types[receipts.Table]
+			if target == nil || target.Role != ir.RoleDBTable || target.JsonField || target.Projection != nil {
+				fail("gate %q: receipts.table names %s, which is not a DB table of %s", state, receipts.Table, schema.Name)
+				return
+			}
+			if receipts.SigningKeyEnv != "" {
+				checkSigningKeyEnvInSchema(schema, td.Owner, td.Name+"."+state, receipts.SigningKeyEnv, r)
+			}
+		}
+		if floor != nil {
+			if floor.In != "" {
+				if !ownField(state, "floorFrom's in", floor.In) {
+					return
+				}
+				if fd := sqlutil.FieldNamed(td, floor.In); fd == nil || !fd.TypeRef.IsArray {
+					fail("gate %q: floorFrom's in names %q, which is no list: in names a list field of %s that holds the keys %s.%s points at", state, floor.In, td.Name, floor.Schema, floor.Link)
+					return
+				}
+			}
+			if why := approvalsRowsProblemNamed(schema, td, "floorFrom", floor.Schema, floor.Link, floor.In); why != "" {
+				fail("gate %q: %s", state, why)
+				return
+			}
+		}
 		if rows != nil {
 			for _, member := range approvalsRowMembers {
 				if _, ok := gate[member]; ok {
@@ -148,11 +179,25 @@ func checkApprovalsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 					return
 				}
 			}
-			if why := approvalsRowsProblem(schema, td, rows.Schema, rows.Link, rows.In); why != "" {
+			if why := approvalsRowsProblemNamed(schema, td, "requirementsFrom", rows.Schema, rows.Link, rows.In); why != "" {
 				fail("gate %q: %s", state, why)
 				return
 			}
 			continue
+		}
+		// A gate with floorFrom alone (no requirementsFrom and no static
+		// requirement members) has its requirements supplied entirely by floorFrom.
+		if floor != nil {
+			hasStatic := false
+			for _, member := range approvalsRowMembers {
+				if _, ok := gate[member]; ok {
+					hasStatic = true
+					break
+				}
+			}
+			if !hasStatic {
+				continue
+			}
 		}
 		for _, name := range excluded {
 			if !ownField(state, "excludeSubjectsIn", name) {
@@ -216,13 +261,13 @@ var approvalsMemberTypes = map[string][]string{
 // the table composes a behavior, so the core reads its rows; the link is a
 // to-one relation of it, to td when in is empty; it holds a permission; and
 // each requirement member it holds is of a type the core reads.
-func approvalsRowsProblem(schema *ir.Schema, td *ir.TypeDef, table, link, in string) string {
+func approvalsRowsProblemNamed(schema *ir.Schema, td *ir.TypeDef, sourceName, table, link, in string) string {
 	rows := schema.Types[table]
 	if rows == nil || rows.Role != ir.RoleDBTable || rows.JsonField {
-		return fmt.Sprintf("requirementsFrom names %s, which is not a table of %s", table, schema.Name)
+		return fmt.Sprintf("%s names %s, which is not a table of %s", sourceName, table, schema.Name)
 	}
 	if len(rows.TableBehaviors()) == 0 {
-		return fmt.Sprintf("requirementsFrom names %s, which composes no behavior, so the behaviors' core holds none of its rows: a gate reads its requirements from a table that composes one, Revisions among them (D103)", table)
+		return fmt.Sprintf("%s names %s, which composes no behavior, so the behaviors' core holds none of its rows: a gate reads its requirements from a table that composes one, Revisions among them (D103)", sourceName, table)
 	}
 	field := fieldNamedIn(rows, link)
 	if field == nil || field.Owned() || !sqlutil.IsTableRelation(schema, field) || field.TypeRef.IsArray || (in == "" && field.TypeRef.Name != td.Name) {
@@ -230,10 +275,10 @@ func approvalsRowsProblem(schema *ir.Schema, td *ir.TypeDef, table, link, in str
 		if in != "" {
 			target = "a table"
 		}
-		return fmt.Sprintf("requirementsFrom's link names %q, which is not a to-one relation of %s to %s", link, table, target)
+		return fmt.Sprintf("%s's link names %q, which is not a to-one relation of %s to %s", sourceName, link, table, target)
 	}
 	if sqlutil.FieldNamed(rows, "permission") == nil {
-		return fmt.Sprintf("requirementsFrom names %s, which has no field permission: each row names the permission its signers hold", table)
+		return fmt.Sprintf("%s names %s, which has no field permission: each row names the permission its signers hold", sourceName, table)
 	}
 	for _, member := range slices.Sorted(maps.Keys(approvalsMemberTypes)) {
 		fd := sqlutil.FieldNamed(rows, member)
@@ -241,7 +286,7 @@ func approvalsRowsProblem(schema *ir.Schema, td *ir.TypeDef, table, link, in str
 			continue
 		}
 		if !approvalsMemberFits(schema, fd, approvalsMemberTypes[member]) {
-			return fmt.Sprintf("requirementsFrom names %s, whose %s holds %s, which the core does not read as a requirement's %s", table, member, fd.TypeRef.Name, member)
+			return fmt.Sprintf("%s names %s, whose %s holds %s, which the core does not read as a requirement's %s", sourceName, table, member, fd.TypeRef.Name, member)
 		}
 	}
 	return ""

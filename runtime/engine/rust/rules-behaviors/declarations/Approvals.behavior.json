@@ -14,8 +14,17 @@
             ]
           },
           "if": {
-            "required": [
-              "requirementsFrom"
+            "anyOf": [
+              {
+                "required": [
+                  "requirementsFrom"
+                ]
+              },
+              {
+                "required": [
+                  "floorFrom"
+                ]
+              }
             ]
           },
           "properties": {
@@ -61,6 +70,32 @@
               "type": "array",
               "uniqueItems": true
             },
+            "floorFrom": {
+              "additionalProperties": false,
+              "description": "Additive governance floor (#925): reads non-overridable requirements from rows of a higher-scope policy table. Every applicable requirement in floorFrom MUST pass conjunctively alongside requirementsFrom (or static gate requirements); lower scopes can add rules, never weaken the floor.",
+              "properties": {
+                "in": {
+                  "description": "An own list field of the instance that holds the keys link points at; absent, link points at the instance itself.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "link": {
+                  "description": "The to-one relation of schema's rows the rows are found by.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "schema": {
+                  "description": "The type whose rows are the requirements.",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "schema",
+                "link"
+              ],
+              "type": "object"
+            },
             "from": {
               "description": "The states of the type's Workflow a transition from is gated; every state when absent.",
               "items": {
@@ -104,6 +139,30 @@
               "description": "For recent-sign-in, the most milliseconds a sign-in may come before the sign-off. A table's alone: an engine type refuses it.",
               "minimum": 1,
               "type": "integer"
+            },
+            "receipts": {
+              "additionalProperties": false,
+              "description": "Signed, offline-verifiable decision receipts emitted when this gate accepts or refuses a transition (#925).",
+              "properties": {
+                "recordRefusals": {
+                  "description": "When true, also emit receipts when the gate refuses a transition.",
+                  "type": "boolean"
+                },
+                "signingKeyEnv": {
+                  "description": "Name of a Secret<string> field in @envVars holding the Ed25519 signing key.",
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "table": {
+                  "description": "Append-only table storing signed decision receipts.",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "table"
+              ],
+              "type": "object"
             },
             "recheckPermission": {
               "description": "Whether each transition the gate guards reads each signer's permission again, so a signer who has lost it stops counting; false when absent, which reads it at the sign-off. A table's alone: an engine type refuses it.",
