@@ -320,6 +320,17 @@ type TypeDef struct {
 	TenantScoped  bool              `json:"tenantScoped,omitempty" yaml:"tenantScoped,omitempty"`
 	TenantGlobal  bool              `json:"tenantGlobal,omitempty" yaml:"tenantGlobal,omitempty"`
 
+	// ErasureRoot is the @erasureRoot declaration of a DB table (#926):
+	// the table's rows are roots an erasure request deletes with every
+	// row, object, search entry and memory-store key they reach. Nil for
+	// every other type. See [ErasureRootDef].
+	ErasureRoot *ErasureRootDef `json:"erasureRoot,omitempty" yaml:"erasureRoot,omitempty"`
+
+	// Erasure marks a DB class that is one of the erasure pipeline's
+	// tables (#926), whose fields the loader fills. Nil for every other
+	// type. See [ErasureDef].
+	Erasure *ErasureDef `json:"erasure,omitempty" yaml:"erasure,omitempty"`
+
 	// RowReferences is the @references declaration of a DB table (D154):
 	// the rows each row points at, in a sub-table the loader adds. Nil for
 	// every other type. See [RowReferencesDef].
@@ -841,6 +852,12 @@ type FieldDef struct {
 	// Nil for every authored operation. The data forms have no key for it.
 	// See [AccessGrantsOperation].
 	AccessGrantsOperation *AccessGrantsOperation `json:"accessGrantsOperation,omitempty" yaml:"accessGrantsOperation,omitempty" jsonschema:"-"`
+
+	// ErasureOperation marks an operation the loader added for an
+	// @erasureOperations set (#926): a server routes it to the runtime's
+	// erasure engine. Nil for every authored operation. The data forms
+	// have no key for it. See [ErasureOperation].
+	ErasureOperation *ErasureOperation `json:"erasureOperation,omitempty" yaml:"erasureOperation,omitempty" jsonschema:"-"`
 
 	// TableOperation is @tableOperation (D106): the operation reads or
 	// writes one table through its @source views, with a handler the build

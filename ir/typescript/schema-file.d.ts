@@ -355,6 +355,25 @@ export interface EnvironmentDecl {
   values?: { [key: string]: unknown };
 }
 
+export interface ErasureDef {
+  part: string;
+}
+
+export interface ErasureOperationsConfig {
+  root: string;
+}
+
+export interface ErasureRetention {
+  anonymize?: string[];
+  table: string;
+}
+
+export interface ErasureRootDef {
+  approval?: string;
+  retentionExempt?: ErasureRetention[];
+  settleDelaySeconds?: number;
+}
+
 export interface EventDef {
   description?: string;
   kind: string;
@@ -729,6 +748,7 @@ export interface OperationSet {
   comment?: string;
   description?: string;
   encrypted?: boolean;
+  erasureOperations?: ErasureOperationsConfig;
   extensions?: Extensions;
   graphOperations?: GraphOperationsConfig;
   mcp?: OperationSetMCP;
@@ -752,6 +772,7 @@ export interface OperationSetFile {
   comment?: string;
   description?: string;
   encrypted?: boolean;
+  erasureOperations?: ErasureOperationsConfig;
   extensions?: Extensions;
   graphOperations?: GraphOperationsConfig;
   kind: 'OperationSet';
@@ -1230,6 +1251,8 @@ export interface TypeDef {
   enqueueOnChange?: EnqueueOnChange[];
   envVars?: boolean;
   environment?: EnvironmentDecl;
+  erasure?: ErasureDef;
+  erasureRoot?: ErasureRootDef;
   events?: EventDef[];
   extends?: string;
   extensions?: Extensions;

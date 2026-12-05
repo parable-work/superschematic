@@ -151,6 +151,9 @@ func typeHasExpansion(td *ir.TypeDef) bool {
 			}
 		}
 	}
+	if td.ErasureRoot != nil && td.ErasureRoot.Graph != nil {
+		return true
+	}
 	return false
 }
 
@@ -161,6 +164,11 @@ func typeHasExpansion(td *ir.TypeDef) bool {
 // again.
 func authoredType(td *ir.TypeDef) *ir.TypeDef {
 	copied := *td
+	if copied.ErasureRoot != nil && copied.ErasureRoot.Graph != nil {
+		er := *copied.ErasureRoot
+		er.Graph = nil
+		copied.ErasureRoot = &er
+	}
 	// A bundle the table lists is written in place of its parts, which
 	// reading it back adds again (D103, step 5); the parts of one the
 	// project declares in TypeScript, which the data forms cannot name,

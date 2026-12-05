@@ -5165,6 +5165,69 @@
       },
       "type": "object"
     },
+    "ErasureDef": {
+      "additionalProperties": false,
+      "properties": {
+        "part": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "part"
+      ],
+      "type": "object"
+    },
+    "ErasureOperationsConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "root": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "root"
+      ],
+      "type": "object"
+    },
+    "ErasureRetention": {
+      "additionalProperties": false,
+      "properties": {
+        "anonymize": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "table"
+      ],
+      "type": "object"
+    },
+    "ErasureRootDef": {
+      "additionalProperties": false,
+      "properties": {
+        "approval": {
+          "default": "",
+          "type": "string"
+        },
+        "retentionExempt": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/ErasureRetention"
+          },
+          "type": "array"
+        },
+        "settleDelaySeconds": {
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
     "EventDef": {
       "additionalProperties": false,
       "properties": {
@@ -6552,6 +6615,9 @@
           "default": false,
           "type": "boolean"
         },
+        "erasureOperations": {
+          "$ref": "#/$defs/ErasureOperationsConfig"
+        },
         "extensions": {
           "additionalProperties": false,
           "default": {},
@@ -6636,6 +6702,9 @@
         "encrypted": {
           "default": false,
           "type": "boolean"
+        },
+        "erasureOperations": {
+          "$ref": "#/$defs/ErasureOperationsConfig"
         },
         "extensions": {
           "additionalProperties": false,
@@ -8484,6 +8553,12 @@
         },
         "environment": {
           "$ref": "#/$defs/EnvironmentDecl"
+        },
+        "erasure": {
+          "$ref": "#/$defs/ErasureDef"
+        },
+        "erasureRoot": {
+          "$ref": "#/$defs/ErasureRootDef"
         },
         "events": {
           "default": [],
