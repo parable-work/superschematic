@@ -15,6 +15,8 @@ package stacktest
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
@@ -992,6 +994,12 @@ func lowerDeriver(ctx registry.PlatformContext) (registry.Lowered, error) {
 		"language":    strings.ToLower(d.Language),
 		"instances":   d.Deriver.Instances,
 		"concurrency": d.Deriver.Concurrency,
+	}
+	// Its models and its cost cap, as the variables the runtime reads
+	// (#651).
+	variables := d.Deriver.Variables()
+	for _, name := range slices.Sorted(maps.Keys(variables)) {
+		env = append(env, map[string]any{"name": name, "value": variables[name]})
 	}
 	if len(env) > 0 {
 		pool["env"] = env

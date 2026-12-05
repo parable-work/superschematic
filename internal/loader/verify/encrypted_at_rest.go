@@ -24,6 +24,9 @@ func checkEncryptedFields(schema *ir.Schema, r *Result) {
 			if fd != nil && fd.Decrypted && td.Source == nil {
 				r.errorf(td.Owner, "%s.%s: @decrypted marks a field of a @source view that reads an Encrypted<T> field, and %s is no @source view", td.Name, fd.Name, td.Name)
 			}
+			if fd != nil && fd.BlindIndex && !fd.EncryptedAtRest {
+				r.errorf(td.Owner, "%s.%s: @blindIndex marks an Encrypted<T> field for equality lookups, and %s.%s is not Encrypted<T>; drop @blindIndex or wrap the field in Encrypted<T>", td.Name, fd.Name, td.Name, fd.Name)
+			}
 			if fd == nil || !fd.EncryptedAtRest {
 				continue
 			}
@@ -50,16 +53,12 @@ func checkEncryptedFields(schema *ir.Schema, r *Result) {
 }
 
 func checkEncryptedField(schema *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, owner string, r *Result) {
-	ref := fd.TypeRef
 	switch {
 	case td.User != nil || td.Origin == ir.OriginIdentity:
 		r.errorf(td.Owner, "%s: the identity stores read and write the user model's tables without the ORMs, so they cannot encrypt a field; keep the value in a table of its own that relates to %s", owner, td.Name)
 		return
 	case td.VersionGraph != nil || td.GraphMember != nil:
 		r.errorf(td.Owner, "%s: a version graph's runtimes do not encrypt a field; keep the value in a table outside the graph (support follows)", owner)
-		return
-	case ref.Name != "string" || ref.IsArray || ref.IsMap:
-		r.errorf(td.Owner, "%s: Encrypted<T> takes string for now, and this one is %s; encode the value as text (support for other types follows)", owner, typeRefString(ref))
 		return
 	}
 	refuse := func(what, why string) {

@@ -60,19 +60,15 @@ var labelSlotSortColumns = map[LabelSlotSortField]struct {
 	LabelSlotSortBySlot: {`label_slot.slot`, `page_key.slot`, true},
 }
 
-// buildLabelSlotOrderByClause builds an ORDER BY clause for LabelSlot.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildLabelSlotOrderByClause(orderBy []LabelSlotOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveLabelSlotOrderBy resolves a single LabelSlotOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveLabelSlotOrderBy(order LabelSlotOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -80,14 +76,44 @@ func buildLabelSlotOrderByClause(orderBy []LabelSlotOrderBy, quotedTable string)
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.Label != nil {
+		nextPath := "label"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `label_id`, `label`, `id`, `deleted_at`)
+		return resolveLabelOrderBy(*order.Label, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildLabelSlotOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for LabelSlot (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildLabelSlotOrderByPlan(orderBy []LabelSlotOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveLabelSlotOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildLabelSlotOrderByClause builds an ORDER BY clause for LabelSlot.
+func buildLabelSlotOrderByClause(orderBy []LabelSlotOrderBy, quotedTable string) string {
+	_, clause := buildLabelSlotOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func labelSlotUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -329,8 +355,9 @@ func (r *LabelSlotRepository) GetOne(ctx context.Context, id types.IdentityUUID,
 			}
 
 			relMap, err := r.batchLabelByIDs(ctx, []types.IdentityUUID{*tempRelLabel}, &LabelFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.LabelIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch label: %w", err)
@@ -496,11 +523,14 @@ func (r *LabelSlotRepository) FindOne(ctx context.Context, filter *LabelSlotFilt
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildLabelSlotOrderByClause(opts.OrderBy, `label_slot`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildLabelSlotOrderByPlan(opts.OrderBy, `label_slot`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"label_slot"."id", "label_slot"."label_id", "label_slot"."slot", "label_slot"."open"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM label_slot%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM label_slot%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -603,8 +633,9 @@ func (r *LabelSlotRepository) FindOne(ctx context.Context, filter *LabelSlotFilt
 			}
 
 			relMap, err := r.batchLabelByIDs(ctx, []types.IdentityUUID{*tempRelLabel}, &LabelFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.LabelIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch label: %w", err)
@@ -649,14 +680,14 @@ func (r *LabelSlotRepository) FindMany(ctx context.Context, filter *LabelSlotFil
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildLabelSlotOrderByClause(opts.OrderBy, `label_slot`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildLabelSlotOrderByPlan(opts.OrderBy, `label_slot`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM label_slot%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM label_slot%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -699,9 +730,47 @@ func (r *LabelSlotRepository) findRelated(ctx context.Context, filter *LabelSlot
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildLabelSlotOrderByClause(opts.OrderBy, `label_slot`)
+	orderJoins, orderByClause := buildLabelSlotOrderByPlan(opts.OrderBy, `label_slot`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM label_slot%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM label_slot%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *LabelSlotRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *LabelSlotFilter, opts *LabelSlotFindOptions) ([]*types.LabelSlot, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for LabelSlot must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.LabelSlot{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := labelSlotFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, LabelSlotAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "label_slot")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildLabelSlotOrderByPlan(opts.OrderBy, `label_slot`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `label_slot.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM label_slot%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -826,8 +895,9 @@ func (r *LabelSlotRepository) findRows(ctx context.Context, method, query string
 		}
 
 		labelMap, err := r.batchLabelByIDs(ctx, labelIDs, &LabelFindOptions{
-			Fields: childFields,
-			Limit:  len(labelIDs),
+			Fields:         childFields,
+			Limit:          len(labelIDs),
+			IncludeDeleted: fields.LabelIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch label: %w", err)
@@ -1472,7 +1542,7 @@ func (r *LabelSlotRepository) UpsertMany(ctx context.Context, inputs []*types.La
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.LabelSlot]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (LabelSlotFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.LabelSlot], error) {

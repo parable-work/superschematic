@@ -370,3 +370,42 @@ func containsString(slice []string, s string) bool {
 	}
 	return false
 }
+
+// orderByJoinState deduplicates LEFT JOIN aliases for ORDER BY paths through
+// to-one relations (#664).
+type orderByJoinState struct {
+	aliases map[string]string
+	joins   []string
+}
+
+func (s *orderByJoinState) ensure(path, parentAlias, fkCol, targetTable, targetKey, targetDeletedAt string) string {
+	if alias, ok := s.aliases[path]; ok {
+		return alias
+	}
+	if s.aliases == nil {
+		s.aliases = map[string]string{}
+	}
+	alias := fmt.Sprintf("_ord_%d", len(s.joins))
+	s.aliases[path] = alias
+	on := fmt.Sprintf("%s.%s = %s.%s", parentAlias, fkCol, alias, targetKey)
+	if targetDeletedAt != "" {
+		on += fmt.Sprintf(" AND %s.%s IS NULL", alias, targetDeletedAt)
+	}
+	s.joins = append(s.joins, fmt.Sprintf(" LEFT JOIN %s AS %s ON %s", targetTable, alias, on))
+	return alias
+}
+
+// appendLiveWhere appends the table's soft-delete condition to where, using
+// the table-qualified liveCond when relation sort LEFT JOINs are present (#664).
+func appendLiveWhere(where, liveWhere, live, liveCond string, joined bool) string {
+	if joined {
+		if where == "" {
+			return " WHERE " + liveCond
+		}
+		return where + " AND " + liveCond
+	}
+	if where == "" {
+		return liveWhere
+	}
+	return where + live
+}

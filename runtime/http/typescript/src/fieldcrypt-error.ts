@@ -6,7 +6,7 @@ bundles that runtime over D1, which has no node:crypto (D182).
 */
 
 /** Why a seal or an open failed, as the Go runtime's errors name it. */
-export type FieldEncryptionReason = 'no-keys' | 'bad-keys' | 'unknown-key' | 'decrypt' | 'malformed';
+export type FieldEncryptionReason = 'no-keys' | 'bad-keys' | 'unknown-key' | 'decrypt' | 'malformed' | 'type-mismatch';
 
 const REASONS: Record<FieldEncryptionReason, string> = {
   'no-keys': "no field keys: open the ORM with the DB service's key secret",
@@ -14,6 +14,7 @@ const REASONS: Record<FieldEncryptionReason, string> = {
   'unknown-key': "no field key has the envelope's key id",
   decrypt: 'the envelope does not open for its row and column',
   malformed: 'the value is no field envelope',
+  'type-mismatch': "the envelope's type tag does not match the field's type",
 };
 
 /** A seal's or an open's failure: the table type and field, never the value or the key. */

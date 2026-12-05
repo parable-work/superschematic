@@ -61,19 +61,15 @@ var stockSortColumns = map[StockSortField]struct {
 	StockSortByQuantity:   {`stock.quantity`, `page_key.quantity`, false},
 }
 
-// buildStockOrderByClause builds an ORDER BY clause for Stock.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildStockOrderByClause(orderBy []StockOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveStockOrderBy resolves a single StockOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveStockOrderBy(order StockOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -81,14 +77,44 @@ func buildStockOrderByClause(orderBy []StockOrderBy, quotedTable string) string 
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.Shelf != nil {
+		nextPath := "shelf"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `shelf_id`, `shelf`, `id`, `deleted_at`)
+		return resolveShelfOrderBy(*order.Shelf, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildStockOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for Stock (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildStockOrderByPlan(orderBy []StockOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveStockOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildStockOrderByClause builds an ORDER BY clause for Stock.
+func buildStockOrderByClause(orderBy []StockOrderBy, quotedTable string) string {
+	_, clause := buildStockOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func stockUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -326,8 +352,9 @@ func (r *StockRepository) GetOne(ctx context.Context, id types.IdentityUUID, opt
 			}
 
 			relMap, err := r.batchShelfByIDs(ctx, []types.IdentityUUID{*tempRelShelf}, &ShelfFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.ShelfIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch shelf: %w", err)
@@ -492,11 +519,14 @@ func (r *StockRepository) FindOne(ctx context.Context, filter *StockFilter, opts
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildStockOrderByClause(opts.OrderBy, `stock`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildStockOrderByPlan(opts.OrderBy, `stock`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"stock"."id", "stock"."shelf_id", "stock"."ingredient", "stock"."quantity", "stock"."_version"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM stock%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM stock%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -593,8 +623,9 @@ func (r *StockRepository) FindOne(ctx context.Context, filter *StockFilter, opts
 			}
 
 			relMap, err := r.batchShelfByIDs(ctx, []types.IdentityUUID{*tempRelShelf}, &ShelfFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.ShelfIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch shelf: %w", err)
@@ -639,14 +670,14 @@ func (r *StockRepository) FindMany(ctx context.Context, filter *StockFilter, opt
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildStockOrderByClause(opts.OrderBy, `stock`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildStockOrderByPlan(opts.OrderBy, `stock`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM stock%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM stock%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -689,9 +720,47 @@ func (r *StockRepository) findRelated(ctx context.Context, filter *StockFilter, 
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildStockOrderByClause(opts.OrderBy, `stock`)
+	orderJoins, orderByClause := buildStockOrderByPlan(opts.OrderBy, `stock`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM stock%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM stock%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *StockRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *StockFilter, opts *StockFindOptions) ([]*types.Stock, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for Stock must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.Stock{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := stockFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, StockAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "stock")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildStockOrderByPlan(opts.OrderBy, `stock`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `stock.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM stock%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -814,8 +883,9 @@ func (r *StockRepository) findRows(ctx context.Context, method, query string, ar
 		}
 
 		shelfMap, err := r.batchShelfByIDs(ctx, shelfIDs, &ShelfFindOptions{
-			Fields: childFields,
-			Limit:  len(shelfIDs),
+			Fields:         childFields,
+			Limit:          len(shelfIDs),
+			IncludeDeleted: fields.ShelfIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch shelf: %w", err)
@@ -1437,7 +1507,7 @@ func (r *StockRepository) UpsertMany(ctx context.Context, inputs []*types.Stock,
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Stock]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (StockFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Stock], error) {

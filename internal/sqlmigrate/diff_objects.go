@@ -926,10 +926,10 @@ func readsColumn(v *View, table, column string) bool {
 	return false
 }
 
-// diffViews matches projection views by schema and name. A view whose
-// definition changes beyond what renames explain, or whose owner changes,
-// is dropped and created again; Postgres follows a renamed table or column
-// in a view on its own.
+// diffViews matches projection views (plain and materialized, #664) by schema
+// and name. A view whose definition changes beyond what renames explain, or
+// whose owner or materialization kind changes, is dropped and created again;
+// Postgres follows a renamed table or column in a view on its own.
 func (d *differ) diffViews(wrappedDrops, wrappedCreates map[string]bool) {
 	from := map[string]*View{}
 	for _, v := range d.from.Views {
@@ -942,13 +942,21 @@ func (d *differ) diffViews(wrappedDrops, wrappedCreates map[string]bool) {
 		}
 		fv := from[key]
 		if fv == nil || wrappedDrops[key] {
-			d.add(&change{op: opCreateView, phase: Expand, subject: viewSubject(tv), view: tv})
+			createOp := opCreateView
+			if tv.Materialized {
+				createOp = opCreateMaterializedView
+			}
+			d.add(&change{op: createOp, phase: Expand, subject: viewSubject(tv), view: tv})
 			continue
 		}
 		if fv.Owner == tv.Owner && d.sameView(fv, tv) {
 			continue
 		}
-		c := d.add(&change{op: opReplaceView, phase: Expand, subject: viewSubject(tv), view: tv, oldView: fv})
+		replaceOp := opReplaceView
+		if tv.Materialized {
+			replaceOp = opReplaceMaterializedView
+		}
+		c := d.add(&change{op: replaceOp, phase: Expand, subject: viewSubject(tv), view: tv, oldView: fv})
 		viewHazard(c, fv, tv)
 	}
 	to := map[string]bool{}
@@ -960,7 +968,11 @@ func (d *differ) diffViews(wrappedDrops, wrappedCreates map[string]bool) {
 		if to[key] || wrappedDrops[key] {
 			continue
 		}
-		c := d.add(&change{op: opDropView, phase: Contract, subject: viewSubject(fv), oldView: fv})
+		dropOp := opDropView
+		if fv.Materialized {
+			dropOp = opDropMaterializedView
+		}
+		c := d.add(&change{op: dropOp, phase: Contract, subject: viewSubject(fv), oldView: fv})
 		viewHazard(c, fv, nil)
 	}
 }
@@ -968,6 +980,9 @@ func (d *differ) diffViews(wrappedDrops, wrappedCreates map[string]bool) {
 // sameView reports whether a view of the previous model, with the renames
 // applied, is the view of the new model.
 func (d *differ) sameView(fv, tv *View) bool {
+	if fv.Materialized != tv.Materialized {
+		return false
+	}
 	if len(fv.Definition) != len(tv.Definition) || len(fv.Definition) == 0 {
 		return false
 	}

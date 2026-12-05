@@ -507,7 +507,9 @@ const (
 	OrderOrderByPlacedAt OrderOrderByField = "placed_at"
 )
 
-// OrderOrderBy specifies ordering for Order queries
+// OrderOrderBy specifies ordering for Order queries.
+// Set Field to order by a column of Order, or set a to-one relation
+// field to order through that relation (#664).
 type OrderOrderBy struct {
 	Field OrderOrderByField
 	Desc  bool
@@ -658,10 +660,14 @@ type OrderLineFields struct {
 	Order bool
 	// OrderNested selects fields for the related Order
 	OrderNested OrderFields
+	// OrderIncludeDeleted includes soft-deleted Order rows when hydrating order (#664)
+	OrderIncludeDeleted bool
 	// Product selects the product_id foreign key field
 	Product bool
 	// ProductNested selects fields for the related Product
 	ProductNested ProductFields
+	// ProductIncludeDeleted includes soft-deleted Product rows when hydrating product (#664)
+	ProductIncludeDeleted bool
 }
 
 // ToStringSlice converts OrderLineFields to []string for internal use.
@@ -736,10 +742,14 @@ const (
 	OrderLineOrderByNote     OrderLineOrderByField = "note"
 )
 
-// OrderLineOrderBy specifies ordering for OrderLine queries
+// OrderLineOrderBy specifies ordering for OrderLine queries.
+// Set Field to order by a column of OrderLine, or set a to-one relation
+// field to order through that relation (#664).
 type OrderLineOrderBy struct {
-	Field OrderLineOrderByField
-	Desc  bool
+	Field   OrderLineOrderByField
+	Desc    bool
+	Order   *OrderOrderBy
+	Product *ProductOrderBy
 }
 
 // OrderLineGetOptions contains options for OrderLine GetOne operations
@@ -938,7 +948,9 @@ const (
 	ProductOrderByName ProductOrderByField = "name"
 )
 
-// ProductOrderBy specifies ordering for Product queries
+// ProductOrderBy specifies ordering for Product queries.
+// Set Field to order by a column of Product, or set a to-one relation
+// field to order through that relation (#664).
 type ProductOrderBy struct {
 	Field ProductOrderByField
 	Desc  bool

@@ -894,3 +894,67 @@ func TestSchemaWithoutProjectionsWritesNoProjectionFiles(t *testing.T) {
 		t.Fatalf("a schema without projections wrote %v", entries)
 	}
 }
+
+func TestMaterializedProjectionDDL(t *testing.T) {
+	schema := loadProjectionFixture(t)
+	td := schema.Types["AppPreference"]
+	td.Projection.Materialized = true
+	td.Projection.Predicates = []*ir.ProjectionPredicate{
+		{Column: "base.scope", NotNull: true},
+	}
+	td.Projection.Collapse = nil
+	td.Fields = append([]*ir.FieldDef{{
+		Name:     "id",
+		TypeRef:  ir.TypeRef{Name: "Identity.UUID"},
+		Required: true,
+	}}, td.Fields...)
+
+	output, err := Generate(schema, Options{SchemaName: "fixture-projection"})
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	dir := t.TempDir()
+	migrations := filepath.Join(dir, "migrations")
+	if err := WriteDDL(output, dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteProjections(schema, output, dir, migrations); err != nil {
+		t.Fatal(err)
+	}
+	createSQL, err := os.ReadFile(filepath.Join(dir, "create.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropSQL, err := os.ReadFile(filepath.Join(dir, "drop.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	upSQL, err := os.ReadFile(filepath.Join(migrations, output.Projections[0].UpFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	downSQL, err := os.ReadFile(filepath.Join(migrations, output.Projections[0].DownFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, sql := range map[string]string{"create.sql": string(createSQL), "up.sql": string(upSQL)} {
+		if strings.Contains(sql, "security_barrier") {
+			t.Errorf("%s must not emit security_barrier on a materialized view:\n%s", name, sql)
+		}
+		for _, want := range []string{
+			"CREATE MATERIALIZED VIEW app.preferences AS",
+			"CREATE UNIQUE INDEX uq_preferences_id ON app.preferences (id);",
+			"COMMENT ON MATERIALIZED VIEW app.preferences IS",
+		} {
+			if !strings.Contains(sql, want) {
+				t.Errorf("%s missing %q:\n%s", name, want, sql)
+			}
+		}
+	}
+	for name, sql := range map[string]string{"drop.sql": string(dropSQL), "up.sql": string(upSQL), "down.sql": string(downSQL)} {
+		if !strings.Contains(sql, "DROP MATERIALIZED VIEW IF EXISTS app.preferences;") {
+			t.Errorf("%s missing DROP MATERIALIZED VIEW:\n%s", name, sql)
+		}
+	}
+}

@@ -539,7 +539,9 @@ const (
 	ProjectOrderByVersion         ProjectOrderByField = "_version"
 )
 
-// ProjectOrderBy specifies ordering for Project queries
+// ProjectOrderBy specifies ordering for Project queries.
+// Set Field to order by a column of Project, or set a to-one relation
+// field to order through that relation (#664).
 type ProjectOrderBy struct {
 	Field ProjectOrderByField
 	Desc  bool
@@ -695,6 +697,8 @@ type TaskFields struct {
 	Project bool
 	// ProjectNested selects fields for the related Project
 	ProjectNested ProjectFields
+	// ProjectIncludeDeleted includes soft-deleted Project rows when hydrating project (#664)
+	ProjectIncludeDeleted bool
 }
 
 // ToStringSlice converts TaskFields to []string for internal use.
@@ -780,10 +784,13 @@ const (
 	TaskOrderByVersion         TaskOrderByField = "_version"
 )
 
-// TaskOrderBy specifies ordering for Task queries
+// TaskOrderBy specifies ordering for Task queries.
+// Set Field to order by a column of Task, or set a to-one relation
+// field to order through that relation (#664).
 type TaskOrderBy struct {
-	Field TaskOrderByField
-	Desc  bool
+	Field   TaskOrderByField
+	Desc    bool
+	Project *ProjectOrderBy
 }
 
 // TaskGetOptions contains options for Task GetOne operations

@@ -468,6 +468,12 @@ type BatchFields struct {
 	Version         bool
 	// StepsNested selects fields for related Step records
 	StepsNested *StepFields
+	// StepsIncludeDeleted includes soft-deleted Step rows when hydrating steps (#664)
+	StepsIncludeDeleted bool
+	// StepsOrderBy orders the hydrated Step rows per parent (#664)
+	StepsOrderBy []StepOrderBy
+	// StepsLimit caps the hydrated Step rows per parent when > 0 (#664)
+	StepsLimit int
 }
 
 // ToStringSlice converts BatchFields to []string for internal use.
@@ -543,7 +549,9 @@ const (
 	BatchOrderByVersion         BatchOrderByField = "_version"
 )
 
-// BatchOrderBy specifies ordering for Batch queries
+// BatchOrderBy specifies ordering for Batch queries.
+// Set Field to order by a column of Batch, or set a to-one relation
+// field to order through that relation (#664).
 type BatchOrderBy struct {
 	Field BatchOrderByField
 	Desc  bool
@@ -699,6 +707,8 @@ type StepFields struct {
 	Batch bool
 	// BatchNested selects fields for the related Batch
 	BatchNested BatchFields
+	// BatchIncludeDeleted includes soft-deleted Batch rows when hydrating batch (#664)
+	BatchIncludeDeleted bool
 }
 
 // ToStringSlice converts StepFields to []string for internal use.
@@ -784,10 +794,13 @@ const (
 	StepOrderByVersion         StepOrderByField = "_version"
 )
 
-// StepOrderBy specifies ordering for Step queries
+// StepOrderBy specifies ordering for Step queries.
+// Set Field to order by a column of Step, or set a to-one relation
+// field to order through that relation (#664).
 type StepOrderBy struct {
 	Field StepOrderByField
 	Desc  bool
+	Batch *BatchOrderBy
 }
 
 // StepGetOptions contains options for Step GetOne operations

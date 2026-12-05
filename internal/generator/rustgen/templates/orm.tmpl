@@ -580,7 +580,6 @@ pub mod postgres {
         ) -> Result<RowPage<{{.Type}}Row>, orm::Error> {
             self.0.find_page(filter, options).await
         }
-
         /// Reads the live target rows of a one-to-many or `@manyToMany`
         /// relation for each key in `keys` (D107).
         pub async fn read_many<Target: serde::de::DeserializeOwned>(
@@ -600,6 +599,15 @@ pub mod postgres {
         ) -> Result<Vec<Target>, orm::Error> {
             self.0.read_many_of(relation, key).await
         }
+{{- if .Materialized}}
+
+        /// Recomputes the materialized view `{{.Relation}}` (#664). Pass
+        /// `concurrently = true` to run `REFRESH MATERIALIZED VIEW CONCURRENTLY`
+        /// (cannot run inside a transaction block).
+        pub async fn refresh(&self, concurrently: bool) -> Result<(), orm::Error> {
+            self.0.untyped().refresh(concurrently).await
+        }
+{{- end}}
     }
 {{- else if .AuditChain}}
     /// Append-only hash-chained audit repository of `{{.Type}}` on Postgres (#925).

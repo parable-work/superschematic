@@ -21,7 +21,8 @@ var (
 	viewBareItem = regexp.MustCompile(`^  ([^\s.]+)\.([^\s.,]+)(,?)$`)
 )
 
-// renameInView applies the renames to a CREATE VIEW statement sqlgen wrote.
+// renameInView applies the renames to a CREATE [MATERIALIZED] VIEW statement
+// sqlgen wrote.
 func renameInView(statement string, r *renames) string {
 	aliases := map[string]string{} // alias -> previous table
 	for _, pattern := range []*regexp.Regexp{viewFromPattern, viewJoinPattern} {

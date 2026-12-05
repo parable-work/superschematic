@@ -538,7 +538,9 @@ const (
 	ProblemOrderByVersion         ProblemOrderByField = "_version"
 )
 
-// ProblemOrderBy specifies ordering for Problem queries
+// ProblemOrderBy specifies ordering for Problem queries.
+// Set Field to order by a column of Problem, or set a to-one relation
+// field to order through that relation (#664).
 type ProblemOrderBy struct {
 	Field ProblemOrderByField
 	Desc  bool

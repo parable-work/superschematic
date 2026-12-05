@@ -134,6 +134,7 @@ func Service(schema *ir.Schema, outputs *registry.Outputs, dependencies map[stri
 			}
 		}
 		svc.DerivedTables = codegen.DerivedTables(schema)
+		svc.DerivedModels = codegen.DerivedModels(schema)
 	case ir.SchemaKindSite:
 		// Its calls are the APIs its code calls from the browser; where its
 		// code is, the stack's build reads with SiteOf (D55).

@@ -32,3 +32,24 @@ func DerivedTables(schema *ir.Schema) []string {
 	}
 	return names
 }
+
+// DerivedModels returns the model labels of the Derived config of each
+// table of a DB schema that implements Derived, by table, each sorted: what
+// an environment maps to a provider's models for a deriver of the table
+// (#651). A table whose config reads as no config has none.
+func DerivedModels(schema *ir.Schema) map[string][]string {
+	out := map[string][]string{}
+	for _, td := range DerivedTableTypes(schema) {
+		config, err := td.DerivedConfig()
+		if err != nil {
+			continue
+		}
+		if labels := config.Models(); len(labels) > 0 {
+			out[td.Name] = labels
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}

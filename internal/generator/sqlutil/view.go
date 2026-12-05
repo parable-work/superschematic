@@ -53,7 +53,7 @@ func ViewsOf(schema *ir.Schema, dependencies map[string]*ir.Schema) ([]TableMode
 		if key == "" {
 			continue
 		}
-		view := TableModel{Type: td.Name, Name: def.Name, Quoted: ViewName(def)}
+		view := TableModel{Type: td.Name, Name: def.Name, Quoted: ViewName(def), Materialized: def.Materialized}
 		source := schema.Types[def.Source]
 		for _, f := range td.Fields {
 			ref := f.TypeRef

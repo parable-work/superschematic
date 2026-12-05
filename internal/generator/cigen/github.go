@@ -123,8 +123,13 @@ func renderGitHub(req registry.CIRequest) ([]registry.CIFile, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []registry.CIFile{{Path: req.Stack.Name + ".yml", Data: data}}, nil
+	return []registry.CIFile{{Path: GitHubWorkflow(req.Stack.Name), Data: data}}, nil
 }
+
+// GitHubWorkflow is the file name of stack's workflow in its install
+// directory. A gcp bootstrap admits a pull request's run as the planner
+// only from this workflow (D69, #646).
+func GitHubWorkflow(stack string) string { return stack + ".yml" }
 
 type github struct {
 	req    registry.CIRequest
