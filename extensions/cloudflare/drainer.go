@@ -172,8 +172,10 @@ func drainerPlatform() registry.PlatformSpec {
 // More than one instance binds WORKER_INSTANCES and the worker's own wake
 // relay, through which each firing starts its other claim loops (#670).
 // It refuses, as unrealizable: more than MaxDrainerInstances; an instance
-// range, maxInstances over instances, which no target scales yet (D53,
-// amended; #688); and a window and grace past the CPU time a firing may
+// range, maxInstances over instances, which only gcp's worker pools scale
+// (D53, amended; #688): a drainer's instances are claim loops each firing
+// starts, which exit once the queue is empty, so its instances are already
+// the most it runs; and a window and grace past the CPU time a firing may
 // take, which Cloudflare would cut short. The CPU time is at most 300 s, so
 // they never reach MaxScheduledRunSeconds.
 func lowerDrainer(ctx registry.PlatformContext) (registry.Lowered, error) {
@@ -191,7 +193,7 @@ func lowerDrainer(ctx registry.PlatformContext) (registry.Lowered, error) {
 		return registry.Lowered{}, registry.Unrealizable("worker %s runs %d instances in environment %s, and on Workers each firing of its Cron Trigger starts a claim loop per instance, %d at most (MaxDrainerInstances), each holding up to 4 connections to its database; raise its concurrency, %d, which each claim loop handles at a time, and set instances to %d or fewer", d.Name, run.Instances, env.Name, MaxDrainerInstances, run.Concurrency, MaxDrainerInstances)
 	}
 	if run.MaxInstances > run.Instances {
-		return registry.Lowered{}, registry.Unrealizable("worker %s may run up to %d instances (maxInstances) in environment %s, over its %d (instances), and no target scales a worker with its queue's depth yet (D53, amended); leave maxInstances out or set it to instances", d.Name, run.MaxInstances, env.Name, run.Instances)
+		return registry.Lowered{}, registry.Unrealizable("worker %s may run up to %d instances (maxInstances) in environment %s, over its %d (instances), and a drainer scales with no queue's depth: each firing starts its instances' claim loops, which exit once the queue is empty, so instances is already the most it runs (D53, amended); leave maxInstances out and set instances to the most it should run", d.Name, run.MaxInstances, env.Name, run.Instances)
 	}
 	grace := run.GraceSeconds
 	if grace <= 0 {

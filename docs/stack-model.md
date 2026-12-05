@@ -3396,9 +3396,13 @@ export abstract class FulfilOrders {}
   the platform's settings. `instances` is how many run, one unless set;
   `concurrency` replaces the decorator's; and `enabled: false` runs none,
   and its queue's messages wait. `maxInstances` is the most a target may
-  run as the queue's depth grows, `instances` then the fewest (D53,
-  amended); no target scales a worker yet, so gcp refuses a range, and
-  local runs one process whatever it says. A member of a parameterized environment
+  run as the queue's depth grows, `instances` then the fewest, zero
+  among them (D53, amended): gcp scales a worker pool within it (the
+  worker scaler, below), Cloudflare refuses it, since a drainer's
+  `instances` are already claim loops that exit on an empty queue, and
+  local runs one process whatever it says. Resolution gives a worker with
+  a range its queues' tables (`ir.ResolvedWorker.Tables`), whose messages
+  a scaler counts. A member of a parameterized environment
   runs one instance unless its settings say otherwise. Resolution records
   what runs on the deployable (`ir.ResolvedWorker`): its API and class,
   its queue and the database that holds it, the instances, the
@@ -3582,10 +3586,9 @@ export abstract class FulfilOrders {}
   of its own (section 7.2).
   It scales manually to the worker's instances, and to zero when the
   environment turns the worker off, which keeps the pool and its pinned
-  image. A worker pool has no autoscaling of its own: a range of
-  instances, `maxInstances` over `instances`, is refused, since the scaler
-  that would read the queue's depth and set the pool's count is designed
-  and not built (D53, amended). Its account connects as a server's does, and the migration job
+  image. A worker pool has no autoscaling of its own, so a range of
+  instances, `maxInstances` over `instances`, is moved by the worker
+  scaler (below). Its account connects as a server's does, and the migration job
   grants its IAM database user read and write privileges, since the
   deploy's migration plan lists every deployable with a sql edge to the
   DB service. A grace of ten seconds or more is refused, since Cloud Run
@@ -3621,6 +3624,75 @@ export abstract class FulfilOrders {}
   grant. `deployer`'s `roles/run.admin` and
   `roles/cloudscheduler.admin` manage all of it, as they manage a
   scheduled job's.
+- **The worker scaler (gcp; D53, amended; #688).** Cloud Run's worker
+  pools document a manual instance count alone, so a worker whose
+  settings give it a range is scaled by superschematic:
+  - *Where it runs.* A Cloud Scheduler job per scaled worker,
+    `<worker>.scale`, named as its pool with `-scale`, runs an execution
+    of the stack's migration job every minute, as the `migrator`, with
+    `superschematic-migrate scale --worker-pool
+    projects/<project>/locations/<region>/workerPools/<pool>` (an
+    override of the job's arguments, which `scaler.run`,
+    `roles/run.jobsExecutorWithOverrides` for the migrator on that job
+    alone, allows; one node every scaled worker of the environment
+    shares). The migration job already reaches every database as the
+    migrator, needs no new image, and works for a pool at zero
+    instances, which nothing inside the pool could wake.
+  - *What it reads.* The pool's annotation `superschematic.dev/scale`
+    holds its scale document, which the deploy writes: the range, the
+    worker's concurrency, the Cloud SQL instance and database by their
+    nodes' outputs, the migrator's IAM database user, and the queues'
+    tables. The scheduler's body is literal (Cloud Scheduler takes it
+    base64-encoded), so it names only the pool, and a range in a
+    parameterized environment, whose pool's name holds a parameter, is
+    refused as unrealizable.
+  - *What it decides.* Depth is the worker's queues' ready and due
+    messages plus their claimed ones; desired is ⌈depth ÷ concurrency⌉,
+    clamped to [`instances`, `maxInstances`]. It scales up at once, and
+    down one instance at a time, each step after desired has stayed below
+    the pool's count for five minutes (`migrate.ScaleDownAfter`), so a
+    burst does not flap the pool. A count outside the range, after a
+    deploy moved it, goes to its bound at once. Each run takes the pool's
+    row of `superschematic_scaler`, a table the runner keeps beside its
+    state tables in the queue's database, `FOR UPDATE`, so overlapping
+    runs decide one after the other, and records the depth, the desired
+    and set counts, when desired went below and when it last changed
+    the count. No server is given privileges on it, and drift ignores
+    it. It sets the count with `updateMask=scaling.manualInstanceCount`,
+    which makes no revision.
+  - *IAM: the migrator, narrowly.* The migrator holds the stack's
+    worker pool scaler role, a custom role bootstrap creates
+    (`<stack>_worker_pool_scaler`: `run.workerPools.get` and
+    `run.workerPools.update` and nothing else), on each scaled pool
+    alone (`<worker>.scaler`, a `WorkerPoolIamMember`). `update` is the
+    narrowest permission that sets a count. It would let its holder
+    change the pool's image or environment only with
+    `iam.serviceAccounts.actAs` on the worker's account too, which a
+    revision running as that account needs and the migrator does not
+    hold; and the migrator's credentials are held only by the migration
+    job's executions, the release's runner, and by whoever may act as
+    the migrator, the deployer, who may already redeploy the worker. A
+    scaler account of its own would hold the same grant, reached by the
+    same runner and the same deployer, and would need an IAM database
+    user and grants of its own on every database to read a depth: it
+    narrows nothing the migrator's grant does not, so the design takes
+    the migrator. A stack bootstrapped before the role existed is
+    bootstrapped again before its first range.
+  - *Deploys.* A scaled pool's node ignores its instance count once it
+    exists (`ir.Resource.IgnoreChanges`, Pulumi's `ignoreChanges:
+    [scaling.manualInstanceCount]`): a deploy creates it at `instances`
+    and leaves the scaler's count after. Removing the range removes the
+    ignore, so the next deploy writes `instances` again.
+  - *Cost.* Each run is a job execution of a few seconds of one CPU, a
+    minute apart: about 43,200 a month per scaled worker, a few dollars
+    beside the always-allocated instance a range lets the pool give
+    back, plus Cloud Scheduler's job. Only a worker with a range has a
+    scheduler, so a stack whose workers run a fixed count pays nothing,
+    and a parameterized environment's members, which would each pay it,
+    cannot set one.
+  - *Bounds.* `maxInstances` is the hard ceiling; a run is bounded at 50
+    seconds; a run that fails (the database or the API down) changes
+    nothing, and the next minute's tries again.
 - **Dead messages.** A dead message stays in the table, with its last
   error, for an operator: `superschematic stack queue dead|retry|drop
   <environment> <db>.<Queue>` (section 11.1) lists the dead messages,
@@ -6695,8 +6767,10 @@ nothing for a while, so a quiet queue keeps one claim loop for the window,
 not each. Claims that overlap are what a wake's run and a firing already
 make, and a claim takes a message once. The platform refuses more than 25
 instances (`MaxDrainerInstances`: each holds up to four connections through
-Hyperdrive), an instance range (`maxInstances` over `instances`, which no
-target scales yet), and a window and grace over the firing's CPU time;
+Hyperdrive), an instance range (`maxInstances` over `instances`: its
+claim loops already exit on an empty queue, so `instances` is the most it
+runs, and only gcp's worker pools scale with a queue's depth, #688), and a
+window and grace over the firing's CPU time;
 `instances: 0` leaves the Worker with no trigger. A Go or Rust worker is
 refused.
 

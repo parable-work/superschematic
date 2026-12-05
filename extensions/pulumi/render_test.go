@@ -78,6 +78,12 @@ func TestRenderGoldens(t *testing.T) {
 		// the URL map's rules for its path.
 		{name: "gcp-originshop-staging", env: func(t *testing.T) *ir.ResolvedEnvironment { return gcpGolden(t, "OriginShop", "Staging") },
 			versions: gcpVersions},
+		// FulfilOrders running from one to five instances (D53, amended):
+		// its pool's scale document as an annotation that interpolates the
+		// instance's and the database's names, its instance count in
+		// ignoreChanges, the migrator's grants and the scheduler job.
+		{name: "gcp-scaledshop-staging", env: func(t *testing.T) *ir.ResolvedEnvironment { return gcpGolden(t, "ScaledShop", "Staging") },
+			versions: gcpVersions},
 		// acme-shop's storefront on Workers, its bundle pinned as a deploy
 		// pins it, with the cloudflare provider pinned as the binary pins it
 		// (D64).

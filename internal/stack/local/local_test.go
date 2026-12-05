@@ -773,6 +773,26 @@ func TestADrainWorkerRunsAsAnyWorker(t *testing.T) {
 	}
 }
 
+// TestAScaledWorkerRunsOneProcess (D53, amended): `stack dev` runs one
+// process for a worker whose settings give it a range, one from zero
+// among them, as it runs any worker, and none for zero instances alone.
+func TestAScaledWorkerRunsOneProcess(t *testing.T) {
+	reg := assemble(t)
+	zero, three := 0, 3
+	s := shop()
+	set := &ir.DeployableSettings{Of: stacktest.WorkerOf(stacktest.ShopOrders, "FulfilOrders"), Instances: &zero, MaxInstances: &three}
+	s.Environments[0].Settings = append(s.Environments[0].Settings, set)
+	env := resolve(t, reg, s, stacktest.AcmeShop(), "Dev")
+	if !env.Deployable(stacktest.FulfilOrdersWorker).Worker.Scales() || env.Resources.Resource(stacktest.FulfilOrdersWorker+".process") == nil {
+		t.Errorf("a worker from zero to three instances runs no process")
+	}
+	set.MaxInstances = nil
+	env = resolve(t, reg, s, stacktest.AcmeShop(), "Dev")
+	if env.Resources.Resource(stacktest.FulfilOrdersWorker+".process") != nil {
+		t.Errorf("a worker at zero instances runs a process")
+	}
+}
+
 // TestDeriverProcess: a deriver (D74) is a process of its own, as a worker
 // is: the entrypoint module the build writes at server/<stack>/<deriver>,
 // in its API's TypeScript, no port, ready once it starts, its API's

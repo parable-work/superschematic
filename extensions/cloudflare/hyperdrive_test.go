@@ -332,7 +332,7 @@ func TestHyperdriveRefusals(t *testing.T) {
 				return services
 			},
 			code: stack.CodeUnrealizable,
-			want: "worker finances-api-sync-plaid-item may run up to 2 instances (maxInstances) in environment Staging, over its 1 (instances), and no target scales a worker with its queue's depth yet (D53, amended); leave maxInstances out or set it to instances",
+			want: "worker finances-api-sync-plaid-item may run up to 2 instances (maxInstances) in environment Staging, over its 1 (instances), and a drainer scales with no queue's depth: each firing starts its instances' claim loops, which exit once the queue is empty, so instances is already the most it runs (D53, amended); leave maxInstances out and set instances to the most it should run",
 		},
 		"a window past its CPU time": {
 			env: "Staging",

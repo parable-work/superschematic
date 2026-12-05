@@ -904,6 +904,25 @@
         "owners": [
           "bootstrap"
         ]
+      },
+      {
+        "id": "scaler-role",
+        "type": "gcp:projects/iAMCustomRole:IAMCustomRole",
+        "properties": {
+          "description": "Reads a worker pool of stack Shop and sets its instance count, as the migration job's scale command does",
+          "permissions": [
+            "run.workerPools.get",
+            "run.workerPools.update"
+          ],
+          "project": "acme-prod",
+          "roleId": "shop_worker_pool_scaler",
+          "stage": "GA",
+          "title": "Shop worker pool scaler"
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "bootstrap"
+        ]
       }
     ]
   },
@@ -952,7 +971,8 @@
         "planner.role.viewer",
         "planner.state",
         "planner.state-key",
-        "repository"
+        "repository",
+        "scaler-role"
       ]
     }
   ]

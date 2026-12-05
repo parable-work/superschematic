@@ -1,6 +1,7 @@
 package gcp_test
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -163,19 +164,104 @@ func TestWorkerRefusals(t *testing.T) {
 	}
 	wantJSON(t, "the worker pool's labels", pool["labels"], `{"superschematic-deployable":"shop-orders-reconcile-warehouse-stock"}`)
 
-	// A range of instances needs a scaler, which is not built (D53,
-	// amended); a maximum equal to the instances is a fixed count.
+	// A range of instances in a parameterized environment is refused: its
+	// scaler's scheduler names the pool literally, and each member would
+	// run one a minute (D53, amended).
 	s := shop()
 	five := 5
+	workerSettings(s, "Preview").MaxInstances = &five
+	if _, err := stack.Resolve(reg, stack.Input{Stack: s, Services: stacktest.AcmeShop(), Environment: "Preview"}); err == nil ||
+		!strings.Contains(err.Error(), "may run from 1 to 5 instances in environment Preview, which has a parameter") {
+		t.Errorf("a range in a parameterized environment: err = %v", err)
+	}
+}
+
+// TestWorkerScaler: a worker whose settings give it a range, maxInstances
+// over instances, is scaled by the migration job (D53, amended). Its pool
+// starts at instances, ignores its count once it exists, and holds its
+// scale document in an annotation; the migrator holds the stack's scaler
+// role on the pool alone and may run the migration job with overrides;
+// and a Cloud Scheduler job runs the job's scale command every minute as
+// the migrator. A maximum equal to the instances is a fixed count, with
+// none of it.
+func TestWorkerScaler(t *testing.T) {
+	reg := assemble(t)
+	s := shop()
+	two, six := 2, 6
+	set := workerSettings(s, "Staging")
+	set.Instances, set.MaxInstances = &two, &six
+	env := resolve(t, reg, s, stacktest.AcmeShop(), "Staging")
+	d := env.Deployable(fulfilOrders)
+	if !d.Worker.Scales() || strings.Join(d.Worker.Tables, ",") != "order_placed_queue" {
+		t.Errorf("the worker runs %+v", d.Worker)
+	}
+	if got := strings.Join(ownedBy(env, fulfilOrders), ", "); !strings.Contains(got, "scaler.run, ") || !strings.HasSuffix(got, fulfilOrders+".scale, "+fulfilOrders+".scaler, "+fulfilOrders+".worker-pool") {
+		t.Errorf("the worker lowers to %s", got)
+	}
+	pool := node(t, env, fulfilOrders+".worker-pool")
+	wantJSON(t, "the pool's scaling", pool.Properties["scaling"], `{"manualInstanceCount":2,"scalingMode":"MANUAL"}`)
+	if strings.Join(pool.IgnoreChanges, ",") != "scaling.manualInstanceCount" {
+		t.Errorf("the pool ignores %q", pool.IgnoreChanges)
+	}
+	wantJSON(t, "the pool's scale document", pool.Properties["annotations"],
+		`{"superschematic.dev/scale":{"$concat":["{\"version\":1,\"worker\":\"shop-orders-fulfil-orders\",\"instances\":2,\"maxInstances\":6,\"concurrency\":4,\"cloudSql\":{\"instance\":\"",`+
+			`{"$output":{"resource":"shop-db.instance","name":"connectionName"}},"\",\"user\":\"shop-migrator@acme-staging.iam\"},\"database\":\"",`+
+			`{"$output":{"resource":"shop-db.database.shop-db","name":"name"}},"\",\"tables\":[\"order_placed_queue\"]}"]}}`)
+	wantJSON(t, "the migrator's role on the pool", node(t, env, fulfilOrders+".scaler").Properties,
+		`{"location":"us-east1","member":"serviceAccount:shop-migrator@acme-staging.iam.gserviceaccount.com","name":{"$output":{"resource":"shop-orders-fulfil-orders.worker-pool","name":"name"}},`+
+			`"project":"acme-staging","role":"projects/acme-staging/roles/shop_worker_pool_scaler"}`)
+	wantJSON(t, "the migrator's run of its job", node(t, env, "scaler.run").Properties,
+		`{"location":"us-east1","member":"serviceAccount:shop-migrator@acme-staging.iam.gserviceaccount.com","name":"shop-migrate","project":"acme-staging","role":"roles/run.jobsExecutorWithOverrides"}`)
+	job := node(t, env, fulfilOrders+".scale")
+	if job.Type != gcp.TypeSchedulerJob || job.Phase != ir.PhaseRollout || strings.Join(job.DependsOn, ",") != "scaler.run,"+fulfilOrders+".scaler" {
+		t.Errorf("the scaler's job: %s %s %v", job.Type, job.Phase, job.DependsOn)
+	}
+	target := job.Properties["httpTarget"].(map[string]any)
+	body, err := base64.StdEncoding.DecodeString(target["body"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != `{"overrides":{"containerOverrides":[{"args":["scale","--worker-pool","projects/acme-staging/locations/us-east1/workerPools/shop-orders-fulfil-orders"],"name":"migrate"}]}}` {
+		t.Errorf("the scaler's call runs %s", body)
+	}
+	delete(target, "body")
+	wantJSON(t, "the scaler's job", job.Properties,
+		`{"description":"Scales worker shop-orders-fulfil-orders of Shop Staging from 2 to 6 instances with its queue's depth, every minute",`+
+			`"httpTarget":{"headers":{"Content-Type":"application/json"},"httpMethod":"POST","oauthToken":{"serviceAccountEmail":"shop-migrator@acme-staging.iam.gserviceaccount.com"},`+
+			`"uri":"https://run.googleapis.com/v2/projects/acme-staging/locations/us-east1/jobs/shop-migrate:run"},`+
+			`"name":"shop-orders-fulfil-orders-scale","project":"acme-staging","region":"us-east1","schedule":"* * * * *","timeZone":"Etc/UTC"}`)
+
+	// From zero: a pool that runs none while its queue is empty, which
+	// the scaler wakes.
+	zero := 0
+	set.Instances = &zero
+	env = resolve(t, reg, s, stacktest.AcmeShop(), "Staging")
+	wantJSON(t, "a pool from zero", node(t, env, fulfilOrders+".worker-pool").Properties["scaling"], `{"manualInstanceCount":0,"scalingMode":"MANUAL"}`)
+	node(t, env, fulfilOrders+".scale")
+
+	// A fixed count, and a worker turned off, have no scaler.
+	set.Instances, set.MaxInstances = &six, &six
+	env = resolve(t, reg, s, stacktest.AcmeShop(), "Staging")
+	if pool := node(t, env, fulfilOrders+".worker-pool"); len(pool.IgnoreChanges) > 0 || pool.Properties["annotations"] != nil || env.Resources.Resource(fulfilOrders+".scale") != nil || env.Resources.Resource("scaler.run") != nil {
+		t.Errorf("a fixed count has a scaler: %+v", pool)
+	}
+	off := false
+	set.Instances, set.MaxInstances, set.Enabled = &two, &six, &off
+	env = resolve(t, reg, s, stacktest.AcmeShop(), "Staging")
+	if env.Resources.Resource(fulfilOrders+".scale") != nil || env.Deployable(fulfilOrders).Worker.Scales() {
+		t.Error("a worker turned off has a scaler")
+	}
+}
+
+// TestScaledGolden resolves ScaledShop, the shop whose worker FulfilOrders
+// runs from one to five instances in Staging (D53, amended), and checks
+// the environment.json it writes.
+func TestScaledGolden(t *testing.T) {
+	s := shop()
+	s.Name = "ScaledShop"
+	five := 5
 	workerSettings(s, "Staging").MaxInstances = &five
-	if _, err := stack.Resolve(reg, stack.Input{Stack: s, Services: stacktest.AcmeShop(), Environment: "Staging"}); err == nil || !strings.Contains(err.Error(), "may run from 1 to 5 instances, and scaling a worker pool with its queue's depth is not built") {
-		t.Errorf("a range of instances: err = %v", err)
-	}
-	one := 1
-	workerSettings(s, "Staging").MaxInstances = &one
-	if _, err := stack.Resolve(reg, stack.Input{Stack: s, Services: stacktest.AcmeShop(), Environment: "Staging"}); err != nil {
-		t.Errorf("a maximum equal to the instances: %v", err)
-	}
+	checkGolden(t, assemble(t), s, stacktest.AcmeShop(), "Staging")
 }
 
 // TestDeriverPlatform checks the Cloud Run worker pool a deriver lowers to

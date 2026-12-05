@@ -1,11 +1,13 @@
 package gcp
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -20,7 +22,9 @@ import (
 // pool has no invoker and no IAM of its own.
 //
 // A worker pool scales manually: its instance count is the worker's
-// `instances` setting, one unless set. A worker the environment turns off
+// `instances` setting, one unless set, or, when its settings give it a
+// range, what the worker scaler sets within it (scalerNodes). A worker the
+// environment turns off
 // keeps its pool at zero instances, so its messages wait, its image stays
 // pinned in the graph, and a later deploy turns it on again. Each instance
 // handles as many messages at a time as the worker's concurrency, which
@@ -58,11 +62,10 @@ func lowerWorker(ctx registry.PlatformContext) (registry.Lowered, error) {
 	if run.TickSeconds > 0 {
 		return registry.Lowered{}, fmt.Errorf("worker %s sets tick, how often a worker in drain mode is run; it runs as a worker pool, whose instances keep running, so leave tick out or set its mode to %q (D145)", d.Name, ir.WorkerModeDrain)
 	}
-	if run.MaxInstances > run.Instances {
-		// A worker pool's instance count is manual, and Cloud Run scales
-		// none by itself; the scaler that would read the queue's depth
-		// and set it is designed, not built (D53, amended).
-		return registry.Lowered{}, fmt.Errorf("worker %s may run from %d to %d instances, and scaling a worker pool with its queue's depth is not built: a Cloud Run worker pool runs the instance count it is given; set instances alone (D53, amended)", d.Name, run.Instances, run.MaxInstances)
+	if run.Scales() {
+		if err := checkScaled(ctx); err != nil {
+			return registry.Lowered{}, err
+		}
 	}
 	if run.GraceSeconds >= workerShutdownSeconds {
 		return registry.Lowered{}, fmt.Errorf("worker %s lets its handlers finish for %ds when it stops, and Cloud Run stops a worker pool's instance %ds after SIGTERM; give its @worker a grace under %ds", d.Name, run.GraceSeconds, workerShutdownSeconds, workerShutdownSeconds)
@@ -76,7 +79,7 @@ func lowerWorker(ctx registry.PlatformContext) (registry.Lowered, error) {
 	container["envs"] = append(envs, map[string]any{"name": ir.WorkerConcurrencyVariable, "value": strconv.Itoa(run.Concurrency)})
 	template := w.template
 	template["containers"] = w.containers()
-	out.Resources = append(out.Resources, &ir.Resource{ID: d.Name + ".worker-pool", Type: TypeWorkerPool, Properties: w.labeled(map[string]any{
+	pool := &ir.Resource{ID: d.Name + ".worker-pool", Type: TypeWorkerPool, Properties: w.labeled(map[string]any{
 		"project":            v.project,
 		"location":           v.region,
 		"name":               d.ResourceName,
@@ -86,8 +89,192 @@ func lowerWorker(ctx registry.PlatformContext) (registry.Lowered, error) {
 			"manualInstanceCount": run.Instances,
 		},
 		"template": template,
-	})})
+	})}
+	out.Resources = append(out.Resources, pool)
+	if run.Scales() {
+		nodes, err := scalerNodes(ctx, v, pool)
+		if err != nil {
+			return registry.Lowered{}, err
+		}
+		out.Resources = append(out.Resources, nodes...)
+	}
 	return out, nil
+}
+
+// The worker scaler (D53, amended; docs/stack-model.md, section 8.8). A
+// worker pool runs the instance count it is given, and Cloud Run scales
+// none by itself, so a worker whose settings give it a range, maxInstances
+// over instances, is scaled by the stack's migration job, run every minute
+// with `superschematic-migrate scale` (runtime/migrate, "Scaling"). Its
+// nodes:
+//
+//   - the pool's annotation migrate.ScaleAnnotation holds its scale
+//     document: the range, the concurrency, and the database and queue
+//     tables its depth is read from, the instance and the database by
+//     their nodes' outputs, which the scaler reads from the pool; and the
+//     pool ignores its instance count once it exists (IgnoreChanges), so
+//     a deploy creates it at instances and leaves the scaler's count. A
+//     deploy that moves the range moves the document, and the scaler
+//     takes a count outside it to its bound within a minute;
+//   - `<worker>.scaler`, the migrator's role on this pool alone: the
+//     stack's worker pool scaler role, which bootstrap creates with
+//     run.workerPools.get and run.workerPools.update and nothing else
+//     (scalerRole). Update is the narrowest permission that sets a count;
+//     it does not let the migrator change the pool's image or
+//     environment, which makes a revision that runs as the worker's
+//     account and so needs iam.serviceAccounts.actAs on it, which the
+//     migrator does not hold;
+//   - `scaler.run`, the migrator's right to run the migration job with
+//     overrides (roles/run.jobsExecutorWithOverrides on that job alone),
+//     which the scheduler's call needs: one node, which every scaled
+//     worker of the environment shares. The job is not a node (D45); a
+//     deploy's migrations create it before the rollout, which a worker's
+//     nodes are in;
+//   - `<worker>.scale`, a Cloud Scheduler job, named as the pool is with
+//     -scale, that runs the migration job every minute as the migrator,
+//     with the scale command naming the pool. Its body is literal, which
+//     Cloud Scheduler takes base64-encoded, so the pool's name must be
+//     too: a range in a parameterized environment is refused
+//     (checkScaled).
+//
+// Each run of the scheduler is an execution of the migration job, a few
+// seconds of one CPU, a running cost of every scaled worker: one
+// execution a minute, about 43,200 a month. Only a worker with a range
+// has one, so a stack whose workers run a fixed count pays nothing.
+
+// scaleSchedule is how often a scaled worker's scaler runs: every minute,
+// the most often Cloud Scheduler runs a job.
+const scaleSchedule = "* * * * *"
+
+// scaleAnnotation is the worker pool's annotation that holds its scale
+// document, migrate.ScaleAnnotation in the runner, which this module does
+// not import (D27).
+const scaleAnnotation = "superschematic.dev/scale"
+
+// scaleVersion is the version of the scale document,
+// migrate.ScaleVersion.
+const scaleVersion = 1
+
+// checkScaled refuses a range a worker pool's scaler cannot run: in a
+// parameterized environment, whose pool's name holds a parameter that the
+// scheduler's literal body cannot, and where each member would add a job
+// execution a minute.
+func checkScaled(ctx registry.PlatformContext) error {
+	d, run := ctx.Deployable, ctx.Deployable.Worker
+	if _, ok := d.ResourceName.(string); !ok || len(ctx.Environment.Parameters) > 0 {
+		return registry.Unrealizable("worker %s may run from %d to %d instances in environment %s, which has a parameter; its scaler would be a job execution a minute per member, so a parameterized environment's worker runs a fixed count: set instances alone (D53, amended)", d.Name, run.Instances, run.MaxInstances, ctx.Environment.Name)
+	}
+	return nil
+}
+
+// scalerRoleID is the id of the stack's worker pool scaler role, which
+// bootstrap creates in the project: the stack's account part, in snake
+// case, with _worker_pool_scaler.
+func scalerRoleID(stack string) string {
+	return strings.ReplaceAll(accountStack(stack), "-", "_") + "_worker_pool_scaler"
+}
+
+// scalerRole is the stack's worker pool scaler role's name.
+func scalerRole(v values, stack string) string {
+	return "projects/" + v.project + "/roles/" + scalerRoleID(stack)
+}
+
+// scalerPermissions are the scaler role's permissions: read a worker pool
+// and set its instance count.
+var scalerPermissions = []string{"run.workerPools.get", "run.workerPools.update"}
+
+// scalerNodes annotates pool with its scale document, ignores its count,
+// and returns the scaler's grants and its scheduler job.
+func scalerNodes(ctx registry.PlatformContext, v values, pool *ir.Resource) ([]*ir.Resource, error) {
+	d, env, run := ctx.Deployable, ctx.Environment, ctx.Deployable.Worker
+	instance, database, ok := scaleDatabase(d, run.Database)
+	if !ok {
+		return nil, fmt.Errorf("worker %s may run from %d to %d instances, and it reaches database %s through no Cloud SQL connection its scaler could read the queue's depth on", d.Name, run.Instances, run.MaxInstances, run.Database)
+	}
+	if len(run.Tables) == 0 {
+		return nil, fmt.Errorf("worker %s may run from %d to %d instances, and its run names no queue table", d.Name, run.Instances, run.MaxInstances)
+	}
+	tables, _ := json.Marshal(run.Tables)
+	worker, _ := json.Marshal(d.Name)
+	user, _ := json.Marshal(migratorUser(env.Stack, v.project))
+	pool.Properties["annotations"] = map[string]any{scaleAnnotation: join(
+		fmt.Sprintf(`{"version":%d,"worker":%s,"instances":%d,"maxInstances":%d,"concurrency":%d,"cloudSql":{"instance":"`,
+			scaleVersion, worker, run.Instances, run.MaxInstances, run.Concurrency),
+		instance, `","user":`+string(user)+`},"database":"`, database, `","tables":`+string(tables)+`}`,
+	)}
+	pool.IgnoreChanges = []string{"scaling.manualInstanceCount"}
+
+	name := d.ResourceName.(string)
+	poolName := "projects/" + v.project + "/locations/" + v.region + "/workerPools/" + name
+	migrator := accountMember(v, env.Stack, "migrator")
+	scaler := d.Name + ".scaler"
+	body, _ := json.Marshal(map[string]any{"overrides": map[string]any{"containerOverrides": []any{map[string]any{
+		"name": migrateContainer,
+		"args": []string{"scale", "--worker-pool", poolName},
+	}}}})
+	return []*ir.Resource{
+		{
+			ID:   scaler,
+			Type: TypeWorkerPoolIAMMember,
+			Properties: map[string]any{
+				"project":  v.project,
+				"location": v.region,
+				"name":     ir.Output{Resource: pool.ID, Name: "name"},
+				"role":     scalerRole(v, env.Stack),
+				"member":   migrator,
+			},
+		},
+		{
+			ID:   "scaler.run",
+			Type: TypeJobIAMMember,
+			Properties: map[string]any{
+				"project":  v.project,
+				"location": v.region,
+				"name":     migrationJobName(env.Stack),
+				"role":     "roles/run.jobsExecutorWithOverrides",
+				"member":   migrator,
+			},
+		},
+		{
+			ID:        d.Name + ".scale",
+			Type:      TypeSchedulerJob,
+			DependsOn: []string{scaler, "scaler.run"},
+			Properties: map[string]any{
+				"project":     v.project,
+				"region":      v.region,
+				"name":        name + "-scale",
+				"description": fmt.Sprintf("Scales worker %s of %s %s from %d to %d instances with its queue's depth, every minute", d.Name, env.Stack, env.Name, run.Instances, run.MaxInstances),
+				"schedule":    scaleSchedule,
+				"timeZone":    "Etc/UTC",
+				"httpTarget": map[string]any{
+					"httpMethod": "POST",
+					"uri":        "https://run.googleapis.com/v2/projects/" + v.project + "/locations/" + v.region + "/jobs/" + migrationJobName(env.Stack) + ":run",
+					"headers":    map[string]any{"Content-Type": "application/json"},
+					"body":       base64.StdEncoding.EncodeToString(body),
+					"oauthToken": map[string]any{"serviceAccountEmail": accountEmail(v, env.Stack, "migrator")},
+				},
+			},
+		},
+	}, nil
+}
+
+// scaleDatabase returns the Cloud SQL instance's connection name and the
+// database's name of a worker's sql edge to service, as its binding
+// derives them (connectSQL).
+func scaleDatabase(d ir.ResolvedDeployable, service string) (instance, database any, ok bool) {
+	for _, b := range d.Bindings {
+		if b.Source != ir.BindingDerived {
+			continue
+		}
+		m, _ := b.Value.(map[string]any)
+		c, _ := m["cloudSql"].(map[string]any)
+		db, isOutput := c["database"].(ir.Output)
+		if c == nil || !isOutput || !strings.HasSuffix(db.Resource, ".database."+service) {
+			continue
+		}
+		return c["instance"], db, true
+	}
+	return nil, nil, false
 }
 
 // The drain worker (D145). A worker whose settings give it mode drain is a
