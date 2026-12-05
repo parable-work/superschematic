@@ -34,6 +34,56 @@ var providersGoCases = []string{
 	"the file processor's pass makes an uploaded file's text and preview through the slot PREVIEWS names, and ends a file it fails on failed",
 }
 
+// TestAGoAPIRequiresAModuleProviderAtItsVersion (D184): the go.mod of a
+// Go API whose config lists a provider by its Go module path requires the
+// module at the version the go command resolved, which the module proxy
+// serves, and replaces it with no directory; a provider listed by its
+// directory is still replaced with it.
+func TestAGoAPIRequiresAModuleProviderAtItsVersion(t *testing.T) {
+	outputRoot := t.TempDir()
+	loadDependency := func(name string) (*ir.Schema, error) {
+		return loader.LoadService(filepath.Join(tsFixtures, name))
+	}
+	schema, cfg, err := loader.LoadServiceWithConfig(filepath.Join(tsFixtures, "fixture-providers-go-api"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed *ir.RuntimeProvider
+	for _, p := range schema.Providers {
+		if p.Name == "sms-relay-b" {
+			listed = p
+		}
+	}
+	if listed == nil {
+		t.Fatal("fixture-providers-go-api lists no sms-relay-b")
+	}
+	// As ReadListedProvider reads a provider listed by its module path
+	// from the module cache.
+	listed.Path, listed.ModuleVersion, listed.Package, listed.Crate = listed.Module, "v1.4.2", "", ""
+	if _, err := Run(schema, cfg, Options{
+		OutputRoot:     outputRoot,
+		Paths:          testpaths.Local(t),
+		Naming:         naming.Default(),
+		Clock:          codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)),
+		LoadDependency: loadDependency,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mod, err := os.ReadFile(filepath.Join(APIDir(outputRoot, "fixture-providers-go-api"), "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(mod)
+	if !strings.Contains(text, "\t"+listed.Module+" v1.4.2\n") || strings.Contains(text, "replace "+listed.Module+" ") {
+		t.Errorf("go.mod does not require %s at v1.4.2 with no replace:\n%s", listed.Module, text)
+	}
+	for _, p := range schema.Providers {
+		if p != listed && !strings.Contains(text, "replace "+p.Module+" => ") {
+			t.Errorf("go.mod does not replace %s, listed by its directory, with it:\n%s", p.Module, text)
+		}
+	}
+}
+
 // TestGoProvidersEndToEnd builds fixture-references-db and
 // fixture-providers-go-api as build-all does, then writes
 // testdata/providers_go.go into the generated API module and runs it,

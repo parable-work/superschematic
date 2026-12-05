@@ -71,9 +71,14 @@ func loadProviders(servicePath string, schema *ir.Schema, cfg *schemaconfig.Sche
 }
 
 // ReadListedProvider reads the provider entry names, one of the providers
-// the config of the service at servicePath lists: its directory, or the
+// the config of the service at servicePath lists: its directory, the
 // package of its npm name in the service's node_modules (#608), whose
-// package.json then declares the provider under that name.
+// package.json then declares the provider under that name, or the module
+// of its Go module path, as the go command resolves it from the module
+// cache (D184), whose go.mod then names that module. A provider listed by
+// its module path is a Go server's alone: a TypeScript or Rust server
+// links a package or crate by its directory, which the module cache is
+// not one of the project's, so its Package and Crate are left empty.
 func ReadListedProvider(servicePath, entry string) (*ir.RuntimeProvider, error) {
 	resolved, err := schemaconfig.ResolveProviderPackage(servicePath, entry)
 	if err != nil {
@@ -87,6 +92,17 @@ func ReadListedProvider(servicePath, entry string) (*ir.RuntimeProvider, error) 
 	p.Path = entry
 	if p.Dir, err = filepath.Abs(dir); err != nil {
 		return nil, err
+	}
+	if schemaconfig.IsProviderModulePath(entry) {
+		if p.Module != entry {
+			what := "no go.mod"
+			if p.Module != "" {
+				what = fmt.Sprintf("a go.mod that names module %s", p.Module)
+			}
+			return nil, fmt.Errorf("%s holds %s; a provider listed by its Go module path is that module (D184)", dir, what)
+		}
+		p.ModuleVersion = resolved.ModuleVersion
+		p.Package, p.Crate = "", ""
 	}
 	if schemaconfig.IsProviderPackageName(entry) {
 		if p.Package != entry {

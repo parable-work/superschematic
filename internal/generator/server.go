@@ -2033,8 +2033,14 @@ func (r run) goServerModules(o *apigen.APIOutput, job bool) []servergen.Module {
 	}
 	if o.Deps.Providers != nil {
 		// The API package imports each runtime provider's Go module, which
-		// the server replaces with its directory (D159, D184).
+		// the server replaces with its directory (D159, D184), or requires
+		// at its version from the module proxy when the API's config lists
+		// it by its module path.
 		for _, m := range o.Deps.Providers.Modules {
+			if m.Version != "" {
+				modules = append(modules, servergen.Module{Path: m.Module, Version: m.Version})
+				continue
+			}
 			modules = append(modules, servergen.Module{Path: m.Module, Dir: m.Dir})
 		}
 	}

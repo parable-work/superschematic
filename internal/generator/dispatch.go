@@ -1502,7 +1502,9 @@ func (r run) goDeps(output *apigen.APIOutput) (apigen.DepsInfo, []*ir.Schema, er
 		deps.RateLimitStore = ref.Name
 	}
 	// The runtime providers of the API's slots (D159, D184), whose Go
-	// modules go.mod replaces with their directories.
+	// modules go.mod replaces with their directories, but for one listed
+	// by its module path from the module cache, which it requires at its
+	// version.
 	providers, err := apigen.ProvidersOf(r.Schema, output.EnvConfig, deps.Access)
 	if err != nil {
 		return deps, nil, fmt.Errorf("generator: %w", err)
@@ -1511,6 +1513,9 @@ func (r run) goDeps(output *apigen.APIOutput) (apigen.DepsInfo, []*ir.Schema, er
 		apiDir := APIDir(r.Options.OutputRoot, r.Config.Name)
 		for i := range providers.Modules {
 			m := &providers.Modules[i]
+			if m.Version != "" {
+				continue
+			}
 			if m.Dir == "" {
 				return deps, nil, fmt.Errorf("generator: the Go server of %s links runtime provider %s, whose directory the loader did not read", r.Config.Name, m.Name)
 			}

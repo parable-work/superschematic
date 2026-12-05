@@ -420,7 +420,7 @@ func workspaceProviderDirs(services []buildplan.Service) []string {
 			continue
 		}
 		for _, entry := range svc.Config.Providers {
-			if strings.HasPrefix(entry, ".") || filepath.IsAbs(entry) {
+			if !schemaconfig.IsProviderPackageName(entry) {
 				continue
 			}
 			resolved, err := schemaconfig.ResolveProviderPackage(svc.Dir, entry)

@@ -28,7 +28,7 @@ func TestAProviderIsADirectoryOrAnNpmName(t *testing.T) {
 	}
 
 	for entry, want := range map[string]string{
-		"providers/relay":    `"providers/relay" is no npm name; a provider is its package's npm name (@scope/name or name, lower-case) or its directory, which starts with "./" or "../"`,
+		"providers/relay":    `"providers/relay" is no npm name; a provider is its package's npm name (@scope/name or name, lower-case), its Go module path (example.com/acme/name) or its directory, which starts with "./" or "../"`,
 		"@Example/Relay":     `"@Example/Relay" is no npm name`,
 		"/opt/relay":         `"/opt/relay" is an absolute path`,
 		"./a/../relay":       `"./a/../relay" is no clean path; write "./relay"`,

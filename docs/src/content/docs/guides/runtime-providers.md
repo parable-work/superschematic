@@ -26,7 +26,7 @@ depends on none of them.
 | --- | --- |
 | the five interfaces in the TypeScript HTTP runtime, `defineProvider`, and `providersFrom`, which reads the providers an environment configures | |
 | the same in the Rust HTTP runtime, and a provider crate whose `Cargo.toml` declares it ([In Rust](#in-rust)) | |
-| the same in the Go HTTP runtime's `providers` package, and a Go module in the provider's directory ([In Go](#in-go)) | |
+| the same in the Go HTTP runtime's `providers` package, and a Go module in the provider's directory or listed by its module path from the module cache ([In Go](#in-go)) | |
 | a provider package's manifest in its `package.json`, which the build checks against its interface's contract; a package listed by its directory or by its npm name, in build-all's dependency graph and its cache key | a TypeScript server that imports an npm-named provider by its name; it imports the directory the name resolved to |
 | `@providers` on an API's `@envVars` class, and the API config's `providers`; a generated TypeScript, Go and Rust server that links the packages and builds `Providers` in its `Deps` | |
 | the stack's checks: each slot names a provider the API lists, of its interface, with its settings bound; a feature that needs an interface (or a specific `channelKind`, such as `"email"` for `emailConfirmation`) no slot fills is refused, notifications among them ([events and notifications](/superschematic/guides/notifications/)), agents, which need a sandbox and a model ([agent runs](/superschematic/guides/agent-runs/)), search over attachments' text, and `@attachments` media processing (`stripExif`, `canonicalizeMp4`, `blurhash`, or `thumbnails`, #933), which need a file processor | a check for `credentials`: an agent's credentials are rows of its definition, which the build does not read |
@@ -124,7 +124,8 @@ one provider.
 ## Use providers in an API
 
 The API's config lists the packages it may use, each by its directory
-relative to the service's directory or by its npm name:
+relative to the service's directory or by its npm name (or, for a Go
+server, by its Go module path: [In Go](#in-go)):
 
 ```ts
 export default defineConfig({
@@ -137,7 +138,8 @@ export default defineConfig({
 ```
 
 An entry that starts with `.` or `/` is a directory, and it starts with
-`./` or `../`. Any other entry is a package's npm name, which resolves as
+`./` or `../`. An entry with a slash after a host name is a Go module
+path. Any other entry is a package's npm name, which resolves as
 Node.js resolves it: from the first `node_modules` in the service's
 directory or one above it that holds the package. The build refuses a
 package no `node_modules` holds, naming each place it looked, and one
@@ -476,6 +478,23 @@ the definitions of the modules the API lists, and the entrypoint puts
 them in `Deps.Providers`; `go.mod` requires each module and replaces it
 with its directory. A Go server is refused a listed provider whose
 directory holds no Go module.
+
+A Go provider can also be listed by its module path alone, with no
+directory: an entry with a slash after a host name, such as
+`example.com/acme/sms-relay`, which no npm name has. The build resolves
+it as the go command resolves it in the service's directory: the version
+the `go.mod` there or above it requires, from the module cache. Require
+it and download it first (`go get example.com/acme/sms-relay@v1.4.2`,
+`go mod download example.com/acme/sms-relay`): the build reaches no
+network, and refuses a module the go command does not resolve, or has not
+downloaded, naming the command that fixes it. The generated `go.mod`
+requires the module at that version, which the module proxy serves to the
+server's build and its image, with no replace. A `replace` onto a
+directory, or a module of a `go.work`, resolves to that directory, which
+`go.mod` replaces it with as for a listed directory. A provider listed by
+its module path is a Go server's alone: a TypeScript server does not
+import it and a Rust server is refused it, so list a provider that a
+TypeScript or Rust server links too by its directory or npm name.
 
 ```go
 sms, err := deps.Providers.Channel(ctx, "SMS")

@@ -16,7 +16,8 @@ import (
 // ProvidersOf reads the providers an environment's config names from its
 // EnvConfig, over the definitions of the provider modules the API's config
 // lists, and Deps.Providers, which the entrypoint fills with it. go.mod
-// requires and replaces each provider's module.
+// requires and replaces each provider's module, or requires one listed by
+// its module path at the version the go command resolved.
 
 // DepsProviders are the runtime providers Deps holds.
 type DepsProviders struct {
@@ -62,13 +63,16 @@ type DepsProviderField struct {
 // DepsProviderModule is one provider's Go module: its name, its module
 // path and the alias providers.go imports it as, the manifest the build
 // read, as JSON, which From holds its definition to, and its directory,
-// absolute, which go.mod replaces the module with.
+// absolute, which go.mod replaces the module with. A provider listed by
+// its module path from the module cache has a Version (D184), which go.mod
+// requires it at, from the module proxy, with no replace.
 type DepsProviderModule struct {
 	Name     string
 	Module   string
 	Alias    string
 	Manifest string
 	Dir      string
+	Version  string
 
 	// ReplacePath is Dir relative to the API module's directory, which the
 	// dispatch layer sets.
@@ -160,7 +164,7 @@ func ProvidersOf(schema *ir.Schema, env *envgen.ConfigOutput, principal bool) (*
 		if err != nil {
 			return nil, err
 		}
-		out.Modules = append(out.Modules, DepsProviderModule{Name: p.Name, Module: p.Module, Alias: alias, Manifest: string(data), Dir: p.Dir})
+		out.Modules = append(out.Modules, DepsProviderModule{Name: p.Name, Module: p.Module, Alias: alias, Manifest: string(data), Dir: p.Dir, Version: p.ModuleVersion})
 		out.CallerKeys = out.CallerKeys || p.CallsTheApp()
 	}
 	return out, nil

@@ -166,6 +166,16 @@ type RuntimeProvider struct {
 	// Go module, which a Go server cannot link.
 	Module string `json:"module,omitempty"`
 
+	// ModuleVersion is the version of Module the go command selected when
+	// the API's config lists the provider by its module path (D184): a Go
+	// server's go.mod requires Module at it, from the module proxy, and
+	// replaces it with no directory. Empty for a provider listed by its
+	// directory, and for a module path the go command found in a
+	// directory of the project's (a replace or a go.work), which go.mod
+	// replaces with Dir. It is the loader's alone, and no schema.json
+	// holds it.
+	ModuleVersion string `json:"-"`
+
 	// Operations are the operations the provider implements: every one its
 	// interface requires, and the optional ones it has. The manifest may
 	// leave out the required ones.
