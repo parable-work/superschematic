@@ -46,6 +46,8 @@ func applyRowFeatureOperations(args []any, set *ir.OperationSet) error {
 		return fmt.Errorf("@rowFeatureOperations contradicts @accessGrantsOperations on the same class: a class takes one of them")
 	case set.ErasureOperations != nil:
 		return fmt.Errorf("@rowFeatureOperations contradicts @erasureOperations on the same class: a class takes one of them")
+	case set.ModerationOperations != nil:
+		return fmt.Errorf("@rowFeatureOperations contradicts @moderationOperations on the same class: a class takes one of them")
 	}
 	if len(args) != 1 && len(args) != 2 {
 		return fmt.Errorf("@rowFeatureOperations takes the table whose references and files the set serves, imported from the API's database, and its options: @rowFeatureOperations(Issue, { bucket: \"issue-files\" })")

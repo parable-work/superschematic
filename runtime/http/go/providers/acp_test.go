@@ -200,9 +200,29 @@ func TestRunACPSessionCancelReapsProcessGroupAndEmitsSyntheticToolResult(t *test
 	if err != nil || pid <= 0 {
 		t.Fatalf("invalid grandchild pid %q", string(pidRaw))
 	}
-	time.Sleep(100 * time.Millisecond)
-	if ProcessAlive(pid) {
+	if !waitProcessGone(pid, 3*time.Second) {
 		KillProcessGroup(pid)
 		t.Fatalf("grandchild pid %d survived process-group cancel", pid)
+	}
+}
+
+// waitProcessGone reports whether pid is gone within timeout. The kill takes
+// effect asynchronously, and a zombie awaiting its reaper (state Z in /proc,
+// where there is one) runs nothing, so it counts as gone.
+func waitProcessGone(pid int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		if !ProcessAlive(pid) {
+			return true
+		}
+		if raw, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat"); err == nil {
+			if i := strings.LastIndexByte(string(raw), ')'); i >= 0 && i+2 < len(raw) && raw[i+2] == 'Z' {
+				return true
+			}
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(25 * time.Millisecond)
 	}
 }

@@ -238,6 +238,9 @@ type ORMTable struct {
 	// Access is what the table is to the runtime's per-record access
 	// (sqlutil.TableModel.Access, D156): grants, log, roles or teamMembers.
 	Access string
+	// Moderation is what the table is to the composable moderation runtime
+	// (#931): reports, restrictions, audit or escalations.
+	Moderation string
 	// Teams is the @teamMembers table's statement that reads the teams
 	// ids are members of, through every nesting (#735, sqlutil.TeamsSQL);
 	// empty for every other table.
@@ -691,6 +694,7 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 			TenantScoped: t.TenantScoped,
 			TenantColumn: t.TenantColumn,
 			AuditChain:   t.AuditChain,
+			Moderation:   t.Moderation,
 		}
 		if t.TenantScoped {
 			out.HasTenancy = true

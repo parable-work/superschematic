@@ -2,13 +2,14 @@
 //! listReactions and listPinned (`comments-contract.md`, "Operations",
 //! "Batch 5: listPinned"). None writes.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use superschematic_rules::{Cx, Hook, Refusal};
 
 use super::checks::{invalid, no_message, not_a_thread, object, present, whole};
 use super::follows;
 use super::messages::{edits_of, messages_of, reactions_of, Message, Talk};
 use super::{CommentsConfig, NAME};
+use crate::moderation;
 use crate::paging::{page, page_request, Page};
 
 pub(super) const LIST_MESSAGES: &str = "listMessages";
@@ -101,13 +102,16 @@ pub(super) fn list_messages(cx: C<'_, '_>, params: &Value) -> Hook<Value> {
         _ => (None, None),
     };
     let subject = &cx.caller().subject;
+    let tombstone = moderation::active_tombstone_for_non_moderator(cx.view())?;
     let mut members = vec![
         (
             "items",
             Value::Array(
                 items
                     .iter()
-                    .map(|message| talk.record(message, subject))
+                    .map(|message| {
+                        mask_message_if_removed(talk.record(message, subject), tombstone.as_deref())
+                    })
                     .collect(),
             ),
         ),
@@ -120,7 +124,10 @@ pub(super) fn list_messages(cx: C<'_, '_>, params: &Value) -> Hook<Value> {
         members.push(("readUpTo", Value::from(marker)));
     }
     if let Some(root) = root {
-        members.push(("root", talk.record(&root, subject)));
+        members.push((
+            "root",
+            mask_message_if_removed(talk.record(&root, subject), tombstone.as_deref()),
+        ));
     }
     Ok(object(members))
 }
@@ -132,7 +139,28 @@ pub(super) fn get_message(cx: C<'_, '_>, params: &Value) -> Hook<Value> {
         &talk.messages,
         params.get("message").and_then(whole).unwrap_or_default(),
     )?;
-    Ok(talk.record(&message, &cx.caller().subject))
+    let tombstone = moderation::active_tombstone_for_non_moderator(cx.view())?;
+    Ok(mask_message_if_removed(
+        talk.record(&message, &cx.caller().subject),
+        tombstone.as_deref(),
+    ))
+}
+
+fn mask_message_if_removed(mut record: Value, tombstone_reason: Option<&str>) -> Value {
+    let Some(reason) = tombstone_reason else {
+        return record;
+    };
+    if let Value::Object(ref mut map) = record {
+        map.insert("body".into(), Value::Null);
+        map.insert(
+            "tombstone".into(),
+            json!({
+                "removed": true,
+                "reason": reason,
+            }),
+        );
+    }
+    record
 }
 
 pub(super) fn list_edits(cx: C<'_, '_>, params: &Value) -> Hook<Value> {

@@ -134,6 +134,12 @@
 // was never held in triage is 404 not_found, and a settle or dismiss of one
 // no longer held 409.
 {{- end }}
+{{- if .HasModeration }}
+//
+// The operations of its @moderationOperations set (#931) run through
+// options.moderation (createModeration) with no implementation method:
+// report submission, aggregated moderator queue, and atomic enforcement.
+{{- end }}
 {{- if .Identity }}
 //
 // The API's authDb, {{ .Identity.AuthDB }}, has a User table (D50): the identity
@@ -183,6 +189,12 @@ import type { IdempotencyTable } from '{{ .RuntimePackage }}';
 {{- end }}
 {{- if .MCP }}
 import { {{ if .Identity }}MCP_PATH, {{ end }}createRouterMcpBridge, mountMcp, type McpOptions, type McpServedTool, type McpToolSet, type RouterMcpBridgeContext } from '{{ .RuntimePackage }}/mcp';
+{{- end }}
+{{- if .HasModeration }}
+//
+// The operations of its @moderationOperations set (#931) run through
+// options.moderation (createModeration) with no implementation method:
+// report submission, aggregated moderator queue, and atomic enforcement.
 {{- end }}
 {{- if .Identity }}
 import {
@@ -444,6 +456,20 @@ export const erasureOperations = {
 {{- end }}
 } as const satisfies Partial<Record<OperationName, ErasureOperationDescriptor>>;
 {{- end }}
+{{- if .HasModeration }}
+
+/**
+ * What each @moderationOperations route runs (#931): the reportable target
+ * table and the operation (report, queue, or act).
+ */
+export const moderationOperations = {
+{{- range .Endpoints }}
+{{- if .Moderation }}
+  {{ .Key }}: {{ .Moderation.Literal }},
+{{- end }}
+{{- end }}
+} as const satisfies Partial<Record<OperationName, ModerationOperation>>;
+{{- end }}
 
 {{- if .HasBehaviorPermissions }}
 
@@ -545,6 +571,13 @@ export interface RouterOptions<E extends Env = Env> extends RouterRuntimeOptions
    * The staged cross-store erasure executor (#926) serving @erasureOperations routes.
    */
   erasure: ErasureExecutor;
+{{- end }}
+{{- if .HasModeration }}
+  /**
+   * The moderation service (#931) that handles @moderationOperations routes
+   * (report, queue, act), built with createModeration over the database ORM.
+   */
+  moderation: ModerationService;
 {{- end }}
 {{- if .HasGraphs }}
   /**
@@ -724,7 +757,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   // around non-identity routes.
   const identityRuntime = options.wrapAuthenticate ? { ...runtime, authenticate: identityAuthenticator(runtime.identity) } : runtime;
 {{- end }}
-{{- else if or .RouterNeedsORM .HasPrincipalRateLimit .HasTriage -}}
+{{- else if or .RouterNeedsORM .HasPrincipalRateLimit .HasTriage .HasModeration -}}
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
 {{- if and .HasBehaviorPermissions (not .SubscriptionsSSEEnabled) }}
 {{- $runtime = "runtime" }}
@@ -757,6 +790,11 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
 {{- if .HasTriage }}
   if (!options.inbound) {
     throw new Error({{ tsString (printf "RouterOptions.inbound is required: it runs the triage operations of %s (#746), Deps.inbound" .SchemaName) }});
+  }
+{{- end }}
+{{- if .HasModeration }}
+  if (!options.moderation) {
+    throw new Error({{ tsString (printf "RouterOptions.moderation is required: it runs the moderation operations of %s (#931)" .SchemaName) }});
   }
 {{- end }}
 {{- range .GraphSets }}
@@ -825,6 +863,12 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   // The OpenAPI document at GET /api/openapi.json and its page at GET
   // /api/docs, as the Go and Rust servers serve them (D81).
   mountOpenAPI(router, openAPIJSON, {{ tsString .SchemaName }}, options);
+{{- if .HasModeration }}
+//
+// The operations of its @moderationOperations set (#931) run through
+// options.moderation (createModeration) with no implementation method:
+// report submission, aggregated moderator queue, and atomic enforcement.
+{{- end }}
 {{- if .Identity }}
   // The trusted origins' CORS, on this API's routes alone, registered
   // before each route's handler.
@@ -977,6 +1021,19 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       );
       return res.data;
     },
+    {{ $runtime }},
+    {
+      bodyLimitBytes: bodyLimits.{{ .Key }},
+      rateLimitPerMinute: rateLimits.{{ .Key }},
+      timeoutSeconds: timeouts.{{ .Key }},
+    }
+  );
+{{- else if .Moderation }}
+  // {{ .Moderation.Operation }} for {{ .Moderation.Target }} (#931): runs through options.moderation.
+  mountOperation(
+    router,
+    operationSpecs.{{ .Key }},
+    (ctx, request) => moderationOperation(options.moderation, moderationOperations.{{ .Key }}, ctx, request),
     {{ $runtime }},
     {
       bodyLimitBytes: bodyLimits.{{ .Key }},

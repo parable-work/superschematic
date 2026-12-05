@@ -310,15 +310,22 @@ func (e *emitter) emitDocument() {
 }
 
 // emitApp renders an app as the class the reader reads it from (D78):
-// `@app({ extensions: ["<extension>", ...] })` on an abstract class with no
-// members, or `@app()` when it names no extension.
+// `@app({ extensions: ["<extension>", ...], readiness: "<path>" })` on an
+// abstract class with no members, or `@app()` when it sets neither.
 func (e *emitter) emitApp(app *ir.App) {
 	if app == nil {
 		return
 	}
-	args := ""
+	var options []string
 	if len(app.Extensions) > 0 {
-		args = objectLiteral([]string{"extensions: " + stringListLiteral(app.Extensions)})
+		options = append(options, "extensions: "+stringListLiteral(app.Extensions))
+	}
+	if app.Readiness != "" {
+		options = append(options, "readiness: "+quote(app.Readiness))
+	}
+	args := ""
+	if len(options) > 0 {
+		args = objectLiteral(options)
 	}
 	e.body.WriteString("\n")
 	e.comment("", app.Comment)

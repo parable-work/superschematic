@@ -15,13 +15,13 @@ import (
 )
 
 // coreBehaviorNames are the behaviors New registers, sorted.
-var coreBehaviorNames = []string{"Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Comments", "Constants", "Dependencies", "Derived", "Holds", "Lease", "Numbering",
+var coreBehaviorNames = []string{"Aliased", "Approvals", "Assignment", "Blueprint", "Budget", "Calendar", "Comments", "Constants", "Dependencies", "Derived", "Holds", "Lease", "Moderation", "Numbering",
 	"Payments", "Pool", "Presence", "Provenance", "Reactions", "Reconcile", "Recurrence", "Retries", "Revisions", "Rollups", "Schedules", "Seats", "StateRules", "Stock", "Timers", "Workflow"}
 
 // rulesOnlyBehaviorNames are the core behaviors the behaviors' core alone
 // implements (RulesPackage, D104), which only a table composes; the rest
 // name EnginePackage, since a General schema's @behavior composes them.
-var rulesOnlyBehaviorNames = []string{"Aliased", "Pool", "Reconcile", "Recurrence", "Schedules", "Seats"}
+var rulesOnlyBehaviorNames = []string{"Aliased", "Moderation", "Pool", "Reconcile", "Recurrence", "Schedules", "Seats"}
 
 // A registry with no extension declares the core's behaviors under bare
 // names, each with the package its registration names, and holds each
@@ -90,7 +90,7 @@ func TestCoreBehaviors(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"Budget.meters", "Calendar.timeZone", "Calendar.hours", "Calendar.closures", "Comments.messages", "Comments.lastMessageAt", "Comments.threads", "Comments.composing", "Comments.unread", "Dependencies.blocked", "Derived.stale", "Lease.active", "Rollups.values"}; !slices.Equal(volatile, want) {
+	if want := []string{"Budget.meters", "Calendar.timeZone", "Calendar.hours", "Calendar.closures", "Comments.messages", "Comments.lastMessageAt", "Comments.threads", "Comments.composing", "Comments.unread", "Dependencies.blocked", "Derived.stale", "Lease.active", "Moderation.tombstone", "Rollups.values"}; !slices.Equal(volatile, want) {
 		t.Errorf("volatile fields = %v, want %v", volatile, want)
 	}
 	if names := fieldNames(workflow.Fields); !slices.Equal(names, []string{"status", "enteredAt"}) {
