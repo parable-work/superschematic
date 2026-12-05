@@ -794,6 +794,7 @@ type Field struct {
 	// entity. Empty for every other field.
 	VariantByFunc    string
 	VariantByBody    string
+	VariantByDBName  string
 	IsNullableEnum   bool // optional enum: typegen emits *Enum
 	IsNullableScalar bool // optional scalar typegen emits as *Scalar (an integer-like one only without a default, or DistinctNull)
 	IsNullableBool   bool // optional boolean, number or string typegen emits as a pointer (codegen.GoOptionalShapes): *bool for a boolean without a default

@@ -266,6 +266,7 @@ func projectionRepositories(schema *ir.Schema, dependencies map[string]*ir.Schem
 					continue
 				}
 				ref := "entity." + codegen.ToPascalCase(by.Name)
+				field.VariantByDBName = by.DBName
 				if by.IsNullableEnum || by.IsNullableBool || by.IsNullableScalar {
 					field.VariantByBody = "if " + ref + " == nil {\n\t\treturn \"\"\n\t}\n\treturn string(*" + ref + ")"
 				} else {
