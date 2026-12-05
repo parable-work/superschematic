@@ -4,7 +4,13 @@ package orm
 
 import (
 	"context"
+{{- if .HasTypedEncryptedFields }}
+	"encoding/json"
+{{- end }}
 	"fmt"
+{{- if .NeedsEncryptedReflect }}
+	"reflect"
+{{- end }}
 
 	"github.com/jackc/pgx/v5"
 	types "{{ .TypesModule }}"
@@ -73,6 +79,29 @@ type EncryptedWriteError struct {
 func (e *EncryptedWriteError) Error() string {
 	return fmt.Sprintf("%s cannot set %s.%s, an Encrypted<T> field whose envelope is bound to its row's key; set it with UpdateOne", e.Write, e.Table, e.Field)
 }
+{{- if .HasBlindIndexFields }}
+
+// dbFieldKeys returns the field keyring configured on txDB or db.
+func dbFieldKeys(db, txDB *Database) *fieldcrypt.Keyring {
+	if txDB != nil {
+		return txDB.fieldKeys
+	}
+	if db != nil {
+		return db.fieldKeys
+	}
+	return nil
+}
+{{- end }}
+{{- if .HasTypedEncryptedFields }}
+
+// encryptedValuesEqual compares two typed Encrypted<T> values by their
+// canonical JSON encoding, supporting slices, maps, and structs.
+func encryptedValuesEqual(a, b any) bool {
+	ca, errA := fieldcrypt.CanonicalJSON(a)
+	cb, errB := fieldcrypt.CanonicalJSON(b)
+	return errA == nil && errB == nil && ca == cb
+}
+{{- end }}
 {{- range .Repositories }}
 {{- if .EncryptedFields }}
 {{- $repo := . }}
@@ -125,6 +154,173 @@ func {{ $lower }}Cell(field, row string) fieldcrypt.Cell {
 	return fieldcrypt.Cell{Table: {{ printf "%q" .TypeName }}, Field: field, Row: row}
 }
 {{- if not .Released }}
+{{- if .UseSealedValues }}
+
+// {{ $lower }}SealedValues holds the sealed ciphertext envelopes and optional
+// blind-index tokens computed for one {{ .TypeName }} write.
+type {{ $lower }}SealedValues struct {
+	{{- range .EncryptedFields }}
+	{{ toGoName .Name }}Set  bool
+	{{ toGoName .Name }}     string
+	{{- if .HasBlindIndex }}
+	{{ toGoName .Name }}Bidx string
+	{{- end }}
+	{{- end }}
+}
+
+// sealFieldValue seals one encrypted field value under row.
+func (r *{{ .Name }}) sealFieldValue(row, field, typeTag string, value any) (string, error) {
+	keys := r.keyring()
+	cell := {{ $lower }}Cell(field, row)
+	if typeTag == "" {
+		s, _ := value.(string)
+		return keys.Seal(cell, s)
+	}
+	canon, err := fieldcrypt.CanonicalJSON(value)
+	if err != nil {
+		return "", err
+	}
+	return keys.SealValue(cell, typeTag, canon)
+}
+{{- if .HasBlindIndexFields }}
+
+// blindIndexFieldValue computes the active blind-index token for one field value.
+func (r *{{ .Name }}) blindIndexFieldValue(field, typeTag string, value any) (string, error) {
+	keys := r.keyring()
+	if typeTag == "" {
+		s, _ := value.(string)
+		return keys.BlindIndex({{ printf "%q" .TypeName }}, field, s)
+	}
+	canon, err := fieldcrypt.CanonicalJSON(value)
+	if err != nil {
+		return "", err
+	}
+	return keys.BlindIndexValue({{ printf "%q" .TypeName }}, field, typeTag, canon)
+}
+{{- end }}
+
+// sealValues returns a copy of input with its key, generated when it is unset{{ if not .GeneratesKey }}
+// (a create must set it){{ end }}, and each encrypted field's sealed envelope
+// and optional blind-index token.
+func (r *{{ .Name }}) sealValues(input *types.{{ .TypeName }}) (*types.{{ .TypeName }}, {{ $lower }}SealedValues, error) {
+	var vals {{ $lower }}SealedValues
+	if input == nil {
+		return nil, vals, nil
+	}
+	sealed := *input
+	{{- if .GeneratesKey }}
+	if _, ok := {{ $lower }}KeyText(sealed.{{ toGoName .PrimaryKeyField }}); !ok {
+		key := {{ $.UUIDGoType }}(fieldcrypt.NewRowKey())
+		sealed.{{ toGoName .PrimaryKeyField }} = {{ if .PrimaryKeyIsPointer }}&key{{ else }}key{{ end }}
+	}
+	{{- end }}
+	row, hasKey := {{ $lower }}KeyText(sealed.{{ toGoName .PrimaryKeyField }})
+	keys := r.keyring()
+	{{- range .EncryptedFields }}
+	{{- if .DerefValue }}
+	if sealed.{{ toGoName .Name }} != nil {
+	{{- else if .IsRequired }}
+	{
+	{{- else if .OptionalNilCheck }}
+	if sealed.{{ toGoName .Name }} != nil {
+	{{- else if .IsTypedEncrypted }}
+	if !reflect.ValueOf(sealed.{{ toGoName .Name }}).IsZero() {
+	{{- else }}
+	if sealed.{{ toGoName .Name }} != "" {
+	{{- end }}
+		if !hasKey {
+			return nil, vals, fmt.Errorf("{{ $repo.TypeName }}.{{ .Name }}: its envelope is bound to the row's {{ $repo.PrimaryKeyField }}, which the write leaves unset")
+		}
+		{{- if .IsTypedEncrypted }}
+		canon, err := fieldcrypt.CanonicalJSON({{ if .DerefValue }}*{{ end }}sealed.{{ toGoName .Name }})
+		if err != nil {
+			return nil, vals, err
+		}
+		envelope, err := keys.SealValue({{ $lower }}Cell({{ printf "%q" .Name }}, row), {{ printf "%q" .EncryptedTypeTag }}, canon)
+		if err != nil {
+			return nil, vals, err
+		}
+		vals.{{ toGoName .Name }}Set = true
+		vals.{{ toGoName .Name }} = envelope
+		{{- if .HasBlindIndex }}
+		bidx, err := keys.BlindIndexValue({{ printf "%q" $repo.TypeName }}, {{ printf "%q" .Name }}, {{ printf "%q" .EncryptedTypeTag }}, canon)
+		if err != nil {
+			return nil, vals, err
+		}
+		vals.{{ toGoName .Name }}Bidx = bidx
+		{{- end }}
+		{{- else }}
+		envelope, err := keys.Seal({{ $lower }}Cell({{ printf "%q" .Name }}, row), {{ if .DerefValue }}*{{ end }}sealed.{{ toGoName .Name }})
+		if err != nil {
+			return nil, vals, err
+		}
+		vals.{{ toGoName .Name }}Set = true
+		vals.{{ toGoName .Name }} = envelope
+		{{- if .HasBlindIndex }}
+		bidx, err := keys.BlindIndex({{ printf "%q" $repo.TypeName }}, {{ printf "%q" .Name }}, {{ if .DerefValue }}*{{ end }}sealed.{{ toGoName .Name }})
+		if err != nil {
+			return nil, vals, err
+		}
+		vals.{{ toGoName .Name }}Bidx = bidx
+		{{- end }}
+		{{- end }}
+	}
+	{{- end }}
+	return &sealed, vals, nil
+}
+
+// sealUpdateValues returns the sealed envelopes and blind-index tokens for each
+// encrypted field update sets, bound to the row whose key is id.
+func (r *{{ .Name }}) sealUpdateValues(id any, update *{{ .TypeName }}Update) ({{ $lower }}SealedValues, error) {
+	var vals {{ $lower }}SealedValues
+	if update == nil || {{ $lower }}SetsEncrypted(update) == "" {
+		return vals, nil
+	}
+	row, ok := {{ $lower }}KeyText(id)
+	if !ok {
+		return vals, fmt.Errorf("{{ .TypeName }}: an update of an encrypted field names no row's {{ .PrimaryKeyField }}")
+	}
+	keys := r.keyring()
+	{{- range .EncryptedFields }}
+	if update.{{ toGoName .Name }} != nil {
+		{{- if .IsTypedEncrypted }}
+		canon, err := fieldcrypt.CanonicalJSON(*update.{{ toGoName .Name }})
+		if err != nil {
+			return vals, err
+		}
+		envelope, err := keys.SealValue({{ $lower }}Cell({{ printf "%q" .Name }}, row), {{ printf "%q" .EncryptedTypeTag }}, canon)
+		if err != nil {
+			return vals, err
+		}
+		vals.{{ toGoName .Name }}Set = true
+		vals.{{ toGoName .Name }} = envelope
+		{{- if .HasBlindIndex }}
+		bidx, err := keys.BlindIndexValue({{ printf "%q" $repo.TypeName }}, {{ printf "%q" .Name }}, {{ printf "%q" .EncryptedTypeTag }}, canon)
+		if err != nil {
+			return vals, err
+		}
+		vals.{{ toGoName .Name }}Bidx = bidx
+		{{- end }}
+		{{- else }}
+		envelope, err := keys.Seal({{ $lower }}Cell({{ printf "%q" .Name }}, row), *update.{{ toGoName .Name }})
+		if err != nil {
+			return vals, err
+		}
+		vals.{{ toGoName .Name }}Set = true
+		vals.{{ toGoName .Name }} = envelope
+		{{- if .HasBlindIndex }}
+		bidx, err := keys.BlindIndex({{ printf "%q" $repo.TypeName }}, {{ printf "%q" .Name }}, *update.{{ toGoName .Name }})
+		if err != nil {
+			return vals, err
+		}
+		vals.{{ toGoName .Name }}Bidx = bidx
+		{{- end }}
+		{{- end }}
+	}
+	{{- end }}
+	return vals, nil
+}
+{{- else }}
 
 // seal returns a copy of input with its key, generated when it is unset{{ if not .GeneratesKey }}
 // (a create must set it){{ end }}, and each encrypted field sealed under it.
@@ -185,6 +381,7 @@ func (r *{{ .Name }}) sealUpdate(id any, update *{{ .TypeName }}Update) (*{{ .Ty
 	{{- end }}
 	return &sealed, nil
 }
+{{- end }}
 
 // {{ $lower }}SetsEncrypted is the first encrypted field update sets to a
 // value, or "".
@@ -203,13 +400,35 @@ func {{ $lower }}SetsEncrypted(update *{{ .TypeName }}Update) string {
 
 // open decrypts each encrypted field of row in place, under its key. A
 // field the read did not select is empty, and stays so.
-func (r *{{ .Name }}) open(row *types.{{ .TypeName }}) error {
+func (r *{{ .Name }}) open(row *types.{{ .TypeName }}{{ if .HasTypedEncryptedFields }}{{ range .EncryptedFields }}{{ if .IsTypedEncrypted }}, enc{{ toGoName .Name }} *string{{ end }}{{ end }}{{ end }}) error {
 	if row == nil {
 		return nil
 	}
 	key, hasKey := {{ $lower }}KeyText(row.{{ toGoName .PrimaryKeyField }})
 	keys := r.keyring()
 	{{- range .EncryptedFields }}
+	{{- if .IsTypedEncrypted }}
+	if enc{{ toGoName .Name }} != nil {
+		if !hasKey {
+			return fmt.Errorf("{{ $repo.TypeName }}.{{ .Name }}: its envelope is bound to the row's {{ $repo.PrimaryKeyField }}, which the read did not select")
+		}
+		payload, err := keys.OpenValue({{ $lower }}Cell({{ printf "%q" .Name }}, key), {{ printf "%q" .EncryptedTypeTag }}, *enc{{ toGoName .Name }})
+		if err != nil {
+			return err
+		}
+		{{- if .DerefValue }}
+		var decoded {{ .ValueGoType }}
+		if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
+			return fmt.Errorf("{{ $repo.TypeName }}.{{ .Name }}: decode decrypted payload: %w", err)
+		}
+		row.{{ toGoName .Name }} = &decoded
+		{{- else }}
+		if err := json.Unmarshal([]byte(payload), &row.{{ toGoName .Name }}); err != nil {
+			return fmt.Errorf("{{ $repo.TypeName }}.{{ .Name }}: decode decrypted payload: %w", err)
+		}
+		{{- end }}
+	}
+	{{- else }}
 	{{- if .DerefValue }}
 	if row.{{ toGoName .Name }} != nil {
 	{{- else }}
@@ -224,6 +443,7 @@ func (r *{{ .Name }}) open(row *types.{{ .TypeName }}) error {
 		}
 		row.{{ toGoName .Name }} = {{ if .DerefValue }}&{{ end }}plain
 	}
+	{{- end }}
 	{{- end }}
 	return nil
 }
@@ -257,6 +477,9 @@ func (r *{{ .Name }}) Reencrypt(ctx context.Context, batch int) (int, error) {
 	type stale struct {
 		key  {{ if .PrimaryKeyIsUUID }}{{ $.UUIDGoType }}{{ else }}{{ .PrimaryKeyType }}{{ end }}
 		held [{{ len .EncryptedFields }}]*string
+		{{- if .HasBlindIndexFields }}
+		bidx [{{ len .BlindIndexFields }}]*string
+		{{- end }}
 	}
 	resealed := 0
 	for {
@@ -275,7 +498,7 @@ func (r *{{ .Name }}) Reencrypt(ctx context.Context, batch int) (int, error) {
 			defer rows.Close()
 			for rows.Next() {
 				var s stale
-				if err := rows.Scan(&s.key{{ range $i, $f := .EncryptedFields }}, &s.held[{{ $i }}]{{ end }}); err != nil {
+				if err := rows.Scan(&s.key{{ range $i, $f := .EncryptedFields }}, &s.held[{{ $i }}]{{ end }}{{ if .HasBlindIndexFields }}{{ range $j, $f := .BlindIndexFields }}, &s.bidx[{{ $j }}]{{ end }}{{ end }}); err != nil {
 					return fmt.Errorf("failed to scan a stale row: %w", err)
 				}
 				found = append(found, s)
@@ -289,6 +512,85 @@ func (r *{{ .Name }}) Reencrypt(ctx context.Context, batch int) (int, error) {
 		}
 		for _, s := range found {
 			row, _ := {{ $lower }}KeyText(s.key)
+			{{- if .UseSealedValues }}
+			args := make([]any, 0, {{ len .EncryptedFields }}*2+{{ len .BlindIndexFields }}+1)
+			{{- if .HasBlindIndexFields }}
+			bidxArgs := make([]any, 0, {{ len .BlindIndexFields }})
+			bidxPos := 0
+			hasBidx := [...]bool{ {{- range $i, $f := .EncryptedFields }}{{ if $i }}, {{ end }}{{ $f.HasBlindIndex }}{{ end -}} }
+			{{- end }}
+			for i, field := range [...]string{ {{- range $i, $f := .EncryptedFields }}{{ if $i }}, {{ end }}{{ printf "%q" $f.Name }}{{ end -}} } {
+				held := s.held[i]
+				if held == nil {
+					args = append(args, nil)
+					{{- if .HasBlindIndexFields }}
+					if hasBidx[i] {
+						bidxArgs = append(bidxArgs, nil)
+						bidxPos++
+					}
+					{{- end }}
+					continue
+				}
+				needEnc := !keys.Current(*held)
+				{{- if .HasBlindIndexFields }}
+				var heldBidx *string
+				needBidx := false
+				if hasBidx[i] {
+					heldBidx = s.bidx[bidxPos]
+					bidxPos++
+					needBidx = heldBidx == nil || !keys.IsCurrentBlindIndex(*heldBidx)
+				}
+				if !needEnc && !needBidx {
+					args = append(args, held)
+					if hasBidx[i] {
+						bidxArgs = append(bidxArgs, heldBidx)
+					}
+					continue
+				}
+				{{- else }}
+				if !needEnc {
+					args = append(args, held)
+					continue
+				}
+				{{- end }}
+				cell := {{ $lower }}Cell(field, row)
+				payload, typeTag, err := keys.OpenAny(cell, *held)
+				if err != nil {
+					return resealed, err
+				}
+				if needEnc {
+					var envelope string
+					if typeTag != "" {
+						envelope, err = keys.SealValue(cell, typeTag, payload)
+					} else {
+						envelope, err = keys.Seal(cell, payload)
+					}
+					if err != nil {
+						return resealed, err
+					}
+					args = append(args, envelope)
+				} else {
+					args = append(args, held)
+				}
+				{{- if .HasBlindIndexFields }}
+				if hasBidx[i] {
+					var token string
+					if typeTag != "" {
+						token, err = keys.BlindIndexValue({{ printf "%q" .TypeName }}, field, typeTag, payload)
+					} else {
+						token, err = keys.BlindIndex({{ printf "%q" .TypeName }}, field, payload)
+					}
+					if err != nil {
+						return resealed, err
+					}
+					bidxArgs = append(bidxArgs, token)
+				}
+				{{- end }}
+			}
+			{{- if .HasBlindIndexFields }}
+			args = append(args, bidxArgs...)
+			{{- end }}
+			{{- else }}
 			args := make([]any, 0, {{ len .EncryptedFields }}*2+1)
 			for i, field := range [...]string{ {{- range $i, $f := .EncryptedFields }}{{ if $i }}, {{ end }}{{ printf "%q" $f.Name }}{{ end -}} } {
 				held := s.held[i]
@@ -307,6 +609,7 @@ func (r *{{ .Name }}) Reencrypt(ctx context.Context, batch int) (int, error) {
 				}
 				args = append(args, envelope)
 			}
+			{{- end }}
 			args = append(args, s.key{{ if .PrimaryKeyIsUUID }}.ToUUID(){{ end }})
 			for i := range s.held {
 				args = append(args, s.held[i])

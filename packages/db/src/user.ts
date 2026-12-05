@@ -1,13 +1,26 @@
 /**
+ * Optional SQL table and column name overrides for an identity table added by
+ * the User or UserRole traits (`Session`, `UserCredential`, `UserRoleGrant`)
+ * (#661). Keys in `columns` are schema field names (e.g. `tokenHash`, `user`).
+ */
+export interface IdentityTableNaming {
+  readonly table?: string;
+  readonly columns?: Readonly<Record<string, string>>;
+}
+
+/**
  * The User trait's configuration. `login` names the field a user signs in
  * with: a @unique field typed by a case-insensitive scalar, such as
  * Contact.Email or Identity.Slug. `name` names the field a user's display
  * name comes from, a string or a scalar whose values are strings; the login
- * when absent.
+ * when absent. `session` and `credential` override the SQL table and column
+ * names of the added `Session` and `UserCredential` tables (#661).
  */
 export interface UserConfig {
   readonly login: string;
   readonly name?: string;
+  readonly session?: IdentityTableNaming;
+  readonly credential?: IdentityTableNaming;
 }
 
 /**
@@ -34,9 +47,10 @@ export interface UserRoleReviewConfig {
   readonly permission: string;
 }
 
-/** The UserRole trait's optional configuration (#625). */
+/** The UserRole trait's optional configuration (#625, #661). */
 export interface UserRoleConfig {
   readonly review?: UserRoleReviewConfig;
+  readonly grant?: IdentityTableNaming;
 }
 
 /**

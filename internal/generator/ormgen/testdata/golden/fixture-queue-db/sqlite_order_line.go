@@ -414,7 +414,7 @@ func (r *OrderLineSQLiteRepository) hydrate(ctx context.Context, rows []*types.O
 			related := map[types.IdentityUUID]*types.Order{}
 			if ctx, allowed := enterRelationHydration(ctx, "OrderLine", "order", "Order", childDefault); allowed && readsTarget {
 				target := &OrderSQLiteRepository{db: r.db, tx: r.tx}
-				found, err := target.findRelated(ctx, &OrderFilter{Id: &UUIDFilter{In: ids}}, &OrderFindOptions{Fields: child, Limit: len(ids)})
+				found, err := target.findRelated(ctx, &OrderFilter{Id: &UUIDFilter{In: ids}}, &OrderFindOptions{Fields: child, Limit: len(ids), IncludeDeleted: fields.OrderIncludeDeleted})
 				if err != nil {
 					return fmt.Errorf("failed to fetch order: %w", err)
 				}
@@ -457,7 +457,7 @@ func (r *OrderLineSQLiteRepository) hydrate(ctx context.Context, rows []*types.O
 			related := map[types.IdentityUUID]*types.Product{}
 			if ctx, allowed := enterRelationHydration(ctx, "OrderLine", "product", "Product", childDefault); allowed && readsTarget {
 				target := &ProductSQLiteRepository{db: r.db, tx: r.tx}
-				found, err := target.findRelated(ctx, &ProductFilter{Id: &UUIDFilter{In: ids}}, &ProductFindOptions{Fields: child, Limit: len(ids)})
+				found, err := target.findRelated(ctx, &ProductFilter{Id: &UUIDFilter{In: ids}}, &ProductFindOptions{Fields: child, Limit: len(ids), IncludeDeleted: fields.ProductIncludeDeleted})
 				if err != nil {
 					return fmt.Errorf("failed to fetch product: %w", err)
 				}
@@ -557,14 +557,9 @@ func (r *OrderLineSQLiteRepository) where(filter *OrderLineFilter, args *[]any, 
 	return orderLineSQLite.where(filter.sqliteConditions(args), includeDeleted)
 }
 
-// orderBy is the ORDER BY of orderBy.
-func (r *OrderLineSQLiteRepository) orderBy(orderBy []OrderLineOrderBy) string {
-	fields := make([]string, len(orderBy))
-	desc := make([]bool, len(orderBy))
-	for i, order := range orderBy {
-		fields[i], desc[i] = string(order.Field), order.Desc
-	}
-	return orderLineSQLite.orderBy(fields, desc, OrderLineQuotedFields)
+// orderByPlan returns the optional LEFT JOINs and ORDER BY clause for orderBy (#664).
+func (r *OrderLineSQLiteRepository) orderByPlan(orderBy []OrderLineOrderBy) (string, string) {
+	return buildOrderLineOrderByPlan(orderBy, orderLineSQLite.quoted)
 }
 
 // FindOne retrieves the first OrderLine matching the filter
@@ -574,7 +569,8 @@ func (r *OrderLineSQLiteRepository) FindOne(ctx context.Context, filter *OrderLi
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
-	record, err := orderLineSQLite.findOne(ctx, r.q(), where, r.orderBy(opts.OrderBy), args)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	record, err := orderLineSQLite.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
 		return nil, err
 	}
@@ -593,7 +589,8 @@ func (r *OrderLineSQLiteRepository) FindMany(ctx context.Context, filter *OrderL
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
-	records, total, err := orderLineSQLite.findMany(ctx, r.q(), where, r.orderBy(opts.OrderBy), args, opts.Limit, opts.Offset, opts.SkipCount)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	records, total, err := orderLineSQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}

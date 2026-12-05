@@ -196,10 +196,11 @@ type ORMTable struct {
 	// (ir.TypeDef.ReleasedOf), which the graph's release owns. Its repository
 	// has the reads and no write, and orm.rs writes no Create and no Update of
 	// it.
-	ReadOnly   bool
-	Projection bool
-	Relation   string
-	ReleasedOf string
+	ReadOnly     bool
+	Projection   bool
+	Materialized bool
+	Relation     string
+	ReleasedOf   string
 	// LiveRoot is such a table whose graph's root is soft-deletable
 	// (sqlutil.TableModel.LiveRoot): its reads leave out the rows of a
 	// soft-deleted root, which the table's definition reads as a
@@ -308,6 +309,7 @@ type ormTable struct {
 	Columns       []ormColumn             `json:"columns"`
 	Statements    orderedStrings          `json:"statements"`
 	SoftDelete    bool                    `json:"softDelete,omitempty"`
+	Materialized  bool                    `json:"materialized,omitempty"`
 	HistoryActor  bool                    `json:"historyActor,omitempty"`
 	TenantScoped  bool                    `json:"tenantScoped,omitempty"`
 	TenantColumn  string                  `json:"tenantColumn,omitempty"`
@@ -515,29 +517,32 @@ type ormAnsweredRow struct {
 }
 
 type ormColumn struct {
-	Name      string          `json:"name"`
-	Column    string          `json:"column"`
-	Field     string          `json:"field"`
-	Qualified string          `json:"qualified"`
-	JSON      bool            `json:"json,omitempty"`
-	List      bool            `json:"list,omitempty"`
-	UUID      bool            `json:"uuid,omitempty"`
-	Timestamp bool            `json:"timestamp,omitempty"`
-	Date      bool            `json:"date,omitempty"`
-	Numeric   bool            `json:"numeric,omitempty"`
-	Point     bool            `json:"point,omitempty"`
-	Interval  bool            `json:"interval,omitempty"`
-	Boolean   bool            `json:"boolean,omitempty"`
-	Key       bool            `json:"key,omitempty"`
-	Auto      bool            `json:"auto,omitempty"`
-	Required  bool            `json:"required,omitempty"`
-	Internal  bool            `json:"internal,omitempty"`
-	Encrypted bool            `json:"encrypted,omitempty"`
-	Audit     string          `json:"audit,omitempty"`
-	Relation  string          `json:"relation,omitempty"`
-	Default   json.RawMessage `json:"default,omitempty"`
-	Filter    []string        `json:"filter,omitempty"`
-	Sortable  bool            `json:"sortable,omitempty"`
+	Name                string          `json:"name"`
+	Column              string          `json:"column"`
+	Field               string          `json:"field"`
+	Qualified           string          `json:"qualified"`
+	JSON                bool            `json:"json,omitempty"`
+	List                bool            `json:"list,omitempty"`
+	UUID                bool            `json:"uuid,omitempty"`
+	Timestamp           bool            `json:"timestamp,omitempty"`
+	Date                bool            `json:"date,omitempty"`
+	Numeric             bool            `json:"numeric,omitempty"`
+	Point               bool            `json:"point,omitempty"`
+	Interval            bool            `json:"interval,omitempty"`
+	Boolean             bool            `json:"boolean,omitempty"`
+	Key                 bool            `json:"key,omitempty"`
+	Auto                bool            `json:"auto,omitempty"`
+	Required            bool            `json:"required,omitempty"`
+	Internal            bool            `json:"internal,omitempty"`
+	Encrypted           bool            `json:"encrypted,omitempty"`
+	EncryptedTag        string          `json:"encryptedTag,omitempty"`
+	BlindIndexColumn    string          `json:"blindIndexColumn,omitempty"`
+	BlindIndexQualified string          `json:"blindIndexQualified,omitempty"`
+	Audit               string          `json:"audit,omitempty"`
+	Relation            string          `json:"relation,omitempty"`
+	Default             json.RawMessage `json:"default,omitempty"`
+	Filter              []string        `json:"filter,omitempty"`
+	Sortable            bool            `json:"sortable,omitempty"`
 }
 
 type ormUniqueKey struct {
@@ -612,9 +617,15 @@ var ormTenantStatements = []string{
 	"tenantColumn", "tenantCondition", "tenantAnd", "tenantSetLocal", "tenantBypassLocal",
 }
 
+// ormMaterializedStatements are the statements of a materialized projection
+// view (#664), left out of plain views and tables so their definitions stay
+// byte-identical.
+var ormMaterializedStatements = []string{"refresh", "refreshConcurrently"}
+
 // tableStatements are a table's statements the Rust runtime runs, by the
 // names its orm::Statements declares: ormStatements, then each of
-// ormEncryptedStatements and ormTenantStatements the table has.
+// ormEncryptedStatements, ormTenantStatements and ormMaterializedStatements
+// the table has.
 func tableStatements(all []sqlutil.NamedStatement) orderedStrings {
 	out := named(all, ormStatements)
 	for _, st := range named(all, ormEncryptedStatements) {
@@ -623,6 +634,11 @@ func tableStatements(all []sqlutil.NamedStatement) orderedStrings {
 		}
 	}
 	for _, st := range named(all, ormTenantStatements) {
+		if st.SQL != "" {
+			out = append(out, st)
+		}
+	}
+	for _, st := range named(all, ormMaterializedStatements) {
 		if st.SQL != "" {
 			out = append(out, st)
 		}
@@ -1124,6 +1140,7 @@ func rustORMViews(
 			Fn:           fn,
 			ReadOnly:     true,
 			Projection:   true,
+			Materialized: v.Materialized,
 			TenantScoped: v.TenantScoped,
 		}
 		if v.TenantScoped {
@@ -1141,6 +1158,7 @@ func rustORMViews(
 			Name:         v.Type,
 			Table:        v.Quoted,
 			Key:          v.KeyField,
+			Materialized: v.Materialized,
 			TenantScoped: v.TenantScoped,
 			TenantColumn: v.TenantColumn,
 		}
@@ -1181,7 +1199,9 @@ func rustORMViews(
 		postgres.Tables = append(postgres.Tables, onPostgres)
 		if opts.SQLite {
 			var reason string
-			if pool != "" {
+			if v.Materialized {
+				reason = fmt.Sprintf("its view %s is materialized, which SQLite does not hold", typed.Relation)
+			} else if pool != "" {
 				reason = fmt.Sprintf("its view %s sits in schema %s, which SQLite does not hold", typed.Relation, pool)
 			} else {
 				reason = sqlutil.SQLiteTableRefusal(v)
@@ -1365,17 +1385,34 @@ func rustORMColumn(c sqlutil.ColumnModel, info *TypeInfo, uuidType string, keyTy
 		// A field with a schema default is one the database fills too: its
 		// column carries the default, which an insert that leaves the
 		// member unset takes, as the Go ORM's does.
-		Auto:      c.AutoGenerated || c.DefaultsToNow() || c.Default != nil,
-		Required:  c.Required,
-		Internal:  c.Internal,
-		Encrypted: c.Encrypted,
-		Audit:     c.Audit,
-		Relation:  c.Relation,
-		Filter:    sqlutil.FilterOps(c.Filter),
-		Sortable:  c.Sortable,
+		Auto:                c.AutoGenerated || c.DefaultsToNow() || c.Default != nil,
+		Required:            c.Required,
+		Internal:            c.Internal,
+		Encrypted:           c.Encrypted,
+		EncryptedTag:        c.EncryptedTypeTag,
+		BlindIndexColumn:    c.BlindIndexQuoted,
+		BlindIndexQualified: c.BlindIndexQualified,
+		Audit:               c.Audit,
+		Relation:            c.Relation,
+		Filter:              sqlutil.FilterOps(c.Filter),
+		Sortable:            c.Sortable,
+	}
+	// An Encrypted<T> column is always stored as a TEXT envelope (D85, #661),
+	// so the DB-layer column codec reads it as plain text before fieldcrypt
+	// opens (and, for v2 typed envelopes, JSON-decodes) it.
+	if column.Encrypted {
+		column.JSON = false
+		column.List = false
+		column.UUID = false
+		column.Timestamp = false
+		column.Date = false
+		column.Numeric = false
+		column.Point = false
+		column.Interval = false
+		column.Boolean = false
 	}
 	// A list of a JSON scalar is a list each element of which is JSON.
-	if cl.AnyJSON && c.IsArray() && !cl.JSON {
+	if !column.Encrypted && cl.AnyJSON && c.IsArray() && !cl.JSON {
 		column.JSON = true
 	}
 	// An unset enum's default is written by the insert, as the Go ORM
@@ -1508,6 +1545,8 @@ func rustFilterType(kind sqlutil.FilterKind, t string) string {
 		return "orm::Text<" + t + ">"
 	case sqlutil.FilterInt, sqlutil.FilterFloat, sqlutil.FilterDecimal, sqlutil.FilterDateTime, sqlutil.FilterDate, sqlutil.FilterLocalDateTime, sqlutil.FilterDuration:
 		return "orm::Ordered<" + t + ">"
+	case sqlutil.FilterBlindIndex:
+		return "orm::BlindIndex<" + t + ">"
 	}
 	if kind.IsList() {
 		if elem, ok := strings.CutPrefix(t, "Vec<"); ok && strings.HasSuffix(elem, ">") {

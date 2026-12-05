@@ -1133,12 +1133,33 @@ func convertTypeToTable(
 		}
 
 		table.Columns = append(table.Columns, column)
+		if field.EncryptedAtRest && field.BlindIndex {
+			bidxCol := sqlutil.BlindIndexColumn(columnName)
+			table.Columns = append(table.Columns, Column{
+				Name:       bidxCol,
+				QuotedName: sqlutil.QuoteIdentifier(bidxCol),
+				Origin:     typeDef.Name + "." + field.Name + ".blindIndex",
+				Type:       "TEXT",
+				Nullable:   true,
+			})
+		}
 	}
 
-	// Indexes from @index declarations. Verification refuses an index
-	// without keys and a key that names no column (checkIndexKeys); both
-	// fail here too, as a backstop, rather than drop the index.
+	// Indexes from @index declarations and @blindIndex companion columns (#661).
 	var pending []pendingIndex
+	for _, field := range typeDef.Fields {
+		if field == nil || !field.EncryptedAtRest || !field.BlindIndex {
+			continue
+		}
+		bidxCol := sqlutil.BlindIndexColumn(sqlutil.ColumnName(field))
+		pending = append(pending, pendingIndex{
+			index: Index{
+				Columns: []string{sqlutil.QuoteIdentifier(bidxCol)},
+				Type:    "BTREE",
+			},
+			keys: []string{bidxCol},
+		})
+	}
 	for _, idx := range typeDef.Indexes {
 		if len(idx.Keys) == 0 {
 			return table, fmt.Errorf("type %s declares an @index with no keys", typeDef.Name)
@@ -1301,6 +1322,10 @@ func buildHistoryTable(table Table, typeDef *ir.TypeDef, actorSetting string) (H
 		for _, column := range kept.Exclude {
 			history.ExcludedColumns = append(history.ExcludedColumns, column)
 			literals = append(literals, sqlutil.QuoteLiteral(column))
+			if bidx := sqlutil.BlindIndexColumn(column); columnNamed(table, bidx) != nil {
+				history.ExcludedColumns = append(history.ExcludedColumns, bidx)
+				literals = append(literals, sqlutil.QuoteLiteral(bidx))
+			}
 		}
 		history.ExcludeArray = "ARRAY[" + strings.Join(literals, ", ") + "]"
 	}

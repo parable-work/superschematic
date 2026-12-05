@@ -144,8 +144,9 @@ func (e *emitter) environmentLiteral(name string, env *ir.EnvironmentDecl) strin
 // settingsLiteral renders one settings element: of, a job's, a worker's,
 // a deriver's or an app's name beside its API's handle, platform, a job's
 // schedule, timeZone, enabled and onDeploy, a worker's and a deriver's
-// instances, concurrency and enabled, an app's enabled, env, and the
-// platform settings in every other key.
+// instances, concurrency and enabled, a deriver's models and
+// dailyCostCapMicros (#651), an app's enabled, env, and the platform
+// settings in every other key.
 func (e *emitter) settingsLiteral(owner string, settings *ir.DeployableSettings) string {
 	parts := []string{"of: " + e.deployableRef(owner+" of", settings.Of)}
 	if settings.Of.Job != "" {
@@ -192,6 +193,16 @@ func (e *emitter) settingsLiteral(owner string, settings *ir.DeployableSettings)
 	}
 	if settings.Tick != "" {
 		parts = append(parts, "tick: "+quote(settings.Tick))
+	}
+	if len(settings.Models) > 0 {
+		models := make([]string, 0, len(settings.Models))
+		for _, label := range slices.Sorted(maps.Keys(settings.Models)) {
+			models = append(models, propertyName(label)+": "+quote(settings.Models[label]))
+		}
+		parts = append(parts, "models: "+objectLiteral(models))
+	}
+	if settings.DailyCostCapMicros != nil {
+		parts = append(parts, fmt.Sprintf("dailyCostCapMicros: %d", *settings.DailyCostCapMicros))
 	}
 	for _, key := range slices.Sorted(maps.Keys(settings.Values)) {
 		switch key {

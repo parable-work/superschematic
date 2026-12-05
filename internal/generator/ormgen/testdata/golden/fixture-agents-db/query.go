@@ -470,6 +470,8 @@ type AccountFields struct {
 	Workspace bool
 	// WorkspaceNested selects fields for the related Workspace
 	WorkspaceNested WorkspaceFields
+	// WorkspaceIncludeDeleted includes soft-deleted Workspace rows when hydrating workspace (#664)
+	WorkspaceIncludeDeleted bool
 }
 
 // ToStringSlice converts AccountFields to []string for internal use.
@@ -550,10 +552,13 @@ const (
 	AccountOrderByVersion         AccountOrderByField = "_version"
 )
 
-// AccountOrderBy specifies ordering for Account queries
+// AccountOrderBy specifies ordering for Account queries.
+// Set Field to order by a column of Account, or set a to-one relation
+// field to order through that relation (#664).
 type AccountOrderBy struct {
-	Field AccountOrderByField
-	Desc  bool
+	Field     AccountOrderByField
+	Desc      bool
+	Workspace *WorkspaceOrderBy
 }
 
 // AccountGetOptions contains options for Account GetOne operations
@@ -892,7 +897,9 @@ const (
 	JobOrderByVersion              JobOrderByField = "_version"
 )
 
-// JobOrderBy specifies ordering for Job queries
+// JobOrderBy specifies ordering for Job queries.
+// Set Field to order by a column of Job, or set a to-one relation
+// field to order through that relation (#664).
 type JobOrderBy struct {
 	Field JobOrderByField
 	Desc  bool
@@ -1163,7 +1170,9 @@ const (
 	SessionOrderByVersion            SessionOrderByField = "_version"
 )
 
-// SessionOrderBy specifies ordering for Session queries
+// SessionOrderBy specifies ordering for Session queries.
+// Set Field to order by a column of Session, or set a to-one relation
+// field to order through that relation (#664).
 type SessionOrderBy struct {
 	Field SessionOrderByField
 	Desc  bool
@@ -1376,7 +1385,9 @@ const (
 	WorkspaceOrderByVersion WorkspaceOrderByField = "_version"
 )
 
-// WorkspaceOrderBy specifies ordering for Workspace queries
+// WorkspaceOrderBy specifies ordering for Workspace queries.
+// Set Field to order by a column of Workspace, or set a to-one relation
+// field to order through that relation (#664).
 type WorkspaceOrderBy struct {
 	Field WorkspaceOrderByField
 	Desc  bool

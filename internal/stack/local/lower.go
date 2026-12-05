@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -832,8 +833,9 @@ func lowerWorker(ctx registry.PlatformContext) (registry.Lowered, error) {
 // lowerDeriver lowers a deriver to its process (D74): the entrypoint
 // module the build wrote at `server/<stack>/<deriver>`, its environment as
 // a server's is, with WorkerConcurrencyVariable set to the concurrency the
-// environment gives it, no port, and a readiness of started. stack dev
-// runs one process for it, and none when the environment turns it off.
+// environment gives it and the variables of its models and its cost cap
+// (#651), no port, and a readiness of started. stack dev runs one process
+// for it, and none when the environment turns it off.
 func lowerDeriver(ctx registry.PlatformContext) (registry.Lowered, error) {
 	d := ctx.Deployable
 	if d.Deriver == nil {
@@ -843,8 +845,11 @@ func lowerDeriver(ctx registry.PlatformContext) (registry.Lowered, error) {
 		return registry.Lowered{}, nil
 	}
 	env, err := processEnv(d, func(name string) error {
-		if name == WorkerConcurrencyVariable {
+		switch name {
+		case WorkerConcurrencyVariable:
 			return fmt.Errorf("config field %s is the variable the local platform sets to the deriver's concurrency; set it with the deriver's concurrency setting instead", WorkerConcurrencyVariable)
+		case ir.DeriverModelsVariable, ir.DeriverDailyCostCapVariable:
+			return fmt.Errorf("config field %s is a variable the local platform sets to the deriver's models or its cost cap; set it with the deriver's models or dailyCostCapMicros setting instead", name)
 		}
 		return nil
 	})
@@ -852,6 +857,11 @@ func lowerDeriver(ctx registry.PlatformContext) (registry.Lowered, error) {
 		return registry.Lowered{}, err
 	}
 	env = append(env, map[string]any{"name": WorkerConcurrencyVariable, "value": strconv.Itoa(d.Deriver.Concurrency)})
+	// Its models and its cost cap, which the deriver loop reads (#651).
+	variables := d.Deriver.Variables()
+	for _, name := range slices.Sorted(maps.Keys(variables)) {
+		env = append(env, map[string]any{"name": name, "value": variables[name]})
+	}
 	return registry.Lowered{Resources: []*ir.Resource{{
 		ID:   processID(d.Name),
 		Type: TypeProcess,

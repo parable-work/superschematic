@@ -51,8 +51,10 @@ and reports what it finds, without running a generator: the TypeScript
 compiler's diagnostics, the data forms' schema checks, the config rules,
 the registry's decorator and kind checks, the verification pass
 (including MCP tool and handler collisions, worker queues and deriver
-tables against the API's database), and cross-service output-language
-checks, with the file, line, column and severity of each. It writes
+tables against the API's database), the cross-service output-language
+checks, the keys of Encrypted<T> fields (a DB's outputs.sql.encryption.key
+and the @envVars secret each API on it holds) and behaviors a generator
+does not render, with the file, line, column and severity of each. It writes
 nothing under the output root. Like a build, it writes each service's
 sentinel (src/service.generated.ts), the handle other services' configs
 import.
@@ -77,10 +79,11 @@ depends on them, and prints each result as it lands; with --json, one
 document per line. It runs until interrupted and never exits on errors.
 
 Check covers schema verification, query and projection locks,
-cross-service output-language switches, and existing scaffold manifests
-(site and API package.json, Cargo.toml and go.mod, as warnings) without
-writing under dist/. Checks that inspect stack-level implementation
-files still surface in build.
+cross-service output-language switches, encryption keys, and existing
+scaffold manifests (site and API package.json, Cargo.toml and go.mod, as
+warnings) without writing under dist/. Checks that inspect stack-level
+implementation files, and those that read a generator's built output
+(such as an MCP endpoint's confirmation key), still surface in build.
 
 Examples:
   superschematic check
@@ -633,10 +636,12 @@ func (l *checkLoad) check(service buildplan.Service) {
 		for _, w := range l.checkScaffoldDependencies(schema, cfg) {
 			findings = append(findings, checkDiagnostic{File: w.File, Severity: string(verify.SeverityWarning), Message: w.Message})
 		}
-		// Cross-service output-language switches (outputs.types and
-		// outputs.sdk) that generators depend on, checked without writing
-		// any files under dist/ (#649).
-		if err := l.checkDependencyOutputs(schema, cfg); err != nil {
+		// What a build refuses before or while its generators run:
+		// cross-service output-language switches (outputs.types and
+		// outputs.sdk), the keys of Encrypted<T> fields and behaviors a
+		// generator does not render, checked without writing any files
+		// under dist/ (#649).
+		if err := l.checkPreflight(schema, cfg); err != nil {
 			result.failed = true
 			for _, d := range diagnosticsOf(err, service.Dir, result.blockedBy) {
 				if d.File == "" && service.ConfigPath != "" {
@@ -700,12 +705,12 @@ func (l *checkLoad) checkScaffoldDependencies(schema *ir.Schema, cfg *schemaconf
 	})
 }
 
-// checkDependencyOutputs verifies cross-service outputs.types and outputs.sdk
-// switches against the discovered services' configs and loaded schemas without
+// checkPreflight runs a build's preflight checks (generator.CheckPreflight)
+// against the discovered services' configs and loaded schemas without
 // generating or writing any files under dist/.
-func (l *checkLoad) checkDependencyOutputs(schema *ir.Schema, cfg *schemaconfig.SchemaConfig) error {
+func (l *checkLoad) checkPreflight(schema *ir.Schema, cfg *schemaconfig.SchemaConfig) error {
 	c := l.checker
-	return generator.CheckDependencyOutputs(schema, cfg, generator.Options{
+	return generator.CheckPreflight(schema, cfg, generator.Options{
 		Naming:         c.names,
 		Registry:       c.reg,
 		LoadDependency: l.dependency,

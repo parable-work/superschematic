@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/loader/identity"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -152,6 +153,126 @@ func TestSQLNamesRefusals(t *testing.T) {
 			errs := namingErrors(namingSchema(tc.edit))
 			if !slices.ContainsFunc(errs, func(e string) bool { return strings.Contains(e, tc.want) }) {
 				t.Fatalf("errors = %v, want one that says %q", errs, tc.want)
+			}
+		})
+	}
+}
+
+// TestBlindIndexColumnCollision verifies that a @blindIndex companion column
+// (<col>_bidx) colliding with another column of the same table is refused.
+func TestBlindIndexColumnCollision(t *testing.T) {
+	str := ir.TypeRef{Name: "string"}
+	s := namingSchema(func(s *ir.Schema) {
+		s.Types["LineItem"].Fields = append(s.Types["LineItem"].Fields,
+			&ir.FieldDef{Name: "ssn", TypeRef: str, EncryptedAtRest: true, BlindIndex: true},
+			&ir.FieldDef{Name: "ssnBidx", TypeRef: str},
+		)
+	})
+	errs := namingErrors(s)
+	want := "LineItem.ssnBidx: its column is ssn_bidx, the blind index column of LineItem.ssn"
+	if !slices.ContainsFunc(errs, func(e string) bool { return strings.Contains(e, want) }) {
+		t.Fatalf("errors = %v, want one containing %q", errs, want)
+	}
+}
+
+// TestIdentityExpandedTableNamingOverrides verifies that User.Session,
+// User.Credential, and UserRole.Grant naming overrides pass identity + SQL
+// name verification when valid and refuse bad identifiers, unknown fields,
+// duplicate column names, and table name collisions.
+func TestIdentityExpandedTableNamingOverrides(t *testing.T) {
+	makeSchema := func(edit func(s *ir.Schema)) *ir.Schema {
+		s := ir.NewSchema("auth-db", ir.SchemaKindDB)
+		s.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
+		s.Scalars["Contact.Email"] = &ir.ScalarDef{Name: "Contact.Email", LanguagePrimitive: ir.LanguageString, CaseInsensitive: true, TypeMappings: map[string]string{"sql": "CITEXT"}}
+		s.Types["Account"] = &ir.TypeDef{
+			Name: "Account",
+			Role: ir.RoleDBTable,
+			User: &ir.UserTrait{
+				Login: "email",
+				Session: &ir.IdentityTableNaming{
+					Table:   "auth_sessions",
+					Columns: map[string]string{"tokenHash": "session_token_hash", "user": "account_id"},
+				},
+				Credential: &ir.IdentityTableNaming{
+					Table:   "auth_credentials",
+					Columns: map[string]string{"passwordHash": "pw_hash", "user": "account_id"},
+				},
+			},
+			Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+				{Name: "email", TypeRef: ir.TypeRef{Name: "Contact.Email"}, Required: true, Unique: true},
+			},
+		}
+		s.Types["Role"] = &ir.TypeDef{
+			Name: "Role",
+			Role: ir.RoleDBTable,
+			UserRole: &ir.UserRoleTrait{
+				Grant: &ir.IdentityTableNaming{
+					Table:   "auth_role_grants",
+					Columns: map[string]string{"user": "account_id", "role": "role_ref"},
+				},
+			},
+			Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+				{Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Unique: true},
+				{Name: "permissions", TypeRef: ir.TypeRef{Name: "string", IsArray: true}, Required: true},
+			},
+		}
+		if edit != nil {
+			edit(s)
+		}
+		return s
+	}
+
+	verifyAll := func(s *ir.Schema) []string {
+		r := &Result{}
+		checkIdentity(s, r)
+		identity.Expand(s)
+		checkSQLNames(s, r)
+		return errorStrings(r)
+	}
+
+	if errs := verifyAll(makeSchema(nil)); len(errs) != 0 {
+		t.Fatalf("valid identity overrides failed: %v", errs)
+	}
+
+	for _, tc := range []struct {
+		name string
+		edit func(s *ir.Schema)
+		want string
+	}{
+		{
+			name: "invalid session table identifier",
+			edit: func(s *ir.Schema) { s.Types["Account"].User.Session.Table = "bad.table" },
+			want: "not a SQL identifier",
+		},
+		{
+			name: "unknown credential column field",
+			edit: func(s *ir.Schema) {
+				s.Types["Account"].User.Credential.Columns["nonExistent"] = "x"
+			},
+			want: `unknown field "nonExistent" of UserCredential`,
+		},
+		{
+			name: "duplicate grant column override",
+			edit: func(s *ir.Schema) {
+				s.Types["Role"].UserRole.Grant.Columns["user"] = "same_col"
+				s.Types["Role"].UserRole.Grant.Columns["role"] = "same_col"
+			},
+			want: "maps both user and role to column same_col",
+		},
+		{
+			name: "session table collides with credential table",
+			edit: func(s *ir.Schema) {
+				s.Types["Account"].User.Credential.Table = "auth_sessions"
+			},
+			want: "auth_sessions",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			errs := verifyAll(makeSchema(tc.edit))
+			if !slices.ContainsFunc(errs, func(e string) bool { return strings.Contains(e, tc.want) }) {
+				t.Fatalf("errors = %v, want one containing %q", errs, tc.want)
 			}
 		})
 	}

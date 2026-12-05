@@ -310,6 +310,9 @@ func TestStackCommands(t *testing.T) {
 	// stack's order: by name, for a YAML schema that numbers none.
 	req := ext.Bootstrap.Requests[len(ext.Bootstrap.Requests)-1]
 	assert.Equal(t, "main", req.Branch)
+	// and the workflow's path, whose pull request runs alone it admits
+	// (#646): the stack's file in the default install directory.
+	assert.Equal(t, ".github/workflows/demo-stack.yml", req.Workflow)
 	var names []string
 	for _, env := range req.Environments {
 		names = append(names, env.Environment)

@@ -528,7 +528,9 @@ const (
 	CategoryOrderByCreatedAt CategoryOrderByField = "createdAt"
 )
 
-// CategoryOrderBy specifies ordering for Category queries
+// CategoryOrderBy specifies ordering for Category queries.
+// Set Field to order by a column of Category, or set a to-one relation
+// field to order through that relation (#664).
 type CategoryOrderBy struct {
 	Field CategoryOrderByField
 	Desc  bool
@@ -685,6 +687,8 @@ type LineItemFields struct {
 	Category bool
 	// CategoryNested selects fields for the related Category
 	CategoryNested CategoryFields
+	// CategoryIncludeDeleted includes soft-deleted Category rows when hydrating category (#664)
+	CategoryIncludeDeleted bool
 }
 
 // ToStringSlice converts LineItemFields to []string for internal use.
@@ -779,10 +783,13 @@ const (
 	LineItemOrderByDeletedAt   LineItemOrderByField = "deletedAt"
 )
 
-// LineItemOrderBy specifies ordering for LineItem queries
+// LineItemOrderBy specifies ordering for LineItem queries.
+// Set Field to order by a column of LineItem, or set a to-one relation
+// field to order through that relation (#664).
 type LineItemOrderBy struct {
-	Field LineItemOrderByField
-	Desc  bool
+	Field    LineItemOrderByField
+	Desc     bool
+	Category *CategoryOrderBy
 }
 
 // LineItemGetOptions contains options for LineItem GetOne operations
@@ -1004,7 +1011,9 @@ const (
 	NoteOrderByVersion   NoteOrderByField = "_version"
 )
 
-// NoteOrderBy specifies ordering for Note queries
+// NoteOrderBy specifies ordering for Note queries.
+// Set Field to order by a column of Note, or set a to-one relation
+// field to order through that relation (#664).
 type NoteOrderBy struct {
 	Field NoteOrderByField
 	Desc  bool

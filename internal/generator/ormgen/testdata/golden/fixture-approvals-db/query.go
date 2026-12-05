@@ -586,7 +586,9 @@ const (
 	NoteOrderByVersion         NoteOrderByField = "_version"
 )
 
-// NoteOrderBy specifies ordering for Note queries
+// NoteOrderBy specifies ordering for Note queries.
+// Set Field to order by a column of Note, or set a to-one relation
+// field to order through that relation (#664).
 type NoteOrderBy struct {
 	Field NoteOrderByField
 	Desc  bool
@@ -862,7 +864,9 @@ const (
 	TaskOrderByVersion         TaskOrderByField = "_version"
 )
 
-// TaskOrderBy specifies ordering for Task queries
+// TaskOrderBy specifies ordering for Task queries.
+// Set Field to order by a column of Task, or set a to-one relation
+// field to order through that relation (#664).
 type TaskOrderBy struct {
 	Field TaskOrderByField
 	Desc  bool

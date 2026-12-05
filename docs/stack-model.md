@@ -100,7 +100,13 @@ A declared deployable only groups. It declares no needs: a server's edges
 are the union of its APIs' edges, so grouping APIs never restates one.
 
 Each `@deriver` of an API service is one deriver, named `<api>-<deriver>`
-as a worker is (D74). Each `@app` of an API service is one app too, named
+as a worker is (D74). An environment's settings element of a deriver
+maps the model labels of its tables' Derived configs to provider's
+models (`models`) and caps what its answers cost in a UTC day
+(`dailyCostCapMicros`), which its platform passes the process as
+`DERIVER_MODELS` and `DERIVER_DAILY_COST_CAP_MICROS`; once any
+environment maps a label of a deriver, resolution refuses an environment
+that runs it and leaves one of its labels unmapped (#651). Each `@app` of an API service is one app too, named
 `<api>-<app>` as a job is (D78). An app is never declared in the stack:
 the API declares it, and the stack exposes it or turns it off.
 
@@ -1668,13 +1674,30 @@ again: each step creates what is missing and leaves the rest.
      more parameters has no CI job and admits nothing. A pull request's
      run can so act as `deployer` only in a project a preview deploys to,
      and bootstrap refuses a `production` environment in such a project.
+     A pull request's run is admitted through `stack_pull_request`, which
+     the provider maps only for a `pull_request` run of the stack's
+     workflow, `<install>/<Stack>.yml` (`.github/workflows` unless
+     `outputs.ci.github.install` says otherwise), at the pull request's
+     own ref, for a pull request into the CI branch: another workflow's
+     pull request runs, whose steps may ask GitHub for a token too, and
+     pull requests into other branches sign in to nothing (#646). Each
+     pull request's run signs in as a principal of its own,
+     `pull_request:refs/pull/<n>/merge:run:<run id>`, which Cloud Audit
+     Logs name beside the account it acts as; GitHub's subject is the
+     same for every pull request of the repository. There is one
+     `planner` per project and not one per pull request: every pull
+     request's plan reads the same resources, so an account each would
+     hold the same roles, and no run that bootstrap or a pull request
+     starts could create one that a pull request does not control.
      A repository whose OIDC subject template GitHub was told to change
      gives `deploy_environment` another value, and its deploys sign in to
      nothing until it is the default again. Without a GitHub remote it is
      left out, `--repository` names one, and `--repository ""` leaves it
      out. A project bootstrapped before D69 lets any run of the
      repository act as either account: run bootstrap again, for any
-     environment in the project, to replace those bindings.
+     environment in the project, to replace those bindings. One
+     bootstrapped before #646 admits every pull request run of the
+     repository through `event_name` until bootstrap runs again.
 4. It creates the secret of each platform credential the environment
    needs (a DNS platform's API token, section 6.9) in Secret Manager,
    where only `deployer` and `planner` can read it, and asks for each
@@ -5469,7 +5492,7 @@ request as the `deployer` of the preview's project. `plan` and `preview`
 jobs run in no GitHub environment. A pull request that edits the workflow
 to name a GitHub environment or another account still runs as a pull
 request, which only the planners and the deployer of a preview's project
-admit. The provider's name holds the project's number, `projectNumber`
+admit, and only from the stack's workflow (#646). The provider's name holds the project's number, `projectNumber`
 (section 7.1), which bootstrap records.
 An environment without it has no cloud jobs, and the workflow names the
 bootstrap to run. `google-github-actions/auth` signs in, and its

@@ -56,19 +56,15 @@ var customerProfileSortColumns = map[CustomerProfileSortField]struct {
 	CustomerProfileSortByBio: {`customer_profile.bio`, `page_key.bio`, false},
 }
 
-// buildCustomerProfileOrderByClause builds an ORDER BY clause for CustomerProfile.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildCustomerProfileOrderByClause(orderBy []CustomerProfileOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveCustomerProfileOrderBy resolves a single CustomerProfileOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveCustomerProfileOrderBy(order CustomerProfileOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -76,14 +72,44 @@ func buildCustomerProfileOrderByClause(orderBy []CustomerProfileOrderBy, quotedT
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.Customer != nil {
+		nextPath := "customer"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `customer_id`, `customer`, `id`, ``)
+		return resolveCustomerOrderBy(*order.Customer, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildCustomerProfileOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for CustomerProfile (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildCustomerProfileOrderByPlan(orderBy []CustomerProfileOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveCustomerProfileOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildCustomerProfileOrderByClause builds an ORDER BY clause for CustomerProfile.
+func buildCustomerProfileOrderByClause(orderBy []CustomerProfileOrderBy, quotedTable string) string {
+	_, clause := buildCustomerProfileOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func customerProfileUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -307,8 +333,9 @@ func (r *CustomerProfileRepository) GetOne(ctx context.Context, id types.Identit
 			}
 
 			relMap, err := r.batchCustomerByIDs(ctx, []types.IdentityUUID{*tempRelCustomer}, &CustomerFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.CustomerIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch customer: %w", err)
@@ -463,11 +490,14 @@ func (r *CustomerProfileRepository) FindOne(ctx context.Context, filter *Custome
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildCustomerProfileOrderByClause(opts.OrderBy, `customer_profile`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildCustomerProfileOrderByPlan(opts.OrderBy, `customer_profile`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"customer_profile"."id", "customer_profile"."customer_id", "customer_profile"."bio"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM customer_profile%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM customer_profile%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -556,8 +586,9 @@ func (r *CustomerProfileRepository) FindOne(ctx context.Context, filter *Custome
 			}
 
 			relMap, err := r.batchCustomerByIDs(ctx, []types.IdentityUUID{*tempRelCustomer}, &CustomerFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.CustomerIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch customer: %w", err)
@@ -602,14 +633,14 @@ func (r *CustomerProfileRepository) FindMany(ctx context.Context, filter *Custom
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildCustomerProfileOrderByClause(opts.OrderBy, `customer_profile`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildCustomerProfileOrderByPlan(opts.OrderBy, `customer_profile`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM customer_profile%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM customer_profile%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -652,9 +683,47 @@ func (r *CustomerProfileRepository) findRelated(ctx context.Context, filter *Cus
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildCustomerProfileOrderByClause(opts.OrderBy, `customer_profile`)
+	orderJoins, orderByClause := buildCustomerProfileOrderByPlan(opts.OrderBy, `customer_profile`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM customer_profile%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM customer_profile%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *CustomerProfileRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *CustomerProfileFilter, opts *CustomerProfileFindOptions) ([]*types.CustomerProfile, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for CustomerProfile must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.CustomerProfile{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := customerProfileFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, CustomerProfileAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "customer_profile")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildCustomerProfileOrderByPlan(opts.OrderBy, `customer_profile`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `customer_profile.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM customer_profile%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -767,8 +836,9 @@ func (r *CustomerProfileRepository) findRows(ctx context.Context, method, query 
 		}
 
 		customerMap, err := r.batchCustomerByIDs(ctx, customerIDs, &CustomerFindOptions{
-			Fields: childFields,
-			Limit:  len(customerIDs),
+			Fields:         childFields,
+			Limit:          len(customerIDs),
+			IncludeDeleted: fields.CustomerIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch customer: %w", err)
@@ -1365,7 +1435,7 @@ func (r *CustomerProfileRepository) UpsertMany(ctx context.Context, inputs []*ty
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.CustomerProfile]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (CustomerProfileFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.CustomerProfile], error) {

@@ -57,6 +57,19 @@ func TestEncryptedFieldsLoad(t *testing.T) {
 	if errs := encryptedErrors(versioned); len(errs) != 0 {
 		t.Errorf("a versioned table that excludes it: errors = %v", errs)
 	}
+	nonString := vaultSchema(func(_ *ir.TypeDef, f *ir.FieldDef) {
+		f.TypeRef = ir.TypeRef{Name: "number"}
+		f.BlindIndex = true
+	})
+	if errs := encryptedErrors(nonString); len(errs) != 0 {
+		t.Errorf("non-string Encrypted<number> with @blindIndex: errors = %v", errs)
+	}
+	listEnc := vaultSchema(func(_ *ir.TypeDef, f *ir.FieldDef) {
+		f.TypeRef = ir.TypeRef{Name: "string", IsArray: true}
+	})
+	if errs := encryptedErrors(listEnc); len(errs) != 0 {
+		t.Errorf("Encrypted<string[]>: errors = %v", errs)
+	}
 }
 
 // TestEncryptedFieldsRefusals: each use the ORMs cannot keep fails the
@@ -79,10 +92,8 @@ func TestEncryptedFieldsRefusals(t *testing.T) {
 			"takes no Default<T, V>: the database cannot write a ciphertext, and a default the schema holds is no secret; leave the default to the code that creates the row"},
 		{"@key", func(td *ir.TypeDef, f *ir.FieldDef) { td.Fields[0].Key = false; f.Key = true },
 			"cannot be the @key: its ciphertext is bound to the row's key; give the table another key"},
-		{"a list", func(_ *ir.TypeDef, f *ir.FieldDef) { f.TypeRef.IsArray = true },
-			"Encrypted<T> takes string for now, and this one is string[]; encode the value as text (support for other types follows)"},
-		{"a scalar", func(_ *ir.TypeDef, f *ir.FieldDef) { f.TypeRef.Name = "Identity.UUID" },
-			"Encrypted<T> takes string for now, and this one is Identity.UUID"},
+		{"@blindIndex on plain field", func(td *ir.TypeDef, _ *ir.FieldDef) { td.Fields[1].BlindIndex = true },
+			"PlaidItem.itemId: @blindIndex marks an Encrypted<T> field for equality lookups, and PlaidItem.itemId is not Encrypted<T>"},
 		{"history", func(td *ir.TypeDef, _ *ir.FieldDef) { td.Versioned = true },
 			`must be left out of the history of a @versioned table: a history image would keep its ciphertext, which the history readers do not decrypt; list it in @versioned({ exclude: ["accessToken"] })`},
 		{"a key the database generates", func(td *ir.TypeDef, _ *ir.FieldDef) {

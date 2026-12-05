@@ -473,6 +473,8 @@ type CheckoutFields struct {
 	Wrap bool
 	// WrapNested selects fields for the related Inventory
 	WrapNested InventoryFields
+	// WrapIncludeDeleted includes soft-deleted Inventory rows when hydrating wrap (#664)
+	WrapIncludeDeleted bool
 }
 
 // ToStringSlice converts CheckoutFields to []string for internal use.
@@ -570,10 +572,13 @@ const (
 	CheckoutOrderByVersion         CheckoutOrderByField = "_version"
 )
 
-// CheckoutOrderBy specifies ordering for Checkout queries
+// CheckoutOrderBy specifies ordering for Checkout queries.
+// Set Field to order by a column of Checkout, or set a to-one relation
+// field to order through that relation (#664).
 type CheckoutOrderBy struct {
 	Field CheckoutOrderByField
 	Desc  bool
+	Wrap  *InventoryOrderBy
 }
 
 // CheckoutGetOptions contains options for Checkout GetOne operations
@@ -815,7 +820,9 @@ const (
 	InventoryOrderByVersion     InventoryOrderByField = "_version"
 )
 
-// InventoryOrderBy specifies ordering for Inventory queries
+// InventoryOrderBy specifies ordering for Inventory queries.
+// Set Field to order by a column of Inventory, or set a to-one relation
+// field to order through that relation (#664).
 type InventoryOrderBy struct {
 	Field InventoryOrderByField
 	Desc  bool

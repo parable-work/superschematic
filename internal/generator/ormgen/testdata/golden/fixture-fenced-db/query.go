@@ -508,7 +508,9 @@ const (
 	CourierOrderByName CourierOrderByField = "name"
 )
 
-// CourierOrderBy specifies ordering for Courier queries
+// CourierOrderBy specifies ordering for Courier queries.
+// Set Field to order by a column of Courier, or set a to-one relation
+// field to order through that relation (#664).
 type CourierOrderBy struct {
 	Field CourierOrderByField
 	Desc  bool
@@ -664,6 +666,8 @@ type DeliveryFields struct {
 	Courier bool
 	// CourierNested selects fields for the related Courier
 	CourierNested CourierFields
+	// CourierIncludeDeleted includes soft-deleted Courier rows when hydrating courier (#664)
+	CourierIncludeDeleted bool
 }
 
 // ToStringSlice converts DeliveryFields to []string for internal use.
@@ -760,10 +764,13 @@ const (
 	DeliveryOrderByUpdatedAt   DeliveryOrderByField = "updated_at"
 )
 
-// DeliveryOrderBy specifies ordering for Delivery queries
+// DeliveryOrderBy specifies ordering for Delivery queries.
+// Set Field to order by a column of Delivery, or set a to-one relation
+// field to order through that relation (#664).
 type DeliveryOrderBy struct {
-	Field DeliveryOrderByField
-	Desc  bool
+	Field   DeliveryOrderByField
+	Desc    bool
+	Courier *CourierOrderBy
 }
 
 // DeliveryGetOptions contains options for Delivery GetOne operations
@@ -987,7 +994,9 @@ const (
 	DepotOrderByDeletedAt DepotOrderByField = "deleted_at"
 )
 
-// DepotOrderBy specifies ordering for Depot queries
+// DepotOrderBy specifies ordering for Depot queries.
+// Set Field to order by a column of Depot, or set a to-one relation
+// field to order through that relation (#664).
 type DepotOrderBy struct {
 	Field DepotOrderByField
 	Desc  bool
@@ -1210,7 +1219,9 @@ const (
 	ParcelOrderByVersion      ParcelOrderByField = "version"
 )
 
-// ParcelOrderBy specifies ordering for Parcel queries
+// ParcelOrderBy specifies ordering for Parcel queries.
+// Set Field to order by a column of Parcel, or set a to-one relation
+// field to order through that relation (#664).
 type ParcelOrderBy struct {
 	Field ParcelOrderByField
 	Desc  bool

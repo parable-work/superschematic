@@ -172,19 +172,15 @@ var recipeRefSortColumns = map[RecipeRefSortField]struct {
 	RecipeRefSortByUpdatedAt: {`recipe_ref.updated_at`, `page_key.updated_at`, false},
 }
 
-// buildRecipeRefOrderByClause builds an ORDER BY clause for RecipeRef.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildRecipeRefOrderByClause(orderBy []RecipeRefOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveRecipeRefOrderBy resolves a single RecipeRefOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveRecipeRefOrderBy(order RecipeRefOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -192,14 +188,68 @@ func buildRecipeRefOrderByClause(orderBy []RecipeRefOrderBy, quotedTable string)
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	if order.Root != nil {
+		nextPath := "root"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `root_id`, `recipe`, `id`, ``)
+		return resolveRecipeOrderBy(*order.Root, alias, nextPath, desc, state)
+	}
+	if order.ParentRef != nil {
+		nextPath := "parentRef"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `parent_ref_id`, `recipe_ref`, `id`, `deleted_at`)
+		return resolveRecipeRefOrderBy(*order.ParentRef, alias, nextPath, desc, state)
+	}
+	if order.BaseCommit != nil {
+		nextPath := "baseCommit"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `base_commit_id`, `recipe_commit`, `id`, ``)
+		return resolveRecipeCommitOrderBy(*order.BaseCommit, alias, nextPath, desc, state)
+	}
+	if order.HeadCommit != nil {
+		nextPath := "headCommit"
+		if pathPrefix != "" {
+			nextPath = pathPrefix + "." + nextPath
+		}
+		alias := state.ensure(nextPath, parentAlias, `head_commit_id`, `recipe_commit`, `id`, ``)
+		return resolveRecipeCommitOrderBy(*order.HeadCommit, alias, nextPath, desc, state)
+	}
+	return "", false
+}
 
+// buildRecipeRefOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for RecipeRef (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildRecipeRefOrderByPlan(orderBy []RecipeRefOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveRecipeRefOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildRecipeRefOrderByClause builds an ORDER BY clause for RecipeRef.
+func buildRecipeRefOrderByClause(orderBy []RecipeRefOrderBy, quotedTable string) string {
+	_, clause := buildRecipeRefOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func recipeRefUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -1203,8 +1253,9 @@ func (r *RecipeRefRepository) GetOne(ctx context.Context, id types.IdentityUUID,
 			}
 
 			relMap, err := r.batchRootByIDs(ctx, []types.IdentityUUID{*tempRelRoot}, &RecipeFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.RootIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch root: %w", err)
@@ -1231,8 +1282,9 @@ func (r *RecipeRefRepository) GetOne(ctx context.Context, id types.IdentityUUID,
 			}
 
 			relMap, err := r.batchParentRefByIDs(ctx, []types.IdentityUUID{*tempRelParentRef}, &RecipeRefFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.ParentRefIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch parentRef: %w", err)
@@ -1260,8 +1312,9 @@ func (r *RecipeRefRepository) GetOne(ctx context.Context, id types.IdentityUUID,
 			}
 
 			relMap, err := r.batchBaseCommitByIDs(ctx, []types.IdentityUUID{*tempRelBaseCommit}, &RecipeCommitFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.BaseCommitIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch baseCommit: %w", err)
@@ -1289,8 +1342,9 @@ func (r *RecipeRefRepository) GetOne(ctx context.Context, id types.IdentityUUID,
 			}
 
 			relMap, err := r.batchHeadCommitByIDs(ctx, []types.IdentityUUID{*tempRelHeadCommit}, &RecipeCommitFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.HeadCommitIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch headCommit: %w", err)
@@ -1522,20 +1576,19 @@ func (r *RecipeRefRepository) FindOne(ctx context.Context, filter *RecipeRefFilt
 	// Build WHERE clause
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
+
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildRecipeRefOrderByPlan(opts.OrderBy, `recipe_ref`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"recipe_ref"."id", "recipe_ref"."root_id", "recipe_ref"."parent_ref_id", "recipe_ref"."base_commit_id", "recipe_ref"."head_commit_id", "recipe_ref"."name", "recipe_ref"."sealed_at", "recipe_ref"."created_at", "recipe_ref"."created_by", "recipe_ref"."updated_at", "recipe_ref"."updated_by", "recipe_ref"."deleted_at", "recipe_ref"."deleted_by", "recipe_ref"."_version"`
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
-			whereClause = " WHERE deleted_at IS NULL"
-		} else {
-			whereClause += " AND deleted_at IS NULL"
-		}
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `recipe_ref.deleted_at IS NULL`, orderJoins != "")
 	}
 
-	// Build ORDER BY clause
-	orderByClause := buildRecipeRefOrderByClause(opts.OrderBy, `recipe_ref`)
-
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM recipe_ref%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM recipe_ref%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -1710,8 +1763,9 @@ func (r *RecipeRefRepository) FindOne(ctx context.Context, filter *RecipeRefFilt
 			}
 
 			relMap, err := r.batchRootByIDs(ctx, []types.IdentityUUID{*tempRelRoot}, &RecipeFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.RootIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch root: %w", err)
@@ -1738,8 +1792,9 @@ func (r *RecipeRefRepository) FindOne(ctx context.Context, filter *RecipeRefFilt
 			}
 
 			relMap, err := r.batchParentRefByIDs(ctx, []types.IdentityUUID{*tempRelParentRef}, &RecipeRefFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.ParentRefIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch parentRef: %w", err)
@@ -1767,8 +1822,9 @@ func (r *RecipeRefRepository) FindOne(ctx context.Context, filter *RecipeRefFilt
 			}
 
 			relMap, err := r.batchBaseCommitByIDs(ctx, []types.IdentityUUID{*tempRelBaseCommit}, &RecipeCommitFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.BaseCommitIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch baseCommit: %w", err)
@@ -1796,8 +1852,9 @@ func (r *RecipeRefRepository) FindOne(ctx context.Context, filter *RecipeRefFilt
 			}
 
 			relMap, err := r.batchHeadCommitByIDs(ctx, []types.IdentityUUID{*tempRelHeadCommit}, &RecipeCommitFindOptions{
-				Fields: childFields,
-				Limit:  1,
+				Fields:         childFields,
+				Limit:          1,
+				IncludeDeleted: opts.Fields.HeadCommitIncludeDeleted,
 			}, childFieldsAreDefault)
 			if err != nil {
 				return nil, fmt.Errorf("failed to fetch headCommit: %w", err)
@@ -1842,23 +1899,19 @@ func (r *RecipeRefRepository) FindMany(ctx context.Context, filter *RecipeRefFil
 	// Build WHERE clause
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
+
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildRecipeRefOrderByPlan(opts.OrderBy, `recipe_ref`)
 	// Apply soft-delete filter unless IncludeDeleted is set
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
-			whereClause = " WHERE deleted_at IS NULL"
-		} else {
-			whereClause += " AND deleted_at IS NULL"
-		}
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `recipe_ref.deleted_at IS NULL`, orderJoins != "")
 	}
-
-	// Build ORDER BY clause
-	orderByClause := buildRecipeRefOrderByClause(opts.OrderBy, `recipe_ref`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM recipe_ref%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM recipe_ref%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -1901,16 +1954,53 @@ func (r *RecipeRefRepository) findRelated(ctx context.Context, filter *RecipeRef
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildRecipeRefOrderByPlan(opts.OrderBy, `recipe_ref`)
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
-			whereClause = " WHERE deleted_at IS NULL"
-		} else {
-			whereClause += " AND deleted_at IS NULL"
-		}
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `recipe_ref.deleted_at IS NULL`, orderJoins != "")
 	}
-	orderByClause := buildRecipeRefOrderByClause(opts.OrderBy, `recipe_ref`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM recipe_ref%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM recipe_ref%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *RecipeRefRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *RecipeRefFilter, opts *RecipeRefFindOptions) ([]*types.RecipeRef, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for RecipeRef must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.RecipeRef{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := recipeRefFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, RecipeRefAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "recipe_ref")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildRecipeRefOrderByPlan(opts.OrderBy, `recipe_ref`)
+	if !opts.IncludeDeleted {
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `recipe_ref.deleted_at IS NULL`, orderJoins != "")
+	}
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `recipe_ref.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM recipe_ref%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -2107,8 +2197,9 @@ func (r *RecipeRefRepository) findRows(ctx context.Context, method, query string
 		}
 
 		rootMap, err := r.batchRootByIDs(ctx, rootIDs, &RecipeFindOptions{
-			Fields: childFields,
-			Limit:  len(rootIDs),
+			Fields:         childFields,
+			Limit:          len(rootIDs),
+			IncludeDeleted: fields.RootIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch root: %w", err)
@@ -2149,8 +2240,9 @@ func (r *RecipeRefRepository) findRows(ctx context.Context, method, query string
 		}
 
 		parentRefMap, err := r.batchParentRefByIDs(ctx, parentRefIDs, &RecipeRefFindOptions{
-			Fields: childFields,
-			Limit:  len(parentRefIDs),
+			Fields:         childFields,
+			Limit:          len(parentRefIDs),
+			IncludeDeleted: fields.ParentRefIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch parentRef: %w", err)
@@ -2194,8 +2286,9 @@ func (r *RecipeRefRepository) findRows(ctx context.Context, method, query string
 		}
 
 		baseCommitMap, err := r.batchBaseCommitByIDs(ctx, baseCommitIDs, &RecipeCommitFindOptions{
-			Fields: childFields,
-			Limit:  len(baseCommitIDs),
+			Fields:         childFields,
+			Limit:          len(baseCommitIDs),
+			IncludeDeleted: fields.BaseCommitIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch baseCommit: %w", err)
@@ -2239,8 +2332,9 @@ func (r *RecipeRefRepository) findRows(ctx context.Context, method, query string
 		}
 
 		headCommitMap, err := r.batchHeadCommitByIDs(ctx, headCommitIDs, &RecipeCommitFindOptions{
-			Fields: childFields,
-			Limit:  len(headCommitIDs),
+			Fields:         childFields,
+			Limit:          len(headCommitIDs),
+			IncludeDeleted: fields.HeadCommitIncludeDeleted,
 		}, childFieldsAreDefault)
 		if err != nil {
 			return nil, fmt.Errorf("failed to batch fetch headCommit: %w", err)
@@ -3179,7 +3273,7 @@ func (r *RecipeRefRepository) UpsertMany(ctx context.Context, inputs []*types.Re
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.RecipeRef]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (RecipeRefFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.RecipeRef], error) {

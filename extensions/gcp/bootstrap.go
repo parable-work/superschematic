@@ -33,7 +33,10 @@ import (
 //     runs of the jobs that sign in as it (D69): `planner` a pull
 //     request's, and `deployer` a pull request's when the project holds
 //     an environment with a parameter, and a push to the CI branch in the
-//     GitHub environment of each environment without one in the project;
+//     GitHub environment of each environment without one in the project.
+//     A pull request's run is admitted only from the stack's workflow,
+//     for a pull request into the CI branch, and signs in under a
+//     subject of its own pull request and run (#646);
 //  4. it creates each platform credential's secret directly, readable by
 //     `deployer` and `planner` only. Environments may share a credential,
 //     and the bootstrap graph of one would delete another's, so the secret
@@ -239,19 +242,30 @@ type GitHubCI struct {
 	// decide whom each account admits; empty is the bootstrapped
 	// environment alone.
 	Environments []*ir.ResolvedEnvironment
+
+	// Workflow is the path of the stack's workflow from the repository
+	// root, the only workflow whose pull request runs an account admits
+	// (#646); empty is `.github/workflows/<stack>.yml`.
+	Workflow string
 }
 
 // The provider's attributes the accounts' bindings name (D69).
 // attrEvent is the run's event. attrDeploy is the GitHub environment of a
 // push or a manual run of the branch, which GitHub's default subject for a
 // job in an environment ends with, `repo:<owner>/<repo>:environment:<name>`,
-// and empty for every other run, so no binding admits it.
+// and empty for every other run, so no binding admits it. attrPullRequest
+// is pullRequestRun for a run of the stack's workflow on a pull request
+// into the branch, and empty for every other run (#646): not a pull
+// request run of another workflow, whose steps may ask for the token too,
+// nor one of a pull request into another branch.
 const (
-	attrEvent  = "attribute.event_name"
-	attrDeploy = "attribute.deploy_environment"
+	attrEvent       = "attribute.event_name"
+	attrDeploy      = "attribute.deploy_environment"
+	attrPullRequest = "attribute.stack_pull_request"
+	pullRequestRun  = "true"
 )
 
-// gitHubName is a repository or a branch name the provider's CEL may
+// gitHubName is a repository, a branch or a workflow path the provider's CEL may
 // quote: no quote, backslash or space.
 var gitHubName = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$`)
 
@@ -311,15 +325,18 @@ func BootstrapEnvironment(env *ir.ResolvedEnvironment, ci GitHubCI) (*ir.Resolve
 	if err != nil {
 		return nil, err
 	}
-	repository, branch := ci.Repository, ci.Branch
+	repository, branch, workflow := ci.Repository, ci.Branch, ci.Workflow
 	if branch == "" {
 		branch = registry.DefaultCIBranch
 	}
+	if workflow == "" {
+		workflow = ".github/workflows/" + env.Stack + ".yml"
+	}
 	var admissions map[string]ciAdmission
 	if repository != "" {
-		for _, name := range []string{repository, branch} {
+		for _, name := range []string{repository, branch, workflow} {
 			if !gitHubName.MatchString(name) {
-				return nil, fmt.Errorf("gcp: %q is not a GitHub repository or branch name Workload Identity Federation can admit", name)
+				return nil, fmt.Errorf("gcp: %q is not a GitHub repository, branch or workflow name Workload Identity Federation can admit", name)
 			}
 		}
 		if admissions, err = ciAdmissions(env, v, ci.Environments); err != nil {
@@ -371,7 +388,7 @@ func BootstrapEnvironment(env *ir.ResolvedEnvironment, ci GitHubCI) (*ir.Resolve
 			})
 		}
 		if a := admissions[role]; a.pullRequests {
-			admit("pull-request", attrEvent, "pull_request")
+			admit("pull-request", attrPullRequest, pullRequestRun)
 		}
 		for _, name := range admissions[role].environments {
 			admit("environment."+kebab(name), attrDeploy, name)
@@ -435,12 +452,19 @@ func BootstrapEnvironment(env *ir.ResolvedEnvironment, ci GitHubCI) (*ir.Resolve
 			"workloadIdentityPoolProviderId": workloadIdentityProvider,
 			"displayName":                    "GitHub",
 			"attributeMapping": map[string]any{
-				"google.subject":       "assertion.sub",
+				// A pull request's run signs in as its own principal, the
+				// pull request's merge ref and the run, which Cloud Audit
+				// Logs name beside the account it acts as: GitHub's subject
+				// for every pull request run of the repository is the same
+				// `repo:<owner>/<repo>:pull_request` (#646).
+				"google.subject":       "assertion.event_name == 'pull_request' ? 'pull_request:' + assertion.ref + ':run:' + assertion.run_id : assertion.sub",
 				"attribute.repository": "assertion.repository",
 				"attribute.ref":        "assertion.ref",
 				attrEvent:              "assertion.event_name",
 				attrDeploy: fmt.Sprintf("(assertion.event_name == 'push' || assertion.event_name == 'workflow_dispatch') && assertion.ref == 'refs/heads/%s' ? assertion.sub.extract(':environment:{environment}') : ''",
 					branch),
+				attrPullRequest: fmt.Sprintf("assertion.event_name == 'pull_request' && assertion.base_ref == '%s' && assertion.workflow_ref == '%s/%s@' + assertion.ref ? '%s' : ''",
+					branch, repository, workflow, pullRequestRun),
 			},
 			"attributeCondition": fmt.Sprintf("assertion.repository == '%s'", repository),
 			"oidc":               map[string]any{"issuerUri": githubIssuer},
@@ -531,7 +555,7 @@ func (b bootstrapper) Bootstrap(ctx context.Context, req registry.BootstrapReque
 	}
 	logf("state key %s: %s", stateKeyName(v), createdOrKept(created))
 
-	graph, err := BootstrapEnvironment(env, GitHubCI{Repository: req.Repository, Branch: req.Branch, Environments: req.Environments})
+	graph, err := BootstrapEnvironment(env, GitHubCI{Repository: req.Repository, Branch: req.Branch, Workflow: req.Workflow, Environments: req.Environments})
 	if err != nil {
 		return nil, err
 	}

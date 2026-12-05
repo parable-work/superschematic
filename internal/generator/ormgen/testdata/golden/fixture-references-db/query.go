@@ -565,7 +565,9 @@ const (
 	NoteOrderByEffectiveAgents   NoteOrderByField = "effective_agents"
 )
 
-// NoteOrderBy specifies ordering for Note queries
+// NoteOrderBy specifies ordering for Note queries.
+// Set Field to order by a column of Note, or set a to-one relation
+// field to order through that relation (#664).
 type NoteOrderBy struct {
 	Field NoteOrderByField
 	Desc  bool
@@ -777,7 +779,9 @@ const (
 	TicketOrderByVersion TicketOrderByField = "_version"
 )
 
-// TicketOrderBy specifies ordering for Ticket queries
+// TicketOrderBy specifies ordering for Ticket queries.
+// Set Field to order by a column of Ticket, or set a to-one relation
+// field to order through that relation (#664).
 type TicketOrderBy struct {
 	Field TicketOrderByField
 	Desc  bool

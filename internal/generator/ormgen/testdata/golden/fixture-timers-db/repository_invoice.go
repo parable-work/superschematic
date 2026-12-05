@@ -516,19 +516,15 @@ var invoiceSortColumns = map[InvoiceSortField]struct {
 	InvoiceSortByPaymentEnteredAt: {`invoice.payment_entered_at`, `page_key.payment_entered_at`, true},
 }
 
-// buildInvoiceOrderByClause builds an ORDER BY clause for Invoice.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildInvoiceOrderByClause(orderBy []InvoiceOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveInvoiceOrderBy resolves a single InvoiceOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveInvoiceOrderBy(order InvoiceOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -536,14 +532,36 @@ func buildInvoiceOrderByClause(orderBy []InvoiceOrderBy, quotedTable string) str
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	return "", false
+}
 
+// buildInvoiceOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for Invoice (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildInvoiceOrderByPlan(orderBy []InvoiceOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveInvoiceOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildInvoiceOrderByClause builds an ORDER BY clause for Invoice.
+func buildInvoiceOrderByClause(orderBy []InvoiceOrderBy, quotedTable string) string {
+	_, clause := buildInvoiceOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func invoiceUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -881,11 +899,14 @@ func (r *InvoiceRepository) FindOne(ctx context.Context, filter *InvoiceFilter, 
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildInvoiceOrderByClause(opts.OrderBy, `invoice`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildInvoiceOrderByPlan(opts.OrderBy, `invoice`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"invoice"."id", "invoice"."number", "invoice"."status", "invoice"."status_entered_at", "invoice"."payment", "invoice"."payment_entered_at", "invoice"."_version"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM invoice%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM invoice%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -1025,14 +1046,14 @@ func (r *InvoiceRepository) FindMany(ctx context.Context, filter *InvoiceFilter,
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
 
-	// Build ORDER BY clause
-	orderByClause := buildInvoiceOrderByClause(opts.OrderBy, `invoice`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildInvoiceOrderByPlan(opts.OrderBy, `invoice`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM invoice%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM invoice%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -1075,9 +1096,47 @@ func (r *InvoiceRepository) findRelated(ctx context.Context, filter *InvoiceFilt
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderByClause := buildInvoiceOrderByClause(opts.OrderBy, `invoice`)
+	orderJoins, orderByClause := buildInvoiceOrderByPlan(opts.OrderBy, `invoice`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM invoice%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM invoice%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *InvoiceRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *InvoiceFilter, opts *InvoiceFindOptions) ([]*types.Invoice, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for Invoice must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.Invoice{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := invoiceFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, InvoiceAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "invoice")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildInvoiceOrderByPlan(opts.OrderBy, `invoice`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `invoice.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM invoice%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 

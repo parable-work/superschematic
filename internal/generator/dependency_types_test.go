@@ -95,33 +95,33 @@ func TestRunLogsUncheckedDependencyTypes(t *testing.T) {
 	}
 }
 
-// TestCheckDependencyOutputsCatchesMissingSwitchesWithoutWriting:
-// CheckDependencyOutputs reports missing dependency outputs.types.<lang>
+// TestCheckPreflightCatchesMissingSwitchesWithoutWriting:
+// CheckPreflight reports missing dependency outputs.types.<lang>
 // switches (both for imported types and for TS/Rust API workers/derivers)
 // without requiring an OutputRoot or writing any files.
-func TestCheckDependencyOutputsCatchesMissingSwitchesWithoutWriting(t *testing.T) {
+func TestCheckPreflightCatchesMissingSwitchesWithoutWriting(t *testing.T) {
 	schema, cfg, opts := loadDependencyTypesFixture(t, false)
 	outDir := opts.OutputRoot
 	opts.OutputRoot = ""
-	err := CheckDependencyOutputs(schema, cfg, opts)
+	err := CheckPreflight(schema, cfg, opts)
 	want := "shop-orders generates Python and Rust types, which use shop-common's Python and Rust types; enable outputs.types.python and outputs.types.rust in shop-common\n" +
 		"shop-orders generates Python and Rust types, which use shop-db's Python and Rust types; enable outputs.types.python and outputs.types.rust in shop-db"
 	if err == nil || err.Error() != want {
-		t.Fatalf("CheckDependencyOutputs = %v, want %q", err, want)
+		t.Fatalf("CheckPreflight = %v, want %q", err, want)
 	}
 	entries, err := os.ReadDir(outDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(entries) != 0 {
-		t.Errorf("CheckDependencyOutputs wrote %v", entries)
+		t.Errorf("CheckPreflight wrote %v", entries)
 	}
 
 	// Enabling every language on dependencies passes cleanly.
 	schema, cfg, opts = loadDependencyTypesFixture(t, true)
 	opts.OutputRoot = ""
-	if err := CheckDependencyOutputs(schema, cfg, opts); err != nil {
-		t.Fatalf("CheckDependencyOutputs with all languages enabled: %v", err)
+	if err := CheckPreflight(schema, cfg, opts); err != nil {
+		t.Fatalf("CheckPreflight with all languages enabled: %v", err)
 	}
 
 	// TypeScript API with a worker whose DB lacks outputs.types.typescript.
@@ -143,7 +143,7 @@ func TestCheckDependencyOutputsCatchesMissingSwitchesWithoutWriting(t *testing.T
 			"types": map[string]any{"go": map[string]any{"enabled": true}},
 		},
 	}
-	err = CheckDependencyOutputs(tsAPI, tsCfg, Options{
+	err = CheckPreflight(tsAPI, tsCfg, Options{
 		Naming: naming.Default(),
 		DependencyConfig: func(name string) (*schemaconfig.SchemaConfig, bool) {
 			if name == "orders-db" {
@@ -153,7 +153,7 @@ func TestCheckDependencyOutputsCatchesMissingSwitchesWithoutWriting(t *testing.T
 		},
 	})
 	if err == nil || !strings.Contains(err.Error(), "enable outputs.types.typescript in orders-db's config") {
-		t.Fatalf("CheckDependencyOutputs(TS worker) = %v, want outputs.types.typescript refusal", err)
+		t.Fatalf("CheckPreflight(TS worker) = %v, want outputs.types.typescript refusal", err)
 	}
 }
 

@@ -54,7 +54,7 @@ import (
 var repositoryMembers = []string{
 	"getOne", "getManyByIds", "findOne", "findMany", "findPage",
 	"createOne", "createMany", "updateOne", "updateMany", "upsertOne", "upsertOneResult", "upsertMany",
-	"deleteOne", "deleteMany", "hardDeleteOne", "mergeInto", "nearest", "reencrypt",
+	"deleteOne", "deleteMany", "hardDeleteOne", "mergeInto", "nearest", "reencrypt", "refresh",
 
 	"constructor", "encrypted", "behaviors", "createParams", "peers", "orm", "def", "runner", "acting", "keys", "rules", "behaviorCaller", "user",
 	"peer", "selects", "selection", "selectText", "strip", "related", "hydrate", "joinPairs", "clauses", "column",

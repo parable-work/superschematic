@@ -40,6 +40,11 @@ type RepositoryOutput struct {
 	// supplying the tenancy package.
 	HasTenancy          bool
 	HTTPRuntimeGoModule string
+
+	// SchemaHasBlindIndexFields reports whether any repository in the schema
+	// has a @blindIndex Encrypted<T> field (#661), so filter calls bind the
+	// database keyring before evaluating predicates.
+	SchemaHasBlindIndexFields bool
 }
 
 // VersionGraphOutput wraps one version graph with module-level metadata for
@@ -315,6 +320,7 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 		repoOutput.HeldByAccess = output.HeldByAccess()
 		repoOutput.HasTenancy = output.HasTenancy
 		repoOutput.HTTPRuntimeGoModule = output.Naming.HTTPRuntimeGoModule
+		repoOutput.SchemaHasBlindIndexFields = output.HasBlindIndexFields
 		repositoryTasks = append(repositoryTasks, func() error {
 			filename := fmt.Sprintf("repository_%s.go", codegen.ToSnakeCase(repo.TypeName))
 			if err := generateFile(generator, "repository.tmpl", filepath.Join(outputDir, filename), repoOutput); err != nil {
