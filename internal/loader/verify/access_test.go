@@ -97,11 +97,6 @@ func TestAudienceDeclarationsHoldToTheirTables(t *testing.T) {
 			s.Types["Resolving"] = &ir.TypeDef{Name: "Resolving", Queue: &ir.QueueDef{}, Fields: []*ir.FieldDef{{Name: "folder", TypeRef: ir.TypeRef{Name: "string"}}}}
 			s.Types["Document"].Audience.Queue = "Resolving"
 		}, "queue names Resolving, which declares fields of its own"},
-		{"a queue on the sqlite dialect", func(s *ir.Schema, in *Input) {
-			s.Types["Resolving"] = &ir.TypeDef{Name: "Resolving", Queue: &ir.QueueDef{}}
-			s.Types["Document"].Audience.Queue = "Resolving"
-			in.Dialects, in.TypesLanguages = []string{"postgres", "sqlite"}, []string{"typescript"}
-		}, "which Postgres alone serves so far, and docs-db lists the sqlite dialect"},
 		{"a column the table declares", func(s *ir.Schema, _ *Input) {
 			s.Types["Folder"].Fields = append(s.Types["Folder"].Fields, &ir.FieldDef{Name: ir.AudienceField, TypeRef: ir.TypeRef{Name: "string"}})
 		}, "declares audience, a column @audience adds"},
@@ -225,6 +220,19 @@ func TestAudienceQueueExpansion(t *testing.T) {
 	}
 	if !parent {
 		t.Errorf("Document has no index over its folder and its key: %+v", schema.Types["Document"].Indexes)
+	}
+	// On SQLite and D1 too, in every language that serves @audience there
+	// (#734): the cascade enqueues on SQLite as on Postgres, and the worker
+	// resolves a batch a statement, which D1 runs without a transaction.
+	for _, dialects := range [][]string{{"postgres", "sqlite"}, {"sqlite"}, {"sqlite", "postgres"}} {
+		for _, langs := range [][]string{{"typescript"}, {"go"}, {"rust"}, {"go", "typescript", "rust"}} {
+			schema, _ := accessSchema()
+			schema.Types["Resolving"] = &ir.TypeDef{Name: "Resolving", Queue: &ir.QueueDef{}}
+			schema.Types["Document"].Audience.Queue = "Resolving"
+			if got := checked(schema, Input{Dialects: dialects, TypesLanguages: langs}); len(got) != 0 {
+				t.Errorf("a queue on %v read by %v has findings: %v", dialects, langs, got)
+			}
+		}
 	}
 }
 

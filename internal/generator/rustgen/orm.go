@@ -1012,6 +1012,13 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 				info.SQLiteRefused = append(info.SQLiteRefused, ORMRefusal{Type: t.Type, Reason: reason})
 			} else {
 				onSQLite.Statements = tableStatements(sqlutil.SQLiteTableStatementsOf(t).AllStatements())
+				// resolve_audience runs the statement in SQLite's words
+				// (#734).
+				if a := onSQLite.Audience; a != nil && a.Resolve != "" {
+					audience := *a
+					audience.Resolve = t.Audience.SQLiteResolve
+					onSQLite.Audience = &audience
+				}
 				if mergeable {
 					plan, err := sqlutil.SQLiteMergePlanOf(schema, tables, t.Type)
 					if err != nil {

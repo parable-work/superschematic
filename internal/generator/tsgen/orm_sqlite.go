@@ -108,6 +108,8 @@ func sqliteORMTable(schema *ir.Schema, models []sqlutil.TableModel, t *sqlutil.T
 	if table.Audience != nil {
 		audience := *table.Audience
 		audience.Probe = ""
+		// resolveAudience runs the statement in SQLite's words (#734).
+		audience.Resolve, audience.SQLiteResolve = audience.SQLiteResolve, ""
 		out.Audience = &audience
 	}
 	if table.Teams != "" {

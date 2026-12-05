@@ -38,7 +38,7 @@ export interface AudienceOptions<T> {
    * the parent's write commits, a batch at a time, instead of in the
    * writer's transaction. For a parent with very many children; until the
    * worker has run, a read of such a row keeps to the audience it had
-   * (#734). Postgres alone.
+   * (#734). On Postgres, SQLite and D1.
    */
   readonly queue?: SchemaClass;
 }

@@ -100,6 +100,49 @@ func TestAudienceCascadeOfATableThatInheritsFromItself(t *testing.T) {
 	if _, err := cascade.SQLiteTrigger([]AudienceTrigger{folder}, sqliteQuote); err == nil {
 		t.Error("a cascade whose child has no audience trigger is no error")
 	}
+
+	// Documents resolved through a queue (#734): the folder and each
+	// inheriting folder below it is enqueued for them, since a folder the
+	// cascade sets fires no cascade of its own, and no document is set.
+	queue := &SearchQueue{Table: "audience_resolving_queue", Columns: []string{"child_table", "parent_key"}, SQLiteConflict: "ON CONFLICT DO NOTHING"}
+	cascade.Children = []AudienceChild{{Table: "folder"}, {Origin: "Document", Table: "document", Queue: queue}}
+	trigger, err = cascade.SQLiteTrigger([]AudienceTrigger{folder, document}, sqliteQuote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`UPDATE "folder" SET "effective_audience" = (SELECT audience_root."effective_audience" FROM "folder" AS audience_root WHERE audience_root."id" = NEW."id"),`,
+		`INSERT INTO "audience_resolving_queue" ("child_table", "parent_key")` + "\n" +
+			`    SELECT 'Document', CAST(audience_parent.k AS TEXT) FROM (SELECT NEW."id" AS k UNION SELECT k FROM (WITH RECURSIVE audience_tree(k, g) AS (`,
+		`SELECT k FROM audience_tree)) AS audience_parent WHERE 1` + "\n    ON CONFLICT DO NOTHING;",
+	} {
+		if !strings.Contains(trigger.Definition, want) {
+			t.Errorf("the cascade with a queue lacks %s:\n%s", want, trigger.Definition)
+		}
+	}
+	if strings.Contains(trigger.Definition, `UPDATE "document"`) {
+		t.Errorf("the cascade with a queue sets the documents:\n%s", trigger.Definition)
+	}
+
+	// Folders resolved through a queue: the folder is enqueued for its
+	// child folders alone, which walks no tree, and each child folder's own
+	// cascade enqueues it in turn when the worker resolves it.
+	cascade.Children = []AudienceChild{{Origin: "Folder", Table: "folder", Queue: queue}, {Table: "document"}}
+	trigger, err = cascade.SQLiteTrigger([]AudienceTrigger{folder, document}, sqliteQuote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`SELECT 'Folder', CAST(NEW."id" AS TEXT) WHERE 1`,
+		`WHERE "document"."audience" = 'inherit' AND "document"."folder_id" = NEW."id";`,
+	} {
+		if !strings.Contains(trigger.Definition, want) {
+			t.Errorf("the cascade of folders through a queue lacks %s:\n%s", want, trigger.Definition)
+		}
+	}
+	if strings.Contains(trigger.Definition, "WITH RECURSIVE") {
+		t.Errorf("the cascade of folders through a queue walks the tree:\n%s", trigger.Definition)
+	}
 }
 
 // TestRowFeaturesTriggersOnSQLite: on SQLite a target's delete clears its

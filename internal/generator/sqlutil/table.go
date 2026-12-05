@@ -994,6 +994,9 @@ func tablesOf(schema *ir.Schema, dependencies map[string]*ir.Schema, first bool)
 					}
 				}
 				resolve, err := AudienceResolveSQL(tables[i], parent, td.Audience.InheritFrom)
+				if err == nil {
+					tables[i].Audience.SQLiteResolve, err = AudienceResolveSQLiteSQL(tables[i], parent, td.Audience.InheritFrom)
+				}
 				if err != nil {
 					refused[td.Name] = fmt.Errorf("table %s: %w", td.Name, err)
 					if first {
@@ -1111,12 +1114,20 @@ type AudienceModel struct {
 	// and answers one row: how many it resolved (resolved, a bigint) and
 	// the batch's last key as text (last), null once none is left.
 	Resolve string
+
+	// SQLiteResolve is Resolve on SQLite (#734), whose parameters are ?1,
+	// ?2 and ?3. SQLite has no UPDATE in a WITH, so it is the UPDATE of the
+	// batch, whose RETURNING answers a row for each row it resolved, every
+	// one the same: resolved and last of the whole batch, as Resolve's one
+	// row; none once no row is left. A repository on SQLite carries it as
+	// its Resolve.
+	SQLiteResolve string
 }
 
-// AudienceResolveSQL is the Resolve statement of table, whose @audience
-// inherits from the relation inheritFrom to parent.
-func AudienceResolveSQL(table, parent TableModel, inheritFrom string) (string, error) {
-	var key, fk, audience *ColumnModel
+// audienceResolveColumns are the columns a Resolve statement of table,
+// whose @audience inherits from the relation inheritFrom to parent, reads:
+// table's key, its foreign key to parent, its audience, and parent's key.
+func audienceResolveColumns(table, parent TableModel, inheritFrom string) (key, fk, audience, parentKey *ColumnModel, err error) {
 	for i := range table.Columns {
 		c := &table.Columns[i]
 		switch {
@@ -1128,9 +1139,19 @@ func AudienceResolveSQL(table, parent TableModel, inheritFrom string) (string, e
 			audience = c
 		}
 	}
-	parentKey := parent.KeyColumn()
+	parentKey = parent.KeyColumn()
 	if key == nil || fk == nil || audience == nil || parentKey == nil {
-		return "", fmt.Errorf("@audience on %s: table %s has no key, no column of inheritFrom %s or no audience column, or %s has no key", table.Type, table.Name, inheritFrom, parent.Type)
+		return nil, nil, nil, nil, fmt.Errorf("@audience on %s: table %s has no key, no column of inheritFrom %s or no audience column, or %s has no key", table.Type, table.Name, inheritFrom, parent.Type)
+	}
+	return key, fk, audience, parentKey, nil
+}
+
+// AudienceResolveSQL is the Resolve statement of table, whose @audience
+// inherits from the relation inheritFrom to parent.
+func AudienceResolveSQL(table, parent TableModel, inheritFrom string) (string, error) {
+	key, fk, audience, parentKey, err := audienceResolveColumns(table, parent, inheritFrom)
+	if err != nil {
+		return "", err
 	}
 	// The foreign key holds the parent's key, of its type.
 	of := *fk
@@ -1151,6 +1172,27 @@ func AudienceResolveSQL(table, parent TableModel, inheritFrom string) (string, e
 		"SELECT (SELECT count(*) FROM resolved) AS resolved, (SELECT k::text FROM resolved ORDER BY k DESC LIMIT 1) AS last",
 		k, table.Quoted, p, parentParam, audience.Quoted, k, after,
 		table.Quoted, audience.Quoted, audience.Quoted, k, k), nil
+}
+
+// AudienceResolveSQLiteSQL is the SQLiteResolve statement of table, whose
+// @audience inherits from the relation inheritFrom to parent. A parameter
+// compared with a column takes the column's affinity, so a key SQLite
+// holds as its text or as a number compares as the column holds it, and
+// the batch's last key is the key's text (CAST ... AS TEXT), as the
+// cascade's enqueue writes the parent's. RETURNING's subqueries read the
+// batch the UPDATE resolves, which it leaves as it was: it changes no
+// audience.
+func AudienceResolveSQLiteSQL(table, parent TableModel, inheritFrom string) (string, error) {
+	key, fk, audience, _, err := audienceResolveColumns(table, parent, inheritFrom)
+	if err != nil {
+		return "", err
+	}
+	k := key.Quoted
+	return fmt.Sprintf("WITH next AS (SELECT %s AS k FROM %s WHERE %s = ?1 AND %s = 'inherit' AND (?2 IS NULL OR %s > ?2) ORDER BY 1 LIMIT ?3) "+
+		"UPDATE %s SET %s = %s WHERE %s IN (SELECT k FROM next) "+
+		"RETURNING (SELECT count(*) FROM next) AS resolved, (SELECT CAST(k AS TEXT) FROM next ORDER BY k DESC LIMIT 1) AS last",
+		k, table.Quoted, fk.Quoted, audience.Quoted, k,
+		table.Quoted, audience.Quoted, audience.Quoted, k), nil
 }
 
 // AudienceOf is the audience model of td, an @audience table.

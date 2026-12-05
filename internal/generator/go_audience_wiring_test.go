@@ -21,11 +21,35 @@ import (
 // package's wiring.go builds the queue of the @worker of the pages'
 // @audience queue (D156, #734), whose messages the ORM's ResolveAudience
 // resolves, so the Workers interface has no method for it, and the API
-// package and the ORM compile.
+// package and the ORM compile. Over the database listing sqlite first the
+// queue claims on its SQLite file and the SQLite ORM resolves the
+// messages.
 func TestGoAPIWiresTheAudienceQueue(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping the Go API's audience queue wiring in -short mode")
 	}
+	for name, tc := range map[string]struct {
+		dialects []any
+		want     []string
+	}{
+		"postgres first": {nil, []string{
+			"func ResolveAudienceQueue(deps Deps, db *orm.Database, wiring Wiring) (worker.Queue, error) {",
+			"queue := db.AudienceResolvingQueue()",
+			"db.ResolveAudience(ctx, message.ChildTable, message.ParentKey)",
+		}},
+		"sqlite first": {[]any{"sqlite", "postgres"}, []string{
+			"func ResolveAudienceQueue(deps Deps, db *orm.SQLiteDatabase, wiring Wiring) (worker.Queue, error) {",
+			"queue := orm.NewAudienceResolvingSQLiteQueue(db.SQL())",
+			"db.ResolveAudience(ctx, message.ChildTable, message.ParentKey)",
+		}},
+	} {
+		t.Run(name, func(t *testing.T) { testGoAPIWiresTheAudienceQueue(t, tc.dialects, tc.want) })
+	}
+}
+
+// testGoAPIWiresTheAudienceQueue builds the fixtures, the database's with
+// dialects unless nil, and holds wiring.go to want.
+func testGoAPIWiresTheAudienceQueue(t *testing.T, dialects []any, want []string) {
 	const db, api = "fixture-audience-queue-db", "fixture-audience-queue-api"
 	repoRoot := testpaths.TempDir(t)
 	outputRoot := filepath.Join(repoRoot, "schemas", "dist")
@@ -37,6 +61,14 @@ func TestGoAPIWiresTheAudienceQueue(t *testing.T) {
 			t.Fatalf("load %s: %v", name, err)
 		}
 		schemas[name], configs[name] = schema, cfg
+	}
+	if dialects != nil {
+		cfg := *configs[db]
+		cfg.Outputs = map[string]any{
+			"types": map[string]any{"go": map[string]any{"enabled": true}},
+			"sql":   map[string]any{"dialects": dialects},
+		}
+		configs[db] = &cfg
 	}
 	for _, service := range []string{db, api} {
 		if _, err := Run(schemas[service], configs[service], Options{
@@ -70,11 +102,7 @@ func TestGoAPIWiresTheAudienceQueue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{
-		"func ResolveAudienceQueue(deps Deps, db *orm.Database, wiring Wiring) (worker.Queue, error) {",
-		"queue := db.AudienceResolvingQueue()",
-		"db.ResolveAudience(ctx, message.ChildTable, message.ParentKey)",
-	} {
+	for _, want := range want {
 		if !strings.Contains(string(wiring), want) {
 			t.Errorf("wiring.go lacks %s:\n%s", want, wiring)
 		}

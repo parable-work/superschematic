@@ -28,8 +28,24 @@ var audienceQueueDeps = DepsInfo{
 // declaration's queue (D156, #734) is the runtime's: the API package's
 // audience.ts exports resolveAudienceMessage, which hands each message to
 // resolveAudience over Deps.orm, the index exports it, the Workers
-// interface has no method for the worker, and the package type-checks.
+// interface has no method for the worker, and the package type-checks. On
+// Postgres resolveAudience is the ./postgres entry's, and over a database
+// that lists sqlite first, on SQLite and D1, the ./d1 entry's.
 func TestAudienceQueueWorkerIsTheRuntimes(t *testing.T) {
+	sqliteDeps := audienceQueueDeps
+	sqliteDeps.Dialect = SQLiteDialect
+	for name, tc := range map[string]struct {
+		deps  DepsInfo
+		entry string
+	}{
+		"postgres":     {audienceQueueDeps, "/postgres"},
+		"sqlite first": {sqliteDeps, "/d1"},
+	} {
+		t.Run(name, func(t *testing.T) { testAudienceQueueWorker(t, tc.deps, tc.entry) })
+	}
+}
+
+func testAudienceQueueWorker(t *testing.T, depsInfo DepsInfo, entry string) {
 	const api, db = "fixture-audience-queue-api", "fixture-audience-queue-db"
 	reg := registry.New(naming.Default())
 	dbSchema, err := loader.LoadService(filepath.Join(fixturesDir, db), loader.WithRegistry(reg))
@@ -55,7 +71,7 @@ func TestAudienceQueueWorkerIsTheRuntimes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
-	if err := output.SetDeps(audienceQueueDeps); err != nil {
+	if err := output.SetDeps(depsInfo); err != nil {
 		t.Fatalf("SetDeps: %v", err)
 	}
 	if workers := output.RuntimeWorkers(WorkerAudience); len(workers) != 1 || workers[0].Name != "ResolveAudience" {
@@ -64,14 +80,19 @@ func TestAudienceQueueWorkerIsTheRuntimes(t *testing.T) {
 	if !output.HasAudienceQueues() || output.HasRuntime() {
 		t.Errorf("HasAudienceQueues %v, HasRuntime %v: audience.ts alone holds the queue's handler", output.HasAudienceQueues(), output.HasRuntime())
 	}
-	fixture := apiFixture{name: api, schema: schema, deps: deps, endpoints: endpoints, registry: reg, depsInfo: audienceQueueDeps}
+	fixture := apiFixture{name: api, schema: schema, deps: deps, endpoints: endpoints, registry: reg, depsInfo: depsInfo, sqlite: depsInfo.Dialect == SQLiteDialect}
 	tree := materializeAPI(t, fixture)
 	audience, err := os.ReadFile(filepath.Join(tree.apiDir, AudienceFile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "await resolveAudience(deps.orm, message as AudienceResolving);"; !strings.Contains(string(audience), want) {
-		t.Errorf("%s lacks %s:\n%s", AudienceFile, want, audience)
+	for _, want := range []string{
+		"await resolveAudience(deps.orm, message as AudienceResolving);",
+		"import { resolveAudience, type AudienceResolving } from '@superschematic/http-runtime" + entry + "';",
+	} {
+		if !strings.Contains(string(audience), want) {
+			t.Errorf("%s lacks %s:\n%s", AudienceFile, want, audience)
+		}
 	}
 	index, err := os.ReadFile(filepath.Join(tree.apiDir, "index.ts"))
 	if err != nil {

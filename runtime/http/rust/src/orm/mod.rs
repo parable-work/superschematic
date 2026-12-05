@@ -40,7 +40,7 @@
 //! the system's, read every row.
 
 pub mod agents;
-#[cfg(feature = "postgres")]
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub mod audience_resolve;
 pub mod calendar;
 pub mod fieldcrypt;
@@ -80,7 +80,9 @@ use crate::civil::from_days;
 use crate::uuid62::parse_uuid;
 
 #[cfg(feature = "postgres")]
-pub use audience_resolve::{resolve_audience, AudienceResolving, AUDIENCE_RESOLVE_BATCH};
+pub use audience_resolve::resolve_audience;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use audience_resolve::{AudienceResolving, AUDIENCE_RESOLVE_BATCH};
 pub use fieldcrypt::FieldKeyring;
 pub use plan::fill;
 // A value in its wire form, as a member of [`Values`] holds one, for a

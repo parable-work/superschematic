@@ -716,13 +716,18 @@ func {{ .QueueFunc }}(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring) (worke
 // {{ .QueueFunc }} is the queue of the worker {{ .Name }}, {{ .Queue }}, an @audience
 // declaration's (D156, #734): each message's rows, those that inherit
 // their audience from the parent it names, resolved again by
-// db.ResolveAudience after the parent's write. Postgres alone holds an
-// @audience queue (#734), so db is never the SQLite database's.
+// db.ResolveAudience after the parent's write.
 func {{ .QueueFunc }}(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring) (worker.Queue, error) {
 	if db == nil {
 		return worker.Queue{}, errors.New("{{ $.SchemaName }}: the worker {{ .Name }} needs the ORM of {{ $.Deps.Database }}")
 	}
+{{- if $w.SQLite }}
+	// The database lists sqlite first, so the queue claims on its SQLite
+	// file, and each batch resolves there (#734).
+	queue := orm.New{{ .Queue }}SQLiteQueue(db.SQL())
+{{- else }}
 	queue := db.{{ .Queue }}Queue()
+{{- end }}
 	return worker.Queue{
 		Name:  {{ printf "%q" .Queue }},
 		Lease: orm.{{ .Queue }}Lease,
@@ -751,8 +756,14 @@ func {{ .QueueFunc }}(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring) (worke
 		Fail:     queue.Fail,
 		Release:  queue.Release,
 		Prune:    queue.Prune,
+{{- if $w.SQLite }}
+		// SQLite holds no advisory locks: a worker in drain mode takes no
+		// slot, and waits for a message due within its horizon (D145).
+		NextDue:  queue.NextDue,
+{{- else }}
 		Slot:     queue.Slot,
 		NextDue:  queue.NextDue,
+{{- end }}
 	}, nil
 }
 {{- else }}
