@@ -12,6 +12,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -54,6 +55,10 @@ type Rules struct {
 	// reads its own of (#713): rules.go then holds viewOf, which each
 	// use's View reads the core's answer through.
 	Views bool
+	// TenantTables lists the SQL table names of every @tenantScoped table,
+	// behavior sub-table, shared table, and queue in the schema (#923) so
+	// rules.go wraps the Postgres/SQLite rules store with tenant scoping.
+	TenantTables []string
 }
 
 // RepositoryCreateBehavior is a use whose behavior takes create parameters
@@ -721,7 +726,28 @@ func attachRules(schema *ir.Schema, repositories []Repository, reg *registry.Reg
 	for _, repo := range repositories {
 		creates = creates || len(repo.CreateBehaviors) > 0
 	}
-	return &Rules{LayoutJSON: string(encoded), Preconditions: preconditions, CreateBehaviors: creates, Views: views}, nil
+	var tenantTables []string
+	if schema.HasTenancy() {
+		seen := map[string]bool{}
+		for _, name := range sortedTypeNamesOf(schema) {
+			td := schema.Types[name]
+			if td == nil || !td.TenantScoped {
+				continue
+			}
+			var tbl string
+			if td.Queue != nil {
+				tbl = sqlutil.QueueTableName(td)
+			} else if td.Role == ir.RoleDBTable {
+				tbl = sqlutil.TableName(td)
+			}
+			if tbl != "" && !seen[tbl] {
+				seen[tbl] = true
+				tenantTables = append(tenantTables, tbl)
+			}
+		}
+		slices.Sort(tenantTables)
+	}
+	return &Rules{LayoutJSON: string(encoded), Preconditions: preconditions, CreateBehaviors: creates, Views: views, TenantTables: tenantTables}, nil
 }
 
 // attachTableRules gives repo, a table that composes behaviors as a table,

@@ -57,6 +57,13 @@ const (
 	opDropColumn       op = "dropColumn"
 	opDropTable        op = "dropTable"
 
+	// Row-Level Security and policies on tenant-scoped tables (#923).
+	opCreatePolicy  op = "createPolicy"
+	opReplacePolicy op = "replacePolicy"
+	opEnableRLS     op = "enableRLS"
+	opDisableRLS    op = "disableRLS"
+	opDropPolicy    op = "dropPolicy"
+
 	// The roles @seedRoles keeps in a UserRole table (D88).
 	opSeedRole   op = "seedRole"
 	opUpdateRole op = "updateRole"
@@ -67,9 +74,9 @@ const (
 
 // rank is a change's place in its phase. Expand runs renames, then creates
 // and adds, then alterations, then indexes, constraints, functions,
-// triggers, views and comments, then the changes of a version graph's
-// content that change no table. Contract runs tightenings, then drops in
-// reverse dependency order (D27). rankOf places the raw SQL between them
+// triggers, RLS policies, views and comments, then the changes of a version
+// graph's content that change no table. Contract runs tightenings, then drops
+// in reverse dependency order (D27). rankOf places the raw SQL between them
 // (D83).
 var rank = map[op]int{
 	opCreateExtension:  0,
@@ -100,16 +107,21 @@ var rank = map[op]int{
 	opCreateTrigger:    15,
 	opReplaceTrigger:   15,
 	opSeedHistory:      15,
-	opCreateView:       16,
-	opReplaceView:      16,
-	opCommentOnTable:   17,
-	opRunRawSQL:        17,
-	opGraphContent:     18,
-	opEnumContract:     19,
+	opCreatePolicy:     16,
+	opReplacePolicy:    16,
+	opEnableRLS:        17,
+	opCreateView:       18,
+	opReplaceView:      18,
+	opCommentOnTable:   19,
+	opRunRawSQL:        19,
+	opGraphContent:     20,
+	opEnumContract:     21,
 
-	opSetNotNull:     20,
-	opDropDefault:    20,
-	opUndoRawSQL:     20,
+	opSetNotNull:     25,
+	opDropDefault:    25,
+	opUndoRawSQL:     25,
+	opDisableRLS:     28,
+	opDropPolicy:     29,
 	opDropView:       30,
 	opDropTrigger:    31,
 	opDropFunction:   32,
@@ -121,11 +133,11 @@ var rank = map[op]int{
 
 	// A role is seeded, or updated, once its table and the unique name
 	// its insert's conflict reads exist; in contract, before any drop.
-	opSeedRole:   17,
-	opUpdateRole: 17,
+	opSeedRole:   19,
+	opUpdateRole: 19,
 	// A row is seeded once its table, its columns and every constraint
 	// and trigger of the table exist, after the roles.
-	opSeedRow: 17,
+	opSeedRow: 19,
 }
 
 // rankOf is c's place in its phase: its op's rank, scaled so the raw SQL
@@ -139,6 +151,8 @@ func rankOf(c *change) int {
 	switch {
 	case c.op == opDropTrigger && c.phase == Expand:
 		return rank[opRenameTrigger]*10 + 5
+	case c.op == opEnableRLS && c.phase == Contract:
+		return rank[opSetNotNull]*10 + 10
 	case c.op == opRunRawSQL && c.raw.Position == ir.RawSQLAfterTables:
 		return rank[opAlterColumnType]*10 + 5
 	case c.op == opRunRawSQL, c.op == opUndoRawSQL:
@@ -235,6 +249,14 @@ type change struct {
 	// row is a @seedRows row the change inserts (#625).
 	row *SeedRow
 
+	// policy and oldPolicy are RLS policies the change creates, replaces, or
+	// drops (#923). forceOnly and hadForce track FORCE ROW LEVEL SECURITY
+	// transitions on opEnableRLS / opDisableRLS.
+	policy    *Policy
+	oldPolicy *Policy
+	forceOnly bool
+	hadForce  bool
+
 	hazards []*Hazard
 }
 
@@ -320,6 +342,12 @@ func roleSubject(table, name string) string { return "role/" + table + "/" + nam
 func seedRowSubject(table, key string) string { return "row/" + table + "/" + key }
 
 func enumSubject(name string) string { return "enum/" + name }
+
+func rlsSubject(table string) string { return "rls:" + table }
+
+func policySubject(table, policy string) string {
+	return "table/" + table + "/policy/" + policy
+}
 
 // backfillSQL is the backfill statement c runs when c.backfill is set:
 // the trigger's when-change backfill when whenBackfill is set, else its

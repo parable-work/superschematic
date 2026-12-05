@@ -318,7 +318,8 @@
           "Lease": {
             "token": 3
           }
-        }
+        },
+        "namespace": "tenant-a"
       }
     ],
     "CoreReadRequest": [

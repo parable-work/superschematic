@@ -331,6 +331,44 @@ type RustWorker struct {
 	// create_workers, no queue of its own and no Message.
 	Runtime string
 	RunFunc string
+
+	// TenantScoped reports whether the worker's queue carries a tenant_id
+	// column (#923): the worker restores TenantContext and scopes handler
+	// execution.
+	TenantScoped bool
+}
+
+// QueueTenantScoped reports whether behavior queue q carries a tenant_id
+// column (#923).
+func (w *RustWorker) QueueTenantScoped(q rustrestgen.BehaviorQueue) bool {
+	if w == nil {
+		return false
+	}
+	if w.Behavior != nil {
+		switch {
+		case q.Events():
+			return w.Behavior.EventTenantScoped
+		case q.Changes():
+			return w.Behavior.ChangeTenantScoped
+		default:
+			return w.Behavior.DeadlineTenantScoped
+		}
+	}
+	return w.TenantScoped
+}
+
+// HasTenantBehaviorQueue reports whether any behavior queue run by w is
+// tenant-scoped (#923).
+func (w *RustWorker) HasTenantBehaviorQueue() bool {
+	if w == nil || w.Behavior == nil {
+		return false
+	}
+	for _, q := range w.Queues {
+		if w.QueueTenantScoped(q) {
+			return true
+		}
+	}
+	return false
 }
 
 // Emits reports whether the behavior worker runs an event queue whose
@@ -621,6 +659,22 @@ type RustAPI struct {
 	// via RouterOptions.subscriptions when this API has @subscribable GET
 	// endpoints (#696).
 	Subscriptions string
+
+	// Multi-tenancy metadata (#923).
+	HasTenancy                bool
+	TenancyVar                string
+	TenancyLookupVar          string
+	TenancyMode               string
+	FailClosedOnUnknownHost   bool
+	TenancyIssuerClaim        string
+	TenantTable               string
+	TenantTableSQL            string
+	TenantHostField           string
+	TenantHostColumn          string
+	TenantKeyField            string
+	TenantKeyColumn           string
+	TenantKeyIsUUID           bool
+	DefaultTenantLookupFromDB bool
 }
 
 // RustCall is a client in an API's Deps.
@@ -949,6 +1003,14 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			grace = ir.DefaultWorkerGraceSeconds
 		}
 		s.Kind = "worker"
+		tenantScoped := false
+		if w.Behavior != nil {
+			tenantScoped = w.Behavior.DeadlineTenantScoped || w.Behavior.ChangeTenantScoped || w.Behavior.EventTenantScoped
+		} else if in.APIs[0].Routes != nil {
+			if idx := slices.IndexFunc(in.APIs[0].Routes.Workers, func(aw apigen.WorkerInfo) bool { return aw.Name == w.Name }); idx >= 0 {
+				tenantScoped = in.APIs[0].Routes.Workers[idx].TenantScoped
+			}
+		}
 		s.Worker = &RustWorker{
 			Name:         w.Name,
 			Method:       w.Method,
@@ -959,6 +1021,7 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			Behavior:     w.Behavior,
 			Queues:       w.BehaviorQueues,
 			Runtime:      w.Runtime,
+			TenantScoped: tenantScoped,
 		}
 		if w.Runtime != "" {
 			s.Worker.RunFunc = w.RunFunc()
@@ -1160,6 +1223,41 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			}
 			api.Idempotency = true
 		}
+		if o.HasTenancy || (a.Routes != nil && a.Routes.HasTenancy) {
+			api.HasTenancy = true
+			api.TenancyMode = o.TenancyMode
+			api.FailClosedOnUnknownHost = o.FailClosedOnUnknownHost
+			api.TenancyIssuerClaim = o.TenancyIssuerClaim
+			if a.Routes != nil {
+				if api.TenancyMode == "" {
+					api.TenancyMode = a.Routes.TenancyMode
+				}
+				if !o.HasTenancy {
+					api.FailClosedOnUnknownHost = a.Routes.FailClosedOnUnknownHost
+				}
+				if api.TenancyIssuerClaim == "" {
+					api.TenancyIssuerClaim = a.Routes.TenancyIssuerClaim
+				}
+				api.TenantTable = a.Routes.TenantTable
+				api.TenantHostField = a.Routes.TenantHostField
+				api.TenantHostColumn = a.Routes.TenantHostColumn
+				api.TenantKeyField = a.Routes.TenantKeyField
+				api.TenantKeyColumn = a.Routes.TenantKeyColumn
+				api.TenantKeyIsUUID = a.Routes.TenantKeyIsUUID
+			}
+			if api.TenancyMode == "" {
+				api.TenancyMode = ir.TenancyResolveHost
+			}
+			if api.TenantTable != "" {
+				api.TenantTableSQL = codegen.ToSnakeCase(api.TenantTable)
+			}
+			if api.TenantKeyColumn == "" {
+				api.TenantKeyColumn = "id"
+			}
+			if !background && s.App == nil {
+				api.TenancyVar = taken.take(stem + "_tenancy")
+			}
+		}
 		if o.Identity != nil && !background {
 			d := api.Database
 			if d == nil || d.Service != o.Identity.AuthDB {
@@ -1174,6 +1272,21 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			}
 			api.Identity = taken.take(stem + "_identity")
 			api.IdentityVerifier = o.Identity.EmailConfirmation != "" && o.Deps.Wiring.Notifier()
+		}
+		if api.HasTenancy && !background && s.App == nil && api.Identity == "" && api.Database != nil && api.TenantTableSQL != "" {
+			switch api.TenancyMode {
+			case "", ir.TenancyResolveHost:
+				if api.TenantHostColumn != "" {
+					api.DefaultTenantLookupFromDB = true
+				}
+			case ir.TenancyResolvePathPrefix:
+				if api.TenantKeyColumn != "" {
+					api.DefaultTenantLookupFromDB = true
+				}
+			}
+			if api.DefaultTenantLookupFromDB {
+				api.TenancyLookupVar = taken.take(stem + "_tenant_lookup")
+			}
 		}
 		for _, call := range o.Deps.Calls {
 			if bare {
@@ -1963,6 +2076,117 @@ func (s *RustServer) AnyCORS() bool {
 	return slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.CORS != "" })
 }
 
+// AnyTenancy reports whether any API served by s has multi-tenancy enabled (#923).
+func (s *RustServer) AnyTenancy() bool {
+	return slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.HasTenancy })
+}
+
+// AnyIdentityTenancy reports whether any API served by s wires identity-backed
+// tenant lookups in main.rs (#923).
+func (s *RustServer) AnyIdentityTenancy() bool {
+	return slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.HasTenancy && a.Identity != "" })
+}
+
+// AnyPostgresDBTenantLookup reports whether any API served by s wires a direct
+// Postgres @tenant lookup adapter in main.rs (#923).
+func (s *RustServer) AnyPostgresDBTenantLookup() bool {
+	return slices.ContainsFunc(s.APIs, func(a *RustAPI) bool {
+		return a.DefaultTenantLookupFromDB && a.Database != nil && !a.Database.SQLite
+	})
+}
+
+// AnySQLiteDBTenantLookup reports whether any API served by s wires a direct
+// SQLite @tenant lookup adapter in main.rs (#923).
+func (s *RustServer) AnySQLiteDBTenantLookup() bool {
+	return slices.ContainsFunc(s.APIs, func(a *RustAPI) bool {
+		return a.DefaultTenantLookupFromDB && a.Database != nil && a.Database.SQLite
+	})
+}
+
+// AnyDBTenantLookup reports whether any API served by s wires a direct DB
+// @tenant lookup adapter in main.rs (#923).
+func (s *RustServer) AnyDBTenantLookup() bool {
+	return s.AnyPostgresDBTenantLookup() || s.AnySQLiteDBTenantLookup()
+}
+
+// AnyTenancyWiredRoutes reports whether any multi-tenant API served by s also
+// mounts wired runtime routes that must be wrapped in tenant_layer (#923).
+func (s *RustServer) AnyTenancyWiredRoutes() bool {
+	return slices.ContainsFunc(s.APIs, func(a *RustAPI) bool {
+		return a.HasTenancy && a.Wiring != nil && a.Wiring.Routes != ""
+	})
+}
+
+// TenancyHostQuery returns the parameterized SQL query resolving a normalized
+// host to a tenant identifier on the API's @tenant table, or empty when no
+// host column is configured (#923).
+func (a *RustAPI) TenancyHostQuery() string {
+	if a.TenantTableSQL == "" || a.TenantHostColumn == "" {
+		return ""
+	}
+	placeholder := "$1"
+	if a.Database != nil && a.Database.SQLite {
+		placeholder = "?1"
+	}
+	return fmt.Sprintf(`SELECT CAST("%s" AS TEXT) FROM "%s" WHERE LOWER("%s") = LOWER(%s) LIMIT 1`, a.TenantKeyColumn, a.TenantTableSQL, a.TenantHostColumn, placeholder)
+}
+
+// TenancyKeyQuery returns the parameterized SQL query resolving a path-prefix
+// key to a tenant identifier on the API's @tenant table, or empty when no
+// tenant table is configured (#923).
+func (a *RustAPI) TenancyKeyQuery() string {
+	if a.TenantTableSQL == "" || a.TenantKeyColumn == "" {
+		return ""
+	}
+	placeholder := "$1"
+	if a.Database != nil && a.Database.SQLite {
+		placeholder = "?1"
+	}
+	return fmt.Sprintf(`SELECT CAST("%s" AS TEXT) FROM "%s" WHERE CAST("%s" AS TEXT) = %s LIMIT 1`, a.TenantKeyColumn, a.TenantTableSQL, a.TenantKeyColumn, placeholder)
+}
+
+// TenancyLet returns the main.rs statements that construct the API's
+// TenantResolutionConfig (#923), attaching StoreTenantHostLookup /
+// StoreTenantKeyLookup when identity is wired or a DB lookup adapter when
+// DefaultTenantLookupFromDB is set.
+func (a *RustAPI) TenancyLet() string {
+	const indent = "    "
+	if a.Identity != "" {
+		return fmt.Sprintf(
+			"%slet %s = %s::tenancy_config()\n%s    .with_host_lookup(Arc::new(StoreTenantHostLookup::new(Arc::clone(\n%s        &%s,\n%s    ))))\n%s    .with_key_lookup(Arc::new(StoreTenantKeyLookup::new(Arc::clone(\n%s        &%s,\n%s    ))));",
+			indent, a.TenancyVar, a.Alias,
+			indent, indent, a.Database.Store, indent,
+			indent, indent, a.Database.Store, indent,
+		)
+	}
+	if a.DefaultTenantLookupFromDB {
+		hostExpr := "None"
+		if q := a.TenancyHostQuery(); q != "" {
+			hostExpr = "Some(" + rustString(q) + ")"
+		}
+		keyExpr := "None"
+		if q := a.TenancyKeyQuery(); q != "" {
+			keyExpr = "Some(" + rustString(q) + ")"
+		}
+		var b strings.Builder
+		if a.Database.SQLite {
+			fmt.Fprintf(&b, "%slet %s = Arc::new(SqliteTenantLookup {\n", indent, a.TenancyLookupVar)
+			fmt.Fprintf(&b, "%s    db: Arc::clone(&%s),\n", indent, a.Database.Var)
+		} else {
+			fmt.Fprintf(&b, "%slet %s = Arc::new(PostgresTenantLookup {\n", indent, a.TenancyLookupVar)
+			fmt.Fprintf(&b, "%s    pool: %s.clone(),\n", indent, a.Database.Var)
+		}
+		fmt.Fprintf(&b, "%s    host_query: %s,\n", indent, hostExpr)
+		fmt.Fprintf(&b, "%s    key_query: %s,\n", indent, keyExpr)
+		fmt.Fprintf(&b, "%s});\n", indent)
+		fmt.Fprintf(&b, "%slet %s = %s::tenancy_config()\n", indent, a.TenancyVar, a.Alias)
+		fmt.Fprintf(&b, "%s    .with_host_lookup(Arc::clone(&%s) as Arc<dyn TenantHostLookup>)\n", indent, a.TenancyLookupVar)
+		fmt.Fprintf(&b, "%s    .with_key_lookup(%s as Arc<dyn TenantKeyLookup>);", indent, a.TenancyLookupVar)
+		return b.String()
+	}
+	return rustLet(a.TenancyVar, a.Alias+"::tenancy_config()")
+}
+
 // HasPostgresSubscriptions reports whether any Postgres database in the server
 // wires a dedicated LISTEN subscription listener (#696).
 func (s *RustServer) HasPostgresSubscriptions() bool {
@@ -2019,6 +2243,10 @@ func (s *RustServer) RuntimeUses() []string {
 		if slices.ContainsFunc(s.Databases, func(d *RustDatabase) bool { return d.Store != "" }) {
 			identity = append(identity, "PostgresPool")
 		}
+		if s.AnyIdentityTenancy() {
+			identity = append(identity, "StoreTenantHostLookup", "StoreTenantKeyLookup")
+		}
+		slices.Sort(identity)
 		uses = append(uses, rustutil.UseLine(runtime+"::identity", identity))
 	}
 	uses = append(uses, rustutil.UseLine(runtime+"::logging", []string{"self", "tracing"}))
@@ -2030,6 +2258,9 @@ func (s *RustServer) RuntimeUses() []string {
 		uses = append(uses, rustutil.UseLine(runtime+"::mcp", mcpUses))
 	}
 	uses = append(uses, s.memoryStoreUses(runtime)...)
+	if s.AnySQLiteDBTenantLookup() {
+		uses = append(uses, "use "+runtime+"::orm;")
+	}
 	if len(s.Files) > 0 {
 		uses = append(uses, "use "+runtime+"::orm::sqlite::{self, Database as SqliteFile};")
 	}
@@ -2051,6 +2282,13 @@ func (s *RustServer) RuntimeUses() []string {
 		uses = append(uses, rustutil.UseLine(runtime+"::subscribe", subUses))
 	}
 	uses = append(uses, rustutil.UseLine(runtime+"::telemetry", []string{"self", "Defaults"}))
+	if s.AnyDBTenantLookup() || s.AnyTenancyWiredRoutes() {
+		tenancyItems := []string{"self"}
+		if s.AnyDBTenantLookup() {
+			tenancyItems = append(tenancyItems, "TenantError", "TenantHostLookup", "TenantKeyLookup")
+		}
+		uses = append(uses, rustutil.UseLine(runtime+"::tenancy", tenancyItems))
+	}
 	var root []string
 	if s.AnyCORS() || s.Dispatches() {
 		root = append(root, "cors")
@@ -2106,9 +2344,19 @@ func (s *RustServer) backgroundUses(runtime string) []string {
 		uses = append(uses, rustutil.UseLine(runtime+"::postgres", []string{"self", "Pool"}))
 	}
 	switch {
-	case s.Worker == nil || s.Worker.Behavior != nil || s.Worker.Runtime != "":
-		// A behavior worker's queues are its API crate's to open (D103),
-		// and a runtime part's its Wired's (#620).
+	case s.Worker == nil || s.Worker.Runtime != "":
+		// A runtime part's queue is its Wired's (#620).
+	case s.Worker.Behavior != nil:
+		// A behavior worker's queues are its API crate's to open (D103), except
+		// a tenant-scoped SQLite behavior worker which parses each queue
+		// descriptor to restore TenantContext per claimed message (#923).
+		if s.Worker.OnSQLite() && s.Worker.HasTenantBehaviorQueue() {
+			uses = append(uses, "use "+runtime+"::queue::QueueDefinition;")
+		}
+	case s.Worker.OnSQLite() && s.Worker.TenantScoped:
+		// A tenant-scoped SQLite worker claims through SqliteQueue so
+		// claim.tenant_id is restored into TenantContext (#923).
+		uses = append(uses, rustutil.UseLine(runtime+"::queue", []string{"QueueDefinition", "SqliteQueue"}))
 	case s.Worker.OnSQLite():
 		uses = append(uses, "use "+runtime+"::queue::QueueDefinition;")
 	default:
@@ -2129,16 +2377,24 @@ func (s *RustServer) backgroundUses(runtime string) []string {
 		uses = append(uses, rustutil.UseLine(runtime+"::subscribe", subUses))
 	}
 	uses = append(uses, rustutil.UseLine(runtime+"::telemetry", []string{"self", "Defaults"}))
+	if s.Worker != nil && s.Worker.Runtime == "" && (s.Worker.TenantScoped || s.Worker.HasTenantBehaviorQueue()) {
+		uses = append(uses, "use "+runtime+"::tenancy;")
+	}
 	root := []string{"Shutdown"}
 	if s.SettlesWakes() {
 		root = append(root, "wake")
 	}
 	switch {
 	case s.Worker == nil:
-	case !s.Worker.OnSQLite() || s.Worker.Runtime != "":
-		// A runtime part's queue is claimed in the claim loop on either
-		// dialect (#725).
+	case s.Worker.Behavior != nil && !s.Worker.OnSQLite() && s.Worker.HasTenantBehaviorQueue():
+		uses = append(uses, rustutil.UseLine(runtime+"::worker", []string{"self", "Claimed", "Options"}))
+	case !s.Worker.OnSQLite() || s.Worker.Runtime != "" || (s.Worker.Behavior == nil && s.Worker.TenantScoped):
+		// A runtime part's queue, Postgres workers, and tenant-scoped SQLite
+		// workers run in the claim loop (#725, #923).
 		uses = append(uses, rustutil.UseLine(runtime+"::worker", []string{"self", "Options"}))
+	case s.Worker.Behavior != nil && s.Worker.HasTenantBehaviorQueue():
+		uses = append(uses, rustutil.UseLine(runtime+"::worker", []string{"self", "Claimed", "DrainOptions", "SqliteWorker", "Unit"}))
+		root = append(root, "block_on")
 	case s.Worker.Behavior != nil:
 		// On a SQLite file a worker is drained (D116).
 		uses = append(uses, rustutil.UseLine(runtime+"::worker", []string{"self", "DrainOptions"}))
@@ -2312,6 +2568,13 @@ func (a *RustAPI) ImplementationsArgs() []string {
 	}
 	if a.Triage && a.Wiring != nil {
 		args = append(args, a.Wiring.Wired+".inbound.clone()")
+	}
+	if a.HasTenancy {
+		if a.TenancyVar != "" {
+			args = append(args, a.TenancyVar)
+		} else {
+			args = append(args, a.Alias+"::tenancy_config()")
+		}
 	}
 	return args
 }

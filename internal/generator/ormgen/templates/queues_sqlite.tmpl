@@ -46,6 +46,9 @@ import (
 	"time"
 
 	scalars "{{ .Naming.ScalarGoModule }}"
+{{- if .HasTenantSQLiteQueues }}
+	"{{ .Naming.HTTPRuntimeGoModule }}/tenancy"
+{{- end }}
 	types "{{ .TypesModule }}"
 )
 
@@ -84,6 +87,9 @@ type sqliteQueueTable struct {
 	backoff    time.Duration
 	maxBackoff time.Duration
 	retain     time.Duration
+{{- if .HasTenantSQLiteQueues }}
+	tenantScoped bool
+{{- end }}
 	fields     []sqliteQueueField
 	statements queueStatements
 }
@@ -94,6 +100,9 @@ type sqliteClaimed struct {
 	id, token   string
 	attempt     int
 	traceparent string
+{{- if .HasTenantSQLiteQueues }}
+	tenantID    string
+{{- end }}
 	message     []byte
 }
 
@@ -115,6 +124,17 @@ func (t sqliteQueueTable) insert(ctx context.Context, tx SQLiteExecer, msg any, 
 	if delay > 0 {
 		columns, placeholders, values = []string{"due_at"}, []string{t.statements.dueIn}, []any{delay.Seconds()}
 	}
+{{- if .HasTenantSQLiteQueues }}
+	if t.tenantScoped {
+		tc, ok := tenancy.FromContext(ctx)
+		if !ok {
+			return fmt.Errorf("enqueue on %s: %w", t.name, ErrNoTenantInContext)
+		}
+		columns = append(columns, `"tenant_id"`)
+		values = append(values, tc.TenantID())
+		placeholders = append(placeholders, "?"+strconv.Itoa(len(values)))
+	}
+{{- end }}
 	for _, f := range t.fields {
 		value, set := members[f.name]
 		if !set || sqliteUnset(value, f) {
@@ -185,6 +205,12 @@ func (t sqliteQueueTable) claim(ctx context.Context, db *sql.DB, n int, lease ti
 			dest = append(dest, &columns[i])
 		}
 		dest = append(dest, &traceparent)
+{{- if .HasTenantSQLiteQueues }}
+		var tenantID sql.NullString
+		if t.tenantScoped {
+			dest = append(dest, &tenantID)
+		}
+{{- end }}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("claim on %s: %w", t.name, err)
 		}
@@ -192,6 +218,11 @@ func (t sqliteQueueTable) claim(ctx context.Context, db *sql.DB, n int, lease ti
 		if traceparent.Valid {
 			c.traceparent = traceparent.String
 		}
+{{- if .HasTenantSQLiteQueues }}
+		if tenantID.Valid {
+			c.tenantID = tenantID.String
+		}
+{{- end }}
 		if c.message, err = t.messageOf(c.id, columns); err != nil {
 			unreadable = append(unreadable, &queueUnreadable{id: c.id, token: c.token, err: err})
 			continue
@@ -547,6 +578,9 @@ var {{ lowerFirst .Name }}SQLiteQueue = sqliteQueueTable{
 	backoff:    {{ .BackoffSeconds }} * time.Second,
 	maxBackoff: {{ .MaxBackoffSeconds }} * time.Second,
 	retain:     {{ .RetainSeconds }} * time.Second,
+{{- if .TenantScoped }}
+	tenantScoped: true,
+{{- end }}
 	fields: []sqliteQueueField{
 {{- range .SQLiteFields }}
 		{name: {{ printf "%q" .Name }}, column: `{{ .Column }}`{{ if .JSON }}, json: true{{ end }}{{ if .List }}, list: true{{ end }}{{ if .Default }}, def: {{ printf "%q" .Default }}{{ end }}{{ if .DefaultNow }}, defaultNow: true{{ end }}{{ if .UUID }}, uuid: true{{ end }}{{ if .Timestamp }}, timestamp: true{{ end }}{{ if .Boolean }}, boolean: true{{ end }}{{ if .Interval }}, interval: true{{ end }}{{ if .Numeric }}, numeric: true{{ end }}},
@@ -593,7 +627,7 @@ func (q *{{ .Name }}SQLiteQueue) Claim(ctx context.Context, n int, lease time.Du
 	}
 	claims := make([]{{ .Name }}Claim, 0, len(rows))
 	for _, row := range rows {
-		claim := {{ .Name }}Claim{ID: row.id, Token: row.token, Attempt: row.attempt, Traceparent: row.traceparent}
+		claim := {{ .Name }}Claim{ID: row.id, Token: row.token, Attempt: row.attempt, Traceparent: row.traceparent{{ if .TenantScoped }}, TenantID: row.tenantID{{ end }}}
 		if err := json.Unmarshal(row.message, &claim.Message); err != nil {
 			// Its JSON reads, and its type refuses it: it fails alone.
 			{{ lowerFirst .Name }}SQLiteQueue.unreadable(ctx, q.db, &queueUnreadable{id: row.id, token: row.token, err: fmt.Errorf("message %s: %w", row.id, err)})

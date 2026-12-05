@@ -226,6 +226,20 @@ type Table struct {
 	// from a table with some rebuilds it as the new model writes it, which
 	// drops each.
 	Unmodeled []string `json:"unmodeled,omitempty"`
+
+	// RLS, ForceRLS, and Policies record PostgreSQL Row-Level Security on a
+	// tenant-scoped table (#923). Omitted when unset so non-tenant models are
+	// unchanged.
+	RLS      bool      `json:"rls,omitempty"`
+	ForceRLS bool      `json:"forceRls,omitempty"`
+	Policies []*Policy `json:"policies,omitempty"`
+}
+
+// Policy is one PostgreSQL Row-Level Security policy on a table (#923).
+type Policy struct {
+	Name      string `json:"name"`
+	Using     string `json:"using"`
+	WithCheck string `json:"withCheck"`
 }
 
 // QueueKey is a queue's key and what it does with it (D80).
@@ -293,11 +307,12 @@ type Constraint struct {
 
 // ForeignKey is one foreign key constraint.
 type ForeignKey struct {
-	Name       string   `json:"name"`
-	Columns    []string `json:"columns"`
-	RefTable   string   `json:"refTable"`
-	RefColumns []string `json:"refColumns"`
-	OnDelete   string   `json:"onDelete"`
+	Name           string   `json:"name"`
+	Columns        []string `json:"columns"`
+	RefTable       string   `json:"refTable"`
+	RefColumns     []string `json:"refColumns"`
+	OnDelete       string   `json:"onDelete"`
+	SetNullColumns []string `json:"setNullColumns,omitempty"`
 }
 
 // Index is one index that is not a constraint's.
@@ -323,6 +338,9 @@ type Index struct {
 	// With are a vector index's storage parameters, "m = 16,
 	// ef_construction = 64" (D84); empty for the method's defaults.
 	With string `json:"with,omitempty"`
+	// LeadTenant is set when a tenant-scoped unique expression index leads
+	// with tenant_id before the expression (#923).
+	LeadTenant bool `json:"leadTenant,omitempty"`
 }
 
 // Check is a CHECK constraint over one column (D83): the values an enum

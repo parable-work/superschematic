@@ -45,6 +45,13 @@ type driftModel struct {
 		ForeignKeys []struct{ Name string } `json:"foreignKeys"`
 		Checks      []struct{ Name string } `json:"checks"`
 		Indexes     []struct{ Name string } `json:"indexes"`
+		RLS         bool                    `json:"rls"`
+		ForceRLS    bool                    `json:"forceRls"`
+		Policies    []struct {
+			Name      string `json:"name"`
+			Using     string `json:"using"`
+			WithCheck string `json:"withCheck"`
+		} `json:"policies"`
 	} `json:"tables"`
 	Functions []struct{ Name string } `json:"functions"`
 	Triggers  []struct {
@@ -57,11 +64,32 @@ type driftModel struct {
 	} `json:"views"`
 }
 
+func (m driftModel) hasRLS() bool {
+	for _, t := range m.Tables {
+		if t.RLS || t.ForceRLS || len(t.Policies) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // liveColumn is a column as the database holds it.
 type liveColumn struct {
 	typ, def  string
 	nullable  bool
 	generated bool
+}
+
+// liveRLS is the RLS state of a Postgres table.
+type liveRLS struct {
+	enabled bool
+	forced  bool
+}
+
+// livePolicy is a Postgres RLS policy's expressions.
+type livePolicy struct {
+	using     string
+	withCheck string
 }
 
 // liveSchema is what the database holds, by name.
@@ -73,6 +101,8 @@ type liveSchema struct {
 	triggers    map[string]bool // table.trigger
 	views       map[string]bool // schema.view
 	extensions  map[string]bool
+	rls         map[string]liveRLS               // table -> RLS flags (populated when model uses RLS)
+	policies    map[string]map[string]livePolicy // table -> policy name -> expressions
 }
 
 // Drift returns, sorted, each way the database differs from model, one
@@ -163,6 +193,47 @@ func drift(m driftModel, live *liveSchema, dialect Dialect) []string {
 		for _, name := range slices.Sorted(maps.Keys(live.constraints[t.Name])) {
 			if !want[name] {
 				add("constraint %s on %s: the database holds it, and the model does not", name, t.Name)
+			}
+		}
+		if m.hasRLS() {
+			lr := live.rls[t.Name]
+			if t.RLS != lr.enabled {
+				if t.RLS {
+					add("rls on %s: the model enables row-level security, and the database does not", t.Name)
+				} else {
+					add("rls on %s: the database enables row-level security, and the model does not", t.Name)
+				}
+			}
+			if t.ForceRLS != lr.forced {
+				if t.ForceRLS {
+					add("rls on %s: the model forces row-level security, and the database does not", t.Name)
+				} else {
+					add("rls on %s: the database forces row-level security, and the model does not", t.Name)
+				}
+			}
+			wantPolicies := map[string]livePolicy{}
+			for _, p := range t.Policies {
+				wantPolicies[p.Name] = livePolicy{using: p.Using, withCheck: p.WithCheck}
+			}
+			livePolicies := live.policies[t.Name]
+			for _, name := range slices.Sorted(maps.Keys(wantPolicies)) {
+				wp := wantPolicies[name]
+				lp, ok := livePolicies[name]
+				if !ok {
+					add("policy %s on %s: the model holds it, and the database does not", name, t.Name)
+					continue
+				}
+				if normalPolicyExpr(wp.using) != normalPolicyExpr(lp.using) {
+					add("policy %s on %s: the model's USING is %s, and the database's %s", name, t.Name, wp.using, lp.using)
+				}
+				if normalPolicyExpr(wp.withCheck) != normalPolicyExpr(lp.withCheck) {
+					add("policy %s on %s: the model's WITH CHECK is %s, and the database's %s", name, t.Name, wp.withCheck, lp.withCheck)
+				}
+			}
+			for _, name := range slices.Sorted(maps.Keys(livePolicies)) {
+				if _, ok := wantPolicies[name]; !ok {
+					add("policy %s on %s: the database holds it, and the model does not", name, t.Name)
+				}
 			}
 		}
 	}
@@ -291,8 +362,22 @@ func normalDefault(def string) string {
 
 func balanced(s string) bool {
 	depth := 0
-	for _, r := range s {
-		switch r {
+	inSingle := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inSingle {
+			if ch == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++
+				} else {
+					inSingle = false
+				}
+			}
+			continue
+		}
+		switch ch {
+		case '\'':
+			inSingle = true
 		case '(':
 			depth++
 		case ')':
@@ -302,7 +387,130 @@ func balanced(s string) bool {
 			}
 		}
 	}
-	return depth == 0
+	return depth == 0 && !inSingle
+}
+
+var (
+	pgPolicyTextCast   = regexp.MustCompile(`::(?:text|character varying)`)
+	pgPolicyPlainIdent = regexp.MustCompile(`"([a-z_][a-z0-9_]*)"`)
+)
+
+// normalPolicyExpr normalizes a PostgreSQL RLS policy expression so the
+// model's spelling and pg_policies' pg_get_expr output compare equal when
+// they express the same predicate.
+func normalPolicyExpr(expr string) string {
+	s := strings.Join(strings.Fields(strings.ToLower(strings.TrimSpace(expr))), " ")
+	s = pgPolicyTextCast.ReplaceAllString(s, "")
+	s = pgPolicyPlainIdent.ReplaceAllString(s, "$1")
+	return normalizePolicyTree(s)
+}
+
+func normalizePolicyTree(s string) string {
+	s = unwrapParens(s)
+	for _, op := range []string{" or ", " and "} {
+		if parts := splitTopLevelOp(s, op); len(parts) > 1 {
+			for i, p := range parts {
+				parts[i] = normalizePolicyTree(p)
+			}
+			return strings.Join(parts, op)
+		}
+	}
+	if parts := splitTopLevelOp(s, " = "); len(parts) == 2 {
+		return normalizePolicyAtom(parts[0]) + " = " + normalizePolicyAtom(parts[1])
+	}
+	return normalizePolicyAtom(s)
+}
+
+func normalizePolicyAtom(s string) string {
+	s = unwrapParens(s)
+	if idx := lastTopLevelCast(s); idx > 0 {
+		return unwrapParens(s[:idx]) + s[idx:]
+	}
+	return s
+}
+
+func unwrapParens(s string) string {
+	s = strings.TrimSpace(s)
+	for strings.HasPrefix(s, "(") && strings.HasSuffix(s, ")") && balanced(s[1:len(s)-1]) {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+	return s
+}
+
+func splitTopLevelOp(s, op string) []string {
+	var parts []string
+	depth := 0
+	inSingle := false
+	start := 0
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inSingle {
+			if ch == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++
+				} else {
+					inSingle = false
+				}
+			}
+			continue
+		}
+		switch ch {
+		case '\'':
+			inSingle = true
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		default:
+			if depth == 0 && strings.HasPrefix(s[i:], op) {
+				parts = append(parts, strings.TrimSpace(s[start:i]))
+				i += len(op) - 1
+				start = i + 1
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	parts = append(parts, strings.TrimSpace(s[start:]))
+	return parts
+}
+
+func lastTopLevelCast(s string) int {
+	depth := 0
+	inSingle := false
+	found := -1
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if inSingle {
+			if ch == '\'' {
+				if i+1 < len(s) && s[i+1] == '\'' {
+					i++
+				} else {
+					inSingle = false
+				}
+			}
+			continue
+		}
+		switch ch {
+		case '\'':
+			inSingle = true
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case ':':
+			if depth == 0 && i+1 < len(s) && s[i+1] == ':' {
+				found = i
+				i++
+			}
+		}
+	}
+	return found
 }
 
 // readPostgres reads the current schema of a Postgres database, and the
@@ -388,6 +596,32 @@ func readPostgres(ctx context.Context, conn Conn, m driftModel) (*liveSchema, er
 	for _, schema := range slices.Sorted(maps.Keys(schemas)) {
 		steps = append(steps, step{1, `SELECT viewname FROM pg_views WHERE schemaname = $1`, []any{schema},
 			func(cols []string) { live.views[schema+"."+cols[0]] = true }})
+	}
+	if m.hasRLS() {
+		live.rls = map[string]liveRLS{}
+		live.policies = map[string]map[string]livePolicy{}
+		steps = append(steps,
+			step{3, `SELECT c.relname, CASE WHEN c.relrowsecurity THEN 'yes' ELSE 'no' END, CASE WHEN c.relforcerowsecurity THEN 'yes' ELSE 'no' END
+				FROM pg_class c
+				WHERE c.relnamespace = current_schema()::regnamespace AND c.relkind IN ('r', 'p') AND NOT c.relispartition`, nil,
+				func(cols []string) {
+					if live.tables[cols[0]] != nil {
+						live.rls[cols[0]] = liveRLS{enabled: cols[1] == "yes", forced: cols[2] == "yes"}
+					}
+				}},
+			step{4, `SELECT tablename, policyname, COALESCE(qual, ''), COALESCE(with_check, '')
+				FROM pg_policies
+				WHERE schemaname = current_schema()`, nil,
+				func(cols []string) {
+					if live.tables[cols[0]] == nil {
+						return
+					}
+					if live.policies[cols[0]] == nil {
+						live.policies[cols[0]] = map[string]livePolicy{}
+					}
+					live.policies[cols[0]][cols[1]] = livePolicy{using: cols[2], withCheck: cols[3]}
+				}},
+		)
 	}
 	for _, s := range steps {
 		if err := query(s.n, s.sql, s.args, s.row); err != nil {

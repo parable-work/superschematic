@@ -232,7 +232,17 @@ async function drain(on: { readonly cron?: string; readonly wake?: string }, due
       claim: async (n: number, leaseSeconds: number) =>
         (await queue.claim(n, leaseSeconds)).map(message => ({
           ...message,
+{{- if .Worker.TenantScoped }}
+          handle: (handlerSignal: AbortSignal) => {
+            if (message.tenantId !== undefined && message.tenantId !== '') {
+              const tenant = restoreWorkerTenantContext(message.tenantId);
+              return withTenant(tenant, () => telemetry.message(queue.name, message, () => message.handle(handlerSignal)));
+            }
+            return telemetry.message(queue.name, message, () => message.handle(handlerSignal));
+          },
+{{- else }}
           handle: (handlerSignal: AbortSignal) => telemetry.message(queue.name, message, () => message.handle(handlerSignal)),
+{{- end }}
         })),
     })),
     {

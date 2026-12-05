@@ -201,9 +201,18 @@ func CheckLock(serviceDir string, schema *ir.Schema) error {
 	for _, q := range models {
 		declared[q.Name] = true
 		entry, ok := locked[q.Name]
+		audProblem := AudienceProblem(q)
+		tenantProblem := TenantProblem(q)
+		if audProblem != "" {
+			stale = append(stale, audProblem)
+		}
+		if tenantProblem != "" {
+			stale = append(stale, tenantProblem)
+		}
+		if audProblem != "" || tenantProblem != "" {
+			continue
+		}
 		switch {
-		case AudienceProblem(q) != "":
-			stale = append(stale, AudienceProblem(q))
 		case !ok:
 			stale = append(stale, fmt.Sprintf("query %s has not been verified: %s holds no entry for it", q.Name, LockFile))
 		case entry.Hash != Hash(q):

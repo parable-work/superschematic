@@ -3,6 +3,7 @@ package tsgen
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
@@ -78,6 +79,9 @@ func sqliteORMTable(schema *ir.Schema, models []sqlutil.TableModel, t *sqlutil.T
 	out.Statements = nil
 	for _, st := range table.Statements {
 		if st.Name == "nearest" {
+			continue
+		}
+		if slices.Contains(tenantStatements, st.Name) && statements[st.Name] == "" {
 			continue
 		}
 		out.Statements = append(out.Statements, sqlutil.NamedStatement{Name: st.Name, SQL: statements[st.Name]})

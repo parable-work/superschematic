@@ -41,6 +41,33 @@ type Descriptor struct {
 	// Identity.UUID: the store writes a login there as its user's email
 	// identity. A descriptor written before #815 has none.
 	ChannelIdentity *DescriptorChannelIdentity `json:"channelIdentity,omitempty"`
+	// Tenancy describes the schema's @tenant table and optional @tenantMembers
+	// membership table (#923). Nil when the schema declares no @tenant table.
+	Tenancy *TenancyDescriptor `json:"tenancy,omitempty"`
+}
+
+// TenancyDescriptor describes a DB schema's @tenant table and optional
+// @tenantMembers membership table (#923).
+type TenancyDescriptor struct {
+	TenantTable string                   `json:"tenantTable"`
+	TenantKey   string                   `json:"tenantKey"`
+	HostColumn  string                   `json:"hostColumn,omitempty"`
+	Members     *TenantMembersDescriptor `json:"members,omitempty"`
+}
+
+// TenantMembersDescriptor describes the @tenantMembers membership table (#923).
+type TenantMembersDescriptor struct {
+	Table   string               `json:"table"`
+	Columns TenantMembersColumns `json:"columns"`
+}
+
+// TenantMembersColumns are the columns of the @tenantMembers table (#923).
+type TenantMembersColumns struct {
+	ID        string `json:"id"`
+	Tenant    string `json:"tenant"`
+	User      string `json:"user"`
+	CreatedAt string `json:"createdAt"`
+	RevokedAt string `json:"revokedAt"`
 }
 
 // DescriptorUser is the table with the User trait.
@@ -206,6 +233,7 @@ type DescriptorRoleGrant struct {
 		User      string `json:"user"`
 		Role      string `json:"role"`
 		GrantedAt string `json:"grantedAt"`
+		Tenant    string `json:"tenant,omitempty"`
 	} `json:"columns"`
 }
 
@@ -225,6 +253,7 @@ type DescriptorRoleProposal struct {
 		ProposedAt  string `json:"proposedAt"`
 		DecidedBy   string `json:"decidedBy"`
 		DecidedAt   string `json:"decidedAt"`
+		Tenant      string `json:"tenant,omitempty"`
 	} `json:"columns"`
 }
 
@@ -309,6 +338,9 @@ func ParseDescriptor(data []byte) (Descriptor, error) {
 		g := d.RoleGrant
 		names["roleGrant.table"], names["roleGrant.columns.id"] = g.Table, g.Columns.ID
 		names["roleGrant.columns.user"], names["roleGrant.columns.role"], names["roleGrant.columns.grantedAt"] = g.Columns.User, g.Columns.Role, g.Columns.GrantedAt
+		if rawRoleGrantColumnKeys(data)["tenant"] || g.Columns.Tenant != "" {
+			names["roleGrant.columns.tenant"] = g.Columns.Tenant
+		}
 	}
 	if p := d.RoleProposal; p != nil {
 		names["roleProposal.table"], names["roleProposal.columns.id"] = p.Table, p.Columns.ID
@@ -317,6 +349,9 @@ func ParseDescriptor(data []byte) (Descriptor, error) {
 		names["roleProposal.columns.roleName"], names["roleProposal.columns.permissions"] = p.Columns.RoleName, p.Columns.Permissions
 		names["roleProposal.columns.proposedBy"], names["roleProposal.columns.proposedAt"] = p.Columns.ProposedBy, p.Columns.ProposedAt
 		names["roleProposal.columns.decidedBy"], names["roleProposal.columns.decidedAt"] = p.Columns.DecidedBy, p.Columns.DecidedAt
+		if rawRoleProposalColumnKeys(data)["tenant"] || p.Columns.Tenant != "" {
+			names["roleProposal.columns.tenant"] = p.Columns.Tenant
+		}
 	}
 	if c := d.ChannelIdentity; c != nil {
 		names["channelIdentity.table"], names["channelIdentity.columns.id"] = c.Table, c.Columns.ID
@@ -327,6 +362,20 @@ func ParseDescriptor(data []byte) (Descriptor, error) {
 		present := rawChannelIdentityColumnKeys(data)
 		if present["loginOwned"] || c.Columns.LoginOwned != "" {
 			names["channelIdentity.columns.loginOwned"] = c.Columns.LoginOwned
+		}
+	}
+	if td := d.Tenancy; td != nil {
+		names["tenancy.tenantTable"], names["tenancy.tenantKey"] = td.TenantTable, td.TenantKey
+		if rawTenancyKeys(data)["hostColumn"] || td.HostColumn != "" {
+			names["tenancy.hostColumn"] = td.HostColumn
+		}
+		if m := td.Members; m != nil {
+			names["tenancy.members.table"] = m.Table
+			names["tenancy.members.columns.id"] = m.Columns.ID
+			names["tenancy.members.columns.tenant"] = m.Columns.Tenant
+			names["tenancy.members.columns.user"] = m.Columns.User
+			names["tenancy.members.columns.createdAt"] = m.Columns.CreatedAt
+			names["tenancy.members.columns.revokedAt"] = m.Columns.RevokedAt
 		}
 	}
 	for _, member := range slices.Sorted(maps.Keys(names)) {
@@ -374,6 +423,52 @@ func rawChannelIdentityColumnKeys(data []byte) map[string]bool {
 	}
 	present := make(map[string]bool, len(raw.ChannelIdentity.Columns))
 	for k := range raw.ChannelIdentity.Columns {
+		present[k] = true
+	}
+	return present
+}
+
+func rawRoleGrantColumnKeys(data []byte) map[string]bool {
+	var raw struct {
+		RoleGrant *struct {
+			Columns map[string]json.RawMessage `json:"columns"`
+		} `json:"roleGrant"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil || raw.RoleGrant == nil {
+		return nil
+	}
+	present := make(map[string]bool, len(raw.RoleGrant.Columns))
+	for k := range raw.RoleGrant.Columns {
+		present[k] = true
+	}
+	return present
+}
+
+func rawRoleProposalColumnKeys(data []byte) map[string]bool {
+	var raw struct {
+		RoleProposal *struct {
+			Columns map[string]json.RawMessage `json:"columns"`
+		} `json:"roleProposal"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil || raw.RoleProposal == nil {
+		return nil
+	}
+	present := make(map[string]bool, len(raw.RoleProposal.Columns))
+	for k := range raw.RoleProposal.Columns {
+		present[k] = true
+	}
+	return present
+}
+
+func rawTenancyKeys(data []byte) map[string]bool {
+	var raw struct {
+		Tenancy map[string]json.RawMessage `json:"tenancy"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil || raw.Tenancy == nil {
+		return nil
+	}
+	present := make(map[string]bool, len(raw.Tenancy))
+	for k := range raw.Tenancy {
 		present[k] = true
 	}
 	return present

@@ -29,7 +29,7 @@ use superschematic_rules::{
 };
 use superschematic_rules_behaviors::subjects::canonical_subject;
 
-use crate::access::NAMESPACE;
+use crate::access::DEFAULT_NAMESPACE;
 use crate::store::{Reading, StoreAnswer, StoreAnswers, StoreRead, StoreWrite, StoredRow};
 use crate::values::same;
 
@@ -89,6 +89,8 @@ pub struct Bridge<'a> {
     /// reads: full-table scans (`Reading::Rows`) or targeted store queries
     /// (`Reading::Queries`).
     pub reading: Reading,
+    /// The active namespace for refusals; empty reads as `default`.
+    pub namespace: &'a str,
 }
 
 /// Whether the command's caller may read a type, by its name.
@@ -221,8 +223,13 @@ impl Bridge<'_> {
         type_name: &str,
     ) -> Result<(), Refusal> {
         if type_name != own.name && self.readable.is_some_and(|readable| !readable(type_name)) {
+            let namespace = if self.namespace.is_empty() {
+                DEFAULT_NAMESPACE
+            } else {
+                self.namespace
+            };
             return Err(Refusal::forbidden(format!(
-                "{} may not read {type_name} in namespace {NAMESPACE}",
+                "{} may not read {type_name} in namespace {namespace}",
                 caller.subject
             )));
         }

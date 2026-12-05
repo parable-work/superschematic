@@ -29,6 +29,7 @@ import {
 import { principalCaller } from './behavior-routes.js';
 import type { BucketBody } from './bucket.js';
 import { withCaller } from './caller.js';
+import { currentHyperdriveScope, keepHyperdriveAlive, runInHyperdriveScope } from './hyperdrive-scope.js';
 import { createLogger, type Logger } from './logger.js';
 import { serveMcp, isHiddenLifecycleHookName, type McpCallGate, type McpCallOutcome, type McpTool, type McpToolSet } from './mcp.js';
 import {
@@ -6702,46 +6703,81 @@ export function createAgents(options: AgentsOptions): Agents {
       const encoder = new TextEncoder();
       const streamFn = provider.stream.bind(provider);
       const modelTurn = { ...(definition.model ? { model: String(definition.model) } : {}), messages, tools: list };
+      // Returning a streaming Response settles the HTTP handler before the model stream ends.
+      // Keep the active withHyperdrive scope (and Cloudflare ctx.waitUntil) alive until the
+      // SSE stream finishes persisting recordCompletion / recordFailure, and re-enter the
+      // captured scope explicitly across stream reads so DB queries never hit an ended pool.
+      const scope = currentHyperdriveScope();
+      let finishStream!: () => void;
+      const streamDone = new Promise<void>(resolve => {
+        finishStream = resolve;
+      });
+      keepHyperdriveAlive(streamDone);
+      let cancelled = false;
       const bodyStream = new ReadableStream<Uint8Array>({
         async start(controller) {
-          const send = (event: string, data: unknown) => controller.enqueue(encoder.encode(sseFrame(event, data)));
+          const send = (event: string, data: unknown) => {
+            if (cancelled) return;
+            try {
+              controller.enqueue(encoder.encode(sseFrame(event, data)));
+            } catch {
+              cancelled = true;
+            }
+          };
           let sawTerminal = false;
           try {
-            for await (const ev of streamFn(modelTurn)) {
-              if (ev.type === 'done') {
-                const payload = await recordCompletion(ev.completion);
-                send('done', payload);
-                sawTerminal = true;
-                break;
+            await runInHyperdriveScope(scope, async () => {
+              for await (const ev of streamFn(modelTurn)) {
+                if (cancelled) break;
+                if (ev.type === 'done') {
+                  const payload = await runInHyperdriveScope(scope, () => recordCompletion(ev.completion));
+                  send('done', payload);
+                  sawTerminal = true;
+                  break;
+                }
+                if (ev.type === 'error') {
+                  const msg = await runInHyperdriveScope(scope, () => recordFailure(ev.message));
+                  send('error', { type: 'about:blank', title: 'model_failed', status: 502, code: 'model_failed', detail: msg });
+                  sawTerminal = true;
+                  break;
+                }
+                if (ev.type === 'thinking_delta' || ev.type === 'text_delta' || ev.type === 'toolcall_delta') {
+                  send(ev.type, { ...ev, delta: redactText(ev.delta) });
+                } else if (ev.type === 'thinking_end' && ev.thinking !== undefined) {
+                  send(ev.type, { ...ev, thinking: redactText(ev.thinking) });
+                } else if (ev.type === 'text_end' && ev.text !== undefined) {
+                  send(ev.type, { ...ev, text: redactText(ev.text) });
+                } else if (ev.type === 'toolcall_end') {
+                  send(ev.type, { ...ev, call: redact(ev.call) });
+                } else {
+                  send(ev.type, ev);
+                }
               }
-              if (ev.type === 'error') {
-                const msg = await recordFailure(ev.message);
+              if (!sawTerminal && !cancelled) {
+                const msg = await runInHyperdriveScope(scope, () => recordFailure('model stream ended before completion'));
                 send('error', { type: 'about:blank', title: 'model_failed', status: 502, code: 'model_failed', detail: msg });
-                sawTerminal = true;
-                break;
               }
-              if (ev.type === 'thinking_delta' || ev.type === 'text_delta' || ev.type === 'toolcall_delta') {
-                send(ev.type, { ...ev, delta: redactText(ev.delta) });
-              } else if (ev.type === 'thinking_end' && ev.thinking !== undefined) {
-                send(ev.type, { ...ev, thinking: redactText(ev.thinking) });
-              } else if (ev.type === 'text_end' && ev.text !== undefined) {
-                send(ev.type, { ...ev, text: redactText(ev.text) });
-              } else if (ev.type === 'toolcall_end') {
-                send(ev.type, { ...ev, call: redact(ev.call) });
-              } else {
-                send(ev.type, ev);
-              }
-            }
-            if (!sawTerminal) {
-              const msg = await recordFailure('model stream ended before completion');
-              send('error', { type: 'about:blank', title: 'model_failed', status: 502, code: 'model_failed', detail: msg });
-            }
+            });
           } catch (err) {
-            const msg = await recordFailure(err instanceof Error ? err.message : String(err));
+            const rawMsg = err instanceof Error ? err.message : String(err);
+            let msg = redactText(rawMsg);
+            try {
+              msg = await runInHyperdriveScope(scope, () => recordFailure(rawMsg));
+            } catch {
+              // Never let failure persistence mask the SSE error frame for the caller.
+            }
             send('error', { type: 'about:blank', title: 'model_failed', status: 502, code: 'model_failed', detail: msg });
           } finally {
-            controller.close();
+            try {
+              controller.close();
+            } catch {
+              // Already closed or cancelled.
+            }
+            finishStream();
           }
+        },
+        cancel() {
+          cancelled = true;
         },
       });
       return new Response(bodyStream, { status: 200, headers: { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-cache' } });

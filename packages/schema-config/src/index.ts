@@ -120,6 +120,10 @@ export type ApiOutputConfig = {
    * Domain instructions returned to MCP clients on initialize (and server/discover) when mcp is enabled. Use this to give agents a concise primer on units, sign conventions, scopes, entity relationships, privacy/audience rules, and workflows.
    */
   readonly mcpInstructions?: string;
+  /**
+   * Arm the router's runtime conformance seams (#928): the trace middleware, each route's operation marker and auth gate guard, and a read of SUPERSCHEMATIC_CONFORMANCE_TRACE when the router is built. With the variable unset, or with no in-memory collector installed, every seam is a no-op that allocates nothing and does no file I/O. No request can turn tracing on. superschematic conformance check replays the trace against the schema. Unset is false.
+   */
+  readonly conformanceTrace?: boolean;
 };
 
 /**
@@ -185,6 +189,10 @@ export type SqlOutputConfig = {
    * The database's search index (#740): how the words of its @searchable tables are read.
    */
   readonly search?: SqlSearchConfig;
+  /**
+   * Arm the repositories' runtime conformance seams (#928) in the Go, TypeScript and Rust ORMs: reads of tenant-scoped and audience-guarded tables, and writes of those and of state-machine and fenced tables, record trace steps while a conformance sink is installed. Unset is false.
+   */
+  readonly conformanceTrace?: boolean;
 };
 
 /**
@@ -347,6 +355,30 @@ export type SiteDevConfig = {
   readonly port?: number;
 };
 
+/**
+ * How an API service resolves the active tenant for an incoming request (#923):
+ * from the Host header, from a URL path prefix, or from an identity token claim.
+ */
+export type TenancyResolveMode = "host" | "path-prefix" | "issuer-claim";
+
+/**
+ * Row-level multi-tenancy configuration for a DB or API service (#923).
+ * A DB service may set `table` and `defaultScoped`.
+ * An API service may set `resolve`, `failClosedOnUnknownHost`, and `issuerClaim`.
+ */
+export type TenancyConfig = {
+  /** Names the DB schema's tenant table (DB service only). */
+  readonly table?: string;
+  /** When true, DB tables default to tenant-scoped unless marked tenantGlobal, tenant, or tenantMembers (DB service only). */
+  readonly defaultScoped?: boolean;
+  /** How an API service resolves the active tenant (API service only). */
+  readonly resolve?: TenancyResolveMode;
+  /** Whether an API service fails closed when a request arrives for an unknown host; true when unset (API service only). */
+  readonly failClosedOnUnknownHost?: boolean;
+  /** Token claim name identifying the tenant when resolve is "issuer-claim" (API service only). */
+  readonly issuerClaim?: string;
+};
+
 export type SchemaConfig = {
   readonly name: string;
   readonly kind: SchemaKindName;
@@ -389,6 +421,10 @@ export type SchemaConfig = {
    * How a Site service builds and what it serves. Only a Site service sets it.
    */
   readonly site?: SiteConfig;
+  /**
+   * Row-level multi-tenancy configuration. Only a DB or API service sets it (#923).
+   */
+  readonly tenancy?: TenancyConfig;
   /**
    * The generated outputs. A Site service has none, and may leave it out.
    */
@@ -458,6 +494,10 @@ export type SchemaConfigDocument = {
    * How a Site service builds and what it serves. Only a Site service sets it.
    */
   readonly site?: SiteConfig;
+  /**
+   * Row-level multi-tenancy configuration. Only a DB or API service sets it (#923).
+   */
+  readonly tenancy?: TenancyConfig;
   /**
    * The generated outputs. A Site service has none, and may leave it out.
    */

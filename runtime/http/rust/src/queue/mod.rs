@@ -67,7 +67,10 @@ use crate::postgres::Pool;
 #[cfg(feature = "postgres")]
 use codec::{is_json, param_text_for, Column, DecimalColumn, Text};
 #[cfg(feature = "sqlite")]
-pub use sqlite::{enqueue_sqlite, enqueue_sqlite_in, SqliteQueue};
+pub use sqlite::{
+    enqueue_sqlite, enqueue_sqlite_in, enqueue_sqlite_in_tenant, enqueue_sqlite_in_tenant_delayed,
+    SqliteQueue,
+};
 
 /// What a claim records, before the reason, on a message it took but could
 /// not read as its type: it fails that message alone, as a handler that
@@ -258,6 +261,9 @@ pub struct QueueDefinition {
     /// (D116); a descriptor written before them has none, and a drain then
     /// goes by the database's clock.
     pub sqlite_at_statements: Option<QueueStatements>,
+    /// Whether this queue is `@tenantScoped` (#923): enqueue stamps `tenant_id`
+    /// and claim reads it from column `4 + fields.len()`.
+    pub tenant_scoped: bool,
     /// Message field names declaring `Default<T, "now">`, parsed from each
     /// descriptor field's `defaultNow` flag (#667).
     default_now_fields: std::collections::BTreeSet<String>,
@@ -301,6 +307,8 @@ struct WireQueueDefinition {
     sqlite_statements: Option<QueueStatements>,
     #[serde(default)]
     sqlite_at_statements: Option<QueueStatements>,
+    #[serde(default)]
+    tenant_scoped: bool,
 }
 
 impl From<WireQueueDefinition> for QueueDefinition {
@@ -337,6 +345,7 @@ impl From<WireQueueDefinition> for QueueDefinition {
             statements: wire.statements,
             sqlite_statements: wire.sqlite_statements,
             sqlite_at_statements: wire.sqlite_at_statements,
+            tenant_scoped: wire.tenant_scoped,
             default_now_fields,
             numeric_fields,
             vector_fields,
@@ -487,14 +496,29 @@ impl fmt::Debug for Slot {
 }
 
 /// A claimed message: its ID, the token of the claim, which attempt this
-/// is, from 1, optional W3C traceparent captured at enqueue, and the message.
+/// is, from 1, optional W3C traceparent captured at enqueue, optional
+/// `tenant_id` for `@tenantScoped` queues (#923), and the message.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claim<M> {
     pub id: String,
     pub token: String,
     pub attempt: u32,
     pub traceparent: Option<String>,
+    pub tenant_id: Option<String>,
     pub message: M,
+}
+
+impl<M> Claim<M> {
+    /// Restores a validated [`crate::tenancy::TenantContext`] from
+    /// [`Self::tenant_id`], when present (#923).
+    pub fn tenant_context(
+        &self,
+    ) -> Result<Option<crate::tenancy::TenantContext>, crate::tenancy::TenantError> {
+        self.tenant_id
+            .as_deref()
+            .map(crate::tenancy::TenantContext::restore_for_worker)
+            .transpose()
+    }
 }
 
 #[cfg(all(feature = "otel", any(feature = "postgres", feature = "sqlite")))]
@@ -606,7 +630,7 @@ where
     C: GenericClient,
     M: Serialize + ?Sized,
 {
-    enqueue_delayed(client, queue, message, Duration::ZERO).await
+    enqueue_delayed(client, queue, message, Duration::ZERO, None).await
 }
 
 #[cfg(feature = "postgres")]
@@ -625,7 +649,39 @@ where
     C: GenericClient,
     M: Serialize + ?Sized,
 {
-    enqueue_delayed(client, queue, message, delay).await
+    enqueue_delayed(client, queue, message, delay, None).await
+}
+
+#[cfg(feature = "postgres")]
+/// Writes `message` into a `@tenantScoped` `queue` stamped with `tenant` (#923).
+pub async fn enqueue_in_tenant<C, M>(
+    client: &C,
+    queue: &QueueDefinition,
+    message: &M,
+    tenant: &crate::tenancy::TenantContext,
+) -> Result<(), QueueError>
+where
+    C: GenericClient,
+    M: Serialize + ?Sized,
+{
+    enqueue_delayed(client, queue, message, Duration::ZERO, Some(tenant)).await
+}
+
+#[cfg(feature = "postgres")]
+/// Writes `message` into a `@tenantScoped` `queue` stamped with `tenant`, due
+/// once `delay` has passed (#923).
+pub async fn enqueue_in_tenant_delayed<C, M>(
+    client: &C,
+    queue: &QueueDefinition,
+    message: &M,
+    delay: Duration,
+    tenant: &crate::tenancy::TenantContext,
+) -> Result<(), QueueError>
+where
+    C: GenericClient,
+    M: Serialize + ?Sized,
+{
+    enqueue_delayed(client, queue, message, delay, Some(tenant)).await
 }
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -649,18 +705,31 @@ pub(crate) fn due_in<'a>(
 }
 
 #[cfg(feature = "postgres")]
-/// [`enqueue`], with the delay [`enqueue_in`] gives it.
+/// [`enqueue`], with the delay [`enqueue_in`] gives it and optional explicit
+/// tenant context (#923).
 async fn enqueue_delayed<C, M>(
     client: &C,
     queue: &QueueDefinition,
     message: &M,
     delay: Duration,
+    explicit_tenant: Option<&crate::tenancy::TenantContext>,
 ) -> Result<(), QueueError>
 where
     C: GenericClient,
     M: Serialize + ?Sized,
 {
     let context = || format!("enqueue on {}", queue.table);
+    let tenant = if queue.tenant_scoped {
+        let resolved = explicit_tenant
+            .cloned()
+            .or_else(crate::tenancy::current_tenant)
+            .ok_or_else(|| {
+                QueueError::Failed(format!("{}: tenant context is required", context()))
+            })?;
+        Some(resolved)
+    } else {
+        explicit_tenant.cloned()
+    };
     let due = due_in(&queue.table, &queue.statements, delay)?;
     // due_at goes first: the statement numbers the delay's seconds $1.
     let offset = usize::from(due.is_some());
@@ -690,11 +759,13 @@ where
     }
     let traceparent = current_traceparent();
     let tp_count = usize::from(traceparent.is_some());
-    let sql = if fields.is_empty() && due.is_none() && traceparent.is_none() {
+    let tenant_count = usize::from(tenant.is_some());
+    let sql = if fields.is_empty() && due.is_none() && traceparent.is_none() && tenant.is_none() {
         format!("{} DEFAULT VALUES", queue.statements.insert)
     } else {
-        let mut columns: Vec<&str> = Vec::with_capacity(fields.len() + offset + tp_count);
-        let mut placeholders: Vec<String> = Vec::with_capacity(fields.len() + offset + tp_count);
+        let total = fields.len() + offset + tp_count + tenant_count;
+        let mut columns: Vec<&str> = Vec::with_capacity(total);
+        let mut placeholders: Vec<String> = Vec::with_capacity(total);
         if let Some(due) = due {
             columns.push("due_at");
             placeholders.push(due.to_owned());
@@ -703,23 +774,40 @@ where
             columns.push(field.column.as_str());
             placeholders.push(format!("${}", i + 1 + offset));
         }
+        let mut next_param = fields.len() + 1 + offset;
         if traceparent.is_some() {
             columns.push("traceparent");
-            placeholders.push(format!("${}", fields.len() + 1 + offset));
+            placeholders.push(format!("${next_param}"));
+            next_param += 1;
         }
-        format!(
+        if tenant.is_some() {
+            columns.push("\"tenant_id\"");
+            if queue.tenant_scoped {
+                placeholders.push("(SELECT _tid::uuid FROM _tenant_scope)".to_owned());
+            } else {
+                placeholders.push(format!("${next_param}"));
+            }
+        }
+        let insert_sql = format!(
             "{} ({}) VALUES ({}){}",
             queue.statements.insert,
             columns.join(", "),
             placeholders.join(", "),
             conflict_of(&queue.statements)
-        )
+        );
+        if queue.tenant_scoped && tenant.is_some() {
+            format!(
+                "WITH _tenant_scope AS MATERIALIZED (SELECT set_config('app.tenant_id', ${next_param}::text, true) AS _tid) {insert_sql}"
+            )
+        } else {
+            insert_sql
+        }
     };
     let statement = client
         .prepare_cached(&sql)
         .await
         .map_err(|err| QueueError::failed(&context(), &err))?;
-    let expected = fields.len() + offset + tp_count;
+    let expected = fields.len() + offset + tp_count + tenant_count;
     if statement.params().len() != expected {
         return Err(QueueError::Failed(format!(
             "{}: the insert takes {} values, and the message sets {}",
@@ -745,6 +833,18 @@ where
     }
     if let Some(tp) = traceparent {
         params.push(Text(Some(tp)));
+    }
+    if let Some(tc) = tenant {
+        let tenant_ty = &statement.params()[params.len()];
+        let text = param_text_for(
+            &Value::String(tc.tenant_id().to_owned()),
+            tenant_ty,
+            false,
+            false,
+            false,
+        )
+        .map_err(|err| QueueError::Failed(format!("{}: tenant_id: {err}", context())))?;
+        params.push(Text(text));
     }
     let refs: Vec<&(dyn ToSql + Sync)> = params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
     client
@@ -825,27 +925,54 @@ impl<M: DeserializeOwned> PostgresQueue<M> {
             return Ok(Vec::new());
         }
         let context = format!("claim on {}", self.definition.table);
-        let client = self.client(&context).await?;
+        let mut client = self.client(&context).await?;
         let statements = &self.definition.statements;
-        let expire = client
-            .prepare_cached(&statements.expire)
-            .await
-            .map_err(|err| QueueError::failed(&context, &err))?;
-        client
-            .execute(&expire, &[&Text::of(self.definition.retries)])
-            .await
-            .map_err(|err| QueueError::failed(&context, &err))?;
-        let claim = client
-            .prepare_cached(&statements.claim)
-            .await
-            .map_err(|err| QueueError::failed(&context, &err))?;
-        let rows = match client
-            .query(&claim, &[&Text::of(n), &Text::of(lease.as_secs_f64())])
-            .await
-        {
-            Ok(rows) => rows,
-            Err(err) if key_held(&err) => return Ok(Vec::new()),
-            Err(err) => return Err(QueueError::failed(&context, &err)),
+        let rows = if self.definition.tenant_scoped {
+            let tx = self.begin_rls_tx(&mut client, &context).await?;
+            let expire = tx
+                .prepare_cached(&statements.expire)
+                .await
+                .map_err(|err| QueueError::failed(&context, &err))?;
+            tx.execute(&expire, &[&Text::of(self.definition.retries)])
+                .await
+                .map_err(|err| QueueError::failed(&context, &err))?;
+            let claim = tx
+                .prepare_cached(&statements.claim)
+                .await
+                .map_err(|err| QueueError::failed(&context, &err))?;
+            let rows = match tx
+                .query(&claim, &[&Text::of(n), &Text::of(lease.as_secs_f64())])
+                .await
+            {
+                Ok(rows) => rows,
+                Err(err) if key_held(&err) => return Ok(Vec::new()),
+                Err(err) => return Err(QueueError::failed(&context, &err)),
+            };
+            tx.commit()
+                .await
+                .map_err(|err| QueueError::failed(&context, &err))?;
+            rows
+        } else {
+            let expire = client
+                .prepare_cached(&statements.expire)
+                .await
+                .map_err(|err| QueueError::failed(&context, &err))?;
+            client
+                .execute(&expire, &[&Text::of(self.definition.retries)])
+                .await
+                .map_err(|err| QueueError::failed(&context, &err))?;
+            let claim = client
+                .prepare_cached(&statements.claim)
+                .await
+                .map_err(|err| QueueError::failed(&context, &err))?;
+            match client
+                .query(&claim, &[&Text::of(n), &Text::of(lease.as_secs_f64())])
+                .await
+            {
+                Ok(rows) => rows,
+                Err(err) if key_held(&err) => return Ok(Vec::new()),
+                Err(err) => return Err(QueueError::failed(&context, &err)),
+            }
         };
         drop(client);
         let mut claims = Vec::with_capacity(rows.len());
@@ -920,11 +1047,20 @@ impl<M: DeserializeOwned> PostgresQueue<M> {
         } else {
             None
         };
+        let tenant_idx = 4 + self.definition.fields.len();
+        let tenant_id = if self.definition.tenant_scoped && row.len() > tenant_idx {
+            row.try_get::<_, Option<String>>(tenant_idx)
+                .map_err(read)?
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
         Ok(Claim {
             attempt: u32::try_from(attempt).unwrap_or(0),
             id,
             token,
             traceparent,
+            tenant_id,
             message,
         })
     }
@@ -941,11 +1077,7 @@ impl<M: DeserializeOwned> PostgresQueue<M> {
     /// Returns whether the message is dead.
     pub async fn fail(&self, id: &str, token: &str, cause: &str) -> Result<bool, QueueError> {
         let context = format!("fail message {id} on {}", self.definition.table);
-        let client = self.client(&context).await?;
-        let statement = client
-            .prepare_cached(&self.definition.statements.fail)
-            .await
-            .map_err(|err| QueueError::failed(&context, &err))?;
+        let mut client = self.client(&context).await?;
         let params = [
             Text::of(id),
             Text::of(token),
@@ -956,11 +1088,49 @@ impl<M: DeserializeOwned> PostgresQueue<M> {
         ];
         let refs: Vec<&(dyn ToSql + Sync)> =
             params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
-        let row = match client.query_opt(&statement, &refs).await {
-            Err(err) if key_held(&err) => client.query_opt(&statement, &refs).await,
-            result => result,
-        }
-        .map_err(|err| QueueError::failed(&context, &err))?;
+        let row = if self.definition.tenant_scoped {
+            let tx = self.begin_rls_tx(&mut client, &context).await?;
+            let statement = tx
+                .prepare_cached(&self.definition.statements.fail)
+                .await
+                .map_err(|err| QueueError::failed(&context, &err))?;
+            let row = match tx.query_opt(&statement, &refs).await {
+                Err(err) if key_held(&err) => {
+                    drop(tx);
+                    let tx2 = self.begin_rls_tx(&mut client, &context).await?;
+                    let stmt2 = tx2
+                        .prepare_cached(&self.definition.statements.fail)
+                        .await
+                        .map_err(|err| QueueError::failed(&context, &err))?;
+                    let row = tx2
+                        .query_opt(&stmt2, &refs)
+                        .await
+                        .map_err(|err| QueueError::failed(&context, &err))?;
+                    tx2.commit()
+                        .await
+                        .map_err(|err| QueueError::failed(&context, &err))?;
+                    row
+                }
+                Ok(row) => {
+                    tx.commit()
+                        .await
+                        .map_err(|err| QueueError::failed(&context, &err))?;
+                    row
+                }
+                Err(err) => return Err(QueueError::failed(&context, &err)),
+            };
+            row
+        } else {
+            let statement = client
+                .prepare_cached(&self.definition.statements.fail)
+                .await
+                .map_err(|err| QueueError::failed(&context, &err))?;
+            match client.query_opt(&statement, &refs).await {
+                Err(err) if key_held(&err) => client.query_opt(&statement, &refs).await,
+                result => result,
+            }
+            .map_err(|err| QueueError::failed(&context, &err))?
+        };
         let Some(row) = row else {
             return Err(QueueError::ClaimLost(format!("{context}: {CLAIM_LOST}")));
         };
@@ -998,7 +1168,25 @@ impl<M: DeserializeOwned> PostgresQueue<M> {
             return Ok(0);
         }
         let context = format!("prune {}", self.definition.table);
-        let client = self.client(&context).await?;
+        let mut client = self.client(&context).await?;
+        if self.definition.tenant_scoped {
+            let tx = self.begin_rls_tx(&mut client, &context).await?;
+            let statement = tx
+                .prepare_cached(&self.definition.statements.prune)
+                .await
+                .map_err(|err| QueueError::failed(&context, &err))?;
+            let deleted = tx
+                .execute(
+                    &statement,
+                    &[&Text::of(self.definition.retain_seconds), &Text::of(limit)],
+                )
+                .await
+                .map_err(|err| QueueError::failed(&context, &err))?;
+            tx.commit()
+                .await
+                .map_err(|err| QueueError::failed(&context, &err))?;
+            return Ok(deleted);
+        }
         let statement = client
             .prepare_cached(&self.definition.statements.prune)
             .await
@@ -1061,15 +1249,31 @@ impl<M: DeserializeOwned> PostgresQueue<M> {
             "read when the next message of {} is due",
             self.definition.table
         );
-        let client = self.client(&context).await?;
-        let statement = client
-            .prepare_cached(sql)
-            .await
-            .map_err(|err| QueueError::failed(&context, &err))?;
-        let row = client
-            .query_one(&statement, &[])
-            .await
-            .map_err(|err| QueueError::failed(&context, &err))?;
+        let mut client = self.client(&context).await?;
+        let row = if self.definition.tenant_scoped {
+            let tx = self.begin_rls_tx(&mut client, &context).await?;
+            let statement = tx
+                .prepare_cached(sql)
+                .await
+                .map_err(|err| QueueError::failed(&context, &err))?;
+            let row = tx
+                .query_one(&statement, &[])
+                .await
+                .map_err(|err| QueueError::failed(&context, &err))?;
+            tx.commit()
+                .await
+                .map_err(|err| QueueError::failed(&context, &err))?;
+            row
+        } else {
+            let statement = client
+                .prepare_cached(sql)
+                .await
+                .map_err(|err| QueueError::failed(&context, &err))?;
+            client
+                .query_one(&statement, &[])
+                .await
+                .map_err(|err| QueueError::failed(&context, &err))?
+        };
         let seconds: Option<f64> = row
             .try_get(0)
             .map_err(|err| QueueError::failed(&context, &err))?;
@@ -1085,6 +1289,32 @@ impl<M: DeserializeOwned> PostgresQueue<M> {
             .map_err(|err| QueueError::failed(context, &err))
     }
 
+    /// Opens a transaction on `client` and applies the transaction-local
+    /// Postgres RLS GUC (`app.tenant_id` when a task-local `TenantContext` is
+    /// active, else `app.tenant_bypass = 'on'` for platform workers claiming
+    /// across tenants).
+    async fn begin_rls_tx<'a>(
+        &self,
+        client: &'a mut deadpool_postgres::Object,
+        context: &str,
+    ) -> Result<deadpool_postgres::Transaction<'a>, QueueError> {
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|err| QueueError::failed(context, &err))?;
+        if let Some(tc) = crate::tenancy::current_tenant() {
+            let tid = tc.tenant_id().to_owned();
+            tx.execute("SELECT set_config('app.tenant_id', $1, true)", &[&tid])
+                .await
+                .map_err(|err| QueueError::failed(context, &err))?;
+        } else {
+            tx.execute("SELECT set_config('app.tenant_bypass', 'on', true)", &[])
+                .await
+                .map_err(|err| QueueError::failed(context, &err))?;
+        }
+        Ok(tx)
+    }
+
     /// Runs `sql`, which changes the message `id` while `token` claims it,
     /// and refuses a change of no row as a lost claim.
     async fn update(
@@ -1096,22 +1326,55 @@ impl<M: DeserializeOwned> PostgresQueue<M> {
         extra: Option<Text>,
     ) -> Result<(), QueueError> {
         let context = format!("{what} message {id} on {}", self.definition.table);
-        let client = self.client(&context).await?;
-        let statement = client
-            .prepare_cached(sql)
-            .await
-            .map_err(|err| QueueError::failed(&context, &err))?;
+        let mut client = self.client(&context).await?;
         let params: Vec<Text> = [Text::of(id), Text::of(token)]
             .into_iter()
             .chain(extra)
             .collect();
         let refs: Vec<&(dyn ToSql + Sync)> =
             params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
-        let changed = match client.execute(&statement, &refs).await {
-            Err(err) if key_held(&err) => client.execute(&statement, &refs).await,
-            result => result,
-        }
-        .map_err(|err| QueueError::failed(&context, &err))?;
+        let changed = if self.definition.tenant_scoped {
+            let tx = self.begin_rls_tx(&mut client, &context).await?;
+            let statement = tx
+                .prepare_cached(sql)
+                .await
+                .map_err(|err| QueueError::failed(&context, &err))?;
+            match tx.execute(&statement, &refs).await {
+                Err(err) if key_held(&err) => {
+                    drop(tx);
+                    let tx2 = self.begin_rls_tx(&mut client, &context).await?;
+                    let stmt2 = tx2
+                        .prepare_cached(sql)
+                        .await
+                        .map_err(|err| QueueError::failed(&context, &err))?;
+                    let changed = tx2
+                        .execute(&stmt2, &refs)
+                        .await
+                        .map_err(|err| QueueError::failed(&context, &err))?;
+                    tx2.commit()
+                        .await
+                        .map_err(|err| QueueError::failed(&context, &err))?;
+                    changed
+                }
+                Ok(changed) => {
+                    tx.commit()
+                        .await
+                        .map_err(|err| QueueError::failed(&context, &err))?;
+                    changed
+                }
+                Err(err) => return Err(QueueError::failed(&context, &err)),
+            }
+        } else {
+            let statement = client
+                .prepare_cached(sql)
+                .await
+                .map_err(|err| QueueError::failed(&context, &err))?;
+            match client.execute(&statement, &refs).await {
+                Err(err) if key_held(&err) => client.execute(&statement, &refs).await,
+                result => result,
+            }
+            .map_err(|err| QueueError::failed(&context, &err))?
+        };
         if changed == 0 {
             return Err(QueueError::ClaimLost(format!("{context}: {CLAIM_LOST}")));
         }

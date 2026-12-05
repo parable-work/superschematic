@@ -70,6 +70,9 @@ type QueueInfo struct {
 	// value the TypeScript queue client cannot write and read back yet.
 	// Empty for a queue it writes.
 	Unsupported string
+
+	// TenantScoped reports whether the queue is @tenantScoped (#923).
+	TenantScoped bool
 }
 
 // QueueFieldInfo is a field of a queue's message and its column.
@@ -179,6 +182,7 @@ func TypeScriptQueues(schema *ir.Schema, sqlite bool) ([]QueueInfo, error) {
 			columns = append(columns, field.Column)
 		}
 		spec := sqlutil.QueueSpecOf(td, q.Table, columns, q.RetainSeconds > 0)
+		q.TenantScoped = spec.TenantScoped
 		q.Statements = sqlutil.PostgresQueueStatements(spec)
 		if !sqlite {
 			q.SQLiteUnsupported = ""
@@ -289,6 +293,17 @@ func (o *ModuleOutput) WrittenQueues() []QueueInfo {
 func (o *ModuleOutput) QueuesOnSQLite() bool {
 	for _, q := range o.WrittenQueues() {
 		if q.SQLiteStatements != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// HasTenantScopedQueues reports whether any queue queues.ts writes is
+// @tenantScoped (#923).
+func (o *ModuleOutput) HasTenantScopedQueues() bool {
+	for _, q := range o.WrittenQueues() {
+		if q.TenantScoped {
 			return true
 		}
 	}

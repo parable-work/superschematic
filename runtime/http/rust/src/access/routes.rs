@@ -245,7 +245,8 @@ mod pg {
         ) -> Result<Value, ApiError> {
             let principal = caller(principal.as_ref())?;
             let client = self.pool().get().await.map_err(|err| {
-                ApiError::service_unavailable(format!("the database is unreachable: {err}"))
+                tracing::error!(error = %err, "Database unreachable");
+                ApiError::service_unavailable("The database is temporarily unavailable")
             })?;
             let definition = self.definition()?;
             if !administers(principal, &operation) {

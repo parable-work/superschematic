@@ -23,18 +23,18 @@ from datetime import datetime
 {{- if .HasDecimal -}}
 import decimal
 {{end}}
-{{if or .HasCustomNormalize .HasCustomValidate .HasCustomParse .HasJSONParse}}
+{{if or .HasCustomNormalize .HasCustomValidate .HasCustomParse .HasJSONLibraryParse}}
 # Import custom scalar implementations from the scalar library
 try:
     from {{.Naming.ScalarPythonModule}} import (
-        {{range $scalar := .Scalars}}{{if or $scalar.HasCustomNormalize $scalar.HasCustomValidate $scalar.HasCustomParse (pythonParsesJSON $scalar)}}
+        {{range $scalar := .Scalars}}{{if or $scalar.HasCustomNormalize $scalar.HasCustomValidate (callsLibraryParse $scalar)}}
         {{- if and $scalar.HasCustomNormalize (ne $scalar.Name "Generic.JSON")}}
         normalize_{{pythonScalarModule $scalar}},
         {{- end}}
         {{- if $scalar.HasCustomValidate}}
         validate_{{pythonScalarModule $scalar}},
         {{- end}}
-        {{- if and (or $scalar.HasCustomParse (pythonParsesJSON $scalar)) (ne $scalar.Name "Generic.JSON")}}
+        {{- if and (callsLibraryParse $scalar) (ne $scalar.Name "Generic.JSON")}}
         parse_{{pythonScalarModule $scalar}},
         {{- end}}
         {{- if isPythonDecimal $scalar}}
@@ -58,7 +58,18 @@ except ImportError:
 
 {{range .Scalars}}{{if and (or .HasCustomParse (pythonParsesJSON .)) (ne .Name "Generic.JSON") (not (isPythonDecimal .))}}
 def _custom_parse_{{pythonScalarModule .}}(v: Any) -> Any:
-{{if pythonParsesJSON .}}    """Parse a JSON value, or its JSON text, into its native representation.
+{{if not (callsLibraryParse .)}}    """Read a JSON value, or its JSON text, as its native representation.
+
+    A string is read as JSON text. The scalar declares no parse, so the value
+    is kept as it is, its object keys in their order.
+    """
+    if isinstance(v, str):
+        try:
+            return json.loads(v)
+        except ValueError as e:
+            raise ValueError(f"expected JSON text: {e}")
+    return v
+{{else if pythonParsesJSON .}}    """Parse a JSON value, or its JSON text, into its native representation.
 
     A string is read as JSON text. The scalar library, when installed, checks
     the value and returns its canonical JSON text, which is decoded.
@@ -84,7 +95,7 @@ def _custom_parse_{{pythonScalarModule .}}(v: Any) -> Any:
         return v
     try:
         parsed = parse_{{pythonScalarModule .}}(v if isinstance(v, str) else str(v))
-{{end}}    except Exception as e:
+{{end}}{{if callsLibraryParse .}}    except Exception as e:
         raise ValueError(str(e))
     {{- if pythonParsesJSON .}}
     return json.loads(parsed)
@@ -95,7 +106,7 @@ def _custom_parse_{{pythonScalarModule .}}(v: Any) -> Any:
     {{- else}}
     return parsed
     {{- end}}
-{{end}}{{end}}
+{{end}}{{end}}{{end}}
 
 {{range .Scalars}}{{if and .HasCustomNormalize (ne .Name "Generic.JSON")}}
 def _custom_normalize_{{pythonScalarModule .}}(v: Any) -> Any:

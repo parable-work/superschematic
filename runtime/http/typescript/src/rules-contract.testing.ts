@@ -178,7 +178,7 @@ export const CONTRACT = {
   CoreWriteKind: ['insert', 'update', 'delete'],
   CoreRowImage: [rowImage],
   CoreRowChange: [rowChange],
-  CoreCommand: [{ caller, now: 1000, action: { kind: 'delete', key: 'o1' }, request: 'r1', preconditions: { Lease: { token: 3 } } }],
+  CoreCommand: [{ caller, now: 1000, action: { kind: 'delete', key: 'o1' }, request: 'r1', preconditions: { Lease: { token: 3 } }, namespace: 'tenant-a' }],
   CoreReadRequest: [
     rowRequest,
     { kind: 'hasRows', type: 'Order' },

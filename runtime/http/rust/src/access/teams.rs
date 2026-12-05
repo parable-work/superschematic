@@ -165,7 +165,8 @@ mod postgres {
         async fn teams(&self, ids: Vec<uuid::Uuid>) -> Result<Vec<String>, ApiError> {
             let definition = self.tables.definition()?;
             let client = self.tables.pool().get().await.map_err(|err| {
-                ApiError::service_unavailable(format!("the database is unreachable: {err}"))
+                tracing::error!(error = %err, "Database unreachable");
+                ApiError::service_unavailable("The database is temporarily unavailable")
             })?;
             Ok(teams_of(&client, definition, &ids).await?)
         }

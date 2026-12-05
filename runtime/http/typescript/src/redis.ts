@@ -38,6 +38,7 @@ import {
   MemoryStoreUnavailableError,
   checkMessage,
   checkTtl,
+  formatMemoryStoreKey,
   memoryStorePrefix,
   type MemoryStore,
   type MessageHandler,
@@ -489,7 +490,7 @@ class RedisMemoryStore implements MemoryStore {
   }
 
   private full(ref: Ref): string {
-    return `${this.name}:${ref.name}`;
+    return formatMemoryStoreKey(this.name, ref);
   }
 
   /** Runs a command, once more on a connection failure, refusing at once while the store is unavailable. */

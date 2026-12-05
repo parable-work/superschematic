@@ -417,6 +417,18 @@ func (o *APIOutput) ManualSignature(endpoint EndpointInfo) string {
 // Handlers, and Jobs, Workers and BoxError for an API with either.
 func (o *APIOutput) DepsExports() string {
 	names := []string{"Deps", "Handlers"}
+	if o.HasPublicDeps() {
+		names = append(names, "PublicDeps")
+	}
+	if o.HasPublicGlobalDB() {
+		names = append(names, "PublicGlobalDb", "PublicGlobalRepositories")
+		if o.Deps == nil || !o.Deps.SQLite {
+			names = append(names, "PublicGlobalConn", "PublicGlobalTx")
+		}
+	}
+	if o.HasTenantBucketHelpers() {
+		names = append(names, "SharedBucket")
+	}
 	if o.HasTraits() || o.HasWiring() {
 		names = append(names, "BoxError")
 	}
@@ -436,7 +448,7 @@ func (o *APIOutput) DepsExports() string {
 // table operations, graph operations and, on a database whose rows keep
 // to a caller, behavior operations read through (D106, D138, D181).
 func (o *APIOutput) HasDatabaseTypes() bool {
-	return o.Deps != nil && o.Deps.DatabaseTypesCrate != "" && (len(o.Workers) > 0 || len(o.BehaviorWorkers) > 0 || o.HasTableOperations() || o.HasGraphOperations() || o.HasRowFeatureOperations() || o.HasAccessGrantOperations() || o.HasTriageOperations() || o.HasFileProcessing() || o.BehaviorsHeld() || o.HasWiring())
+	return o.Deps != nil && o.Deps.DatabaseTypesCrate != "" && (len(o.Workers) > 0 || len(o.BehaviorWorkers) > 0 || o.HasTableOperations() || o.HasGraphOperations() || o.HasRowFeatureOperations() || o.HasAccessGrantOperations() || o.HasTriageOperations() || o.HasFileProcessing() || o.BehaviorsHeld() || o.HasWiring() || o.HasPublicGlobalDB())
 }
 
 // DatabaseTypesDependency is the Cargo.toml dependency on the database's
@@ -465,7 +477,7 @@ func (o *APIOutput) DatabaseTypesDependency() *DependencyCrate {
 // the repositories (BehaviorsHeld, D181), or that builds its database's
 // runtime parts (HasWiring); empty for any other crate.
 func (o *APIOutput) DependencyFeatures(name string) string {
-	if o.Deps == nil || name != o.Deps.DatabaseTypesCrate || (!o.HasTableOperations() && !o.HasGraphOperations() && !o.HasRowFeatureOperations() && !o.HasAccessGrantOperations() && !o.HasTriageOperations() && !o.HasFileProcessing() && !o.HasDerivers() && !o.ReadsAcrossTables && !o.BehaviorsHeld() && !o.HasWiring()) {
+	if o.Deps == nil || name != o.Deps.DatabaseTypesCrate || (!o.HasTableOperations() && !o.HasGraphOperations() && !o.HasRowFeatureOperations() && !o.HasAccessGrantOperations() && !o.HasTriageOperations() && !o.HasFileProcessing() && !o.HasDerivers() && !o.ReadsAcrossTables && !o.BehaviorsHeld() && !o.HasWiring() && !o.HasPublicGlobalDB()) {
 		return ""
 	}
 	return `, features = ["` + o.DatabaseDialect() + `"]`
@@ -619,23 +631,44 @@ func (o *APIOutput) DepsUses() []string {
 	if len(o.WebhookProviders) > 0 {
 		uses = append(uses, "#[cfg(feature = \"server\")]\nuse crate::interfaces::WebhookVerifier;")
 	}
-	if o.HasTraits() {
-		// The Jobs, Workers and derivers' traits, after crate's paths, as
-		// rustfmt orders them.
+	if o.HasTraits() || o.HasTenantBucketHelpers() {
+		// The Jobs, Workers, derivers' traits, and SharedBucket impl, after
+		// crate's paths, as rustfmt orders them.
 		uses = append(uses, "use async_trait::async_trait;")
 	}
 	if o.HasDerivers() {
 		uses = append(uses, "use serde::{Deserialize, Serialize};")
 	}
 	var runtime []string
+	var bucketItems []string
 	if o.Deps != nil && slices.ContainsFunc(o.Deps.Buckets, func(b DepsBucket) bool { return !b.ContentAddressed }) {
-		runtime = append(runtime, "bucket::Bucket")
+		bucketItems = append(bucketItems, "Bucket")
 	}
 	if o.Deps != nil && slices.ContainsFunc(o.Deps.Buckets, func(b DepsBucket) bool { return b.ContentAddressed }) {
-		runtime = append(runtime, "bucket::ContentBucket")
+		bucketItems = append(bucketItems, "ContentBucket")
 	}
+	if o.HasTenantBucketHelpers() {
+		bucketItems = append(bucketItems, "Bucket", "BucketError", "TenantBucket")
+	}
+	if len(bucketItems) > 0 {
+		runtime = append(runtime, formatRuntimeModuleUse("bucket", bucketItems))
+	}
+	var memoryStoreItems []string
 	if o.Deps != nil && len(o.Deps.MemoryStores) > 0 {
-		runtime = append(runtime, "memorystore::MemoryStore")
+		memoryStoreItems = append(memoryStoreItems, "MemoryStore")
+	}
+	if o.HasTenantMemoryStoreHelpers() {
+		memoryStoreItems = append(memoryStoreItems, "for_tenant", "MemoryStoreError", "TenantMemoryStore")
+	}
+	if len(memoryStoreItems) > 0 {
+		runtime = append(runtime, formatRuntimeModuleUse("memorystore", memoryStoreItems))
+	}
+	if o.HasTenancy {
+		tenancyItems := []string{"TenantResolutionConfig"}
+		if o.HasTenantBucketHelpers() || o.HasTenantMemoryStoreHelpers() {
+			tenancyItems = append(tenancyItems, "TenantContext")
+		}
+		runtime = append(runtime, formatRuntimeModuleUse("tenancy", tenancyItems))
 	}
 	if w := o.Wiring(); w != nil {
 		if w.Agents() {
@@ -711,6 +744,9 @@ func (o *APIOutput) NewSignature() string {
 	}
 	if o.HasTriageOperations() {
 		params = append(params, "inbound: Inbound")
+	}
+	if o.HasTenancy {
+		params = append(params, "tenancy: TenantResolutionConfig")
 	}
 	return rustFn("    ", "pub fn new", params, "Self")
 }
@@ -949,6 +985,9 @@ func (s ImplementationScaffold) EventRunUse() string {
 // its methods take.
 func (s ImplementationScaffold) APIUse() string {
 	names := []string{"Deps", "Handlers"}
+	if s.HasPublicNamespaces() {
+		names = append(names, "PublicDeps")
+	}
 	for _, ns := range s.Namespaces {
 		names = append(names, rustutil.ToPascalCase(ns)+"Implementation")
 	}

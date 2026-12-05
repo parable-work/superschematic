@@ -239,6 +239,8 @@ pub struct TableRequest {
     /// The calling service, when the route verified one (D37). When no end-user
     /// principal is present, it stands in for the caller in behavior commands.
     pub service_caller: Option<crate::ServiceCaller>,
+    /// The resolved tenant context for `@tenantScoped` tables (#923).
+    pub tenant: Option<crate::tenancy::TenantContext>,
 }
 
 impl TableRequest {
@@ -384,6 +386,141 @@ fn listed(names: &[&str]) -> String {
 /// a foreign key that names no row, 404 when the column is one of the
 /// path's parents and the body's 400 at the member that sets it
 /// otherwise; and the body's 400 at a member whose column takes no null.
+fn sanitized_constraint_error(constraint: &Constraint) -> ApiError {
+    tracing::warn!(
+        kind = ?constraint.kind,
+        constraint = ?constraint.constraint,
+        error = %constraint.message,
+        "Unhandled database constraint violation"
+    );
+    match constraint.kind {
+        ConstraintKind::Unique => ApiError::conflict("A conflicting record already exists"),
+        ConstraintKind::ForeignKey => {
+            ApiError::conflict("Referenced record does not exist or is in use")
+        }
+        ConstraintKind::NotNull => ApiError::bad_request("Required field is missing"),
+        ConstraintKind::Check => {
+            ApiError::unprocessable_entity("Input violates a validation constraint")
+        }
+    }
+}
+
+fn check_constraint_refusal(
+    operation: &TableOperation,
+    table: &Table,
+    constraint: Option<&str>,
+    message: String,
+) -> ApiError {
+    if let Some(name) = constraint {
+        // A @stateMachine guard refuses a transition not listed on the
+        // field's machine (D118), naming <table>_<column>_transition_guard.
+        if name.ends_with("_transition_guard") {
+            let detail = if message.is_empty() {
+                format!("{} cannot make that state transition", operation.table)
+            } else {
+                message
+            };
+            return ApiError::conflict(detail);
+        }
+        // A @fenced trigger refuses a write that did not advance its
+        // counter by one (D119), naming <table>_<column>_fence.
+        let table_name = table.table.trim_matches('"');
+        if let Some(fence) = table.fences.iter().find(|fence| {
+            let expected = if fence.constraint.is_empty() {
+                format!("{table_name}_{}_fence", fence.column.trim_matches('"'))
+            } else {
+                fence.constraint.clone()
+            };
+            expected == name
+        }) {
+            let field = if !fence.field.is_empty() {
+                Some(fence.field.as_str())
+            } else {
+                table
+                    .columns
+                    .iter()
+                    .find(|col| col.column == fence.column)
+                    .map(|col| col.name.as_str())
+            };
+            return match field {
+                Some(field) => ApiError::conflict(format!(
+                    "{} {field} conflicts with a concurrent write",
+                    operation.table
+                )),
+                None => ApiError::conflict(format!(
+                    "{} conflicts with a concurrent write",
+                    operation.table
+                )),
+            };
+        }
+    }
+    tracing::warn!(
+        table = %operation.table,
+        constraint = ?constraint,
+        error = %message,
+        "Unhandled check constraint violation"
+    );
+    ApiError::unprocessable_entity("Input violates a validation constraint")
+}
+
+fn foreign_key_refusal(
+    operation: &TableOperation,
+    held: Option<Vec<&Column>>,
+    constraint: Option<&str>,
+    message: &str,
+) -> ApiError {
+    if operation.kind == Kind::Delete {
+        return ApiError::conflict(format!("{} is still referenced", operation.table));
+    }
+    for column in held.unwrap_or_default() {
+        let related = column.relation.as_deref().unwrap_or("row");
+        if operation.parents.contains(&column.name) {
+            return ApiError::not_found(format!("{related} not found"));
+        }
+        if operation.body.contains(&column.name) {
+            return member_refusal(&column.name, "reference", &format!("names no {related}"));
+        }
+    }
+    tracing::warn!(
+        table = %operation.table,
+        constraint = ?constraint,
+        error = %message,
+        "Unhandled foreign key constraint violation"
+    );
+    ApiError::conflict("Referenced record does not exist or is in use")
+}
+
+fn refused_to_api_error(refusal: Refusal) -> ApiError {
+    let status = http::StatusCode::from_u16(refusal.status)
+        .ok()
+        .filter(|status| status.is_client_error());
+    let Some(status) = status else {
+        tracing::error!(
+            status = refusal.status,
+            code = %refusal.code,
+            error = %refusal.message,
+            "Core operation refused with server error"
+        );
+        return ApiError::internal("An unexpected error occurred");
+    };
+    let refused = ApiError::new(status, refusal.code, refusal.message);
+    if refusal.details.is_null() {
+        refused
+    } else {
+        refused.with_details(refusal.details)
+    }
+}
+
+fn log_internal_orm_error(message: &str) -> ApiError {
+    tracing::error!(error = %message, "ORM operation failed");
+    ApiError::internal("An unexpected error occurred")
+}
+
+fn log_no_tenant_error(message: &str) -> ApiError {
+    tracing::warn!(error = %message, "Tenant context required");
+    ApiError::forbidden("Tenant context is required")
+}
+
 pub fn refusal_of(operation: &TableOperation, table: &Table, err: Error) -> ApiError {
     let member_of = |column: &String| {
         table
@@ -391,107 +528,52 @@ pub fn refusal_of(operation: &TableOperation, table: &Table, err: Error) -> ApiE
             .iter()
             .find(|candidate| candidate.unquoted() == column)
     };
-    match err {
-        Error::Constraint(Constraint {
-            kind,
-            columns,
-            constraint,
-            message,
-        }) => {
-            let held: Option<Vec<&Column>> = columns.iter().map(member_of).collect();
-            let held = held.filter(|held| !held.is_empty());
-            match kind {
-                ConstraintKind::Unique => match held {
-                    Some(held) => {
-                        let names: Vec<&str> = held.iter().map(|c| c.name.as_str()).collect();
-                        ApiError::conflict(format!(
-                            "{} with that {} already exists",
-                            operation.table,
-                            listed(&names)
-                        ))
-                    }
-                    None => ApiError::conflict(format!(
-                        "{} conflicts with an existing row",
-                        operation.table
-                    )),
-                },
-                // A delete breaks a foreign key only from the other side:
-                // a row of another table still points at this one.
-                ConstraintKind::ForeignKey if operation.kind == Kind::Delete => {
-                    ApiError::conflict(format!("{} is still referenced", operation.table))
-                }
-                ConstraintKind::ForeignKey => {
-                    for column in held.unwrap_or_default() {
-                        let related = column.relation.as_deref().unwrap_or("row");
-                        if operation.parents.contains(&column.name) {
-                            return ApiError::not_found(format!("{related} not found"));
-                        }
-                        if operation.body.contains(&column.name) {
-                            return member_refusal(
-                                &column.name,
-                                "reference",
-                                &format!("names no {related}"),
-                            );
-                        }
-                    }
-                    ApiError::conflict(message)
-                }
-                ConstraintKind::NotNull => match held.as_deref() {
-                    Some([column]) if operation.body.contains(&column.name) => {
-                        member_refusal(&column.name, "required", "required field")
-                    }
-                    _ => ApiError::internal(message),
-                },
-                ConstraintKind::Check => {
-                    if let Some(name) = constraint.as_deref() {
-                        // A @stateMachine guard refuses a transition not
-                        // listed on the field's machine (D118), naming
-                        // <table>_<column>_transition_guard.
-                        if name.ends_with("_transition_guard") {
-                            let detail = if message.is_empty() {
-                                format!("{} cannot make that state transition", operation.table)
-                            } else {
-                                message
-                            };
-                            return ApiError::conflict(detail);
-                        }
-                        // A @fenced trigger refuses a write that did not advance
-                        // its counter by one (D119), naming <table>_<column>_fence.
-                        let table_name = table.table.trim_matches('"');
-                        if let Some(fence) = table.fences.iter().find(|fence| {
-                            let expected = if fence.constraint.is_empty() {
-                                format!("{table_name}_{}_fence", fence.column.trim_matches('"'))
-                            } else {
-                                fence.constraint.clone()
-                            };
-                            expected == name
-                        }) {
-                            let field = if !fence.field.is_empty() {
-                                Some(fence.field.as_str())
-                            } else {
-                                table
-                                    .columns
-                                    .iter()
-                                    .find(|col| col.column == fence.column)
-                                    .map(|col| col.name.as_str())
-                            };
-                            return match field {
-                                Some(field) => ApiError::conflict(format!(
-                                    "{} {field} conflicts with a concurrent write",
-                                    operation.table
-                                )),
-                                None => ApiError::conflict(format!(
-                                    "{} conflicts with a concurrent write",
-                                    operation.table
-                                )),
-                            };
-                        }
-                    }
-                    ApiError::unprocessable_entity(message)
-                }
+    let Error::Constraint(Constraint {
+        kind,
+        columns,
+        constraint,
+        message,
+    }) = err
+    else {
+        return err.into();
+    };
+    let held: Option<Vec<&Column>> = columns.iter().map(member_of).collect();
+    let held = held.filter(|held| !held.is_empty());
+    match kind {
+        ConstraintKind::Unique => match held {
+            Some(held) => {
+                let names: Vec<&str> = held.iter().map(|c| c.name.as_str()).collect();
+                ApiError::conflict(format!(
+                    "{} with that {} already exists",
+                    operation.table,
+                    listed(&names)
+                ))
             }
+            None => ApiError::conflict(format!(
+                "{} conflicts with an existing row",
+                operation.table
+            )),
+        },
+        ConstraintKind::ForeignKey => {
+            foreign_key_refusal(operation, held, constraint.as_deref(), &message)
         }
-        other => other.into(),
+        ConstraintKind::NotNull => match held.as_deref() {
+            Some([column]) if operation.body.contains(&column.name) => {
+                member_refusal(&column.name, "required", "required field")
+            }
+            _ => {
+                tracing::warn!(
+                    table = %operation.table,
+                    constraint = ?constraint,
+                    error = %message,
+                    "Unhandled not-null constraint violation"
+                );
+                ApiError::bad_request("Required field is missing")
+            }
+        },
+        ConstraintKind::Check => {
+            check_constraint_refusal(operation, table, constraint.as_deref(), message)
+        }
     }
 }
 
@@ -504,55 +586,24 @@ impl From<Error> for ApiError {
         match err {
             Error::NotFound(message) => ApiError::not_found(message),
             Error::NoUser => ApiError::unauthorized("Authentication required"),
+            Error::NoTenant(message) => log_no_tenant_error(&message),
             Error::PageKey(_) => refused_cursor(),
             Error::VersionConflict(message) => ApiError::conflict(message),
             Error::ListLimit(message) => ApiError::unprocessable_entity(message),
             Error::Invalid(message) => ApiError::bad_request(message),
-            Error::Constraint(constraint) => ApiError::conflict(constraint.message),
+            Error::Constraint(constraint) => sanitized_constraint_error(&constraint),
             Error::Busy(_) => ApiError::service_unavailable("The database is busy; try again"),
-            // A merge that would write a row of another table the caller
-            // may not write (D156) is the caller's to be refused.
             Error::Merge {
                 code: MERGE_OUT_OF_REACH,
                 message,
             } => ApiError::forbidden(message),
-            // A merge of a row into itself, or into a row that references
-            // it (D147), conflicts with the rows as they are.
             Error::Merge { message, .. } => ApiError::conflict(message),
-            // A party's or an agent run's write that leaves a row its
-            // grants do not reach (D156).
             Error::AccessRefused(message) => ApiError::forbidden(message),
-            // A refusal of the behaviors' core is the problem of its
-            // status, code, message and details, as a behavior operation's
-            // route answers it; one of status 500, or of no error status,
-            // is the server's own.
-            Error::Refused(refusal) => {
-                let status = http::StatusCode::from_u16(refusal.status)
-                    .ok()
-                    .filter(|status| {
-                        (status.is_client_error() || status.is_server_error())
-                            && *status != http::StatusCode::INTERNAL_SERVER_ERROR
-                    });
-                let Some(status) = status else {
-                    return ApiError::internal(format!("{}: {}", refusal.code, refusal.message));
-                };
-                let Refusal {
-                    code,
-                    message,
-                    details,
-                    ..
-                } = *refusal;
-                let refused = ApiError::new(status, code, message);
-                if details.is_null() {
-                    refused
-                } else {
-                    refused.with_details(details)
-                }
-            }
+            Error::Refused(refusal) => refused_to_api_error(*refusal),
             Error::TooManyRows(message)
             | Error::Encryption(message)
             | Error::Definition(message)
-            | Error::Database(message) => ApiError::internal(message),
+            | Error::Database(message) => log_internal_orm_error(&message),
         }
     }
 }

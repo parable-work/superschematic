@@ -134,13 +134,53 @@ pub(crate) fn authenticate_grant_of(
     now: SystemTime,
     runs: bool,
 ) -> Result<Principal, ApiError> {
+    let mut seam = crate::conformance::arm_seam("grant_check");
     let system = Repositories::new(connection, definition)?.as_system();
-    let grant = system
+    let Some(grant) = system
         .table(grants_of(definition)?)?
         .find_one(Some(&token_filter(token)), &FindOptions::default())?
-        .ok_or_else(|| ApiError::unauthorized("Authentication required"))?;
-    let target_type = admit_grant(&grant, runs)?;
+    else {
+        seam.record(crate::conformance::TraceAction::GrantCheck {
+            grant_id: crate::conformance::hash_label(token),
+            holder_label: crate::conformance::ACTOR_KIND_ANONYMOUS.to_owned(),
+            active_at_check: false,
+            target_ok: false,
+            verdict: crate::conformance::VERDICT_DENY.to_owned(),
+        });
+        return Err(ApiError::unauthorized("Authentication required"));
+    };
+    let grant_id = grant
+        .get("id")
+        .and_then(|v| v.as_str())
+        .map(str::to_owned)
+        .unwrap_or_else(|| crate::conformance::hash_label(token));
+    let holder_label = grant
+        .get("holder")
+        .and_then(|v| v.as_str())
+        .map(crate::conformance::hash_label)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| crate::conformance::ACTOR_KIND_ANONYMOUS.to_owned());
+    let target_type = match admit_grant(&grant, runs) {
+        Ok(tt) => tt,
+        Err(err) => {
+            seam.record(crate::conformance::TraceAction::GrantCheck {
+                grant_id,
+                holder_label,
+                active_at_check: true,
+                target_ok: false,
+                verdict: crate::conformance::VERDICT_DENY.to_owned(),
+            });
+            return Err(err);
+        }
+    };
     if let Some(ended) = grant_ended(connection, definition, &grant, now)? {
+        seam.record(crate::conformance::TraceAction::GrantCheck {
+            grant_id,
+            holder_label,
+            active_at_check: false,
+            target_ok: true,
+            verdict: crate::conformance::VERDICT_DENY.to_owned(),
+        });
         return Err(ended_refusal(ended));
     }
     let roles = definition
@@ -150,6 +190,13 @@ pub(crate) fn authenticate_grant_of(
     let role = system
         .table(&roles)?
         .find_one(Some(&role_filter(&grant)), &FindOptions::default())?;
+    seam.record(crate::conformance::TraceAction::GrantCheck {
+        grant_id,
+        holder_label,
+        active_at_check: true,
+        target_ok: true,
+        verdict: crate::conformance::VERDICT_ALLOW.to_owned(),
+    });
     Ok(grant_principal(&grant, role.as_ref(), target_type))
 }
 

@@ -78,7 +78,7 @@ func TestTheDefaultFileWritesThePythonTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(data), "\n[python]\ntagged_union_decode = \"structural\"\nversion_field = \"on\"\n") {
+	if !strings.Contains(string(data), "\n[python]\ntagged_union_decode = \"structural\"\nversion_field = \"on\"\nfinite_bounded_numbers = \"off\"\nrequired_json_null = \"missing\"\nsdk_response_errors = \"sdk\"\njson_scalar_parse = \"always\"\n") {
 		t.Errorf("%s does not write the [python] table's keys at their defaults", FileName)
 	}
 	n, err := Parse(data, FileName)
@@ -87,5 +87,49 @@ func TestTheDefaultFileWritesThePythonTable(t *testing.T) {
 	}
 	if n.Python != defaultPythonConfig() {
 		t.Errorf("[python] = %+v, want %+v", n.Python, defaultPythonConfig())
+	}
+}
+
+// TestThePythonValueKeys: finite_bounded_numbers, required_json_null,
+// sdk_response_errors and json_scalar_parse default to the core's output,
+// each accessor reports its own key alone, and a value a key does not take
+// is refused with the values it does.
+func TestThePythonValueKeys(t *testing.T) {
+	d := defaultPythonConfig()
+	if d.ChecksFiniteBoundedNumbers() || d.ReadsRequiredJSONNullAsValue() || d.RaisesSDKReaderErrors() || d.ParsesDeclaredJSONScalarsOnly() {
+		t.Fatalf("the defaults set a value key: %+v", d)
+	}
+	for file, check := range map[string]func(PythonConfig) bool{
+		"[python]\nfinite_bounded_numbers = \"on\"\n":  PythonConfig.ChecksFiniteBoundedNumbers,
+		"[python]\nrequired_json_null = \"value\"\n":   PythonConfig.ReadsRequiredJSONNullAsValue,
+		"[python]\nsdk_response_errors = \"reader\"\n": PythonConfig.RaisesSDKReaderErrors,
+		"[python]\njson_scalar_parse = \"declared\"\n": PythonConfig.ParsesDeclaredJSONScalarsOnly,
+	} {
+		n, err := Parse([]byte(file), "test")
+		if err != nil {
+			t.Fatalf("%q: %v", file, err)
+		}
+		if !check(n.Python) {
+			t.Errorf("%q: the key's accessor reports false", file)
+		}
+		set := 0
+		for _, other := range []bool{n.Python.ChecksFiniteBoundedNumbers(), n.Python.ReadsRequiredJSONNullAsValue(), n.Python.RaisesSDKReaderErrors(), n.Python.ParsesDeclaredJSONScalarsOnly()} {
+			if other {
+				set++
+			}
+		}
+		if set != 1 {
+			t.Errorf("%q: %d keys set, want the one the file names", file, set)
+		}
+	}
+	for _, tc := range []struct{ file, want string }{
+		{"[python]\nfinite_bounded_numbers = \"yes\"\n", `python.finite_bounded_numbers is "yes": use "on" or "off"`},
+		{"[python]\nrequired_json_null = \"null\"\n", `python.required_json_null is "null": use "missing" or "value"`},
+		{"[python]\nsdk_response_errors = \"pydantic\"\n", `python.sdk_response_errors is "pydantic": use "sdk" or "reader"`},
+		{"[python]\njson_scalar_parse = \"never\"\n", `python.json_scalar_parse is "never": use "always" or "declared"`},
+	} {
+		if _, err := Parse([]byte(tc.file), "superschematic.toml"); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%q: err = %v, want it to hold %q", tc.file, err, tc.want)
+		}
 	}
 }

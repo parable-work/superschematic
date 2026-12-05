@@ -70,6 +70,10 @@ pub struct RouterOptions {
     /// Shared SSE subscription hub for `@subscribable` GET routes (#696), fed
     /// by Postgres `LISTEN` or SQLite commit bridges.
     pub subscriptions: crate::subscribe::SubscriptionHub,
+    /// Optional runtime conformance trace sink (#928). When `None` on routers
+    /// generated with `outputs.api.conformanceTrace: true`, the router checks
+    /// `SUPERSCHEMATIC_CONFORMANCE_TRACE` once at build time.
+    pub conformance_sink: Option<Arc<dyn crate::conformance::ConformanceSink>>,
 }
 
 impl fmt::Debug for RouterOptions {
@@ -84,6 +88,10 @@ impl fmt::Debug for RouterOptions {
             .field("route_gate", &self.route_gate.as_ref().map(|_| ".."))
             .field("min_client_versions", &self.min_client_versions)
             .field("subscriptions", &self.subscriptions)
+            .field(
+                "conformance_sink",
+                &self.conformance_sink.as_ref().map(|_| ".."),
+            )
             .finish()
     }
 }
@@ -95,7 +103,13 @@ impl PartialEq for RouterOptions {
             (Some(one), Some(other)) => std::ptr::addr_eq(Arc::as_ptr(one), Arc::as_ptr(other)),
             _ => false,
         };
+        let same_sink = match (&self.conformance_sink, &other.conformance_sink) {
+            (None, None) => true,
+            (Some(one), Some(other)) => std::ptr::addr_eq(Arc::as_ptr(one), Arc::as_ptr(other)),
+            _ => false,
+        };
         same_gate
+            && same_sink
             && self.serve_openapi == other.serve_openapi
             && self.openapi_version == other.openapi_version
             && self.openapi_base_url == other.openapi_base_url
@@ -121,6 +135,7 @@ impl Default for RouterOptions {
             route_gate: None,
             min_client_versions: crate::client_version::Minimums::default(),
             subscriptions: crate::subscribe::SubscriptionHub::new(),
+            conformance_sink: None,
         }
     }
 }

@@ -151,24 +151,39 @@ func rawBodyCheckCalls(fields []Param, checks RawBodyChecks) []RawBodyCheckCall 
 	return calls
 }
 
-// rawBodyCheckImports validates the checks the endpoints run and returns
-// the packages routes.go imports for them, one per package name, sorted by
-// path. Two checks may not import different packages under one name.
+// rawBodyCheckImports validates the raw-body checks and input decode
+// answers the endpoints run and returns the packages routes.go imports for
+// them, one per package name, sorted by path. Two may not import different
+// packages under one name.
 func rawBodyCheckImports(endpoints []EndpointInfo) ([]RawBodyCheckImport, error) {
 	pathByName := map[string]string{}
 	var imports []RawBodyCheckImport
+	add := func(name, importPath string) error {
+		path, seen := pathByName[name]
+		if seen && path != importPath {
+			return fmt.Errorf("apigen: raw-body checks and input decode answers import %s and %s under one package name, %s", path, importPath, name)
+		}
+		if !seen {
+			pathByName[name] = importPath
+			imports = append(imports, RawBodyCheckImport{Name: name, Path: importPath})
+		}
+		return nil
+	}
 	for _, endpoint := range endpoints {
 		for _, call := range endpoint.RawBodyChecks {
 			if err := call.Validate(); err != nil {
 				return nil, fmt.Errorf("apigen: operation %s.%s: %w", endpoint.Namespace, endpoint.Name, err)
 			}
-			path, seen := pathByName[call.PackageName]
-			if seen && path != call.ImportPath {
-				return nil, fmt.Errorf("apigen: raw-body checks import %s and %s under one package name, %s", path, call.ImportPath, call.PackageName)
+			if err := add(call.PackageName, call.ImportPath); err != nil {
+				return nil, err
 			}
-			if !seen {
-				pathByName[call.PackageName] = call.ImportPath
-				imports = append(imports, RawBodyCheckImport{Name: call.PackageName, Path: call.ImportPath})
+		}
+		if answer := endpoint.DecodeAnswer; answer != nil {
+			if err := answer.Validate(); err != nil {
+				return nil, fmt.Errorf("apigen: operation %s.%s: %w", endpoint.Namespace, endpoint.Name, err)
+			}
+			if err := add(answer.PackageName, answer.ImportPath); err != nil {
+				return nil, err
 			}
 		}
 	}

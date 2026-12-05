@@ -530,6 +530,15 @@ func (d *differ) renamedTable(ft *Table) *Table {
 	for _, c := range ft.Checks {
 		t.Checks = append(t.Checks, d.renamedCheck(ft.Name, c, c.Name))
 	}
+	if len(ft.Policies) > 0 {
+		t.Policies = make([]*Policy, len(ft.Policies))
+		for i, p := range ft.Policies {
+			cp := *p
+			t.Policies[i] = &cp
+		}
+	} else {
+		t.Policies = nil
+	}
 	return &t
 }
 
@@ -560,6 +569,9 @@ func (d *differ) renamedFK(prevTable string, fk *ForeignKey) *ForeignKey {
 	out.Columns = d.renamedColumns(prevTable, fk.Columns)
 	out.RefTable = d.renames.table(fk.RefTable)
 	out.RefColumns = d.renamedColumns(fk.RefTable, fk.RefColumns)
+	if len(fk.SetNullColumns) > 0 {
+		out.SetNullColumns = d.renamedColumns(prevTable, fk.SetNullColumns)
+	}
 	return &out
 }
 
@@ -592,6 +604,15 @@ func (d *differ) betweenPhases(ft, tt *Table) *Table {
 	}
 	t.Uniques = append([]*Constraint(nil), tt.Uniques...)
 	t.Indexes = append([]*Index(nil), tt.Indexes...)
+	if len(tt.Policies) > 0 {
+		t.Policies = make([]*Policy, len(tt.Policies))
+		for i, p := range tt.Policies {
+			cp := *p
+			t.Policies[i] = &cp
+		}
+	} else {
+		t.Policies = nil
+	}
 	t.Checks = nil
 	contractChecks := map[string]*Check{} // name -> the check between the phases, nil for none
 	for _, ch := range d.changes {
@@ -646,7 +667,27 @@ func (d *differ) betweenPhases(ft, tt *Table) *Table {
 			contractFKs[ch.foreignKey.Name] = old
 		case opDropForeignKey:
 			contractFKs[ch.foreignKey.Name] = d.renamedFK(ft.Name, ch.foreignKey)
+		case opEnableRLS:
+			if ch.forceOnly {
+				t.ForceRLS = false
+			} else {
+				t.RLS = false
+				t.ForceRLS = false
+			}
+		case opDisableRLS:
+			if ch.forceOnly {
+				t.ForceRLS = true
+			} else {
+				t.RLS = true
+				t.ForceRLS = ch.hadForce
+			}
+		case opDropPolicy:
+			cp := *ch.oldPolicy
+			t.Policies = append(t.Policies, &cp)
 		}
+	}
+	if len(t.Policies) > 0 {
+		sort.Slice(t.Policies, func(i, j int) bool { return t.Policies[i].Name < t.Policies[j].Name })
 	}
 	for _, fk := range tt.ForeignKeys {
 		if old, ok := contractFKs[fk.Name]; ok {

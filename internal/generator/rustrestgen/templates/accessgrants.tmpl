@@ -24,6 +24,9 @@ use crate::runtime::orm::sqlite::{Database, Tables};
 use crate::runtime::orm::postgres::Tables;
 use crate::runtime::postgres::Pool;
 {{- end }}
+{{- if .HasTenancy }}
+use crate::runtime::tenancy::TenantContext;
+{{- end }}
 use crate::runtime::{ApiError, Principal};
 use crate::types;
 {{- range .AccessGrantEndpoints }}
@@ -68,6 +71,9 @@ impl AccessGrants {
 pub(crate) async fn {{ .SnakeName }}(
     access_grants: &AccessGrants,
     principal: Option<Principal>,
+{{- if $.HasTenancy }}
+    tenant: Option<TenantContext>,
+{{- end }}
     args: {{ .ArgsName }},
 ) -> Result<{{ .OutputRustType }}, ApiError> {
     let query = AccessGrantsQuery::new(
@@ -75,8 +81,16 @@ pub(crate) async fn {{ .SnakeName }}(
         args.{{ $g.TargetTypeField }}.as_ref(),
         args.{{ $g.TargetIDField }}.as_ref(),
     )?;
+{{- if $.HasTenancy }}
+    let tables = match tenant {
+        Some(tenant) => access_grants.tables.in_tenant(tenant),
+        None => access_grants.tables.clone(),
+    };
+    let answered = tables
+{{- else }}
     let answered = access_grants
         .tables
+{{- end }}
         .active_grants_route({{ toUpper .SnakeName }}, principal, query)
         .await?;
     serde_json::from_value::<Vec<types::AccessGrant>>(answered).map_err(|err| {

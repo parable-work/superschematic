@@ -396,6 +396,7 @@ impl<'s, S: Inspect> Scenario<'s, S> {
             own: None,
             readable: None,
             reading: superschematic_rules_handler::Reading::Rows,
+            namespace: superschematic_rules_handler::access::DEFAULT_NAMESPACE,
         };
         for _ in 0..8 {
             store.begin()?;

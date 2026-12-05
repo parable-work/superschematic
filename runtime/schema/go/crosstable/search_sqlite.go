@@ -102,7 +102,7 @@ func sqliteAudienceConditions(effective, agents string, formats *SearchIndexAudi
 // words match the plan's expression (#740), of those caller may read, ranked by bm25, one page
 // of them and how many there are, each with where the words matched first
 // and a snippet of that text.
-func searchOnSQLite(ctx context.Context, h Host, caller Caller, plan SearchPlan, sources []string, all map[string]Searchable, scope []string, limit, offset int) (SearchResult, error) {
+func searchOnSQLite(ctx context.Context, h Host, caller Caller, plan SearchPlan, sources []string, all map[string]Searchable, scope []string, limit, offset int, tenantID string, filterTenant bool, tenantCol string) (SearchResult, error) {
 	empty := SearchResult{Items: []SearchHit{}}
 	phrases := FTSQuery(plan)
 	if phrases == "" {
@@ -120,6 +120,9 @@ func searchOnSQLite(ctx context.Context, h Host, caller Caller, plan SearchPlan,
 		return fmt.Sprintf("?%d", len(args))
 	}
 	conditions := []string{fts + " MATCH " + param("{"+strings.Join(ftsTexts, " ")+"} : ("+phrases+")")}
+	if filterTenant {
+		conditions = append(conditions, "si."+tenantCol+" = "+param(tenantID))
+	}
 	if caller.Principal.Grants == nil {
 		names := make([]string, len(sources))
 		for i, table := range sources {
@@ -136,7 +139,12 @@ func searchOnSQLite(ctx context.Context, h Host, caller Caller, plan SearchPlan,
 			}
 			name := param(table)
 			match := fmt.Sprintf("%s.%s = si.source_key", definition.Table, definition.Key)
-			branches = append(branches, fmt.Sprintf("(si.source_table = %s AND EXISTS (SELECT 1 FROM %s WHERE %s))", name, definition.Table, strings.Join(append([]string{match}, kept...), " AND ")))
+			sub := []string{match}
+			if filterTenant && definition.TenantScoped {
+				sub = append(sub, definition.Table+"."+definition.tenantCol()+" = "+param(tenantID))
+			}
+			sub = append(sub, kept...)
+			branches = append(branches, fmt.Sprintf("(si.source_table = %s AND EXISTS (SELECT 1 FROM %s WHERE %s))", name, definition.Table, strings.Join(sub, " AND ")))
 		}
 		if len(branches) == 0 {
 			return empty, nil
@@ -261,7 +269,7 @@ func searchOnSQLite(ctx context.Context, h Host, caller Caller, plan SearchPlan,
 // deleted for a row that is gone or soft deleted. The index table's
 // triggers write its words into the FTS5 table in the same statement. It
 // answers whether the row had an index row to write.
-func indexOnSQLite(ctx context.Context, h Host, d Searchable, message SearchIndexing) (bool, error) {
+func indexOnSQLite(ctx context.Context, h Host, d Searchable, message SearchIndexing, tenantID string, filterTenant bool) (bool, error) {
 	written := false
 	err := h.Transaction(ctx, func(tx Host) error {
 		columns := []string{d.Title + " AS title"}
@@ -275,15 +283,36 @@ func indexOnSQLite(ctx context.Context, h Host, d Searchable, message SearchInde
 		if d.DeletedAt != "" {
 			columns = append(columns, d.DeletedAt+" IS NOT NULL AS deleted")
 		}
-		rows, err := tx.Query(ctx, fmt.Sprintf("SELECT %s FROM %s WHERE %s = ?1", strings.Join(columns, ", "), d.Table, d.Key), message.SourceKey)
+		tCol := d.tenantCol()
+		if d.TenantScoped {
+			columns = append(columns, "CAST("+tCol+" AS TEXT) AS _tenant_id")
+		}
+		readSQL := fmt.Sprintf("SELECT %s FROM %s WHERE %s = ?1", strings.Join(columns, ", "), d.Table, d.Key)
+		readArgs := []any{message.SourceKey}
+		if d.TenantScoped && filterTenant {
+			readSQL += " AND " + tCol + " = ?2"
+			readArgs = append(readArgs, tenantID)
+		}
+		rows, err := tx.Query(ctx, readSQL, readArgs...)
 		if err != nil {
 			return err
 		}
 		if len(rows) == 0 || integer(rows[0], "deleted") == 1 {
+			if d.TenantScoped && filterTenant {
+				_, err := tx.Exec(ctx, "DELETE FROM "+d.Index+" WHERE "+tCol+" = ?1 AND source_table = ?2 AND source_key = ?3", tenantID, message.SourceTable, message.SourceKey)
+				return err
+			}
 			_, err := tx.Exec(ctx, "DELETE FROM "+d.Index+" WHERE source_table = ?1 AND source_key = ?2", message.SourceTable, message.SourceKey)
 			return err
 		}
 		row := rows[0]
+		rowTenant := tenantID
+		if d.TenantScoped && rowTenant == "" {
+			rowTenant = text(row, "_tenant_id")
+		}
+		if d.TenantScoped && rowTenant == "" {
+			return ErrMissingTenant
+		}
 		title, _ := clean(row["title"])
 		var parts []string
 		for j := range d.Body {
@@ -292,8 +321,8 @@ func indexOnSQLite(ctx context.Context, h Host, d Searchable, message SearchInde
 			}
 		}
 		body, hasBody := clean(nilIfEmpty(parts))
-		aggregate := func(sql string) (string, bool, error) {
-			read, err := tx.Query(ctx, sql, message.SourceKey)
+		aggregate := func(sql string, args ...any) (string, bool, error) {
+			read, err := tx.Query(ctx, sql, args...)
 			if err != nil || len(read) == 0 {
 				return "", false, err
 			}
@@ -303,12 +332,26 @@ func indexOnSQLite(ctx context.Context, h Host, d Searchable, message SearchInde
 		var comment, file string
 		var hasComments, hasFiles bool
 		if c := d.Comments; c != nil {
-			if comment, hasComments, err = aggregate(fmt.Sprintf("SELECT group_concat(text, char(10)) AS text FROM (SELECT %s AS text FROM %s WHERE %s = ?1 AND %s IN ('posted', 'interrupted') AND %s <> '' ORDER BY %s)", c.Body, c.Table, c.Row, c.State, c.Body, c.Order)); err != nil {
+			cSQL := fmt.Sprintf("SELECT group_concat(text, char(10)) AS text FROM (SELECT %s AS text FROM %s WHERE %s = ?1 AND %s IN ('posted', 'interrupted') AND %s <> ''", c.Body, c.Table, c.Row, c.State, c.Body)
+			cArgs := []any{message.SourceKey}
+			if d.TenantScoped && filterTenant {
+				cSQL += " AND " + tCol + " = ?2"
+				cArgs = append(cArgs, tenantID)
+			}
+			cSQL += fmt.Sprintf(" ORDER BY %s)", c.Order)
+			if comment, hasComments, err = aggregate(cSQL, cArgs...); err != nil {
 				return err
 			}
 		}
 		if f := d.Files; f != nil {
-			if file, hasFiles, err = aggregate(fmt.Sprintf("SELECT group_concat(text, char(10)) AS text FROM (SELECT %s AS text FROM %s WHERE %s = ?1 AND %s = 'ready' AND %s IS NOT NULL ORDER BY %s)", f.Text, f.Table, f.Row, f.State, f.Text, f.Text)); err != nil {
+			fSQL := fmt.Sprintf("SELECT group_concat(text, char(10)) AS text FROM (SELECT %s AS text FROM %s WHERE %s = ?1 AND %s = 'ready' AND %s IS NOT NULL", f.Text, f.Table, f.Row, f.State, f.Text)
+			fArgs := []any{message.SourceKey}
+			if d.TenantScoped && filterTenant {
+				fSQL += " AND " + tCol + " = ?2"
+				fArgs = append(fArgs, tenantID)
+			}
+			fSQL += fmt.Sprintf(" ORDER BY %s)", f.Text)
+			if file, hasFiles, err = aggregate(fSQL, fArgs...); err != nil {
 				return err
 			}
 		}
@@ -332,7 +375,18 @@ func indexOnSQLite(ctx context.Context, h Host, d Searchable, message SearchInde
 			audience = "s." + lastPart(a.Effective)
 			agents = "s." + lastPart(a.Agents)
 		}
-		_, err = tx.Exec(ctx, `INSERT INTO `+d.Index+` (source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
+		if d.TenantScoped {
+			_, err = tx.Exec(ctx, `INSERT INTO `+d.Index+` (`+tCol+`, source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
+       SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, `+audience+`, `+agents+`, ?9, `+sqliteNow+` FROM `+d.Table+` AS s WHERE s.`+d.Key+` = ?10 AND s.`+tCol+` = ?1
+       ON CONFLICT (`+tCol+`, source_table, source_key) DO UPDATE SET
+         title = excluded.title, body = excluded.body, comments = excluded.comments, files = excluded.files, scope = excluded.scope,
+         audience = excluded.audience, agents = excluded.agents, indexed_at = excluded.indexed_at,
+         embedding = CASE WHEN `+d.Index+`.text_hash = excluded.text_hash THEN `+d.Index+`.embedding END,
+         embedding_model = CASE WHEN `+d.Index+`.text_hash = excluded.text_hash THEN `+d.Index+`.embedding_model END,
+         text_hash = excluded.text_hash`,
+				rowTenant, message.SourceTable, text(row, "key"), title, nullable(body, hasBody), nullable(comment, hasComments), nullable(file, hasFiles), scope, hash, message.SourceKey)
+		} else {
+			_, err = tx.Exec(ctx, `INSERT INTO `+d.Index+` (source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
        SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, `+audience+`, `+agents+`, ?8, `+sqliteNow+` FROM `+d.Table+` AS s WHERE s.`+d.Key+` = ?9
        ON CONFLICT (source_table, source_key) DO UPDATE SET
          title = excluded.title, body = excluded.body, comments = excluded.comments, files = excluded.files, scope = excluded.scope,
@@ -340,7 +394,8 @@ func indexOnSQLite(ctx context.Context, h Host, d Searchable, message SearchInde
          embedding = CASE WHEN `+d.Index+`.text_hash = excluded.text_hash THEN `+d.Index+`.embedding END,
          embedding_model = CASE WHEN `+d.Index+`.text_hash = excluded.text_hash THEN `+d.Index+`.embedding_model END,
          text_hash = excluded.text_hash`,
-			message.SourceTable, text(row, "key"), title, nullable(body, hasBody), nullable(comment, hasComments), nullable(file, hasFiles), scope, hash, message.SourceKey)
+				message.SourceTable, text(row, "key"), title, nullable(body, hasBody), nullable(comment, hasComments), nullable(file, hasFiles), scope, hash, message.SourceKey)
+		}
 		if err != nil {
 			return err
 		}
@@ -353,22 +408,32 @@ func indexOnSQLite(ctx context.Context, h Host, d Searchable, message SearchInde
 // reindexOnSQLite is ReindexSearch's pages of a table on SQLite: the next
 // page starts after the key as the table holds it, and each row is
 // indexed by its own statements (indexOnSQLite).
-func reindexOnSQLite(ctx context.Context, h Host, table string, d Searchable, batch int) (int, error) {
+func reindexOnSQLite(ctx context.Context, h Host, table string, d Searchable, batch int, tenantID string, filterTenant bool) (int, error) {
 	count := 0
 	var after any
+	tCol := d.tenantCol()
 	for {
-		sql := fmt.Sprintf("SELECT CAST(%s AS TEXT) AS key, %s AS k FROM %s ORDER BY %s LIMIT %d", d.Key, d.Key, d.Table, d.Key, batch)
+		var where []string
 		var args []any
-		if after != nil {
-			sql = fmt.Sprintf("SELECT CAST(%s AS TEXT) AS key, %s AS k FROM %s WHERE %s > ?1 ORDER BY %s LIMIT %d", d.Key, d.Key, d.Table, d.Key, d.Key, batch)
-			args = append(args, after)
+		if d.TenantScoped && filterTenant {
+			args = append(args, tenantID)
+			where = append(where, fmt.Sprintf("%s = ?%d", tCol, len(args)))
 		}
+		if after != nil {
+			args = append(args, after)
+			where = append(where, fmt.Sprintf("%s > ?%d", d.Key, len(args)))
+		}
+		sql := fmt.Sprintf("SELECT CAST(%s AS TEXT) AS key, %s AS k FROM %s", d.Key, d.Key, d.Table)
+		if len(where) > 0 {
+			sql += " WHERE " + strings.Join(where, " AND ")
+		}
+		sql += fmt.Sprintf(" ORDER BY %s LIMIT %d", d.Key, batch)
 		rows, err := h.Query(ctx, sql, args...)
 		if err != nil {
 			return count, err
 		}
 		for _, row := range rows {
-			if _, err := indexOnSQLite(ctx, h, d, SearchIndexing{SourceTable: table, SourceKey: text(row, "key")}); err != nil {
+			if _, err := indexOnSQLite(ctx, h, d, SearchIndexing{SourceTable: table, SourceKey: text(row, "key")}, tenantID, filterTenant); err != nil {
 				return count, err
 			}
 		}

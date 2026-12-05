@@ -128,7 +128,17 @@ func (r *References) reference(from RowRef, row Row) Reference {
 
 // keyText is the target's key as its column's text, or not found.
 func keyText(ctx context.Context, h Host, target ReferenceTarget, key string, row RowRef) (string, error) {
-	rows, err := h.Query(ctx, fmt.Sprintf(`SELECT %s AS key FROM %s WHERE %s = $1`, wordsOf(h).text(target.Key), target.Table, target.Key), key)
+	tenantID, filterTenant, err := requireTenant(ctx, h, target.TenantScoped, true)
+	if err != nil {
+		return "", err
+	}
+	sql := fmt.Sprintf(`SELECT %s AS key FROM %s WHERE %s = $1`, wordsOf(h).text(target.Key), target.Table, target.Key)
+	args := []any{key}
+	if filterTenant {
+		sql += fmt.Sprintf(` AND %s = $2`, target.tenantCol())
+		args = append(args, tenantID)
+	}
+	rows, err := h.Query(ctx, sql, args...)
 	if err != nil {
 		return "", err
 	}
@@ -179,6 +189,10 @@ func (r *References) Add(ctx context.Context, in AddInput) (Reference, error) {
 	}
 	var out Reference
 	err = r.host.Transaction(ctx, func(h Host) error {
+		tenantID, scoped, err := requireTenant(ctx, h, holder.TenantScoped, false)
+		if err != nil {
+			return err
+		}
 		if err := mustSee(ctx, h, in.From); err != nil {
 			return err
 		}
@@ -193,7 +207,13 @@ func (r *References) Add(ctx context.Context, in AddInput) (Reference, error) {
 			return err
 		}
 		w := wordsOf(h)
-		held, err := h.Query(ctx, fmt.Sprintf(`SELECT %s FROM %s WHERE %s = $1 AND "target_table" = $2 AND "target_key" = $3 AND "role" = $4`, referenceColumns(w), holder.Table, holder.Row), fromKey, in.To.Table, key, in.Role)
+		heldSQL := fmt.Sprintf(`SELECT %s FROM %s WHERE %s = $1 AND "target_table" = $2 AND "target_key" = $3 AND "role" = $4`, referenceColumns(w), holder.Table, holder.Row)
+		heldArgs := []any{fromKey, in.To.Table, key, in.Role}
+		if scoped {
+			heldSQL += fmt.Sprintf(` AND %s = $5`, holder.tenantCol())
+			heldArgs = append(heldArgs, tenantID)
+		}
+		held, err := h.Query(ctx, heldSQL, heldArgs...)
 		if err != nil {
 			return err
 		}
@@ -201,14 +221,27 @@ func (r *References) Add(ctx context.Context, in AddInput) (Reference, error) {
 			out = r.reference(in.From, held[0])
 			return nil
 		}
-		counted, err := h.Query(ctx, fmt.Sprintf(`SELECT %s AS n FROM %s WHERE %s = $1`, w.int("count(*)"), holder.Table, holder.Row), fromKey)
+		countSQL := fmt.Sprintf(`SELECT %s AS n FROM %s WHERE %s = $1`, w.int("count(*)"), holder.Table, holder.Row)
+		countArgs := []any{fromKey}
+		if scoped {
+			countSQL += fmt.Sprintf(` AND %s = $2`, holder.tenantCol())
+			countArgs = append(countArgs, tenantID)
+		}
+		counted, err := h.Query(ctx, countSQL, countArgs...)
 		if err != nil {
 			return err
 		}
 		if n := integer(counted[0], "n"); n >= int64(holder.MaxPerRow) {
 			return refuse(CodeTooMany, map[string]any{"max": holder.MaxPerRow}, "%s %s holds %d references, the most it may", in.From.Table, in.From.Key, n)
 		}
-		inserted, err := h.Query(ctx, fmt.Sprintf(`INSERT INTO %s (%s, "target_table", "target_key", "role", "added_by") VALUES ($1, $2, $3, $4, $5) RETURNING %s`, holder.Table, holder.Row, referenceColumns(w)), fromKey, in.To.Table, key, in.Role, userArg(ctx, h))
+		var inserted []Row
+		if scoped {
+			inserted, err = h.Query(ctx, fmt.Sprintf(`INSERT INTO %s (%s, %s, "target_table", "target_key", "role", "added_by") VALUES ($1, $2, $3, $4, $5, $6) RETURNING %s`,
+				holder.Table, holder.tenantCol(), holder.Row, referenceColumns(w)), tenantID, fromKey, in.To.Table, key, in.Role, userArg(ctx, h))
+		} else {
+			inserted, err = h.Query(ctx, fmt.Sprintf(`INSERT INTO %s (%s, "target_table", "target_key", "role", "added_by") VALUES ($1, $2, $3, $4, $5) RETURNING %s`,
+				holder.Table, holder.Row, referenceColumns(w)), fromKey, in.To.Table, key, in.Role, userArg(ctx, h))
+		}
 		if err != nil {
 			return err
 		}
@@ -242,17 +275,24 @@ func (r *References) Remove(ctx context.Context, in RemoveInput) (int64, error) 
 	}
 	var removed int64
 	err = r.host.Transaction(ctx, func(h Host) error {
+		tenantID, filterTenant, err := requireTenant(ctx, h, holder.TenantScoped, true)
+		if err != nil {
+			return err
+		}
 		if err := mustSee(ctx, h, in.From); err != nil {
 			return err
 		}
 		args := []any{fromKey, in.To.Table, toKey}
-		role := ""
+		extra := ""
 		if in.Role != nil {
 			args = append(args, *in.Role)
-			role = ` AND "role" = $4`
+			extra += fmt.Sprintf(` AND "role" = $%d`, len(args))
 		}
-		var err error
-		removed, err = h.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE %s = $1 AND "target_table" = $2 AND "target_key" = %s%s`, holder.Table, holder.Row, wordsOf(h).text("$3"), role), args...)
+		if filterTenant {
+			args = append(args, tenantID)
+			extra += fmt.Sprintf(` AND %s = $%d`, holder.tenantCol(), len(args))
+		}
+		removed, err = h.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE %s = $1 AND "target_table" = $2 AND "target_key" = %s%s`, holder.Table, holder.Row, wordsOf(h).text("$3"), extra), args...)
 		return err
 	})
 	return removed, err
@@ -273,10 +313,21 @@ func (r *References) Of(ctx context.Context, row RowRef) ([]Reference, error) {
 	if err != nil {
 		return nil, err
 	}
+	tenantID, filterTenant, err := requireTenant(ctx, r.host, holder.TenantScoped, true)
+	if err != nil {
+		return nil, err
+	}
 	if err := mustSee(ctx, r.host, row); err != nil {
 		return nil, err
 	}
-	rows, err := r.host.Query(ctx, fmt.Sprintf(`SELECT %s FROM %s WHERE %s = $1 ORDER BY "added_at", id`, referenceColumns(wordsOf(r.host)), holder.Table, holder.Row), fromKey)
+	querySQL := fmt.Sprintf(`SELECT %s FROM %s WHERE %s = $1`, referenceColumns(wordsOf(r.host)), holder.Table, holder.Row)
+	queryArgs := []any{fromKey}
+	if filterTenant {
+		querySQL += fmt.Sprintf(` AND %s = $2`, holder.tenantCol())
+		queryArgs = append(queryArgs, tenantID)
+	}
+	querySQL += ` ORDER BY "added_at", id`
+	rows, err := r.host.Query(ctx, querySQL, queryArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -347,7 +398,18 @@ func (r *References) ReferencedBy(ctx context.Context, row RowRef, opts Referenc
 		if len(holder.Tables) > 0 && !slices.Contains(holder.Tables, row.Table) {
 			continue
 		}
-		rows, err := r.host.Query(ctx, fmt.Sprintf(`SELECT %s AS holder, "role", "added_at" FROM %s WHERE "target_table" = $1 AND "target_key" = $2 ORDER BY "added_at" DESC LIMIT %d`, w.text(holder.Row), holder.Table, maxScan), row.Table, keyText)
+		tenantID, filterTenant, err := requireTenant(ctx, r.host, holder.TenantScoped, true)
+		if err != nil {
+			return Backlinks{}, err
+		}
+		q := fmt.Sprintf(`SELECT %s AS holder, "role", "added_at" FROM %s WHERE "target_table" = $1 AND "target_key" = $2`, w.text(holder.Row), holder.Table)
+		qArgs := []any{row.Table, keyText}
+		if filterTenant {
+			q += fmt.Sprintf(` AND %s = $3`, holder.tenantCol())
+			qArgs = append(qArgs, tenantID)
+		}
+		q += fmt.Sprintf(` ORDER BY "added_at" DESC LIMIT %d`, maxScan)
+		rows, err := r.host.Query(ctx, q, qArgs...)
 		if err != nil {
 			return Backlinks{}, err
 		}
@@ -362,6 +424,10 @@ func (r *References) ReferencedBy(ctx context.Context, row RowRef, opts Referenc
 	}
 	for _, table := range slices.Sorted(maps.Keys(r.def.Comments)) {
 		source := r.def.Comments[table]
+		tenantID, filterTenant, err := requireTenant(ctx, r.host, source.TenantScoped, true)
+		if err != nil {
+			return Backlinks{}, err
+		}
 		var probes []any
 		var conditions []string
 		if w.sqlite {
@@ -381,7 +447,12 @@ func (r *References) ReferencedBy(ctx context.Context, row RowRef, opts Referenc
 				conditions = append(conditions, fmt.Sprintf(`%s @> $%d::jsonb`, source.Blocks, i+1))
 			}
 		}
-		rows, err := r.host.Query(ctx, fmt.Sprintf(`SELECT %s AS holder, %s AS message FROM %s WHERE (%s) AND %s IN ('posted', 'interrupted') ORDER BY %s DESC LIMIT %d`, w.text(source.Row), w.bigint(source.ID), source.Table, strings.Join(conditions, " OR "), source.State, source.ID, maxScan), probes...)
+		tenantClause := ""
+		if filterTenant {
+			probes = append(probes, tenantID)
+			tenantClause = fmt.Sprintf(` AND %s = $%d`, source.tenantCol(), len(probes))
+		}
+		rows, err := r.host.Query(ctx, fmt.Sprintf(`SELECT %s AS holder, %s AS message FROM %s WHERE (%s) AND %s IN ('posted', 'interrupted')%s ORDER BY %s DESC LIMIT %d`, w.text(source.Row), w.bigint(source.ID), source.Table, strings.Join(conditions, " OR "), source.State, tenantClause, source.ID, maxScan), probes...)
 		if err != nil {
 			return Backlinks{}, err
 		}
@@ -426,7 +497,17 @@ func (r *References) ReferencedBy(ctx context.Context, row RowRef, opts Referenc
 	}
 	caller, held := r.host.Caller(ctx)
 	if held && target.Owner != "" && target.Restricted != "" && holders > shown {
-		own, err := r.host.Query(ctx, fmt.Sprintf(`SELECT %s AS owner, %s IS NOT NULL AS restricted FROM %s WHERE %s = $1`, w.text(target.Owner), target.Restricted, target.Table, target.Key), key)
+		tenantID, filterTenant, err := requireTenant(ctx, r.host, target.TenantScoped, true)
+		if err != nil {
+			return Backlinks{}, err
+		}
+		ownSQL := fmt.Sprintf(`SELECT %s AS owner, %s IS NOT NULL AS restricted FROM %s WHERE %s = $1`, w.text(target.Owner), target.Restricted, target.Table, target.Key)
+		ownArgs := []any{key}
+		if filterTenant {
+			ownSQL += fmt.Sprintf(` AND %s = $2`, target.tenantCol())
+			ownArgs = append(ownArgs, tenantID)
+		}
+		own, err := r.host.Query(ctx, ownSQL, ownArgs...)
 		if err != nil {
 			return Backlinks{}, err
 		}

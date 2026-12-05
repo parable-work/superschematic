@@ -127,6 +127,18 @@ impl<C: CoreClient> RowHost for PgHost<'_, '_, C> {
             .as_ref()
             .and_then(|a| a.subject.as_deref())
     }
+
+    fn tenant(&self) -> Option<&str> {
+        self.repositories
+            .session()
+            .tenant
+            .as_ref()
+            .map(crate::tenancy::TenantContext::tenant_id)
+    }
+
+    fn system_bypass(&self) -> bool {
+        self.repositories.session().system_bypass
+    }
 }
 
 // ---- references ----

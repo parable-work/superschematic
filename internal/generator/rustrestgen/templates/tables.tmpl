@@ -21,6 +21,9 @@ use crate::runtime::orm::{{ if eq (len .TableFilterShapes) 1 }}{{ index .TableFi
 {{- if .TablesListPages }}
 use crate::runtime::page::Page;
 {{- end }}
+{{- if .HasTenancy }}
+use crate::runtime::tenancy::TenantContext;
+{{- end }}
 use crate::runtime::{ApiError, Principal, ServiceCaller};
 
 {{- if eq .DatabaseDialect "sqlite" }}
@@ -99,6 +102,9 @@ pub(crate) async fn {{ .SnakeName }}(
     tables: &Tables,
     principal: Option<Principal>,
     service_caller: Option<ServiceCaller>,
+{{- if $.HasTenancy }}
+    tenant: Option<TenantContext>,
+{{- end }}
 {{- if .HasArgs }}
     args: {{ .ArgsName }},
 {{- end }}
@@ -127,6 +133,9 @@ pub(crate) async fn {{ .SnakeName }}(
         page: Some(args.page),
 {{- end }}
         service_caller,
+{{- if $.HasTenancy }}
+        tenant,
+{{- end }}
         ..TableRequest::default()
     };
 {{- range .Table.Path }}

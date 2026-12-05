@@ -501,13 +501,36 @@ impl<M: DeserializeOwned + Send + 'static> WorkerQueue for SqliteQueue<M> {
 }
 
 /// A claimed message as a handler that completes it itself takes it (D103):
-/// the message's id and the claim's token beside the message, so the
-/// handler can complete the message in the transaction that does its work.
+/// the message's id, claim token, optional `tenant_id` for `@tenantScoped`
+/// queues (#923), and the message, so the handler can complete the message in
+/// the transaction that does its work.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Claimed<M> {
     pub id: String,
     pub token: String,
+    pub tenant_id: Option<String>,
     pub message: M,
+}
+
+impl<M> Claimed<M> {
+    /// Restores a validated [`crate::tenancy::TenantContext`] from
+    /// [`Self::tenant_id`], when present (#923).
+    pub fn tenant_context(
+        &self,
+    ) -> Result<Option<crate::tenancy::TenantContext>, crate::tenancy::TenantError> {
+        self.tenant_id
+            .as_deref()
+            .map(crate::tenancy::TenantContext::restore_for_worker)
+            .transpose()
+    }
+}
+
+/// Restores a validated [`crate::tenancy::TenantContext`] for a background
+/// worker processing a claimed message carrying `tenant_id` (#923).
+pub fn restore_tenant_context(
+    tenant_id: &str,
+) -> Result<crate::tenancy::TenantContext, crate::tenancy::TenantError> {
+    crate::tenancy::TenantContext::restore_for_worker(tenant_id)
 }
 
 /// A queue whose handler completes each message itself, in the transaction
@@ -560,12 +583,14 @@ impl<Q: WorkerQueue> WorkerQueue for SelfCompleting<Q> {
                 message: Claimed {
                     id: claim.id.clone(),
                     token: claim.token.clone(),
+                    tenant_id: claim.tenant_id.clone(),
                     message: claim.message,
                 },
                 id: claim.id,
                 token: claim.token,
                 attempt: claim.attempt,
                 traceparent: claim.traceparent,
+                tenant_id: claim.tenant_id,
             })
             .collect())
     }
@@ -1104,6 +1129,7 @@ where
             token,
             attempt,
             traceparent,
+            tenant_id,
             message,
         } = claim;
         self.running().insert(
@@ -1122,9 +1148,27 @@ where
         let task = self.tracker.spawn(
             async move {
                 let span = message_span(worker.queue.name(), &id, attempt, traceparent.as_deref());
-                let outcome = tokio::select! {
-                    outcome = worker.handle(message).instrument(span.clone()) => outcome,
-                    never = worker.extend(&id, &token, attempt) => match never {},
+                let restored_tenant = match tenant_id.as_deref() {
+                    Some(tid) => match crate::tenancy::TenantContext::restore_for_worker(tid) {
+                        Ok(tc) => Ok(Some(tc)),
+                        Err(err) => Err(format!("invalid tenant_id on claimed message: {err}")),
+                    },
+                    None => Ok(None),
+                };
+                let outcome = match restored_tenant {
+                    Err(cause) => Err(cause),
+                    Ok(Some(tc)) => {
+                        tokio::select! {
+                            outcome = crate::tenancy::scope_tenant(tc, worker.handle(message)).instrument(span.clone()) => outcome,
+                            never = worker.extend(&id, &token, attempt) => match never {},
+                        }
+                    }
+                    Ok(None) => {
+                        tokio::select! {
+                            outcome = worker.handle(message).instrument(span.clone()) => outcome,
+                            never = worker.extend(&id, &token, attempt) => match never {},
+                        }
+                    }
                 };
                 if let Err(cause) = &outcome {
                     message_failed(&span, cause);

@@ -26,6 +26,9 @@ use crate::database_types::orm::{Equals, FindOptions};
 use crate::runtime::graph_routes::{self, GraphSet};
 use crate::runtime::orm::sqlite::rusqlite::types::{Value as RusqliteValue, ValueRef};
 use crate::runtime::orm::sqlite::{rusqlite, Database, HeldWrite};
+{{- if .HasTenancy }}
+use crate::runtime::tenancy::TenantContext;
+{{- end }}
 use crate::runtime::{ApiError, Principal};
 use crate::types;
 
@@ -241,6 +244,9 @@ use crate::database_types::orm::{Equals, FindOptions};
 use crate::runtime::graph_routes::{self, GraphSet};
 use crate::runtime::postgres::tokio_postgres::types::{ToSql, Type};
 use crate::runtime::postgres::{deadpool_postgres, Pool};
+{{- if .HasTenancy }}
+use crate::runtime::tenancy::TenantContext;
+{{- end }}
 use crate::runtime::{ApiError, Principal};
 use crate::types;
 
@@ -294,6 +300,17 @@ impl engine::postgres::Client for GraphPool {
     async fn begin(&self) -> Result<Box<dyn engine::postgres::Conn + '_>, ClientError> {
         let client = self.0.get().await.map_err(ClientError::new)?;
         client.batch_execute("BEGIN").await.map_err(client_error)?;
+{{- if .HasTenancy }}
+        if let Some(tenant) = crate::runtime::tenancy::current_tenant() {
+            client
+                .execute(
+                    "SELECT set_config('app.tenant_id', $1, true)",
+                    &[&tenant.tenant_id()],
+                )
+                .await
+                .map_err(client_error)?;
+        }
+{{- end }}
         Ok(Box::new(GraphConn { client: Some(client) }))
     }
 }
@@ -513,8 +530,11 @@ fn {{ .Fn }}() -> Result<&'static GraphSet, ApiError> {
 {{- if eq $.DatabaseDialect "sqlite" }}
 
 /// The {{ .Root }} row the path names: 404 for a key that holds no live row.
-async fn {{ .Fn }}_root(graphs: &Graphs, key: &types::IdentityUUID) -> Result<(), ApiError> {
+async fn {{ .Fn }}_root(graphs: &Graphs, {{ if $.HasTenancy }}tenant: Option<&TenantContext>, {{ end }}key: &types::IdentityUUID) -> Result<(), ApiError> {
     let key = *key;
+{{- if $.HasTenancy }}
+    let tenant = tenant.cloned();
+{{- end }}
     let found = graphs
         .db
         .read_async(move |connection| -> Result<bool, crate::runtime::orm::Error> {
@@ -522,10 +542,21 @@ async fn {{ .Fn }}_root(graphs: &Graphs, key: &types::IdentityUUID) -> Result<()
                 {{ .RootKeyField }}: Some(Equals::eq(key)),
                 ..Default::default()
             };
+{{- if $.HasTenancy }}
+            let mut repos = Repositories::new(connection)?;
+            if let Some(tenant) = tenant {
+                repos = repos.with_tenant(tenant);
+            }
+            Ok(repos
+                .{{ .RootRepository }}()?
+                .find_one(Some(&filter), &FindOptions::default())?
+                .is_some())
+{{- else }}
             Ok(Repositories::new(connection)?
                 .{{ .RootRepository }}()?
                 .find_one(Some(&filter), &FindOptions::default())?
                 .is_some())
+{{- end }}
         })
         .await?;
     if found {
@@ -544,6 +575,9 @@ async fn {{ .Fn }}_root(graphs: &Graphs, key: &types::IdentityUUID) -> Result<()
 async fn {{ .Fn }}_ref(
     graphs: &Graphs,
     principal: Option<&Principal>,
+{{- if $.HasTenancy }}
+    _tenant: Option<&TenantContext>,
+{{- end }}
     root: &types::IdentityUUID,
     id: &types::IdentityUUID,
     owned: bool,
@@ -618,7 +652,7 @@ async fn {{ .Fn }}_ref(
 }
 
 /// The primary line of `root`, `None` for a root that has none.
-async fn {{ .Fn }}_primary(graphs: &Graphs, root: &types::IdentityUUID) -> Result<Option<GraphRefRow>, ApiError> {
+async fn {{ .Fn }}_primary(graphs: &Graphs, {{ if $.HasTenancy }}_tenant: Option<&TenantContext>, {{ end }}root: &types::IdentityUUID) -> Result<Option<GraphRefRow>, ApiError> {
     let root_key = canonical_id(root)?;
     let row: Option<(String, Option<String>)> = graphs
         .db
@@ -651,7 +685,7 @@ async fn {{ .Fn }}_primary(graphs: &Graphs, root: &types::IdentityUUID) -> Resul
 
 /// The commit `id` of `root`: 404 for one that does not exist and one of
 /// another root.
-async fn {{ .Fn }}_commit(graphs: &Graphs, root: &types::IdentityUUID, id: &types::IdentityUUID) -> Result<(), ApiError> {
+async fn {{ .Fn }}_commit(graphs: &Graphs, {{ if $.HasTenancy }}_tenant: Option<&TenantContext>, {{ end }}root: &types::IdentityUUID, id: &types::IdentityUUID) -> Result<(), ApiError> {
     let root_key = canonical_id(root)?;
     let commit_key = canonical_id(id)?;
     let found = graphs
@@ -678,14 +712,23 @@ async fn {{ .Fn }}_commit(graphs: &Graphs, root: &types::IdentityUUID, id: &type
 {{- else }}
 
 /// The {{ .Root }} row the path names: 404 for a key that holds no live row.
-async fn {{ .Fn }}_root(graphs: &Graphs, key: &types::IdentityUUID) -> Result<(), ApiError> {
+async fn {{ .Fn }}_root(graphs: &Graphs, {{ if $.HasTenancy }}tenant: Option<&TenantContext>, {{ end }}key: &types::IdentityUUID) -> Result<(), ApiError> {
     let client = graphs.client().await?;
     let filter = database_types::orm::{{ .Root }}Filter {
         {{ .RootKeyField }}: Some(Equals::eq(*key)),
         ..Default::default()
     };
+{{- if $.HasTenancy }}
+    let mut repos = Repositories::new(&client)?;
+    if let Some(tenant) = tenant.cloned() {
+        repos = repos.with_tenant(tenant);
+    }
+    repos
+        .{{ .RootRepository }}()?
+{{- else }}
     Repositories::new(&client)?
         .{{ .RootRepository }}()?
+{{- end }}
         .find_one(Some(&filter), &FindOptions::default())
         .await?
         .map(|_| ())
@@ -701,6 +744,9 @@ async fn {{ .Fn }}_root(graphs: &Graphs, key: &types::IdentityUUID) -> Result<()
 async fn {{ .Fn }}_ref(
     graphs: &Graphs,
     principal: Option<&Principal>,
+{{- if $.HasTenancy }}
+    tenant: Option<&TenantContext>,
+{{- end }}
     root: &types::IdentityUUID,
     id: &types::IdentityUUID,
     owned: bool,
@@ -729,15 +775,24 @@ async fn {{ .Fn }}_ref(
     let _ = (principal, owned);
 {{- end }}
     let client = graphs.client().await?;
+{{- if $.HasTenancy }}
+    let mut repos = Repositories::new(&client)?;
+    if let Some(tenant) = tenant.cloned() {
+        repos = repos.with_tenant(tenant);
+    }
+    repos
+        .{{ .RefRepository }}()?
+{{- else }}
     Repositories::new(&client)?
         .{{ .RefRepository }}()?
+{{- end }}
         .find_one(Some(&filter), &FindOptions::default())
         .await?
         .ok_or_else(|| graph_routes::not_found("ref not found"))
 }
 
 /// The primary line of `root`, `None` for a root that has none.
-async fn {{ .Fn }}_primary(graphs: &Graphs, root: &types::IdentityUUID) -> Result<Option<database_types::orm::{{ .Graph }}RefRow>, ApiError> {
+async fn {{ .Fn }}_primary(graphs: &Graphs, {{ if $.HasTenancy }}tenant: Option<&TenantContext>, {{ end }}root: &types::IdentityUUID) -> Result<Option<database_types::orm::{{ .Graph }}RefRow>, ApiError> {
     let filter = database_types::orm::{{ .Graph }}RefFilter {
         root_id: Some(Equals::eq(*root)),
         parent_ref_id: Some(Equals {
@@ -747,23 +802,43 @@ async fn {{ .Fn }}_primary(graphs: &Graphs, root: &types::IdentityUUID) -> Resul
         ..Default::default()
     };
     let client = graphs.client().await?;
+{{- if $.HasTenancy }}
+    let mut repos = Repositories::new(&client)?;
+    if let Some(tenant) = tenant.cloned() {
+        repos = repos.with_tenant(tenant);
+    }
+    Ok(repos
+        .{{ .RefRepository }}()?
+        .find_one(Some(&filter), &FindOptions::default())
+        .await?)
+{{- else }}
     Ok(Repositories::new(&client)?
         .{{ .RefRepository }}()?
         .find_one(Some(&filter), &FindOptions::default())
         .await?)
+{{- end }}
 }
 
 /// The commit `id` of `root`: 404 for one that does not exist and one of
 /// another root.
-async fn {{ .Fn }}_commit(graphs: &Graphs, root: &types::IdentityUUID, id: &types::IdentityUUID) -> Result<(), ApiError> {
+async fn {{ .Fn }}_commit(graphs: &Graphs, {{ if $.HasTenancy }}tenant: Option<&TenantContext>, {{ end }}root: &types::IdentityUUID, id: &types::IdentityUUID) -> Result<(), ApiError> {
     let filter = database_types::orm::{{ .Graph }}CommitFilter {
         id: Some(Equals::eq(*id)),
         root_id: Some(Equals::eq(*root)),
         ..Default::default()
     };
     let client = graphs.client().await?;
+{{- if $.HasTenancy }}
+    let mut repos = Repositories::new(&client)?;
+    if let Some(tenant) = tenant.cloned() {
+        repos = repos.with_tenant(tenant);
+    }
+    repos
+        .{{ .CommitRepository }}()?
+{{- else }}
     Repositories::new(&client)?
         .{{ .CommitRepository }}()?
+{{- end }}
         .find_one(Some(&filter), &FindOptions::default())
         .await?
         .map(|_| ())
@@ -841,12 +916,15 @@ fn {{ .Fn }}_resolutions(resolutions: &[graph_routes::Resolution]) -> Result<Vec
 pub(crate) async fn {{ .SnakeName }}(
     graphs: &Graphs,
     principal: Option<Principal>,
+{{- if $.HasTenancy }}
+    tenant: Option<TenantContext>,
+{{- end }}
     args: {{ .ArgsName }},
 ) -> Result<{{ .OutputRustType }}, ApiError> {
     let set = {{ $set.Fn }}()?;
     let _ = set;
     let root = &args.{{ $g.RootField }};
-    {{ $set.Fn }}_root(graphs, root).await?;
+    {{ $set.Fn }}_root(graphs, {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root).await?;
 {{- if .Input }}
     let body: graph_routes::{{ graphInput $op }} = graph_routes::body(&args.input)?;
 {{- end }}
@@ -855,11 +933,11 @@ pub(crate) async fn {{ .SnakeName }}(
     let from = match &body.from {
         Some(from) => {
             let from: types::IdentityUUID = parse("a ref", from)?;
-            {{ $set.Fn }}_ref(graphs, principal.as_ref(), root, &from, false).await?;
+            {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &from, false).await?;
             from
         }
         None => {
-            let primary = match {{ $set.Fn }}_primary(graphs, root).await? {
+            let primary = match {{ $set.Fn }}_primary(graphs, {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root).await? {
                 Some(primary) => primary,
                 None => {
                     // A root with no primary line gets one first, named
@@ -870,7 +948,7 @@ pub(crate) async fn {{ .SnakeName }}(
                             return Err(refused(err));
                         }
                     }
-                    {{ $set.Fn }}_primary(graphs, root)
+                    {{ $set.Fn }}_primary(graphs, {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root)
                         .await?
                         .ok_or_else(|| ApiError::internal("the {{ $g.Graph }} graph made no primary line"))?
                 }
@@ -881,7 +959,7 @@ pub(crate) async fn {{ .SnakeName }}(
     let made = graphs.{{ $set.Field }}.branch(&actor, &from, &body.name).await.map_err(refused)?;
     graph_routes::recode(ref_view(&made))
 {{- else if eq $op "save" }}
-    let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), root, &args.{{ $g.RefField }}, true).await?;
+    let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &args.{{ $g.RefField }}, true).await?;
     let actor = actor(principal.as_ref())?;
     let edits: Vec<(String, database_types::{{ $g.Graph }}KindEdits<Value>)> = graph_routes::facade_edits(set, &body.edits)
         .into_iter()
@@ -899,7 +977,7 @@ pub(crate) async fn {{ .SnakeName }}(
     let saved = graphs.{{ $set.Field }}.save_values(&actor, &row.id, body.version, &edits).await.map_err(refused)?;
     graph_routes::recode({{ $set.Fn }}_saved(set, &saved))
 {{- else if eq $op "arrange" }}
-    let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), root, &args.{{ $g.RefField }}, true).await?;
+    let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &args.{{ $g.RefField }}, true).await?;
     if set.kind(&body.kind).is_none() {
         return Err(graph_routes::unknown_kind(&set.graph, &body.kind));
     }
@@ -910,7 +988,7 @@ pub(crate) async fn {{ .SnakeName }}(
     let arranged = graphs.{{ $set.Field }}.arrange(&actor, &row.id, body.version, &kind, parent.as_ref(), &keys).await.map_err(refused)?;
     graph_routes::recode({{ $set.Fn }}_saved(set, &arranged))
 {{- else if eq $op "commit" }}
-    let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), root, &args.{{ $g.RefField }}, true).await?;
+    let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &args.{{ $g.RefField }}, true).await?;
     let actor = actor(principal.as_ref())?;
     let options = engine::CommitOptions {
         message: body.message.unwrap_or_default(),
@@ -919,23 +997,23 @@ pub(crate) async fn {{ .SnakeName }}(
     let committed = graphs.{{ $set.Field }}.commit(&actor, &row.id, body.version, &options).await.map_err(refused)?;
     graph_routes::recode(commit_result(&committed))
 {{- else if eq $op "seal" }}
-    let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), root, &args.{{ $g.RefField }}, true).await?;
+    let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &args.{{ $g.RefField }}, true).await?;
     let actor = actor(principal.as_ref())?;
     let sealed = graphs.{{ $set.Field }}.seal(&actor, &row.id, body.version).await.map_err(refused)?;
     graph_routes::recode(commit_result(&sealed))
 {{- else if eq $op "merge" }}
     // The merge writes its target, so a target that is a change set is
     // held to the row rule as a save to it is; the source it reads.
-    let source = {{ $set.Fn }}_ref(graphs, principal.as_ref(), root, &args.{{ $g.RefField }}, false).await?;
+    let source = {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &args.{{ $g.RefField }}, false).await?;
     let actor = actor(principal.as_ref())?;
     let into: types::IdentityUUID = match (&body.into, &source.parent_ref_id) {
         (Some(into), _) => parse("a ref", into)?,
         (None, Some(parent)) => *parent,
         (None, None) => return Err(graph_routes::no_parent()),
     };
-    let target = {{ $set.Fn }}_ref(graphs, principal.as_ref(), root, &into, false).await?;
+    let target = {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &into, false).await?;
     if target.parent_ref_id.is_some() {
-        {{ $set.Fn }}_ref(graphs, principal.as_ref(), root, &into, true).await?;
+        {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &into, true).await?;
     }
     let options = engine::CommitOptions {
         message: body.message.unwrap_or_default(),
@@ -945,20 +1023,20 @@ pub(crate) async fn {{ .SnakeName }}(
     let merged = graphs.{{ $set.Field }}.merge(&actor, &source.id, &into, body.version, &resolutions, &options).await.map_err(refused)?;
     graph_routes::recode({{ $set.Fn }}_merged(&merged))
 {{- else if eq $op "rebase" }}
-    let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), root, &args.{{ $g.RefField }}, true).await?;
+    let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &args.{{ $g.RefField }}, true).await?;
     let actor = actor(principal.as_ref())?;
     let resolutions = {{ $set.Fn }}_resolutions(&body.resolutions)?;
     let rebased = graphs.{{ $set.Field }}.rebase(&actor, &row.id, body.version, &resolutions).await.map_err(refused)?;
     graph_routes::recode({{ $set.Fn }}_merged(&rebased))
 {{- else if eq $op "revert" }}
-    let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), root, &args.{{ $g.RefField }}, true).await?;
+    let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &args.{{ $g.RefField }}, true).await?;
     let to_commit: types::IdentityUUID = parse("a commit", &body.to_commit)?;
-    {{ $set.Fn }}_commit(graphs, root, &to_commit).await?;
+    {{ $set.Fn }}_commit(graphs, {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &to_commit).await?;
     let actor = actor(principal.as_ref())?;
     let reverted = graphs.{{ $set.Field }}.revert(&actor, &row.id, body.version, &to_commit).await.map_err(refused)?;
     graph_routes::recode(commit_result(&reverted))
 {{- else if eq $op "discard" }}
-    let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), root, &args.{{ $g.RefField }}, true).await?;
+    let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &args.{{ $g.RefField }}, true).await?;
     // A primary line is never discarded: the next branch would make it
     // again, empty.
     if row.parent_ref_id.is_none() {
@@ -968,16 +1046,16 @@ pub(crate) async fn {{ .SnakeName }}(
     graphs.{{ $set.Field }}.discard(&actor, &row.id, body.version).await.map_err(refused)?;
     Ok(true)
 {{- else if eq $op "history" }}
-    let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), root, &args.{{ $g.RefField }}, false).await?;
+    let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &args.{{ $g.RefField }}, false).await?;
     let commits = graphs.{{ $set.Field }}.history(&row.id).await.map_err(refused)?;
     graph_routes::recode(Value::Array(commits.iter().map(commit_view).collect()))
 {{- else if eq $op "compose" }}
-    let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), root, &args.{{ $g.RefField }}, false).await?;
+    let row = {{ $set.Fn }}_ref(graphs, principal.as_ref(), {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &args.{{ $g.RefField }}, false).await?;
     let tree = graphs.{{ $set.Field }}.compose(&row.id).await.map_err(refused)?;
     graph_routes::recode({{ $set.Fn }}_tree(set, &tree))
 {{- else if eq $op "release" }}
     let commit: types::IdentityUUID = parse("a commit", &body.commit)?;
-    {{ $set.Fn }}_commit(graphs, root, &commit).await?;
+    {{ $set.Fn }}_commit(graphs, {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &commit).await?;
     let actor = actor(principal.as_ref())?;
     let release = graphs.{{ $set.Field }}.release(&actor, root, &commit, body.version).await.map_err(refused)?;
     graph_routes::recode(release_view(&release))
@@ -987,13 +1065,13 @@ pub(crate) async fn {{ .SnakeName }}(
     graph_routes::recode(json!({ "release": release_view(&released.release), "tree": {{ $set.Fn }}_tree(set, &released.tree) }))
 {{- else if eq $op "materialize" }}
     let _ = &principal;
-    {{ $set.Fn }}_commit(graphs, root, &args.{{ $g.CommitField }}).await?;
+    {{ $set.Fn }}_commit(graphs, {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &args.{{ $g.CommitField }}).await?;
     let tree = graphs.{{ $set.Field }}.materialize(&args.{{ $g.CommitField }}).await.map_err(refused)?;
     graph_routes::recode({{ $set.Fn }}_tree(set, &tree))
 {{- else if eq $op "diff" }}
     let _ = &principal;
-    {{ $set.Fn }}_commit(graphs, root, &args.{{ $g.FromField }}).await?;
-    {{ $set.Fn }}_commit(graphs, root, &args.{{ $g.ToField }}).await?;
+    {{ $set.Fn }}_commit(graphs, {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &args.{{ $g.FromField }}).await?;
+    {{ $set.Fn }}_commit(graphs, {{ if $.HasTenancy }}tenant.as_ref(), {{ end }}root, &args.{{ $g.ToField }}).await?;
     let changes = graphs.{{ $set.Field }}.diff(&args.{{ $g.FromField }}, &args.{{ $g.ToField }}).await.map_err(refused)?;
     let changes: Vec<Value> = changes
         .iter()

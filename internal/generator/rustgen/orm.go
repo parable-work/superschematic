@@ -100,6 +100,10 @@ type ORMInfo struct {
 	// HasVariants is true when any table or projection row holds a variant
 	// field (D149), whose TryFrom calls variant_by to read the discriminator.
 	HasVariants bool
+
+	// HasTenancy is true when the schema enables multi-tenancy or declares any
+	// @tenantScoped table, projection, query mark, or queue (#923).
+	HasTenancy bool
 }
 
 // HasOptionalNullableOperationMembers reports whether any behavior operation
@@ -209,6 +213,10 @@ type ORMTable struct {
 	RowVariants []RustVariant
 	RowWireName string
 	RowWire     []ORMMember
+
+	// TenantScoped reports whether the table or projection is row-level
+	// tenant-scoped (#923).
+	TenantScoped bool
 }
 
 // IsRowVariant reports whether field is one of the row's variant fields.
@@ -289,22 +297,25 @@ type ormActor struct {
 }
 
 type ormTable struct {
-	Name         string                  `json:"name"`
-	Table        string                  `json:"table"`
-	Key          string                  `json:"key"`
-	Columns      []ormColumn             `json:"columns"`
-	Statements   orderedStrings          `json:"statements"`
-	SoftDelete   bool                    `json:"softDelete,omitempty"`
-	HistoryActor bool                    `json:"historyActor,omitempty"`
-	Fences       []ormFence              `json:"fences,omitempty"`
-	Search       string                  `json:"search,omitempty"`
-	SearchProbe  string                  `json:"searchProbe,omitempty"`
-	UniqueKeys   map[string]ormUniqueKey `json:"uniqueKeys,omitempty"`
-	ReferencedBy []ormReference          `json:"referencedBy,omitempty"`
-	Relations    []ormRelation           `json:"relations,omitempty"`
-	Unsupported  string                  `json:"unsupported,omitempty"`
-	Behaviors    *ormBehaviors           `json:"behaviors,omitempty"`
-	Merge        *ormMerge               `json:"merge,omitempty"`
+	Name          string                  `json:"name"`
+	Table         string                  `json:"table"`
+	Key           string                  `json:"key"`
+	Columns       []ormColumn             `json:"columns"`
+	Statements    orderedStrings          `json:"statements"`
+	SoftDelete    bool                    `json:"softDelete,omitempty"`
+	HistoryActor  bool                    `json:"historyActor,omitempty"`
+	TenantScoped  bool                    `json:"tenantScoped,omitempty"`
+	TenantColumn  string                  `json:"tenantColumn,omitempty"`
+	StateMachines []string                `json:"stateMachines,omitempty"`
+	Fences        []ormFence              `json:"fences,omitempty"`
+	Search        string                  `json:"search,omitempty"`
+	SearchProbe   string                  `json:"searchProbe,omitempty"`
+	UniqueKeys    map[string]ormUniqueKey `json:"uniqueKeys,omitempty"`
+	ReferencedBy  []ormReference          `json:"referencedBy,omitempty"`
+	Relations     []ormRelation           `json:"relations,omitempty"`
+	Unsupported   string                  `json:"unsupported,omitempty"`
+	Behaviors     *ormBehaviors           `json:"behaviors,omitempty"`
+	Merge         *ormMerge               `json:"merge,omitempty"`
 	// Many are the table's one-to-many relations, which a filter reaches
 	// through, as a row rule's path and a grant's do (D156).
 	Many []ormMany `json:"many,omitempty"`
@@ -577,12 +588,24 @@ var ormStatements = []string{
 // one has none of, and its definition leaves out.
 var ormEncryptedStatements = []string{"stale", "reseal"}
 
+// ormTenantStatements are the statements of a @tenantScoped table the Rust
+// runtime runs (#923), left out of non-tenant tables so their definitions stay
+// byte-identical.
+var ormTenantStatements = []string{
+	"tenantColumn", "tenantCondition", "tenantAnd", "tenantSetLocal", "tenantBypassLocal",
+}
+
 // tableStatements are a table's statements the Rust runtime runs, by the
 // names its orm::Statements declares: ormStatements, then each of
-// ormEncryptedStatements the table has.
+// ormEncryptedStatements and ormTenantStatements the table has.
 func tableStatements(all []sqlutil.NamedStatement) orderedStrings {
 	out := named(all, ormStatements)
 	for _, st := range named(all, ormEncryptedStatements) {
+		if st.SQL != "" {
+			out = append(out, st)
+		}
+	}
+	for _, st := range named(all, ormTenantStatements) {
 		if st.SQL != "" {
 			out = append(out, st)
 		}
@@ -669,7 +692,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 			keyTypes[t.Type] = baseType(fieldInfoOf(types[t.Type], key.Field))
 		}
 	}
-	info := &ORMInfo{}
+	info := &ORMInfo{HasTenancy: schema.HasTenancy()}
 	database := opts.SchemaName
 	if database == "" {
 		database = schema.Name
@@ -686,14 +709,26 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 			continue
 		}
 		typed := ORMTable{
-			Type:    t.Type,
-			Fn:      codegen.ToSnakeCase(t.Type),
-			KeyType: keyTypes[t.Type],
+			Type:         t.Type,
+			Fn:           codegen.ToSnakeCase(t.Type),
+			KeyType:      keyTypes[t.Type],
+			TenantScoped: t.TenantScoped,
 		}
+		if t.TenantScoped {
+			info.HasTenancy = true
+		}
+		var tableStateMachines []string
 		if td := schema.Types[t.Type]; td != nil {
 			typed.Doc = codegen.DocText(td.Description, td.Comment)
 			typed.ReadOnly, typed.ReleasedOf = td.ReleasedOf != "", td.ReleasedOf
 			typed.LiveRoot = t.LiveRoot != ""
+			if opts.ConformanceTrace && len(td.StateMachines) > 0 {
+				for _, sm := range td.StateMachines {
+					if sm != nil && sm.Field != "" {
+						tableStateMachines = append(tableStateMachines, sm.Field)
+					}
+				}
+			}
 		}
 		table := ormTable{
 			Name:  t.Type,
@@ -703,9 +738,12 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 			// soft-deletable table's: the runtime holds each read to the
 			// statements' live condition, which leaves out the rows of a
 			// soft-deleted root, and the repository writes nothing.
-			SoftDelete: t.SoftDelete || t.LiveRoot != "",
-			UniqueKeys: map[string]ormUniqueKey{},
-			Access:     t.Access,
+			SoftDelete:    t.SoftDelete || t.LiveRoot != "",
+			TenantScoped:  t.TenantScoped,
+			TenantColumn:  t.TenantColumn,
+			StateMachines: tableStateMachines,
+			UniqueKeys:    map[string]ormUniqueKey{},
+			Access:        t.Access,
 		}
 		if a := t.Audience; a != nil {
 			table.Audience = &ormAudience{Effective: a.Effective, Agents: a.Agents, Probe: a.Probe, Resolve: a.Resolve}
@@ -1037,14 +1075,18 @@ func rustORMViews(
 		if owner, ok := takenFns[fn]; ok {
 			return fmt.Errorf("rustgen: the repository of projection %s would open by %s, which %s's repository takes; rename the projection", v.Type, fn, owner)
 		}
-		if slices.Contains(repositoriesMethods, fn) {
+		if slices.Contains(repositoriesMethods, fn) || (info.HasTenancy && slices.Contains(repositoriesTenantMethods, fn)) {
 			return fmt.Errorf("rustgen: the repository of projection %s would open by %s, which the repositories hold themselves; rename the projection", v.Type, fn)
 		}
 		typed := ORMTable{
-			Type:       v.Type,
-			Fn:         fn,
-			ReadOnly:   true,
-			Projection: true,
+			Type:         v.Type,
+			Fn:           fn,
+			ReadOnly:     true,
+			Projection:   true,
+			TenantScoped: v.TenantScoped,
+		}
+		if v.TenantScoped {
+			info.HasTenancy = true
 		}
 		var pool string
 		if td := schema.Types[v.Type]; td != nil {
@@ -1055,9 +1097,11 @@ func rustORMViews(
 			}
 		}
 		table := ormTable{
-			Name:  v.Type,
-			Table: v.Quoted,
-			Key:   v.KeyField,
+			Name:         v.Type,
+			Table:        v.Quoted,
+			Key:          v.KeyField,
+			TenantScoped: v.TenantScoped,
+			TenantColumn: v.TenantColumn,
 		}
 		if a := v.Audience; a != nil {
 			table.Audience = &ormAudience{Effective: a.Effective, Agents: a.Agents, Probe: a.Probe, Resolve: a.Resolve}
@@ -1531,6 +1575,10 @@ func (o *ModuleOutput) ORMOperationExample() string {
 // holds whatever its tables, which a use's method may not take.
 var repositoriesMethods = []string{"new", "acting", "as_system", "with_keys", "with_rules", "with_caller", "with_trace", "untyped"}
 
+// repositoriesTenantMethods are the additional methods emitted on Repositories
+// when multi-tenancy is enabled (#923).
+var repositoriesTenantMethods = []string{"with_tenant", "in_tenant", "enqueue", "enqueue_in_tenant"}
+
 // checkOperationNames refuses a name the operations of a table's behaviors
 // would give in orm.rs that another of the crate's already names: a type
 // (a use's struct, an operation's parameters, result or what they hold, or
@@ -1575,6 +1623,11 @@ func checkOperationNames(output *ModuleOutput) error {
 	methods := map[string]string{}
 	for _, name := range repositoriesMethods {
 		methods[name] = "the repositories"
+	}
+	if output.ORM.HasTenancy {
+		for _, name := range repositoriesTenantMethods {
+			methods[name] = "the repositories"
+		}
 	}
 	for _, table := range output.ORM.Tables {
 		suffixes := []string{"Row", "Create", "Update", "Filter", "Repository"}

@@ -44,11 +44,22 @@ struct State {
     next_seq: i64,
 }
 
-/// The development layout in memory.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// The development layout in memory, with strict isolation per namespace.
+#[derive(Clone, Debug, PartialEq)]
 pub struct MemoryStore {
-    state: State,
-    saved: Option<State>,
+    active: String,
+    namespaces: BTreeMap<String, State>,
+    saved: Option<(String, Option<State>)>,
+}
+
+impl Default for MemoryStore {
+    fn default() -> Self {
+        MemoryStore {
+            active: crate::access::DEFAULT_NAMESPACE.to_owned(),
+            namespaces: BTreeMap::new(),
+            saved: None,
+        }
+    }
 }
 
 /// Why a unit stopped: a fence that did not hold, or a refusal.
@@ -62,19 +73,54 @@ impl MemoryStore {
         Self::default()
     }
 
-    /// The events queued, in the order written.
+    fn state(&self) -> Option<&State> {
+        self.namespaces.get(&self.active)
+    }
+
+    fn state_mut(&mut self) -> &mut State {
+        self.namespaces.entry(self.active.clone()).or_default()
+    }
+
+    /// Selects the active namespace for subsequent operations and inspection
+    /// helpers, falling back to `default` when empty.
+    pub fn in_namespace(&mut self, namespace: &str) -> &mut Self {
+        self.set_namespace(namespace);
+        self
+    }
+
+    /// The events queued in the active namespace, in the order written.
     pub fn events(&self) -> &[QueuedEvent] {
-        &self.state.events
+        self.state().map_or(&[], |state| state.events.as_slice())
     }
 
-    /// Forgets the events queued, as a worker that handed them on.
+    /// The events queued in `namespace`, in the order written.
+    pub fn events_in(&self, namespace: &str) -> &[QueuedEvent] {
+        let ns = if namespace.is_empty() {
+            crate::access::DEFAULT_NAMESPACE
+        } else {
+            namespace
+        };
+        self.namespaces
+            .get(ns)
+            .map_or(&[], |state| state.events.as_slice())
+    }
+
+    /// Forgets the events queued in the active namespace, as a worker that
+    /// handed them on.
     pub fn take_events(&mut self) -> Vec<QueuedEvent> {
-        std::mem::take(&mut self.state.events)
+        self.namespaces
+            .get_mut(&self.active)
+            .map(|state| std::mem::take(&mut state.events))
+            .unwrap_or_default()
     }
 
-    /// A row's sub-table rows of one use's table, in key order.
+    /// A row's sub-table rows of one use's table in the active namespace, in
+    /// key order.
     pub fn sub_rows(&self, type_name: &str, id: &str, use_id: &str, table: &str) -> Vec<SubRow> {
-        self.state
+        let Some(state) = self.state() else {
+            return Vec::new();
+        };
+        state
             .sub_rows
             .iter()
             .filter(|((_, t, i, u, tbl, _), _)| {
@@ -84,7 +130,8 @@ impl MemoryStore {
             .collect()
     }
 
-    /// The row of a key of a use's shared table, with its version.
+    /// The row of a key of a use's shared table in the active namespace, with
+    /// its version.
     pub fn shared_row(
         &self,
         type_name: &str,
@@ -92,7 +139,7 @@ impl MemoryStore {
         table: &str,
         key: &str,
     ) -> Option<&SharedRow> {
-        self.state.shared.get(&(
+        self.state()?.shared.get(&(
             type_name.to_owned(),
             use_id.to_owned(),
             table.to_owned(),
@@ -100,10 +147,13 @@ impl MemoryStore {
         ))
     }
 
-    /// A row's armed deadlines: each its use, name, time and payload, by use
-    /// and name.
+    /// A row's armed deadlines in the active namespace: each its use, name,
+    /// time and payload, by use and name.
     pub fn armed(&self, type_name: &str, id: &str) -> Vec<(String, String, i64, Value)> {
-        self.state
+        let Some(state) = self.state() else {
+            return Vec::new();
+        };
+        state
             .deadlines
             .iter()
             .filter(|((t, i, _, _), _)| t == type_name && i == id)
@@ -113,9 +163,26 @@ impl MemoryStore {
             .collect()
     }
 
-    /// A stored row, past any transaction.
+    /// A stored row in the active namespace, past any transaction.
     pub fn row(&self, type_name: &str, id: &str) -> Option<&StoredRow> {
-        self.state.rows.get(type_name).and_then(|rows| rows.get(id))
+        self.state()?
+            .rows
+            .get(type_name)
+            .and_then(|rows| rows.get(id))
+    }
+
+    /// A stored row in `namespace`, past any transaction.
+    pub fn row_in(&self, namespace: &str, type_name: &str, id: &str) -> Option<&StoredRow> {
+        let ns = if namespace.is_empty() {
+            crate::access::DEFAULT_NAMESPACE
+        } else {
+            namespace
+        };
+        self.namespaces
+            .get(ns)?
+            .rows
+            .get(type_name)
+            .and_then(|rows| rows.get(id))
     }
 }
 
@@ -445,9 +512,30 @@ fn apply_one(state: &mut State, write: &StoreWrite) -> Result<(), Stop> {
 }
 
 impl Store for MemoryStore {
+    fn namespace(&self) -> &str {
+        &self.active
+    }
+
+    fn set_namespace(&mut self, namespace: &str) {
+        self.active = if namespace.is_empty() {
+            crate::access::DEFAULT_NAMESPACE.to_owned()
+        } else {
+            namespace.to_owned()
+        };
+    }
+
+    fn namespaces(&mut self) -> Result<Vec<String>, Refusal> {
+        if self.namespaces.is_empty() {
+            return Ok(vec![self.active.clone()]);
+        }
+        Ok(self.namespaces.keys().cloned().collect())
+    }
+
     fn due(&mut self, now: i64) -> Result<Vec<DueDeadline>, Refusal> {
-        let mut due: Vec<(i64, DueDeadline)> = self
-            .state
+        let Some(state) = self.state() else {
+            return Ok(Vec::new());
+        };
+        let mut due: Vec<(i64, DueDeadline)> = state
             .deadlines
             .iter()
             .filter(|(_, (_, due, _))| *due <= now)
@@ -470,8 +558,10 @@ impl Store for MemoryStore {
     }
 
     fn queued(&mut self) -> Result<Vec<QueuedChange>, Refusal> {
-        Ok(self
-            .state
+        let Some(state) = self.state() else {
+            return Ok(Vec::new());
+        };
+        Ok(state
             .changes
             .iter()
             .map(|(seq, (type_name, id, change))| QueuedChange {
@@ -484,8 +574,10 @@ impl Store for MemoryStore {
     }
 
     fn events(&mut self, after: i64) -> Result<Vec<QueuedEvent>, Refusal> {
-        Ok(self
-            .state
+        let Some(state) = self.state() else {
+            return Ok(Vec::new());
+        };
+        Ok(state
             .events
             .iter()
             .filter(|event| event.seq > after)
@@ -494,7 +586,7 @@ impl Store for MemoryStore {
     }
 
     fn begin(&mut self) -> Result<(), Refusal> {
-        self.saved = Some(self.state.clone());
+        self.saved = Some((self.active.clone(), self.state().cloned()));
         Ok(())
     }
 
@@ -504,14 +596,22 @@ impl Store for MemoryStore {
     }
 
     fn rollback(&mut self) -> Result<(), Refusal> {
-        if let Some(saved) = self.saved.take() {
-            self.state = saved;
+        if let Some((ns, saved)) = self.saved.take() {
+            match saved {
+                Some(state) => {
+                    self.namespaces.insert(ns, state);
+                }
+                None => {
+                    self.namespaces.remove(&ns);
+                }
+            }
         }
         Ok(())
     }
 
     fn read(&mut self, read: &StoreRead) -> Result<StoreAnswer, Refusal> {
-        let state = &self.state;
+        let empty = State::default();
+        let state = self.state().unwrap_or(&empty);
         Ok(match read {
             StoreRead::Live => StoreAnswer::Live(
                 state
@@ -595,7 +695,7 @@ impl Store for MemoryStore {
     }
 
     fn apply(&mut self, unit: &Unit) -> Result<bool, Refusal> {
-        let mut next = self.state.clone();
+        let mut next = self.state().cloned().unwrap_or_default();
         for write in &unit.writes {
             match apply_one(&mut next, write) {
                 Ok(()) => {}
@@ -603,7 +703,7 @@ impl Store for MemoryStore {
                 Err(Stop::Refused(refusal)) => return Err(refusal),
             }
         }
-        self.state = next;
+        *self.state_mut() = next;
         Ok(true)
     }
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/loader/identity"
+	"github.com/parable-work/superschematic/internal/loader/tenancy"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -500,4 +501,127 @@ func TestDescriptorNamesTheGeneratedTables(t *testing.T) {
 				map[string]string{g.User: d.User.Table, g.Role: d.Role.Table})
 		})
 	}
+}
+
+// TestDescribeWithTenancy checks Descriptor.Tenancy and tenant-scoped
+// RoleGrant / RoleProposal columns (#923), while confirming non-tenant
+// schemas omit every tenancy field.
+func TestDescribeWithTenancy(t *testing.T) {
+	t.Run("non-tenant omits tenancy fields", func(t *testing.T) {
+		schema := identitytest.Schema(t, identitytest.Options{Roles: true, Name: "displayName"})
+		got := encode(t, describe(t, schema))
+		if got != withRoles {
+			t.Fatalf("non-tenant descriptor drifted:\n%s", got)
+		}
+		if strings.Contains(got, `"tenancy"`) || strings.Contains(got, `"tenant"`) {
+			t.Fatalf("non-tenant descriptor contains tenancy keys:\n%s", got)
+		}
+	})
+
+	t.Run("full tenancy with hostField, members, roles, and review", func(t *testing.T) {
+		schema := ir.NewSchema("tenant-app-db", ir.SchemaKindDB)
+		schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
+		schema.Scalars["Contact.Email"] = &ir.ScalarDef{Name: "Contact.Email", LanguagePrimitive: ir.LanguageString, CaseInsensitive: true, TypeMappings: map[string]string{"sql": "CITEXT"}}
+		schema.Scalars["Temporal.DateTime"] = &ir.ScalarDef{Name: "Temporal.DateTime", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "TIMESTAMPTZ"}}
+		schema.Types["Account"] = &ir.TypeDef{
+			Name: "Account",
+			Role: ir.RoleDBTable,
+			User: &ir.UserTrait{Login: "email", Name: "displayName"},
+			Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+				{Name: "email", TypeRef: ir.TypeRef{Name: "Contact.Email"}, Required: true, Unique: true},
+				{Name: "displayName", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			},
+		}
+		schema.Types["Role"] = &ir.TypeDef{
+			Name:     "Role",
+			Role:     ir.RoleDBTable,
+			UserRole: &ir.UserRoleTrait{Review: &ir.RoleReviewConfig{Permission: "identity.roles.review"}},
+			Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+				{Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Unique: true},
+				{Name: "permissions", TypeRef: ir.TypeRef{Name: "string", IsArray: true}, Required: true},
+			},
+		}
+		schema.Types["Workspace"] = &ir.TypeDef{
+			Name:   "Workspace",
+			Role:   ir.RoleDBTable,
+			Tenant: &ir.TenantDef{HostField: "hostDomain"},
+			Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+				{Name: "hostDomain", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Unique: true},
+			},
+		}
+		schema.Types["WorkspaceMember"] = &ir.TypeDef{
+			Name:          "WorkspaceMember",
+			Role:          ir.RoleDBTable,
+			TenantMembers: &ir.TenantMembersDef{},
+		}
+		tenancy.Expand(schema)
+		identity.Expand(schema)
+
+		d := describe(t, schema)
+		if d.Version != 1 {
+			t.Fatalf("Version = %d, want 1", d.Version)
+		}
+		if d.Tenancy == nil {
+			t.Fatal("Descriptor.Tenancy = nil")
+		}
+		if d.Tenancy.TenantTable != "workspace" || d.Tenancy.TenantKey != "id" || d.Tenancy.HostColumn != "host_domain" {
+			t.Fatalf("Descriptor.Tenancy = %+v", d.Tenancy)
+		}
+		if d.Tenancy.Members == nil || d.Tenancy.Members.Table != "workspace_member" {
+			t.Fatalf("Descriptor.Tenancy.Members = %+v", d.Tenancy.Members)
+		}
+		wantCols := identitydesc.TenantMembersColumns{
+			ID:        "id",
+			Tenant:    "tenant_id",
+			User:      "user_id",
+			CreatedAt: "created_at",
+			RevokedAt: "revoked_at",
+		}
+		if d.Tenancy.Members.Columns != wantCols {
+			t.Fatalf("Members.Columns = %+v, want %+v", d.Tenancy.Members.Columns, wantCols)
+		}
+		if d.RoleGrant == nil || d.RoleGrant.Columns.Tenant != "tenant_id" {
+			t.Fatalf("RoleGrant = %+v, want tenant_id", d.RoleGrant)
+		}
+		if d.RoleProposal == nil || d.RoleProposal.Columns.Tenant != "tenant_id" {
+			t.Fatalf("RoleProposal = %+v, want tenant_id", d.RoleProposal)
+		}
+	})
+
+	t.Run("tenant without hostField, members, or roles", func(t *testing.T) {
+		schema := ir.NewSchema("minimal-tenant-db", ir.SchemaKindDB)
+		schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
+		schema.Scalars["Contact.Email"] = &ir.ScalarDef{Name: "Contact.Email", LanguagePrimitive: ir.LanguageString, CaseInsensitive: true, TypeMappings: map[string]string{"sql": "CITEXT"}}
+		schema.Types["Account"] = &ir.TypeDef{
+			Name: "Account",
+			Role: ir.RoleDBTable,
+			User: &ir.UserTrait{Login: "email"},
+			Fields: []*ir.FieldDef{
+				{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Key: true},
+				{Name: "email", TypeRef: ir.TypeRef{Name: "Contact.Email"}, Required: true, Unique: true},
+			},
+		}
+		schema.Types["Tenant"] = &ir.TypeDef{
+			Name:   "Tenant",
+			Role:   ir.RoleDBTable,
+			Tenant: &ir.TenantDef{},
+			Fields: []*ir.FieldDef{
+				{Name: "name", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+			},
+		}
+		tenancy.Expand(schema)
+		identity.Expand(schema)
+
+		d := describe(t, schema)
+		if d.Tenancy == nil || d.Tenancy.TenantTable != "tenant" || d.Tenancy.TenantKey != "id" || d.Tenancy.HostColumn != "" || d.Tenancy.Members != nil {
+			t.Fatalf("minimal Descriptor.Tenancy = %+v", d.Tenancy)
+		}
+		text := encode(t, d)
+		if strings.Contains(text, `"hostColumn"`) || strings.Contains(text, `"members"`) {
+			t.Fatalf("optional tenancy fields should be omitted:\n%s", text)
+		}
+	})
 }

@@ -68,16 +68,20 @@ func nullable(s string, ok bool) *string {
 // is still what was embedded. It is indexRows of one key, which
 // ReindexSearch runs a page of keys at a time.
 func IndexSearch(ctx context.Context, h Host, message SearchIndexing, options SearchOptions) (Indexed, error) {
-	ctx = h.System(ctx)
 	d, ok := h.Definitions().Searchable[message.SourceTable]
 	if !ok {
 		return IndexedUnknown, nil
 	}
+	tenantID, filterTenant, err := requireTenant(ctx, h, d.TenantScoped, true)
+	if err != nil {
+		return "", err
+	}
+	ctx = h.System(ctx)
 	if onSQLite(h) {
 		if options.Embeddings != nil {
 			return "", fmt.Errorf("indexSearch: %w", ErrSQLiteEmbeddings)
 		}
-		written, err := indexOnSQLite(ctx, h, d, message)
+		written, err := indexOnSQLite(ctx, h, d, message, tenantID, filterTenant)
 		if err != nil {
 			return "", err
 		}
@@ -86,7 +90,7 @@ func IndexSearch(ctx context.Context, h Host, message SearchIndexing, options Se
 		}
 		return IndexedRow, nil
 	}
-	indexed, err := indexRows(ctx, h, message.SourceTable, d, []string{message.SourceKey}, options)
+	indexed, err := indexRows(ctx, h, message.SourceTable, d, []string{message.SourceKey}, options, tenantID, filterTenant)
 	if err != nil {
 		return "", err
 	}
@@ -106,7 +110,7 @@ func IndexSearch(ctx context.Context, h Host, message SearchIndexing, options Se
 // update of their embeddings. Each key is deleted by the text it is given
 // in, and indexed by its row's key's text. It answers which keys had a row
 // to index.
-func indexRows(ctx context.Context, h Host, table string, d Searchable, keys []string, options SearchOptions) (map[string]bool, error) {
+func indexRows(ctx context.Context, h Host, table string, d Searchable, keys []string, options SearchOptions, tenantID string, filterTenant bool) (map[string]bool, error) {
 	type written struct{ key, text, hash, model string }
 	var writes []written
 	indexed := map[string]bool{}
@@ -117,6 +121,7 @@ func indexRows(ctx context.Context, h Host, table string, d Searchable, keys []s
 			given = append(given, k)
 		}
 	}
+	tCol := d.tenantCol()
 	err := h.Transaction(ctx, func(tx Host) error {
 		columns := []string{d.Title + " AS title"}
 		for i, c := range d.Body {
@@ -131,8 +136,14 @@ func indexRows(ctx context.Context, h Host, table string, d Searchable, keys []s
 		}
 		// Each key's row, locked in the keys' order, beside the key as
 		// given; a key with no row has none.
+		whereRow := fmt.Sprintf("%s = given.key::%s", d.Key, d.KeyType)
+		rowArgs := []any{given}
+		if d.TenantScoped && filterTenant {
+			whereRow += " AND " + tCol + " = $2"
+			rowArgs = append(rowArgs, tenantID)
+		}
 		rows, err := tx.Query(ctx, fmt.Sprintf(`SELECT given.key AS given, r.* FROM unnest($1::text[]) WITH ORDINALITY AS given(key, n)
-       CROSS JOIN LATERAL (SELECT %s FROM %s WHERE %s = given.key::%s FOR SHARE) AS r ORDER BY given.n`, strings.Join(columns, ", "), d.Table, d.Key, d.KeyType), given)
+       CROSS JOIN LATERAL (SELECT %s FROM %s WHERE %s FOR SHARE) AS r ORDER BY given.n`, strings.Join(columns, ", "), d.Table, whereRow), rowArgs...)
 		if err != nil {
 			return err
 		}
@@ -156,8 +167,14 @@ func indexRows(ctx context.Context, h Host, table string, d Searchable, keys []s
 			}
 		}
 		if len(removed) > 0 {
-			if _, err := tx.Exec(ctx, "DELETE FROM "+d.Index+" WHERE source_table = $1 AND source_key = ANY($2::text[])", table, removed); err != nil {
-				return err
+			if d.TenantScoped && filterTenant {
+				if _, err := tx.Exec(ctx, "DELETE FROM "+d.Index+" WHERE "+tCol+" = $1 AND source_table = $2 AND source_key = ANY($3::text[])", tenantID, table, removed); err != nil {
+					return err
+				}
+			} else {
+				if _, err := tx.Exec(ctx, "DELETE FROM "+d.Index+" WHERE source_table = $1 AND source_key = ANY($2::text[])", table, removed); err != nil {
+					return err
+				}
 			}
 		}
 		if len(live) == 0 {
@@ -168,8 +185,8 @@ func indexRows(ctx context.Context, h Host, table string, d Searchable, keys []s
 			liveKeys[i] = text(row, "key")
 		}
 		// The conversations' and the files' text, of every row at once.
-		aggregate := func(sql string) (map[string]any, error) {
-			read, err := tx.Query(ctx, sql, liveKeys)
+		aggregate := func(sql string, args ...any) (map[string]any, error) {
+			read, err := tx.Query(ctx, sql, args...)
 			if err != nil {
 				return nil, err
 			}
@@ -181,12 +198,26 @@ func indexRows(ctx context.Context, h Host, table string, d Searchable, keys []s
 		}
 		var comments, files map[string]any
 		if c := d.Comments; c != nil {
-			if comments, err = aggregate(fmt.Sprintf(`SELECT %s::text AS key, string_agg(%s, E'\n' ORDER BY %s) AS text FROM %s WHERE %s = ANY($1::text[]::%s[]) AND %s IN ('posted', 'interrupted') AND %s <> '' GROUP BY %s`, c.Row, c.Body, c.Order, c.Table, c.Row, d.KeyType, c.State, c.Body, c.Row)); err != nil {
+			cSQL := fmt.Sprintf(`SELECT %s::text AS key, string_agg(%s, E'\n' ORDER BY %s) AS text FROM %s WHERE %s = ANY($1::text[]::%s[]) AND %s IN ('posted', 'interrupted') AND %s <> ''`, c.Row, c.Body, c.Order, c.Table, c.Row, d.KeyType, c.State, c.Body)
+			cArgs := []any{liveKeys}
+			if d.TenantScoped && filterTenant {
+				cSQL += " AND " + tCol + " = $2"
+				cArgs = append(cArgs, tenantID)
+			}
+			cSQL += fmt.Sprintf(" GROUP BY %s", c.Row)
+			if comments, err = aggregate(cSQL, cArgs...); err != nil {
 				return err
 			}
 		}
 		if f := d.Files; f != nil {
-			if files, err = aggregate(fmt.Sprintf(`SELECT %s::text AS key, string_agg(%s, E'\n' ORDER BY %s) AS text FROM %s WHERE %s = ANY($1::text[]::%s[]) AND %s = 'ready' AND %s IS NOT NULL GROUP BY %s`, f.Row, f.Text, f.Text, f.Table, f.Row, d.KeyType, f.State, f.Text, f.Row)); err != nil {
+			fSQL := fmt.Sprintf(`SELECT %s::text AS key, string_agg(%s, E'\n' ORDER BY %s) AS text FROM %s WHERE %s = ANY($1::text[]::%s[]) AND %s = 'ready' AND %s IS NOT NULL`, f.Row, f.Text, f.Text, f.Table, f.Row, d.KeyType, f.State, f.Text)
+			fArgs := []any{liveKeys}
+			if d.TenantScoped && filterTenant {
+				fSQL += " AND " + tCol + " = $2"
+				fArgs = append(fArgs, tenantID)
+			}
+			fSQL += fmt.Sprintf(" GROUP BY %s", f.Row)
+			if files, err = aggregate(fSQL, fArgs...); err != nil {
 				return err
 			}
 		}
@@ -234,7 +265,28 @@ func indexRows(ctx context.Context, h Host, table string, d Searchable, keys []s
 			audience = "s." + lastPart(a.Effective)
 			agents = "s." + lastPart(a.Agents)
 		}
-		stored, err := tx.Query(ctx, `INSERT INTO `+d.Index+` AS i (source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
+		var stored []Row
+		if d.TenantScoped {
+			whereUpsert := `s.` + d.Key + ` = v.key::` + d.KeyType
+			upsertArgs := []any{table, liveKeys, titles, bodies, commentTexts, fileTexts, scopes, hashes}
+			if filterTenant {
+				whereUpsert += ` AND s.` + tCol + ` = $9`
+				upsertArgs = append(upsertArgs, tenantID)
+			}
+			stored, err = tx.Query(ctx, `INSERT INTO `+d.Index+` AS i (`+tCol+`, source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
+       SELECT s.`+tCol+`, $1::text, v.key, v.title, v.body, v.comments, v.files, v.scope, `+audience+`, `+agents+`, v.hash, now()
+       FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[]) AS v(key, title, body, comments, files, scope, hash), `+d.Table+` AS s
+       WHERE `+whereUpsert+`
+       ON CONFLICT (`+tCol+`, source_table, source_key) DO UPDATE SET
+         title = EXCLUDED.title, body = EXCLUDED.body, comments = EXCLUDED.comments, files = EXCLUDED.files, scope = EXCLUDED.scope,
+         audience = EXCLUDED.audience, agents = EXCLUDED.agents, indexed_at = EXCLUDED.indexed_at,
+         embedding = CASE WHEN i.text_hash = EXCLUDED.text_hash THEN i.embedding END,
+         embedding_model = CASE WHEN i.text_hash = EXCLUDED.text_hash THEN i.embedding_model END,
+         text_hash = EXCLUDED.text_hash
+       RETURNING source_key, embedding_model`,
+				upsertArgs...)
+		} else {
+			stored, err = tx.Query(ctx, `INSERT INTO `+d.Index+` AS i (source_table, source_key, title, body, comments, files, scope, audience, agents, text_hash, indexed_at)
        SELECT $1::text, v.key, v.title, v.body, v.comments, v.files, v.scope, `+audience+`, `+agents+`, v.hash, now()
        FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[]) AS v(key, title, body, comments, files, scope, hash), `+d.Table+` AS s
        WHERE s.`+d.Key+` = v.key::`+d.KeyType+`
@@ -245,7 +297,8 @@ func indexRows(ctx context.Context, h Host, table string, d Searchable, keys []s
          embedding_model = CASE WHEN i.text_hash = EXCLUDED.text_hash THEN i.embedding_model END,
          text_hash = EXCLUDED.text_hash
        RETURNING source_key, embedding_model`,
-			table, liveKeys, titles, bodies, commentTexts, fileTexts, scopes, hashes)
+				table, liveKeys, titles, bodies, commentTexts, fileTexts, scopes, hashes)
+		}
 		if err != nil {
 			return err
 		}
@@ -306,9 +359,15 @@ func indexRows(ctx context.Context, h Host, table string, d Searchable, keys []s
 		literals = append(literals, floatArray(vector))
 	}
 	if len(embeddedKeys) > 0 {
-		if _, err := h.Exec(ctx, `UPDATE `+d.Index+` AS i SET embedding = v.embedding::float8[], embedding_model = $2::text
+		updSQL := `UPDATE ` + d.Index + ` AS i SET embedding = v.embedding::float8[], embedding_model = $2::text
        FROM unnest($3::text[], $4::text[], $5::text[]) AS v(key, hash, embedding)
-       WHERE i.source_table = $1::text AND i.source_key = v.key AND i.text_hash = v.hash`, table, e.Model, embeddedKeys, embeddedHashes, literals); err != nil {
+       WHERE i.source_table = $1::text AND i.source_key = v.key AND i.text_hash = v.hash`
+		updArgs := []any{table, e.Model, embeddedKeys, embeddedHashes, literals}
+		if d.TenantScoped && filterTenant {
+			updSQL += ` AND i.` + tCol + ` = $6`
+			updArgs = append(updArgs, tenantID)
+		}
+		if _, err := h.Exec(ctx, updSQL, updArgs...); err != nil {
 			return nil, err
 		}
 	}
@@ -363,6 +422,7 @@ type ReindexOptions struct {
 // rows in it needs once, and what a change of embeddings' model needs. It
 // answers how many rows it indexed.
 func ReindexSearch(ctx context.Context, h Host, options ReindexOptions) (int, error) {
+	origCtx := ctx
 	ctx = h.System(ctx)
 	batch := options.Batch
 	if batch <= 0 {
@@ -375,11 +435,15 @@ func ReindexSearch(ctx context.Context, h Host, options ReindexOptions) (int, er
 			continue
 		}
 		d := defs[table]
+		tenantID, filterTenant, err := requireTenant(origCtx, h, d.TenantScoped, true)
+		if err != nil {
+			return count, err
+		}
 		if onSQLite(h) {
 			if options.Embeddings != nil {
 				return count, fmt.Errorf("reindexSearch: %w", ErrSQLiteEmbeddings)
 			}
-			n, err := reindexOnSQLite(ctx, h, table, d, batch)
+			n, err := reindexOnSQLite(ctx, h, table, d, batch, tenantID, filterTenant)
 			count += n
 			if err != nil {
 				return count, err
@@ -387,13 +451,23 @@ func ReindexSearch(ctx context.Context, h Host, options ReindexOptions) (int, er
 			continue
 		}
 		after := ""
+		tCol := d.tenantCol()
 		for {
-			sql := fmt.Sprintf("SELECT %s::text AS key FROM %s ORDER BY %s LIMIT %d", d.Key, d.Table, d.Key, batch)
+			var where []string
 			var args []any
-			if after != "" {
-				sql = fmt.Sprintf("SELECT %s::text AS key FROM %s WHERE %s > $1::%s ORDER BY %s LIMIT %d", d.Key, d.Table, d.Key, d.KeyType, d.Key, batch)
-				args = append(args, after)
+			if d.TenantScoped && filterTenant {
+				args = append(args, tenantID)
+				where = append(where, fmt.Sprintf("%s = $%d", tCol, len(args)))
 			}
+			if after != "" {
+				args = append(args, after)
+				where = append(where, fmt.Sprintf("%s > $%d::%s", d.Key, len(args), d.KeyType))
+			}
+			sql := fmt.Sprintf("SELECT %s::text AS key FROM %s", d.Key, d.Table)
+			if len(where) > 0 {
+				sql += " WHERE " + strings.Join(where, " AND ")
+			}
+			sql += fmt.Sprintf(" ORDER BY %s LIMIT %d", d.Key, batch)
 			rows, err := h.Query(ctx, sql, args...)
 			if err != nil {
 				return count, err
@@ -405,7 +479,7 @@ func ReindexSearch(ctx context.Context, h Host, options ReindexOptions) (int, er
 				for i, row := range rows {
 					keys[i] = text(row, "key")
 				}
-				if _, err := indexRows(ctx, h, table, d, keys, options.SearchOptions); err != nil {
+				if _, err := indexRows(ctx, h, table, d, keys, options.SearchOptions, tenantID, filterTenant); err != nil {
 					return count, err
 				}
 				count += len(rows)

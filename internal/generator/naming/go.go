@@ -158,6 +158,22 @@ type GoConfig struct {
 	// own; the wrapper's Validate then reports the member's errors.
 	TaggedUnionDecode string `toml:"tagged_union_decode"`
 
+	// UnionMemberPick is "read" (default) or "decode": how a generated
+	// union with no discriminator, whose members its payload's keys and tag
+	// values pick, picks its member in its wrapper's UnmarshalJSON. "read"
+	// takes the first candidate the payload reads under (D31, amended): its
+	// required fields present and not null, each field of its kind, its
+	// scalars checked by their validators, as the TypeScript, Rust and
+	// Python unions pick it. "decode" takes the first candidate the payload
+	// decodes into with json.Unmarshal, as the member decodes on its own,
+	// so a payload that leaves out a required field, at any depth, still
+	// picks its member, and the wrapper's Validate names each missing field.
+	// The candidates are the same under either value: the members whose
+	// fields include every payload key and whose tag values the payload
+	// does not contradict, then the members whose tags it allows. A
+	// discriminated union picks by tagged_union_decode.
+	UnionMemberPick string `toml:"union_member_pick"`
+
 	// ScalarErrors is "rule" (default), "core" or "both": the error the Go
 	// types' Validate reports for a scalar value that breaks the scalar's
 	// own length, pattern or range. "rule" names the rule, as every other
@@ -263,6 +279,8 @@ const (
 	GoOptionalJSONNullAbsent = "absent"
 	GoTaggedUnionStructural  = "structural"
 	GoTaggedUnionTag         = "tag"
+	GoUnionMemberPickRead    = "read"
+	GoUnionMemberPickDecode  = "decode"
 	GoScalarErrorsRule       = "rule"
 	GoScalarErrorsCore       = "core"
 	GoScalarErrorsBoth       = "both"
@@ -286,6 +304,7 @@ func defaultGoConfig() GoConfig {
 		EnumJSON:             GoEnumJSONStrict,
 		RequiredEnumOmitZero: GoOn,
 		TaggedUnionDecode:    GoTaggedUnionStructural,
+		UnionMemberPick:      GoUnionMemberPickRead,
 		ScalarErrors:         GoScalarErrorsRule,
 	}
 }
@@ -306,6 +325,7 @@ func (c *GoConfig) fill(d GoConfig, fill func(dst *string, def string)) {
 	fill(&c.EnumJSON, d.EnumJSON)
 	fill(&c.RequiredEnumOmitZero, d.RequiredEnumOmitZero)
 	fill(&c.TaggedUnionDecode, d.TaggedUnionDecode)
+	fill(&c.UnionMemberPick, d.UnionMemberPick)
 	fill(&c.ScalarErrors, d.ScalarErrors)
 }
 
@@ -347,6 +367,9 @@ func (c GoConfig) check() error {
 	}
 	if c.TaggedUnionDecode != "" && c.TaggedUnionDecode != GoTaggedUnionStructural && c.TaggedUnionDecode != GoTaggedUnionTag {
 		return fmt.Errorf("go.tagged_union_decode is %q: use %q or %q", c.TaggedUnionDecode, GoTaggedUnionStructural, GoTaggedUnionTag)
+	}
+	if c.UnionMemberPick != "" && c.UnionMemberPick != GoUnionMemberPickRead && c.UnionMemberPick != GoUnionMemberPickDecode {
+		return fmt.Errorf("go.union_member_pick is %q: use %q or %q", c.UnionMemberPick, GoUnionMemberPickRead, GoUnionMemberPickDecode)
 	}
 	if c.ScalarErrors != "" && c.ScalarErrors != GoScalarErrorsRule && c.ScalarErrors != GoScalarErrorsCore && c.ScalarErrors != GoScalarErrorsBoth {
 		return fmt.Errorf("go.scalar_errors is %q: use %q, %q or %q", c.ScalarErrors, GoScalarErrorsRule, GoScalarErrorsCore, GoScalarErrorsBoth)
@@ -430,6 +453,11 @@ func (c GoConfig) ReportsCoreScalarErrors() bool {
 
 // DecodesTaggedUnionsByTag reports whether tagged_union_decode is "tag".
 func (c GoConfig) DecodesTaggedUnionsByTag() bool { return c.TaggedUnionDecode == GoTaggedUnionTag }
+
+// PicksUnionMembersByDecode reports whether union_member_pick is "decode".
+func (c GoConfig) PicksUnionMembersByDecode() bool {
+	return c.UnionMemberPick == GoUnionMemberPickDecode
+}
 
 // ScalarGoValidationPackage is the import path of the scalar library's
 // validation package, which the enums package of go.enums_package takes

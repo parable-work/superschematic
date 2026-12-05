@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // The CHECK constraints and the raw SQL a schema declares (D83).
@@ -247,5 +249,116 @@ func (d *differ) diffRawSQL(wrappedDrops, wrappedRuns map[string]bool) {
 		}
 		c.addHazard(HazardRawSQL, "", fmt.Sprintf(
 			"The raw SQL %s is no longer declared: the step runs its down; the planner cannot judge what it does.", p.ID))
+	}
+}
+
+// diffRLS compares PostgreSQL Row-Level Security flags and policies on a
+// table present in both models (#923).
+//
+// Phase ordering:
+//   - Creating or replacing a policy runs in Expand so the policy is in place
+//     before RLS is enabled and policy updates take effect cleanly.
+//   - Enabling RLS on an existing table runs in Contract (after new servers
+//     roll out setting app.tenant_id and existing rows are backfilled) with
+//     data-dependent and compat hazards on rls:<table>.
+//   - Disabling RLS and dropping policies run in Contract (before any column
+//     drop of tenant_id) with destructive and compat hazards on rls:<table>.
+func (d *differ) diffRLS(ft, tt *Table) {
+	fromPolicies := map[string]*Policy{}
+	for _, p := range ft.Policies {
+		fromPolicies[p.Name] = p
+	}
+	matched := map[string]bool{}
+	for _, tp := range tt.Policies {
+		fp := fromPolicies[tp.Name]
+		if fp == nil {
+			d.add(&change{
+				op: opCreatePolicy, phase: Expand, subject: policySubject(tt.Name, tp.Name),
+				table: tt.Name, policy: tp,
+			})
+			continue
+		}
+		matched[fp.Name] = true
+		if fp.Using != tp.Using || fp.WithCheck != tp.WithCheck {
+			c := d.add(&change{
+				op: opReplacePolicy, phase: Expand, subject: policySubject(tt.Name, tp.Name),
+				table: tt.Name, policy: tp, oldPolicy: fp,
+			})
+			c.addHazard(HazardCompat, "", fmt.Sprintf(
+				"Policy %s on %s changed: row visibility and write checks change immediately for running servers.",
+				tp.Name, tt.Name))
+		}
+	}
+	for _, fp := range ft.Policies {
+		if matched[fp.Name] {
+			continue
+		}
+		c := d.add(&change{
+			op: opDropPolicy, phase: Contract, subject: policySubject(tt.Name, fp.Name),
+			table: tt.Name, oldPolicy: fp,
+		})
+		if tt.RLS {
+			c.hazards = append(c.hazards,
+				&Hazard{
+					ID:      HazardID(HazardDestructive, rlsSubject(tt.Name), ""),
+					Class:   HazardDestructive,
+					Subject: rlsSubject(tt.Name),
+					Reason:  fmt.Sprintf("Dropping RLS policy %s on %s alters or removes database-enforced tenant isolation.", fp.Name, tt.Name),
+				},
+				&Hazard{
+					ID:      HazardID(HazardCompat, rlsSubject(tt.Name), ""),
+					Class:   HazardCompat,
+					Subject: rlsSubject(tt.Name),
+					Reason:  fmt.Sprintf("Dropping RLS policy %s on %s changes row visibility guarantees for servers built from the previous version.", fp.Name, tt.Name),
+				},
+			)
+		}
+	}
+
+	switch {
+	case !ft.RLS && tt.RLS:
+		c := d.add(&change{
+			op: opEnableRLS, phase: Contract, subject: rlsSubject(tt.Name),
+			table: tt.Name, tableDef: tt,
+		})
+		c.addHazard(HazardDataDependent, "", fmt.Sprintf(
+			"Enabling Row-Level Security on existing table %s requires existing rows to have %s backfilled and sessions to set app.tenant_id or app.tenant_bypass.",
+			tt.Name, ir.TenantIDColumn))
+		c.addHazard(HazardCompat, "", fmt.Sprintf(
+			"Enabling Row-Level Security on %s blocks queries from servers built from the previous version that do not set app.tenant_id.",
+			tt.Name))
+	case ft.RLS && !tt.RLS:
+		c := d.add(&change{
+			op: opDisableRLS, phase: Contract, subject: rlsSubject(tt.Name),
+			table: tt.Name, tableDef: tt, hadForce: ft.ForceRLS,
+		})
+		c.addHazard(HazardDestructive, "", fmt.Sprintf(
+			"Disabling Row-Level Security on %s removes database-enforced tenant isolation.",
+			tt.Name))
+		c.addHazard(HazardCompat, "", fmt.Sprintf(
+			"Disabling Row-Level Security on %s removes row visibility isolation expected by servers built from the previous version.",
+			tt.Name))
+	case ft.RLS && tt.RLS && !ft.ForceRLS && tt.ForceRLS:
+		c := d.add(&change{
+			op: opEnableRLS, phase: Contract, subject: rlsSubject(tt.Name),
+			table: tt.Name, tableDef: tt, forceOnly: true,
+		})
+		c.addHazard(HazardDataDependent, "", fmt.Sprintf(
+			"Forcing Row-Level Security on %s applies tenant isolation policies to table owners and requires sessions to set app.tenant_id or app.tenant_bypass.",
+			tt.Name))
+		c.addHazard(HazardCompat, "", fmt.Sprintf(
+			"Forcing Row-Level Security on %s blocks table-owner queries from servers built from the previous version that do not set app.tenant_id.",
+			tt.Name))
+	case ft.RLS && tt.RLS && ft.ForceRLS && !tt.ForceRLS:
+		c := d.add(&change{
+			op: opDisableRLS, phase: Contract, subject: rlsSubject(tt.Name),
+			table: tt.Name, tableDef: tt, forceOnly: true, hadForce: true,
+		})
+		c.addHazard(HazardDestructive, "", fmt.Sprintf(
+			"Removing FORCE ROW LEVEL SECURITY on %s allows table owners to bypass tenant isolation.",
+			tt.Name))
+		c.addHazard(HazardCompat, "", fmt.Sprintf(
+			"Removing FORCE ROW LEVEL SECURITY on %s weakens row visibility isolation expected by servers built from the previous version.",
+			tt.Name))
 	}
 }

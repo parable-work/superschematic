@@ -2,9 +2,12 @@
 //! core owns and the project's user and role tables.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use async_trait::async_trait;
+
+use crate::tenancy::{TenantError, TenantHostLookup, TenantKeyLookup};
 
 /// What a store refuses or fails with. The service turns the refusals into
 /// problems and answers a database failure with a 500.
@@ -576,5 +579,134 @@ pub trait Store: Send + Sync + 'static {
     /// tables (#695), or `None` when the descriptor names none.
     fn oauth(&self) -> Option<&dyn super::oauth_store::OAuthStore> {
         None
+    }
+
+    /// Whether the descriptor declares a `@tenant` table.
+    fn has_tenancy(&self) -> bool {
+        false
+    }
+
+    /// Whether the descriptor declares a `@tenantMembers` membership table.
+    fn has_tenant_members(&self) -> bool {
+        false
+    }
+
+    /// Whether role grants carry a tenant foreign-key column.
+    fn has_tenant_role_grants(&self) -> bool {
+        false
+    }
+
+    /// Reports whether `user_id` has an active (non-revoked) membership in
+    /// `tenant_id`. Returns `Ok(true)` when the store has no membership table.
+    async fn is_tenant_member(&self, _tenant_id: &str, _user_id: &str) -> Result<bool, StoreError> {
+        Ok(true)
+    }
+
+    /// Returns the roles `user_id` holds in `tenant_id`, ordered by name.
+    /// Falls back to [`Store::user_roles`] when role grants are not
+    /// tenant-scoped.
+    async fn user_roles_in_tenant(
+        &self,
+        _tenant_id: &str,
+        user_id: &str,
+    ) -> Result<Vec<Role>, StoreError> {
+        self.user_roles(user_id).await
+    }
+
+    /// Grants `role_id` to `user_id` within `tenant_id`.
+    /// Falls back to [`Store::grant_role`] when role grants are not
+    /// tenant-scoped.
+    async fn grant_role_in_tenant(
+        &self,
+        _tenant_id: &str,
+        user_id: &str,
+        role_id: &str,
+        at: SystemTime,
+    ) -> Result<(), StoreError> {
+        self.grant_role(user_id, role_id, at).await
+    }
+
+    /// Revokes `role_id` from `user_id` within `tenant_id`.
+    /// Falls back to [`Store::revoke_role`] when role grants are not
+    /// tenant-scoped.
+    async fn revoke_role_in_tenant(
+        &self,
+        _tenant_id: &str,
+        user_id: &str,
+        role_id: &str,
+    ) -> Result<(), StoreError> {
+        self.revoke_role(user_id, role_id).await
+    }
+
+    /// Resolves a normalized request host to its tenant key via the `@tenant`
+    /// table's host column, or `Ok(None)` if unmapped or unsupported.
+    async fn resolve_tenant_by_host(&self, _host: &str) -> Result<Option<String>, StoreError> {
+        Ok(None)
+    }
+
+    /// Resolves a tenant path key or identifier via the `@tenant` table, or
+    /// `Ok(None)` if unmapped or unsupported.
+    async fn resolve_tenant_by_key(&self, _key: &str) -> Result<Option<String>, StoreError> {
+        Ok(None)
+    }
+}
+
+/// Adapts an identity [`Store`] as a [`TenantHostLookup`] for
+/// [`crate::tenancy::TenantLayer`].
+#[derive(Clone)]
+pub struct StoreTenantHostLookup {
+    store: Arc<dyn Store>,
+}
+
+impl StoreTenantHostLookup {
+    pub fn new(store: Arc<dyn Store>) -> Self {
+        Self { store }
+    }
+}
+
+impl fmt::Debug for StoreTenantHostLookup {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoreTenantHostLookup")
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl TenantHostLookup for StoreTenantHostLookup {
+    async fn resolve_host(&self, normalized_host: &str) -> Result<Option<String>, TenantError> {
+        self.store
+            .resolve_tenant_by_host(normalized_host)
+            .await
+            .map_err(|err| TenantError::LookupFailed(err.to_string()))
+    }
+}
+
+/// Adapts an identity [`Store`] as a [`TenantKeyLookup`] for
+/// [`crate::tenancy::TenantLayer`].
+#[derive(Clone)]
+pub struct StoreTenantKeyLookup {
+    store: Arc<dyn Store>,
+}
+
+impl StoreTenantKeyLookup {
+    pub fn new(store: Arc<dyn Store>) -> Self {
+        Self { store }
+    }
+}
+
+impl fmt::Debug for StoreTenantKeyLookup {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoreTenantKeyLookup")
+            .finish_non_exhaustive()
+    }
+}
+
+#[async_trait]
+impl TenantKeyLookup for StoreTenantKeyLookup {
+    async fn resolve_key(&self, key: &str) -> Result<Option<String>, TenantError> {
+        self.store
+            .resolve_tenant_by_key(key)
+            .await
+            .map_err(|err| TenantError::LookupFailed(err.to_string()))
     }
 }

@@ -39,6 +39,7 @@ import {
   type MemoryStoreMetrics,
   type MeterProvider,
 } from './memorystore-metrics.js';
+import { isTenantContext, type TenantContext } from './tenancy.js';
 
 /** The most bytes one encoded message of a channel holds: 64 KiB. */
 export const MAX_MESSAGE_BYTES = 64 * 1024;
@@ -170,6 +171,75 @@ export function memoryStoreName(declaration: string, ...parts: readonly string[]
   return parts.length === 0 ? declaration : `${declaration}:${parts.join(':')}`;
 }
 
+/** Formats a store's full key or channel name for ref, placing tenant-prefixed refs as `<store>@<tenant>:<name>`. */
+export function formatMemoryStoreKey(storeName: string, ref: Ref): string {
+  if (ref.name.startsWith('@')) {
+    return `${storeName}${ref.name}`;
+  }
+  return `${storeName}:${ref.name}`;
+}
+
+/**
+ * Returns a tenant-isolated MemoryStore view over store (#923).
+ * Validates tenant as a genuine TenantContext and valid segment, and namespaces
+ * every key and pub/sub channel as `{store}@{tenant}:<ref.name>` on all
+ * built-in stores (and disjoint `@<tenant>:<ref.name>` refs on custom stores).
+ * Closing the returned view closes only the view, never the shared backing store.
+ */
+export function tenantMemoryStore(store: MemoryStore, tenant: TenantContext): MemoryStore {
+  if (!isTenantContext(tenant)) {
+    throw new TypeError('tenantMemoryStore requires a valid TenantContext');
+  }
+  const problem = segmentProblem(tenant.tenantId);
+  if (problem !== undefined) {
+    throw new MemoryStoreNameError(`tenant ${JSON.stringify(tenant.tenantId)}: ${problem}`);
+  }
+  const name = `${store.name}@${tenant.tenantId}`;
+  const scope = (ref: Ref): Ref => ({
+    declaration: ref.declaration,
+    name: `@${tenant.tenantId}:${ref.name}`,
+  });
+  let closed = false;
+  const ensureOpen = (): void => {
+    if (closed) throw new MemoryStoreUnavailableError(name, 'closed');
+  };
+  const view: MemoryStore & { recordDecodeFailure?: (declaration: string) => void } = {
+    name,
+    available: () => !closed && store.available(),
+    publish: async (ref, data) => {
+      ensureOpen();
+      return store.publish(scope(ref), data);
+    },
+    subscribe: async (ref, handler) => {
+      ensureOpen();
+      return store.subscribe(scope(ref), handler);
+    },
+    increment: async (ref, ttlMs) => {
+      ensureOpen();
+      return store.increment(scope(ref), ttlMs);
+    },
+    count: async ref => {
+      ensureOpen();
+      return store.count(scope(ref));
+    },
+    claim: async (ref, ttlMs) => {
+      ensureOpen();
+      return store.claim(scope(ref), ttlMs);
+    },
+    delete: async ref => {
+      ensureOpen();
+      return store.delete(scope(ref));
+    },
+    close: async () => {
+      closed = true;
+    },
+  };
+  const inner = store as { recordDecodeFailure?: (declaration: string) => void };
+  if (typeof inner.recordDecodeFailure === 'function') {
+    view.recordDecodeFailure = declaration => inner.recordDecodeFailure!(declaration);
+  }
+  return view;
+}
 /** The prefix of a store's names: store, or `store@member`. Throws MemoryStoreNameError for one that is no segment. */
 export function memoryStorePrefix(store: string, member?: string): string {
   const problem = segmentProblem(store);
@@ -384,7 +454,7 @@ export class InProcessMemoryStore implements MemoryStore {
   }
 
   private full(ref: Ref): string {
-    return `${this.name}:${ref.name}`;
+    return formatMemoryStoreKey(this.name, ref);
   }
 
   private live(name: string): Entry | undefined {

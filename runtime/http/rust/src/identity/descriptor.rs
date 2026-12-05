@@ -40,6 +40,39 @@ pub struct Descriptor {
     /// a descriptor written before #815.
     #[serde(default, rename = "channelIdentity")]
     pub channel_identity: Option<DescriptorChannelIdentity>,
+    /// The schema's `@tenant` table and optional `@tenantMembers` table.
+    #[serde(default)]
+    pub tenancy: Option<TenancyDescriptor>,
+}
+
+/// The schema's `@tenant` table and optional `@tenantMembers` membership table.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TenancyDescriptor {
+    pub tenant_table: String,
+    pub tenant_key: String,
+    #[serde(default)]
+    pub host_column: Option<String>,
+    #[serde(default)]
+    pub members: Option<DescriptorTenantMembers>,
+}
+
+/// The `@tenantMembers` membership table.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DescriptorTenantMembers {
+    pub table: String,
+    pub columns: TenantMembersColumns,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TenantMembersColumns {
+    pub id: String,
+    pub tenant: String,
+    pub user: String,
+    pub created_at: String,
+    pub revoked_at: String,
 }
 
 /// The table with the `User` trait.
@@ -255,6 +288,9 @@ pub struct RoleGrantColumns {
     pub user: String,
     pub role: String,
     pub granted_at: String,
+    /// Optional tenant foreign-key column when role grants are tenant-scoped.
+    #[serde(default)]
+    pub tenant: Option<String>,
 }
 
 /// The `UserRoleProposal` table the loader adds beside a `UserRole` table
@@ -280,6 +316,9 @@ pub struct RoleProposalColumns {
     pub proposed_at: String,
     pub decided_by: String,
     pub decided_at: String,
+    /// Optional tenant foreign-key column when role proposals are tenant-scoped.
+    #[serde(default)]
+    pub tenant: Option<String>,
 }
 
 /// The `@channelIdentities` table (D153, #815).
@@ -470,6 +509,9 @@ impl Descriptor {
                 ("roleGrant.columns.role", &g.columns.role),
                 ("roleGrant.columns.grantedAt", &g.columns.granted_at),
             ]);
+            if let Some(col) = &g.columns.tenant {
+                names.push(("roleGrant.columns.tenant", col));
+            }
         }
         if let Some(p) = &self.role_proposal {
             names.extend([
@@ -486,6 +528,9 @@ impl Descriptor {
                 ("roleProposal.columns.decidedBy", &p.columns.decided_by),
                 ("roleProposal.columns.decidedAt", &p.columns.decided_at),
             ]);
+            if let Some(col) = &p.columns.tenant {
+                names.push(("roleProposal.columns.tenant", col));
+            }
         }
         if let Some(ci) = &self.channel_identity {
             names.extend([
@@ -508,6 +553,25 @@ impl Descriptor {
             ]);
             if let Some(col) = &ci.columns.login_owned {
                 names.push(("channelIdentity.columns.loginOwned", col));
+            }
+        }
+        if let Some(t) = &self.tenancy {
+            names.extend([
+                ("tenancy.tenantTable", t.tenant_table.as_str()),
+                ("tenancy.tenantKey", t.tenant_key.as_str()),
+            ]);
+            if let Some(col) = &t.host_column {
+                names.push(("tenancy.hostColumn", col));
+            }
+            if let Some(m) = &t.members {
+                names.extend([
+                    ("tenancy.members.table", m.table.as_str()),
+                    ("tenancy.members.columns.id", &m.columns.id),
+                    ("tenancy.members.columns.tenant", &m.columns.tenant),
+                    ("tenancy.members.columns.user", &m.columns.user),
+                    ("tenancy.members.columns.createdAt", &m.columns.created_at),
+                    ("tenancy.members.columns.revokedAt", &m.columns.revoked_at),
+                ]);
             }
         }
         names

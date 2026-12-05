@@ -796,7 +796,8 @@ mod grants {
 
         async fn grant(&self, token: &str) -> Result<Principal, ApiError> {
             let unreachable = |err: &dyn std::error::Error| {
-                ApiError::service_unavailable(format!("the database is unreachable: {err}"))
+                tracing::error!(error = %err, "Database unreachable");
+                ApiError::service_unavailable("The database is temporarily unavailable")
             };
             let definition = self.tables.definition()?;
             let client = self
@@ -888,7 +889,8 @@ mod grants {
                 .map(|table| table.name.clone())
                 .ok_or_else(|| ApiError::internal("the ORM has no @accessLog table (D156)"))?;
             let client = self.tables.pool().get().await.map_err(|err| {
-                ApiError::service_unavailable(format!("the database is unreachable: {err}"))
+                tracing::error!(error = %err, "Database unreachable");
+                ApiError::service_unavailable("The database is temporarily unavailable")
             })?;
             let system = Repositories::new(&client, definition)?.as_system();
             system

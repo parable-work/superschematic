@@ -842,10 +842,17 @@ impl Service {
                 if op == OP_GRANT_ROLE && self.role_review().is_some() {
                     return Ok(ok(&self.propose_role_grant(caller, &id, &role_id).await?));
                 }
-                let user = if op == OP_GRANT_ROLE {
-                    self.grant_role(caller, &id, &role_id).await?
-                } else {
-                    self.revoke_role(caller, &id, &role_id).await?
+                let tenant = crate::tenancy::tenant_from_parts(parts);
+                let user = match (op == OP_GRANT_ROLE, tenant) {
+                    (true, Some(tc)) => {
+                        self.grant_role_in_tenant(caller, tc, &id, &role_id).await?
+                    }
+                    (true, None) => self.grant_role(caller, &id, &role_id).await?,
+                    (false, Some(tc)) => {
+                        self.revoke_role_in_tenant(caller, tc, &id, &role_id)
+                            .await?
+                    }
+                    (false, None) => self.revoke_role(caller, &id, &role_id).await?,
                 };
                 Ok(ok(&user))
             }

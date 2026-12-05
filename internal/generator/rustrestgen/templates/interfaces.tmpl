@@ -24,7 +24,7 @@ use axum::middleware::Next;
 #[cfg(feature = "server")]
 use axum::response::Response;
 {{- end }}
-use {{ .RuntimeCrateIdent }}::{ {{- if .Identity }}ApiError, IdentityAuthenticator, RequestContext{{ else if .HasAuth }}ApiError, Authenticator, RequestContext{{ else }}ApiError, RequestContext{{ end }}{{ if .HasPrincipalRateLimit }}, PrincipalRateLimitStore{{ end }}{{ if .HasServiceCallers }}, ServiceAuthenticator{{ end }}{{ if .HasIdempotent }}, idempotency{{ end -}} };
+use {{ .RuntimeCrateIdent }}::{ {{- if .Identity }}ApiError, IdentityAuthenticator, RequestContext{{ else if .HasAuth }}ApiError, Authenticator, RequestContext{{ else }}ApiError, RequestContext{{ end }}{{ if .HasPrincipalRateLimit }}, PrincipalRateLimitStore{{ end }}{{ if .HasServiceCallers }}, ServiceAuthenticator{{ end }}{{ if .HasIdempotent }}, idempotency{{ end }}{{ if .HasTenancy }}, tenancy::TenantResolutionConfig{{ end -}} };
 use std::collections::HashMap;
 use std::sync::Arc;
 {{- range .Endpoints }}
@@ -256,6 +256,11 @@ pub struct Implementations {
     /// {{ .TriageDatabase }}, through which the router's handler of each
     /// runs it, so no namespace trait has a method for it.
     pub inbound: crate::runtime::orm::inbound::Inbound,
+{{- end }}
+{{- if .HasTenancy }}
+    /// Multi-tenancy resolution configuration (#923), mounted outermost
+    /// before authentication, route dispatch, rate limiting, and `/api/mcp`.
+    pub tenancy: TenantResolutionConfig,
 {{- end }}
 }
 {{- if .WebhookProviders }}

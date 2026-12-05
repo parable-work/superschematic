@@ -157,6 +157,7 @@ mod tests {
     fn a_subscription_holds_what_its_stream_delivers_and_drops_the_oldest_past_its_buffer() {
         let hub: SharedHub = Arc::default();
         let query = EventsQuery {
+            namespace: "default".into(),
             after: After::Head,
             schema: Some("Note".into()),
             instance_id: None,

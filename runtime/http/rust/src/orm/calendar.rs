@@ -811,7 +811,8 @@ mod pg {
         }
         let definition = routes.tables.definition()?;
         let client = routes.tables.pool().get().await.map_err(|err| {
-            ApiError::service_unavailable(format!("the database is unreachable: {err}"))
+            tracing::error!(error = %err, "Database unreachable");
+            ApiError::service_unavailable("The database is temporarily unavailable")
         })?;
         let mut repositories = Repositories::new(&client, definition)?;
         if let Some(keys) = routes.tables.keys() {

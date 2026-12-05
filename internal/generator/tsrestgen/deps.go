@@ -981,3 +981,87 @@ func (d DepsInfo) ContentBuckets() bool {
 	}
 	return false
 }
+
+// BehaviorWorkersTenancy reports whether behavior-workers.ts should restore
+// TenantContext from claimed tenant-scoped messages (#923).
+func (o *APIOutput) BehaviorWorkersTenancy() bool {
+	return o.HasTenancy || o.DatabaseHasTenancy
+}
+
+// HasPublicNamespaces reports whether tenancy is enabled and at least one
+// implementable namespace has all routes declared @publicRoute (#923).
+func (o *APIOutput) HasPublicNamespaces() bool {
+	if !o.HasTenancy {
+		return false
+	}
+	for _, ns := range o.Namespaces {
+		if ns.AllPublic {
+			return true
+		}
+	}
+	return false
+}
+
+// AllNamespacesPublic reports whether tenancy is enabled, there is at least
+// one implementable namespace, and every implementable namespace is all
+// @publicRoute (#923).
+func (o *APIOutput) AllNamespacesPublic() bool {
+	if !o.HasTenancy || len(o.Namespaces) == 0 {
+		return false
+	}
+	for _, ns := range o.Namespaces {
+		if !ns.AllPublic {
+			return false
+		}
+	}
+	return true
+}
+
+// PublicDepsGlobalORM reports whether PublicDeps exposes a globalOrm view
+// restricted strictly to @tenantGlobal repositories (#923).
+func (o *APIOutput) PublicDepsGlobalORM() bool {
+	return o.HasTenancy && o.HasPublicAllowTenantGlobalDB && o.DepsORM() && len(o.TenantGlobalTables) > 0
+}
+
+// PublicDepsGlobalORMType returns the TypeScript Pick type for PublicDeps.globalOrm
+// restricted strictly to @tenantGlobal repositories (#923).
+func (o *APIOutput) PublicDepsGlobalORMType() string {
+	if !o.PublicDepsGlobalORM() {
+		return ""
+	}
+	parts := make([]string, len(o.TenantGlobalTables))
+	for i, name := range o.TenantGlobalTables {
+		parts[i] = tsString(name)
+	}
+	return "Pick<" + o.Deps.ORM + ", " + strings.Join(parts, " | ") + ">"
+}
+
+// HasTenantScopedDeps reports whether Deps holds an ORM, bucket, or memory
+// store that tenantDepsOf scopes to an active TenantContext (#923).
+func (o *APIOutput) HasTenantScopedDeps() bool {
+	return o.DepsORM() || len(o.Deps.Buckets) > 0 || len(o.Deps.MemoryStores) > 0
+}
+
+// DepsRuntimeRootImport renders deps.ts's import from RuntimePackage when
+// HasTenancy is true, keeping value and type imports deduplicated and unused-free.
+func (o *APIOutput) DepsRuntimeRootImport() string {
+	values := []string{"NoTenantError", "currentTenant", "tenantBucket", "tenantMemoryStore"}
+	if o.Deps.ContentBuckets() {
+		values = append(values, "contentBucket")
+	}
+	slices.Sort(values)
+	types := []string{"Bucket", "Logger", "MemoryStore", "TenantContext"}
+	if o.ChecksEndUsers() {
+		types = append(types, "Authenticator")
+	}
+	if o.Deps.ContentBuckets() {
+		types = append(types, "ContentBucket")
+	}
+	slices.Sort(types)
+	items := make([]string, 0, len(values)+len(types))
+	items = append(items, values...)
+	for _, t := range types {
+		items = append(items, "type "+t)
+	}
+	return "import { " + strings.Join(items, ", ") + " } from " + tsString(o.RuntimePackage) + ";"
+}

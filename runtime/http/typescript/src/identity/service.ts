@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { hasAnyPermission, type PermissionMatcher } from '../auth.js';
 import { HttpProblem } from '../problem.js';
+import { currentTenant } from '../tenancy.js';
 import { parseIdentityConfig, type Argon2Params, type IdentityConfig } from './config.js';
 import {
   API_KEY_MAX_ALLOWED_ADDRESSES,
@@ -835,6 +836,7 @@ export class IdentityService {
     const lastSeen = (session.lastSeenAt ?? session.createdAt).getTime();
     const idle = this.config.idleTimeoutSeconds * 1000;
     if (idle > 0 && now - lastSeen >= idle) throw unauthenticated(new Error('the session is idle'));
+    await this.requireTenantMembership(user.id);
     const interval = this.config.touchIntervalSeconds * 1000;
     if (session.lastSeenAt === null || now - session.lastSeenAt.getTime() >= interval) {
       await this.store.touchSession(session.id, new Date(now), new Date(now - interval));
@@ -890,6 +892,7 @@ export class IdentityService {
         throw unauthenticated(new Error('the client address is not allowed for this API key'));
       }
     }
+    await this.requireTenantMembership(user.id);
     const interval = this.config.touchIntervalSeconds * 1000;
     if (key.lastUsedAt === null || now - key.lastUsedAt.getTime() >= interval) {
       await this.store.touchApiKey(key.id, new Date(now), new Date(now - interval));
@@ -906,6 +909,14 @@ export class IdentityService {
       apiKeyId: key.id,
       transport: 'bearer',
     };
+  }
+
+  /** Enforces active @tenantMembers membership when a TenantContext is active (#923). */
+  private async requireTenantMembership(userId: string): Promise<void> {
+    const tenant = currentTenant();
+    if (!tenant || !this.store.hasTenantMembers?.()) return;
+    const active = await this.store.isTenantMember!(tenant.tenantId, userId);
+    if (!active) throw identityForbidden('User is not an active member of this tenant');
   }
 
   /** Revokes the caller's session. An API key's principal has none to revoke and is 403 forbidden. */

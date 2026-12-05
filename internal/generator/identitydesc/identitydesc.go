@@ -51,6 +51,33 @@ type Descriptor struct {
 	// email scalar and the user key an Identity.UUID, which the table's
 	// principal column holds.
 	ChannelIdentity *ChannelIdentity `json:"channelIdentity,omitempty"`
+	// Tenancy describes the schema's @tenant table and optional @tenantMembers
+	// membership table (#923). Nil when the schema declares no @tenant table.
+	Tenancy *Tenancy `json:"tenancy,omitempty"`
+}
+
+// Tenancy describes a DB schema's @tenant table and optional @tenantMembers
+// membership table (#923) for the identity runtimes.
+type Tenancy struct {
+	TenantTable string         `json:"tenantTable"`
+	TenantKey   string         `json:"tenantKey"`
+	HostColumn  string         `json:"hostColumn,omitempty"`
+	Members     *TenantMembers `json:"members,omitempty"`
+}
+
+// TenantMembers describes the @tenantMembers membership table (#923).
+type TenantMembers struct {
+	Table   string               `json:"table"`
+	Columns TenantMembersColumns `json:"columns"`
+}
+
+// TenantMembersColumns are the columns of the @tenantMembers table (#923).
+type TenantMembersColumns struct {
+	ID        string `json:"id"`
+	Tenant    string `json:"tenant"`
+	User      string `json:"user"`
+	CreatedAt string `json:"createdAt"`
+	RevokedAt string `json:"revokedAt"`
 }
 
 // ChannelIdentity is the @channelIdentities table (D153, #815).
@@ -163,6 +190,7 @@ type RoleGrantColumns struct {
 	User      string `json:"user"`
 	Role      string `json:"role"`
 	GrantedAt string `json:"grantedAt"`
+	Tenant    string `json:"tenant,omitempty"`
 }
 
 // RoleProposal is the UserRoleProposal table the loader adds beside a
@@ -185,6 +213,7 @@ type RoleProposalColumns struct {
 	ProposedAt  string `json:"proposedAt"`
 	DecidedBy   string `json:"decidedBy"`
 	DecidedAt   string `json:"decidedAt"`
+	Tenant      string `json:"tenant,omitempty"`
 }
 
 // APIKey is the UserApiKey table the loader adds (D114).
@@ -425,6 +454,9 @@ func describe(schema *ir.Schema, userTable, roleTable *ir.TypeDef) (Descriptor, 
 	if d.ChannelIdentity, err = describeChannelIdentity(schema, key, login); err != nil {
 		return Descriptor{}, err
 	}
+	if d.Tenancy, err = describeTenancy(schema, userTable); err != nil {
+		return Descriptor{}, err
+	}
 
 	if roleTable == nil {
 		return d, nil
@@ -459,6 +491,9 @@ func describe(schema *ir.Schema, userTable, roleTable *ir.TypeDef) (Descriptor, 
 			GrantedAt: grant.column(grant.field(ir.IdentityRoleGrantGrantedAtField)),
 		},
 	}
+	if grantTable.TenantScoped {
+		d.RoleGrant.Columns.Tenant = ir.TenantIDColumn
+	}
 	if grant.err != nil {
 		return Descriptor{}, grant.err
 	}
@@ -484,6 +519,9 @@ func describe(schema *ir.Schema, userTable, roleTable *ir.TypeDef) (Descriptor, 
 				DecidedBy:   proposal.relation(ir.IdentityRoleProposalDecidedByField, userTable),
 				DecidedAt:   proposal.column(proposal.field(ir.IdentityRoleProposalDecidedAtField)),
 			},
+		}
+		if proposalTable.TenantScoped {
+			d.RoleProposal.Columns.Tenant = ir.TenantIDColumn
 		}
 		if proposal.err != nil {
 			return Descriptor{}, proposal.err
@@ -607,6 +645,51 @@ func describeChannelIdentity(schema *ir.Schema, key, login *ir.FieldDef) (*Chann
 		return nil, c.err
 	}
 	return d, nil
+}
+
+// describeTenancy describes the schema's @tenant table and optional
+// @tenantMembers membership table (#923).
+func describeTenancy(schema *ir.Schema, userTable *ir.TypeDef) (*Tenancy, error) {
+	tenantTable := schema.TenantTable()
+	if tenantTable == nil {
+		return nil, nil
+	}
+	t := &Tenancy{
+		TenantTable: sqlutil.TableName(tenantTable),
+		TenantKey:   sqlutil.KeyColumnOf(tenantTable),
+	}
+	if tenantTable.Tenant != nil && tenantTable.Tenant.HostField != "" {
+		tc := columnsOf(schema, tenantTable)
+		t.HostColumn = tc.column(tc.field(tenantTable.Tenant.HostField))
+		if tc.err != nil {
+			return nil, tc.err
+		}
+	}
+	if membersTable := schema.TenantMembersTable(); membersTable != nil {
+		mc := columnsOf(schema, membersTable)
+		userCol := ""
+		if uf := mc.field(ir.TenantMemberUserField); uf != nil {
+			if uf.Relation != nil {
+				userCol = mc.relation(ir.TenantMemberUserField, userTable)
+			} else {
+				userCol = mc.column(uf)
+			}
+		}
+		t.Members = &TenantMembers{
+			Table: sqlutil.TableName(membersTable),
+			Columns: TenantMembersColumns{
+				ID:        mc.column(mc.key()),
+				Tenant:    mc.relation(ir.TenantMemberTenantField, tenantTable),
+				User:      userCol,
+				CreatedAt: mc.column(mc.field(ir.TenantMemberCreatedAtField)),
+				RevokedAt: mc.column(mc.field(ir.TenantMemberRevokedAtField)),
+			},
+		}
+		if mc.err != nil {
+			return nil, mc.err
+		}
+	}
+	return t, nil
 }
 
 // added returns the table the loader adds under name beside a User table.

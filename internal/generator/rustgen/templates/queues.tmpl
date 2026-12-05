@@ -84,4 +84,49 @@ pub struct {{.Name}}Enqueue {
 {{- end}}
 {{- end}}
 pub const {{.Const}}: &str = {{.Literal}};
+{{- if and $.ORM .Descriptor.TenantScoped}}
+
+/// Enqueues a `{{.Name}}` message on Postgres stamped with `tenant` (#923).
+#[cfg(feature = "postgres")]
+pub async fn enqueue_{{.Fn}}_in_tenant<C, M>(
+    client: &C,
+    message: &M,
+    tenant: &{{$.HTTPRuntimeIdent}}::tenancy::TenantContext,
+) -> Result<(), {{$.HTTPRuntimeIdent}}::queue::QueueError>
+where
+    C: {{$.HTTPRuntimeIdent}}::orm::postgres::deadpool_postgres::GenericClient,
+    M: serde::Serialize + ?Sized,
+{
+    static DEF: std::sync::OnceLock<
+        Result<{{$.HTTPRuntimeIdent}}::queue::QueueDefinition, {{$.HTTPRuntimeIdent}}::queue::QueueError>,
+    > = std::sync::OnceLock::new();
+    let def = DEF
+        .get_or_init(|| {{$.HTTPRuntimeIdent}}::queue::QueueDefinition::parse({{.Const}}))
+        .as_ref()
+        .map_err(Clone::clone)?;
+    {{$.HTTPRuntimeIdent}}::queue::enqueue_in_tenant(client, def, message, tenant).await
+}
+{{- if .Descriptor.SQLiteStatements}}
+
+/// Enqueues a `{{.Name}}` message on SQLite stamped with `tenant` (#923).
+#[cfg(feature = "sqlite")]
+pub fn enqueue_{{.Fn}}_sqlite_in_tenant<M>(
+    connection: &{{$.HTTPRuntimeIdent}}::orm::sqlite::rusqlite::Connection,
+    message: &M,
+    tenant: &{{$.HTTPRuntimeIdent}}::tenancy::TenantContext,
+) -> Result<(), {{$.HTTPRuntimeIdent}}::queue::QueueError>
+where
+    M: serde::Serialize + ?Sized,
+{
+    static DEF: std::sync::OnceLock<
+        Result<{{$.HTTPRuntimeIdent}}::queue::QueueDefinition, {{$.HTTPRuntimeIdent}}::queue::QueueError>,
+    > = std::sync::OnceLock::new();
+    let def = DEF
+        .get_or_init(|| {{$.HTTPRuntimeIdent}}::queue::QueueDefinition::parse({{.Const}}))
+        .as_ref()
+        .map_err(Clone::clone)?;
+    {{$.HTTPRuntimeIdent}}::queue::enqueue_sqlite_in_tenant(connection, def, message, tenant)
+}
+{{- end}}
+{{- end}}
 {{- end}}

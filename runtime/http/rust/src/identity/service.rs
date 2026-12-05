@@ -1444,11 +1444,26 @@ impl Service {
     /// same rules but the idle one, and its `lastUsedAt` is written as
     /// `lastSeenAt` is (D114).
     pub async fn authenticate(&self, parts: &Parts) -> Result<Option<IdentityPrincipal>, ApiError> {
+        let tenant = crate::tenancy::tenant_from_parts(parts);
+        self.authenticate_in_tenant(parts, tenant).await
+    }
+
+    /// [`Service::authenticate`] scoped to `tenant`. When `tenant` is `Some`:
+    /// - If the store declares `@tenantMembers`, non-members or revoked
+    ///   members are refused with HTTP 403 `forbidden` without clearing the
+    ///   global session cookie.
+    /// - Roles and effective permissions are loaded strictly for `tenant`.
+    pub async fn authenticate_in_tenant(
+        &self,
+        parts: &Parts,
+        tenant: Option<&crate::tenancy::TenantContext>,
+    ) -> Result<Option<IdentityPrincipal>, ApiError> {
         self.authenticate_with_client_ip(
             &parts.method,
             &request_host(parts),
             &parts.headers,
             client_ip_from_parts(parts),
+            tenant,
         )
         .await
     }
@@ -1462,8 +1477,26 @@ impl Service {
         host: &[u8],
         headers: &HeaderMap,
     ) -> Result<Option<IdentityPrincipal>, ApiError> {
-        self.authenticate_with_client_ip(method, host, headers, client_ip_from_headers(headers))
+        self.authenticate_head_in_tenant(method, host, headers, None)
             .await
+    }
+
+    /// [`Service::authenticate_head`] scoped to `tenant`.
+    pub async fn authenticate_head_in_tenant(
+        &self,
+        method: &Method,
+        host: &[u8],
+        headers: &HeaderMap,
+        tenant: Option<&crate::tenancy::TenantContext>,
+    ) -> Result<Option<IdentityPrincipal>, ApiError> {
+        self.authenticate_with_client_ip(
+            method,
+            host,
+            headers,
+            client_ip_from_headers(headers),
+            tenant,
+        )
+        .await
     }
 
     async fn authenticate_with_client_ip(
@@ -1472,6 +1505,7 @@ impl Service {
         host: &[u8],
         headers: &HeaderMap,
         client_ip: Option<String>,
+        tenant: Option<&crate::tenancy::TenantContext>,
     ) -> Result<Option<IdentityPrincipal>, ApiError> {
         let credential = match extract_credential(headers, self.config.cookie_name()) {
             CredentialOutcome::None => return Ok(None),
@@ -1502,6 +1536,7 @@ impl Service {
             Some(&audience),
             origin.as_deref(),
             client_ip.as_deref(),
+            tenant,
         )
         .await
         .map(Some)
@@ -1532,8 +1567,45 @@ impl Service {
         token: &str,
         transport: Transport,
     ) -> Result<IdentityPrincipal, ApiError> {
-        self.authenticate_token_with_context(token, transport, None, None, None)
+        self.authenticate_token_with_context(token, transport, None, None, None, None)
             .await
+    }
+
+    /// [`Service::authenticate_token`] scoped to `tenant`.
+    pub async fn authenticate_token_in_tenant(
+        &self,
+        token: &str,
+        transport: Transport,
+        tenant: Option<&crate::tenancy::TenantContext>,
+    ) -> Result<IdentityPrincipal, ApiError> {
+        self.authenticate_token_with_context(token, transport, None, None, None, tenant)
+            .await
+    }
+
+    async fn resolve_roles_for_tenant(
+        &self,
+        user_id: &str,
+        tenant: Option<&crate::tenancy::TenantContext>,
+    ) -> Result<Vec<Role>, ApiError> {
+        match tenant {
+            Some(tc) => {
+                if self.store.has_tenant_members() {
+                    let is_member = self
+                        .store
+                        .is_tenant_member(tc.tenant_id(), user_id)
+                        .await
+                        .map_err(store_failure)?;
+                    if !is_member {
+                        return Err(forbidden("Not a member of this tenant"));
+                    }
+                }
+                self.store
+                    .user_roles_in_tenant(tc.tenant_id(), user_id)
+                    .await
+                    .map_err(store_failure)
+            }
+            None => self.store.user_roles(user_id).await.map_err(store_failure),
+        }
     }
 
     async fn authenticate_token_with_context(
@@ -1543,17 +1615,20 @@ impl Service {
         audience: Option<&OAuthAudience>,
         request_origin: Option<&str>,
         client_ip: Option<&str>,
+        tenant: Option<&crate::tenancy::TenantContext>,
     ) -> Result<IdentityPrincipal, ApiError> {
         if transport == Transport::Bearer && is_api_key(token.as_bytes()) {
             return self
-                .authenticate_api_key(token, request_origin, client_ip)
+                .authenticate_api_key(token, request_origin, client_ip, tenant)
                 .await;
         }
         if transport == Transport::Bearer && is_oauth_access_token(token.as_bytes()) {
             let Some(oauth) = &self.oauth else {
                 return Err(unauthenticated());
             };
-            return oauth.authenticate(self, token, audience).await;
+            return oauth
+                .authenticate_in_tenant(self, token, audience, tenant)
+                .await;
         }
         let record = match self.store.find_session(&hash_token(token)).await {
             Ok(record) => record,
@@ -1586,10 +1661,8 @@ impl Service {
                 .map_err(store_failure)?;
         }
         let roles = self
-            .store
-            .user_roles(&record.user.id)
-            .await
-            .map_err(store_failure)?;
+            .resolve_roles_for_tenant(&record.user.id, tenant)
+            .await?;
         let permissions = effective_permissions(roles.iter().map(|r| r.permissions.as_slice()));
         Ok(IdentityPrincipal {
             id: record.user.id,
@@ -1619,6 +1692,7 @@ impl Service {
         token: &str,
         request_origin: Option<&str>,
         client_ip: Option<&str>,
+        tenant: Option<&crate::tenancy::TenantContext>,
     ) -> Result<IdentityPrincipal, ApiError> {
         let record = match self.store.find_api_key(&hash_token(token)).await {
             Ok(record) => record,
@@ -1656,10 +1730,8 @@ impl Service {
                 .map_err(store_failure)?;
         }
         let mut roles = self
-            .store
-            .user_roles(&record.user.id)
-            .await
-            .map_err(store_failure)?;
+            .resolve_roles_for_tenant(&record.user.id, tenant)
+            .await?;
         if let Some(named) = &key.permissions {
             roles = narrow_roles(&roles, named);
         }
@@ -2122,6 +2194,41 @@ impl Service {
         self.user(user_id).await
     }
 
+    /// Grants a role to a user within `tenant` (`roles.write`).
+    pub async fn grant_role_in_tenant(
+        &self,
+        caller: &IdentityPrincipal,
+        tenant: &crate::tenancy::TenantContext,
+        user_id: &str,
+        role_id: &str,
+    ) -> Result<IdentityUser, ApiError> {
+        self.require(caller, PERMISSION_ROLES_WRITE)?;
+        let role = self
+            .store
+            .get_role(role_id)
+            .await
+            .map_err(|err| store_error(err, "Role"))?;
+        let missing = uncovered(&caller.permissions, &role.permissions);
+        if !missing.is_empty() {
+            return Err(not_held(missing));
+        }
+        self.store
+            .grant_role_in_tenant(tenant.tenant_id(), user_id, role_id, self.now())
+            .await
+            .map_err(|err| store_error(err, "User or role"))?;
+        let mut user = self
+            .store
+            .get_user(user_id)
+            .await
+            .map_err(|err| store_error(err, "User"))?;
+        user.roles = self
+            .store
+            .user_roles_in_tenant(tenant.tenant_id(), user_id)
+            .await
+            .map_err(store_failure)?;
+        Ok(identity_user(user))
+    }
+
     fn require_role_review(&self, caller: &IdentityPrincipal) -> Result<(), ApiError> {
         if caller.id.is_empty() {
             return Err(unauthenticated());
@@ -2286,6 +2393,32 @@ impl Service {
             .await
             .map_err(|err| store_error(err, "User or role"))?;
         self.user(user_id).await
+    }
+
+    /// Revokes a role from a user within `tenant` (`roles.write`).
+    pub async fn revoke_role_in_tenant(
+        &self,
+        caller: &IdentityPrincipal,
+        tenant: &crate::tenancy::TenantContext,
+        user_id: &str,
+        role_id: &str,
+    ) -> Result<IdentityUser, ApiError> {
+        self.require(caller, PERMISSION_ROLES_WRITE)?;
+        self.store
+            .revoke_role_in_tenant(tenant.tenant_id(), user_id, role_id)
+            .await
+            .map_err(|err| store_error(err, "User or role"))?;
+        let mut user = self
+            .store
+            .get_user(user_id)
+            .await
+            .map_err(|err| store_error(err, "User"))?;
+        user.roles = self
+            .store
+            .user_roles_in_tenant(tenant.tenant_id(), user_id)
+            .await
+            .map_err(store_failure)?;
+        Ok(identity_user(user))
     }
 
     /// Admits the caller of an API key operation of the session set

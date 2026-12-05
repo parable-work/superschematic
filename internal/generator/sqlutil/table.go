@@ -595,6 +595,12 @@ type TableModel struct {
 	// @accessLog one, AccessRoles for the UserRole table of a schema with
 	// grants, whose rows a grant's role names. Empty for every other.
 	Access string
+
+	// TenantScoped reports whether the table is row-level tenant-scoped (#923).
+	// TenantColumn is ir.TenantIDColumn ("tenant_id") when TenantScoped is
+	// true, and empty otherwise.
+	TenantScoped bool
+	TenantColumn string
 }
 
 // ColumnModel is a column of a table.
@@ -1059,11 +1065,15 @@ func AudienceOf(td *ir.TypeDef) *AudienceModel {
 func tableOf(td *ir.TypeDef, schema *ir.Schema, sqlTypes map[string]string, scalars map[string]ScalarClass, enums, unions map[string]bool) (TableModel, error) {
 	name := TableName(td)
 	table := TableModel{
-		Type:       td.Name,
-		Name:       name,
-		Quoted:     QuoteIdentifier(name),
-		Versioned:  td.Versioned,
-		HasVersion: td.Versioned || td.Optimistic,
+		Type:         td.Name,
+		Name:         name,
+		Quoted:       QuoteIdentifier(name),
+		Versioned:    td.Versioned,
+		HasVersion:   td.Versioned || td.Optimistic,
+		TenantScoped: td.TenantScoped,
+	}
+	if td.TenantScoped {
+		table.TenantColumn = ir.TenantIDColumn
 	}
 	for _, f := range td.Fields {
 		switch f.Name {
@@ -1292,6 +1302,7 @@ func uniqueKeys(td *ir.TypeDef, table *TableModel) ([]UniqueKey, error) {
 		seen[key.Name] = true
 		deletedAt := false
 		var casts, named []string
+		var exprQuoted []string
 		for _, field := range fields {
 			column := table.columnOfKey(field)
 			if column == nil {
@@ -1299,9 +1310,14 @@ func uniqueKeys(td *ir.TypeDef, table *TableModel) ([]UniqueKey, error) {
 			}
 			key.Columns = append(key.Columns, column.Name)
 			key.ColumnTypes = append(key.ColumnTypes, column.SQLType())
+			exprQuoted = append(exprQuoted, QuoteIdentifier(column.Name))
 			deletedAt = deletedAt || column.Audit == AuditDeletedAt
 			casts = append(casts, fmt.Sprintf("CAST($%d AS %s)", len(casts)+1, column.SQLType()))
 			named = append(named, fmt.Sprintf("?%d AS %s", len(named)+1, QuoteIdentifier(column.Name)))
+		}
+		if table.TenantScoped && (len(key.Columns) == 0 || key.Columns[0] != ir.TenantIDColumn) {
+			key.Columns = append([]string{ir.TenantIDColumn}, key.Columns...)
+			key.ColumnTypes = append([]string{"UUID"}, key.ColumnTypes...)
 		}
 		quoted := make([]string, len(key.Columns))
 		for i, column := range key.Columns {
@@ -1310,32 +1326,38 @@ func uniqueKeys(td *ir.TypeDef, table *TableModel) ([]UniqueKey, error) {
 		// The conflict target infers the index sqlgen writes: over its
 		// expression, when it has one (D83), and naming its predicate, the
 		// @index's where and, on a soft-deletable table, the live rows
-		// alone (IndexPredicate).
+		// alone (IndexPredicate). On a @tenantScoped table (#923), tenant_id
+		// leads the conflict target so ON CONFLICT matches the tenant-scoped
+		// unique constraint or index.
 		key.Conflict = "(" + strings.Join(quoted, ", ") + ")"
 		key.Rows = "SELECT " + table.columnList() + " FROM " + table.Quoted + " WHERE " + key.Conflict + " IN (%s)"
 		key.SQLiteRows = "SELECT " + table.columnList() + " FROM " + table.Quoted + " WHERE " + key.Conflict + " IN (VALUES %s)"
 		if idx != nil {
 			if idx.Expression != "" {
-				key.Conflict = "((" + idx.Expression + "))"
+				if table.TenantScoped {
+					key.Conflict = "(" + QuoteIdentifier(ir.TenantIDColumn) + ", (" + idx.Expression + "))"
+				} else {
+					key.Conflict = "((" + idx.Expression + "))"
+				}
 				key.Expression, key.Rows, key.SQLiteRows = true, "", ""
 				key.ExpressionSQL = idx.Expression
 				// The expression reads the key's columns (ir.IndexDef), so
 				// over a row of the input's values under the table's name
 				// and theirs it is the input's value of the key.
 				key.Held = "SELECT " + table.columnList() + " FROM " + table.Quoted +
-					" WHERE (" + idx.Expression + ") = (SELECT (" + idx.Expression + ") FROM (VALUES (" + strings.Join(casts, ", ") + ")) AS " + table.Quoted + " (" + strings.Join(quoted, ", ") + "))"
+					" WHERE (" + idx.Expression + ") = (SELECT (" + idx.Expression + ") FROM (VALUES (" + strings.Join(casts, ", ") + ")) AS " + table.Quoted + " (" + strings.Join(exprQuoted, ", ") + "))"
 				key.SQLiteHeld = "SELECT " + table.columnList() + " FROM " + table.Quoted +
 					" WHERE (" + idx.Expression + ") = (SELECT (" + idx.Expression + ") FROM (SELECT " + strings.Join(named, ", ") + ") AS " + table.Quoted + ")"
 
 				// Batched expression evaluation and lookup by ordinality for
 				// UpsertMany on an expression key (D105).
-				pgAliasCols := "_ss_ord, " + strings.Join(quoted, ", ")
+				pgAliasCols := "_ss_ord, " + strings.Join(exprQuoted, ", ")
 				key.ExprEval = "SELECT _ss_ord, CAST((" + idx.Expression + ") AS TEXT) AS _upsert_key FROM (VALUES %s) AS " + table.Quoted + " (" + pgAliasCols + ")"
 				key.ExprRows = "WITH _ss_eval AS (SELECT _ss_ord, (" + idx.Expression + ") AS _ss_key FROM (VALUES %s) AS " + table.Quoted + " (" + pgAliasCols + ")) SELECT " + table.qualifiedColumnList() + ", _ss_eval._ss_ord FROM _ss_eval JOIN " + table.Quoted + " ON (" + idx.Expression + ") = _ss_eval._ss_key"
 
-				sqliteCols := make([]string, 0, len(quoted)+1)
+				sqliteCols := make([]string, 0, len(exprQuoted)+1)
 				sqliteCols = append(sqliteCols, "column1 AS _ss_ord")
-				for i, qcol := range quoted {
+				for i, qcol := range exprQuoted {
 					sqliteCols = append(sqliteCols, fmt.Sprintf("column%d AS %s", i+2, qcol))
 				}
 				sqliteFrom := "(SELECT " + strings.Join(sqliteCols, ", ") + " FROM (VALUES %s)) AS " + table.Quoted
@@ -1372,7 +1394,8 @@ func uniqueKeys(td *ir.TypeDef, table *TableModel) ([]UniqueKey, error) {
 		// input's: over an expression the two may differ, as 'K1' conflicts
 		// with 'k1' under lower(code). An upsert's WHERE FALSE never runs
 		// it, but ON CONFLICT DO UPDATE, which locks the row, needs a SET.
-		key.Keep = quoted[0] + " = " + table.columnOfKey(fields[0]).Qualified
+		firstCol := table.columnOfKey(fields[0])
+		key.Keep = firstCol.Quoted + " = " + firstCol.Qualified
 		keys = append(keys, key)
 		return nil
 	}

@@ -57,6 +57,9 @@ type ormSearchable struct {
 	// attachments sub-table, when the declaration indexes them.
 	Comments *ormSearchComments `json:"comments,omitempty"`
 	Files    *ormSearchFiles    `json:"files,omitempty"`
+	// TenantScoped and TenantColumn mark a @tenantScoped search index (#923).
+	TenantScoped bool   `json:"tenantScoped,omitempty"`
+	TenantColumn string `json:"tenantColumn,omitempty"`
 }
 
 type ormSearchAudience struct {
@@ -131,6 +134,14 @@ func searchableOf(schema *ir.Schema, td *ir.TypeDef, tables []sqlutil.TableModel
 		Key:      key.Quoted,
 		KeyType:  strings.ToLower(key.Type),
 		UUID:     key.Def == nil || key.Def.TypeRef.Name == "Identity.UUID" || key.Def.TypeRef.Name == "Identity.UserID",
+	}
+	if table.TenantScoped || index.TenantScoped {
+		out.TenantScoped = true
+		if table.TenantColumn != "" {
+			out.TenantColumn = table.TenantColumn
+		} else {
+			out.TenantColumn = index.TenantColumn
+		}
 	}
 	if out.KeyType == "" {
 		out.KeyType = "uuid"

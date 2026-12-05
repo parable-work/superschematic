@@ -2,9 +2,10 @@ import { reachesOf, rolesByName } from './access.js';
 import type { Principal } from './auth.js';
 import { accessCallerOf } from './caller.js';
 import { requestIdOf } from './envelope.js';
-import { audienceConditions, ormDialect, type PlainRepository } from './orm.js';
+import { audienceConditions, ormDialect, ormTenantScope, type PlainRepository } from './orm.js';
 import { badRequest, methodNotAllowed, problemResponse, unauthorized, type HttpProblem } from './problem.js';
 import { postgresQuery, searchPlan } from './search-query.js';
+import { NoTenantError } from './tenancy.js';
 import {
   indexSearch,
   rankIndex,
@@ -67,6 +68,10 @@ export interface EnvironmentSearchDefinition {
   readonly document: string;
   /** The text search configuration its words are in, simple unless set. */
   readonly config?: string;
+  /** Whether the environment search index is tenant-scoped (#923). */
+  readonly tenantScoped?: boolean;
+  /** Optional tenant column name; defaults to 'tenant_id'. */
+  readonly tenantColumn?: string;
 }
 
 /** The search database: its ORM, which statements run on as the system, and its index's definition. */
@@ -251,38 +256,71 @@ function indexRunner(index: EnvironmentIndex): OrmShape {
  * row, its reach and a version, and the write. Answers the keys whose row
  * it copied, the others written as tombstones.
  */
+function envTenantColumn(d: { readonly tenantColumn?: string }): string {
+  const raw = d.tenantColumn ?? 'tenant_id';
+  const unquoted = raw.startsWith('"') && raw.endsWith('"') && raw.length > 1 ? raw.slice(1, -1).replaceAll('""', '"') : raw;
+  return `"${unquoted.replaceAll('"', '""')}"`;
+}
+
 async function copyRows(system: OrmShape, copy: EnvironmentCopy, table: string, definition: SearchableDefinition, keys: readonly string[], grants?: readonly CopiedGrant[]): Promise<Set<string>> {
   const index = indexRunner(copy.index);
   const target = copy.index.definition.index;
+  const tenantScoped = copy.index.definition.tenantScoped === true || definition.tenantScoped === true;
+  const tCol = tenantScoped ? envTenantColumn(copy.index.definition) : '';
+  const activeTenantId = tenantScoped ? ormTenantScope(system).tenant?.tenantId : undefined;
   const live = grants ?? (await grantsOf(system));
   const copiedKeys = new Set<string>();
   for (const key of new Set(keys)) {
     await system.transaction(async tx => {
       await tx.query(`SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))`, [grantsLock(copy.database)]);
       await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [rowLock(copy.database, table, key)]);
+      const readArgs: unknown[] = [table, key];
+      let joinTenant = '';
+      if (activeTenantId !== undefined) {
+        readArgs.push(activeTenantId);
+        joinTenant = ` AND si.${tCol} = $${readArgs.length}`;
+      }
       const read = await tx.query(
-        `SELECT v.version, si.title, si.body, si.comments, si.files, si.scope, si.audience::text[] AS audience, si.agents, si.text_hash, si.embedding, si.embedding_model, si.source_key IS NOT NULL AS present
+        `SELECT v.version${tenantScoped ? `, si.${tCol} AS tenant_id` : ''}, si.title, si.body, si.comments, si.files, si.scope, si.audience::text[] AS audience, si.agents, si.text_hash, si.embedding, si.embedding_model, si.source_key IS NOT NULL AS present
          FROM (SELECT nextval('${SEARCH_ENVIRONMENT_SEQUENCE}') AS version) AS v
-         LEFT JOIN ${definition.index} AS si ON si.source_table = $1 AND si.source_key = $2`,
-        [table, key]
+         LEFT JOIN ${definition.index} AS si ON si.source_table = $1 AND si.source_key = $2${joinTenant}`,
+        readArgs
       );
       const row = read.rows[0]!;
       const present = row.present === true;
       const reach = present ? await reachOfRow(system, live, table, definition, key) : [];
       if (present) copiedKeys.add(key);
-      await index.query(
-        `INSERT INTO ${target} AS e (database, source_table, source_key, object, title, body, comments, files, scope, audience, agents, reach, text_hash, embedding, embedding_model, version, indexed_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::uuid[], $11, $12::text[], $13, $14::float8[], $15, $16, now())
-         ON CONFLICT (database, source_table, source_key, object) DO UPDATE SET
-           title = EXCLUDED.title, body = EXCLUDED.body, comments = EXCLUDED.comments, files = EXCLUDED.files, scope = EXCLUDED.scope,
-           audience = EXCLUDED.audience, agents = EXCLUDED.agents, reach = EXCLUDED.reach, text_hash = EXCLUDED.text_hash,
-           embedding = EXCLUDED.embedding, embedding_model = EXCLUDED.embedding_model, version = EXCLUDED.version, indexed_at = EXCLUDED.indexed_at
-         WHERE e.version < EXCLUDED.version`,
-        present
-          ? [copy.database, table, key, ENVIRONMENT_OBJECT_ROW, row.title ?? '', row.body, row.comments, row.files, row.scope, row.audience, row.agents, reach, row.text_hash, row.embedding, row.embedding_model, String(row.version)]
-          : // A tombstone: found by no search, it holds off a late write of the row.
-            [copy.database, table, key, ENVIRONMENT_OBJECT_ROW, '', null, null, null, null, [], 'none', [], null, null, null, String(row.version)]
-      );
+      if (tenantScoped) {
+        const rowTenant = (row.tenant_id as string | undefined) ?? activeTenantId;
+        if (rowTenant === undefined || rowTenant === null || rowTenant === '') {
+          throw new NoTenantError('copyRows: tenant-scoped environment search index requires a tenantId');
+        }
+        await index.query(
+          `INSERT INTO ${target} AS e (${tCol}, database, source_table, source_key, object, title, body, comments, files, scope, audience, agents, reach, text_hash, embedding, embedding_model, version, indexed_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::uuid[], $12, $13::text[], $14, $15::float8[], $16, $17, now())
+           ON CONFLICT (${tCol}, database, source_table, source_key, object) DO UPDATE SET
+             title = EXCLUDED.title, body = EXCLUDED.body, comments = EXCLUDED.comments, files = EXCLUDED.files, scope = EXCLUDED.scope,
+             audience = EXCLUDED.audience, agents = EXCLUDED.agents, reach = EXCLUDED.reach, text_hash = EXCLUDED.text_hash,
+             embedding = EXCLUDED.embedding, embedding_model = EXCLUDED.embedding_model, version = EXCLUDED.version, indexed_at = EXCLUDED.indexed_at
+           WHERE e.version < EXCLUDED.version`,
+          present
+            ? [rowTenant, copy.database, table, key, ENVIRONMENT_OBJECT_ROW, row.title ?? '', row.body, row.comments, row.files, row.scope, row.audience, row.agents, reach, row.text_hash, row.embedding, row.embedding_model, String(row.version)]
+            : [rowTenant, copy.database, table, key, ENVIRONMENT_OBJECT_ROW, '', null, null, null, null, [], 'none', [], null, null, null, String(row.version)]
+        );
+      } else {
+        await index.query(
+          `INSERT INTO ${target} AS e (database, source_table, source_key, object, title, body, comments, files, scope, audience, agents, reach, text_hash, embedding, embedding_model, version, indexed_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::uuid[], $11, $12::text[], $13, $14::float8[], $15, $16, now())
+           ON CONFLICT (database, source_table, source_key, object) DO UPDATE SET
+             title = EXCLUDED.title, body = EXCLUDED.body, comments = EXCLUDED.comments, files = EXCLUDED.files, scope = EXCLUDED.scope,
+             audience = EXCLUDED.audience, agents = EXCLUDED.agents, reach = EXCLUDED.reach, text_hash = EXCLUDED.text_hash,
+             embedding = EXCLUDED.embedding, embedding_model = EXCLUDED.embedding_model, version = EXCLUDED.version, indexed_at = EXCLUDED.indexed_at
+           WHERE e.version < EXCLUDED.version`,
+          present
+            ? [copy.database, table, key, ENVIRONMENT_OBJECT_ROW, row.title ?? '', row.body, row.comments, row.files, row.scope, row.audience, row.agents, reach, row.text_hash, row.embedding, row.embedding_model, String(row.version)]
+            : [copy.database, table, key, ENVIRONMENT_OBJECT_ROW, '', null, null, null, null, [], 'none', [], null, null, null, String(row.version)]
+        );
+      }
     });
   }
   return copiedKeys;
@@ -299,22 +337,37 @@ async function copyGrant(system: OrmShape, copy: EnvironmentCopy, key: string): 
   const grants = accessRepository(system, 'grants')!;
   const index = indexRunner(copy.index);
   const target = copy.index.definition.index;
+  const tenantScoped = copy.index.definition.tenantScoped === true;
+  const tCol = tenantScoped ? envTenantColumn(copy.index.definition) : '';
+  const activeTenantId = tenantScoped ? ormTenantScope(system).tenant?.tenantId : undefined;
   const id = idKey(key);
   await system.transaction(async tx => {
     await tx.query(`SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, [grantsLock(copy.database)]);
+    const clearArgs: unknown[] = [copy.database, id];
+    const clearTenant = activeTenantId !== undefined ? (clearArgs.push(activeTenantId), ` AND ${tCol} = $${clearArgs.length}`) : '';
     await index.query(
       `UPDATE ${target} SET reach = ARRAY(SELECT e FROM unnest(reach) AS e WHERE e <> $2 AND left(e, length($2) + 1) <> $2 || ':' ORDER BY e)
-       WHERE database = $1 AND EXISTS (SELECT 1 FROM unnest(reach) AS e WHERE e = $2 OR left(e, length($2) + 1) = $2 || ':')`,
-      [copy.database, id]
+       WHERE database = $1${clearTenant} AND EXISTS (SELECT 1 FROM unnest(reach) AS e WHERE e = $2 OR left(e, length($2) + 1) = $2 || ':')`,
+      clearArgs
     );
     const [grant] = await grantsOf(system, { [grants.def.key]: { eq: key } });
     if (!grant) return;
     const sources = searchSourcesOf(system);
     const add = async (table: string, entry: string, keys: readonly string[] | undefined) => {
+      const addArgs: unknown[] = [copy.database, table, entry];
+      let extra = '';
+      if (keys !== undefined) {
+        addArgs.push(keys);
+        extra += ` AND source_key = ANY($${addArgs.length}::text[])`;
+      }
+      if (activeTenantId !== undefined) {
+        addArgs.push(activeTenantId);
+        extra += ` AND ${tCol} = $${addArgs.length}`;
+      }
       await index.query(
         `UPDATE ${target} SET reach = ARRAY(SELECT DISTINCT e FROM unnest(array_append(COALESCE(reach, '{}'), $3)) AS e ORDER BY e)
-         WHERE database = $1 AND source_table = $2 AND object = '${ENVIRONMENT_OBJECT_ROW}' AND text_hash IS NOT NULL${keys === undefined ? '' : ' AND source_key = ANY($4::text[])'}`,
-        keys === undefined ? [copy.database, table, entry] : [copy.database, table, entry, keys]
+         WHERE database = $1 AND source_table = $2 AND object = '${ENVIRONMENT_OBJECT_ROW}' AND text_hash IS NOT NULL${extra}`,
+        addArgs
       );
     };
     // Each key as the index holds it: a UUID hyphenated.
@@ -385,6 +438,9 @@ export async function reindexEnvironmentSearch(orm: object, copy: EnvironmentCop
   const batch = options.batch ?? 500;
   const index = indexRunner(copy.index);
   const target = copy.index.definition.index;
+  const tenantScoped = copy.index.definition.tenantScoped === true;
+  const tCol = tenantScoped ? envTenantColumn(copy.index.definition) : '';
+  const activeTenantId = tenantScoped ? ormTenantScope(system).tenant?.tenantId : undefined;
   const grants = await grantsOf(system);
   let count = 0;
   for (const [table, { definition }] of searchSourcesOf(system)) {
@@ -392,17 +448,26 @@ export async function reindexEnvironmentSearch(orm: object, copy: EnvironmentCop
     const kept: string[] = [];
     let after: string | undefined;
     for (;;) {
-      const { rows } = await system.query(
-        `SELECT source_key FROM ${definition.index} WHERE source_table = $1${after === undefined ? '' : ' AND source_key > $2'} ORDER BY source_key LIMIT ${batch}`,
-        after === undefined ? [table] : [table, after]
-      );
+      const readArgs: unknown[] = [table];
+      let where = 'source_table = $1';
+      if (after !== undefined) {
+        readArgs.push(after);
+        where += ` AND source_key > $${readArgs.length}`;
+      }
+      if (activeTenantId !== undefined) {
+        readArgs.push(activeTenantId);
+        where += ` AND ${tCol} = $${readArgs.length}`;
+      }
+      const { rows } = await system.query(`SELECT source_key FROM ${definition.index} WHERE ${where} ORDER BY source_key LIMIT ${batch}`, readArgs);
       const keys = rows.map(row => String(row.source_key));
       count += (await copyRows(system, copy, table, definition, keys, grants)).size;
       kept.push(...keys);
       if (rows.length < batch) break;
       after = keys[keys.length - 1];
     }
-    await index.query(`DELETE FROM ${target} WHERE database = $1 AND source_table = $2 AND (text_hash IS NULL OR NOT (source_key = ANY($3::text[])))`, [copy.database, table, kept]);
+    const delArgs: unknown[] = [copy.database, table, kept];
+    const delTenant = activeTenantId !== undefined ? (delArgs.push(activeTenantId), ` AND ${tCol} = $${delArgs.length}`) : '';
+    await index.query(`DELETE FROM ${target} WHERE database = $1 AND source_table = $2${delTenant} AND (text_hash IS NULL OR NOT (source_key = ANY($3::text[])))`, delArgs);
   }
   return count;
 }
@@ -477,6 +542,13 @@ export async function searchEnvironment(
   }
   if (tables.size === 0) return empty;
   const { index: table, document, config = 'simple' } = index.definition;
+  const tenantScoped = index.definition.tenantScoped === true;
+  let activeTenantId: string | undefined;
+  if (tenantScoped) {
+    const scope = ormTenantScope(index.orm);
+    if (scope.tenant) activeTenantId = scope.tenant.tenantId;
+    else if (!scope.bypass) throw new NoTenantError('searchEnvironment: environment search index is tenant-scoped and requires an active TenantContext or system bypass');
+  }
   const regconfig = `'${config}'::regconfig`;
   const caller = accessCallerOf(principal);
   const args: unknown[] = [];
@@ -487,6 +559,9 @@ export async function searchEnvironment(
   const byVector = plan.all.length === 0;
   const query = postgresQuery(plan, regconfig, param);
   const conditions = byVector ? (plan.none.length > 0 ? [`NOT (${document} @@ (${query}))`] : []) : [`${document} @@ q.q`];
+  if (activeTenantId !== undefined) {
+    conditions.push(`si.${envTenantColumn(index.definition)} = ${param(activeTenantId)}`);
+  }
   conditions.push(`si.object = ${param(ENVIRONMENT_OBJECT_ROW)}`);
   const branches = [...tables].map(([database, kept]) => `(si.database = ${param(database)} AND si.source_table = ANY(${param([...kept.keys()])}::text[]))`);
   conditions.push(`(${branches.join(' OR ')})`);

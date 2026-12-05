@@ -48,6 +48,9 @@ import (
 	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
 {{- end }}
 {{- if .HasBehaviorWorkers }}
+{{- if .HasTenantBehaviorWorkers }}
+	"{{ $.Naming.HTTPRuntimeGoModule }}/tenancy"
+{{- end }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/worker"
 {{- end }}
 	rules "{{ $.Naming.RulesGoModule }}"
@@ -262,6 +265,15 @@ func {{ .QueuesFunc }}(db *orm.{{ if $.Deps.SQLite }}SQLite{{ end }}Database, {{
 					Token:   claim.Token,
 					Attempt: claim.Attempt,
 					Handle: func(ctx context.Context) error {
+{{- if $w.Behavior.DeadlineTenantScoped }}
+						if claim.TenantID != "" {
+							tc, err := tenancy.RestoreForWorker(claim.TenantID)
+							if err != nil {
+								return err
+							}
+							ctx = tenancy.WithContext(ctx, tc)
+						}
+{{- end }}
 						run, err := db.Get{{ $w.Behavior.Table }}Repository().RunDeadline(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token})
 						if err != nil {
 							return err
@@ -314,6 +326,15 @@ func {{ .QueuesFunc }}(db *orm.{{ if $.Deps.SQLite }}SQLite{{ end }}Database, {{
 					Token:   claim.Token,
 					Attempt: claim.Attempt,
 					Handle: func(ctx context.Context) error {
+{{- if $w.Behavior.ChangeTenantScoped }}
+						if claim.TenantID != "" {
+							tc, err := tenancy.RestoreForWorker(claim.TenantID)
+							if err != nil {
+								return err
+							}
+							ctx = tenancy.WithContext(ctx, tc)
+						}
+{{- end }}
 						run, err := db.Get{{ $w.Behavior.Table }}Repository().RunChange(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token})
 						if err != nil {
 							return err
@@ -361,6 +382,15 @@ func {{ .QueuesFunc }}(db *orm.{{ if $.Deps.SQLite }}SQLite{{ end }}Database, {{
 					Token:   claim.Token,
 					Attempt: claim.Attempt,
 					Handle: func(ctx context.Context) error {
+{{- if $w.Behavior.EventTenantScoped }}
+						if claim.TenantID != "" {
+							tc, err := tenancy.RestoreForWorker(claim.TenantID)
+							if err != nil {
+								return err
+							}
+							ctx = tenancy.WithContext(ctx, tc)
+						}
+{{- end }}
 						run, err := db.Get{{ $w.Behavior.Table }}Repository().RunEvent(orm.WithBehaviorCaller(ctx, caller), claim.Message, &rules.Claim{ID: claim.ID, Token: claim.Token}, func(ctx context.Context, tx orm.TxInterface) error {
 							return {{ $w.EventFunc }}(ctx, {{ if $w.Behavior.NeedsWorkers }}workers, {{ end }}{{ if $w.Behavior.Notifies }}notifier, {{ end }}tx, claim.Message)
 						})

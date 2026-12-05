@@ -24,7 +24,7 @@
 use serde_json::{json, Map, Value};
 use superschematic_rules::{Caller, Refusal};
 
-use crate::access::{Action, NAMESPACE};
+use crate::access::{Action, DEFAULT_NAMESPACE};
 use crate::handler::Handler;
 use crate::http::HttpRequest;
 use crate::store::QueuedEvent;
@@ -45,6 +45,7 @@ pub enum After {
 /// One read of the event queue.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventsQuery {
+    pub namespace: String,
     pub after: After,
     pub schema: Option<String>,
     pub instance_id: Option<String>,
@@ -83,10 +84,35 @@ pub fn wants_stream(accept: Option<&str>) -> bool {
 }
 
 impl EventsQuery {
-    /// The read a request's query and headers ask for; the detail of a
-    /// 400 when they ask for none.
+    /// The effective namespace for this query (`default` when empty).
+    pub fn namespace(&self) -> &str {
+        if self.namespace.is_empty() {
+            DEFAULT_NAMESPACE
+        } else {
+            &self.namespace
+        }
+    }
+
+    /// The read a request's query and headers ask for in [`DEFAULT_NAMESPACE`];
+    /// the detail of a 400 when they ask for none.
     pub fn read(request: &HttpRequest, query: &[(String, String)]) -> Result<Self, String> {
+        Self::read_in(DEFAULT_NAMESPACE, request, query)
+    }
+
+    /// The read a request's query and headers ask for in `namespace`; the
+    /// detail of a 400 when they ask for none.
+    pub fn read_in(
+        namespace: impl Into<String>,
+        request: &HttpRequest,
+        query: &[(String, String)],
+    ) -> Result<Self, String> {
+        let namespace = namespace.into();
         let mut read = EventsQuery {
+            namespace: if namespace.is_empty() {
+                DEFAULT_NAMESPACE.to_owned()
+            } else {
+                namespace
+            },
             after: After::Cursor(0),
             schema: None,
             instance_id: None,
@@ -171,12 +197,17 @@ impl EventsQuery {
 
 /// An event as a read answers it: its cursor, kind, namespace, type
 /// (`schema`), row (`instanceId`), use, time and payload.
-pub fn event_json(event: &QueuedEvent) -> Value {
+pub fn event_json(event: &QueuedEvent, namespace: &str) -> Value {
     let at = crate::values::iso_of(event.at).map_or(Value::from(event.at), Value::String);
+    let namespace = if namespace.is_empty() {
+        DEFAULT_NAMESPACE
+    } else {
+        namespace
+    };
     json!({
         "cursor": event.seq,
         "kind": event.kind,
-        "namespace": NAMESPACE,
+        "namespace": namespace,
         "schema": event.type_name,
         "instanceId": event.id,
         "use": event.use_id,
@@ -186,8 +217,8 @@ pub fn event_json(event: &QueuedEvent) -> Value {
 }
 
 /// One server-sent event of an event.
-pub fn frame(event: &QueuedEvent) -> String {
-    let data = serde_json::to_string(&event_json(event)).unwrap_or_default();
+pub fn frame(event: &QueuedEvent, namespace: &str) -> String {
+    let data = serde_json::to_string(&event_json(event, namespace)).unwrap_or_default();
     format!("id: {}\ndata: {data}\n\n", event.seq)
 }
 
@@ -200,9 +231,21 @@ pub fn ready_frame(cursor: i64) -> String {
 pub const HEARTBEAT: &str = ": heartbeat\n\n";
 
 impl Handler<'_> {
-    /// Whether the policy allows a caller an action on a type.
+    /// Whether the policy allows a caller an action on a type in
+    /// [`DEFAULT_NAMESPACE`].
     pub fn allows(&self, caller: &Caller, action: Action, schema: &str) -> bool {
-        self.ask(caller, action, schema, None).is_ok()
+        self.allows_in(DEFAULT_NAMESPACE, caller, action, schema)
+    }
+
+    /// Whether the policy allows a caller an action on a type in `namespace`.
+    pub fn allows_in(
+        &self,
+        namespace: &str,
+        caller: &Caller,
+        action: Action,
+        schema: &str,
+    ) -> bool {
+        self.ask(namespace, caller, action, schema, None).is_ok()
     }
 
     /// Admits a read of the event queue: a valid caller, and, for a read of
@@ -210,7 +253,7 @@ impl Handler<'_> {
     pub fn admit_events(&self, caller: &Caller, query: &EventsQuery) -> Result<(), Refusal> {
         self.admit_caller(caller)?;
         match &query.schema {
-            Some(schema) => self.ask(caller, Action::Read, schema, None),
+            Some(schema) => self.ask(query.namespace(), caller, Action::Read, schema, None),
             None => Ok(()),
         }
     }
@@ -228,13 +271,16 @@ impl Handler<'_> {
         let mut kept = Vec::new();
         let mut next = None;
         let mut more = false;
+        let namespace = query.namespace();
         for event in events {
             if kept.len() >= limit {
                 more = true;
                 break;
             }
             next = Some(event.seq);
-            if query.keeps(event) && self.allows(caller, Action::Read, &event.type_name) {
+            if query.keeps(event)
+                && self.allows_in(namespace, caller, Action::Read, &event.type_name)
+            {
                 kept.push(event);
             }
         }
@@ -258,10 +304,15 @@ impl Handler<'_> {
             .cloned()
             .collect();
         let (kept, next, more) = self.events_after(caller, query, &after, query.limit);
+        let namespace = query.namespace();
         let mut page = Map::new();
         page.insert(
             "events".into(),
-            Value::Array(kept.into_iter().map(event_json).collect()),
+            Value::Array(
+                kept.into_iter()
+                    .map(|event| event_json(event, namespace))
+                    .collect(),
+            ),
         );
         page.insert("next".into(), Value::from(next.max(start)));
         page.insert("more".into(), Value::Bool(more));
@@ -311,8 +362,12 @@ mod tests {
         assert!(!query.keeps(&event(3, "Task", "run")));
         assert!(!query.keeps(&event(3, "Job", "other")));
         assert_eq!(
-            frame(&event(3, "Job", "run")),
+            frame(&event(3, "Job", "run"), DEFAULT_NAMESPACE),
             "id: 3\ndata: {\"cursor\":3,\"kind\":\"run\",\"namespace\":\"default\",\"schema\":\"Job\",\"instanceId\":\"r3\",\"use\":\"Schedules\",\"at\":\"2026-01-01T00:00:00.000Z\",\"payload\":{\"n\":3}}\n\n"
+        );
+        assert_eq!(
+            frame(&event(3, "Job", "run"), "tenant-a"),
+            "id: 3\ndata: {\"cursor\":3,\"kind\":\"run\",\"namespace\":\"tenant-a\",\"schema\":\"Job\",\"instanceId\":\"r3\",\"use\":\"Schedules\",\"at\":\"2026-01-01T00:00:00.000Z\",\"payload\":{\"n\":3}}\n\n"
         );
         assert_eq!(
             ready_frame(7),

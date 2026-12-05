@@ -59,6 +59,9 @@ type (
 	ToolHook = registry.ToolHook
 	// RateLimitKey is a principal @rateLimit key an extension names (D131).
 	RateLimitKey = apigen.RateLimitKey
+	// InputDecodeAnswer is an extension's answer to a request body its
+	// input type's decoder refuses; RegisterInputDecodeAnswer registers it.
+	InputDecodeAnswer = apigen.InputDecodeAnswer
 	// PackageDir is an extension generator's output directory that holds
 	// one package per service, which build-all's dependency graph reads.
 	PackageDir = registry.PackageDir

@@ -27,7 +27,7 @@ import { refusalOf, RefusalError, type Store } from './host.js';
 import { encode, JSON_CODEC, raw, RawJson, type Codec } from './json.js';
 
 /** The version of the layout this store writes, kept in dev_meta: rules-dev's LAYOUT_VERSION. */
-export const LAYOUT_VERSION = '1';
+export const LAYOUT_VERSION = '2';
 
 /** A value a statement binds. */
 export type SqlValue = string | number | bigint | null | Uint8Array;
@@ -50,35 +50,36 @@ export interface SqliteConnection {
 
 const TABLES = `CREATE TABLE IF NOT EXISTS dev_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS dev_schema_versions (
-               schema TEXT NOT NULL, version INTEGER NOT NULL, document TEXT NOT NULL,
-               PRIMARY KEY (schema, version));
+               namespace TEXT NOT NULL DEFAULT 'default', schema TEXT NOT NULL, version INTEGER NOT NULL, document TEXT NOT NULL,
+               PRIMARY KEY (namespace, schema, version));
              CREATE TABLE IF NOT EXISTS dev_schema_drafts (
-               schema TEXT PRIMARY KEY, document TEXT NOT NULL);
+               namespace TEXT NOT NULL DEFAULT 'default', schema TEXT NOT NULL, document TEXT NOT NULL,
+               PRIMARY KEY (namespace, schema));
              CREATE TABLE IF NOT EXISTS dev_instances (
-               schema TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL,
+               namespace TEXT NOT NULL DEFAULT 'default', schema TEXT NOT NULL, id TEXT NOT NULL, version INTEGER NOT NULL,
                data TEXT NOT NULL, owned TEXT NOT NULL,
-               PRIMARY KEY (schema, id));
+               PRIMARY KEY (namespace, schema, id));
              CREATE TABLE IF NOT EXISTS dev_deadlines (
-               schema TEXT NOT NULL, id TEXT NOT NULL, use_id TEXT NOT NULL, name TEXT NOT NULL,
+               namespace TEXT NOT NULL DEFAULT 'default', schema TEXT NOT NULL, id TEXT NOT NULL, use_id TEXT NOT NULL, name TEXT NOT NULL,
                at INTEGER NOT NULL, due INTEGER NOT NULL, payload TEXT NOT NULL,
-               PRIMARY KEY (schema, id, use_id, name));
-             CREATE INDEX IF NOT EXISTS dev_deadlines_due ON dev_deadlines (due);
+               PRIMARY KEY (namespace, schema, id, use_id, name));
+             CREATE INDEX IF NOT EXISTS dev_deadlines_due ON dev_deadlines (namespace, due);
              CREATE TABLE IF NOT EXISTS dev_events (
-               seq INTEGER PRIMARY KEY AUTOINCREMENT, schema TEXT NOT NULL, id TEXT NOT NULL,
+               seq INTEGER PRIMARY KEY AUTOINCREMENT, namespace TEXT NOT NULL DEFAULT 'default', schema TEXT NOT NULL, id TEXT NOT NULL,
                use_id TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, payload TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS dev_changes (
-               seq INTEGER PRIMARY KEY AUTOINCREMENT, schema TEXT NOT NULL, id TEXT NOT NULL,
+               seq INTEGER PRIMARY KEY AUTOINCREMENT, namespace TEXT NOT NULL DEFAULT 'default', schema TEXT NOT NULL, id TEXT NOT NULL,
                change TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS dev_shared (
-               schema TEXT NOT NULL, use_id TEXT NOT NULL, tbl TEXT NOT NULL, key TEXT NOT NULL,
+               namespace TEXT NOT NULL DEFAULT 'default', schema TEXT NOT NULL, use_id TEXT NOT NULL, tbl TEXT NOT NULL, key TEXT NOT NULL,
                data TEXT NOT NULL, version INTEGER NOT NULL,
-               PRIMARY KEY (schema, use_id, tbl, key));`;
+               PRIMARY KEY (namespace, schema, use_id, tbl, key));`;
 
 function subTableDdl(table: string): string {
   return `CREATE TABLE IF NOT EXISTS "${table}" (
-                   schema TEXT NOT NULL, id TEXT NOT NULL, use_id TEXT NOT NULL, tbl TEXT NOT NULL,
+                   namespace TEXT NOT NULL DEFAULT 'default', schema TEXT NOT NULL, id TEXT NOT NULL, use_id TEXT NOT NULL, tbl TEXT NOT NULL,
                    key TEXT NOT NULL, data TEXT NOT NULL,
-                   PRIMARY KEY (schema, id, use_id, tbl, key));`;
+                   PRIMARY KEY (namespace, schema, id, use_id, tbl, key));`;
 }
 
 // A store failure as the request's refusal: busy while another writer holds
@@ -125,6 +126,7 @@ export class SqliteStore implements Store {
   /** The behaviors whose shared sub-tables the store holds, by name: each one's table. */
   readonly #subTables = new Map<string, string>();
   readonly #statements = new Map<string, SqliteStatement>();
+  #namespace = 'default';
   #open = false;
 
   /**
@@ -145,6 +147,38 @@ export class SqliteStore implements Store {
         connection.exec(subTableDdl(table));
         this.#subTables.set(behavior.name, table);
       }
+    } catch (error) {
+      throw failed(error);
+    }
+  }
+
+  /** The active namespace this store reads and writes. */
+  namespace(): string {
+    return this.#namespace;
+  }
+
+  /** Selects the active namespace for subsequent reads, writes, and queue queries. */
+  setNamespace(namespace: string): void {
+    this.#namespace = namespace === '' ? 'default' : namespace;
+  }
+
+  /** Every namespace holding state in this SQLite database, sorted. */
+  namespaces(): string[] {
+    try {
+      const seen = new Set<string>([this.#namespace]);
+      const rows = this.#all(
+        `SELECT namespace FROM dev_schema_versions
+         UNION SELECT namespace FROM dev_schema_drafts
+         UNION SELECT namespace FROM dev_instances
+         UNION SELECT namespace FROM dev_deadlines
+         UNION SELECT namespace FROM dev_events
+         UNION SELECT namespace FROM dev_changes
+         UNION SELECT namespace FROM dev_shared`,
+      );
+      for (const row of rows) {
+        seen.add(String(row.namespace));
+      }
+      return [...seen].sort(byCodePoint);
     } catch (error) {
       throw failed(error);
     }
@@ -201,18 +235,27 @@ export class SqliteStore implements Store {
   }
 
   #row(type: string, id: string): string | undefined {
-    const row = this.#get('SELECT version, data, owned FROM dev_instances WHERE schema = ? AND id = ?', type, id);
+    const row = this.#get('SELECT version, data, owned FROM dev_instances WHERE namespace = ? AND schema = ? AND id = ?', this.#namespace, type, id);
     return row === undefined ? undefined : this.#rowJson(id, row);
   }
 
   #rows(type: string): string[] {
-    return this.#all('SELECT id, version, data, owned FROM dev_instances WHERE schema = ? ORDER BY id', type).map(row => this.#rowJson(String(row.id), row));
+    return this.#all('SELECT id, version, data, owned FROM dev_instances WHERE namespace = ? AND schema = ? ORDER BY id', this.#namespace, type).map(row =>
+      this.#rowJson(String(row.id), row),
+    );
   }
 
   #subRowsText(type: string, id: string, useId: string, table: string): { key: string; text: string }[] {
     const out: { key: string; text: string }[] = [];
     for (const subTable of this.#subTables.values()) {
-      for (const row of this.#all(`SELECT key, data FROM "${subTable}" WHERE schema = ? AND id = ? AND use_id = ? AND tbl = ? ORDER BY key`, type, id, useId, table)) {
+      for (const row of this.#all(
+        `SELECT key, data FROM "${subTable}" WHERE namespace = ? AND schema = ? AND id = ? AND use_id = ? AND tbl = ? ORDER BY key`,
+        this.#namespace,
+        type,
+        id,
+        useId,
+        table,
+      )) {
         const key = String(row.key);
         out.push({ key, text: `{"key":${JSON.stringify(key)},"values":${String(row.data)}}` });
       }
@@ -223,7 +266,13 @@ export class SqliteStore implements Store {
   #tableSubRowsText(type: string, useId: string, table: string): string[] {
     const out: { id: string; key: string; text: string }[] = [];
     for (const subTable of this.#subTables.values()) {
-      for (const row of this.#all(`SELECT id, key, data FROM "${subTable}" WHERE schema = ? AND use_id = ? AND tbl = ? ORDER BY id, key`, type, useId, table)) {
+      for (const row of this.#all(
+        `SELECT id, key, data FROM "${subTable}" WHERE namespace = ? AND schema = ? AND use_id = ? AND tbl = ? ORDER BY id, key`,
+        this.#namespace,
+        type,
+        useId,
+        table,
+      )) {
         const id = String(row.id);
         const key = String(row.key);
         out.push({ id, key, text: `{"id":${JSON.stringify(id)},"row":{"key":${JSON.stringify(key)},"values":${String(row.data)}}}` });
@@ -235,7 +284,7 @@ export class SqliteStore implements Store {
   // The values of a shared table's row with its version, a null among them
   // left out, as SharedRow::new reads them.
   #shared(type: string, useId: string, table: string, key: string): { values: Record<string, unknown>; version: number } | undefined {
-    const row = this.#get('SELECT data, version FROM dev_shared WHERE schema = ? AND use_id = ? AND tbl = ? AND key = ?', type, useId, table, key);
+    const row = this.#get('SELECT data, version FROM dev_shared WHERE namespace = ? AND schema = ? AND use_id = ? AND tbl = ? AND key = ?', this.#namespace, type, useId, table, key);
     if (row === undefined) return undefined;
     const values = this.#codec.parse(String(row.data)) as Record<string, unknown>;
     for (const [name, value] of Object.entries(values)) {
@@ -257,7 +306,7 @@ export class SqliteStore implements Store {
 
   /** A row's armed deadlines: each its use, name, time and payload, by use and name. */
   armed(type: string, id: string): { useId: string; name: string; at: number; payload: unknown }[] {
-    return this.#all('SELECT use_id, name, at, payload FROM dev_deadlines WHERE schema = ? AND id = ? ORDER BY use_id, name', type, id).map(row => ({
+    return this.#all('SELECT use_id, name, at, payload FROM dev_deadlines WHERE namespace = ? AND schema = ? AND id = ? ORDER BY use_id, name', this.#namespace, type, id).map(row => ({
       useId: String(row.use_id),
       name: String(row.name),
       at: Number(row.at),
@@ -267,7 +316,7 @@ export class SqliteStore implements Store {
 
   due(now: number): DueDeadline[] {
     try {
-      return this.#all('SELECT schema, id, use_id, name, at, payload FROM dev_deadlines WHERE due <= ? ORDER BY due, schema, id, use_id, name', now).map(row => ({
+      return this.#all('SELECT schema, id, use_id, name, at, payload FROM dev_deadlines WHERE namespace = ? AND due <= ? ORDER BY due, schema, id, use_id, name', this.#namespace, now).map(row => ({
         type: String(row.schema),
         id: String(row.id),
         useId: String(row.use_id),
@@ -282,7 +331,7 @@ export class SqliteStore implements Store {
 
   queued(): QueuedChange[] {
     try {
-      return this.#all('SELECT seq, schema, id, change FROM dev_changes ORDER BY seq').map(row => ({
+      return this.#all('SELECT seq, schema, id, change FROM dev_changes WHERE namespace = ? ORDER BY seq', this.#namespace).map(row => ({
         seq: Number(row.seq),
         type: String(row.schema),
         id: String(row.id),
@@ -295,7 +344,7 @@ export class SqliteStore implements Store {
 
   events(after: number): QueuedEvent[] {
     try {
-      return this.#all('SELECT seq, schema, id, use_id, kind, at, payload FROM dev_events WHERE seq > ? ORDER BY seq', after).map(row => ({
+      return this.#all('SELECT seq, schema, id, use_id, kind, at, payload FROM dev_events WHERE namespace = ? AND seq > ? ORDER BY seq', this.#namespace, after).map(row => ({
         seq: Number(row.seq),
         type: String(row.schema),
         id: String(row.id),
@@ -353,13 +402,14 @@ export class SqliteStore implements Store {
       case 'live': {
         const versions = this.#all(
           `SELECT schema, version, document FROM dev_schema_versions AS v
-                         WHERE version = (SELECT MAX(version) FROM dev_schema_versions WHERE schema = v.schema)
+                         WHERE namespace = ? AND version = (SELECT MAX(version) FROM dev_schema_versions WHERE namespace = v.namespace AND schema = v.schema)
                          ORDER BY schema`,
+          this.#namespace,
         ).map(row => `{"type":${JSON.stringify(String(row.schema))},"version":${Number(row.version)},"document":${String(row.document)}}`);
         return `{"live":[${versions.join(',')}]}`;
       }
       case 'draft': {
-        const row = this.#get('SELECT document FROM dev_schema_drafts WHERE schema = ?', read.type);
+        const row = this.#get('SELECT document FROM dev_schema_drafts WHERE namespace = ? AND schema = ?', this.#namespace, read.type);
         return row === undefined ? '{"draft":null}' : `{"draft":{"type":${JSON.stringify(read.type)},"document":${String(row.document)}}}`;
       }
       case 'row':
@@ -377,7 +427,7 @@ export class SqliteStore implements Store {
         return held === undefined ? '{"sharedRow":null}' : `{"sharedRow":${this.#text({ key: read.key, values: held.values, version: held.version })}}`;
       }
       case 'armed': {
-        const row = this.#get('SELECT at, payload FROM dev_deadlines WHERE schema = ? AND id = ? AND use_id = ? AND name = ?', read.type, read.id, read.useId, read.name);
+        const row = this.#get('SELECT at, payload FROM dev_deadlines WHERE namespace = ? AND schema = ? AND id = ? AND use_id = ? AND name = ?', this.#namespace, read.type, read.id, read.useId, read.name);
         return row === undefined ? '{"armed":null}' : `{"armed":{"at":${Number(row.at)},"payload":${String(row.payload)}}}`;
       }
       default:
@@ -416,56 +466,59 @@ export class SqliteStore implements Store {
 
   #dropRow(type: string, id: string): void {
     for (const subTable of this.#subTables.values()) {
-      this.#run(`DELETE FROM "${subTable}" WHERE schema = ? AND id = ?`, type, id);
+      this.#run(`DELETE FROM "${subTable}" WHERE namespace = ? AND schema = ? AND id = ?`, this.#namespace, type, id);
     }
-    this.#run('DELETE FROM dev_deadlines WHERE schema = ? AND id = ?', type, id);
+    this.#run('DELETE FROM dev_deadlines WHERE namespace = ? AND schema = ? AND id = ?', this.#namespace, type, id);
   }
 
   #apply(write: StoreWrite): void {
+    const ns = this.#namespace;
     switch (write.write) {
       case 'putDraft':
         this.#run(
-          `INSERT INTO dev_schema_drafts (schema, document) VALUES (?, ?)
-                     ON CONFLICT (schema) DO UPDATE SET document = excluded.document`,
+          `INSERT INTO dev_schema_drafts (namespace, schema, document) VALUES (?, ?, ?)
+                     ON CONFLICT (namespace, schema) DO UPDATE SET document = excluded.document`,
+          ns,
           write.type,
           this.#text(write.document),
         );
         return;
       case 'putVersion': {
-        const live = Number(this.#get('SELECT COALESCE(MAX(version), 0) AS live FROM dev_schema_versions WHERE schema = ?', write.type)?.live ?? 0);
+        const live = Number(this.#get('SELECT COALESCE(MAX(version), 0) AS live FROM dev_schema_versions WHERE namespace = ? AND schema = ?', ns, write.type)?.live ?? 0);
         if (live !== write.version - 1) {
           throw new Moved();
         }
-        this.#run('INSERT INTO dev_schema_versions (schema, version, document) VALUES (?, ?, ?)', write.type, write.version, this.#text(write.document));
-        this.#run('DELETE FROM dev_schema_drafts WHERE schema = ?', write.type);
+        this.#run('INSERT INTO dev_schema_versions (namespace, schema, version, document) VALUES (?, ?, ?, ?)', ns, write.type, write.version, this.#text(write.document));
+        this.#run('DELETE FROM dev_schema_drafts WHERE namespace = ? AND schema = ?', ns, write.type);
         return;
       }
       case 'insert': {
-        if (this.#get('SELECT 1 AS held FROM dev_instances WHERE schema = ? AND id = ?', write.type, write.id) !== undefined) {
+        if (this.#get('SELECT 1 AS held FROM dev_instances WHERE namespace = ? AND schema = ? AND id = ?', ns, write.type, write.id) !== undefined) {
           throw new RefusalError(refusalOf('conflict', `${write.type} ${write.id} already exists`));
         }
-        this.#run('INSERT INTO dev_instances (schema, id, version, data, owned) VALUES (?, ?, 1, ?, ?)', write.type, write.id, this.#text(write.data), this.#text(write.owned));
+        this.#run('INSERT INTO dev_instances (namespace, schema, id, version, data, owned) VALUES (?, ?, ?, 1, ?, ?)', ns, write.type, write.id, this.#text(write.data), this.#text(write.owned));
         return;
       }
       case 'update':
         this.#one(
           `UPDATE dev_instances SET data = ?, owned = ?, version = version + 1
-                 WHERE schema = ? AND id = ? AND version = ?`,
+                 WHERE namespace = ? AND schema = ? AND id = ? AND version = ?`,
           this.#text(write.data),
           this.#text(write.owned),
+          ns,
           write.type,
           write.id,
           write.expected,
         );
         return;
       case 'rewrite':
-        this.#one('UPDATE dev_instances SET data = ?, owned = ? WHERE schema = ? AND id = ?', this.#text(write.data), this.#text(write.owned), write.type, write.id);
+        this.#one('UPDATE dev_instances SET data = ?, owned = ? WHERE namespace = ? AND schema = ? AND id = ?', this.#text(write.data), this.#text(write.owned), ns, write.type, write.id);
         return;
       case 'delete':
         if (write.expected !== undefined && write.expected !== null) {
-          this.#one('DELETE FROM dev_instances WHERE schema = ? AND id = ? AND version = ?', write.type, write.id, write.expected);
+          this.#one('DELETE FROM dev_instances WHERE namespace = ? AND schema = ? AND id = ? AND version = ?', ns, write.type, write.id, write.expected);
         } else {
-          this.#one('DELETE FROM dev_instances WHERE schema = ? AND id = ?', write.type, write.id);
+          this.#one('DELETE FROM dev_instances WHERE namespace = ? AND schema = ? AND id = ?', ns, write.type, write.id);
         }
         this.#dropRow(write.type, write.id);
         return;
@@ -484,8 +537,9 @@ export class SqliteStore implements Store {
               if (value !== null) values[name] = value;
             }
             this.#one(
-              `INSERT INTO "${subTable}" (schema, id, use_id, tbl, key, data)
-                                 VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+              `INSERT INTO "${subTable}" (namespace, schema, id, use_id, tbl, key, data)
+                                 VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`,
+              ns,
               write.type,
               write.id,
               write.useId,
@@ -496,7 +550,7 @@ export class SqliteStore implements Store {
             return;
           }
           case 'update': {
-            const held = this.#get(`SELECT data FROM "${subTable}" WHERE schema = ? AND id = ? AND use_id = ? AND tbl = ? AND key = ?`, write.type, write.id, write.useId, write.table, write.key);
+            const held = this.#get(`SELECT data FROM "${subTable}" WHERE namespace = ? AND schema = ? AND id = ? AND use_id = ? AND tbl = ? AND key = ?`, ns, write.type, write.id, write.useId, write.table, write.key);
             if (held === undefined) {
               throw new Moved();
             }
@@ -506,8 +560,9 @@ export class SqliteStore implements Store {
               else data[name] = value;
             }
             this.#one(
-              `UPDATE "${subTable}" SET data = ? WHERE schema = ? AND id = ? AND use_id = ? AND tbl = ? AND key = ?`,
+              `UPDATE "${subTable}" SET data = ? WHERE namespace = ? AND schema = ? AND id = ? AND use_id = ? AND tbl = ? AND key = ?`,
               this.#text(data),
+              ns,
               write.type,
               write.id,
               write.useId,
@@ -517,7 +572,7 @@ export class SqliteStore implements Store {
             return;
           }
           case 'delete':
-            this.#one(`DELETE FROM "${subTable}" WHERE schema = ? AND id = ? AND use_id = ? AND tbl = ? AND key = ?`, write.type, write.id, write.useId, write.table, write.key);
+            this.#one(`DELETE FROM "${subTable}" WHERE namespace = ? AND schema = ? AND id = ? AND use_id = ? AND tbl = ? AND key = ?`, ns, write.type, write.id, write.useId, write.table, write.key);
             return;
           default:
             throw new RefusalError(refusalOf('internal', `the development store takes no sub-table change of this kind: ${JSON.stringify(change)}`));
@@ -528,8 +583,9 @@ export class SqliteStore implements Store {
         switch (change.kind) {
           case 'insert':
             this.#one(
-              `INSERT INTO dev_shared (schema, use_id, tbl, key, data, version)
-                     VALUES (?, ?, ?, ?, ?, 1) ON CONFLICT DO NOTHING`,
+              `INSERT INTO dev_shared (namespace, schema, use_id, tbl, key, data, version)
+                     VALUES (?, ?, ?, ?, ?, ?, 1) ON CONFLICT DO NOTHING`,
+              ns,
               write.type,
               write.useId,
               write.table,
@@ -549,8 +605,9 @@ export class SqliteStore implements Store {
             }
             this.#one(
               `UPDATE dev_shared SET data = ?, version = version + 1
-                         WHERE schema = ? AND use_id = ? AND tbl = ? AND key = ? AND version = ?`,
+                         WHERE namespace = ? AND schema = ? AND use_id = ? AND tbl = ? AND key = ? AND version = ?`,
               this.#text(data),
+              ns,
               write.type,
               write.useId,
               write.table,
@@ -563,7 +620,8 @@ export class SqliteStore implements Store {
           // deleted first deletes nothing, and the command runs again.
           case 'delete':
             this.#one(
-              'DELETE FROM dev_shared WHERE schema = ? AND use_id = ? AND tbl = ? AND key = ? AND version = ?',
+              'DELETE FROM dev_shared WHERE namespace = ? AND schema = ? AND use_id = ? AND tbl = ? AND key = ? AND version = ?',
+              ns,
               write.type,
               write.useId,
               write.table,
@@ -578,17 +636,18 @@ export class SqliteStore implements Store {
       case 'dropUse': {
         const subTable = this.#subTables.get(write.behavior);
         if (subTable !== undefined) {
-          this.#run(`DELETE FROM "${subTable}" WHERE schema = ? AND use_id = ?`, write.type, write.useId);
+          this.#run(`DELETE FROM "${subTable}" WHERE namespace = ? AND schema = ? AND use_id = ?`, ns, write.type, write.useId);
         }
-        this.#run('DELETE FROM dev_shared WHERE schema = ? AND use_id = ?', write.type, write.useId);
+        this.#run('DELETE FROM dev_shared WHERE namespace = ? AND schema = ? AND use_id = ?', ns, write.type, write.useId);
         return;
       }
       case 'arm':
         this.#run(
-          `INSERT INTO dev_deadlines (schema, id, use_id, name, at, due, payload)
-                     VALUES (?, ?, ?, ?, ?, ?, ?)
-                     ON CONFLICT (schema, id, use_id, name)
+          `INSERT INTO dev_deadlines (namespace, schema, id, use_id, name, at, due, payload)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                     ON CONFLICT (namespace, schema, id, use_id, name)
                      DO UPDATE SET at = excluded.at, due = excluded.due, payload = excluded.payload`,
+          ns,
           write.type,
           write.id,
           write.useId,
@@ -599,25 +658,25 @@ export class SqliteStore implements Store {
         );
         return;
       case 'clear':
-        this.#run('DELETE FROM dev_deadlines WHERE schema = ? AND id = ? AND use_id = ? AND name = ?', write.type, write.id, write.useId, write.name);
+        this.#run('DELETE FROM dev_deadlines WHERE namespace = ? AND schema = ? AND id = ? AND use_id = ? AND name = ?', ns, write.type, write.id, write.useId, write.name);
         return;
       case 'clearUse':
-        this.#run('DELETE FROM dev_deadlines WHERE schema = ? AND use_id = ?', write.type, write.useId);
+        this.#run('DELETE FROM dev_deadlines WHERE namespace = ? AND schema = ? AND use_id = ?', ns, write.type, write.useId);
         return;
       case 'spend':
-        this.#one('DELETE FROM dev_deadlines WHERE schema = ? AND id = ? AND use_id = ? AND name = ? AND at = ?', write.type, write.id, write.useId, write.name, write.at);
+        this.#one('DELETE FROM dev_deadlines WHERE namespace = ? AND schema = ? AND id = ? AND use_id = ? AND name = ? AND at = ?', ns, write.type, write.id, write.useId, write.name, write.at);
         return;
       case 'release':
-        this.#one('UPDATE dev_deadlines SET due = ? WHERE schema = ? AND id = ? AND use_id = ? AND name = ?', write.due, write.type, write.id, write.useId, write.name);
+        this.#one('UPDATE dev_deadlines SET due = ? WHERE namespace = ? AND schema = ? AND id = ? AND use_id = ? AND name = ?', write.due, ns, write.type, write.id, write.useId, write.name);
         return;
       case 'event':
-        this.#run('INSERT INTO dev_events (schema, id, use_id, kind, at, payload) VALUES (?, ?, ?, ?, ?, ?)', write.type, write.id, write.useId, write.kind, write.at, this.#text(write.payload ?? null));
+        this.#run('INSERT INTO dev_events (namespace, schema, id, use_id, kind, at, payload) VALUES (?, ?, ?, ?, ?, ?, ?)', ns, write.type, write.id, write.useId, write.kind, write.at, this.#text(write.payload ?? null));
         return;
       case 'change':
-        this.#run('INSERT INTO dev_changes (schema, id, change) VALUES (?, ?, ?)', write.type, write.id, this.#text(write.change));
+        this.#run('INSERT INTO dev_changes (namespace, schema, id, change) VALUES (?, ?, ?, ?)', ns, write.type, write.id, this.#text(write.change));
         return;
       case 'dequeue':
-        this.#one('DELETE FROM dev_changes WHERE seq = ?', write.seq);
+        this.#one('DELETE FROM dev_changes WHERE namespace = ? AND seq = ?', ns, write.seq);
         return;
       default:
         throw new RefusalError(refusalOf('internal', `the development store takes no write of this kind: ${JSON.stringify(write)}`));
@@ -764,11 +823,32 @@ function tupleKey(...parts: string[]): string {
  */
 export class MemoryStore implements Store {
   readonly #codec: Codec;
-  #state: MemoryState = emptyMemoryState();
-  #saved: MemoryState | undefined;
+  #active = 'default';
+  readonly #namespaces = new Map<string, MemoryState>();
+  #saved: { namespace: string; state: MemoryState | undefined } | undefined;
 
   constructor(codec: Codec = JSON_CODEC) {
     this.#codec = codec;
+  }
+
+  /** The active namespace this store reads and writes. */
+  namespace(): string {
+    return this.#active;
+  }
+
+  /** Selects the active namespace for subsequent reads, writes, and queue queries. */
+  setNamespace(namespace: string): void {
+    this.#active = namespace === '' ? 'default' : namespace;
+  }
+
+  /** Every namespace holding state in this store, sorted. */
+  namespaces(): string[] {
+    const seen = new Set<string>([this.#active, ...this.#namespaces.keys()]);
+    return [...seen].sort(byCodePoint);
+  }
+
+  #peek(): MemoryState | undefined {
+    return this.#namespaces.get(this.#active);
   }
 
   #text(value: unknown): string {
@@ -781,7 +861,7 @@ export class MemoryStore implements Store {
 
   /** A stored row, parsed, for tests and inspection. */
   row(type: string, id: string): { id: string; version: number; data: Record<string, unknown>; owned: Record<string, Record<string, unknown>> } | undefined {
-    const found = this.#state.rows.get(type)?.get(id);
+    const found = this.#peek()?.rows.get(type)?.get(id);
     if (found === undefined) return undefined;
     return this.#codec.parse(this.#rowJson(found)) as {
       id: string;
@@ -801,7 +881,7 @@ export class MemoryStore implements Store {
 
   /** The row of a key of a use's shared table, with its version. */
   sharedRow(type: string, useId: string, table: string, key: string): { key: string; values: Record<string, unknown>; version: number } | undefined {
-    const held = this.#state.shared.get(tupleKey(type, useId, table, key));
+    const held = this.#peek()?.shared.get(tupleKey(type, useId, table, key));
     if (held === undefined) return undefined;
     const values = this.#codec.parse(held.data) as Record<string, unknown>;
     for (const [name, value] of Object.entries(values)) {
@@ -812,7 +892,9 @@ export class MemoryStore implements Store {
 
   /** A row's armed deadlines: each its use, name, time and payload, by use and name. */
   armed(type: string, id: string): { useId: string; name: string; at: number; payload: unknown }[] {
-    return [...this.#state.deadlines.values()]
+    const state = this.#peek();
+    if (state === undefined) return [];
+    return [...state.deadlines.values()]
       .filter(entry => entry.type === type && entry.id === id)
       .sort((a, b) => byCodePoint(a.useId, b.useId) || byCodePoint(a.name, b.name))
       .map(entry => ({
@@ -824,13 +906,17 @@ export class MemoryStore implements Store {
   }
 
   #subRowsEntries(type: string, id: string, useId: string, table: string): MemorySubRow[] {
-    return [...this.#state.subRows.values()]
+    const state = this.#peek();
+    if (state === undefined) return [];
+    return [...state.subRows.values()]
       .filter(entry => entry.type === type && entry.id === id && entry.useId === useId && entry.table === table)
       .sort((a, b) => byCodePoint(a.key, b.key));
   }
 
   due(now: number): DueDeadline[] {
-    return [...this.#state.deadlines.values()]
+    const state = this.#peek();
+    if (state === undefined) return [];
+    return [...state.deadlines.values()]
       .filter(entry => entry.due <= now)
       .sort(
         (a, b) =>
@@ -851,7 +937,9 @@ export class MemoryStore implements Store {
   }
 
   queued(): QueuedChange[] {
-    return [...this.#state.changes.values()]
+    const state = this.#peek();
+    if (state === undefined) return [];
+    return [...state.changes.values()]
       .sort((a, b) => a.seq - b.seq)
       .map(entry => ({
         seq: entry.seq,
@@ -862,7 +950,9 @@ export class MemoryStore implements Store {
   }
 
   events(after: number): QueuedEvent[] {
-    return this.#state.events
+    const state = this.#peek();
+    if (state === undefined) return [];
+    return state.events
       .filter(entry => entry.seq > after)
       .map(entry => ({
         seq: entry.seq,
@@ -876,7 +966,11 @@ export class MemoryStore implements Store {
   }
 
   begin(): void {
-    this.#saved = cloneMemoryState(this.#state);
+    const existing = this.#peek();
+    this.#saved = {
+      namespace: this.#active,
+      state: existing === undefined ? undefined : cloneMemoryState(existing),
+    };
   }
 
   commit(): void {
@@ -885,7 +979,11 @@ export class MemoryStore implements Store {
 
   rollback(): void {
     if (this.#saved !== undefined) {
-      this.#state = this.#saved;
+      if (this.#saved.state === undefined) {
+        this.#namespaces.delete(this.#saved.namespace);
+      } else {
+        this.#namespaces.set(this.#saved.namespace, this.#saved.state);
+      }
       this.#saved = undefined;
     }
   }
@@ -895,9 +993,11 @@ export class MemoryStore implements Store {
   }
 
   #read(read: StoreRead): string {
+    const state = this.#peek();
     switch (read.kind) {
       case 'live': {
-        const versions = [...this.#state.versions.entries()]
+        if (state === undefined) return '{"live":[]}';
+        const versions = [...state.versions.entries()]
           .sort(([a], [b]) => byCodePoint(a, b))
           .map(([, list]) => list[list.length - 1])
           .filter((entry): entry is MemoryVersion => entry !== undefined)
@@ -905,15 +1005,15 @@ export class MemoryStore implements Store {
         return `{"live":[${versions.join(',')}]}`;
       }
       case 'draft': {
-        const doc = this.#state.drafts.get(read.type);
+        const doc = state?.drafts.get(read.type);
         return doc === undefined ? '{"draft":null}' : `{"draft":{"type":${JSON.stringify(read.type)},"document":${doc}}}`;
       }
       case 'row': {
-        const found = this.#state.rows.get(read.type)?.get(read.id);
+        const found = state?.rows.get(read.type)?.get(read.id);
         return `{"row":${found === undefined ? 'null' : this.#rowJson(found)}}`;
       }
       case 'rows': {
-        const map = this.#state.rows.get(read.type);
+        const map = state?.rows.get(read.type);
         const list = map === undefined ? [] : [...map.values()].sort((a, b) => byCodePoint(a.id, b.id)).map(row => this.#rowJson(row));
         return `{"rows":[${list.join(',')}]}`;
       }
@@ -924,7 +1024,8 @@ export class MemoryStore implements Store {
         return `{"subRows":[${list.join(',')}]}`;
       }
       case 'tableSubRows': {
-        const list = [...this.#state.subRows.values()]
+        if (state === undefined) return '{"tableSubRows":[]}';
+        const list = [...state.subRows.values()]
           .filter(entry => entry.type === read.type && entry.useId === read.useId && entry.table === read.table)
           .sort((a, b) => byCodePoint(a.id, b.id) || byCodePoint(a.key, b.key))
           .map(entry => `{"id":${JSON.stringify(entry.id)},"row":{"key":${JSON.stringify(entry.key)},"values":${entry.data}}}`);
@@ -935,7 +1036,7 @@ export class MemoryStore implements Store {
         return held === undefined ? '{"sharedRow":null}' : `{"sharedRow":${this.#text(held)}}`;
       }
       case 'armed': {
-        const entry = this.#state.deadlines.get(tupleKey(read.type, read.id, read.useId, read.name));
+        const entry = state?.deadlines.get(tupleKey(read.type, read.id, read.useId, read.name));
         return entry === undefined ? '{"armed":null}' : `{"armed":{"at":${entry.at},"payload":${entry.payload}}}`;
       }
       default:
@@ -944,7 +1045,8 @@ export class MemoryStore implements Store {
   }
 
   apply(unit: Unit): boolean {
-    const next = cloneMemoryState(this.#state);
+    const existing = this.#peek();
+    const next = existing === undefined ? emptyMemoryState() : cloneMemoryState(existing);
     try {
       for (const write of unit.writes) {
         this.#applyOne(next, write);
@@ -955,7 +1057,7 @@ export class MemoryStore implements Store {
       }
       throw error;
     }
-    this.#state = next;
+    this.#namespaces.set(this.#active, next);
     return true;
   }
 

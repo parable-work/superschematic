@@ -61,6 +61,11 @@ type Query struct {
 	// statement of a query with marks stays a format string.
 	Audience    []sqlutil.QueryAudienceMark
 	AudienceVar string
+	// Tenant are the statement's :tenant(alias) marks (#923), by the n of
+	// their %T{n}, and TenantVar the variable that holds them; the
+	// statement of a query with marks stays a format string.
+	Tenant    []sqlutil.QueryTenantMark
+	TenantVar string
 	// UsesPoint is true when any parameter, row field or page key has SQL
 	// type POINT or POINT[], requiring pgtype in queries.go.
 	UsesPoint bool
@@ -210,6 +215,17 @@ func (o *ORMOutput) HasAudienceQueries() bool {
 	return false
 }
 
+// HasTenantQueries reports whether a declared query marks a tenant scope
+// (#923), which queries.go fills through queryTenant.
+func (o *ORMOutput) HasTenantQueries() bool {
+	for _, q := range o.Queries {
+		if len(q.Tenant) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // querySQLiteColumn builds the sqliteColumn flags for a query parameter or
 // row field, matching sqlite.tmpl's column codecs.
 func querySQLiteColumn(column, member string, f Field, class sqlutil.ColumnClass) QuerySQLiteColumn {
@@ -295,7 +311,7 @@ func queriesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames ma
 		}
 		text := q.Text
 		sqliteText := q.SQLiteText
-		if (q.OrderBy == nil || q.Page != nil) && len(q.Audience) == 0 {
+		if (q.OrderBy == nil || q.Page != nil) && len(q.Audience) == 0 && len(q.Tenant) == 0 {
 			text = strings.ReplaceAll(text, "%%", "%")
 			sqliteText = strings.ReplaceAll(sqliteText, "%%", "%")
 		}
@@ -304,6 +320,10 @@ func queriesOf(schema *ir.Schema, scalars map[string]scalarLookup, unionNames ma
 		if len(q.Audience) > 0 {
 			query.Audience = q.Audience
 			query.AudienceVar = lowerFirstRune(q.Name) + "Audience"
+		}
+		if len(q.Tenant) > 0 {
+			query.Tenant = q.Tenant
+			query.TenantVar = lowerFirstRune(q.Name) + "Tenant"
 		}
 		for _, a := range q.Args {
 			if a.Class.Point {

@@ -177,6 +177,14 @@ where
     let params = serde_json::to_value(params).map_err(internal)?;
     let mut client = behaviors.pool.get().await.map_err(internal)?;
     let tx = client.transaction().await.map_err(internal)?;
+    {{- if .HasTenancy }}
+    if let Some(tenant) = ctx.tenant().cloned() {
+        let session = orm::Session::default().with_tenant(tenant);
+        orm::postgres::apply_tenant_local(&tx, &session)
+            .await
+            .map_err(internal)?;
+    }
+    {{- end }}
     {{- if .BehaviorsHeld }}
     reach(&tx, ctx, type_name, &key, use_id, operation).await?;
     {{- end }}
@@ -226,6 +234,14 @@ where
     };
     let mut client = behaviors.pool.get().await.map_err(internal)?;
     let tx = client.transaction().await.map_err(internal)?;
+    {{- if .HasTenancy }}
+    if let Some(tenant) = ctx.tenant().cloned() {
+        let session = orm::Session::default().with_tenant(tenant);
+        orm::postgres::apply_tenant_local(&tx, &session)
+            .await
+            .map_err(internal)?;
+    }
+    {{- end }}
     {{- if .BehaviorsHeld }}
     reach_row(&tx, ctx, type_name, &key, false).await?;
     {{- end }}
@@ -270,6 +286,14 @@ where
     let params = serde_json::to_value(params).map_err(internal)?;
     let mut client = behaviors.pool.get().await.map_err(internal)?;
     let tx = client.transaction().await.map_err(internal)?;
+    {{- if .HasTenancy }}
+    if let Some(tenant) = ctx.tenant().cloned() {
+        let session = orm::Session::default().with_tenant(tenant);
+        orm::postgres::apply_tenant_local(&tx, &session)
+            .await
+            .map_err(internal)?;
+    }
+    {{- end }}
     let host = host();
     let ran = postgres::run_table_operation(
         &host,
@@ -323,9 +347,14 @@ async fn keep_answer(
         return Ok(());
     };
     let definition = crate::database_types::orm::postgres_definition().map_err(internal)?;
-    let repositories = orm::postgres::Repositories::new(tx, definition)
+    let {{ if .HasTenancy }}mut {{ end }}repositories = orm::postgres::Repositories::new(tx, definition)
         .map_err(internal)?
         .with_access(orm::AccessCaller::of(ctx.principal.as_ref()));
+    {{- if .HasTenancy }}
+    if let Some(tenant) = ctx.tenant().cloned() {
+        repositories = repositories.with_tenant(tenant);
+    }
+    {{- end }}
     repositories
         .table(type_name)
         .map_err(internal)?
@@ -368,6 +397,14 @@ where
     };
     let mut client = behaviors.pool.get().await.map_err(internal)?;
     let tx = client.transaction().await.map_err(internal)?;
+    {{- if .HasTenancy }}
+    if let Some(tenant) = ctx.tenant().cloned() {
+        let session = orm::Session::default().with_tenant(tenant);
+        orm::postgres::apply_tenant_local(&tx, &session)
+            .await
+            .map_err(internal)?;
+    }
+    {{- end }}
     {{- if .BehaviorsHeld }}
     reach(&tx, ctx, type_name, &key, use_id, operation).await?;
     {{- end }}
@@ -453,9 +490,14 @@ async fn reach_row(
     writes: bool,
 ) -> Result<(), ApiError> {
     let definition = crate::database_types::orm::postgres_definition().map_err(internal)?;
-    let repositories = orm::postgres::Repositories::new(tx, definition)
+    let {{ if .HasTenancy }}mut {{ end }}repositories = orm::postgres::Repositories::new(tx, definition)
         .map_err(internal)?
         .with_access(orm::AccessCaller::of(ctx.principal.as_ref()));
+    {{- if .HasTenancy }}
+    if let Some(tenant) = ctx.tenant().cloned() {
+        repositories = repositories.with_tenant(tenant);
+    }
+    {{- end }}
     let repository = repositories.table(type_name).map_err(internal)?;
     match repository
         .reach(&Value::String(key.to_owned()), writes)

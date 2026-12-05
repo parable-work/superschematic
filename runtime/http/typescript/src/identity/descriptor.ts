@@ -138,7 +138,7 @@ export interface IdentityDescriptor {
   };
   readonly roleGrant?: {
     readonly table: string;
-    readonly columns: { readonly id: string; readonly user: string; readonly role: string; readonly grantedAt: string };
+    readonly columns: { readonly id: string; readonly user: string; readonly role: string; readonly grantedAt: string; readonly tenant?: string };
   };
   /** Absent unless the UserRole table declares review (#625). */
   readonly roleProposal?: {
@@ -155,6 +155,7 @@ export interface IdentityDescriptor {
       readonly proposedAt: string;
       readonly decidedBy: string;
       readonly decidedAt: string;
+      readonly tenant?: string;
     };
   };
   /**
@@ -178,6 +179,25 @@ export interface IdentityDescriptor {
       readonly loginOwned?: string;
     };
   };
+  /**
+   * The schema's @tenant table and optional @tenantMembers membership table (#923).
+   * Absent when the schema declares no @tenant table.
+   */
+  readonly tenancy?: {
+    readonly tenantTable: string;
+    readonly tenantKey: string;
+    readonly hostColumn?: string;
+    readonly members?: {
+      readonly table: string;
+      readonly columns: {
+        readonly id: string;
+        readonly tenant: string;
+        readonly user: string;
+        readonly createdAt: string;
+        readonly revokedAt: string;
+      };
+    };
+  };
 }
 
 /** A descriptor a store cannot read. */
@@ -188,8 +208,10 @@ export class IdentityDescriptorError extends Error {
   }
 }
 
-// Each member's shape: a required name, an optional name (for backward-compatible v1 extensions), or an object of members.
-type Shape = 'name' | 'optionalName' | { readonly [member: string]: Shape };
+// Each member's shape: a required name, an optional name (for backward-compatible v1 extensions), an optional nested object, or an object of members.
+type Shape = 'name' | 'optionalName' | { readonly optional: true; readonly members: { readonly [member: string]: Shape } } | { readonly [member: string]: Shape };
+
+const optionalObject = (members: { readonly [member: string]: Shape }): Shape => ({ optional: true, members });
 
 const columns = (...names: string[]): Record<string, Shape> => Object.fromEntries(names.map(name => [name, 'name' as const]));
 
@@ -221,10 +243,13 @@ const SHAPE: Record<string, Shape> = {
     token: { table: 'name', columns: columns('id', 'grant', 'kind', 'tokenHash', 'createdAt', 'expiresAt', 'usedAt', 'revokedAt') },
   },
   role: { type: 'name', table: 'name', columns: columns('key', 'name', 'permissions'), keyScalar: 'name' },
-  roleGrant: { table: 'name', columns: columns('id', 'user', 'role', 'grantedAt') },
+  roleGrant: { table: 'name', columns: { ...columns('id', 'user', 'role', 'grantedAt'), tenant: 'optionalName' } },
   roleProposal: {
     table: 'name',
-    columns: columns('id', 'kind', 'status', 'role', 'user', 'roleName', 'permissions', 'proposedBy', 'proposedAt', 'decidedBy', 'decidedAt'),
+    columns: {
+      ...columns('id', 'kind', 'status', 'role', 'user', 'roleName', 'permissions', 'proposedBy', 'proposedAt', 'decidedBy', 'decidedAt'),
+      tenant: 'optionalName',
+    },
   },
   channelIdentity: {
     table: 'name',
@@ -233,7 +258,20 @@ const SHAPE: Record<string, Shape> = {
       loginOwned: 'optionalName',
     },
   },
+  tenancy: {
+    tenantTable: 'name',
+    tenantKey: 'name',
+    hostColumn: 'optionalName',
+    members: optionalObject({
+      table: 'name',
+      columns: columns('id', 'tenant', 'user', 'createdAt', 'revokedAt'),
+    }),
+  },
 };
+
+function isOptionalShape(shape: Shape): shape is { readonly optional: true; readonly members: { readonly [member: string]: Shape } } {
+  return typeof shape === 'object' && shape !== null && (shape as { optional?: unknown }).optional === true && typeof (shape as { members?: unknown }).members === 'object';
+}
 
 function check(value: unknown, shape: Shape, path: string): void {
   if (shape === 'optionalName' && value === undefined) return;
@@ -243,12 +281,19 @@ function check(value: unknown, shape: Shape, path: string): void {
     if (value.includes('\0')) throw new IdentityDescriptorError(`${path} holds a NUL`);
     return;
   }
+  let members: { readonly [member: string]: Shape };
+  if (isOptionalShape(shape)) {
+    if (value === undefined || value === null) return;
+    members = shape.members;
+  } else {
+    members = shape;
+  }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw new IdentityDescriptorError(`${path} must be an object`);
   const object = value as Record<string, unknown>;
   for (const member of Object.keys(object)) {
-    if (!Object.hasOwn(shape, member)) throw new IdentityDescriptorError(`unknown member ${path}.${member}`);
+    if (!Object.hasOwn(members, member)) throw new IdentityDescriptorError(`unknown member ${path}.${member}`);
   }
-  for (const [member, inner] of Object.entries(shape)) check(object[member], inner, `${path}.${member}`);
+  for (const [member, inner] of Object.entries(members)) check(object[member], inner, `${path}.${member}`);
 }
 
 /**
@@ -282,6 +327,7 @@ export function parseIdentityDescriptor(input: string | unknown): IdentityDescri
   const hasApiKey = d.apiKey !== undefined && d.apiKey !== null;
   const hasOAuth = d.oauth !== undefined && d.oauth !== null;
   const hasChannelIdentity = d.channelIdentity !== undefined && d.channelIdentity !== null;
+  const hasTenancy = d.tenancy !== undefined && d.tenancy !== null;
   for (const member of [
     'user',
     'session',
@@ -291,10 +337,11 @@ export function parseIdentityDescriptor(input: string | unknown): IdentityDescri
     ...(hasRole ? ['role', 'roleGrant'] : []),
     ...(hasRoleProposal ? ['roleProposal'] : []),
     ...(hasChannelIdentity ? ['channelIdentity'] : []),
+    ...(hasTenancy ? ['tenancy'] : []),
   ]) {
     check(d[member], SHAPE[member]!, member);
   }
-  const { apiKey, oauth, role, roleGrant, roleProposal, channelIdentity, ...rest } = d;
+  const { apiKey, oauth, role, roleGrant, roleProposal, channelIdentity, tenancy, ...rest } = d;
   return {
     ...rest,
     ...(hasApiKey ? { apiKey } : {}),
@@ -302,5 +349,6 @@ export function parseIdentityDescriptor(input: string | unknown): IdentityDescri
     ...(hasRole ? { role, roleGrant } : {}),
     ...(hasRoleProposal ? { roleProposal } : {}),
     ...(hasChannelIdentity ? { channelIdentity } : {}),
+    ...(hasTenancy ? { tenancy } : {}),
   } as unknown as IdentityDescriptor;
 }

@@ -5633,10 +5633,24 @@ fn an_operation_of_the_namespace_reads_and_writes_across_the_types_that_compose_
     );
 
     let carol = Caller::new("carol", Vec::<String>::new());
-    let refusal = refused(core.drive(&placeholder, &call(carol, "wipe", json!({})), &mut memory));
+    let refusal = refused(core.drive(
+        &placeholder,
+        &call(carol.clone(), "wipe", json!({})),
+        &mut memory,
+    ));
     assert_eq!(
         refusal.error_json(),
         json!({"class": "BehaviorVetoError", "code": "vetoed", "message": "behavior Chat vetoes wipe of namespace default: carol has said nothing",
+            "details": {"behavior": "Chat", "action": "wipe", "reason": "carol has said nothing", "vetoCode": "nothing"}})
+    );
+    let tenant_refusal = refused(core.drive(
+        &placeholder,
+        &call(carol, "wipe", json!({})).with_namespace("tenant-a"),
+        &mut memory,
+    ));
+    assert_eq!(
+        tenant_refusal.error_json(),
+        json!({"class": "BehaviorVetoError", "code": "vetoed", "message": "behavior Chat vetoes wipe of namespace tenant-a: carol has said nothing",
             "details": {"behavior": "Chat", "action": "wipe", "reason": "carol has said nothing", "vetoCode": "nothing"}})
     );
     let stray = call(alice(), "stray", json!({}));

@@ -30,9 +30,11 @@ const QueuesFile = "queues.rs"
 
 // QueueInfo is a queue as queues.rs writes it.
 type QueueInfo struct {
-	// Name is the @queue class, the message's type, and Const the name of
-	// the constant queues.rs holds its descriptor in (ORDER_PLACED_QUEUE).
+	// Name is the @queue class, the message's type, Fn its snake_case stem,
+	// and Const the name of the constant queues.rs holds its descriptor in
+	// (ORDER_PLACED_QUEUE).
 	Name  string
+	Fn    string
 	Const string
 
 	// DocLines are the lines of the class's comment.
@@ -87,6 +89,9 @@ type QueueDescriptor struct {
 
 	// Table is the queue's table, quoted for SQL where it must be.
 	Table string `json:"table"`
+
+	// TenantScoped reports whether the queue is @tenantScoped (#923).
+	TenantScoped bool `json:"tenantScoped,omitempty"`
 
 	// Retries, BackoffSeconds, MaxBackoffSeconds, LeaseSeconds and
 	// RetainSeconds are the queue's arguments with their defaults
@@ -248,12 +253,14 @@ func RustQueues(schema *ir.Schema, sqlite bool) ([]QueueInfo, error) {
 		settings := registry.QueueSettingsOf(td.Queue)
 		q := QueueInfo{
 			Name:     td.Name,
+			Fn:       codegen.ToSnakeCase(td.Name),
 			Const:    QueueConst(td.Name),
 			DocLines: queueDocLines(codegen.DocText(td.Description, td.Comment)),
 			Descriptor: QueueDescriptor{
 				Name:              td.Name,
 				Database:          schema.Name,
 				Table:             sqlutil.QuoteIdentifier(sqlutil.QueueTableName(td)),
+				TenantScoped:      td.TenantScoped,
 				Retries:           settings.Retries,
 				BackoffSeconds:    settings.BackoffSeconds,
 				MaxBackoffSeconds: settings.MaxBackoffSeconds,

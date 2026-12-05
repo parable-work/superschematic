@@ -95,9 +95,10 @@ type OperationSet struct {
 	// other set's user clause is its operations' (an Authenticated base
 	// reaches them as Auth), and the verification pass refuses these on
 	// one.
-	Auth        bool     `json:"auth,omitempty" yaml:"auth,omitempty"`
-	Permissions []string `json:"permissions,omitempty" yaml:"permissions,omitempty"`
-	Public      bool     `json:"public,omitempty" yaml:"public,omitempty"`
+	Auth                      bool     `json:"auth,omitempty" yaml:"auth,omitempty"`
+	Permissions               []string `json:"permissions,omitempty" yaml:"permissions,omitempty"`
+	Public                    bool     `json:"public,omitempty" yaml:"public,omitempty"`
+	PublicAllowTenantGlobalDB bool     `json:"publicAllowTenantGlobalDb,omitempty" yaml:"publicAllowTenantGlobalDb,omitempty"`
 
 	// Extensions holds extension decorator data keyed by extension name; see
 	// [Schema.Extensions].

@@ -285,6 +285,9 @@ var (
 	reWhereKeyword   = regexp.MustCompile(`(?is)\bWHERE\b`)
 	reCreateIndex    = regexp.MustCompile(`(?is)^CREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:(CONCURRENTLY)\s+)?(?:IF\s+NOT\s+EXISTS\s+)?([A-Za-z0-9_".]+)?`)
 	reDropOtherObj   = regexp.MustCompile(`(?is)^DROP\s+(INDEX|VIEW|MATERIALIZED\s+VIEW|TRIGGER|FUNCTION)\s+(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?([A-Za-z0-9_".]+)`)
+	reDropPolicy     = regexp.MustCompile(`(?is)^DROP\s+POLICY\s+(?:IF\s+EXISTS\s+)?([A-Za-z0-9_"]+)\s+ON\s+([A-Za-z0-9_".]+)`)
+	reDisableRLS     = regexp.MustCompile(`(?is)\bDISABLE\s+ROW\s+LEVEL\s+SECURITY\b`)
+	reNoForceRLS     = regexp.MustCompile(`(?is)\bNO\s+FORCE\s+ROW\s+LEVEL\s+SECURITY\b`)
 	reNotNullClause  = regexp.MustCompile(`(?is)\bNOT\s+NULL\b`)
 	reDefaultClause  = regexp.MustCompile(`(?is)\bDEFAULT\b`)
 )
@@ -377,6 +380,32 @@ func classifySQLStatement(stmt string) []SafetyFinding {
 					Rule:      "drop_constraint",
 					Subject:   subject,
 					Reason:    fmt.Sprintf("Dropping constraint %s on %s may relax data integrity invariants", con, table),
+					Statement: trimmed,
+				})
+				continue
+			}
+			if reDisableRLS.MatchString(c) {
+				subject := "rls:" + table
+				findings = append(findings, SafetyFinding{
+					ID:        "destructive:disable_rls:" + subject,
+					Severity:  SeverityDestructive,
+					Class:     string(HazardDestructive),
+					Rule:      "disable_rls",
+					Subject:   subject,
+					Reason:    fmt.Sprintf("DISABLE ROW LEVEL SECURITY removes database-enforced tenant isolation on %s", table),
+					Statement: trimmed,
+				})
+				continue
+			}
+			if reNoForceRLS.MatchString(c) {
+				subject := "rls:" + table
+				findings = append(findings, SafetyFinding{
+					ID:        "destructive:no_force_rls:" + subject,
+					Severity:  SeverityDestructive,
+					Class:     string(HazardDestructive),
+					Rule:      "no_force_rls",
+					Subject:   subject,
+					Reason:    fmt.Sprintf("NO FORCE ROW LEVEL SECURITY allows table owners to bypass tenant isolation on %s", table),
 					Statement: trimmed,
 				})
 				continue
@@ -514,6 +543,21 @@ func classifySQLStatement(stmt string) []SafetyFinding {
 			Rule:      "non_concurrent_index",
 			Subject:   subject,
 			Reason:    fmt.Sprintf("CREATE INDEX %s without CONCURRENTLY takes a write lock on the table", idx),
+			Statement: trimmed,
+		}}
+	}
+
+	if m := reDropPolicy.FindStringSubmatch(trimmed); m != nil {
+		policy := unquoteSQLIdent(m[1])
+		table := unquoteSQLIdent(m[2])
+		subject := fmt.Sprintf("table/%s/policy/%s", table, policy)
+		return []SafetyFinding{{
+			ID:        "destructive:drop_policy:" + subject,
+			Severity:  SeverityDestructive,
+			Class:     string(HazardDestructive),
+			Rule:      "drop_policy",
+			Subject:   subject,
+			Reason:    fmt.Sprintf("DROP POLICY permanently removes Row-Level Security policy %s on %s", policy, table),
 			Statement: trimmed,
 		}}
 	}

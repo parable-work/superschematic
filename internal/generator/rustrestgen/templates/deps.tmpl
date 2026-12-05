@@ -148,6 +148,347 @@ pub struct Deps {
     /// names the API.
     pub span: tracing::Span,
 }
+{{- if .HasTenantBucketHelpers }}
+
+/// Wrapper implementing `Bucket` for `Arc<dyn Bucket>` so per-request
+/// `TenantBucket<SharedBucket>` views can borrow from `Deps` (#923).
+#[derive(Clone)]
+pub struct SharedBucket(pub Arc<dyn Bucket>);
+
+#[async_trait]
+impl Bucket for SharedBucket {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    async fn put(
+        &self,
+        name: &str,
+        body: crate::runtime::bucket::Body,
+        options: crate::runtime::bucket::PutOptions,
+    ) -> Result<crate::runtime::bucket::PutResult, BucketError> {
+        self.0.put(name, body, options).await
+    }
+
+    async fn head(
+        &self,
+        name: &str,
+    ) -> Result<Option<crate::runtime::bucket::Object>, BucketError> {
+        self.0.head(name).await
+    }
+
+    async fn get(&self, name: &str) -> Result<crate::runtime::bucket::Reader, BucketError> {
+        self.0.get(name).await
+    }
+
+    async fn delete(&self, name: &str) -> Result<(), BucketError> {
+        self.0.delete(name).await
+    }
+
+    async fn list(
+        &self,
+        options: crate::runtime::bucket::ListOptions,
+    ) -> Result<crate::runtime::bucket::Page, BucketError> {
+        self.0.list(options).await
+    }
+
+    async fn signed_url(
+        &self,
+        name: &str,
+        options: crate::runtime::bucket::SignedUrlOptions,
+    ) -> Result<String, BucketError> {
+        self.0.signed_url(name, options).await
+    }
+}
+{{- end }}
+{{- if .HasPublicGlobalDB }}
+{{- if .Deps.SQLite }}
+
+/// Restricted database handle for `@publicRoute` handlers opting into
+/// `allowTenantGlobalDb: true` (#923). Exposes ONLY `@tenantGlobal` tables and
+/// never `@tenantScoped` repositories.
+#[derive(Clone)]
+pub struct PublicGlobalDb {
+    db: Arc<Database>,
+}
+
+/// Scoped repository wrapper exposing ONLY `@tenantGlobal` tables on a SQLite
+/// connection (#923).
+pub struct PublicGlobalRepositories<'a>(
+    crate::database_types::orm::sqlite::Repositories<'a>,
+);
+
+impl<'a> PublicGlobalRepositories<'a> {
+{{- range .PublicGlobalTables }}
+    /// Repository for `@tenantGlobal` table `{{ .Type }}`.
+    pub fn {{ .Fn }}(
+        &self,
+    ) -> Result<
+        crate::database_types::orm::sqlite::{{ .Type }}Repository<'_>,
+        crate::database_types::orm::Error,
+    > {
+        self.0.{{ .Fn }}()
+    }
+{{- end }}
+}
+
+impl PublicGlobalDb {
+    fn new(db: Arc<Database>) -> Self {
+        Self { db }
+    }
+
+    /// Runs a read-only closure with access strictly to `@tenantGlobal` tables.
+    pub async fn read<T, E, F>(&self, work: F) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<crate::database_types::orm::Error> + Send + 'static,
+        F: FnOnce(&PublicGlobalRepositories<'_>) -> Result<T, E> + Send + 'static,
+    {
+        self.db
+            .read_async(move |conn| {
+                let repos = PublicGlobalRepositories(
+                    crate::database_types::orm::sqlite::Repositories::new(conn)?,
+                );
+                work(&repos)
+            })
+            .await
+    }
+
+    /// Runs a transactional write closure with access strictly to `@tenantGlobal` tables.
+    pub async fn write<T, E, F>(&self, work: F) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: From<crate::database_types::orm::Error> + Send + 'static,
+        F: FnOnce(&PublicGlobalRepositories<'_>) -> Result<T, E> + Send + 'static,
+    {
+        self.db
+            .write_async(move |conn| {
+                let repos = PublicGlobalRepositories(
+                    crate::database_types::orm::sqlite::Repositories::new(conn)?,
+                );
+                work(&repos)
+            })
+            .await
+    }
+}
+{{- else }}
+
+/// Restricted database handle for `@publicRoute` handlers opting into
+/// `allowTenantGlobalDb: true` (#923). Exposes ONLY `@tenantGlobal` tables and
+/// never `@tenantScoped` repositories.
+#[derive(Clone)]
+pub struct PublicGlobalDb {
+    db: Pool,
+}
+
+/// Pooled Postgres connection restricted strictly to `@tenantGlobal` tables (#923).
+pub struct PublicGlobalConn(crate::runtime::postgres::deadpool_postgres::Client);
+
+/// Postgres transaction restricted strictly to `@tenantGlobal` tables (#923).
+pub struct PublicGlobalTx<'a>(crate::runtime::postgres::deadpool_postgres::Transaction<'a>);
+
+/// Scoped repository wrapper exposing ONLY `@tenantGlobal` tables on a Postgres
+/// client (#923).
+pub struct PublicGlobalRepositories<'a, C>(
+    crate::database_types::orm::postgres::Repositories<'a, C>,
+);
+
+impl<'a, C: crate::runtime::orm::postgres::CoreClient> PublicGlobalRepositories<'a, C> {
+{{- range .PublicGlobalTables }}
+    /// Repository for `@tenantGlobal` table `{{ .Type }}`.
+    pub fn {{ .Fn }}(
+        &self,
+    ) -> Result<
+        crate::database_types::orm::postgres::{{ .Type }}Repository<'_, C>,
+        crate::database_types::orm::Error,
+    > {
+        self.0.{{ .Fn }}()
+    }
+{{- end }}
+}
+
+impl PublicGlobalConn {
+    /// Opens `@tenantGlobal`-only repositories over this connection.
+    pub fn repos(
+        &self,
+    ) -> Result<
+        PublicGlobalRepositories<'_, crate::runtime::postgres::deadpool_postgres::Client>,
+        crate::database_types::orm::Error,
+    > {
+        crate::database_types::orm::postgres::Repositories::new(&self.0)
+            .map(PublicGlobalRepositories)
+    }
+
+    /// Starts a transaction restricted strictly to `@tenantGlobal` tables.
+    pub async fn transaction(
+        &mut self,
+    ) -> Result<PublicGlobalTx<'_>, crate::runtime::postgres::tokio_postgres::Error> {
+        self.0.transaction().await.map(PublicGlobalTx)
+    }
+}
+
+impl<'a> PublicGlobalTx<'a> {
+    /// Opens `@tenantGlobal`-only repositories over this transaction.
+    pub fn repos(
+        &self,
+    ) -> Result<
+        PublicGlobalRepositories<
+            '_,
+            crate::runtime::postgres::deadpool_postgres::Transaction<'a>,
+        >,
+        crate::database_types::orm::Error,
+    > {
+        crate::database_types::orm::postgres::Repositories::new(&self.0)
+            .map(PublicGlobalRepositories)
+    }
+
+    /// Commits this transaction.
+    pub async fn commit(
+        self,
+    ) -> Result<(), crate::runtime::postgres::tokio_postgres::Error> {
+        self.0.commit().await
+    }
+}
+
+impl PublicGlobalDb {
+    fn new(db: Pool) -> Self {
+        Self { db }
+    }
+
+    /// Acquires a pooled connection restricted strictly to `@tenantGlobal` tables.
+    pub async fn connect(
+        &self,
+    ) -> Result<PublicGlobalConn, crate::runtime::postgres::deadpool_postgres::PoolError> {
+        self.db.get().await.map(PublicGlobalConn)
+    }
+}
+{{- end }}
+{{- end }}
+{{- if .HasPublicDeps }}
+
+/// Dependencies passed to `@publicRoute` handlers on multi-tenant APIs (#923).
+/// Deliberately omits `db` so public handlers cannot accidentally touch
+/// `@tenantScoped` tables at compile time.
+#[derive(Clone)]
+pub struct PublicDeps {
+{{- if .HasEnvConfig }}
+    pub config: EnvConfig,
+{{- end }}
+{{- if .Providers }}
+    pub providers: Arc<Providers>,
+{{- end }}
+{{- with .Deps }}
+{{- range .Calls }}
+    pub {{ .Field }}: {{ .CrateIdent }}::{{ .Client }},
+{{- end }}
+{{- end }}
+{{- if .HasPublicGlobalDB }}
+    /// Restricted database handle limited strictly to `@tenantGlobal` tables.
+    pub global_db: PublicGlobalDb,
+{{- end }}
+    pub span: tracing::Span,
+}
+
+impl From<&Deps> for PublicDeps {
+    fn from(deps: &Deps) -> Self {
+        deps.public_deps()
+    }
+}
+
+impl Deps {
+    /// Projects `Deps` into `PublicDeps` (omitting `db`) for `@publicRoute`
+    /// handlers (#923).
+    pub fn public_deps(&self) -> PublicDeps {
+        PublicDeps {
+{{- if .HasEnvConfig }}
+            config: self.config.clone(),
+{{- end }}
+{{- if .Providers }}
+            providers: Arc::clone(&self.providers),
+{{- end }}
+{{- with .Deps }}
+{{- range .Calls }}
+            {{ .Field }}: self.{{ .Field }}.clone(),
+{{- end }}
+{{- end }}
+{{- if .HasPublicGlobalDB }}
+            global_db: PublicGlobalDb::new(self.db.clone()),
+{{- end }}
+            span: self.span.clone(),
+        }
+    }
+{{- if .HasTenantMemoryStoreHelpers }}
+{{- if eq (len .Deps.MemoryStores) 1 }}
+{{- $store := index .Deps.MemoryStores 0 }}
+
+    /// Returns `self.{{ $store.Field }}` scoped to `tenant` (#923).
+    pub fn memory_store_for(
+        &self,
+        tenant: TenantContext,
+    ) -> Result<TenantMemoryStore<Arc<dyn MemoryStore>>, MemoryStoreError> {
+        for_tenant(Arc::clone(&self.{{ $store.Field }}), tenant)
+    }
+{{- else }}
+
+    /// Wraps `store` with a tenant-scoped key/channel namespace for `tenant` (#923).
+    pub fn memory_store_for(
+        &self,
+        store: Arc<dyn MemoryStore>,
+        tenant: TenantContext,
+    ) -> Result<TenantMemoryStore<Arc<dyn MemoryStore>>, MemoryStoreError> {
+        for_tenant(store, tenant)
+    }
+{{- end }}
+{{- range .Deps.MemoryStores }}
+
+    /// Returns `self.{{ .Field }}` scoped to `tenant` (#923).
+    pub fn {{ .Field }}_for_tenant(
+        &self,
+        tenant: TenantContext,
+    ) -> Result<TenantMemoryStore<Arc<dyn MemoryStore>>, MemoryStoreError> {
+        for_tenant(Arc::clone(&self.{{ .Field }}), tenant)
+    }
+{{- end }}
+{{- end }}
+{{- if .HasTenantBucketHelpers }}
+{{- if eq (len .Deps.Buckets) 1 }}
+{{- $bucket := index .Deps.Buckets 0 }}
+
+    /// Returns `self.{{ $bucket.Field }}` scoped to `tenant` (#923).
+    pub fn bucket_for(
+        &self,
+        tenant: TenantContext,
+    ) -> Result<TenantBucket<SharedBucket>, BucketError> {
+        self.{{ $bucket.Field }}_for_tenant(tenant)
+    }
+{{- else }}
+
+    /// Wraps `bucket` with a tenant-scoped object prefix for `tenant` (#923).
+    pub fn bucket_for(
+        &self,
+        bucket: Arc<dyn Bucket>,
+        tenant: TenantContext,
+    ) -> Result<TenantBucket<SharedBucket>, BucketError> {
+        TenantBucket::new(SharedBucket(bucket), tenant)
+    }
+{{- end }}
+{{- range .Deps.Buckets }}
+
+    /// Returns `self.{{ .Field }}` scoped to `tenant` (#923).
+    pub fn {{ .Field }}_for_tenant(
+        &self,
+        tenant: TenantContext,
+    ) -> Result<TenantBucket<SharedBucket>, BucketError> {
+{{- if .ContentAddressed }}
+        TenantBucket::new(SharedBucket(Arc::clone(self.{{ .Field }}.raw())), tenant)
+{{- else }}
+        TenantBucket::new(SharedBucket(Arc::clone(&self.{{ .Field }})), tenant)
+{{- end }}
+    }
+{{- end }}
+{{- end }}
+}
+{{- end }}
 
 /// What the implementation's `create` returns: the implementation of each
 /// namespace of {{ .SchemaName }}{{ if .ChecksEndUsers }}, the authenticator of its end users{{ end }}{{ if .WebhookProviders }}, and
@@ -281,6 +622,9 @@ impl Implementations {
 {{- end }}
 {{- if .HasTriageOperations }}
             inbound,
+{{- end }}
+{{- if .HasTenancy }}
+            tenancy,
 {{- end }}
         }
     }
