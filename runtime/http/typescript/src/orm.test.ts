@@ -1570,3 +1570,101 @@ describe('per-include includeDeleted, orderBy and per-parent limit (#664)', () =
     }
   });
 });
+
+describe('TypeScript nearest select and include (#664)', () => {
+  test('selects requested columns alongside _distance, hydrates to-one/to-many includes, and strips helper FK/key columns', async () => {
+    const def: OrmDefinition = {
+      clauses: FULL_PG_CLAUSES,
+      defaultLimit: 100,
+      historyActorCTE: '',
+      clearHistoryActor: '',
+      nearest: {
+        defaultK: 10,
+        metrics: { cosine: '%s <=> $%d', l2: '%s <-> $%d', ip: '%s <#> $%d' },
+      },
+      tables: {
+        author: {
+          name: 'Author',
+          table: '"author"',
+          key: 'id',
+          columns: [
+            { name: 'id', column: 'id', field: 'id', qualified: '"author"."id"', key: true, required: true, filter: ['eq', 'in'] },
+            { name: 'name', column: 'name', field: 'name', qualified: '"author"."name"', required: true, filter: ['eq'] },
+          ],
+          statements: {
+            columns: '"id", "name"',
+            qualifiedColumns: '"author"."id", "author"."name"',
+            selectColumn: '"author"."%s"',
+            findMany: 'SELECT %s FROM "author"%s%s%s',
+          } as unknown as TableStatements,
+          uniqueKeys: {},
+        },
+        doc: {
+          name: 'Doc',
+          table: '"doc"',
+          key: 'id',
+          columns: [
+            { name: 'id', column: 'id', field: 'id', qualified: '"doc"."id"', key: true, required: true, filter: ['eq', 'in'] },
+            { name: 'title', column: 'title', field: 'title', qualified: '"doc"."title"', required: true, filter: ['eq'] },
+            { name: 'body', column: 'body', field: 'body', qualified: '"doc"."body"', required: true },
+            { name: 'authorId', column: 'author_id', field: 'author', qualified: '"doc"."author_id"', required: true, relation: 'author', filter: ['eq', 'in'] },
+            { name: 'embedding', column: 'embedding', field: 'embedding', qualified: '"doc"."embedding"', vector: true, dimensions: 3, required: true },
+          ],
+          statements: {
+            columns: '"id", "title", "body", "author_id", "embedding"',
+            qualifiedColumns: '"doc"."id", "doc"."title", "doc"."body", "doc"."author_id", "doc"."embedding"',
+            selectColumn: '"doc"."%s"',
+            nearest: 'SELECT %s, %s AS _distance FROM "doc"%s ORDER BY %s LIMIT %d',
+            findMany: 'SELECT %s FROM "doc"%s%s%s',
+          } as unknown as TableStatements,
+          uniqueKeys: {},
+          relations: [{ field: 'author', column: 'authorId', target: 'author', probe: '' }],
+        },
+      },
+    };
+    const queries: string[] = [];
+    const handle = async (config: { text: string }) => {
+      queries.push(config.text);
+      if (config.text.includes('FROM "doc"')) {
+        return {
+          rows: [
+            { title: 'First', author_id: 'a1', _distance: 0.12 },
+            { title: 'Second', author_id: 'a2', _distance: 0.45 },
+          ],
+          rowCount: 2,
+        };
+      }
+      if (config.text.includes('FROM "author"')) {
+        return {
+          rows: [
+            { id: 'a1', name: 'Ada' },
+            { id: 'a2', name: 'Grace' },
+          ],
+          rowCount: 2,
+        };
+      }
+      return { rows: [], rowCount: 0 };
+    };
+    const pool = { query: handle, connect: async () => ({ query: handle, release: () => {} }) };
+    const orm = ormOf<{
+      doc: {
+        nearest(field: 'embedding', vec: readonly number[], opts?: Record<string, unknown>): Promise<{ row: Record<string, unknown>; distance: number }[]>;
+      };
+    }>(pool as never, def);
+
+    const res = await orm.doc.nearest('embedding', [1, 0, 0], {
+      k: 2,
+      select: ['title'],
+      include: { author: { select: ['name'] } },
+    });
+    // Nearest SQL selected ONLY title and helper author_id (not body, not embedding).
+    expect(queries[0]).toBe('SELECT "doc"."title", "doc"."author_id", "doc"."embedding" <=> $1 AS _distance FROM "doc" ORDER BY "doc"."embedding" <=> $1 LIMIT 2');
+    // Author hydration selected id (helper) and name.
+    expect(queries[1]).toContain('SELECT "author"."id", "author"."name" FROM "author"');
+    // Helper columns (authorId on doc, id on author) are stripped, distances preserved.
+    expect(res).toEqual([
+      { row: { title: 'First', author: { name: 'Ada' } }, distance: 0.12 },
+      { row: { title: 'Second', author: { name: 'Grace' } }, distance: 0.45 },
+    ]);
+  });
+});

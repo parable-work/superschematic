@@ -1634,7 +1634,7 @@ export type VectorMetric = 'cosine' | 'l2' | 'ip';
 export type IterativeScan = 'off' | 'relaxed_order' | 'strict_order';
 
 /** The options of nearest. */
-export interface NearestOptions<Filter, Key = string> {
+export interface NearestOptions<Filter, Key = string, Row = unknown, R = unknown> extends ReadOptions<Row, R> {
   /** The most rows nearest reads, 1 or more; 10 unless set. */
   readonly k?: number;
   /** The metric; cosine unless set. */
@@ -1670,15 +1670,19 @@ export interface Neighbour<Row> {
 }
 
 /** What the repository of a table with a vector column adds (D84). */
-export interface VectorRepository<Row, Filter, VectorField extends string, Key = string> {
+export interface VectorRepository<Row, Filter, VectorField extends string, Key = string, Relations = unknown> {
   /**
    * The rows filter keeps whose field is nearest vector, by the metric,
    * nearest first, at most k of them, each with its distance. A vector
    * index serves the order and finds approximate neighbours; a filter that
    * keeps few rows may leave fewer than k. A row whose field is null has no
-   * distance and is left out.
+   * distance and is left out. Supports select and include (#664).
    */
-  nearest(field: VectorField, vector: readonly number[], options?: NearestOptions<Filter, Key>): Promise<Neighbour<Row>[]>;
+  nearest<const O extends NearestOptions<Filter, Key, Row, Relations> = {}>(
+    field: VectorField,
+    vector: readonly number[],
+    options?: Checked<O, NearestOptions<Filter, Key, Row, Relations>, Relations>
+  ): Promise<Neighbour<Loaded<Row, Relations, O>>[]>;
 }
 
 /** The repository of a soft-deletable table, which can remove a row too. */
@@ -3456,7 +3460,7 @@ class TableRepository implements PlainRepository<Values> {
     });
   }
 
-  async nearest(field: string, vector: readonly number[], options: NearestOptions<Values> = {}): Promise<Neighbour<Values>[]> {
+  async nearest(field: string, vector: readonly number[], options: NearestOptions<Values> & ReadSpec = {}): Promise<Neighbour<Values>[]> {
     this.resolveTenantForReadOrModify();
     const column = this.def.columns.find(c => c.name === field && c.vector);
     const s = this.def.statements;
@@ -3473,6 +3477,7 @@ class TableRepository implements PlainRepository<Values> {
     // The filter's conditions, then the keys it leaves out, then the
     // soft-delete condition, then a vector that may be null's presence;
     // the vector is the last parameter, as the Go ORM's Nearest writes it.
+    const selection = TableRepository.selects(options) ? this.selection(options, [], false) : undefined;
     const args: unknown[] = [];
     const conditions = this.conditions(options.filter, args, 0);
     if (options.excludeIds && options.excludeIds.length > 0) {
@@ -3487,14 +3492,17 @@ class TableRepository implements PlainRepository<Values> {
     if (!column.required) conditions.push(fill(this.clauses.isNotNull, column.qualified));
     args.push(this.encode(vector, column, 'nearest'));
     const by = fill(distance, column.qualified, args.length);
-    const text = fill(s.nearest, s.qualifiedColumns, by, this.whereOf(conditions), by, k);
+    const columns = selection ? this.selectText(selection) : s.qualifiedColumns;
+    const text = fill(s.nearest, columns, by, this.whereOf(conditions), by, k);
     // The index's settings, set for the transaction the read runs in, one
     // of its own when none is open (D89).
     const settings = this.nearestSettings(options);
     const read = async (repo: TableRepository): Promise<Neighbour<Values>[]> => {
       if (settings) await run(repo.runner, settings.text, settings.values);
       const { rows } = await run(repo.runner, text, args);
-      return Promise.all(rows.map(async row => ({ row: await repo.decode(row), distance: Number(row._distance) })));
+      const distances = rows.map(row => Number(row._distance));
+      const loaded = await repo.loaded(rows, options, selection);
+      return loaded.map((row, i) => ({ row, distance: distances[i]! }));
     };
     return settings ? this.atomically(read) : this.withTenantTransaction(read);
   }
