@@ -33,7 +33,11 @@ func buildUnionReads(model *codegen.ReadModel, scalars []ScalarInfo) *UnionReads
 	var imports []NestedImport
 	for _, name := range model.ScalarNames() {
 		if s, ok := byName[name]; ok && strings.TrimSpace(s.Symbol()) != "" {
-			imports = append(imports, NestedImport{Name: "validate" + strings.TrimSpace(s.Symbol()), Module: "./scalars/" + s.Module()})
+			symbol := strings.TrimSpace(s.Symbol())
+			imports = append(imports, NestedImport{Name: "validate" + symbol, Module: "./scalars/" + s.Module()})
+			if isNormalizableScalar(s) {
+				imports = append(imports, NestedImport{Name: "normalize" + symbol, Module: "./scalars/" + s.Module()})
+			}
 		}
 	}
 	reads.ScalarImports = groupImports(imports)
@@ -58,7 +62,12 @@ func buildUnionReads(model *codegen.ReadModel, scalars []ScalarInfo) *UnionReads
 			case codegen.ReadScalar:
 				parts = append(parts, "json: "+strconv.Quote(f.ScalarJSON))
 				if s, ok := byName[f.Scalar]; ok && strings.TrimSpace(s.Symbol()) != "" {
-					parts = append(parts, "scalar: (value: unknown) => validate"+strings.TrimSpace(s.Symbol())+"(value as never)[0]")
+					symbol := strings.TrimSpace(s.Symbol())
+					if isNormalizableScalar(s) {
+						parts = append(parts, "scalar: (value: unknown) => validate"+symbol+"((typeof value === 'string' && value !== '' ? (normalize"+symbol+"(value) ?? value) : value) as never)[0]")
+					} else {
+						parts = append(parts, "scalar: (value: unknown) => validate"+symbol+"(value as never)[0]")
+					}
 				}
 			case codegen.ReadObject, codegen.ReadUnionKind:
 				parts = append(parts, "ref: "+strconv.Quote(f.Ref))

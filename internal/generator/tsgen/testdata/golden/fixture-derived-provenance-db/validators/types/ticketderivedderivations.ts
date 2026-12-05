@@ -245,6 +245,15 @@ export function applyTicketDerivedDerivationsDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a TicketDerivedDerivations with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeTicketDerivedDerivationsScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a TicketDerivedDerivations from JSON wire format into runtime types
  */
 

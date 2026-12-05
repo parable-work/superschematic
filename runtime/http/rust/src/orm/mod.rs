@@ -132,6 +132,10 @@ pub struct Definition {
     pub json_clauses: Option<JsonClauses>,
     /// The rows `find_many` and `find_page` read unless told.
     pub default_limit: u32,
+    /// The rows a one-to-many or `@manyToMany` relation read loads at most
+    /// (sqlutil.ManyLimit, D90, D107).
+    #[serde(default, rename = "manyLimit")]
+    pub many_limit: Option<u64>,
     /// The most parameters one statement binds in the dialect, by which
     /// `upsert_many` batches its rows (D89): 65535 on Postgres, 32766 on
     /// SQLite. Zero in a definition a compiler before it wrote.
@@ -672,16 +676,42 @@ pub struct MergeResult {
     pub deleted: BTreeMap<String, u64>,
 }
 
-/// A one-to-many relation of a table (D90, D156): the rows of another
-/// table whose to-one relation points back at the row.
+/// Join-table metadata for a `@manyToMany` relation (D107).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManyJoin {
+    /// The join table, quoted where needed.
+    pub table: String,
+    /// The join table's owner key column, unquoted.
+    pub owner_column: String,
+    /// The join table's target key column, unquoted.
+    pub target_column: String,
+    /// Whether the join table carries a `tenant_id` column.
+    #[serde(default)]
+    pub tenant_scoped: bool,
+    /// Reads `(owner_id, target_id)` pairs for owner keys in `IN (%s)`, with
+    /// an optional extra WHERE suffix `%s`, bounded by `many_limit`.
+    pub pairs: String,
+    /// Filter probe: `owner.key IN (SELECT join.owner_col FROM join INNER JOIN target ON ...%s)`.
+    pub probe: String,
+}
+
+/// A one-to-many or many-to-many relation of a table (D90, D107, D156):
+/// the rows of another table whose to-one relation points back at the row,
+/// or whose keys are linked through a `@manyToMany` join table.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Many {
-    /// The relation's member, which a filter reaches through.
+    /// The relation's member, which a filter reaches through or a relation read loads.
     pub name: String,
     /// The other table's type.
     pub target: String,
-    /// The other table's member that holds the foreign key, `<field>Id`.
+    /// The other table's member that holds the foreign key, `<field>Id`; empty
+    /// for a `@manyToMany` join relation.
+    #[serde(default)]
     pub column: String,
+    /// Join-table metadata for a `@manyToMany` relation.
+    #[serde(default)]
+    pub join: Option<ManyJoin>,
 }
 
 /// What a read of an `@audience` table compares its caller with (D156):

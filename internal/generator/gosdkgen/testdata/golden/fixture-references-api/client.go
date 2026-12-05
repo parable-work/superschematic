@@ -538,7 +538,7 @@ func (c *HTTPClient) send(
 			req.Header.Set("Idempotency-Key", key)
 		}
 
-		if err := c.applyAuth(ctx, req); err != nil {
+		if err := c.applyAuth(ctx, req, requestBody); err != nil {
 			return nil, err
 		}
 		if err := c.applyServiceCredential(ctx, req, freshServiceToken); err != nil {
@@ -656,7 +656,21 @@ func discardBody(resp *http.Response) {
 	_ = resp.Body.Close()
 }
 
-func (c *HTTPClient) applyAuth(ctx context.Context, req *http.Request) error {
+func (c *HTTPClient) applyAuth(ctx context.Context, req *http.Request, body []byte) error {
+	if c.config.Auth != nil && c.config.Auth.SignRequest != nil {
+		signed, err := c.config.Auth.SignRequest(ctx, req.Method, req.URL.String(), body)
+		if err != nil {
+			return fmt.Errorf("sign request: %w", err)
+		}
+		for k, vals := range signed {
+			req.Header.Del(k)
+			for _, v := range vals {
+				req.Header.Add(k, v)
+			}
+		}
+		return nil
+	}
+
 	token, err := c.resolveAuthToken(ctx)
 	if err != nil {
 		return err

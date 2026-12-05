@@ -93,10 +93,23 @@ const READINESS_TIMEOUT_MS = 2_000;
  * What main.ts uses of Bun's server. It declares it rather than depend on
  * Bun's types, which only this file would read.
  */
+{{- if .HasMultiplexWebSocket }}
+interface BunWebSocketData {
+  readonly session: MultiplexSubscriptionSession;
+  readonly bindSocket: (ws: MultiplexSocket) => void;
+}
+
+interface BunServerWebSocket extends MultiplexSocket {
+  readonly data: BunWebSocketData;
+}
+{{- end }}
 interface BunServer {
   readonly port: number;
   /** The requests the server has taken and not yet answered in full. */
   readonly pendingRequests: number;
+{{- if .HasMultiplexWebSocket }}
+  upgrade(request: Request, options?: { data: BunWebSocketData }): boolean;
+{{- end }}
   stop(closeActiveConnections?: boolean): Promise<void>;
 }
 
@@ -106,7 +119,14 @@ interface BunRuntime {
     development: boolean;
     /** Seconds Bun keeps a connection that sends and receives nothing. */
     idleTimeout: number;
-    fetch: (request: Request, server: BunServer) => Response | Promise<Response>;
+    fetch: (request: Request, server: BunServer) => Response | Promise<Response>{{ if .HasMultiplexWebSocket }} | undefined{{ end }};
+{{- if .HasMultiplexWebSocket }}
+    websocket?: {
+      open?(ws: BunServerWebSocket): void;
+      message(ws: BunServerWebSocket, message: string | Uint8Array): void;
+      close?(ws: BunServerWebSocket): void;
+    };
+{{- end }}
   }): BunServer;
 }
 
@@ -332,7 +352,9 @@ async function main(): Promise<void> {
 {{- template "ts-runtime-routes" . }}
 {{- if .Router }}
   const {{ .Router }} = {{ .Module }}.buildRouter({{ .Implementations }}{{ if .RouterOptions }}, { {{ join .RouterOptions ", " }} }{{ end }});
+{{- if and .Agents .MCP }}
   {{ .Deps }}.agents.attachMcp({{ .Module }}.mcpBridge({{ .Router }}{{ if .RuntimeMCP }}, { served: {{ .Module }}.runtimeMcpTools({{ .Deps }}, {{ .RuntimeOptions }}{{ if .EnvironmentSearch }}, {{ .EnvironmentSearch.Var }}{{ end }}) }{{ end }}));
+{{- end }}
   app.route('/', {{ .Router }});
 {{- else }}
   app.route('/', {{ .Module }}.buildRouter({{ .Implementations }}{{ if .RouterOptions }}, { {{ join .RouterOptions ", " }} }{{ end }}));
@@ -363,11 +385,88 @@ async function main(): Promise<void> {
 {{- end }}
 
   const bun = (globalThis as unknown as { Bun: BunRuntime }).Bun;
+{{- if .HasMultiplexWebSocket }}
+  // Single-socket multiplexed WebSocket subscription endpoints (#927).
+  const multiplexRoutes = [
+{{- range .MultiplexWebSocketAPIs }}
+    {
+      path: {{ .Module }}.multiplexWebSocketPath,
+      hub: {{ if .Subscriptions }}{{ .Subscriptions }}{{ else }}createSubscriptionHub(){{ end }},
+      operations: {{ .Module }}.createMultiplexOperations({{ .Router }}),
+      maxSubsPerConnection: {{ .Module }}.multiplexMaxSubsPerConnection,
+    },
+{{- end }}
+  ];
+  const tryUpgradeMultiplex = (request: Request, srv: BunServer): { handled: boolean; response?: Response } => {
+    if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return { handled: false };
+    const url = new URL(request.url);
+    const route = multiplexRoutes.find(r => r.path === url.pathname);
+    if (!route) return { handled: false };
+    let socketRef: MultiplexSocket | undefined;
+    const proxySocket: MultiplexSocket = {
+      send(data) {
+        return socketRef ? socketRef.send(data) : false;
+      },
+      get bufferedAmount() {
+        return socketRef?.bufferedAmount;
+      },
+      close(code, reason) {
+        socketRef?.close(code, reason);
+      },
+    };
+    const session = new MultiplexSubscriptionSession({
+      socket: proxySocket,
+      hub: route.hub,
+      operations: route.operations,
+      maxSubsPerConnection: route.maxSubsPerConnection,
+      baseContext: {
+        requestId: request.headers.get('x-request-id') ?? crypto.randomUUID(),
+        headers: request.headers,
+        query: url.searchParams,
+        logger,
+      },
+    });
+    const data: BunWebSocketData = {
+      session,
+      bindSocket: ws => {
+        socketRef = ws;
+      },
+    };
+    if (srv.upgrade(request, { data })) {
+      return { handled: true };
+    }
+    return { handled: true, response: new Response('WebSocket upgrade failed', { status: 400 }) };
+  };
+  const multiplexWebSocket = {
+    open(ws: BunServerWebSocket): void {
+      ws.data.bindSocket(ws);
+    },
+    message(ws: BunServerWebSocket, message: string | Uint8Array): void {
+      const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
+      void ws.data.session.handleMessage(text);
+    },
+    close(ws: BunServerWebSocket): void {
+      ws.data.session.handleClose();
+    },
+  };
+{{- end }}
   let server: BunServer;
   try {
     // Hono hands Bun's server to the routes as their bindings, from which
     // the runtime reads the peer's address.
-{{- if .AnyCORS }}
+{{- if .HasMultiplexWebSocket }}
+    server = bun.serve({
+      port,
+      development: false,
+      idleTimeout: IDLE_TIMEOUT_SECONDS,
+      fetch: (request, srv) => {
+        const upgraded = tryUpgradeMultiplex(request, srv);
+        if (upgraded.handled) return upgraded.response;
+        return {{ if .AnyCORS }}handle(request, srv){{ else }}app.fetch(request, srv){{ end }};
+      },
+      websocket: multiplexWebSocket,
+    });
+{{- else if .AnyCORS }}
     server = bun.serve({ port, development: false, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: (request, srv) => handle(request, srv) });
 {{- else }}
     server = bun.serve({ port, development: false, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: (request, srv) => app.fetch(request, srv) });
@@ -389,7 +488,7 @@ async function main(): Promise<void> {
     // The spans still buffered are flushed once the requests are done.
 {{- if .HasPostgresSubscriptions }}
     // End SSE streams and LISTEN connections first so open streams reconnect cleanly before drain.
-    Promise.allSettled(subscriptionListeners.map(listener => listener.close()))
+    Promise.allSettled(subscriptionListeners.map(listener => listener.close({{ if gt .DrainJitterMs 0 }}{{ .DrainJitterMs }}{{ end }})))
       .then(() => drain(server{{ if .SQLiteDatabases }}, dependencies{{ else if .Databases }}, pools{{ end }}))
 {{- else }}
     drain(server{{ if .SQLiteDatabases }}, dependencies{{ else if .Databases }}, pools{{ end }})

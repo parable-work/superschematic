@@ -1,0 +1,743 @@
+import { hasAnyPermission, type PermissionMatcher, type Principal } from './auth.js';
+import { withCaller } from './caller.js';
+import { OperationResult } from './envelope.js';
+import type { OperationSpec, RequestContext } from './operation.js';
+import { HttpProblem } from './problem.js';
+import {
+  DEFAULT_MAX_BACKFILL_ROWS,
+  DEFAULT_MAX_QUEUE_BYTES,
+  DEFAULT_MAX_QUEUE_FRAMES,
+  DEFAULT_MAX_SUBS_PER_CONNECTION,
+  DEFAULT_MAX_TRACKED_VISIBLE_IDS,
+  canonicalJson,
+  compareDeltaCursors,
+  extractDeltaItems,
+  hashResult,
+  isDeltaCursorExpired,
+  matchesWatch,
+  toSubscriptionErrorEvent,
+  type DeltaItemRecord,
+  type OperationSubscribable,
+  type SubscriptionFrame,
+  type SubscriptionHub,
+  type SubscriptionNotice,
+  type SubscriptionPhase,
+} from './subscribe.js';
+
+/*
+Workers-safe multiplexed WebSocket subscription session (#927).
+
+Allows a client watching many operations/channels to multiplex independent
+subscriptions over a single WebSocket connection (e.g. `/api/subscriptions`):
+
+Client -> Server JSON frames:
+  - ["SUB", subId, op, params?, cursor?]
+  - ["UNSUB", subId]
+  - ["PING"]
+
+Server -> Client JSON frames:
+  - { type: "item",     subId, cursor, data }
+  - { type: "snapshot", subId, cursor, data }
+  - { type: "gone",     subId, cursor, id }        (zero row fields)
+  - { type: "eose",     subId, cursor }
+  - { type: "reset",    subId, reason }
+  - { type: "closed",   subId, code, status?, message? }
+  - { type: "pong" }
+
+Shares SubscriptionHub, route authentication, @rateLimit (counted per SUB
+open), maxSubsPerConnection, 4-step overlap-safe open sequence, bounded
+outbound backpressure (closed("slow_consumer")), auth expiry closing all
+subscriptions on the socket, and graceful drain jitter on shutdown.
+
+Imports nothing from node: so it runs identically on Bun, Node, and Workers.
+*/
+
+/** Minimal WebSocket transport adapter implemented by Bun ServerWebSocket, WebSocket, or tests. */
+export interface MultiplexSocket {
+  /** Sends a JSON text frame; may return false or throw when backpressured/closed. */
+  send(data: string): boolean | number | void;
+  /** Current buffered outbound bytes reported by the transport, if available. */
+  readonly bufferedAmount?: number;
+  /** Closes the underlying socket cleanly. */
+  close(code?: number, reason?: string): void;
+}
+
+/** One @subscribable operation registered for multiplexed WebSocket dispatch. */
+export interface MultiplexOperationEntry {
+  readonly spec: OperationSpec;
+  readonly subscribable: OperationSubscribable;
+  /** Optional per-SUB open hook (runs @rateLimit, permission checks, param validation). */
+  readonly checkOpen?: (ctx: RequestContext, params: Readonly<Record<string, unknown>>) => Promise<void> | void;
+  /** Re-runs authentication and permission checks on fan-out and periodic ticks. */
+  readonly recheckAuth?: (ctx: RequestContext) => Promise<void>;
+  /** Executes the read operation as ctx.principal and returns the view value. */
+  readonly run: (ctx: RequestContext, params: Readonly<Record<string, unknown>>) => Promise<unknown>;
+  /** Optional custom cursor retention expiry check. */
+  readonly isCursorExpired?: (cursor: string) => boolean;
+}
+
+export interface MultiplexSessionOptions {
+  readonly socket: MultiplexSocket;
+  readonly hub: SubscriptionHub;
+  readonly operations: ReadonlyMap<string, MultiplexOperationEntry> | Readonly<Record<string, MultiplexOperationEntry>>;
+  /** Base request context captured on WebSocket upgrade (headers, principal, IP, etc.). */
+  readonly baseContext: RequestContext;
+  /** Re-authenticates the connection's caller (e.g. session/token validity). */
+  readonly recheckConnectionAuth?: (ctx: RequestContext) => Promise<void>;
+  readonly permissionMatcher?: PermissionMatcher;
+  readonly maxSubsPerConnection?: number;
+  readonly maxQueueFrames?: number;
+  readonly maxQueueBytes?: number;
+  /** Optional periodic auth re-check interval in ms while idle; 0 disables timer (rechecks still run on fan-out). */
+  readonly authRecheckIntervalMs?: number;
+  readonly onError?: (error: unknown, ctx: RequestContext) => HttpProblem | Response | undefined | Promise<HttpProblem | Response | undefined>;
+  readonly now?: () => number;
+}
+
+interface ActiveSub {
+  readonly subId: string;
+  readonly opName: string;
+  readonly entry: MultiplexOperationEntry;
+  readonly params: Readonly<Record<string, unknown>>;
+  readonly pathParams: Readonly<Record<string, string>>;
+  phase: SubscriptionPhase;
+  closed: boolean;
+  running: boolean;
+  pending: boolean;
+  lastRunAt: number;
+  seq: number;
+  lastHash: string | undefined;
+  currentCursor: string;
+  readonly visibleRows: Map<string, string>;
+  readonly bufferedNotices: (SubscriptionNotice | undefined)[];
+  bufferOverflowed: boolean;
+  debounceTimer: ReturnType<typeof setTimeout> | undefined;
+  lifetimeTimer: ReturnType<typeof setTimeout> | undefined;
+  unsubscribeNotice: (() => void) | undefined;
+  releaseSlot: () => void;
+}
+
+function resolveOperationsMap(
+  ops: ReadonlyMap<string, MultiplexOperationEntry> | Readonly<Record<string, MultiplexOperationEntry>>
+): ReadonlyMap<string, MultiplexOperationEntry> {
+  if (ops instanceof Map) return ops;
+  const map = new Map<string, MultiplexOperationEntry>();
+  for (const [k, v] of Object.entries(ops)) {
+    map.set(k, v);
+  }
+  return map;
+}
+
+function shapeOpResult(result: unknown, spec: OperationSpec): unknown {
+  const unwrapped = result instanceof OperationResult ? result.data : result;
+  if (spec.outputIsArrayOfArrays) {
+    if (unwrapped === undefined || unwrapped === null) return [];
+    return Array.isArray(unwrapped) ? unwrapped.map((row: unknown) => row ?? []) : unwrapped;
+  }
+  return unwrapped ?? null;
+}
+
+function toStringParams(params: Readonly<Record<string, unknown>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null) out[k] = String(v);
+  }
+  return out;
+}
+
+/**
+ * Manages one multiplexed WebSocket connection hosting up to
+ * `maxSubsPerConnection` independent @subscribable streams (#927).
+ */
+export class MultiplexSubscriptionSession {
+  readonly #socket: MultiplexSocket;
+  readonly #hub: SubscriptionHub;
+  readonly #operations: ReadonlyMap<string, MultiplexOperationEntry>;
+  readonly #baseCtx: RequestContext;
+  readonly #recheckConnAuth: ((ctx: RequestContext) => Promise<void>) | undefined;
+  readonly #permissionMatcher: PermissionMatcher;
+  readonly #maxSubs: number;
+  readonly #maxQueueFrames: number;
+  readonly #maxQueueBytes: number;
+  readonly #onError: MultiplexSessionOptions['onError'];
+  readonly #now: () => number;
+
+  readonly #subs = new Map<string, ActiveSub>();
+  readonly #outboundQueue: string[] = [];
+  #queuedBytes = 0;
+  #closed = false;
+  #unregisterClose: (() => void) | undefined;
+  #authTimer: ReturnType<typeof setInterval> | undefined;
+
+  constructor(options: MultiplexSessionOptions) {
+    this.#socket = options.socket;
+    this.#hub = options.hub;
+    this.#operations = resolveOperationsMap(options.operations);
+    this.#baseCtx = options.baseContext;
+    this.#recheckConnAuth = options.recheckConnectionAuth;
+    this.#permissionMatcher = options.permissionMatcher ?? hasAnyPermission;
+    this.#maxSubs = Math.max(1, options.maxSubsPerConnection ?? DEFAULT_MAX_SUBS_PER_CONNECTION);
+    this.#maxQueueFrames = Math.max(1, options.maxQueueFrames ?? DEFAULT_MAX_QUEUE_FRAMES);
+    this.#maxQueueBytes = Math.max(256, options.maxQueueBytes ?? DEFAULT_MAX_QUEUE_BYTES);
+    this.#onError = options.onError;
+    this.#now = options.now ?? Date.now;
+
+    this.#unregisterClose = this.#hub.onClose(reason => {
+      this.closeAll(reason ?? 'server_draining');
+    });
+
+    const authInterval = options.authRecheckIntervalMs ?? 0;
+    if (authInterval > 0 && this.#recheckConnAuth) {
+      this.#authTimer = setInterval(() => {
+        void this.#checkConnectionAuth();
+      }, authInterval);
+    }
+  }
+
+  /** Number of currently active subscriptions on this connection. */
+  get activeCount(): number {
+    return this.#subs.size;
+  }
+
+  /** Active subscription IDs currently registered on this connection. */
+  activeSubIds(): string[] {
+    return [...this.#subs.keys()];
+  }
+
+  /** Handles one raw JSON text message received from the WebSocket client. */
+  async handleMessage(raw: string): Promise<void> {
+    if (this.#closed) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      this.#sendFrame({ type: 'closed', subId: '', code: 'bad_request', status: 400, message: 'Invalid JSON frame' });
+      return;
+    }
+    if (!Array.isArray(parsed) || parsed.length === 0 || typeof parsed[0] !== 'string') {
+      this.#sendFrame({
+        type: 'closed',
+        subId: '',
+        code: 'bad_request',
+        status: 400,
+        message: 'Expected ["SUB", subId, op, params?, cursor?] or ["UNSUB", subId]',
+      });
+      return;
+    }
+    const kind = parsed[0];
+    if (kind === 'PING') {
+      this.#sendRaw(JSON.stringify({ type: 'pong' }));
+      return;
+    }
+    if (kind === 'UNSUB') {
+      const subId = typeof parsed[1] === 'string' ? parsed[1] : '';
+      if (!subId) return;
+      this.#closeSub(subId, 'unsubscribed');
+      return;
+    }
+    if (kind === 'SUB') {
+      const subId = typeof parsed[1] === 'string' ? parsed[1] : '';
+      const opName = typeof parsed[2] === 'string' ? parsed[2] : '';
+      const rawParams =
+        parsed.length >= 4 && parsed[3] !== null && typeof parsed[3] === 'object' && !Array.isArray(parsed[3])
+          ? (parsed[3] as Record<string, unknown>)
+          : {};
+      const cursor = parsed.length >= 5 && typeof parsed[4] === 'string' ? parsed[4] : '';
+      await this.#openSub(subId, opName, rawParams, cursor);
+      return;
+    }
+    this.#sendFrame({
+      type: 'closed',
+      subId: '',
+      code: 'bad_request',
+      status: 400,
+      message: `Unknown frame command ${JSON.stringify(kind)}`,
+    });
+  }
+
+  /** Flushes queued outbound frames (useful when a transport signals drain/writable). */
+  flush(): void {
+    if (this.#closed) return;
+    while (this.#outboundQueue.length > 0) {
+      const next = this.#outboundQueue[0]!;
+      const buffered = this.#socket.bufferedAmount ?? 0;
+      if (buffered > this.#maxQueueBytes) {
+        this.#terminateSlowConsumer();
+        return;
+      }
+      try {
+        const res = this.#socket.send(next);
+        if (res === false) return;
+        this.#outboundQueue.shift();
+        this.#queuedBytes -= next.length;
+      } catch {
+        this.handleSocketClose();
+        return;
+      }
+    }
+  }
+
+  /** Closes all active subscriptions with `code` and closes the WebSocket cleanly. */
+  closeAll(code: string, status?: number, message?: string): void {
+    if (this.#closed) return;
+    const ids = [...this.#subs.keys()];
+    for (const id of ids) {
+      this.#cleanupSub(id, code, status, message);
+    }
+    this.#closed = true;
+    this.#teardownTimers();
+    try {
+      this.#socket.close(code === 'unauthorized' || code === 'forbidden' ? 4401 : 1000, code);
+    } catch {
+      // Socket already closed.
+    }
+  }
+
+  /** Called when the underlying WebSocket disconnects from the client side. */
+  handleSocketClose(): void {
+    if (this.#closed) return;
+    this.#closed = true;
+    this.#teardownTimers();
+    for (const id of [...this.#subs.keys()]) {
+      this.#teardownSubResources(this.#subs.get(id)!);
+    }
+    this.#subs.clear();
+    this.#outboundQueue.length = 0;
+    this.#queuedBytes = 0;
+  }
+
+  #teardownTimers(): void {
+    if (this.#authTimer !== undefined) {
+      clearInterval(this.#authTimer);
+      this.#authTimer = undefined;
+    }
+    this.#unregisterClose?.();
+    this.#unregisterClose = undefined;
+  }
+
+  #sendFrame(frame: SubscriptionFrame, isTerminal = false): boolean {
+    return this.#sendRaw(JSON.stringify(frame), isTerminal);
+  }
+
+  #sendRaw(payload: string, isTerminal = false): boolean {
+    if (this.#closed) return false;
+    const buffered = this.#socket.bufferedAmount ?? 0;
+    if (
+      !isTerminal &&
+      (buffered + payload.length > this.#maxQueueBytes ||
+        this.#outboundQueue.length >= this.#maxQueueFrames ||
+        this.#queuedBytes + payload.length > this.#maxQueueBytes)
+    ) {
+      this.#terminateSlowConsumer();
+      return false;
+    }
+    if (this.#outboundQueue.length === 0) {
+      try {
+        const res = this.#socket.send(payload);
+        if (res !== false) return true;
+      } catch {
+        this.handleSocketClose();
+        return false;
+      }
+    }
+    if (!isTerminal && (this.#outboundQueue.length >= this.#maxQueueFrames || this.#queuedBytes + payload.length > this.#maxQueueBytes)) {
+      this.#terminateSlowConsumer();
+      return false;
+    }
+    this.#outboundQueue.push(payload);
+    this.#queuedBytes += payload.length;
+    return true;
+  }
+
+  #terminateSlowConsumer(): void {
+    if (this.#closed) return;
+    this.#outboundQueue.length = 0;
+    this.#queuedBytes = 0;
+    const ids = [...this.#subs.keys()];
+    for (const id of ids) {
+      const sub = this.#subs.get(id);
+      if (sub) {
+        this.#teardownSubResources(sub);
+        this.#subs.delete(id);
+      }
+      try {
+        this.#socket.send(JSON.stringify({ type: 'closed', subId: id, code: 'slow_consumer' }));
+      } catch {
+        // Ignore send error while tearing down stalled consumer.
+      }
+    }
+    this.#closed = true;
+    this.#teardownTimers();
+    try {
+      this.#socket.close(1008, 'slow_consumer');
+    } catch {
+      // Ignore close error.
+    }
+  }
+
+  async #checkConnectionAuth(): Promise<boolean> {
+    if (this.#closed || !this.#recheckConnAuth) return !this.#closed;
+    try {
+      await this.#recheckConnAuth(this.#baseCtx);
+      return !this.#closed;
+    } catch (error) {
+      const ev = await toSubscriptionErrorEvent(error, this.#baseCtx, this.#onError);
+      const code = ev.status === 401 ? 'unauthorized' : ev.status === 403 ? 'forbidden' : ev.code;
+      this.closeAll(code, ev.status, ev.message);
+      return false;
+    }
+  }
+
+  async #openSub(
+    subId: string,
+    opName: string,
+    params: Readonly<Record<string, unknown>>,
+    cursor: string
+  ): Promise<void> {
+    if (!subId) {
+      this.#sendFrame({ type: 'closed', subId: '', code: 'bad_request', status: 400, message: 'subId is required' });
+      return;
+    }
+    if (this.#subs.has(subId)) {
+      // Replace existing subscription with the same subId cleanly.
+      this.#cleanupSub(subId, 'replaced');
+    }
+    if (this.#subs.size >= this.#maxSubs) {
+      this.#sendFrame({
+        type: 'closed',
+        subId,
+        code: 'too_many_subscriptions',
+        status: 429,
+        message: `Maximum concurrent subscriptions per connection (${this.#maxSubs}) exceeded`,
+      });
+      return;
+    }
+
+    const entry = this.#operations.get(opName);
+    if (!entry) {
+      this.#sendFrame({
+        type: 'closed',
+        subId,
+        code: 'not_found',
+        status: 404,
+        message: `Unknown subscribable operation ${JSON.stringify(opName)}`,
+      });
+      return;
+    }
+
+    // Step 1: Authenticate & run route controls (rate limit, permissions, validation).
+    try {
+      if (this.#recheckConnAuth) {
+        await this.#recheckConnAuth(this.#baseCtx);
+      }
+      if (entry.checkOpen) {
+        await entry.checkOpen(this.#baseCtx, params);
+      }
+    } catch (error) {
+      const ev = await toSubscriptionErrorEvent(error, this.#baseCtx, this.#onError);
+      if (ev.status === 401 || ev.status === 403) {
+        const code = ev.status === 401 ? 'unauthorized' : 'forbidden';
+        this.closeAll(code, ev.status, ev.message);
+        return;
+      }
+      this.#sendFrame({ type: 'closed', subId, code: ev.code, status: ev.status, message: ev.message });
+      return;
+    }
+
+    if (this.#closed) return;
+
+    const callerKey =
+      this.#baseCtx.principal?.subject ??
+      (this.#baseCtx.serviceCaller
+        ? `service:${this.#baseCtx.serviceCaller.deployable}`
+        : this.#baseCtx.clientIp ?? this.#baseCtx.remoteAddress ?? 'anonymous');
+
+    let releaseSlot: () => void;
+    try {
+      releaseSlot = this.#hub.acquireSlot(
+        callerKey,
+        Math.max(entry.subscribable.maxStreamsPerCaller, this.#maxSubs)
+      );
+    } catch (error) {
+      const ev = await toSubscriptionErrorEvent(error, this.#baseCtx, this.#onError);
+      this.#sendFrame({ type: 'closed', subId, code: ev.code, status: ev.status, message: ev.message });
+      return;
+    }
+
+    const sub: ActiveSub = {
+      subId,
+      opName,
+      entry,
+      params,
+      pathParams: toStringParams(params),
+      phase: 'buffering',
+      closed: false,
+      running: false,
+      pending: false,
+      lastRunAt: 0,
+      seq: 0,
+      lastHash: undefined,
+      currentCursor: cursor,
+      visibleRows: new Map(),
+      bufferedNotices: [],
+      bufferOverflowed: false,
+      debounceTimer: undefined,
+      lifetimeTimer: undefined,
+      unsubscribeNotice: undefined,
+      releaseSlot,
+    };
+
+    this.#subs.set(subId, sub);
+
+    // Step 2: Register in SubscriptionRegistry in `buffering` state BEFORE backfill (#927).
+    const watchTables = Array.from(
+      new Set(
+        entry.subscribable.watches.flatMap(w =>
+          w.sqlTable === w.table ? [w.sqlTable] : [w.sqlTable, w.table]
+        )
+      )
+    );
+    sub.unsubscribeNotice = this.#hub.register(watchTables, notice => {
+      if (sub.closed || this.#closed) return;
+      if (notice !== undefined) {
+        let matched = false;
+        for (const watch of entry.subscribable.watches) {
+          if (matchesWatch(notice, watch, sub.pathParams, this.#baseCtx.principal, this.#permissionMatcher)) {
+            matched = true;
+            break;
+          }
+        }
+        if (!matched) return;
+      }
+      if (sub.phase === 'buffering' || sub.phase === 'draining') {
+        if (sub.bufferedNotices.length < 1024) {
+          sub.bufferedNotices.push(notice);
+        } else {
+          sub.bufferOverflowed = true;
+        }
+        return;
+      }
+      this.#scheduleSubRun(sub);
+    });
+
+    const maxLifetimeMs = Math.max(1, entry.subscribable.maxLifetimeSeconds) * 1000;
+    sub.lifetimeTimer = setTimeout(() => {
+      this.#closeSub(subId, 'max_lifetime');
+    }, maxLifetimeMs);
+
+    // Step 3: Execute backfill query AFTER registration (#927).
+    await this.#executeSub(sub, true);
+  }
+
+  async #executeSub(sub: ActiveSub, isBackfill: boolean): Promise<void> {
+    if (sub.closed || this.#closed) return;
+    sub.running = true;
+    sub.pending = false;
+
+    const cfg = sub.entry.subscribable;
+    const isDelta = cfg.mode === 'delta';
+    const cursorField = cfg.cursorField ?? 'updatedAt';
+    const maxBackfillRows = Math.max(1, cfg.maxBackfillRows ?? DEFAULT_MAX_BACKFILL_ROWS);
+    const retentionWindowSeconds = Math.max(0, cfg.retentionWindowSeconds ?? 0);
+    const maxTracked = Math.max(DEFAULT_MAX_TRACKED_VISIBLE_IDS, maxBackfillRows * 4);
+
+    try {
+      if (!isBackfill) {
+        if (this.#recheckConnAuth) {
+          await this.#recheckConnAuth(this.#baseCtx);
+        }
+        if (sub.entry.recheckAuth) {
+          await sub.entry.recheckAuth(this.#baseCtx);
+        }
+        if (sub.closed || this.#closed) return;
+      }
+
+      let resumeFrom = isBackfill ? sub.currentCursor || undefined : undefined;
+      if (isBackfill && isDelta && resumeFrom) {
+        const expired =
+          sub.entry.isCursorExpired !== undefined
+            ? sub.entry.isCursorExpired(resumeFrom)
+            : isDeltaCursorExpired(resumeFrom, retentionWindowSeconds, this.#now());
+        if (expired) {
+          if (!this.#sendFrame({ type: 'reset', subId: sub.subId, reason: 'cursor_expired' })) return;
+          sub.visibleRows.clear();
+          sub.currentCursor = '';
+          resumeFrom = undefined;
+        }
+      }
+
+      let raw: unknown;
+      try {
+        raw = await withCaller(this.#baseCtx.principal, () => sub.entry.run(this.#baseCtx, sub.params));
+      } catch (err) {
+        if (!isBackfill && err instanceof HttpProblem && err.status === 404 && sub.visibleRows.size > 0) {
+          for (const prevId of [...sub.visibleRows.keys()]) {
+            sub.visibleRows.delete(prevId);
+            sub.seq += 1;
+            const goneCursor = sub.currentCursor || `${this.#now()}|${sub.seq}`;
+            this.#sendFrame({ type: 'gone', subId: sub.subId, cursor: goneCursor, id: prevId });
+          }
+          sub.lastRunAt = this.#now();
+          return;
+        }
+        throw err;
+      }
+
+      if (sub.closed || this.#closed) return;
+
+      const shaped = shapeOpResult(raw, sub.entry.spec);
+      if (isDelta) {
+        const items: DeltaItemRecord[] = extractDeltaItems(
+          shaped,
+          cursorField,
+          isBackfill ? maxBackfillRows : undefined
+        );
+        const presentIds = new Set<string>();
+        let watermark = sub.currentCursor;
+        for (const item of items) {
+          presentIds.add(item.id);
+          if (item.cursor > watermark) watermark = item.cursor;
+          const prevHash = sub.visibleRows.get(item.id);
+          if (sub.visibleRows.size >= maxTracked && !sub.visibleRows.has(item.id)) {
+            const oldest = sub.visibleRows.keys().next().value;
+            if (oldest !== undefined) sub.visibleRows.delete(oldest);
+          }
+          sub.visibleRows.set(item.id, item.hash);
+          if (isBackfill) {
+            if (resumeFrom && compareDeltaCursors(item.cursor, resumeFrom) <= 0) continue;
+            if (!this.#sendFrame({ type: 'item', subId: sub.subId, cursor: item.cursor, data: item.data })) return;
+          } else if (prevHash === undefined || prevHash !== item.hash) {
+            if (!this.#sendFrame({ type: 'item', subId: sub.subId, cursor: item.cursor, data: item.data })) return;
+          }
+        }
+        if (!isBackfill) {
+          for (const prevId of [...sub.visibleRows.keys()]) {
+            if (!presentIds.has(prevId)) {
+              sub.visibleRows.delete(prevId);
+              sub.seq += 1;
+              const goneCursor = watermark || `${this.#now()}|${sub.seq}`;
+              if (!this.#sendFrame({ type: 'gone', subId: sub.subId, cursor: goneCursor, id: prevId })) return;
+            }
+          }
+        }
+        if (watermark) sub.currentCursor = watermark;
+        if (isBackfill) {
+          const eoseCursor = sub.currentCursor || `${this.#now()}|0`;
+          sub.currentCursor = eoseCursor;
+          if (!this.#sendFrame({ type: 'eose', subId: sub.subId, cursor: eoseCursor })) return;
+        }
+      } else {
+        const payload = canonicalJson(shaped);
+        const hash = hashResult(payload);
+        if (hash !== sub.lastHash) {
+          sub.lastHash = hash;
+          sub.seq += 1;
+          sub.currentCursor = `${sub.seq}:${hash}`;
+          if (!this.#sendFrame({ type: 'snapshot', subId: sub.subId, cursor: sub.currentCursor, data: shaped })) {
+            return;
+          }
+        }
+        if (isBackfill) {
+          if (!this.#sendFrame({ type: 'eose', subId: sub.subId, cursor: sub.currentCursor })) return;
+        }
+      }
+
+      sub.lastRunAt = this.#now();
+    } catch (error) {
+      if (!sub.closed && !this.#closed) {
+        const ev = await toSubscriptionErrorEvent(error, this.#baseCtx, this.#onError);
+        if (ev.status === 401 || ev.status === 403) {
+          // Auth expiry closes ALL subscriptions on the socket cleanly (#927).
+          const code = ev.status === 401 ? 'unauthorized' : 'forbidden';
+          this.closeAll(code, ev.status, ev.message);
+          return;
+        }
+        this.#cleanupSub(sub.subId, ev.code, ev.status, ev.message);
+      }
+      return;
+    } finally {
+      sub.running = false;
+    }
+
+    if (isBackfill && !sub.closed && !this.#closed) {
+      // Step 4: Drain notices buffered during backfill before moving to live (#927).
+      sub.phase = 'draining';
+      const hadBuffered = sub.bufferedNotices.length > 0 || sub.bufferOverflowed;
+      sub.bufferedNotices.length = 0;
+      sub.bufferOverflowed = false;
+      sub.phase = 'live';
+      if (hadBuffered || sub.pending) {
+        sub.pending = false;
+        await this.#executeSub(sub, false);
+        return;
+      }
+    }
+
+    if (sub.pending && !sub.closed && !this.#closed) {
+      this.#scheduleSubRun(sub);
+    }
+  }
+
+  #scheduleSubRun(sub: ActiveSub): void {
+    if (sub.closed || this.#closed) return;
+    if (sub.running) {
+      sub.pending = true;
+      return;
+    }
+    const minInterval = Math.max(0, sub.entry.subscribable.minIntervalMs);
+    const elapsed = this.#now() - sub.lastRunAt;
+    const remaining = minInterval - elapsed;
+    if (minInterval === 0 || remaining <= 0) {
+      if (sub.debounceTimer !== undefined) {
+        clearTimeout(sub.debounceTimer);
+        sub.debounceTimer = undefined;
+      }
+      void this.#executeSub(sub, false);
+      return;
+    }
+    if (sub.debounceTimer === undefined) {
+      sub.debounceTimer = setTimeout(() => {
+        sub.debounceTimer = undefined;
+        void this.#executeSub(sub, false);
+      }, remaining);
+    }
+  }
+
+  #closeSub(subId: string, code: string): void {
+    this.#cleanupSub(subId, code);
+  }
+
+  #cleanupSub(subId: string, code: string, status?: number, message?: string): void {
+    const sub = this.#subs.get(subId);
+    if (!sub) return;
+    this.#teardownSubResources(sub);
+    this.#subs.delete(subId);
+    this.#sendFrame(
+      {
+        type: 'closed',
+        subId,
+        code,
+        ...(status !== undefined ? { status } : {}),
+        ...(message !== undefined ? { message } : {}),
+      },
+      true
+    );
+  }
+
+  #teardownSubResources(sub: ActiveSub): void {
+    if (sub.closed) return;
+    sub.closed = true;
+    sub.phase = 'closed';
+    if (sub.debounceTimer !== undefined) {
+      clearTimeout(sub.debounceTimer);
+      sub.debounceTimer = undefined;
+    }
+    if (sub.lifetimeTimer !== undefined) {
+      clearTimeout(sub.lifetimeTimer);
+      sub.lifetimeTimer = undefined;
+    }
+    sub.unsubscribeNotice?.();
+    sub.unsubscribeNotice = undefined;
+    sub.releaseSlot();
+  }
+}

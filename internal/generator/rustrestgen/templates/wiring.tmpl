@@ -477,10 +477,20 @@ impl Wired {
 {{- end }}
 {{- if $w.Teams }}
         // The caller's teams, read on every call, go on its principal (#735).
+{{- if gt $.SubscriptionsSingleflightAuthCacheMs 0 }}
+        let wired: Arc<dyn Authenticator> = Arc::new(
+            TeamAuthenticator::new(
+                Arc::new({{ if $w.SQLite }}SqliteTeams{{ else }}PostgresTeams{{ end }}::new(self.tables.clone())?),
+                wired,
+            )
+            .with_singleflight_ttl(std::time::Duration::from_millis({{ $.SubscriptionsSingleflightAuthCacheMs }})),
+        );
+{{- else }}
         let wired: Arc<dyn Authenticator> = Arc::new(TeamAuthenticator::new(
             Arc::new({{ if $w.SQLite }}SqliteTeams{{ else }}PostgresTeams{{ end }}::new(self.tables.clone())?),
             wired,
         ));
+{{- end }}
 {{- end }}
 {{- if $w.AccessLog }}
         let wired: Arc<dyn Authenticator> = match access_log_of(&self.tables)? {

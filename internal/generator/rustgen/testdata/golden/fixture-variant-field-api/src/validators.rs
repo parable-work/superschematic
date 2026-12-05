@@ -122,15 +122,29 @@ pub fn validate_create_step_input_required(value: Option<&Value>) -> rt::ScalarR
     rt::require_object(value, validate_create_step_input)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_create_step_input(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    {
+        let by = object.get("kind").and_then(Value::as_str).map(str::to_owned);
+        if let Some(entry) = object.get_mut("result") {
+            schemas_fixture_variant_field_db_types::validators::normalize_step_result_by(by.as_deref(), entry);
+        }
+    }
+}
+
 /// Prepares a JSON value as `CreateStepInput`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_create_step_input` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_create_step_input` decodes.
 pub fn prepare_create_step_input(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
     };
     rt::check_unknown_fields(&object, CREATE_STEP_INPUT_FIELDS, unknown_fields)?;
-    let value = Value::Object(object);
+    let mut value = Value::Object(object);
+    normalize_create_step_input(&mut value);
     let errors = validate_create_step_input(&value);
     if !errors.is_empty() {
         return Err(rt::ParseError::Invalid(errors));
@@ -194,15 +208,29 @@ pub fn validate_step_view_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_step_view)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_step_view(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    {
+        let by = object.get("kind").and_then(Value::as_str).map(str::to_owned);
+        if let Some(entry) = object.get_mut("result") {
+            schemas_fixture_variant_field_db_types::validators::normalize_step_result_by(by.as_deref(), entry);
+        }
+    }
+}
+
 /// Prepares a JSON value as `StepView`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_step_view` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_step_view` decodes.
 pub fn prepare_step_view(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
     };
     rt::check_unknown_fields(&object, STEP_VIEW_FIELDS, unknown_fields)?;
-    let value = Value::Object(object);
+    let mut value = Value::Object(object);
+    normalize_step_view(&mut value);
     let errors = validate_step_view(&value);
     if !errors.is_empty() {
         return Err(rt::ParseError::Invalid(errors));

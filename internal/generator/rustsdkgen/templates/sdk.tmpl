@@ -38,6 +38,17 @@ impl {{.SDKStructName}} {
     pub fn client(&self) -> &HttpClient {
         &self.client
     }
+{{- if .MultiplexWebSocketPath}}
+
+    /// Creates a shared single-socket multiplexed WebSocket client connected to
+    /// `{{.MultiplexWebSocketPath}}` (#927).
+    pub fn subscriptions(
+        &self,
+        options: Option<crate::subscribe::SubscriptionClientOptions>,
+    ) -> crate::subscribe::SubscriptionClient {
+        crate::subscribe::SubscriptionClient::new(self.client.clone(), options)
+    }
+{{- end}}
 
     /// An SDK that sends a call again at most `retries` times after a 429,
     /// in place of `ClientConfig::max_rate_limit_retries`; 0 returns the

@@ -572,11 +572,22 @@ func buildOpenAPIPaths(output *APIOutput, scalarExamples, scalarDescriptions, sc
 			content["text/event-stream"] = map[string]interface{}{
 				"schema": responseSchema,
 			}
-			operation["x-superschematic-subscribable"] = map[string]interface{}{
+			subExt := map[string]interface{}{
+				"mode":                endpoint.Subscribable.EffectiveMode(),
 				"maxStreamsPerCaller": endpoint.Subscribable.EffectiveMaxStreamsPerCaller(),
 				"minIntervalMs":       endpoint.Subscribable.EffectiveMinIntervalMs(),
 				"maxLifetimeSeconds":  endpoint.Subscribable.EffectiveMaxLifetimeSeconds(),
 			}
+			if endpoint.Subscribable.CursorField != "" {
+				subExt["cursorField"] = endpoint.Subscribable.CursorField
+			}
+			if endpoint.Subscribable.IsDelta() || endpoint.Subscribable.MaxBackfillRows != nil {
+				subExt["maxBackfillRows"] = endpoint.Subscribable.EffectiveMaxBackfillRows()
+			}
+			if endpoint.Subscribable.RetentionWindowSeconds != nil {
+				subExt["retentionWindowSeconds"] = *endpoint.Subscribable.RetentionWindowSeconds
+			}
+			operation["x-superschematic-subscribable"] = subExt
 		}
 		operation["responses"] = map[string]interface{}{
 			"200": success,

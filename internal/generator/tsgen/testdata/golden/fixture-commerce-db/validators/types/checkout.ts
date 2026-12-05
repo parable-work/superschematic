@@ -249,6 +249,15 @@ export function applyCheckoutDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a Checkout with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeCheckoutScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a Checkout from JSON wire format into runtime types
  */
 

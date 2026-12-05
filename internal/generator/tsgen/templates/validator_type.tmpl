@@ -14,7 +14,7 @@ import { {{join .PrimitiveHelpers ", "}} } from '../primitives';
 import { ParseError } from '../errors';
 import type { {{.Type.Name}}{{if .ParserScalarsUsed}}, JSDate{{end}}{{range .ParserNestedTypes}}, {{.}}{{end}}{{range .ParserUnionTypes}}, {{.}}{{end}}{{range .EnumDefaultsUsed}}, {{.}}{{end}}{{range .ScalarDefaultCasts}}, {{.}}{{end}} } from '../../types';
 {{range .ScalarsUsed}}
-import { validate{{.Symbol}}Required, validate{{.Symbol}} } from '../scalars/{{.Module}}';
+import { validate{{.Symbol}}Required, validate{{.Symbol}}{{if isNormalizableScalar .}}, normalize{{.Symbol}}{{end}} } from '../scalars/{{.Module}}';
 {{end}}
 {{range .LocalEnumsUsed}}
 import { validate{{.}}Required, validate{{.}} } from '../enums';
@@ -26,13 +26,13 @@ import { validate{{.Name}}Required, validate{{.Name}} } from '{{.ImportPackage}}
 import { parse{{.Symbol}} as parse{{.Symbol}}FromLib } from '{{$.Naming.ScalarNpmPackage}}/scalars';
 {{end}}
 {{range .ParserNestedImports}}
-import { parse{{.Name}}FromJSON, validate{{.Name}}{{if $.Type.StrictJSON}}Required{{end}}{{if containsString $.DefaultNestedTypes .Name}}, apply{{.Name}}Defaults{{end}} } from '{{.Module}}';
+import { parse{{.Name}}FromJSON, validate{{.Name}}{{if $.Type.StrictJSON}}Required{{end}}{{if containsString $.DefaultNestedTypes .Name}}, apply{{.Name}}Defaults{{end}}{{if containsString $.NormalizeNestedTypes .Name}}, normalize{{.Name}}Scalars{{end}} } from '{{.Module}}';
 {{end}}
 {{range .ParserUnionImports}}
-import { {{range $i, $name := .Names}}{{if $i}}, {{end}}parse{{$name}}FromJSON, validate{{$name}}{{if containsString $.DefaultUnionTypes $name}}, apply{{$name}}Defaults{{end}}{{end}} } from '{{.Module}}';
+import { {{range $i, $name := .Names}}{{if $i}}, {{end}}parse{{$name}}FromJSON, validate{{$name}}{{if containsString $.DefaultUnionTypes $name}}, apply{{$name}}Defaults{{end}}{{if containsString $.NormalizeUnionTypes $name}}, normalize{{$name}}Scalars{{end}}{{end}} } from '{{.Module}}';
 {{end}}
 {{range .ParserVariantImports}}
-import { {{range $i, $name := .Names}}{{if $i}}, {{end}}parse{{$name}}FromJSONBy, validate{{$name}}By{{if containsString $.DefaultVariantTypes $name}}, apply{{$name}}DefaultsBy{{end}}{{end}} } from '{{.Module}}';
+import { {{range $i, $name := .Names}}{{if $i}}, {{end}}parse{{$name}}FromJSONBy, validate{{$name}}By{{if containsString $.DefaultVariantTypes $name}}, apply{{$name}}DefaultsBy{{end}}{{if containsString $.NormalizeVariantTypes $name}}, normalize{{$name}}ScalarsBy{{end}}{{end}} } from '{{.Module}}';
 {{end}}
 
 /**
@@ -820,6 +820,8 @@ function parse{{.Type.Name}}Input(
   // in the document and in every object nested in it.
   {{- template "ownDefaults" $}}
   {{- template "nestedDefaults" $}}
+  {{- template "ownNormalizations" $}}
+  {{- template "nestedNormalizations" $}}
 
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
@@ -889,6 +891,26 @@ export function apply{{.Type.Name}}Defaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a {{.Type.Name}} with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalize{{.Type.Name}}Scalars(input: unknown): unknown {
+  {{- if .AppliesNormalizations}}
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const candidate: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+  {{- template "ownNormalizations" $}}
+  {{- template "nestedNormalizations" $}}
+
+  return candidate;
+  {{- else}}
+  return input;
+  {{- end}}
+}
+
+/**
  * Parses a {{.Type.Name}} from JSON wire format into runtime types
  */
 {{if .NeedsJSONParse}}
@@ -944,6 +966,46 @@ export function parse{{.Type.Name}}FromJSON(input: unknown): {{.Type.Name}} {
     {{.TSName}}: obj.{{.TSName}} != null
       ? (parse{{.ScalarInfo.Symbol}}FromLib(obj.{{.TSName}} as string) as JSDate)
       : (obj.{{.TSName}} as unknown as JSDate{{if not .Required}} | null{{end}}),
+    {{end}}
+    {{else if isNormalizableScalarField .}}
+    {{if .IsMap}}
+    {{if .IsArray}}
+    {{.TSName}}: (obj.{{.TSName}} !== null && typeof obj.{{.TSName}} === 'object' && !Array.isArray(obj.{{.TSName}})
+      ? Object.fromEntries(
+          Object.entries(obj.{{.TSName}} as Record<string, unknown>).map(([k, v]) => [
+            k,
+            Array.isArray(v)
+              ? (v as unknown[]).map((item) => typeof item === 'string' && item !== '' ? (normalize{{.ScalarInfo.Symbol}}(item) ?? item) : item)
+              : v,
+          ])
+        )
+      : obj.{{.TSName}}) as unknown as {{$.Type.Name}}['{{.TSName}}'],
+    {{else}}
+    {{.TSName}}: (obj.{{.TSName}} !== null && typeof obj.{{.TSName}} === 'object' && !Array.isArray(obj.{{.TSName}})
+      ? Object.fromEntries(
+          Object.entries(obj.{{.TSName}} as Record<string, unknown>).map(([k, v]) => [
+            k,
+            typeof v === 'string' && v !== '' ? (normalize{{.ScalarInfo.Symbol}}(v) ?? v) : v,
+          ])
+        )
+      : obj.{{.TSName}}) as unknown as {{$.Type.Name}}['{{.TSName}}'],
+    {{end}}
+    {{else if .IsArrayOfArrays}}
+    {{.TSName}}: (Array.isArray(obj.{{.TSName}})
+      ? (obj.{{.TSName}} as unknown[]).map((row) =>
+          Array.isArray(row)
+            ? row.map((item) => typeof item === 'string' && item !== '' ? (normalize{{.ScalarInfo.Symbol}}(item) ?? item) : item)
+            : row
+        )
+      : obj.{{.TSName}}) as unknown as {{$.Type.Name}}['{{.TSName}}'],
+    {{else if .IsArray}}
+    {{.TSName}}: (Array.isArray(obj.{{.TSName}})
+      ? (obj.{{.TSName}} as unknown[]).map((item) => typeof item === 'string' && item !== '' ? (normalize{{.ScalarInfo.Symbol}}(item) ?? item) : item)
+      : obj.{{.TSName}}) as unknown as {{$.Type.Name}}['{{.TSName}}'],
+    {{else}}
+    {{.TSName}}: (typeof obj.{{.TSName}} === 'string' && obj.{{.TSName}} !== ''
+      ? (normalize{{.ScalarInfo.Symbol}}(obj.{{.TSName}}) ?? obj.{{.TSName}})
+      : obj.{{.TSName}}) as unknown as {{$.Type.Name}}['{{.TSName}}'],
     {{end}}
     {{else if and (not .IsScalar) (or (containsString $.ParserNestedTypes .Type) .IsUnion)}}
     {{if .IsMap}}
@@ -1068,6 +1130,111 @@ export function parse{{.Type.Name}}FromJSON(input: unknown): {{.Type.Name}} {
 
   if (candidate[{{jsonString .Name}}] !== null && candidate[{{jsonString .Name}}] !== undefined) {
     candidate[{{jsonString .Name}}] = apply{{.Type}}Defaults(candidate[{{jsonString .Name}}]);
+  }
+  {{- end}}
+  {{- end}}
+  {{- end}}
+{{- end}}
+{{- /* ownNormalizations rewrites string-valued normalizable scalar fields of
+   candidate to their canonical form before validation, keeping the original
+   string when normalization returns null/undefined so validation reports the
+   error. */}}
+{{- define "ownNormalizations"}}
+  {{- range .Type.Fields}}
+  {{- if isNormalizableScalarField .}}
+  {{- if and .IsMap .IsArray}}
+
+  if (candidate[{{jsonString .Name}}] !== null && typeof candidate[{{jsonString .Name}}] === 'object' && !Array.isArray(candidate[{{jsonString .Name}}])) {
+    candidate[{{jsonString .Name}}] = Object.fromEntries(
+      Object.entries(candidate[{{jsonString .Name}}] as Record<string, unknown>).map(([key, items]) => [
+        key,
+        Array.isArray(items)
+          ? items.map((item) => typeof item === 'string' && item !== '' ? (normalize{{.ScalarInfo.Symbol}}(item) ?? item) : item)
+          : items,
+      ])
+    );
+  }
+  {{- else if .IsMap}}
+
+  if (candidate[{{jsonString .Name}}] !== null && typeof candidate[{{jsonString .Name}}] === 'object' && !Array.isArray(candidate[{{jsonString .Name}}])) {
+    candidate[{{jsonString .Name}}] = Object.fromEntries(
+      Object.entries(candidate[{{jsonString .Name}}] as Record<string, unknown>).map(([key, item]) => [
+        key,
+        typeof item === 'string' && item !== '' ? (normalize{{.ScalarInfo.Symbol}}(item) ?? item) : item,
+      ])
+    );
+  }
+  {{- else if .IsArrayOfArrays}}
+
+  if (Array.isArray(candidate[{{jsonString .Name}}])) {
+    candidate[{{jsonString .Name}}] = (candidate[{{jsonString .Name}}] as unknown[]).map((row) =>
+      Array.isArray(row)
+        ? row.map((item) => typeof item === 'string' && item !== '' ? (normalize{{.ScalarInfo.Symbol}}(item) ?? item) : item)
+        : row
+    );
+  }
+  {{- else if .IsArray}}
+
+  if (Array.isArray(candidate[{{jsonString .Name}}])) {
+    candidate[{{jsonString .Name}}] = (candidate[{{jsonString .Name}}] as unknown[]).map((item) =>
+      typeof item === 'string' && item !== '' ? (normalize{{.ScalarInfo.Symbol}}(item) ?? item) : item
+    );
+  }
+  {{- else}}
+
+  if (typeof candidate[{{jsonString .Name}}] === 'string' && candidate[{{jsonString .Name}}] !== '') {
+    candidate[{{jsonString .Name}}] = normalize{{.ScalarInfo.Symbol}}(candidate[{{jsonString .Name}}] as string) ?? candidate[{{jsonString .Name}}];
+  }
+  {{- end}}
+  {{- end}}
+  {{- end}}
+{{- end}}
+{{- /* nestedNormalizations rewrites normalizable scalars inside nested object,
+   union, and variant fields of candidate. */}}
+{{- define "nestedNormalizations"}}
+  {{- range .Type.Fields}}
+  {{- if .IsScalar}}
+  {{- else if .Variant}}
+  {{- if containsString $.NormalizeVariantTypes .Type}}
+
+  if (candidate[{{jsonString .Name}}] !== null && candidate[{{jsonString .Name}}] !== undefined) {
+    candidate[{{jsonString .Name}}] = normalize{{.Type}}ScalarsBy(candidate[{{jsonString .Variant.ByKey}}], candidate[{{jsonString .Name}}]);
+  }
+  {{- end}}
+  {{- else if or (containsString $.NormalizeNestedTypes .Type) (and .IsUnion (containsString $.NormalizeUnionTypes .Type))}}
+  {{- if and .IsMap .IsArray}}
+
+  if (candidate[{{jsonString .Name}}] !== null && typeof candidate[{{jsonString .Name}}] === 'object' && !Array.isArray(candidate[{{jsonString .Name}}])) {
+    candidate[{{jsonString .Name}}] = Object.fromEntries(
+      Object.entries(candidate[{{jsonString .Name}}] as Record<string, unknown>).map(([key, items]) => [
+        key,
+        Array.isArray(items) ? items.map((item) => normalize{{.Type}}Scalars(item)) : items,
+      ])
+    );
+  }
+  {{- else if .IsMap}}
+
+  if (candidate[{{jsonString .Name}}] !== null && typeof candidate[{{jsonString .Name}}] === 'object' && !Array.isArray(candidate[{{jsonString .Name}}])) {
+    candidate[{{jsonString .Name}}] = Object.fromEntries(
+      Object.entries(candidate[{{jsonString .Name}}] as Record<string, unknown>).map(([key, item]) => [key, normalize{{.Type}}Scalars(item)])
+    );
+  }
+  {{- else if .IsArrayOfArrays}}
+
+  if (Array.isArray(candidate[{{jsonString .Name}}])) {
+    candidate[{{jsonString .Name}}] = (candidate[{{jsonString .Name}}] as unknown[]).map((row) =>
+      Array.isArray(row) ? row.map((item) => normalize{{.Type}}Scalars(item)) : row
+    );
+  }
+  {{- else if .IsArray}}
+
+  if (Array.isArray(candidate[{{jsonString .Name}}])) {
+    candidate[{{jsonString .Name}}] = (candidate[{{jsonString .Name}}] as unknown[]).map((item) => normalize{{.Type}}Scalars(item));
+  }
+  {{- else}}
+
+  if (candidate[{{jsonString .Name}}] !== null && candidate[{{jsonString .Name}}] !== undefined) {
+    candidate[{{jsonString .Name}}] = normalize{{.Type}}Scalars(candidate[{{jsonString .Name}}]);
   }
   {{- end}}
   {{- end}}

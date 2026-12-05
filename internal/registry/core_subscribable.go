@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
+	"time"
 
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -66,10 +68,12 @@ func notifyChangesDef(args []any) (*ir.NotifyChangesDef, error) {
 	}
 }
 
-// subscribableDecorator is @subscribable({ watches?, maxStreamsPerCaller?,
-// minIntervalMs?, maxLifetimeSeconds? }) from @superschematic/api, on an API
-// operation (#696). Verification checks the HTTP method, derives or validates
-// watched tables against the API's database, and validates limits.
+// subscribableDecorator is @subscribable({ watches?, mode?, cursorField?,
+// maxBackfillRows?, retentionWindowSeconds?, retentionWindow?,
+// maxStreamsPerCaller?, minIntervalMs?, maxLifetimeSeconds? }) from
+// @superschematic/api, on an API operation (#696, #927). Verification checks
+// the HTTP method, derives or validates watched tables against the API's
+// database, and validates limits and delta cursor constraints.
 func subscribableDecorator() DecoratorSpec {
 	return DecoratorSpec{
 		Name: "subscribable", Packages: []string{pkgAPI}, Target: TargetOperation,
@@ -96,8 +100,9 @@ func subscribableConfig(args []any) (*ir.SubscribableConfig, error) {
 	case 1:
 		obj, ok := args[0].(map[string]any)
 		if !ok {
-			return nil, ArgErrorf(0, "@subscribable takes no argument, or an options object: { watches?, maxStreamsPerCaller?, minIntervalMs?, maxLifetimeSeconds? }")
+			return nil, ArgErrorf(0, "@subscribable takes no argument, or an options object: { watches?, mode?, cursorField?, maxBackfillRows?, retentionWindowSeconds?, maxStreamsPerCaller?, minIntervalMs?, maxLifetimeSeconds? }")
 		}
+		var retentionSetBy string
 		for _, key := range slices.Sorted(maps.Keys(obj)) {
 			value := obj[key]
 			switch key {
@@ -116,6 +121,44 @@ func subscribableConfig(args []any) (*ir.SubscribableConfig, error) {
 					}
 					cfg.Watches = append(cfg.Watches, class)
 				}
+			case "mode":
+				mode, ok := value.(string)
+				if !ok || (mode != ir.SubscribableModeSnapshot && mode != ir.SubscribableModeDelta) {
+					return nil, ArgErrorf(0, "@subscribable: mode must be %q or %q", ir.SubscribableModeSnapshot, ir.SubscribableModeDelta)
+				}
+				cfg.Mode = mode
+			case "cursorField":
+				field, ok := value.(string)
+				if !ok || strings.TrimSpace(field) == "" {
+					return nil, ArgErrorf(0, "@subscribable: cursorField must be a non-empty field name")
+				}
+				cfg.CursorField = strings.TrimSpace(field)
+			case "maxBackfillRows":
+				n, ok := wholeNumber(value)
+				if !ok || n < 1 {
+					return nil, ArgErrorf(0, "@subscribable: maxBackfillRows must be a whole number of at least 1")
+				}
+				cfg.MaxBackfillRows = &n
+			case "retentionWindowSeconds":
+				if retentionSetBy != "" {
+					return nil, ArgErrorf(0, "@subscribable: specify only one of retentionWindowSeconds or retentionWindow")
+				}
+				n, ok := wholeNumber(value)
+				if !ok || n < 1 {
+					return nil, ArgErrorf(0, "@subscribable: retentionWindowSeconds must be a whole number of at least 1")
+				}
+				cfg.RetentionWindowSeconds = &n
+				retentionSetBy = key
+			case "retentionWindow":
+				if retentionSetBy != "" {
+					return nil, ArgErrorf(0, "@subscribable: specify only one of retentionWindowSeconds or retentionWindow")
+				}
+				secs, ok := parseRetentionWindowSeconds(value)
+				if !ok || secs < 1 {
+					return nil, ArgErrorf(0, "@subscribable: retentionWindow must be a positive duration (such as \"1h\" or \"30m\") or whole seconds >= 1")
+				}
+				cfg.RetentionWindowSeconds = &secs
+				retentionSetBy = key
 			case "maxStreamsPerCaller":
 				n, ok := wholeNumber(value)
 				if !ok || n < 1 {
@@ -135,11 +178,36 @@ func subscribableConfig(args []any) (*ir.SubscribableConfig, error) {
 				}
 				cfg.MaxLifetimeSeconds = &n
 			default:
-				return nil, ArgErrorf(0, "@subscribable has no option %q; it takes watches, maxStreamsPerCaller, minIntervalMs and maxLifetimeSeconds", key)
+				return nil, ArgErrorf(0, "@subscribable has no option %q; it takes watches, mode, cursorField, maxBackfillRows, retentionWindowSeconds, retentionWindow, maxStreamsPerCaller, minIntervalMs and maxLifetimeSeconds", key)
 			}
+		}
+		if cfg.Mode == ir.SubscribableModeDelta && cfg.CursorField == "" {
+			return nil, ArgErrorf(0, "@subscribable: mode %q requires cursorField", ir.SubscribableModeDelta)
+		}
+		if cfg.Mode == ir.SubscribableModeSnapshot && cfg.CursorField != "" {
+			return nil, ArgErrorf(0, "@subscribable: cursorField %q is only valid when mode is %q", cfg.CursorField, ir.SubscribableModeDelta)
 		}
 		return cfg, nil
 	default:
 		return nil, fmt.Errorf("@subscribable takes at most one options object, and this has %d", len(args))
 	}
+}
+
+func parseRetentionWindowSeconds(value any) (int, bool) {
+	if n, ok := wholeNumber(value); ok {
+		return n, n >= 1
+	}
+	s, ok := value.(string)
+	if !ok {
+		return 0, false
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0, false
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d < time.Second || d%time.Second != 0 {
+		return 0, false
+	}
+	return int(d / time.Second), true
 }

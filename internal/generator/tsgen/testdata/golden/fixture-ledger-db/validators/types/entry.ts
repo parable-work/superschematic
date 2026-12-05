@@ -22,7 +22,7 @@ import { validateGenericJSONRequired, validateGenericJSON } from '../scalars/gen
 
 import { validateTemporalDateTimeRequired, validateTemporalDateTime } from '../scalars/temporal_date_time';
 
-import { validateTemporalLocalDateTimeRequired, validateTemporalLocalDateTime } from '../scalars/temporal_local_date_time';
+import { validateTemporalLocalDateTimeRequired, validateTemporalLocalDateTime, normalizeTemporalLocalDateTime } from '../scalars/temporal_local_date_time';
 
 import { validateEntryKindRequired, validateEntryKind } from '../enums';
 
@@ -275,6 +275,10 @@ function parseEntryInput(
     candidate["kind"] = "debit" as EntryKind;
   }
 
+  if (typeof candidate["settlesAt"] === 'string' && candidate["settlesAt"] !== '') {
+    candidate["settlesAt"] = normalizeTemporalLocalDateTime(candidate["settlesAt"] as string) ?? candidate["settlesAt"];
+  }
+
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
       (fieldName) => !EntryKnownFields.has(fieldName)
@@ -341,6 +345,24 @@ export function applyEntryDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a Entry with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeEntryScalars(input: unknown): unknown {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const candidate: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+
+  if (typeof candidate["settlesAt"] === 'string' && candidate["settlesAt"] !== '') {
+    candidate["settlesAt"] = normalizeTemporalLocalDateTime(candidate["settlesAt"] as string) ?? candidate["settlesAt"];
+  }
+
+  return candidate;
+}
+
+/**
  * Parses a Entry from JSON wire format into runtime types
  */
 
@@ -363,6 +385,10 @@ export function parseEntryFromJSON(input: unknown): Entry {
     reviewedAt: obj.reviewedAt != null
       ? (parseTemporalDateTimeFromLib(obj.reviewedAt as string) as JSDate)
       : (obj.reviewedAt as unknown as JSDate | null),
+
+    settlesAt: (typeof obj.settlesAt === 'string' && obj.settlesAt !== ''
+      ? (normalizeTemporalLocalDateTime(obj.settlesAt) ?? obj.settlesAt)
+      : obj.settlesAt) as unknown as Entry['settlesAt'],
 
     createdAt: obj.createdAt != null
       ? (parseTemporalDateTimeFromLib(obj.createdAt as string) as JSDate)

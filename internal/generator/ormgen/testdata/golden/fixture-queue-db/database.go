@@ -210,6 +210,23 @@ func (tx *Tx) GetProductReadOnlyRepository() ReadOnlyProductRepositoryInterface 
 	return tx.Product
 }
 
+// rollbackErrorWithContextCause is the error of a transaction whose rollback
+// failed after its function failed with callbackErr. A rollback on a
+// cancelled or expired context fails too, and its error need not wrap the
+// context's, so the error joins context.Canceled or
+// context.DeadlineExceeded when callbackErr is one: errors.Is then finds
+// why the transaction stopped.
+func rollbackErrorWithContextCause(rollbackErr, callbackErr error) error {
+	err := fmt.Errorf("failed to rollback transaction: %w (original error: %v)", rollbackErr, callbackErr)
+	if errors.Is(callbackErr, context.Canceled) {
+		err = errors.Join(err, context.Canceled)
+	}
+	if errors.Is(callbackErr, context.DeadlineExceeded) {
+		err = errors.Join(err, context.DeadlineExceeded)
+	}
+	return err
+}
+
 // Transaction executes a function within a database transaction. It commits
 // when fn returns nil, then runs the functions the transaction's
 // AfterCommit added (D166), and rolls back when fn returns an error or
@@ -232,7 +249,7 @@ func (db *Database) Transaction(ctx context.Context, fn func(TxInterface) error)
 
 	if err := fn(txWrapper); err != nil {
 		if rbErr := tx.Rollback(ctx); rbErr != nil {
-			return fmt.Errorf("failed to rollback transaction: %w (original error: %v)", rbErr, err)
+			return rollbackErrorWithContextCause(rbErr, err)
 		}
 		return err
 	}

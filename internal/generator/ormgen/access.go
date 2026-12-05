@@ -208,10 +208,14 @@ func accessOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories []Rep
 	return model, nil
 }
 
-// ToManyProbe is the condition of a filter through a one-to-many relation
-// of table (D156, D180): the table's key in the foreign keys of the rows
-// of the relation's source of the WHERE %s.
+// ToManyProbe is the condition of a filter through a one-to-many or
+// many-to-many relation of table (D156, D180, D107): the table's key in the
+// foreign keys of the rows of the relation's source of the WHERE %s, or in
+// the join table's owner column joined to the target.
 func ToManyProbe(table, source *sqlutil.TableModel, rel sqlutil.ToMany) string {
+	if rel.Join != nil {
+		return rel.Join.Probe
+	}
 	return sqlutil.Qualify(table.Name, table.Key) + " IN (SELECT " + sqlutil.Qualify(source.Name, rel.Column) + " FROM " + source.Quoted + "%s)"
 }
 

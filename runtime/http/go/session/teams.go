@@ -1,9 +1,14 @@
 package session
 
 import (
+	"context"
 	"net/http"
+	"sort"
+	"strings"
+	"time"
 
 	"github.com/parable-work/superschematic/runtime/http/go/response"
+	"github.com/parable-work/superschematic/runtime/http/go/singleflight"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
 )
 
@@ -17,6 +22,25 @@ import (
 // held to fewer ids than it has without saying so. A nil auth is the step
 // that establishes no caller.
 func TeamAuthenticator(authority access.TeamAuthority, auth func(http.Handler) http.Handler) func(http.Handler) http.Handler {
+	return TeamAuthenticatorWithCache(authority, auth, nil)
+}
+
+// TeamAuthenticatorWithTTL wraps TeamAuthenticator with a short-TTL
+// singleflight cache when ttl > 0 (#927). When ttl <= 0, no caching occurs.
+func TeamAuthenticatorWithTTL(authority access.TeamAuthority, auth func(http.Handler) http.Handler, ttl time.Duration) func(http.Handler) http.Handler {
+	if ttl <= 0 {
+		return TeamAuthenticatorWithCache(authority, auth, nil)
+	}
+	return TeamAuthenticatorWithCache(authority, auth, singleflight.New[[]string](singleflight.Options{TTL: ttl}))
+}
+
+// TeamAuthenticatorWithCache is TeamAuthenticator with an optional
+// singleflight.Cache for coalescing hot team lookups during reconnect storms (#927).
+func TeamAuthenticatorWithCache(
+	authority access.TeamAuthority,
+	auth func(http.Handler) http.Handler,
+	cache *singleflight.Cache[[]string],
+) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		withTeams := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			caller := GetCaller(r.Context())
@@ -25,7 +49,21 @@ func TeamAuthenticator(authority access.TeamAuthority, auth func(http.Handler) h
 				next.ServeHTTP(w, r)
 				return
 			}
-			teams, err := authority.Teams(r.Context(), subjects)
+			var (
+				teams []string
+				err   error
+			)
+			if cache != nil {
+				sorted := append([]string(nil), subjects...)
+				sort.Strings(sorted)
+				key := strings.Join(sorted, ",")
+				teams, err = cache.GetOrLoad(r.Context(), key, func(ctx context.Context, loadCtx *singleflight.LoadContext) ([]string, error) {
+					loadCtx.MarkCheckout()
+					return authority.Teams(ctx, subjects)
+				})
+			} else {
+				teams, err = authority.Teams(r.Context(), subjects)
+			}
 			if err != nil {
 				response.Error(w, http.StatusInternalServerError, "Internal server error")
 				return

@@ -22,7 +22,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const ENTRIES = ['index', 'hono', 'openapi', 'mcp', 'workers', 'd1', 'r2', 'workers-telemetry', 'providers/index', 'builder'];
+const ENTRIES = ['index', 'hono', 'openapi', 'mcp', 'workers', 'd1', 'r2', 'workers-telemetry', 'providers/index', 'builder', 'keysig'];
 /** The one node: module a Worker imports, under nodejs_als. */
 const ASYNC_HOOKS = 'node:async_hooks';
 const SUPERSCALAR_WASM = 'superscalar_wasm_bg.wasm';

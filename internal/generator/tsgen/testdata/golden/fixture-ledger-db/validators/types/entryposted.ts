@@ -147,6 +147,15 @@ export function applyEntryPostedDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a EntryPosted with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeEntryPostedScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a EntryPosted from JSON wire format into runtime types
  */
 

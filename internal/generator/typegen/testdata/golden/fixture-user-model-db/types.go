@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	scalars "github.com/parable-work/superscalar/go"
 )
 
 func toMapValue(value any) (map[string]any, error) {
@@ -463,6 +465,20 @@ func mapFromYAMLValue(data []byte) (map[string]any, error) {
 	}
 
 	return result, nil
+}
+
+// normalizeScalarValue rewrites a decoded string-backed scalar value to its
+// canonical form via the scalar library, leaving the input unchanged when
+// normalization fails so Validate reports the error.
+func normalizeScalarValue[T ~string](canonical string, value T) T {
+	if value == "" {
+		return value
+	}
+	normalized, err := scalars.Normalize(canonical, string(value))
+	if err != nil {
+		return value
+	}
+	return T(normalized)
 }
 
 // jsonListField is a list field as rejectNullListElements reads it: its JSON
@@ -2807,6 +2823,9 @@ func (t *User) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Normalize decoded string-backed scalars with a custom normalize step.
+	t.Email = normalizeScalarValue("Contact.Email", t.Email)
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil

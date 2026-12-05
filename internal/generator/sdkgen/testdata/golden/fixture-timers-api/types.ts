@@ -65,6 +65,27 @@ export interface ClientIdentity {
 }
 
 /**
+ * Request details passed to an AuthConfig.signRequest callback (#929).
+ */
+export interface SignedRequestInput {
+  readonly method: string;
+  readonly url: string;
+  readonly host: string;
+  readonly pathAndQuery: string;
+  readonly body: Uint8Array;
+  readonly headers: Readonly<Record<string, string>>;
+}
+
+/**
+ * Provider-neutral request signer returning auth headers (such as
+ * Authorization: KeySig and optional X-Identity-Voucher) for an outgoing
+ * request (#929).
+ */
+export type RequestSigner = (
+  input: SignedRequestInput
+) => Promise<Record<string, string>> | Record<string, string>;
+
+/**
  * Authentication Configuration
  */
 export interface AuthConfig {
@@ -79,6 +100,12 @@ export interface AuthConfig {
 
   /** Custom token storage (defaults to localStorage) */
   storage?: TokenStorage;
+
+  /**
+   * Provider-neutral request signer called on every outgoing request after
+   * body serialization, beside or in place of bearer token callbacks (#929).
+   */
+  signRequest?: RequestSigner;
 }
 
 /**

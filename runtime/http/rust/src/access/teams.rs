@@ -68,13 +68,45 @@ pub trait TeamReader: Send + Sync + 'static {
 pub struct TeamAuthenticator {
     reader: Arc<dyn TeamReader>,
     inner: Arc<dyn Authenticator>,
+    #[cfg(feature = "server")]
+    cache: Option<crate::singleflight::SingleflightCache<Vec<String>>>,
 }
 
 impl TeamAuthenticator {
     /// The authenticator over `reader`, the teams of a database, around
     /// `inner`.
     pub fn new(reader: Arc<dyn TeamReader>, inner: Arc<dyn Authenticator>) -> Self {
-        Self { reader, inner }
+        Self {
+            reader,
+            inner,
+            #[cfg(feature = "server")]
+            cache: None,
+        }
+    }
+
+    /// Attaches an optional short-TTL singleflight cache for reconnect storms (#927).
+    /// Zero TTL leaves caching disabled.
+    #[cfg(feature = "server")]
+    pub fn with_singleflight_ttl(mut self, ttl: std::time::Duration) -> Self {
+        if !ttl.is_zero() {
+            self.cache = Some(crate::singleflight::SingleflightCache::new(
+                crate::singleflight::SingleflightOptions {
+                    ttl,
+                    ..Default::default()
+                },
+            ));
+        }
+        self
+    }
+
+    /// Attaches an explicit [`crate::singleflight::SingleflightCache`] (#927).
+    #[cfg(feature = "server")]
+    pub fn with_singleflight_cache(
+        mut self,
+        cache: crate::singleflight::SingleflightCache<Vec<String>>,
+    ) -> Self {
+        self.cache = Some(cache);
+        self
     }
 }
 
@@ -88,6 +120,27 @@ impl Authenticator for TeamAuthenticator {
         if ids.is_empty() {
             return Ok(Some(principal));
         }
+        #[cfg(feature = "server")]
+        let teams = if let Some(cache) = self.cache.as_ref() {
+            let mut key_parts: Vec<String> =
+                ids.iter().map(|id| id.hyphenated().to_string()).collect();
+            key_parts.sort();
+            let cache_key = key_parts.join(",");
+            let reader = Arc::clone(&self.reader);
+            cache
+                .get_or_load(&cache_key, move |load_ctx| {
+                    let reader = Arc::clone(&reader);
+                    let ids = ids.clone();
+                    async move {
+                        load_ctx.mark_checkout();
+                        reader.teams(ids).await
+                    }
+                })
+                .await?
+        } else {
+            self.reader.teams(ids).await?
+        };
+        #[cfg(not(feature = "server"))]
         let teams = self.reader.teams(ids).await?;
         if !teams.is_empty() {
             principal.teams = Some(teams);

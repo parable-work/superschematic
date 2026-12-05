@@ -224,11 +224,16 @@ export interface RouterRuntimeOptions {
    */
   conformanceSink?: ConformanceSink;
   /**
-   * Shared subscription hub for @subscribable read routes (#696), fed by
+   * Shared subscription hub for @subscribable read routes (#696, #927), fed by
    * Postgres LISTEN (createPostgresSubscriptionListener in ./postgres.ts).
    * Absent uses an in-process hub shared across routes mounted with these options.
    */
   subscriptions?: SubscriptionHub;
+  /**
+   * Enables per-route SSE (`Accept: text/event-stream`) on @subscribable routes.
+   * Defaults to true; set to false when outputs.api.subscriptions.sse is false (#927).
+   */
+  subscriptionsSse?: boolean;
   /**
    * Optional dry-run pre-checks keyed by operation name (D98, #675): run
    * during checkRoute (before MCP asks the person for confirmation) after
@@ -1048,7 +1053,7 @@ export function mountOperation<E extends Env>(
   app.on(spec.method, path, c =>
     runRoute(c, spec, options, steps, async ctx => {
       const request = await decode(ctx, spec);
-      if (spec.subscribable && acceptsEventStream(ctx.headers)) {
+      if (spec.subscribable && options.subscriptionsSse !== false && acceptsEventStream(ctx.headers)) {
         const hub = subscriptionHubOf(options);
         const clientSignal = disconnectSignal(c);
         return serveSubscription({

@@ -260,6 +260,9 @@ func {{.Func}}(raw any) bool {
 	if !unionDecodesAs(raw, &value) {
 		return false
 	}
+	{{- if .Normalize}}
+	value = normalizeScalarValue({{printf "%q" .Normalize}}, value)
+	{{- end}}
 	{{- if .Validate}}
 	valid, _ := {{.Validate}}
 	return valid

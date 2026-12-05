@@ -1,7 +1,10 @@
 package sqlutil
 
 import (
+	"fmt"
+
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // The relations a read includes and a filter reaches through (D90): a
@@ -49,20 +52,47 @@ type ToOne struct {
 	TargetLive string
 }
 
-// ToMany is a one-to-many relation of a table: include loads the rows of
-// Source whose to-one relation Field, whose foreign key's column is Column,
-// points at the table's row.
+// JoinTable describes the join table backing a @manyToMany relation, as
+// sqlgen's buildJoinTable writes it: <owner>_<target>, with columns
+// <owner>_id and <target>_id, plus tenant_id when either table is
+// @tenantScoped.
+type JoinTable struct {
+	Table              string
+	QuotedTable        string
+	OwnerColumn        string
+	QuotedOwnerColumn  string
+	TargetColumn       string
+	QuotedTargetColumn string
+	TenantScoped       bool
+	// Pairs reads (owner_id, target_id) pairs for owner keys in IN (%s),
+	// with an optional extra WHERE suffix %s (e.g. tenant_id filter),
+	// filtering out soft-deleted target rows when the target has deletedAt,
+	// ordered deterministically and bounded by ManyLimit.
+	Pairs string
+	// Probe is the condition of a filter through the @manyToMany relation:
+	// owner.key IN (SELECT join.owner_col FROM join INNER JOIN target ON
+	// target.key = join.target_col[ AND tenant join]%s).
+	Probe string
+}
+
+// ToMany is a one-to-many or many-to-many relation of a table: for a
+// one-to-many relation, include loads the rows of Source whose to-one
+// relation Field, whose foreign key's column is Column, points at the
+// table's row; for a @manyToMany relation (Join != nil), include reads
+// pairs from the join table and loads the live rows of Source they name.
 type ToMany struct {
-	// Name is the include's member: the table's @hasMany field when one
-	// holds the rows (HasMany), else Source in the plural, in camel case
+	// Name is the include's member: the table's @hasMany or @manyToMany
+	// field when one holds the rows, else Source in the plural, in camel case
 	// (notes), with By and Field in Pascal case when Source points at the
 	// table through more than one field or the plural is taken
 	// (lineItemsBySubCategory), else the reference's filter name.
-	Name    string
-	Source  string
-	Field   string
-	Column  string
-	HasMany bool
+	Name       string
+	Source     string
+	Field      string
+	Column     string
+	HasMany    bool
+	ManyToMany bool
+	Join       *JoinTable
 }
 
 // attachRelations gives each table its to-one relations, in column order,
@@ -120,6 +150,73 @@ func attachRelations(tables []TableModel) {
 				held[source.Type+"."+c.Field] = true
 				break
 			}
+		}
+		for _, rel := range table.ManyToMany {
+			target := byType[rel.Target]
+			if target == nil || table.Name == target.Name || taken[rel.Field] {
+				// Skip unknown targets, self-joins whose join-table columns
+				// collide (<owner>_id == <target>_id, matching mergeHiddenSteps),
+				// and names already taken.
+				continue
+			}
+			joinName := table.Name + "_" + target.Name
+			quotedJoin := QuoteIdentifier(joinName)
+			ownerCol := table.Name + "_id"
+			targetCol := target.Name + "_id"
+			quotedOwnerCol := QuoteIdentifier(ownerCol)
+			quotedTargetCol := QuoteIdentifier(targetCol)
+			qualOwnerCol := Qualify(joinName, ownerCol)
+			qualTargetCol := Qualify(joinName, targetCol)
+			targetKey := Qualify(target.Name, target.Key)
+			joinTenantScoped := table.TenantScoped || target.TenantScoped
+
+			joinOn := targetKey + " = " + qualTargetCol
+			if table.TenantScoped {
+				joinOn += " AND " + Qualify(joinName, ir.TenantIDColumn) + " = " + Qualify(table.Name, ir.TenantIDColumn)
+			}
+			if target.TenantScoped {
+				joinOn += " AND " + Qualify(joinName, ir.TenantIDColumn) + " = " + Qualify(target.Name, ir.TenantIDColumn)
+			}
+			probe := Qualify(table.Name, table.Key) + " IN (SELECT " + qualOwnerCol + " FROM " + quotedJoin + " INNER JOIN " + target.Quoted + " ON " + joinOn + "%s)"
+
+			var pairs string
+			if target.SoftDelete {
+				pairsOn := targetKey + " = " + qualTargetCol
+				if target.TenantScoped {
+					pairsOn += " AND " + Qualify(joinName, ir.TenantIDColumn) + " = " + Qualify(target.Name, ir.TenantIDColumn)
+				}
+				pairs = fmt.Sprintf(
+					"SELECT %s, %s FROM %s INNER JOIN %s ON %s WHERE %s IN (%%s) AND %s.%s IS NULL%%s ORDER BY %s, %s LIMIT %d",
+					qualOwnerCol, qualTargetCol, quotedJoin, target.Quoted, pairsOn,
+					qualOwnerCol, target.Quoted, target.AuditQuoted(AuditDeletedAt),
+					qualOwnerCol, qualTargetCol, ManyLimit,
+				)
+			} else {
+				pairs = fmt.Sprintf(
+					"SELECT %s, %s FROM %s WHERE %s IN (%%s)%%s ORDER BY %s, %s LIMIT %d",
+					qualOwnerCol, qualTargetCol, quotedJoin,
+					qualOwnerCol,
+					qualOwnerCol, qualTargetCol, ManyLimit,
+				)
+			}
+
+			table.ToMany = append(table.ToMany, ToMany{
+				Name:       rel.Field,
+				Source:     target.Type,
+				ManyToMany: true,
+				Join: &JoinTable{
+					Table:              joinName,
+					QuotedTable:        quotedJoin,
+					OwnerColumn:        ownerCol,
+					QuotedOwnerColumn:  quotedOwnerCol,
+					TargetColumn:       targetCol,
+					QuotedTargetColumn: quotedTargetCol,
+					TenantScoped:       joinTenantScoped,
+					Pairs:              pairs,
+					Probe:              probe,
+				},
+			})
+			taken[rel.Field] = true
 		}
 		through := map[string]int{}
 		for _, ref := range table.ReferencedBy {

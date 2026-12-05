@@ -434,7 +434,31 @@ export class HttpClient {
         }
       }
 
-      response = await this.fetchImpl(this.buildUrl(requestConfig.url, requestConfig.params), {
+      const finalUrl = this.buildUrl(requestConfig.url, requestConfig.params);
+      if (
+        !options.forward &&
+        this.config.auth?.signRequest &&
+        !this.hasHeaderIgnoreCase(headers, 'Authorization')
+      ) {
+        const parsedUrl = new URL(finalUrl);
+        const bodyBytes =
+          typeof body === 'string'
+            ? new TextEncoder().encode(body)
+            : body instanceof Uint8Array
+              ? body
+              : new Uint8Array(0);
+        const signedHeaders = await this.config.auth.signRequest({
+          method: requestConfig.method,
+          url: finalUrl,
+          host: parsedUrl.host.toLowerCase(),
+          pathAndQuery: `${parsedUrl.pathname}${parsedUrl.search}`,
+          body: bodyBytes,
+          headers,
+        });
+        Object.assign(headers, signedHeaders);
+      }
+
+      response = await this.fetchImpl(finalUrl, {
         method: requestConfig.method,
         headers,
         body,

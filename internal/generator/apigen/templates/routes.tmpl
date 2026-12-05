@@ -675,6 +675,9 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 {{- if .MCP }}
 		registerMCP(r, cfg, mcpHandler)
 {{- end }}
+{{- if .HasMultiplexWebSocket }}
+		registerMultiplexSubscriptions(r, cfg)
+{{- end }}
 	})
 
 	return nil
@@ -2235,7 +2238,10 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 			RespondAppError(w, {{ appErrorContext }}logger, err)
 			return
 		}
-{{- if .Subscribable }}
+{{- if and .Subscribable (not $.SubscriptionsSSEEnabled) }}
+		_ = sub
+{{- end }}
+{{- if and .Subscribable $.SubscriptionsSSEEnabled }}
 
 		if runtimesubscribe.AcceptsEventStream(r.Header) {
 			pathParams := map[string]string{

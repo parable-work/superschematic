@@ -155,6 +155,15 @@ export function applyCategoryTotalsRowDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a CategoryTotalsRow with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeCategoryTotalsRowScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a CategoryTotalsRow from JSON wire format into runtime types
  */
 

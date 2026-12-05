@@ -2527,6 +2527,14 @@ returns an error the savepoint is rolled back to and released, and the
 transaction around it goes on, as it may after a statement that failed
 in `fn` (D89).
 
+When `fn` returns an error and the rollback fails too, the error says
+`failed to rollback transaction: <rollback's error> (original error:
+<fn's error>)` and wraps the rollback's error. A rollback on a context
+that was cancelled or ran out of time often fails with an error that does
+not wrap the context's, so when `fn`'s error is `context.Canceled` or
+`context.DeadlineExceeded` the error joins it too, and `errors.Is` finds
+why the transaction stopped.
+
 In Go, a transaction runs work after it commits (D166). The transaction a
 `Transaction`, `TransactionWith` or `ReadOnlyTransaction` function takes is
 a `*orm.Tx`, and it has three methods that the `TxInterface` does not:
@@ -2842,7 +2850,10 @@ and the filter of each kind of column has `IsNull`. `ne` and `notIn`
 keep a row whose column is null: `{ assigneeId: { ne: id } }` reads the
 rows assigned to anyone else and the rows assigned to no one, as `IS
 DISTINCT FROM` does and `<>` does not, and `notIn` is `(column IN (...))
-IS NOT TRUE`. Add `isNull: false` to leave the nulls out. A `Generic.JSON` column's Go
+IS NOT TRUE`. Add `isNull: false` to leave the nulls out. Each id of a
+UUID column's `In` and `NotIn` is a parameter of its own; under
+[`go.orm_uuid_in = "array"`](/superschematic/reference/naming/#goorm_uuid_in)
+the Go ORM binds them as one `uuid[]` parameter. A `Generic.JSON` column's Go
 filter is a `StringFilter`, whose `Eq` and `In` take JSON text and compare
 alike, and whose `ILike` Postgres refuses on JSONB. A Rust repository on a
 SQLite file compares them alike too (D116): SQLite holds the value as

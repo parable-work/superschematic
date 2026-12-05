@@ -253,6 +253,15 @@ export function applyIngredientDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a Ingredient with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeIngredientScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a Ingredient from JSON wire format into runtime types
  */
 

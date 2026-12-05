@@ -43,8 +43,11 @@
  * ```
  */
 
-import { HttpClient } from './client';
-import type { PayloadEncryptionKey, SDKConfig } from './types';
+import { HttpClient{{if .MultiplexWebSocketPath}}, SubscriptionClient{{end}} } from './client';
+import type { PayloadEncryptionKey, SDKConfig{{if .MultiplexWebSocketPath}}, SubscriptionClientOptions{{end}} } from './types';
+{{- if .MultiplexWebSocketPath}}
+export { SubscriptionClient };
+{{- end}}
 
 // Import namespace classes
 {{- range .Namespaces}}
@@ -174,6 +177,16 @@ export class {{.SDKClassName}} {
   public createAbortController(): AbortController {
     return this.client.createAbortController();
   }
+{{- if .MultiplexWebSocketPath}}
+
+  /**
+   * Creates a shared single-socket multiplexed WebSocket SubscriptionClient
+   * connected to {{.MultiplexWebSocketPath}} (#927).
+   */
+  public subscriptions(options?: SubscriptionClientOptions): SubscriptionClient {
+    return new SubscriptionClient(this.client, options);
+  }
+{{- end}}
 }
 
 // Default export

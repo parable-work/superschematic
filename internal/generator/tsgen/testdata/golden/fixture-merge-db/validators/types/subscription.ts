@@ -195,6 +195,15 @@ export function applySubscriptionDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a Subscription with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeSubscriptionScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a Subscription from JSON wire format into runtime types
  */
 

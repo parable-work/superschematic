@@ -307,15 +307,23 @@ func run(logger *zap.Logger) error {
 	handler = telemetry.Handler(handler)
 {{- if anySubscriptions .Databases }}
 	// Close SSE subscription hubs and listeners on shutdown so open streams
-	// emit event: reconnect and end cleanly before HTTP drain (#696).
+	// emit event: reconnect / closed("server_draining") and end cleanly before HTTP drain (#696, #927).
 	go func() {
 		<-ctx.Done()
+{{- if gt .DrainJitterMs 0 }}
+		drainCtx, drainCancel := context.WithTimeout(context.Background(), shutdownTimeout)
+		defer drainCancel()
+{{- end }}
 {{- range .Databases }}
+{{- if .SubscriptionsHub }}
+{{- if gt $.DrainJitterMs 0 }}
+		{{ .SubscriptionsHub }}.Drain(drainCtx, {{ $.DrainJitterMs }}*time.Millisecond)
+{{- else }}
+		{{ .SubscriptionsHub }}.Close()
+{{- end }}
+{{- end }}
 {{- if .SubscriptionsListener }}
 		_ = {{ .SubscriptionsListener }}.Close()
-{{- end }}
-{{- if .SubscriptionsHub }}
-		{{ .SubscriptionsHub }}.Close()
 {{- end }}
 {{- end }}
 	}()

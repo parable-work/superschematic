@@ -179,6 +179,15 @@ export function applyParcelDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a Parcel with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeParcelScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a Parcel from JSON wire format into runtime types
  */
 

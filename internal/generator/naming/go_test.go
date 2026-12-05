@@ -463,6 +463,38 @@ func TestTheGoTaggedUnionDecodeKey(t *testing.T) {
 	}
 }
 
+// TestTheGoListNullAndUUIDInKeys: go.list_null_elements is "refuse" and
+// go.orm_uuid_in "placeholders" unless the file sets "zero" or "array", and
+// each refuses any other value.
+func TestTheGoListNullAndUUIDInKeys(t *testing.T) {
+	for file, want := range map[string][2]string{
+		"npm_scope = \"@x\"\n":                    {GoListNullRefuse, GoORMUUIDInPlaceholders},
+		"[go]\nlist_null_elements = \"refuse\"\n": {GoListNullRefuse, GoORMUUIDInPlaceholders},
+		"[go]\nlist_null_elements = \"zero\"\n":   {GoListNullZero, GoORMUUIDInPlaceholders},
+		"[go]\norm_uuid_in = \"placeholders\"\n":  {GoListNullRefuse, GoORMUUIDInPlaceholders},
+		"[go]\norm_uuid_in = \"array\"\n":         {GoListNullRefuse, GoORMUUIDInArray},
+	} {
+		n, err := Parse([]byte(file), "test")
+		if err != nil {
+			t.Fatalf("%q: %v", file, err)
+		}
+		if n.Go.ListNullElements != want[0] || n.Go.ZeroesNullListElements() != (want[0] == GoListNullZero) {
+			t.Errorf("%q: list_null_elements = %q, ZeroesNullListElements() %t; want %q", file, n.Go.ListNullElements, n.Go.ZeroesNullListElements(), want[0])
+		}
+		if n.Go.ORMUUIDIn != want[1] || n.Go.BindsUUIDSetsAsArray() != (want[1] == GoORMUUIDInArray) {
+			t.Errorf("%q: orm_uuid_in = %q, BindsUUIDSetsAsArray() %t; want %q", file, n.Go.ORMUUIDIn, n.Go.BindsUUIDSetsAsArray(), want[1])
+		}
+	}
+	for file, want := range map[string]string{
+		"[go]\nlist_null_elements = \"keep\"\n": `go.list_null_elements is "keep": use "refuse" or "zero"`,
+		"[go]\norm_uuid_in = \"any\"\n":         `go.orm_uuid_in is "any": use "placeholders" or "array"`,
+	} {
+		if _, err := Parse([]byte(file), "test"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: err = %v, want %q", file, err, want)
+		}
+	}
+}
+
 // TestTheGoUnionMemberPickKey: go.union_member_pick is "read" unless the
 // file sets "decode", and refuses any other value.
 func TestTheGoUnionMemberPickKey(t *testing.T) {

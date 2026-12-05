@@ -730,10 +730,22 @@ func (o *ORMOutput) ReleasedRepositories() []Repository {
 	return out
 }
 
-// HasArrayRelationships reports whether any relationship is a hasMany.
+// HasArrayRelationships reports whether any relationship is a hasMany or
+// manyToMany.
 func (r Repository) HasArrayRelationships() bool {
 	for _, rel := range r.Relationships {
 		if rel.IsArray {
+			return true
+		}
+	}
+	return false
+}
+
+// HasManyToManyRelationships reports whether any relationship is a
+// join-table @manyToMany relation.
+func (r Repository) HasManyToManyRelationships() bool {
+	for _, rel := range r.Relationships {
+		if rel.IsManyToMany && rel.Join != nil {
 			return true
 		}
 	}
@@ -878,6 +890,10 @@ type Field struct {
 
 	// SQL is the column's parts of the table's statements (D79).
 	SQL sqlutil.ColumnStatements
+
+	// UUIDArrayIn binds a UUID filter's In and NotIn as one uuid[]
+	// parameter (go.orm_uuid_in = "array").
+	UUIDArrayIn bool
 }
 
 // FilterCondition is one operation of a filter as query.go writes its
@@ -900,13 +916,42 @@ type FilterCondition struct {
 // FilterConditions are the conditions of the field's filter, in the order
 // sqlutil.FilterOps gives its kind's operations.
 func (f Field) FilterConditions() []FilterCondition {
-	return filterConditions("f."+codegen.ToPascalCase(f.Name), f.FilterKind, f.SQL.Filter, f.StateEnum != "")
+	conditions := filterConditions("f."+codegen.ToPascalCase(f.Name), f.FilterKind, f.SQL.Filter, f.StateEnum != "")
+	if f.UUIDArrayIn {
+		uuidArrayIn(conditions, f.SQL.Qualified)
+	}
+	return conditions
 }
 
 // FilterConditions are the conditions of the relationship's foreign key
 // filter, f.<Field>ID, a UUID filter.
 func (r Relationship) FilterConditions() []FilterCondition {
-	return filterConditions("f."+codegen.ToPascalCase(r.FieldName)+"ID", sqlutil.FilterUUID, r.SQL.Filter, false)
+	conditions := filterConditions("f."+codegen.ToPascalCase(r.FieldName)+"ID", sqlutil.FilterUUID, r.SQL.Filter, false)
+	if r.UUIDArrayIn {
+		uuidArrayIn(conditions, r.SQL.Qualified)
+	}
+	return conditions
+}
+
+// filterUUIDArray is the operation of a UUID filter's In or NotIn under
+// go.orm_uuid_in = "array", whose ids bind as one uuid[] parameter: as In,
+// an empty or nil list adds no condition.
+const filterUUIDArray = "uuidArray"
+
+// uuidArrayIn rewrites a UUID filter's In and NotIn on the column
+// qualified to bind their ids as one uuid[] parameter.
+func uuidArrayIn(conditions []FilterCondition, qualified string) {
+	for i, c := range conditions {
+		if c.Op != sqlutil.FilterIn {
+			continue
+		}
+		in := qualified + " = ANY($%d::uuid[])"
+		if c.Member == "NotIn" {
+			in = "(" + in + ") IS NOT TRUE"
+		}
+		conditions[i].Op, conditions[i].SQL, conditions[i].Loop = filterUUIDArray, in, ""
+		conditions[i].Value = "uuidListArgs(" + c.Field + "." + c.Member + ")"
+	}
 }
 
 // goFilterKind is the Go ORM's filter of a column of kind: kind, but for a
@@ -1307,7 +1352,8 @@ type Relationship struct {
 	TargetTable               string // target table name (e.g. "order")
 	QuotedTargetTable         string
 	IsRequired                bool
-	IsArray                   bool // true for hasMany relationships
+	IsArray                   bool // true for hasMany and manyToMany relationships
+	IsManyToMany              bool // true for @manyToMany join-table relationships
 	TargetPrimaryKeyIsPointer bool
 
 	// NestedByPointer makes a to-one relationship's Nested field selection
@@ -1321,9 +1367,18 @@ type Relationship struct {
 	// back, which a read selecting the relationship refuses.
 	Back *HasManyBack
 
+	// Join is how a @manyToMany relationship loads its target rows through
+	// its join table (attachHasManyBacks), nil for non-manyToMany relations
+	// or self-joins whose join-table columns collide.
+	Join *ManyToManyJoin
+
 	// SQL is the foreign key column's parts of the table's statements
 	// (D79), for a to-one relationship.
 	SQL sqlutil.ColumnStatements
+
+	// UUIDArrayIn binds the foreign key filter's In and NotIn as one uuid[]
+	// parameter (go.orm_uuid_in = "array").
+	UUIDArrayIn bool
 }
 
 // InboundReference is a to-one relationship on another table that points at
@@ -1555,6 +1610,27 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 	for _, p := range projections {
 		queueRepositories = append(queueRepositories, Repository{Fields: p.Fields})
 	}
+	hasUUIDArrayIn := false
+	if opts.Naming.Go.BindsUUIDSetsAsArray() {
+		mark := func(fields []Field) {
+			for i := range fields {
+				if fields[i].FilterKind == sqlutil.FilterUUID {
+					fields[i].UUIDArrayIn, hasUUIDArrayIn = true, true
+				}
+			}
+		}
+		for i := range repositories {
+			mark(repositories[i].Fields)
+			for j := range repositories[i].Relationships {
+				if !repositories[i].Relationships[j].IsArray {
+					repositories[i].Relationships[j].UUIDArrayIn, hasUUIDArrayIn = true, true
+				}
+			}
+		}
+		for i := range projections {
+			mark(projections[i].Fields)
+		}
+	}
 	access, err := accessOf(schema, tables, repositories, projections)
 	if err != nil {
 		return nil, err
@@ -1737,7 +1813,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		HasVectorHistory:         hasVectorHistory,
 		HasDecimalHistory:        hasDecimalHistory,
 		HasDecimalFilters:        hasDecimalFilters,
-		HasUUIDListFilters:       hasUUIDListFilters,
+		HasUUIDListFilters:       hasUUIDListFilters || hasUUIDArrayIn,
 		HasSeats:                 slices.ContainsFunc(repositories, func(repo Repository) bool { return repo.Seats != nil }),
 		NearestMetrics:           sqlutil.NearestMetrics(),
 		DefaultNearestK:          sqlutil.DefaultNearestK,
@@ -2043,12 +2119,12 @@ func extractRepository(typeDef *ir.TypeDef, schema *ir.Schema, scalars map[strin
 					typeDef.Name, fieldDef.Name, fieldDef.TypeRef.Name,
 				)
 			}
-			// Many-to-many relationships live in a join table; the
-			// repository surface has no support for them (matches v1).
-			if fieldDef.TypeRef.IsArray && fieldDef.ManyToMany {
+			// Skip self-join @manyToMany where both join-table columns
+			// (<owner>_id and <target>_id) collide (matching sqlutil).
+			if fieldDef.TypeRef.IsArray && fieldDef.ManyToMany && sqlutil.TableNameOf(schema, fieldDef.TypeRef.Name) == sqlutil.TableName(typeDef) {
 				continue
 			}
-			if fieldDef.TypeRef.IsArray && !fieldDef.HasMany {
+			if fieldDef.TypeRef.IsArray && !fieldDef.HasMany && !fieldDef.ManyToMany {
 				return repo, fmt.Errorf(
 					"field %s.%s is a list of table type %s but lacks @hasMany or @manyToMany",
 					typeDef.Name, fieldDef.Name, fieldDef.TypeRef.Name,
@@ -2389,6 +2465,7 @@ func extractRelationship(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[s
 		QuotedTargetTable:         sqlutil.QuoteIdentifier(targetTableName),
 		IsRequired:                fieldDef.Required,
 		IsArray:                   fieldDef.TypeRef.IsArray,
+		IsManyToMany:              fieldDef.TypeRef.IsArray && fieldDef.ManyToMany,
 		TargetPrimaryKeyIsPointer: targetPrimaryKeyIsPointer(targetType, schema, scalars, unionNames, shapes),
 	}
 }
@@ -2461,11 +2538,31 @@ func attachSeats(schema *ir.Schema, repositories []Repository) {
 	}
 }
 
+// ManyToManyJoin describes how a @manyToMany relationship loads its related
+// target rows through its join table (sqlutil.JoinTable, D107).
+type ManyToManyJoin struct {
+	PairsSQL             string
+	TenantScoped         bool
+	OwnerTenantScoped    bool
+	TargetTenantScoped   bool
+	TenantColumn         string
+	OwnerKeyGoField      string
+	OwnerKeyGoType       string
+	OwnerKeyIsUUID       bool
+	OwnerKeyIsPointer    bool
+	TargetKeyGoField     string
+	TargetKeyFilterField string
+	TargetKeyFilterType  string
+	TargetKeyGoType      string
+	TargetKeyIsUUID      bool
+	TargetKeyIsPointer   bool
+}
+
 // attachHasManyBacks gives each hasMany relationship the relation of its
-// target that points back (Relationship.Back), which the repository's
-// hydrateHasMany selects, filters the target's rows by and groups them
-// by. A relationship whose table names no such relation, or whose target
-// has no repository, keeps none.
+// target that points back (Relationship.Back) and each @manyToMany
+// relationship its join-table metadata (Relationship.Join), which the
+// repository's hydrateHasMany / hydrateManyToMany use to load and group
+// related rows.
 func attachHasManyBacks(repositories []Repository) {
 	byType := make(map[string]*Repository, len(repositories))
 	for i := range repositories {
@@ -2480,7 +2577,44 @@ func attachHasManyBacks(repositories []Repository) {
 			}
 			many := repo.Table.ToManyNamed(rel.FieldName)
 			target := byType[rel.TargetType]
-			if many == nil || !many.HasMany || target == nil || many.Source != rel.TargetType {
+			if many == nil || target == nil || many.Source != rel.TargetType {
+				continue
+			}
+			if many.ManyToMany && many.Join != nil {
+				targetKeyFilterType := "StringFilter"
+				targetKeyGoType := target.LookupKeyType
+				if target.PrimaryKeyIsUUID {
+					targetKeyFilterType = "UUIDFilter"
+				} else {
+					for _, f := range target.Fields {
+						if f.IsPrimaryKey {
+							if f.IsIntLike {
+								targetKeyFilterType = "Int64Filter"
+							}
+							break
+						}
+					}
+				}
+				rel.Join = &ManyToManyJoin{
+					PairsSQL:             many.Join.Pairs,
+					TenantScoped:         many.Join.TenantScoped,
+					OwnerTenantScoped:    repo.TenantScoped,
+					TargetTenantScoped:   target.TenantScoped,
+					TenantColumn:         sqlutil.Qualify(many.Join.Table, ir.TenantIDColumn),
+					OwnerKeyGoField:      codegen.ToPascalCase(repo.PrimaryKeyField),
+					OwnerKeyGoType:       repo.LookupKeyType,
+					OwnerKeyIsUUID:       repo.PrimaryKeyIsUUID,
+					OwnerKeyIsPointer:    repo.PrimaryKeyIsPointer,
+					TargetKeyGoField:     codegen.ToPascalCase(target.PrimaryKeyField),
+					TargetKeyFilterField: codegen.ToPascalCase(target.PrimaryKeyField),
+					TargetKeyFilterType:  targetKeyFilterType,
+					TargetKeyGoType:      targetKeyGoType,
+					TargetKeyIsUUID:      target.PrimaryKeyIsUUID,
+					TargetKeyIsPointer:   target.PrimaryKeyIsPointer,
+				}
+				continue
+			}
+			if !many.HasMany {
 				continue
 			}
 			for _, back := range target.Relationships {

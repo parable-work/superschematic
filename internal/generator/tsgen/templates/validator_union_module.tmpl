@@ -9,9 +9,11 @@ export {
   validate{{.Name}},
   parse{{.Name}}Json,
   apply{{.Name}}Defaults,
+  normalize{{.Name}}Scalars,
 {{- if .By}}
   validate{{.Name}}By,
   parse{{.Name}}FromJSONBy,
   apply{{.Name}}DefaultsBy,
+  normalize{{.Name}}ScalarsBy,
 {{- end}}
 } from '../unions';

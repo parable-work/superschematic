@@ -303,6 +303,15 @@ export function applyReviewCommentsMessagesDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a ReviewCommentsMessages with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeReviewCommentsMessagesScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a ReviewCommentsMessages from JSON wire format into runtime types
  */
 

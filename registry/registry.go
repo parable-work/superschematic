@@ -152,10 +152,13 @@ type (
 	// record Endpoint fills, the module-level output Files and
 	// OpenAPIParameters read, the parameter record inside EndpointInfo, and
 	// the whole-file entry Files returns.
-	EndpointInfo    = apigen.EndpointInfo
-	APIOutput       = apigen.APIOutput
-	EndpointParam   = apigen.Param
-	ConditionalFile = codegen.ConditionalFile
+	EndpointInfo           = apigen.EndpointInfo
+	APIOutput              = apigen.APIOutput
+	EndpointParam          = apigen.Param
+	ConditionalFile        = codegen.ConditionalFile
+	RenderedFile           = apigen.RenderedFile
+	TypeScriptAuthProvider = apigen.TypeScriptAuthProvider
+	RustAuthProvider       = apigen.RustAuthProvider
 
 	// The stack model's registrations (docs/stack-model.md, section 6): a
 	// platform places a deployable kind on a runtime and lowers it to

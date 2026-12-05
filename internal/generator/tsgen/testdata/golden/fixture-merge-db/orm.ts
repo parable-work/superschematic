@@ -187,6 +187,8 @@ export interface BoardUpdate {
 export interface BoardFilter {
   id?: UuidFilter<T.IdentityUUID>;
   title?: StringFilter<string>;
+  /** The rows linked through board_label to any live Label row the filter finds (D107). */
+  labels?: LabelFilter;
   /** The rows every one of the filters finds, beside the other members (D99), so two anyOf groups, each in a filter of its own, must both hold; a filter of no member adds no condition, and neither does an empty list. */
   allOf?: readonly BoardFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
@@ -211,6 +213,7 @@ export interface BoardPageKey {
 
 /** The relations a read of Board includes (D90): each one's rows, their own relations, and how many a row has. */
 export interface BoardRelations {
+  readonly labels: Related<LabelRow, LabelRelations, 'many'>;
 }
 
 /** The repository of Board. */
@@ -273,6 +276,9 @@ export const boardTable: TableDefinition = {
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = board.id", rows: "SELECT \"id\", \"title\" FROM board WHERE (id) IN (%s)" },
   },
+  many: [
+    { name: "labels", target: "label", join: { table: "board_label", ownerColumn: "board_id", targetColumn: "label_id", pairs: "SELECT board_label.board_id, board_label.label_id FROM board_label INNER JOIN label ON label.id = board_label.label_id WHERE board_label.board_id IN (%s) AND label.deleted_at IS NULL%s ORDER BY board_label.board_id, board_label.label_id LIMIT 1000000", probe: "board.id IN (SELECT board_label.board_id FROM board_label INNER JOIN label ON label.id = board_label.label_id%s)" } },
+  ],
 };
 
 /**

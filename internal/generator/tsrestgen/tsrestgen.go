@@ -879,8 +879,12 @@ type APIOutput struct {
 	// FileDownload (D81): the interfaces import the runtime's FileDownload.
 	HasDownloads bool
 	// Identity is the user model (D50), nil when the API's authDb has no
-	// User table.
+	// User table or the selected AuthProvider disables the identity runtime.
 	Identity *IdentityInfo
+	// AuthProviderFiles and AuthProviderExports are emitted when the selected
+	// AuthProvider implements apigen.TypeScriptAuthProvider.
+	AuthProviderFiles   []apigen.RenderedFile
+	AuthProviderExports []string
 
 	// TableBehaviors reports whether the API's database, found in
 	// Options.Dependencies or Options.AuthDB, has a table that composes
@@ -969,6 +973,8 @@ type APIOutput struct {
 	// FilterCopies holds whole-filter copy helpers for hand-written list
 	// operations whose item is a @source view of a dependency table (D112).
 	FilterCopies []FilterCopyInfo
+	// Subscriptions carries outputs.api.subscriptions (#927), nil when unset.
+	Subscriptions *apigen.SubscriptionsConfig
 }
 
 // HasUploads reports whether an endpoint's input has file parts (D81).
@@ -1393,6 +1399,8 @@ type Options struct {
 	MCPInstructions string
 	// ConformanceTrace is outputs.api.conformanceTrace (#928).
 	ConformanceTrace bool
+	// Subscriptions carries outputs.api.subscriptions (#927), nil when unset.
+	Subscriptions *apigen.SubscriptionsConfig
 }
 
 // Generate produces the TypeScript API package metadata from the endpoints
@@ -1442,7 +1450,7 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 		Workers:               workersOf(schema, opts.Dependencies),
 	}
 
-	if opts.AuthDB != nil && opts.AuthDB.UserTable() != nil {
+	if opts.AuthDB != nil && opts.AuthDB.UserTable() != nil && (apiOutput.Auth.User == nil || apiOutput.Auth.Identity) {
 		output.Identity = &IdentityInfo{
 			AuthDB:           opts.AuthDB.Name,
 			DescriptorModule: opts.Naming.NpmTypesPackage(opts.AuthDB.Name) + "/identity",
@@ -1455,6 +1463,15 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 			output.Identity.OAuth = oauthLiteral(cfg)
 			output.Identity.OAuthAdministration = apigen.IdentityOAuthAdministration(schema)
 		}
+	}
+
+	if tsProvider, ok := apiOutput.Provider.(apigen.TypeScriptAuthProvider); ok {
+		files, exports, err := tsProvider.TypeScriptFiles(apiOutput)
+		if err != nil {
+			return nil, fmt.Errorf("tsrestgen: auth provider %s: %w", apiOutput.Provider.Name(), err)
+		}
+		output.AuthProviderFiles = files
+		output.AuthProviderExports = exports
 	}
 
 	output.TableBehaviors = databaseHasTableBehaviors(schema, opts)
@@ -1657,6 +1674,11 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 	output.PeerPackages = slices.Sorted(maps.Keys(peers))
 
 	output.ConformanceTrace = opts.ConformanceTrace
+	if opts.Subscriptions != nil {
+		output.Subscriptions = opts.Subscriptions
+	} else {
+		output.Subscriptions = apiOutput.Subscriptions
+	}
 	if opts.MCP {
 		mcp, err := mcpInfo(output, apiOutput, opts.Clock)
 		if err != nil {
@@ -3023,6 +3045,16 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 		}
 	}
 
+	for _, f := range output.AuthProviderFiles {
+		target := filepath.Join(outputDir, f.Path)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return fmt.Errorf("mkdir %s: %w", filepath.Dir(target), err)
+		}
+		if err := os.WriteFile(target, f.Content, 0o644); err != nil {
+			return fmt.Errorf("write %s: %w", f.Path, err)
+		}
+	}
+
 	if output.OpenAPISpecRaw != "" {
 		if !json.Valid([]byte(output.OpenAPISpecRaw)) {
 			return fmt.Errorf("openapi document for %s is not valid JSON", output.SchemaName)
@@ -3105,7 +3137,66 @@ func (o *APIOutput) HasSubscribable() bool {
 	return false
 }
 
-// SubscribableLiteral renders OperationSubscribable for operationSpecs (#696).
+// SubscribableEndpoints returns every endpoint carrying @subscribable (#696, #927).
+func (o *APIOutput) SubscribableEndpoints() []EndpointInfo {
+	if o == nil {
+		return nil
+	}
+	var out []EndpointInfo
+	for _, ep := range o.Endpoints {
+		if ep.Subscribable != nil {
+			out = append(out, ep)
+		}
+	}
+	return out
+}
+
+// SubscriptionsSSEEnabled reports whether per-route SSE is enabled (default true).
+func (o *APIOutput) SubscriptionsSSEEnabled() bool {
+	if o == nil {
+		return true
+	}
+	return o.Subscriptions.EffectiveSSE()
+}
+
+// MultiplexWebSocketPath returns outputs.api.subscriptions.multiplexWebSocket, or "".
+func (o *APIOutput) MultiplexWebSocketPath() string {
+	if o == nil || o.Subscriptions == nil {
+		return ""
+	}
+	return o.Subscriptions.MultiplexWebSocket
+}
+
+// HasMultiplexWebSocket reports whether this API serves a multiplexed WebSocket endpoint (#927).
+func (o *APIOutput) HasMultiplexWebSocket() bool {
+	return o.HasSubscribable() && o.MultiplexWebSocketPath() != ""
+}
+
+// MultiplexMaxSubsPerConnection returns the effective per-socket subscription cap (#927).
+func (o *APIOutput) MultiplexMaxSubsPerConnection() int {
+	if o == nil {
+		return ir.DefaultSubscribableMaxSubsPerConnection
+	}
+	return o.Subscriptions.EffectiveMaxSubsPerConnection()
+}
+
+// SubscriptionsDrainJitterMs returns outputs.api.subscriptions.drainJitterMs, or 0 (#927).
+func (o *APIOutput) SubscriptionsDrainJitterMs() int {
+	if o == nil || o.Subscriptions == nil || o.Subscriptions.DrainJitterMs < 0 {
+		return 0
+	}
+	return o.Subscriptions.DrainJitterMs
+}
+
+// SubscriptionsSingleflightAuthCacheMs returns outputs.api.subscriptions.singleflightAuthCacheMs, or 0 (#927).
+func (o *APIOutput) SubscriptionsSingleflightAuthCacheMs() int {
+	if o == nil || o.Subscriptions == nil || o.Subscriptions.SingleflightAuthCacheMs < 0 {
+		return 0
+	}
+	return o.Subscriptions.SingleflightAuthCacheMs
+}
+
+// SubscribableLiteral renders OperationSubscribable for operationSpecs (#696, #927).
 func (e EndpointInfo) SubscribableLiteral() string {
 	cfg := e.Subscribable
 	watches := cfg.ResolvedWatches
@@ -3141,12 +3232,28 @@ func (e EndpointInfo) SubscribableLiteral() string {
 		if w.OverridePermission != "" {
 			parts = append(parts, "overridePermission: "+tsString(w.OverridePermission))
 		}
+		if w.AudienceScoped {
+			parts = append(parts, "audienceScoped: true")
+		}
 		watchLiterals[i] = "{ " + strings.Join(parts, ", ") + " }"
 	}
-	return fmt.Sprintf("{ watches: [%s], maxStreamsPerCaller: %d, minIntervalMs: %d, maxLifetimeSeconds: %d }",
-		strings.Join(watchLiterals, ", "),
-		cfg.EffectiveMaxStreamsPerCaller(),
-		cfg.EffectiveMinIntervalMs(),
-		cfg.EffectiveMaxLifetimeSeconds(),
+	fields := []string{
+		"watches: [" + strings.Join(watchLiterals, ", ") + "]",
+	}
+	if cfg.IsDelta() {
+		fields = append(fields, "mode: 'delta'")
+		if cfg.CursorField != "" {
+			fields = append(fields, "cursorField: "+tsString(cfg.CursorField))
+		}
+		fields = append(fields, fmt.Sprintf("maxBackfillRows: %d", cfg.EffectiveMaxBackfillRows()))
+	}
+	if cfg.RetentionWindowSeconds != nil && *cfg.RetentionWindowSeconds > 0 {
+		fields = append(fields, fmt.Sprintf("retentionWindowSeconds: %d", *cfg.RetentionWindowSeconds))
+	}
+	fields = append(fields,
+		fmt.Sprintf("maxStreamsPerCaller: %d", cfg.EffectiveMaxStreamsPerCaller()),
+		fmt.Sprintf("minIntervalMs: %d", cfg.EffectiveMinIntervalMs()),
+		fmt.Sprintf("maxLifetimeSeconds: %d", cfg.EffectiveMaxLifetimeSeconds()),
 	)
+	return "{ " + strings.Join(fields, ", ") + " }"
 }

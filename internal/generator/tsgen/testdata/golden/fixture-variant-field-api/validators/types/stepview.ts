@@ -18,7 +18,7 @@ import { validateStepKindRequired, validateStepKind } from '@schemas/fixture-var
 
 import { parseStepResultFromJSON, validateStepResult } from '@schemas/fixture-variant-field-db-types/validators';
 
-import { parseStepResultFromJSONBy, validateStepResultBy, applyStepResultDefaultsBy } from '@schemas/fixture-variant-field-db-types/validators';
+import { parseStepResultFromJSONBy, validateStepResultBy, applyStepResultDefaultsBy, normalizeStepResultScalarsBy } from '@schemas/fixture-variant-field-db-types/validators';
 
 /**
  * Validates a StepView object
@@ -127,6 +127,10 @@ function parseStepViewInput(
     candidate["result"] = applyStepResultDefaultsBy(candidate["kind"], candidate["result"]);
   }
 
+  if (candidate["result"] !== null && candidate["result"] !== undefined) {
+    candidate["result"] = normalizeStepResultScalarsBy(candidate["kind"], candidate["result"]);
+  }
+
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
       (fieldName) => !StepViewKnownFields.has(fieldName)
@@ -187,6 +191,24 @@ export function applyStepViewDefaults(input: unknown): unknown {
 
   if (candidate["result"] !== null && candidate["result"] !== undefined) {
     candidate["result"] = applyStepResultDefaultsBy(candidate["kind"], candidate["result"]);
+  }
+
+  return candidate;
+}
+
+/**
+ * Returns a copy of a StepView with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeStepViewScalars(input: unknown): unknown {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const candidate: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+
+  if (candidate["result"] !== null && candidate["result"] !== undefined) {
+    candidate["result"] = normalizeStepResultScalarsBy(candidate["kind"], candidate["result"]);
   }
 
   return candidate;

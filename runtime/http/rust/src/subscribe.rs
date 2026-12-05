@@ -14,10 +14,12 @@
 //! - `max_lifetime_seconds` and `SubscriptionHub::close()` emit
 //!   `event: reconnect` with `{}` and close cleanly.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+#[cfg(feature = "server")]
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use http::{HeaderMap, StatusCode};
@@ -41,14 +43,46 @@ pub const DEFAULT_MIN_INTERVAL_MS: u64 = 250;
 /// Default maximum stream lifetime in seconds before `event: reconnect`.
 pub const DEFAULT_MAX_LIFETIME_SECONDS: u64 = 300;
 
-/// Lightweight invalidation notice broadcast by Postgres triggers or SQLite
-/// commit bridges. Contains only identity keys, never row contents.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// Default maximum backfill rows emitted before `eose` in delta mode (#927).
+pub const DEFAULT_MAX_BACKFILL_ROWS: usize = 500;
+
+/// Default maximum concurrent subscriptions per multiplexed WebSocket (#927).
+pub const DEFAULT_MAX_SUBS_PER_CONNECTION: usize = 64;
+
+/// Default maximum queued outbound frames per stream/connection (#927).
+pub const DEFAULT_MAX_QUEUE_FRAMES: usize = 256;
+
+/// Default maximum queued outbound bytes per stream/connection (#927).
+pub const DEFAULT_MAX_QUEUE_BYTES: usize = 1024 * 1024;
+
+/// Default maximum tracked visible row IDs per delta subscription (#927).
+pub const DEFAULT_MAX_TRACKED_VISIBLE_IDS: usize = 10_000;
+
+/// Delivery mode for a `@subscribable` operation (#696, #927).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubscribableMode {
+    #[default]
+    Snapshot,
+    Delta,
+}
+
+/// Lightweight invalidation notice broadcast by Postgres triggers, SQLite
+/// commit bridges, or MemoryStore pub/sub. Contains only identity keys, never row contents.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubscriptionNotice {
     pub table: String,
     pub key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub by: Option<BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(default, rename = "scopeId", skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
+    #[serde(default, rename = "eventId", skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<String>,
 }
 
 /// Narrowing column declared by `@notifyChanges({ by })` on a table.
@@ -66,12 +100,17 @@ pub struct SubscriptionWatch {
     pub key: Option<&'static str>,
     pub by: &'static [SubscriptionWatchFilter],
     pub override_permission: Option<&'static str>,
+    pub audience_scoped: bool,
 }
 
 /// Static runtime configuration for one `@subscribable` GET endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OperationSubscribable {
     pub watches: &'static [SubscriptionWatch],
+    pub mode: SubscribableMode,
+    pub cursor_field: Option<&'static str>,
+    pub max_backfill_rows: usize,
+    pub retention_window_seconds: u64,
     pub max_streams_per_caller: usize,
     pub min_interval_ms: u64,
     pub max_lifetime_seconds: u64,
@@ -87,11 +126,7 @@ impl OperationSubscribable {
     }
 
     pub fn effective_min_interval_ms(&self) -> u64 {
-        if self.min_interval_ms == 0 {
-            DEFAULT_MIN_INTERVAL_MS
-        } else {
-            self.min_interval_ms
-        }
+        self.min_interval_ms
     }
 
     pub fn effective_max_lifetime_seconds(&self) -> u64 {
@@ -101,6 +136,201 @@ impl OperationSubscribable {
             self.max_lifetime_seconds
         }
     }
+
+    pub fn effective_max_backfill_rows(&self) -> usize {
+        if self.max_backfill_rows == 0 {
+            DEFAULT_MAX_BACKFILL_ROWS
+        } else {
+            self.max_backfill_rows
+        }
+    }
+}
+
+/// Wire frame shared by delta SSE and multiplexed WebSocket subscriptions (#927).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+pub enum SubscriptionFrame {
+    Item {
+        #[serde(rename = "subId")]
+        sub_id: String,
+        cursor: String,
+        data: Value,
+    },
+    Snapshot {
+        #[serde(rename = "subId")]
+        sub_id: String,
+        cursor: String,
+        data: Value,
+    },
+    Gone {
+        #[serde(rename = "subId")]
+        sub_id: String,
+        cursor: String,
+        id: String,
+    },
+    Eose {
+        #[serde(rename = "subId")]
+        sub_id: String,
+        cursor: String,
+    },
+    Reset {
+        #[serde(rename = "subId")]
+        sub_id: String,
+        reason: String,
+    },
+    Closed {
+        #[serde(rename = "subId")]
+        sub_id: String,
+        code: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+    },
+    Pong,
+}
+
+/// One normalized delta row extracted from a read result (#927).
+#[derive(Clone, Debug)]
+pub struct DeltaItem {
+    pub id: String,
+    pub cursor: String,
+    pub data: Value,
+    pub hash: String,
+}
+
+/// Extracts normalized [`DeltaItem`] records from a JSON array, `{ items: [...] }`
+/// page, or single row object (#927).
+pub fn extract_delta_items(value: &Value, cursor_field: &str, max_rows: usize) -> Vec<DeltaItem> {
+    let rows: Vec<&Value> = match value {
+        Value::Array(arr) => arr.iter().collect(),
+        Value::Object(map) => {
+            if let Some(Value::Array(items)) = map.get("items") {
+                items.iter().collect()
+            } else {
+                vec![value]
+            }
+        }
+        _ => return Vec::new(),
+    };
+    let limit = if max_rows > 0 {
+        rows.len().min(max_rows)
+    } else {
+        rows.len()
+    };
+    let mut out = Vec::with_capacity(limit);
+    for row in rows.into_iter().take(limit) {
+        let Some(obj) = row.as_object() else {
+            continue;
+        };
+        let hash = hash_result(row);
+        let id = obj
+            .get("id")
+            .or_else(|| obj.get("key"))
+            .or_else(|| obj.get("_id"))
+            .and_then(|v| match v {
+                Value::String(s) if !s.is_empty() => Some(s.clone()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            })
+            .unwrap_or_else(|| hash.clone());
+        let cursor_val = obj
+            .get(cursor_field)
+            .map(normalize_cursor_value)
+            .unwrap_or_default();
+        let cursor = if cursor_val.is_empty() {
+            format!("0|{id}")
+        } else {
+            format!("{cursor_val}|{id}")
+        };
+        out.push(DeltaItem {
+            id,
+            cursor,
+            data: row.clone(),
+            hash,
+        });
+    }
+    out
+}
+
+fn normalize_cursor_value(val: &Value) -> String {
+    match val {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                format!("{i:020}")
+            } else {
+                n.to_string()
+            }
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Checks whether a resume cursor predates `now_ms - retention_window_seconds * 1000` (#927).
+pub fn is_delta_cursor_expired(cursor: &str, retention_window_seconds: u64, now_ms: i64) -> bool {
+    if cursor.is_empty() || retention_window_seconds == 0 {
+        return false;
+    }
+    let head = cursor.split('|').next().unwrap_or("").trim();
+    if head.is_empty() {
+        return false;
+    }
+    let ts_ms = if head.len() >= 10 && head.bytes().all(|b| b.is_ascii_digit()) {
+        let Ok(n) = head.parse::<i64>() else {
+            return false;
+        };
+        if n < 10_000_000_000 {
+            n.saturating_mul(1000)
+        } else {
+            n
+        }
+    } else if let Some(ms) = parse_rfc3339_millis(head) {
+        ms
+    } else {
+        return false;
+    };
+    let cutoff = now_ms.saturating_sub((retention_window_seconds as i64).saturating_mul(1000));
+    ts_ms < cutoff
+}
+
+fn parse_rfc3339_millis(s: &str) -> Option<i64> {
+    // Parse YYYY-MM-DDTHH:MM:SS(.fff)?Z in pure std without extra crates.
+    let bytes = s.as_bytes();
+    if bytes.len() < 20
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || (bytes[10] != b'T' && bytes[10] != b't')
+    {
+        return None;
+    }
+    let year: i64 = s[0..4].parse().ok()?;
+    let month: i64 = s[5..7].parse().ok()?;
+    let day: i64 = s[8..10].parse().ok()?;
+    let hour: i64 = s[11..13].parse().ok()?;
+    let min: i64 = s[14..16].parse().ok()?;
+    let sec: i64 = s[17..19].parse().ok()?;
+    let days = days_from_civil(year, month, day);
+    let secs = days * 86_400 + hour * 3_600 + min * 60 + sec;
+    Some(secs * 1000)
+}
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - i64::from(m <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn now_unix_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// Caller identity and granted permissions used for watch narrowing,
@@ -163,9 +393,12 @@ pub struct SubscriptionErrorEvent {
 }
 
 type NoticeListener = Arc<dyn Fn(Option<&SubscriptionNotice>) + Send + Sync>;
+type PublishListener = Arc<dyn Fn(&SubscriptionNotice) + Send + Sync>;
 type CloseListener = Arc<dyn Fn() + Send + Sync>;
 
 struct HubInner {
+    replica_id: String,
+    dedup_ring_size: usize,
     state: Mutex<HubState>,
     next_id: AtomicU64,
 }
@@ -173,8 +406,13 @@ struct HubInner {
 #[derive(Default)]
 struct HubState {
     listeners: HashMap<u64, NoticeListener>,
+    indexed_listeners: HashMap<String, HashMap<u64, NoticeListener>>,
+    all_registered: HashMap<u64, NoticeListener>,
+    publish_listeners: HashMap<u64, PublishListener>,
     close_listeners: HashMap<u64, CloseListener>,
     slots: HashMap<String, usize>,
+    seen_events: HashSet<String>,
+    seen_ring: VecDeque<String>,
     closed: bool,
 }
 
@@ -182,8 +420,13 @@ fn lock_state(hub: &HubInner) -> std::sync::MutexGuard<'_, HubState> {
     hub.state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Shared in-process pub/sub hub fanning out invalidation notices from
-/// Postgres LISTEN, SQLite commit hooks, or direct tests to active SSE streams.
+fn table_index_key(scope_id: &str, table: &str) -> String {
+    format!("{scope_id}\0{table}")
+}
+
+/// Shared in-process pub/sub registry fanning out invalidation notices from
+/// Postgres LISTEN, SQLite commit hooks, MemoryStore pub/sub, or direct tests
+/// to active SSE and multiplexed WebSocket streams (#696, #927).
 ///
 /// Compares by identity (`Arc::ptr_eq`) so it fits on [`crate::RouterOptions`]
 /// alongside [`crate::RateLimits`].
@@ -201,6 +444,7 @@ impl Default for SubscriptionHub {
 impl fmt::Debug for SubscriptionHub {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SubscriptionHub")
+            .field("replica_id", &self.inner.replica_id)
             .field("active_streams", &self.active_streams(None))
             .finish()
     }
@@ -216,25 +460,74 @@ impl Eq for SubscriptionHub {}
 
 impl SubscriptionHub {
     pub fn new() -> Self {
+        Self::with_replica_id(uuid::Uuid::new_v4().to_string())
+    }
+
+    /// Creates a new `SubscriptionHub` with an explicit replica ID for local-echo dedup (#927).
+    pub fn with_replica_id(replica_id: impl Into<String>) -> Self {
         Self {
             inner: Arc::new(HubInner {
+                replica_id: replica_id.into(),
+                dedup_ring_size: 4096,
                 state: Mutex::new(HubState::default()),
                 next_id: AtomicU64::new(1),
             }),
         }
     }
 
-    /// Broadcast a specific change notice to all active stream listeners.
+    /// Returns this hub's replica identifier used for local-echo deduplication (#927).
+    pub fn replica_id(&self) -> &str {
+        &self.inner.replica_id
+    }
+
+    /// Broadcast a specific change notice to matching active stream listeners,
+    /// dropping local echoes whose `origin` matches [`Self::replica_id`] (#927).
     pub fn notify(&self, notice: SubscriptionNotice) {
-        let snapshot: Vec<NoticeListener> = {
-            let state = lock_state(&self.inner);
-            if state.closed {
+        if notice.origin.as_deref() == Some(self.inner.replica_id.as_str()) {
+            return;
+        }
+        let snapshot = {
+            let mut state = lock_state(&self.inner);
+            if state.closed
+                || !remember_event(
+                    &mut state,
+                    self.inner.dedup_ring_size,
+                    notice.event_id.as_deref(),
+                )
+            {
                 return;
             }
-            state.listeners.values().cloned().collect()
+            collect_targets(&state, &notice)
         };
         for listener in snapshot {
             listener(Some(&notice));
+        }
+    }
+
+    /// Broadcasts a locally committed notice to matching local listeners and
+    /// forwards it to attached remote pub/sub publishers tagged with `origin = replica_id` (#927).
+    pub fn notify_local(&self, mut notice: SubscriptionNotice) {
+        notice.origin = Some(self.inner.replica_id.clone());
+        let (snapshot, pubs) = {
+            let mut state = lock_state(&self.inner);
+            if state.closed
+                || !remember_event(
+                    &mut state,
+                    self.inner.dedup_ring_size,
+                    notice.event_id.as_deref(),
+                )
+            {
+                return;
+            }
+            let targets = collect_targets(&state, &notice);
+            let pubs: Vec<PublishListener> = state.publish_listeners.values().cloned().collect();
+            (targets, pubs)
+        };
+        for listener in snapshot {
+            listener(Some(&notice));
+        }
+        for p in pubs {
+            p(&notice);
         }
     }
 
@@ -243,7 +536,7 @@ impl SubscriptionHub {
         self.notify(SubscriptionNotice {
             table: sql_table.into(),
             key: key.into(),
-            by: None,
+            ..Default::default()
         });
     }
 
@@ -255,14 +548,19 @@ impl SubscriptionHub {
             if state.closed {
                 return;
             }
-            state.listeners.values().cloned().collect()
+            state
+                .listeners
+                .values()
+                .chain(state.all_registered.values())
+                .cloned()
+                .collect()
         };
         for listener in snapshot {
             listener(None);
         }
     }
 
-    /// Register a notice listener. The returned guard unsubscribes on drop.
+    /// Register a wildcard notice listener. The returned guard unsubscribes on drop.
     pub fn subscribe(&self, listener: NoticeListener) -> SubscriptionGuard {
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
         let mut state = lock_state(&self.inner);
@@ -270,6 +568,52 @@ impl SubscriptionHub {
             state.listeners.insert(id, listener);
         }
         SubscriptionGuard {
+            inner: Arc::clone(&self.inner),
+            id,
+            keys: Vec::new(),
+        }
+    }
+
+    /// Register a notice listener indexed by `(scope_id, table)` (#927).
+    pub fn register(
+        &self,
+        tables: &[&str],
+        scope_id: &str,
+        listener: NoticeListener,
+    ) -> SubscriptionGuard {
+        if tables.is_empty() {
+            return self.subscribe(listener);
+        }
+        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut keys = Vec::with_capacity(tables.len());
+        let mut state = lock_state(&self.inner);
+        if !state.closed {
+            state.all_registered.insert(id, Arc::clone(&listener));
+            for table in tables {
+                let k = table_index_key(scope_id, table);
+                keys.push(k.clone());
+                state
+                    .indexed_listeners
+                    .entry(k)
+                    .or_default()
+                    .insert(id, Arc::clone(&listener));
+            }
+        }
+        SubscriptionGuard {
+            inner: Arc::clone(&self.inner),
+            id,
+            keys,
+        }
+    }
+
+    /// Registers a publisher hook invoked on [`Self::notify_local`] (#927).
+    pub fn on_publish(&self, listener: PublishListener) -> PublishGuard {
+        let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut state = lock_state(&self.inner);
+        if !state.closed {
+            state.publish_listeners.insert(id, listener);
+        }
+        PublishGuard {
             inner: Arc::clone(&self.inner),
             id,
         }
@@ -321,21 +665,60 @@ impl SubscriptionHub {
         }
     }
 
-    /// Close the hub, notifying all registered `on_close` callbacks once so
-    /// active SSE streams emit `event: reconnect` and end cleanly.
+    /// Close the hub immediately, notifying all registered `on_close` callbacks once.
     pub fn close(&self) {
-        let snapshot: Vec<CloseListener> = {
-            let mut state = lock_state(&self.inner);
-            if state.closed {
-                return;
-            }
-            state.closed = true;
-            state.listeners.clear();
-            state.close_listeners.drain().map(|(_, cb)| cb).collect()
-        };
+        let snapshot = self.take_close_listeners();
         for cb in snapshot {
             cb();
         }
+    }
+
+    /// Gracefully drains the hub by spreading close callbacks uniformly over
+    /// `[0, jitter]` so clients do not reconnect in lockstep on SIGTERM (#927).
+    #[cfg(feature = "server")]
+    pub async fn drain(&self, jitter: Duration) {
+        let snapshot = self.take_close_listeners();
+        if snapshot.is_empty() {
+            return;
+        }
+        let max_ms = jitter.as_millis() as u64;
+        if max_ms == 0 {
+            for cb in snapshot {
+                cb();
+            }
+            return;
+        }
+        let mut seed = now_unix_millis() as u64 ^ 0x9e37_79b9_7f4a_7c15;
+        let mut handles = Vec::with_capacity(snapshot.len());
+        for cb in snapshot {
+            // SplitMix64 for fast uniform jitter across [0, max_ms].
+            seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            let delay_ms = (z ^ (z >> 31)) % (max_ms + 1);
+            handles.push(tokio::spawn(async move {
+                if delay_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                }
+                cb();
+            }));
+        }
+        for h in handles {
+            let _ = h.await;
+        }
+    }
+
+    fn take_close_listeners(&self) -> Vec<CloseListener> {
+        let mut state = lock_state(&self.inner);
+        if state.closed {
+            return Vec::new();
+        }
+        state.closed = true;
+        state.listeners.clear();
+        state.indexed_listeners.clear();
+        state.all_registered.clear();
+        state.close_listeners.drain().map(|(_, cb)| cb).collect()
     }
 
     pub fn is_closed(&self) -> bool {
@@ -343,15 +726,89 @@ impl SubscriptionHub {
     }
 }
 
+fn remember_event(state: &mut HubState, cap: usize, event_id: Option<&str>) -> bool {
+    let Some(id) = event_id.filter(|s| !s.is_empty()) else {
+        return true;
+    };
+    if state.seen_events.contains(id) {
+        return false;
+    }
+    state.seen_events.insert(id.to_owned());
+    state.seen_ring.push_back(id.to_owned());
+    if state.seen_ring.len() > cap {
+        if let Some(oldest) = state.seen_ring.pop_front() {
+            state.seen_events.remove(&oldest);
+        }
+    }
+    true
+}
+
+fn collect_targets(state: &HubState, notice: &SubscriptionNotice) -> Vec<NoticeListener> {
+    let mut seen_ids = HashSet::new();
+    let mut out = Vec::new();
+    for (&id, l) in &state.listeners {
+        if seen_ids.insert(id) {
+            out.push(Arc::clone(l));
+        }
+    }
+    let scope = notice.scope_id.as_deref().unwrap_or("");
+    if let Some(bucket) = state
+        .indexed_listeners
+        .get(&table_index_key(scope, &notice.table))
+    {
+        for (&id, l) in bucket {
+            if seen_ids.insert(id) {
+                out.push(Arc::clone(l));
+            }
+        }
+    }
+    if !scope.is_empty() {
+        if let Some(bucket) = state
+            .indexed_listeners
+            .get(&table_index_key("", &notice.table))
+        {
+            for (&id, l) in bucket {
+                if seen_ids.insert(id) {
+                    out.push(Arc::clone(l));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// RAII handle that removes a notice listener from [`SubscriptionHub`] on drop.
 pub struct SubscriptionGuard {
     inner: Arc<HubInner>,
     id: u64,
+    keys: Vec<String>,
 }
 
 impl Drop for SubscriptionGuard {
     fn drop(&mut self) {
-        lock_state(&self.inner).listeners.remove(&self.id);
+        let mut state = lock_state(&self.inner);
+        state.listeners.remove(&self.id);
+        state.all_registered.remove(&self.id);
+        for key in &self.keys {
+            if let Some(bucket) = state.indexed_listeners.get_mut(key) {
+                bucket.remove(&self.id);
+                if bucket.is_empty() {
+                    state.indexed_listeners.remove(key);
+                }
+            }
+        }
+    }
+}
+
+/// RAII handle that removes a publish listener from [`SubscriptionHub`] on drop.
+pub struct PublishGuard {
+    inner: Arc<HubInner>,
+    id: u64,
+}
+
+impl Drop for PublishGuard {
+    fn drop(&mut self) {
+        lock_state(&self.inner).publish_listeners.remove(&self.id);
     }
 }
 
@@ -443,10 +900,30 @@ pub fn parse_subscription_notice(payload: &str) -> Option<SubscriptionNotice> {
         }
         Some(_) => None,
     };
+    let seq = obj.get("seq").and_then(Value::as_i64);
+    let origin = obj
+        .get("origin")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let scope_id = obj
+        .get("scopeId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let event_id = obj
+        .get("eventId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     Some(SubscriptionNotice {
         table: table.to_owned(),
         key: key.to_owned(),
         by,
+        seq,
+        origin,
+        scope_id,
+        event_id,
     })
 }
 
@@ -457,7 +934,7 @@ pub fn matches_watch(
     path_params: &BTreeMap<String, String>,
     caller: &SubscriptionCaller,
 ) -> bool {
-    if notice.table != watch.sql_table {
+    if notice.table != watch.sql_table && notice.table != watch.table {
         return false;
     }
     if let Some(key_param) = watch.key {
@@ -488,7 +965,10 @@ pub fn matches_watch(
                             return false;
                         }
                     }
-                } else if !caller.id.is_empty() && notice_val != &caller.id {
+                } else if !watch.audience_scoped
+                    && !caller.id.is_empty()
+                    && notice_val != &caller.id
+                {
                     return false;
                 }
             }
@@ -617,6 +1097,7 @@ pub fn extract_subscription_payload(
 
 #[cfg(feature = "server")]
 mod server_impl {
+    use std::collections::{HashMap, HashSet, VecDeque};
     use std::convert::Infallible;
     use std::future::Future;
     use std::pin::Pin;
@@ -630,14 +1111,18 @@ mod server_impl {
     use futures_core::Stream;
     use http::header::{HeaderName, CACHE_CONTROL};
     use http::{HeaderMap, HeaderValue};
-    use serde_json::Value;
+    use serde_json::{json, Value};
     use tokio::sync::{mpsc, Notify};
     use tokio::time::Instant;
 
     use super::{
-        hash_result, matches_watch, parse_last_event_id, CloseGuard, OperationSubscribable,
-        SlotGuard, SubscriptionCaller, SubscriptionErrorEvent, SubscriptionGuard, SubscriptionHub,
+        extract_delta_items, hash_result, is_delta_cursor_expired, matches_watch, now_unix_millis,
+        parse_last_event_id, parse_subscription_notice, CloseGuard, OperationSubscribable,
+        PublishGuard, SlotGuard, SubscribableMode, SubscriptionCaller, SubscriptionErrorEvent,
+        SubscriptionGuard, SubscriptionHub, DEFAULT_MAX_QUEUE_FRAMES,
+        DEFAULT_MAX_TRACKED_VISIBLE_IDS,
     };
+    use crate::memorystore::{MemoryStore, Ref, Subscription};
     use crate::{error_response, ApiError};
 
     /// Boxed async re-auth callback run before every refresh tick.
@@ -669,8 +1154,28 @@ mod server_impl {
         pub run: RunReadFn,
     }
 
+    /// Additional runtime options for [`serve_subscription_with_options`] (#927).
+    #[derive(Clone)]
+    pub struct ServeSubscriptionOptions {
+        pub sub_id: Option<String>,
+        pub scope_id: String,
+        pub max_queue_frames: usize,
+        pub now_ms: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
+    }
+
+    impl Default for ServeSubscriptionOptions {
+        fn default() -> Self {
+            Self {
+                sub_id: None,
+                scope_id: String::new(),
+                max_queue_frames: DEFAULT_MAX_QUEUE_FRAMES,
+                now_ms: None,
+            }
+        }
+    }
+
     struct MpscEventStream {
-        rx: mpsc::UnboundedReceiver<Result<Event, Infallible>>,
+        rx: mpsc::Receiver<Result<Event, Infallible>>,
     }
 
     impl Stream for MpscEventStream {
@@ -681,11 +1186,71 @@ mod server_impl {
         }
     }
 
-    /// Serves one `@subscribable` GET request as an SSE stream.
-    ///
-    /// Returns HTTP 429 RFC 9457 JSON when the caller already has
-    /// `config.effective_max_streams_per_caller()` active streams on `hub`.
+    /// Bridges a [`MemoryStore`] pub/sub channel into `hub` with local-echo deduplication (#927).
+    pub struct MemoryStoreSubscriptionBridge {
+        _pub_guard: PublishGuard,
+        sub: Option<Subscription>,
+    }
+
+    impl MemoryStoreSubscriptionBridge {
+        pub async fn close(mut self) {
+            if let Some(sub) = self.sub.take() {
+                sub.unsubscribe();
+            }
+        }
+    }
+
+    /// Attaches a [`MemoryStore`] channel to `hub` for cross-replica notice fan-out (#927).
+    pub async fn attach_memory_store_subscriptions(
+        store: Arc<dyn MemoryStore>,
+        channel: Ref,
+        hub: SubscriptionHub,
+    ) -> MemoryStoreSubscriptionBridge {
+        let store_pub = Arc::clone(&store);
+        let ch_pub = channel.clone();
+        let pub_guard = hub.on_publish(Arc::new(move |notice| {
+            if !store_pub.available() {
+                return;
+            }
+            if let Ok(encoded) = serde_json::to_vec(notice) {
+                let store = Arc::clone(&store_pub);
+                let ch = ch_pub.clone();
+                tokio::spawn(async move {
+                    let _ = store.publish(&ch, &encoded).await;
+                });
+            }
+        }));
+
+        let hub_sub = hub.clone();
+        let sub = if store.available() {
+            let handler = Arc::new(move |data: &[u8]| {
+                if let Ok(text) = std::str::from_utf8(data) {
+                    if let Some(notice) = parse_subscription_notice(text) {
+                        hub_sub.notify(notice);
+                    }
+                }
+            });
+            store.subscribe(&channel, handler).await.ok()
+        } else {
+            None
+        };
+
+        MemoryStoreSubscriptionBridge {
+            _pub_guard: pub_guard,
+            sub,
+        }
+    }
+
+    /// Serves one `@subscribable` GET request as an SSE stream (#696, #927).
     pub fn serve_subscription(params: ServeSubscriptionParams) -> Response {
+        serve_subscription_with_options(params, ServeSubscriptionOptions::default())
+    }
+
+    /// Serves one `@subscribable` GET request with explicit queue/subId/clock options (#927).
+    pub fn serve_subscription_with_options(
+        params: ServeSubscriptionParams,
+        options: ServeSubscriptionOptions,
+    ) -> Response {
         let max_streams = params.config.effective_max_streams_per_caller();
         let caller_key = if params.caller.id.is_empty() {
             "anonymous".to_owned()
@@ -699,8 +1264,9 @@ mod server_impl {
             .into_response();
         };
 
-        let (tx, rx) = mpsc::unbounded_channel::<Result<Event, Infallible>>();
-        tokio::spawn(run_stream_loop(params, slot_guard, tx));
+        let queue_cap = options.max_queue_frames.max(1);
+        let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(queue_cap);
+        tokio::spawn(run_stream_loop(params, options, slot_guard, tx));
 
         let mut response = Sse::new(MpscEventStream { rx }).into_response();
         let headers: &mut HeaderMap = response.headers_mut();
@@ -717,16 +1283,233 @@ mod server_impl {
 
     struct StreamRuntime {
         config: OperationSubscribable,
+        sub_id: String,
+        now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
         recheck_auth: Option<RecheckAuthFn>,
         run: RunReadFn,
         caller: Arc<std::sync::Mutex<SubscriptionCaller>>,
-        tx: mpsc::UnboundedSender<Result<Event, Infallible>>,
+        tx: mpsc::Sender<Result<Event, Infallible>>,
         seq: u64,
         last_hash: Option<String>,
+        current_cursor: String,
+        visible_rows: HashMap<String, String>,
+        visible_order: VecDeque<String>,
     }
 
     impl StreamRuntime {
+        fn try_send_event(&self, event: Event) -> bool {
+            match self.tx.try_send(Ok(event)) {
+                Ok(()) => true,
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    // Stalled consumer: best-effort slow_consumer close (#927).
+                    let _ = self.tx.try_send(Ok(Event::default()
+                        .event("closed")
+                        .data(json!({"subId": self.sub_id, "code": "slow_consumer"}).to_string())));
+                    false
+                }
+                Err(mpsc::error::TrySendError::Closed(_)) => false,
+            }
+        }
+
         async fn execute_tick(&mut self, is_initial: bool) -> bool {
+            if self.config.mode == SubscribableMode::Delta {
+                self.execute_delta(is_initial).await
+            } else {
+                self.execute_snapshot(is_initial).await
+            }
+        }
+
+        #[allow(clippy::cognitive_complexity)]
+        async fn execute_delta(&mut self, is_backfill: bool) -> bool {
+            if !is_backfill {
+                if let Some(recheck) = self.recheck_auth.as_ref() {
+                    match recheck().await {
+                        Ok(updated_caller) => {
+                            if let Ok(mut guard) = self.caller.lock() {
+                                *guard = updated_caller;
+                            }
+                        }
+                        Err(err) => {
+                            let _ = self.try_send_event(
+                                Event::default().event("closed").data(
+                                    json!({
+                                        "subId": self.sub_id,
+                                        "code": err.code,
+                                        "status": err.status,
+                                        "message": err.message
+                                    })
+                                    .to_string(),
+                                ),
+                            );
+                            return false;
+                        }
+                    }
+                }
+            }
+
+            let mut resume_from = if is_backfill && !self.current_cursor.is_empty() {
+                Some(self.current_cursor.clone())
+            } else {
+                None
+            };
+
+            if is_backfill {
+                if let Some(ref cur) = resume_from {
+                    if is_delta_cursor_expired(
+                        cur,
+                        self.config.retention_window_seconds,
+                        (self.now_ms)(),
+                    ) {
+                        let reset_ev = Event::default().event("reset").data(
+                            json!({"subId": self.sub_id, "reason": "cursor_expired"}).to_string(),
+                        );
+                        if !self.try_send_event(reset_ev) {
+                            return false;
+                        }
+                        self.visible_rows.clear();
+                        self.visible_order.clear();
+                        self.current_cursor.clear();
+                        resume_from = None;
+                    }
+                }
+            }
+
+            let current_caller = self.caller.lock().map(|g| g.clone()).unwrap_or_default();
+            let result = match (self.run)(current_caller).await {
+                Ok(val) => val,
+                Err(err) => {
+                    if !is_backfill && err.status == 404 && !self.visible_rows.is_empty() {
+                        let gone_ids: Vec<String> = self.visible_rows.keys().cloned().collect();
+                        self.visible_rows.clear();
+                        self.visible_order.clear();
+                        for id in gone_ids {
+                            self.seq += 1;
+                            let cur = if self.current_cursor.is_empty() {
+                                format!("{}|{}", (self.now_ms)(), self.seq)
+                            } else {
+                                self.current_cursor.clone()
+                            };
+                            let ev = Event::default().id(cur.clone()).event("gone").data(
+                                json!({"subId": self.sub_id, "cursor": cur, "id": id}).to_string(),
+                            );
+                            if !self.try_send_event(ev) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    }
+                    let _ = self.try_send_event(
+                        Event::default().event("closed").data(
+                            json!({
+                                "subId": self.sub_id,
+                                "code": err.code,
+                                "status": err.status,
+                                "message": err.message
+                            })
+                            .to_string(),
+                        ),
+                    );
+                    return false;
+                }
+            };
+
+            let cursor_field = self.config.cursor_field.unwrap_or("updatedAt");
+            let max_rows = if is_backfill {
+                self.config.effective_max_backfill_rows()
+            } else {
+                0
+            };
+            let items = extract_delta_items(&result, cursor_field, max_rows);
+            let max_tracked =
+                DEFAULT_MAX_TRACKED_VISIBLE_IDS.max(self.config.effective_max_backfill_rows() * 4);
+            let mut present_ids = HashSet::with_capacity(items.len());
+            let mut watermark = self.current_cursor.clone();
+
+            for item in items {
+                present_ids.insert(item.id.clone());
+                if item.cursor > watermark {
+                    watermark = item.cursor.clone();
+                }
+                let prev_hash = self.visible_rows.get(&item.id).cloned();
+                if prev_hash.is_none() {
+                    if self.visible_rows.len() >= max_tracked {
+                        if let Some(oldest) = self.visible_order.pop_front() {
+                            self.visible_rows.remove(&oldest);
+                        }
+                    }
+                    self.visible_order.push_back(item.id.clone());
+                }
+                self.visible_rows.insert(item.id.clone(), item.hash.clone());
+
+                if is_backfill {
+                    if let Some(ref resume) = resume_from {
+                        if item.cursor.as_str() <= resume.as_str() {
+                            continue;
+                        }
+                    }
+                    let ev = Event::default().id(item.cursor.clone()).event("item").data(
+                        json!({"subId": self.sub_id, "cursor": item.cursor, "data": item.data})
+                            .to_string(),
+                    );
+                    if !self.try_send_event(ev) {
+                        return false;
+                    }
+                } else if prev_hash.as_deref() != Some(item.hash.as_str()) {
+                    let ev = Event::default().id(item.cursor.clone()).event("item").data(
+                        json!({"subId": self.sub_id, "cursor": item.cursor, "data": item.data})
+                            .to_string(),
+                    );
+                    if !self.try_send_event(ev) {
+                        return false;
+                    }
+                }
+            }
+
+            if !is_backfill {
+                let gone_ids: Vec<String> = self
+                    .visible_rows
+                    .keys()
+                    .filter(|id| !present_ids.contains(*id))
+                    .cloned()
+                    .collect();
+                for id in gone_ids {
+                    self.visible_rows.remove(&id);
+                    self.seq += 1;
+                    let cur = if watermark.is_empty() {
+                        format!("{}|{}", (self.now_ms)(), self.seq)
+                    } else {
+                        watermark.clone()
+                    };
+                    // Minimal gone frame with ZERO row fields (#927).
+                    let ev = Event::default()
+                        .id(cur.clone())
+                        .event("gone")
+                        .data(json!({"subId": self.sub_id, "cursor": cur, "id": id}).to_string());
+                    if !self.try_send_event(ev) {
+                        return false;
+                    }
+                }
+            }
+
+            if !watermark.is_empty() {
+                self.current_cursor = watermark;
+            }
+            if is_backfill {
+                if self.current_cursor.is_empty() {
+                    self.current_cursor = format!("{}|0", (self.now_ms)());
+                }
+                let ev = Event::default()
+                    .id(self.current_cursor.clone())
+                    .event("eose")
+                    .data(json!({"subId": self.sub_id, "cursor": self.current_cursor}).to_string());
+                if !self.try_send_event(ev) {
+                    return false;
+                }
+            }
+            true
+        }
+
+        async fn execute_snapshot(&mut self, is_initial: bool) -> bool {
             if !is_initial {
                 if let Some(recheck) = self.recheck_auth.as_ref() {
                     match recheck().await {
@@ -761,35 +1544,50 @@ mod server_impl {
                 .id(format!("{}:{hash}", self.seq))
                 .event("data")
                 .data(payload);
-            self.tx.send(Ok(event)).is_ok()
+            self.try_send_event(event)
         }
     }
 
     fn send_error_event(
-        tx: &mpsc::UnboundedSender<Result<Event, Infallible>>,
+        tx: &mpsc::Sender<Result<Event, Infallible>>,
         err: &SubscriptionErrorEvent,
     ) {
         let data = serde_json::to_string(err).unwrap_or_else(|_| {
             r#"{"status":500,"code":"internal_error","message":"An unexpected error occurred"}"#
                 .to_owned()
         });
-        let _ = tx.send(Ok(Event::default().event("error").data(data)));
+        let _ = tx.try_send(Ok(Event::default().event("error").data(data)));
     }
 
-    fn send_reconnect_event(tx: &mpsc::UnboundedSender<Result<Event, Infallible>>) {
-        let _ = tx.send(Ok(Event::default().event("reconnect").data("{}")));
+    fn send_close_event(
+        tx: &mpsc::Sender<Result<Event, Infallible>>,
+        is_delta: bool,
+        sub_id: &str,
+        code: &str,
+    ) {
+        if is_delta {
+            let _ = tx.try_send(Ok(Event::default()
+                .event("closed")
+                .data(json!({"subId": sub_id, "code": code}).to_string())));
+        } else {
+            let _ = tx.try_send(Ok(Event::default().event("reconnect").data("{}")));
+        }
     }
 
     async fn run_stream_loop(
         params: ServeSubscriptionParams,
+        options: ServeSubscriptionOptions,
         _slot_guard: SlotGuard,
-        tx: mpsc::UnboundedSender<Result<Event, Infallible>>,
+        tx: mpsc::Sender<Result<Event, Infallible>>,
     ) {
         let parsed_resume = parse_last_event_id(params.last_event_id.as_deref());
         let (init_seq, init_hash) = match parsed_resume {
             Some((seq, hash)) => (seq, Some(hash)),
             None => (0, None),
         };
+        let is_delta = params.config.mode == SubscribableMode::Delta;
+        let sub_id = options.sub_id.unwrap_or_else(|| "sub-1".to_owned());
+        let now_ms = options.now_ms.unwrap_or_else(|| Arc::new(now_unix_millis));
         let shared_caller = Arc::new(std::sync::Mutex::new(params.caller));
         let path_params = Arc::new(params.path_params);
 
@@ -797,27 +1595,42 @@ mod server_impl {
         let wakeup = Arc::new(Notify::new());
         let hub_closed = Arc::new(AtomicBool::new(false));
 
+        // Step 2: Register in SubscriptionHub BEFORE executing backfill (#927).
         let _sub_guard: SubscriptionGuard = {
             let dirty = Arc::clone(&dirty);
             let wakeup = Arc::clone(&wakeup);
             let watches = params.config.watches;
             let path_params = Arc::clone(&path_params);
             let caller = Arc::clone(&shared_caller);
-            params.hub.subscribe(Arc::new(move |notice_opt| {
-                let matched = match notice_opt {
-                    None => true,
-                    Some(notice) => {
-                        let caller_snapshot = caller.lock().map(|g| g.clone()).unwrap_or_default();
-                        watches
-                            .iter()
-                            .any(|w| matches_watch(w, notice, &path_params, &caller_snapshot))
-                    }
-                };
-                if matched {
-                    dirty.store(true, Ordering::Release);
-                    wakeup.notify_one();
+            let mut table_names: Vec<&str> = Vec::new();
+            for w in watches {
+                if !table_names.contains(&w.sql_table) {
+                    table_names.push(w.sql_table);
                 }
-            }))
+                if !table_names.contains(&w.table) {
+                    table_names.push(w.table);
+                }
+            }
+            params.hub.register(
+                &table_names,
+                &options.scope_id,
+                Arc::new(move |notice_opt| {
+                    let matched = match notice_opt {
+                        None => true,
+                        Some(notice) => {
+                            let caller_snapshot =
+                                caller.lock().map(|g| g.clone()).unwrap_or_default();
+                            watches
+                                .iter()
+                                .any(|w| matches_watch(w, notice, &path_params, &caller_snapshot))
+                        }
+                    };
+                    if matched {
+                        dirty.store(true, Ordering::Release);
+                        wakeup.notify_one();
+                    }
+                }),
+            )
         };
 
         let _close_guard: CloseGuard = {
@@ -831,16 +1644,21 @@ mod server_impl {
 
         let mut rt = StreamRuntime {
             config: params.config,
+            sub_id: sub_id.clone(),
+            now_ms,
             recheck_auth: params.recheck_auth,
             run: params.run,
             caller: shared_caller,
             tx,
             seq: init_seq,
             last_hash: init_hash,
+            current_cursor: params.last_event_id.unwrap_or_default(),
+            visible_rows: HashMap::new(),
+            visible_order: VecDeque::new(),
         };
 
         if hub_closed.load(Ordering::Acquire) {
-            send_reconnect_event(&rt.tx);
+            send_close_event(&rt.tx, is_delta, &sub_id, "server_draining");
             return;
         }
 
@@ -848,35 +1666,49 @@ mod server_impl {
         let lifetime = Duration::from_secs(rt.config.effective_max_lifetime_seconds());
         let deadline = Instant::now() + lifetime;
 
+        // Step 3: Execute backfill AFTER registering listener (#927).
         if !rt.execute_tick(true).await {
             return;
         }
         let mut last_run = Instant::now();
 
+        // Step 4: Drain notices buffered during Step 3 immediately before live loop (#927).
+        if dirty.swap(false, Ordering::AcqRel) {
+            if !rt.execute_tick(false).await {
+                return;
+            }
+            last_run = Instant::now();
+        }
+
         loop {
             if hub_closed.load(Ordering::Acquire) {
-                send_reconnect_event(&rt.tx);
+                send_close_event(&rt.tx, is_delta, &sub_id, "server_draining");
                 return;
             }
             if Instant::now() >= deadline {
-                send_reconnect_event(&rt.tx);
+                send_close_event(&rt.tx, is_delta, &sub_id, "max_lifetime");
                 return;
             }
             if dirty.swap(false, Ordering::AcqRel) {
-                let next_allowed = last_run + min_interval;
-                let now = Instant::now();
-                if next_allowed > now {
-                    let wait_until = next_allowed.min(deadline);
-                    tokio::select! {
-                        () = rt.tx.closed() => return,
-                        () = tokio::time::sleep_until(wait_until) => {}
+                if !min_interval.is_zero() {
+                    let next_allowed = last_run + min_interval;
+                    let now = Instant::now();
+                    if next_allowed > now {
+                        let wait_until = next_allowed.min(deadline);
+                        tokio::select! {
+                            () = rt.tx.closed() => return,
+                            () = tokio::time::sleep_until(wait_until) => {}
+                        }
+                        if hub_closed.load(Ordering::Acquire) {
+                            send_close_event(&rt.tx, is_delta, &sub_id, "server_draining");
+                            return;
+                        }
+                        if Instant::now() >= deadline {
+                            send_close_event(&rt.tx, is_delta, &sub_id, "max_lifetime");
+                            return;
+                        }
+                        dirty.store(false, Ordering::Release);
                     }
-                    if hub_closed.load(Ordering::Acquire) || Instant::now() >= deadline {
-                        send_reconnect_event(&rt.tx);
-                        return;
-                    }
-                    // Consume any notices that coalesced during the cooldown.
-                    dirty.store(false, Ordering::Release);
                 }
                 if !rt.execute_tick(false).await {
                     return;
@@ -888,7 +1720,7 @@ mod server_impl {
             tokio::select! {
                 () = rt.tx.closed() => return,
                 () = tokio::time::sleep_until(deadline) => {
-                    send_reconnect_event(&rt.tx);
+                    send_close_event(&rt.tx, is_delta, &sub_id, "max_lifetime");
                     return;
                 }
                 () = wakeup.notified() => {}
@@ -898,7 +1730,11 @@ mod server_impl {
 }
 
 #[cfg(feature = "server")]
-pub use server_impl::{serve_subscription, RecheckAuthFn, RunReadFn, ServeSubscriptionParams};
+pub use server_impl::{
+    attach_memory_store_subscriptions, serve_subscription, serve_subscription_with_options,
+    MemoryStoreSubscriptionBridge, RecheckAuthFn, RunReadFn, ServeSubscriptionOptions,
+    ServeSubscriptionParams,
+};
 
 #[cfg(feature = "postgres")]
 mod postgres_impl {
@@ -1160,6 +1996,7 @@ mod tests {
             key: Some("id"),
             by: BY_FILTERS,
             override_permission: Some("orders.admin"),
+            audience_scoped: false,
         };
 
         let mut params = BTreeMap::new();
@@ -1190,7 +2027,7 @@ mod tests {
         let wildcard = SubscriptionNotice {
             table: "order".to_owned(),
             key: String::new(),
-            by: None,
+            ..Default::default()
         };
         assert!(matches_watch(&watch, &wildcard, &params, &other));
     }
@@ -1238,6 +2075,7 @@ mod tests {
             key: Some("id"),
             by: &[],
             override_permission: None,
+            audience_scoped: false,
         }];
 
         fn test_config(
@@ -1247,6 +2085,10 @@ mod tests {
         ) -> OperationSubscribable {
             OperationSubscribable {
                 watches: WATCHES,
+                mode: SubscribableMode::Snapshot,
+                cursor_field: None,
+                max_backfill_rows: DEFAULT_MAX_BACKFILL_ROWS,
+                retention_window_seconds: 0,
                 max_streams_per_caller: max_streams,
                 min_interval_ms,
                 max_lifetime_seconds,
@@ -1431,11 +2273,16 @@ mod tests {
             key: None,
             by: &[],
             override_permission: None,
+            audience_scoped: false,
         }];
         let db_reader = Arc::clone(&db);
         let resp = serve_subscription(ServeSubscriptionParams {
             config: OperationSubscribable {
                 watches: ITEM_WATCHES,
+                mode: SubscribableMode::Snapshot,
+                cursor_field: None,
+                max_backfill_rows: DEFAULT_MAX_BACKFILL_ROWS,
+                retention_window_seconds: 0,
                 max_streams_per_caller: 4,
                 min_interval_ms: 10,
                 max_lifetime_seconds: 30,

@@ -231,7 +231,7 @@ func buildStreamTypeSpec(
 			spec.EnumRustPath = ev.RustPath
 		case fieldScalar:
 			sv, ok := scalars[fv.Check]
-			if !ok {
+			if !ok || sv.CoreNormalize {
 				return nil
 			}
 			baseRust := scalarRustTypes[sv.Canonical]

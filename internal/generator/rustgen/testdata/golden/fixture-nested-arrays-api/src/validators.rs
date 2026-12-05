@@ -187,9 +187,14 @@ pub fn validate_grid_view_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_grid_view)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_grid_view(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `GridView`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_grid_view` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_grid_view` decodes.
 pub fn prepare_grid_view(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -248,9 +253,14 @@ pub fn validate_point_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_point)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_point(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Point`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_point` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_point` decodes.
 pub fn prepare_point(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -469,9 +479,14 @@ pub fn validate_save_grid_input_required(value: Option<&Value>) -> rt::ScalarRes
     rt::require_object(value, validate_save_grid_input)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_save_grid_input(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `SaveGridInput`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_save_grid_input` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_save_grid_input` decodes.
 pub fn prepare_save_grid_input(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);

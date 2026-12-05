@@ -797,6 +797,7 @@ func (r run) typeScriptAPI() (*tsrestgen.APIOutput, *envgen.ConfigOutput, error)
 		MCP:              r.Outputs.APIEnabled() && r.Outputs.API.MCP,
 		MCPInstructions:  r.Outputs.MCPInstructions(),
 		ConformanceTrace: r.Outputs.APIConformanceTrace(),
+		Subscriptions:    r.apiSubscriptionsConfig(),
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("generator: typescript api for %s: %w", r.Config.Name, err)
@@ -1132,6 +1133,21 @@ func (r run) resolveUpstreamAuth() (string, *ir.Schema, error) {
 	return name, upstream, nil
 }
 
+// apiSubscriptionsConfig translates outputs.api.subscriptions into
+// apigen.SubscriptionsConfig (#927), or nil when unset.
+func (r run) apiSubscriptionsConfig() *apigen.SubscriptionsConfig {
+	if r.Outputs == nil || r.Outputs.APISubscriptions() == nil {
+		return nil
+	}
+	return &apigen.SubscriptionsConfig{
+		SSE:                     r.Outputs.SubscriptionsSSEEnabled(),
+		MultiplexWebSocket:      r.Outputs.SubscriptionsMultiplexWebSocket(),
+		MaxSubsPerConnection:    r.Outputs.SubscriptionsMaxSubsPerConnection(),
+		DrainJitterMs:           r.Outputs.SubscriptionsDrainJitterMs(),
+		SingleflightAuthCacheMs: r.Outputs.SubscriptionsSingleflightAuthCacheMs(),
+	}
+}
+
 // buildAPIOutput assembles the apigen output consumed by both the API server
 // writer and the SDK generators. Returns (nil, nil) when the schema declares
 // no operations.
@@ -1183,6 +1199,7 @@ func (m *runMemo) buildAPIOutput() (*apigen.APIOutput, error) {
 		Naming:             r.Options.Naming,
 		Provider:           provider,
 		Clock:              r.Options.Clock,
+		Subscriptions:      r.apiSubscriptionsConfig(),
 		OpenAPIHooks:       r.Registry.OpenAPIHooks(),
 		ToolHooks:          r.Registry.ToolHooks(),
 		RateLimitKeys:      r.Registry.RateLimitKeys(),
@@ -1762,6 +1779,7 @@ func (r run) rustAPI() (*rustrestgen.APIOutput, *envgen.ConfigOutput, error) {
 		MCP:              r.Outputs.APIEnabled() && r.Outputs.API.MCP,
 		MCPInstructions:  r.Outputs.MCPInstructions(),
 		ConformanceTrace: r.Outputs.APIConformanceTrace(),
+		Subscriptions:    r.apiSubscriptionsConfig(),
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("generator: rust api for %s: %w", r.Config.Name, err)

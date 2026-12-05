@@ -68,12 +68,17 @@ type ValidatorsInfo struct {
 
 	// CallsCore is true when a scalar validator asks the scalar core for
 	// its verdict (coerce_lenient), ParsesCore when one runs a scalar's
-	// parse and ValidatesJSON when one hands the core a value's JSON text;
+	// parse, ValidatesJSON when one hands the core a value's JSON text, and
+	// NormalizesCore when prepare_<type> normalizes a string-backed scalar;
 	// validators.rs then defines the helper and the crate depends on the
 	// scalar crate.
-	CallsCore     bool
-	ParsesCore    bool
-	ValidatesJSON bool
+	CallsCore      bool
+	ParsesCore     bool
+	ValidatesJSON  bool
+	NormalizesCore bool
+	// AnyUnionNormalizes is true when at least one union in Unions calls a
+	// member's normalize_<type>, so MemberNormalize is emitted.
+	AnyUnionNormalizes bool
 }
 
 // HasScalars reports whether validators.rs declares its scalars module.
@@ -114,10 +119,13 @@ type ScalarValidator struct {
 	// CoreValidate asks the scalar core once the rules pass; CoreParse runs
 	// the scalar's parse on a JSON-shaped value. CoreValidateJSON hands an
 	// any-JSON scalar's value to the core's validate as JSON text, as
-	// superscalar's TypeScript binding validates Generic.JSON.
+	// superscalar's TypeScript binding validates Generic.JSON. CoreNormalize
+	// rewrites string-backed scalars with HasCustomNormalize before validation
+	// in prepare_<type>.
 	CoreValidate     bool
 	CoreParse        bool
 	CoreValidateJSON bool
+	CoreNormalize    bool
 }
 
 // HasRules reports whether the scalar's body checks its value against a
@@ -155,16 +163,20 @@ type EnumValidator struct {
 // TypeValidator is validate_<type>, validate_<type>_required,
 // prepare_<type> and parse_<type>.
 type TypeValidator struct {
-	Name      string
-	Fn        string
-	PrepareFn string
-	ParseFn   string
-	FieldsID  string
-	RustPath  string
-	Strict    bool
-	Fields    []FieldValidator
-	Defaults  []FieldDefault
-	Patterns  []PatternStatic
+	Name        string
+	Fn          string
+	NormalizeFn string
+	PrepareFn   string
+	ParseFn     string
+	FieldsID    string
+	RustPath    string
+	Strict      bool
+	Fields      []FieldValidator
+	Defaults    []FieldDefault
+	Patterns    []PatternStatic
+	// NeedsNormalize is true when normalize_<type> rewrites at least one
+	// field or nested object/union.
+	NeedsNormalize bool
 	// AllowsUnknownFields is @allowUnknownFields (D87): prepare_<type>
 	// drops the keys the type does not declare, whatever its caller's
 	// policy.
@@ -197,12 +209,14 @@ func (t TypeValidator) CollectsErrors() bool {
 // TypeScript validate<Union> validates it. A union gets one when every
 // member has a validator of this crate or of its dependency's.
 type UnionValidator struct {
-	Name      string
-	Fn        string
-	PickFn    string
-	PrepareFn string
-	ParseFn   string
-	RustPath  string
+	Name           string
+	Fn             string
+	PickFn         string
+	NormalizeFn    string
+	PrepareFn      string
+	ParseFn        string
+	RustPath       string
+	NeedsNormalize bool
 	// Discriminator is the field whose value names the member, when the
 	// union dispatches by it; "" for a union serde decodes by shape.
 	Discriminator string
@@ -215,12 +229,13 @@ type UnionValidator struct {
 }
 
 // UnionMemberValidator is one member of a UnionValidator: its variant, the
-// discriminator value that names it, its prepare_<type> (which fills its
-// defaults and validates it), and its parse_<type>_bytes (for zero-DOM
-// discriminated union decoding).
+// discriminator value that names it, its normalize_<type>, its prepare_<type>
+// (which fills its defaults and validates it), and its parse_<type>_bytes (for
+// zero-DOM discriminated union decoding).
 type UnionMemberValidator struct {
 	Variant      string
 	TagValue     string
+	NormalizeFn  string
 	PrepareFn    string
 	ParseBytesFn string
 }
@@ -252,6 +267,17 @@ type FieldValidator struct {
 
 	// By is a variant field's sibling, by its wire name (D149).
 	By string
+
+	// NormalizeScalar is the canonical scalar name to normalize in place when
+	// the field holds a string-backed scalar with HasCustomNormalize.
+	NormalizeScalar string
+	// NormalizeNested is the Rust path to normalize_<type> / normalize_<union>
+	// / normalize_<union>_by when a nested object/union/variant field needs
+	// recursive scalar normalization.
+	NormalizeNested string
+	// FieldType is the schema type name referenced by this field, used to
+	// compute recursive normalization closure in buildValidators.
+	FieldType string
 
 	// RulesID names the field's own rules (fieldRules); empty for none.
 	RulesID string
@@ -375,6 +401,12 @@ func buildValidators(in validatorInputs) *ValidatorsInfo {
 		for name, fn := range scalarFns {
 			fns[name] = fn
 		}
+		normScalars := map[string]bool{}
+		for _, sv := range info.Scalars {
+			if sv.CoreNormalize {
+				normScalars[sv.Canonical] = true
+			}
+		}
 		denyUnknown := map[string]bool{}
 		for name, td := range in.schema.Types {
 			if td != nil && td.DenyUnknownFields {
@@ -391,7 +423,13 @@ func buildValidators(in validatorInputs) *ValidatorsInfo {
 				}
 			}
 		}
-		info.ReadSource = renderRustReads(in.readModel, fns, denyUnknown)
+		info.ReadSource = renderRustReads(in.readModel, fns, normScalars, denyUnknown)
+		for _, name := range in.readModel.ScalarNames() {
+			if normScalars[name] {
+				info.NormalizesCore = true
+				break
+			}
+		}
 	}
 
 	rustTypesByName := make(map[string]*TypeInfo, len(in.rustTypes))
@@ -403,6 +441,7 @@ func buildValidators(in validatorInputs) *ValidatorsInfo {
 		tv := TypeValidator{
 			Name:                t.Name,
 			Fn:                  validatorFnName(t.Name),
+			NormalizeFn:         "normalize_" + codegen.ToSnakeCase(t.Name),
 			PrepareFn:           "prepare_" + codegen.ToSnakeCase(t.Name),
 			ParseFn:             "parse_" + codegen.ToSnakeCase(t.Name),
 			FieldsID:            constName(t.Name) + "_FIELDS",
@@ -414,6 +453,7 @@ func buildValidators(in validatorInputs) *ValidatorsInfo {
 		for _, f := range t.Fields {
 			fv := FieldValidator{
 				Name:             f.Name,
+				FieldType:        f.Type,
 				Required:         f.Required,
 				InternalMetadata: f.InternalMetadata,
 				IsArray:          f.IsArray,
@@ -425,6 +465,9 @@ func buildValidators(in validatorInputs) *ValidatorsInfo {
 			case f.IsScalar && scalarFns[f.Type] != "":
 				fv.Kind = fieldScalar
 				fv.Check = scalarFns[f.Type]
+				if sv, ok := scalarsByCheck[fv.Check]; ok && sv.CoreNormalize {
+					fv.NormalizeScalar = sv.Canonical
+				}
 			case in.enumLookup != nil && in.enumLookup(f.Type):
 				fv.Kind = fieldEnum
 				if enumFns[f.Type] == "" && importedEnums[f.Type] {
@@ -491,8 +534,112 @@ func buildValidators(in validatorInputs) *ValidatorsInfo {
 		}
 		info.Types = append(info.Types, tv)
 	}
+	annotateNormalizations(info, in.importedObjects, in.importedUnions)
 	annotateStreamTypeSpecs(info.Types, rustTypesByName, scalarsByCheck, scalarRustTypes, enumsByCheck)
 	return info
+}
+
+// annotateNormalizations computes the fixed-point closure of types and unions
+// that need scalar normalization, wires NormalizeNested on nested fields, and
+// sets NormalizesCore / AnyUnionNormalizes on info.
+func annotateNormalizations(info *ValidatorsInfo, importedObjects, importedUnions map[string]string) {
+	normalizes := make(map[string]bool)
+	for name := range importedObjects {
+		normalizes[name] = true
+	}
+	for name := range importedUnions {
+		normalizes[name] = true
+	}
+	for i := range info.Types {
+		for _, f := range info.Types[i].Fields {
+			if f.NormalizeScalar != "" {
+				normalizes[info.Types[i].Name] = true
+				info.NormalizesCore = true
+				break
+			}
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for i := range info.Types {
+			t := &info.Types[i]
+			if normalizes[t.Name] {
+				continue
+			}
+			for _, f := range t.Fields {
+				switch f.Kind {
+				case fieldObject, fieldSelf, fieldUnion, fieldVariant:
+					if normalizes[f.FieldType] {
+						normalizes[t.Name] = true
+						changed = true
+					}
+				}
+				if normalizes[t.Name] {
+					break
+				}
+			}
+		}
+		for i := range info.Unions {
+			u := &info.Unions[i]
+			if normalizes[u.Name] {
+				continue
+			}
+			for _, m := range u.Members {
+				if normalizes[m.Variant] {
+					normalizes[u.Name] = true
+					changed = true
+					break
+				}
+			}
+		}
+	}
+
+	normalizePath := make(map[string]string, len(info.Types)+len(info.Unions)+len(importedObjects)+len(importedUnions))
+	for _, t := range info.Types {
+		normalizePath[t.Name] = t.NormalizeFn
+	}
+	for _, u := range info.Unions {
+		normalizePath[u.Name] = u.NormalizeFn
+	}
+	for name, module := range importedObjects {
+		normalizePath[name] = module + "::normalize_" + codegen.ToSnakeCase(name)
+	}
+	for name, module := range importedUnions {
+		normalizePath[name] = module + "::normalize_" + codegen.ToSnakeCase(name)
+	}
+
+	for i := range info.Types {
+		t := &info.Types[i]
+		for j := range t.Fields {
+			f := &t.Fields[j]
+			if f.NormalizeScalar != "" {
+				t.NeedsNormalize = true
+				continue
+			}
+			if !normalizes[f.FieldType] {
+				continue
+			}
+			switch f.Kind {
+			case fieldObject, fieldSelf, fieldUnion:
+				if fn := normalizePath[f.FieldType]; fn != "" {
+					f.NormalizeNested = fn
+					t.NeedsNormalize = true
+				}
+			case fieldVariant:
+				if fn := normalizePath[f.FieldType]; fn != "" {
+					f.NormalizeNested = fn + "_by"
+					t.NeedsNormalize = true
+				}
+			}
+		}
+	}
+	for i := range info.Unions {
+		u := &info.Unions[i]
+		if normalizes[u.Name] {
+			u.NeedsNormalize = true
+			info.AnyUnionNormalizes = true
+		}
+	}
 }
 
 // variantBy is the wire name of the sibling that names the member of the
@@ -523,6 +670,7 @@ func buildUnionValidator(u UnionInfo, generated map[string]bool, importedObjects
 		Name:          u.Name,
 		Fn:            validatorFnName(u.Name),
 		PickFn:        "pick_" + codegen.ToSnakeCase(u.Name),
+		NormalizeFn:   "normalize_" + codegen.ToSnakeCase(u.Name),
 		PrepareFn:     "prepare_" + codegen.ToSnakeCase(u.Name),
 		ParseFn:       "parse_" + codegen.ToSnakeCase(u.Name),
 		RustPath:      "crate::unions::" + u.Name,
@@ -532,11 +680,13 @@ func buildUnionValidator(u UnionInfo, generated map[string]bool, importedObjects
 	}
 	for _, m := range u.Members {
 		snake := codegen.ToSnakeCase(m.Name)
+		normalize := "normalize_" + snake
 		prepare := "prepare_" + snake
 		parseBytes := "parse_" + snake + "_bytes"
 		switch {
 		case generated[m.Name]:
 		case importedObjects[m.Name] != "":
+			normalize = importedObjects[m.Name] + "::" + normalize
 			prepare = importedObjects[m.Name] + "::" + prepare
 			parseBytes = importedObjects[m.Name] + "::" + parseBytes
 		default:
@@ -545,6 +695,7 @@ func buildUnionValidator(u UnionInfo, generated map[string]bool, importedObjects
 		uv.Members = append(uv.Members, UnionMemberValidator{
 			Variant:      m.Name,
 			TagValue:     m.TagValue,
+			NormalizeFn:  normalize,
 			PrepareFn:    prepare,
 			ParseBytesFn: parseBytes,
 		})
@@ -609,6 +760,7 @@ func buildScalarValidator(s codegen.ScalarInfo, def *ir.ScalarDef) ScalarValidat
 	sv.CoreValidateJSON = s.HasCustomValidate && s.Traits.IsAnyJSON
 	sv.CoreValidate = s.HasCustomValidate && sv.Structured == "" && !sv.CoreValidateJSON
 	sv.CoreParse = hasJSONParse && !s.HasCustomValidate && sv.Structured == ""
+	sv.CoreNormalize = s.HasCustomNormalize && sv.Kind == scalarString && !s.Traits.IsDurationLike && !s.Traits.IsDateTimeLike
 	return sv
 }
 

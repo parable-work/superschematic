@@ -2814,16 +2814,199 @@ func (r *{{ .Name }}) findRows(ctx context.Context, method, query string, args [
 }
 {{- if .HasArrayRelationships }}
 
-// hydrateHasMany loads the @hasMany relations fields selects into results:
-// for each, one read of the target's rows whose relation back to this
-// table, the one sqlutil.ToMany names (D90), points at any of results,
-// grouped by that relation's key. A result whose key no row points at gets
-// an empty list, as the TypeScript repositories' include gives it. GetOne,
-// FindOne and findRows load the relations through it.
+// hydrateHasMany loads the @hasMany and @manyToMany relations fields selects
+// into results: for @hasMany, one read of the target's rows whose relation back
+// to this table, the one sqlutil.ToMany names (D90), points at any of results,
+// grouped by that relation's key; for @manyToMany (D107), one read of the join
+// table's pairs (bounded by sqlutil.ManyLimit, filtering out soft-deleted
+// targets) followed by one read of the target rows, grouped by owner key. A
+// result with no related rows gets an empty list, as the TypeScript
+// repositories' include gives it. GetOne, FindOne and findRows load the
+// relations through it.
 func (r *{{ .Name }}) hydrateHasMany(ctx context.Context, results []*types.{{ .TypeName }}, fields {{ .TypeName }}Fields) error {
 	{{- range $i, $rel := .Relationships }}
 	{{- if $rel.IsArray }}
 	if fields.{{ toGoName $rel.FieldName }}Nested != nil {
+		{{- if $rel.Join }}
+		{{- with $rel.Join }}
+		childFields := *fields.{{ toGoName $rel.FieldName }}Nested
+		if childFields.IsZero() {
+			childFields = {{ $rel.TargetType }}Fields{ {{- .TargetKeyGoField }}: true}
+		}
+		// The target key indexes the fetched rows for pair mapping.
+		childFields.{{ .TargetKeyGoField }} = true
+
+		parentIDSet := make(map[{{ .OwnerKeyGoType }}]bool, len(results))
+		parentIDs := make([]{{ .OwnerKeyGoType }}, 0, len(results))
+		for _, result := range results {
+			if result == nil {
+				continue
+			}
+			{{- if .OwnerKeyIsUUID }}
+			if resultID, ok := {{ lowerFirst $.TypeName }}UUIDValue(result.{{ .OwnerKeyGoField }}); ok && !parentIDSet[resultID] {
+				parentIDSet[resultID] = true
+				parentIDs = append(parentIDs, resultID)
+			}
+			{{- else if .OwnerKeyIsPointer }}
+			if result.{{ .OwnerKeyGoField }} != nil && !parentIDSet[*result.{{ .OwnerKeyGoField }}] {
+				parentIDSet[*result.{{ .OwnerKeyGoField }}] = true
+				parentIDs = append(parentIDs, *result.{{ .OwnerKeyGoField }})
+			}
+			{{- else }}
+			if !parentIDSet[result.{{ .OwnerKeyGoField }}] {
+				parentIDSet[result.{{ .OwnerKeyGoField }}] = true
+				parentIDs = append(parentIDs, result.{{ .OwnerKeyGoField }})
+			}
+			{{- end }}
+		}
+		childrenByParentID := make(map[{{ .OwnerKeyGoType }}][]types.{{ $rel.TargetType }}, len(parentIDs))
+		if len(parentIDs) > 0 {
+			var repo *{{ $rel.TargetType }}Repository
+			if r.tx != nil {
+				txDB := r.txDB
+				if txDB == nil {
+					txDB = r.db
+				}
+				repo = &{{ $rel.TargetType }}Repository{tx: r.tx, txDB: txDB}
+			} else if r.db != nil {
+				repo = r.db.{{ $rel.TargetType }}
+			} else if r.txDB != nil {
+				repo = r.txDB.{{ $rel.TargetType }}
+			} else {
+				return fmt.Errorf("no database connection available for {{ $rel.FieldName }} hydration")
+			}
+
+			if hydrationCtx, allowed := enterRelationHydration(ctx, "{{ $.TypeName }}", "{{ $rel.FieldName }}", "{{ $rel.TargetType }}", false); allowed {
+				placeholders := make([]string, len(parentIDs))
+				joinArgs := make([]any, 0, len(parentIDs)+1)
+				for idx, pid := range parentIDs {
+					joinArgs = append(joinArgs, pid{{ if .OwnerKeyIsUUID }}.ToUUID(){{ end }})
+					placeholders[idx] = fmt.Sprintf("$%d", len(joinArgs))
+				}
+				extra := ""
+				{{- if .TenantScoped }}
+				{{- if .OwnerTenantScoped }}
+				if _, tenantID, hasTenant, tenantErr := r.requireTenant(hydrationCtx, false); tenantErr != nil {
+					return fmt.Errorf("failed to fetch {{ $rel.FieldName }}: %w", tenantErr)
+				} else if hasTenant {
+					joinArgs = append(joinArgs, tenantID)
+					extra = fmt.Sprintf(" AND {{ .TenantColumn }} = $%d", len(joinArgs))
+				}
+				{{- else if .TargetTenantScoped }}
+				if _, tenantID, hasTenant, tenantErr := repo.requireTenant(hydrationCtx, false); tenantErr != nil {
+					return fmt.Errorf("failed to fetch {{ $rel.FieldName }}: %w", tenantErr)
+				} else if hasTenant {
+					joinArgs = append(joinArgs, tenantID)
+					extra = fmt.Sprintf(" AND {{ .TenantColumn }} = $%d", len(joinArgs))
+				}
+				{{- end }}
+				{{- end }}
+				pairsQuery := fmt.Sprintf({{ goRawString .PairsSQL }}, strings.Join(placeholders, ", "), extra)
+				var pairRows pgx.Rows
+				var err error
+				if r.tx != nil {
+					pairRows, err = r.tx.Query(hydrationCtx, pairsQuery, joinArgs...)
+				} else if r.db != nil {
+					pairRows, err = r.db.pool.Query(hydrationCtx, pairsQuery, joinArgs...)
+				} else if r.txDB != nil {
+					pairRows, err = r.txDB.pool.Query(hydrationCtx, pairsQuery, joinArgs...)
+				}
+				if err != nil {
+					return fmt.Errorf("failed to fetch {{ $rel.FieldName }} join rows: %w", err)
+				}
+				type joinPair struct {
+					ownerID  {{ .OwnerKeyGoType }}
+					targetID {{ .TargetKeyGoType }}
+				}
+				var pairs []joinPair
+				targetIDSet := make(map[{{ .TargetKeyGoType }}]bool)
+				var targetIDs []{{ .TargetKeyGoType }}
+				for pairRows.Next() {
+					var p joinPair
+					if err := pairRows.Scan(&p.ownerID, &p.targetID); err != nil {
+						pairRows.Close()
+						return fmt.Errorf("failed to scan {{ $rel.FieldName }} join row: %w", err)
+					}
+					pairs = append(pairs, p)
+					if !targetIDSet[p.targetID] {
+						targetIDSet[p.targetID] = true
+						targetIDs = append(targetIDs, p.targetID)
+					}
+				}
+				pairErr := pairRows.Err()
+				pairRows.Close()
+				if pairErr != nil {
+					return fmt.Errorf("failed to iterate {{ $rel.FieldName }} join rows: %w", pairErr)
+				}
+				if len(targetIDs) > 0 {
+					{{- if and (eq .TargetKeyFilterType "StringFilter") (ne .TargetKeyGoType "string") }}
+					filterIDs := make([]string, len(targetIDs))
+					for idx, tid := range targetIDs {
+						filterIDs[idx] = string(tid)
+					}
+					{{- end }}
+					children, err := repo.findRelated(hydrationCtx, &{{ $rel.TargetType }}Filter{ {{- .TargetKeyFilterField }}: &{{ .TargetKeyFilterType }}{In: {{ if and (eq .TargetKeyFilterType "StringFilter") (ne .TargetKeyGoType "string") }}filterIDs{{ else }}targetIDs{{ end }}}}, &{{ $rel.TargetType }}FindOptions{
+						Fields: childFields,
+						Limit:  len(targetIDs),
+					})
+					if err != nil {
+						return fmt.Errorf("failed to fetch {{ $rel.FieldName }}: %w", err)
+					}
+					childByID := make(map[{{ .TargetKeyGoType }}]*types.{{ $rel.TargetType }}, len(children))
+					for _, child := range children {
+						if child == nil {
+							continue
+						}
+						{{- if .TargetKeyIsUUID }}
+						if childID, ok := {{ lowerFirst $rel.TargetType }}UUIDValue(child.{{ .TargetKeyGoField }}); ok {
+							childByID[childID] = child
+						}
+						{{- else if .TargetKeyIsPointer }}
+						if child.{{ .TargetKeyGoField }} != nil {
+							childByID[*child.{{ .TargetKeyGoField }}] = child
+						}
+						{{- else }}
+						childByID[child.{{ .TargetKeyGoField }}] = child
+						{{- end }}
+					}
+					for _, p := range pairs {
+						if child, ok := childByID[p.targetID]; ok {
+							childrenByParentID[p.ownerID] = append(childrenByParentID[p.ownerID], *child)
+						}
+					}
+				}
+			}
+		}
+		for _, result := range results {
+			if result == nil {
+				continue
+			}
+			{{- if .OwnerKeyIsUUID }}
+			if resultID, ok := {{ lowerFirst $.TypeName }}UUIDValue(result.{{ .OwnerKeyGoField }}); ok {
+				related := childrenByParentID[resultID]
+				if related == nil {
+					related = []types.{{ $rel.TargetType }}{}
+				}
+				result.{{ toGoName $rel.FieldName }} = related
+			}
+			{{- else if .OwnerKeyIsPointer }}
+			if result.{{ .OwnerKeyGoField }} != nil {
+				related := childrenByParentID[*result.{{ .OwnerKeyGoField }}]
+				if related == nil {
+					related = []types.{{ $rel.TargetType }}{}
+				}
+				result.{{ toGoName $rel.FieldName }} = related
+			}
+			{{- else }}
+			related := childrenByParentID[result.{{ .OwnerKeyGoField }}]
+			if related == nil {
+				related = []types.{{ $rel.TargetType }}{}
+			}
+			result.{{ toGoName $rel.FieldName }} = related
+			{{- end }}
+		}
+		{{- end }}
+		{{- else if $rel.Back }}
 		{{- with $rel.Back }}
 		childFields := *fields.{{ toGoName $rel.FieldName }}Nested
 		if childFields.IsZero() {
@@ -2894,6 +3077,7 @@ func (r *{{ .Name }}) hydrateHasMany(ctx context.Context, results []*types.{{ .T
 				result.{{ toGoName $rel.FieldName }} = related
 			}
 		}
+		{{- end }}
 		{{- else }}
 		return fmt.Errorf("failed to locate hasMany FK filter for {{ $.TypeName }}.{{ $rel.FieldName }}: {{ $rel.TargetType }} has no relation to {{ $.TypeName }}")
 		{{- end }}

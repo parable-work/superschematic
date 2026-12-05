@@ -175,6 +175,15 @@ export function applyTransferCandidatesRowDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a TransferCandidatesRow with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeTransferCandidatesRowScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a TransferCandidatesRow from JSON wire format into runtime types
  */
 

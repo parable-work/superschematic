@@ -12,7 +12,7 @@ import type { User, JSDate } from '../../types';
 
 import { validateIdentityUUIDRequired, validateIdentityUUID } from '../scalars/identity_uuid';
 
-import { validateContactEmailRequired, validateContactEmail } from '../scalars/contact_email';
+import { validateContactEmailRequired, validateContactEmail, normalizeContactEmail } from '../scalars/contact_email';
 
 import { validateIdentityNameRequired, validateIdentityName } from '../scalars/identity_name';
 
@@ -112,6 +112,10 @@ function parseUserInput(
   // Apply @default values from the schema for keys absent from the payload,
   // in the document and in every object nested in it.
 
+  if (typeof candidate["email"] === 'string' && candidate["email"] !== '') {
+    candidate["email"] = normalizeContactEmail(candidate["email"] as string) ?? candidate["email"];
+  }
+
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
       (fieldName) => !UserKnownFields.has(fieldName)
@@ -169,6 +173,24 @@ export function applyUserDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a User with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeUserScalars(input: unknown): unknown {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const candidate: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+
+  if (typeof candidate["email"] === 'string' && candidate["email"] !== '') {
+    candidate["email"] = normalizeContactEmail(candidate["email"] as string) ?? candidate["email"];
+  }
+
+  return candidate;
+}
+
+/**
  * Parses a User from JSON wire format into runtime types
  */
 
@@ -179,6 +201,10 @@ export function parseUserFromJSON(input: unknown): User {
   const obj = input as Record<string, unknown>;
   return {
     ...(obj as unknown as User),
+
+    email: (typeof obj.email === 'string' && obj.email !== ''
+      ? (normalizeContactEmail(obj.email) ?? obj.email)
+      : obj.email) as unknown as User['email'],
 
     createdAt: obj.createdAt != null
       ? (parseTemporalDateTimeFromLib(obj.createdAt as string) as JSDate)

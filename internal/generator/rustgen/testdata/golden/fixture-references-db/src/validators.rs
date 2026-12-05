@@ -313,6 +313,24 @@ pub mod scalars {
             None => Err(vec![ValidationError::new("enum", format!("unknown scalar: {canonical}"))]),
         }
     }
+
+    /// Normalizes a string `Value` in place via the scalar core, leaving it
+    /// unchanged when normalization fails so validation reports the error.
+    pub(super) fn core_normalize(canonical: &str, value: &mut Value) {
+        let Some(text) = value.as_str() else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        let registry = superscalar::Registry::builtin();
+        if let Some(Ok(normalized)) = registry
+            .scalar(canonical)
+            .map(|scalar| scalar.normalize(registry, text))
+        {
+            *value = Value::String(normalized);
+        }
+    }
 }
 
 /// The fields `AttachmentReleased` declares, by their wire names.
@@ -354,9 +372,14 @@ pub fn validate_attachment_released_required(value: Option<&Value>) -> rt::Scala
     rt::require_object(value, validate_attachment_released)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_attachment_released(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `AttachmentReleased`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_attachment_released` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_attachment_released` decodes.
 pub fn prepare_attachment_released(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -567,9 +590,14 @@ pub fn validate_note_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_note)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_note(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Note`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_note` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_note` decodes.
 pub fn prepare_note(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -953,9 +981,19 @@ pub fn validate_note_attachments_required(value: Option<&Value>) -> rt::ScalarRe
     rt::require_object(value, validate_note_attachments)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_note_attachments(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(entry) = object.get_mut("mediaType") {
+        scalars::core_normalize("File.MediaType", entry);
+    }
+}
+
 /// Prepares a JSON value as `NoteAttachments`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_note_attachments` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_note_attachments` decodes.
 pub fn prepare_note_attachments(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -965,7 +1003,8 @@ pub fn prepare_note_attachments(value: Value, unknown_fields: rt::UnknownFields)
     rt::fill_default(&mut object, "preview", "\"none\"", true);
     rt::fill_default(&mut object, "sanitized", "false", true);
     rt::check_unknown_fields(&object, NOTE_ATTACHMENTS_FIELDS, unknown_fields)?;
-    let value = Value::Object(object);
+    let mut value = Value::Object(object);
+    normalize_note_attachments(&mut value);
     let errors = validate_note_attachments(&value);
     if !errors.is_empty() {
         return Err(rt::ParseError::Invalid(errors));
@@ -1050,9 +1089,14 @@ pub fn validate_note_references_required(value: Option<&Value>) -> rt::ScalarRes
     rt::require_object(value, validate_note_references)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_note_references(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `NoteReferences`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_note_references` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_note_references` decodes.
 pub fn prepare_note_references(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1277,9 +1321,14 @@ pub fn validate_reference_cleared_required(value: Option<&Value>) -> rt::ScalarR
     rt::require_object(value, validate_reference_cleared)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_reference_cleared(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `ReferenceCleared`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_reference_cleared` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_reference_cleared` decodes.
 pub fn prepare_reference_cleared(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1457,9 +1506,14 @@ pub fn validate_ticket_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_ticket)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_ticket(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Ticket`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_ticket` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_ticket` decodes.
 pub fn prepare_ticket(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1598,9 +1652,19 @@ pub fn validate_ticket_attachments_required(value: Option<&Value>) -> rt::Scalar
     rt::require_object(value, validate_ticket_attachments)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_ticket_attachments(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(entry) = object.get_mut("mediaType") {
+        scalars::core_normalize("File.MediaType", entry);
+    }
+}
+
 /// Prepares a JSON value as `TicketAttachments`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_ticket_attachments` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_ticket_attachments` decodes.
 pub fn prepare_ticket_attachments(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1609,7 +1673,8 @@ pub fn prepare_ticket_attachments(value: Value, unknown_fields: rt::UnknownField
     rt::fill_default(&mut object, "extraction", "\"none\"", true);
     rt::fill_default(&mut object, "preview", "\"none\"", true);
     rt::check_unknown_fields(&object, TICKET_ATTACHMENTS_FIELDS, unknown_fields)?;
-    let value = Value::Object(object);
+    let mut value = Value::Object(object);
+    normalize_ticket_attachments(&mut value);
     let errors = validate_ticket_attachments(&value);
     if !errors.is_empty() {
         return Err(rt::ParseError::Invalid(errors));
@@ -1677,9 +1742,14 @@ pub fn validate_ticket_comments_conversations_required(value: Option<&Value>) ->
     rt::require_object(value, validate_ticket_comments_conversations)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_ticket_comments_conversations(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TicketCommentsConversations`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_ticket_comments_conversations` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_ticket_comments_conversations` decodes.
 pub fn prepare_ticket_comments_conversations(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1798,9 +1868,14 @@ pub fn validate_ticket_comments_deliveries_required(value: Option<&Value>) -> rt
     rt::require_object(value, validate_ticket_comments_deliveries)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_ticket_comments_deliveries(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TicketCommentsDeliveries`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_ticket_comments_deliveries` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_ticket_comments_deliveries` decodes.
 pub fn prepare_ticket_comments_deliveries(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1877,9 +1952,14 @@ pub fn validate_ticket_comments_drafts_required(value: Option<&Value>) -> rt::Sc
     rt::require_object(value, validate_ticket_comments_drafts)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_ticket_comments_drafts(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TicketCommentsDrafts`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_ticket_comments_drafts` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_ticket_comments_drafts` decodes.
 pub fn prepare_ticket_comments_drafts(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1984,9 +2064,14 @@ pub fn validate_ticket_comments_edits_required(value: Option<&Value>) -> rt::Sca
     rt::require_object(value, validate_ticket_comments_edits)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_ticket_comments_edits(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TicketCommentsEdits`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_ticket_comments_edits` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_ticket_comments_edits` decodes.
 pub fn prepare_ticket_comments_edits(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -2073,9 +2158,14 @@ pub fn validate_ticket_comments_follows_required(value: Option<&Value>) -> rt::S
     rt::require_object(value, validate_ticket_comments_follows)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_ticket_comments_follows(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TicketCommentsFollows`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_ticket_comments_follows` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_ticket_comments_follows` decodes.
 pub fn prepare_ticket_comments_follows(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -2246,9 +2336,14 @@ pub fn validate_ticket_comments_messages_required(value: Option<&Value>) -> rt::
     rt::require_object(value, validate_ticket_comments_messages)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_ticket_comments_messages(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TicketCommentsMessages`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_ticket_comments_messages` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_ticket_comments_messages` decodes.
 pub fn prepare_ticket_comments_messages(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -2333,9 +2428,14 @@ pub fn validate_ticket_comments_reactions_required(value: Option<&Value>) -> rt:
     rt::require_object(value, validate_ticket_comments_reactions)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_ticket_comments_reactions(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TicketCommentsReactions`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_ticket_comments_reactions` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_ticket_comments_reactions` decodes.
 pub fn prepare_ticket_comments_reactions(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -2408,9 +2508,14 @@ pub fn validate_ticket_comments_reads_required(value: Option<&Value>) -> rt::Sca
     rt::require_object(value, validate_ticket_comments_reads)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_ticket_comments_reads(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TicketCommentsReads`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_ticket_comments_reads` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_ticket_comments_reads` decodes.
 pub fn prepare_ticket_comments_reads(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -2501,9 +2606,14 @@ pub fn validate_ticket_references_required(value: Option<&Value>) -> rt::ScalarR
     rt::require_object(value, validate_ticket_references)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_ticket_references(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TicketReferences`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_ticket_references` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_ticket_references` decodes.
 pub fn prepare_ticket_references(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);

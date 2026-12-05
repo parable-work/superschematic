@@ -7,9 +7,20 @@ package {{ toPackageName .SchemaName }}
 
 import (
 	"context"
+{{- if .HasMultiplexWebSocket }}
+	"encoding/json"
+	"fmt"
+{{- end }}
 	gohttp "net/http"
 	"net/http/httptest"
+{{- if .HasMultiplexWebSocket }}
+	"net/url"
+	"strings"
+{{- end }}
 	"time"
+{{- if .HasMultiplexWebSocket }}
+	"github.com/go-chi/chi/v5"
+{{- end }}
 {{- if .HasSubscribablePermissionEndpoints }}
 {{- authSnippet "routesImports" . }}
 {{- end }}
@@ -129,4 +140,91 @@ func subscribable{{ .HandlerName }}Route(cfg Config) *subscribableRoute {
 		recheck: recheck,
 	}
 }
+{{- end }}
+{{- if .HasMultiplexWebSocket }}
+
+// MultiplexWebSocketPath is the configured single-socket multiplexed WebSocket
+// subscription endpoint path (outputs.api.subscriptions.multiplexWebSocket, #927).
+const MultiplexWebSocketPath = {{ printf "%q" .MultiplexWebSocketPath }}
+
+func registerMultiplexSubscriptions(r chi.Router, cfg Config) {
+	ops := map[string]runtimesubscribe.MultiplexOperation{}
+	addOp := func(shortName, fullName string, op runtimesubscribe.MultiplexOperation) {
+		ops[shortName] = op
+		ops[fullName] = op
+	}
+{{- range .SubscribableRoutes }}
+	{
+		route := subscribable{{ .HandlerName }}Route(cfg)
+		op := runtimesubscribe.MultiplexOperation{
+			Config: subscribable{{ .HandlerName }}Config,
+			RecheckAuth: func(req *gohttp.Request) (*gohttp.Request, *runtimesubscribe.ErrorEvent) {
+				return runtimesubscribe.RecheckMiddlewares(req, route.recheck...)
+			},
+			Run: func(ctx context.Context, baseReq *gohttp.Request, params map[string]any) (any, error) {
+				return runMultiplexRoute(ctx, r, baseReq, {{ printf "%q" .RoutePath }}, params)
+			},
+		}
+		addOp({{ printf "%q" .Name }}, {{ printf "%q" (printf "%s.%s" .Namespace .Name) }}, op)
+	}
+{{- end }}
+	r.Get(MultiplexWebSocketPath, runtimesubscribe.MultiplexHandler(runtimesubscribe.MultiplexConfig{
+		Hub:                  cfg.Subscriptions,
+		Operations:           ops,
+		MaxSubsPerConnection: {{ .MultiplexMaxSubsPerConnection }},
+	}).ServeHTTP)
+}
+
+func runMultiplexRoute(ctx context.Context, router gohttp.Handler, baseReq *gohttp.Request, routePath string, params map[string]any) (any, error) {
+	resolved := routePath
+	q := url.Values{}
+	for k, v := range params {
+		if v == nil {
+			continue
+		}
+		placeholder := "{" + k + "}"
+		if strings.Contains(resolved, placeholder) {
+			resolved = strings.ReplaceAll(resolved, placeholder, url.PathEscape(fmt.Sprint(v)))
+		} else {
+			q.Set(k, fmt.Sprint(v))
+		}
+	}
+	target := resolved
+	if encoded := q.Encode(); encoded != "" {
+		target += "?" + encoded
+	}
+	req := baseReq.Clone(ctx)
+	req.Method = gohttp.MethodGet
+	req.URL, _ = url.Parse(target)
+	req.RequestURI = target
+	req.Header = baseReq.Header.Clone()
+	req.Header.Set("Accept", "application/json")
+	req.Header.Del("Upgrade")
+	req.Header.Del("Connection")
+	req.Header.Del("Sec-WebSocket-Key")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	if rec.Code < 200 || rec.Code >= 300 {
+		ev := runtimesubscribe.ErrorEventFromResponse(rec.Code, rec.Body.Bytes())
+		return nil, &multiplexRouteError{ev: ev}
+	}
+	var env struct {
+		Data any `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err == nil && env.Data != nil {
+		return env.Data, nil
+	}
+	var raw any
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+type multiplexRouteError struct {
+	ev runtimesubscribe.ErrorEvent
+}
+
+func (e *multiplexRouteError) Error() string { return e.ev.Message }
+func (e *multiplexRouteError) HTTPStatus() int { return e.ev.Status }
 {{- end }}

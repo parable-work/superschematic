@@ -3,8 +3,8 @@
 import type { ValidationResult } from 'superscalar/validation';
 import { ParseError } from './errors';
 import type { StepResult } from '../types';
-import { parseReviewResultFromJSON, parseReviewResultJsonNonStrict, applyReviewResultDefaults } from './types/reviewresult';
-import { parseVerifyResultFromJSON, parseVerifyResultJsonNonStrict, applyVerifyResultDefaults } from './types/verifyresult';
+import { parseReviewResultFromJSON, parseReviewResultJsonNonStrict, applyReviewResultDefaults, normalizeReviewResultScalars } from './types/reviewresult';
+import { parseVerifyResultFromJSON, parseVerifyResultJsonNonStrict, applyVerifyResultDefaults, normalizeVerifyResultScalars } from './types/verifyresult';
 
 /**
  * A union member as the union reads it: its parse<Member>FromJSON, which
@@ -16,6 +16,7 @@ type UnionMember = readonly [
   parse: (input: unknown) => unknown,
   check: (input: unknown) => unknown,
   defaults: (input: unknown) => unknown,
+  normalize: (input: unknown) => unknown,
 ];
 
 /**
@@ -284,8 +285,8 @@ function checkUnionMember(member: UnionMember, payload: Record<string, unknown>)
 
 /** StepResult's members, in the order READ_UNIONS lists them. */
 const StepResultMembers: readonly UnionMember[] = [
-  [parseVerifyResultFromJSON, parseVerifyResultJsonNonStrict, applyVerifyResultDefaults],
-  [parseReviewResultFromJSON, parseReviewResultJsonNonStrict, applyReviewResultDefaults],
+  [parseVerifyResultFromJSON, parseVerifyResultJsonNonStrict, applyVerifyResultDefaults, normalizeVerifyResultScalars],
+  [parseReviewResultFromJSON, parseReviewResultJsonNonStrict, applyReviewResultDefaults, normalizeReviewResultScalars],
 ];
 
 /**
@@ -350,6 +351,19 @@ export function applyStepResultDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a StepResult with string-backed normalizable scalars of
+ * the member it is rewritten to their canonical form.
+ */
+export function normalizeStepResultScalars(input: unknown): unknown {
+  const payload = unionPayload(input);
+  if (payload === undefined) {
+    return input;
+  }
+  const index = withPicks(() => pickUnionMember("StepResult", payload));
+  return index < 0 ? input : StepResultMembers[index][3](payload);
+}
+
+/**
  * Checks a StepResult as a request's body argument holds it, as
  * parse<Type>Json checks an object: it throws ParseError when the member
  * the union picks breaks a rule of its own (`validation failed`, with the
@@ -357,11 +371,12 @@ export function applyStepResultDefaults(input: unknown): unknown {
  * parseStepResultFromJSON to read.
  */
 export function parseStepResultJson(input: unknown): unknown {
-  const errors = validateStepResult(input as StepResult);
+  const normalized = normalizeStepResultScalars(input);
+  const errors = validateStepResult(normalized as StepResult);
   if (errors !== true) {
     throw new ParseError(`parseStepResult json validation failed: ${JSON.stringify(errors)}`, 'validation failed', errors);
   }
-  return input;
+  return normalized;
 }
 
 /**
@@ -420,4 +435,18 @@ export function applyStepResultDefaultsBy(by: unknown, input: unknown): unknown 
     return input;
   }
   return StepResultMembers[index][2](payload);
+}
+
+/**
+ * Returns a copy of a field's StepResult with string-backed normalizable
+ * scalars of the member its sibling kind names rewritten to their
+ * canonical form.
+ */
+export function normalizeStepResultScalarsBy(by: unknown, input: unknown): unknown {
+  const index = StepResultArms.get(by);
+  const payload = unionPayload(input);
+  if (index === undefined || payload === undefined) {
+    return input;
+  }
+  return StepResultMembers[index][3](payload);
 }

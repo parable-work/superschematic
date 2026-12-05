@@ -107,8 +107,19 @@ func TestRustSDKSubscribableGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read src/lib.rs: %v", err)
 	}
-	if !strings.Contains(string(libBytes), "pub use subscribe::{SubscribeOptions, SubscriptionStream};") {
-		t.Fatalf("src/lib.rs missing subscribe exports:\n%s", string(libBytes))
+	libSrc := string(libBytes)
+	for _, want := range []string{
+		"pub use subscribe::{",
+		"SubscribeOptions",
+		"SubscriptionStream",
+		"SubscriptionGoneEvent",
+		"SubscriptionEoseEvent",
+		"SubscriptionResetEvent",
+		"SubscriptionClosedEvent",
+	} {
+		if !strings.Contains(libSrc, want) {
+			t.Fatalf("src/lib.rs missing %q:\n%s", want, libSrc)
+		}
 	}
 
 	nsBytes, err := os.ReadFile(filepath.Join(sdkDir, "src", "namespaces", "orders.rs"))
@@ -377,3 +388,53 @@ async fn subscribable_stream_returns_429_without_retrying() {
     handle.join().unwrap();
 }
 `
+
+func TestRustSDKMultiplexGeneration(t *testing.T) {
+	schema := subscribableOrderSchema()
+	apiOutput, err := apigen.Generate(schema, apigen.Options{
+		Provider:   sessionauth.Provider{},
+		SchemaName: "shop-api",
+		Clock:      nestedArraysClock,
+		Subscriptions: &apigen.SubscriptionsConfig{
+			SSE:                  true,
+			MultiplexWebSocket:   "/api/subscriptions",
+			MaxSubsPerConnection: 20,
+		},
+	})
+	if err != nil {
+		t.Fatalf("apigen.Generate: %v", err)
+	}
+
+	root := t.TempDir()
+	typesDir := filepath.Join(root, "types", "rust", "shop-api")
+	sdkDir := filepath.Join(root, "sdk", "rust", "shop-api")
+	typesOutput, err := rustgen.Generate(schema, rustgen.Options{SchemaName: "shop-api", Clock: nestedArraysClock})
+	if err != nil {
+		t.Fatalf("rustgen.Generate: %v", err)
+	}
+	if err := rustgen.WriteTypes(typesOutput, typesDir); err != nil {
+		t.Fatalf("rustgen.WriteTypes: %v", err)
+	}
+	sdkOutput, err := Generate(apiOutput, naming.Default().RustSDKCrate("shop-api"), naming.Default().RustTypesCrate("shop-api"), nestedArraysClock)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if err := WriteSDKWithTools(sdkOutput, apiOutput, sdkDir, typesDir, nestedArraysClock); err != nil {
+		t.Fatalf("WriteSDKWithTools: %v", err)
+	}
+	subBytes, err := os.ReadFile(filepath.Join(sdkDir, "src", "subscribe.rs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	subSrc := string(subBytes)
+	for _, want := range []string{
+		"pub struct SubscriptionClient",
+		"pub struct MultiplexSubscription",
+		"max_consecutive_failures",
+		"/api/subscriptions",
+	} {
+		if !strings.Contains(subSrc, want) {
+			t.Errorf("src/subscribe.rs missing %q", want)
+		}
+	}
+}

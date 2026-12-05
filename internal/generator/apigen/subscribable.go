@@ -3,7 +3,92 @@ package apigen
 import (
 	"fmt"
 	"strings"
+
+	ir "github.com/parable-work/superschematic/ir"
 )
+
+// SubscriptionsConfig carries outputs.api.subscriptions into the API, server,
+// and SDK generators (#927).
+type SubscriptionsConfig struct {
+	// SSE enables per-route Server-Sent Events (default true).
+	SSE bool
+
+	// MultiplexWebSocket is the optional single-socket multiplexed WebSocket
+	// endpoint path (for example "/api/subscriptions"). Empty disables it.
+	MultiplexWebSocket string
+
+	// MaxSubsPerConnection caps active subscriptions on one multiplexed socket.
+	MaxSubsPerConnection int
+
+	// DrainJitterMs spreads server_draining close frames uniformly on SIGTERM.
+	DrainJitterMs int
+
+	// SingleflightAuthCacheMs enables short-TTL singleflight coalescing on hot
+	// auth/team lookups when > 0 (default 0 = disabled).
+	SingleflightAuthCacheMs int
+}
+
+// EffectiveSSE reports whether per-route SSE is enabled (default true when nil).
+func (c *SubscriptionsConfig) EffectiveSSE() bool {
+	if c == nil {
+		return true
+	}
+	return c.SSE
+}
+
+// EffectiveMaxSubsPerConnection returns MaxSubsPerConnection or 64.
+func (c *SubscriptionsConfig) EffectiveMaxSubsPerConnection() int {
+	if c != nil && c.MaxSubsPerConnection > 0 {
+		return c.MaxSubsPerConnection
+	}
+	return ir.DefaultSubscribableMaxSubsPerConnection
+}
+
+// SubscriptionsSSEEnabled reports whether per-route SSE is enabled for this API.
+func (o *APIOutput) SubscriptionsSSEEnabled() bool {
+	if o == nil {
+		return true
+	}
+	return o.Subscriptions.EffectiveSSE()
+}
+
+// MultiplexWebSocketPath returns the configured multiplexed WebSocket path, or "".
+func (o *APIOutput) MultiplexWebSocketPath() string {
+	if o == nil || o.Subscriptions == nil {
+		return ""
+	}
+	return o.Subscriptions.MultiplexWebSocket
+}
+
+// HasMultiplexWebSocket reports whether this API mounts a multiplexed WebSocket
+// subscription endpoint (#927).
+func (o *APIOutput) HasMultiplexWebSocket() bool {
+	return o.HasSubscribableEndpoints() && o.MultiplexWebSocketPath() != ""
+}
+
+// MultiplexMaxSubsPerConnection returns the effective per-socket subscription cap.
+func (o *APIOutput) MultiplexMaxSubsPerConnection() int {
+	if o == nil {
+		return ir.DefaultSubscribableMaxSubsPerConnection
+	}
+	return o.Subscriptions.EffectiveMaxSubsPerConnection()
+}
+
+// SubscriptionsDrainJitterMs returns outputs.api.subscriptions.drainJitterMs, or 0.
+func (o *APIOutput) SubscriptionsDrainJitterMs() int {
+	if o == nil || o.Subscriptions == nil || o.Subscriptions.DrainJitterMs < 0 {
+		return 0
+	}
+	return o.Subscriptions.DrainJitterMs
+}
+
+// SubscriptionsSingleflightAuthCacheMs returns outputs.api.subscriptions.singleflightAuthCacheMs, or 0.
+func (o *APIOutput) SubscriptionsSingleflightAuthCacheMs() int {
+	if o == nil || o.Subscriptions == nil || o.Subscriptions.SingleflightAuthCacheMs < 0 {
+		return 0
+	}
+	return o.Subscriptions.SingleflightAuthCacheMs
+}
 
 // HasSubscribableEndpoints reports whether any routed handler endpoint carries
 // @subscribable (#696), gating the subscribe runtime import, Config.Subscriptions,
@@ -71,7 +156,7 @@ func (o *APIOutput) HasSubscribableServiceEndpoints() bool {
 }
 
 // SubscribableConfigLiteral renders the Go runtimesubscribe.Config struct
-// literal for a @subscribable endpoint (#696).
+// literal for a @subscribable endpoint (#696, #927).
 func (e EndpointInfo) SubscribableConfigLiteral() string {
 	cfg := e.Subscribable
 	if cfg == nil {
@@ -88,6 +173,9 @@ func (e EndpointInfo) SubscribableConfigLiteral() string {
 			}
 			if w.OverridePermission != "" {
 				fmt.Fprintf(&b, ", OverridePermission: %q", w.OverridePermission)
+			}
+			if w.AudienceScoped {
+				b.WriteString(", AudienceScoped: true")
 			}
 			if len(w.By) > 0 {
 				b.WriteString(", By: []runtimesubscribe.WatchFilter{")
@@ -106,6 +194,16 @@ func (e EndpointInfo) SubscribableConfigLiteral() string {
 			b.WriteString("},\n")
 		}
 		b.WriteString("\t},\n")
+	}
+	if cfg.IsDelta() {
+		fmt.Fprintf(&b, "\tMode:                runtimesubscribe.ModeDelta,\n")
+		if cfg.CursorField != "" {
+			fmt.Fprintf(&b, "\tCursorField:         %q,\n", cfg.CursorField)
+		}
+		fmt.Fprintf(&b, "\tMaxBackfillRows:     %d,\n", cfg.EffectiveMaxBackfillRows())
+	}
+	if cfg.RetentionWindowSeconds != nil && *cfg.RetentionWindowSeconds > 0 {
+		fmt.Fprintf(&b, "\tRetentionWindow:     %d * time.Second,\n", *cfg.RetentionWindowSeconds)
 	}
 	fmt.Fprintf(&b, "\tMaxStreamsPerCaller: %d,\n", cfg.EffectiveMaxStreamsPerCaller())
 	fmt.Fprintf(&b, "\tMinInterval:         %d * time.Millisecond,\n", cfg.EffectiveMinIntervalMs())
