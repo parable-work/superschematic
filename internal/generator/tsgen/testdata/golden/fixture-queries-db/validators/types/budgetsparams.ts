@@ -137,6 +137,15 @@ export function applyBudgetsParamsDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a BudgetsParams with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeBudgetsParamsScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a BudgetsParams from JSON wire format into runtime types
  */
 

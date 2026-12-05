@@ -150,14 +150,16 @@
       "maxLength": 9,
       "pattern": "^#[0-9A-Fa-f]{8}$",
       "type": "string",
-      "x-example": "#FF5733FF",
       "x-hasCustomNormalize": true,
       "x-hasCustomValidate": true,
       "x-scalar": "Design_Color",
       "x-typeMapping": {
         "go": "DesignColor",
         "json_schema": "string",
-        "sql": "VARCHAR(9)"
+        "python": "str",
+        "rust": "String",
+        "sql": "VARCHAR(9)",
+        "typescript": "string"
       }
     },
     "DigitMatrix": {
@@ -780,6 +782,9 @@
     },
     "ParityMatrix": {
       "properties": {
+        "color": {
+          "$ref": "#/definitions/scalars/Design_Color"
+        },
         "email": {
           "$ref": "#/definitions/scalars/Contact_Email"
         },

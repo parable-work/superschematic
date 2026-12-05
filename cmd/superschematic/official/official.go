@@ -16,6 +16,7 @@ import (
 	"github.com/parable-work/superschematic/extensions/cloudflare"
 	"github.com/parable-work/superschematic/extensions/embedded"
 	"github.com/parable-work/superschematic/extensions/gcp"
+	"github.com/parable-work/superschematic/extensions/keyauth"
 	"github.com/parable-work/superschematic/extensions/pulumi"
 	"github.com/parable-work/superschematic/extensions/resolvers"
 	"github.com/parable-work/superschematic/extensions/tailscale"
@@ -34,6 +35,7 @@ func Extensions() []registry.Extension {
 		tailscale.Extension{},
 		embedded.Extension{},
 		resolvers.Extension{},
+		keyauth.Extension{},
 		pulumi.Extension{ProviderVersions: map[string]string{
 			"gcp":              gcp.ProviderVersion,
 			cloudflare.Package: cloudflare.ProviderVersion,

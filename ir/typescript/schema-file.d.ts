@@ -1130,9 +1130,13 @@ export interface StateTransition {
 }
 
 export interface SubscribableConfig {
+  cursorField?: string;
+  maxBackfillRows?: number;
   maxLifetimeSeconds?: number;
   maxStreamsPerCaller?: number;
   minIntervalMs?: number;
+  mode?: 'snapshot' | 'delta';
+  retentionWindowSeconds?: number;
   watches?: string[];
 }
 

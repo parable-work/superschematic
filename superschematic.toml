@@ -223,6 +223,15 @@ projection_timestamptz = "utc"
 # discriminator names when the payload reads under it, its scalars checked
 # by their validators; "tag" decodes the member the discriminator names as
 # the member decodes on its own, and Validate reports the member's errors.
+# list_null_elements is what UnmarshalJSON does with a null element of any
+# list field: "refuse" fails the decode and names the element; "zero"
+# leaves it to encoding/json, which decodes it as the element's zero value
+# (an element type whose own decoder refuses null still refuses it).
+# orm_uuid_in is how a Go ORM filter's In and NotIn on a UUID column bind
+# their ids on Postgres: "placeholders" one parameter per id, col IN ($1,
+# $2, ...), as the TypeScript and Rust repositories do; "array" one uuid[]
+# parameter, col = ANY($1::uuid[]), so the parameters do not grow with the
+# ids.
 # union_member_pick is how a union with no discriminator picks among the
 # members the payload's keys and tags allow: "read" takes the first the
 # payload reads under, its required fields present; "decode" takes the
@@ -250,11 +259,13 @@ optional_zero = "omit"
 validate_json_scalars = "on"
 decode_state_fields = "on"
 json_list_null_elements = "refuse"
+list_null_elements = "refuse"
 optional_json_null = "value"
 env_number_scalars = "parse"
 orm_relation_filter_suffix = ""
 orm_default_selection = "all"
 orm_find_total = "unless_skipped"
+orm_uuid_in = "placeholders"
 enum_text_methods = "off"
 enums_package = "off"
 enum_json = "strict"

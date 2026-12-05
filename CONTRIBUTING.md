@@ -67,7 +67,7 @@ By making a contribution to this project, I certify that:
 
 | Path | What it is |
 | --- | --- |
-| [`cmd/superschematic/`](cmd/superschematic/) | The installed binary, a Go module of its own: the core with the official extensions (gcp, cloudflare, embedded, resolvers, pulumi) linked |
+| [`cmd/superschematic/`](cmd/superschematic/) | The installed binary, a Go module of its own: the core with the official extensions (gcp, cloudflare, embedded, resolvers, pulumi, tailscale, keyauth) linked |
 | [`internal/cmd/superschematic-core/`](internal/cmd/superschematic-core/) | The core with no extension linked, which `make cli-smoke` and the examples' scripts run; never shipped |
 | [`cli/`](cli/) | `cli.New(Config, ...Extension)` and the commands: `init`, `check`, `build`, `build-all`, `migrate`, `queries`, `json-schema`, `format`, `behaviors`, `env`, `catalog`, `new`, `stack`, `identity`, `tasks` |
 | [`registry/`](registry/), [`loader/`](loader/), [`schemadeps/`](schemadeps/) | The public packages an extension imports |
@@ -83,19 +83,19 @@ By making a contribution to this project, I certify that:
 | [`runtime/rules-handler/`](runtime/rules-handler/) | `@superschematic/rules-handler`: development mode's request handler for a TypeScript server (D117) |
 | [`tasks/`](tasks/) | The shape of the task file and of the plan (D203), with their JSON Schemas: what a Tasks service's build writes and `tasks plan` prints, which a forge reads |
 | [`stack/`](stack/) | The stack model's resolver: the Stack IR, the resource graph, `environment.json`, and the pinned provider schemas the targets check against offline |
-| [`extensions/`](extensions/), [`examples/`](examples/) | The official extensions (`gcp`, `cloudflare`, `embedded`, `resolvers`, `pulumi`), `topcoat`, and example extensions and projects |
+| [`extensions/`](extensions/), [`examples/`](examples/) | The official extensions (`gcp`, `cloudflare`, `embedded`, `resolvers`, `pulumi`, `tailscale`, `keyauth`), `topcoat`, and example extensions and projects |
 | [`agent/`](agent/), [`.claude-plugin/`](.claude-plugin/) | The agent skill for building with superschematic, and the marketplace that publishes it (D76) |
 | [`docs/`](docs/) | The docs site and the design documents |
 | [`scripts/`](scripts/) | The build and release scripts: superscalar's and the Rust cores' static archives, release archives and tags, and the scrub check |
 | [`superschematic.toml`](superschematic.toml) | The default naming file, every key written out |
 
-The repository has fourteen Go modules: the root (the compiler), `ir`,
+The repository has sixteen Go modules: the root (the compiler), `ir`,
 `runtime/schema/go`, `runtime/http/go`, `runtime/versiongraph/go`,
 `runtime/rules/go` (the behaviors' core's binding and adapter, D103),
 `runtime/migrate/go` (the migration runner), `extensions/gcp`,
 `extensions/cloudflare`, `extensions/embedded`, `extensions/resolvers`,
-`extensions/pulumi`, `extensions/topcoat` and
-`cmd/superschematic` (the installed binary). Generated code imports the
+`extensions/pulumi`, `extensions/tailscale`, `extensions/keyauth`,
+`extensions/topcoat` and `cmd/superschematic` (the installed binary). Generated code imports the
 runtimes and the IR, never the compiler, and the root module never imports
 an extension.
 

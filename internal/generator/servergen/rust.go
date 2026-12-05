@@ -281,6 +281,10 @@ type RustServer struct {
 	// EnvironmentSearch holds the stack-level environment search wiring when
 	// the entrypoint serves or indexes environment-wide search (#740).
 	EnvironmentSearch *RustEnvironmentSearch
+
+	// DrainJitterMs is the max outputs.api.subscriptions.drainJitterMs across
+	// served APIs (#927). Zero closes subscriptions immediately on shutdown.
+	DrainJitterMs int
 }
 
 // CargoDependency is a Cargo.toml dependency line: the crate's name and
@@ -1412,6 +1416,9 @@ func PlanRust(in RustInput) (*RustServer, error) {
 			if api.RouterOptions == "" {
 				api.RouterOptions = taken.take(stem + "_router_options")
 			}
+		}
+		if jitter := o.SubscriptionsDrainJitterMs(); jitter > s.DrainJitterMs {
+			s.DrainJitterMs = jitter
 		}
 		if api.WrapsIdentity() {
 			api.IdentityAuthenticator = taken.take(stem + "_authenticator")

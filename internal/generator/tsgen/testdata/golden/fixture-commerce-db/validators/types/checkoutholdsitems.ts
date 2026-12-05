@@ -230,6 +230,15 @@ export function applyCheckoutHoldsItemsDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a CheckoutHoldsItems with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeCheckoutHoldsItemsScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a CheckoutHoldsItems from JSON wire format into runtime types
  */
 

@@ -175,6 +175,9 @@ import {
 {{- end }}
 } from '{{ .RuntimePackage }}/hono';
 import { {{ if .MCP }}DEFAULT_OPENAPI_VERSION, {{ end }}mountOpenAPI, type OpenAPIOptions } from '{{ .RuntimePackage }}/openapi';
+{{- if .HasMultiplexWebSocket }}
+import { HttpProblem, type MultiplexOperationEntry, type RequestContext } from '{{ .RuntimePackage }}';
+{{- end }}
 {{- if .IdempotencyTable }}
 import type { IdempotencyTable } from '{{ .RuntimePackage }}';
 {{- end }}
@@ -706,8 +709,12 @@ export const identityOAuth: OAuthOptions = {{ .Identity.OAuth }};
 {{ if .Identity -}}
 {{ $runtime = "runtime" -}}
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
-{{- if .HasBehaviorPermissions }}
+{{- if and .HasBehaviorPermissions (not .SubscriptionsSSEEnabled) }}
+  const runtime = { ...identityRouterOptions(options), behaviorPermissions, subscriptionsSse: options.subscriptionsSse ?? false };
+{{- else if .HasBehaviorPermissions }}
   const runtime = { ...identityRouterOptions(options), behaviorPermissions };
+{{- else if not .SubscriptionsSSEEnabled }}
+  const runtime = { ...identityRouterOptions(options), subscriptionsSse: options.subscriptionsSse ?? false };
 {{- else }}
   const runtime = identityRouterOptions(options);
 {{- end }}
@@ -719,15 +726,27 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
 {{- end }}
 {{- else if or .RouterNeedsORM .HasPrincipalRateLimit .HasTriage -}}
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E>): Hono<E> {
-{{- if .HasBehaviorPermissions }}
+{{- if and .HasBehaviorPermissions (not .SubscriptionsSSEEnabled) }}
+{{- $runtime = "runtime" }}
+  const runtime = { ...options, ...(options.permissionMatcher ? { behaviorPermissions } : {}), subscriptionsSse: options.subscriptionsSse ?? false };
+{{- else if .HasBehaviorPermissions }}
 {{- $runtime = "runtime" }}
   const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
+{{- else if not .SubscriptionsSSEEnabled }}
+{{- $runtime = "runtime" }}
+  const runtime = { ...options, subscriptionsSse: options.subscriptionsSse ?? false };
 {{- end }}
 {{- else -}}
 export function buildRouter<E extends Env = Env>(implementations: Implementations, options: RouterOptions<E> = {}): Hono<E> {
-{{- if .HasBehaviorPermissions }}
+{{- if and .HasBehaviorPermissions (not .SubscriptionsSSEEnabled) }}
+{{- $runtime = "runtime" }}
+  const runtime = { ...options, ...(options.permissionMatcher ? { behaviorPermissions } : {}), subscriptionsSse: options.subscriptionsSse ?? false };
+{{- else if .HasBehaviorPermissions }}
 {{- $runtime = "runtime" }}
   const runtime = options.permissionMatcher ? { ...options, behaviorPermissions } : options;
+{{- else if not .SubscriptionsSSEEnabled }}
+{{- $runtime = "runtime" }}
+  const runtime = { ...options, subscriptionsSse: options.subscriptionsSse ?? false };
 {{- end }}
 {{- end }}
 {{- if .RouterNeedsORM }}
@@ -1136,6 +1155,79 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
 {{- end }}
   return router;
 }
+{{- if .HasMultiplexWebSocket }}
+
+/** Configured single-socket multiplexed WebSocket path (outputs.api.subscriptions.multiplexWebSocket, #927). */
+export const multiplexWebSocketPath = {{ tsString .MultiplexWebSocketPath }};
+
+/** Configured maximum concurrent subscriptions per multiplexed WebSocket connection (#927). */
+export const multiplexMaxSubsPerConnection = {{ .MultiplexMaxSubsPerConnection }};
+
+/**
+ * Builds the MultiplexOperationEntry dispatch map for every @subscribable
+ * operation, executing reads through `router.fetch(...)` so route auth,
+ * `@requirePermission`, `@rateLimit`, and RFC 9457 error mapping match SSE (#927).
+ */
+export function createMultiplexOperations<E extends Env = Env>(
+  router: Hono<E>
+): Record<string, MultiplexOperationEntry> {
+  const dispatch = async (
+    baseCtx: RequestContext,
+    routePath: string,
+    params: Readonly<Record<string, unknown>>
+  ): Promise<unknown> => {
+    let resolved = routePath;
+    const query = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) {
+      if (v === undefined || v === null) continue;
+      const placeholder = `{${k}}`;
+      if (resolved.includes(placeholder)) {
+        resolved = resolved.replaceAll(placeholder, encodeURIComponent(String(v)));
+      } else {
+        query.set(k, String(v));
+      }
+    }
+    const qs = query.toString();
+    const url = `http://localhost${resolved}${qs ? `?${qs}` : ''}`;
+    const headers = new Headers(baseCtx.headers);
+    headers.set('accept', 'application/json');
+    headers.delete('upgrade');
+    headers.delete('connection');
+    headers.delete('sec-websocket-key');
+    const resp = await router.fetch(new Request(url, { method: 'GET', headers }));
+    const text = await resp.text();
+    let body: any;
+    try {
+      body = text ? JSON.parse(text) : undefined;
+    } catch {
+      body = undefined;
+    }
+    if (!resp.ok) {
+      throw new HttpProblem(
+        resp.status,
+        body?.detail || body?.message || body?.title || resp.statusText || 'Request failed',
+        { code: typeof body?.code === 'string' ? body.code : undefined }
+      );
+    }
+    return body && typeof body === 'object' && 'data' in body ? body.data : body;
+  };
+
+  const ops: Record<string, MultiplexOperationEntry> = {};
+{{- range .SubscribableEndpoints }}
+  {
+    const spec = operationSpecs.{{ .Key }};
+    const entry: MultiplexOperationEntry = {
+      spec,
+      subscribable: spec.subscribable!,
+      run: (ctx, params) => dispatch(ctx, {{ tsString .Path }}, params),
+    };
+    ops[{{ tsString .Name }}] = entry;
+    ops[{{ tsString (printf "%s.%s" .Namespace .Name) }}] = entry;
+  }
+{{- end }}
+  return ops;
+}
+{{- end }}
 {{- if .MCP }}
 
 /**

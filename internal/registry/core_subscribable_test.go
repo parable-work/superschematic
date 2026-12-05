@@ -49,4 +49,70 @@ func TestSubscribableAndNotifyChangesDecorators(t *testing.T) {
 		op.Subscribable.EffectiveMaxLifetimeSeconds() != 600 {
 		t.Fatalf("Subscribable = %+v", op.Subscribable)
 	}
+
+	// Delta mode options (#927)
+	deltaOp := &ir.FieldDef{Name: "listIssues"}
+	err = sub.Apply(Node{Field: deltaOp}, []any{map[string]any{
+		"mode":            "delta",
+		"cursorField":     "updatedAt",
+		"maxBackfillRows": float64(250),
+		"retentionWindow": "1h",
+	}}, Site{})
+	if err != nil {
+		t.Fatalf("delta subscribable apply: %v", err)
+	}
+	if deltaOp.Subscribable == nil ||
+		!deltaOp.Subscribable.IsDelta() ||
+		deltaOp.Subscribable.CursorField != "updatedAt" ||
+		deltaOp.Subscribable.EffectiveMaxBackfillRows() != 250 ||
+		deltaOp.Subscribable.EffectiveRetentionWindowSeconds() != 3600 {
+		t.Fatalf("delta Subscribable = %+v", deltaOp.Subscribable)
+	}
+
+	// Delta mode without cursorField is refused.
+	badDelta := &ir.FieldDef{Name: "badDelta"}
+	if err := sub.Apply(Node{Field: badDelta}, []any{map[string]any{"mode": "delta"}}, Site{}); err == nil {
+		t.Fatal("expected error when mode: delta omits cursorField")
+	}
+
+	// outputs.api.subscriptions parsing (#927)
+	outReg := coreOutputRegistry(t)
+	outputs, err := ParseOutputs(map[string]any{
+		"types": map[string]any{"typescript": map[string]any{"enabled": true}},
+		"api": map[string]any{
+			"enabled":  true,
+			"language": "TYPESCRIPT",
+			"subscriptions": map[string]any{
+				"sse":                     true,
+				"multiplexWebSocket":      "/api/subscriptions",
+				"maxSubsPerConnection":    32,
+				"drainJitterMs":           5000,
+				"singleflightAuthCacheMs": 200,
+			},
+		},
+	}, outReg)
+	if err != nil {
+		t.Fatalf("ParseOutputs subscriptions: %v", err)
+	}
+	if !outputs.SubscriptionsSSEEnabled() ||
+		outputs.SubscriptionsMultiplexWebSocket() != "/api/subscriptions" ||
+		outputs.SubscriptionsMaxSubsPerConnection() != 32 ||
+		outputs.SubscriptionsDrainJitterMs() != 5000 ||
+		outputs.SubscriptionsSingleflightAuthCacheMs() != 200 {
+		t.Fatalf("unexpected parsed subscriptions config: %+v", outputs.APISubscriptions())
+	}
+
+	// Invalid multiplexWebSocket path is refused.
+	if _, err := ParseOutputs(map[string]any{
+		"types": map[string]any{"typescript": map[string]any{"enabled": true}},
+		"api": map[string]any{
+			"enabled":  true,
+			"language": "TYPESCRIPT",
+			"subscriptions": map[string]any{
+				"multiplexWebSocket": "no-leading-slash",
+			},
+		},
+	}, outReg); err == nil {
+		t.Fatal("expected error for invalid multiplexWebSocket path")
+	}
 }

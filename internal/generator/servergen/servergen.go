@@ -392,7 +392,10 @@ type Server struct {
 	// EnvironmentSearch holds the stack-level environment search wiring when
 	// the entrypoint serves or indexes environment-wide search (#740).
 	EnvironmentSearch *GoEnvironmentSearch
-	NoDocker          string
+	// DrainJitterMs is the max outputs.api.subscriptions.drainJitterMs across
+	// served APIs (#927). Zero closes subscriptions immediately on shutdown.
+	DrainJitterMs int
+	NoDocker      string
 }
 
 // Pinned reports whether a replace takes a module of the release from the
@@ -1294,6 +1297,9 @@ func Plan(in Input) (*Server, error) {
 				}
 			}
 			api.Subscriptions = api.Database.SubscriptionsHub
+		}
+		if jitter := o.SubscriptionsDrainJitterMs(); jitter > s.DrainJitterMs {
+			s.DrainJitterMs = jitter
 		}
 		if api.Identity {
 			d := api.ConfigDB()

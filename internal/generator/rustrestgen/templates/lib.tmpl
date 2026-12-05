@@ -47,6 +47,9 @@ pub mod router;
 {{- if .HasWiring }}
 pub mod wiring;
 {{- end }}
+{{- range .AuthProviderMods }}
+pub mod {{ . }};
+{{- end }}
 
 /// The schema's generated types crate, which every argument, input and
 /// result type comes from.

@@ -357,6 +357,7 @@ class ResponseContext:
 
 RequestInterceptor = Callable[[RequestContext], RequestContext | None]
 ResponseInterceptor = Callable[[ResponseContext], ResponseContext | None]
+RequestSigner = Callable[[str, str, bytes], Mapping[str, str]]
 
 
 @dataclass(slots=True)
@@ -418,6 +419,7 @@ class ClientConfig:
     auth_token: str | None = None
     auth_token_provider: Callable[[], str | None] | None = None
     auth_token_refresher: Callable[[], str | None] | None = None
+    request_signer: RequestSigner | None = None
     public_encryption_key: PublicEncryptionKey | None = None
     default_headers: Mapping[str, str] | None = None
     request_interceptor: RequestInterceptor | None = None
@@ -440,6 +442,7 @@ class SyncHTTPClient:
         self._auth_token = config.auth_token
         self._auth_token_provider = config.auth_token_provider
         self._auth_token_refresher = config.auth_token_refresher
+        self._request_signer = config.request_signer
         self._service_credential = config.service_credential
         self._client_version = client_version_header(config.client)
         self._default_public_encryption_key = config.public_encryption_key
@@ -671,8 +674,12 @@ class SyncHTTPClient:
             payload_bytes = self.to_json(request_context.body).encode("utf-8")
             headers["Content-Type"] = "application/json"
 
+        final_url = self._build_url(request_context.path, request_context.query_params)
+        if self._request_signer is not None and not any(k.lower() == "authorization" for k in headers):
+            headers.update(self._request_signer(request_context.method, final_url, payload_bytes or b""))
+
         req = request.Request(
-            url=self._build_url(request_context.path, request_context.query_params),
+            url=final_url,
             data=payload_bytes,
             headers=headers,
             method=request_context.method,

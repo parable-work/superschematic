@@ -183,9 +183,14 @@ pub fn validate_shelf_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_shelf)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_shelf(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Shelf`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_shelf` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_shelf` decodes.
 pub fn prepare_shelf(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -260,9 +265,14 @@ pub fn validate_stock_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_stock)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_stock(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Stock`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_stock` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_stock` decodes.
 pub fn prepare_stock(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);

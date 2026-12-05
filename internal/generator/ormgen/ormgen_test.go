@@ -1524,8 +1524,8 @@ func TestGenerateSyntheticAuditAndSoftDelete(t *testing.T) {
 	if !document.HasSoftDelete || !document.HasDeletedBy {
 		t.Errorf("Document soft delete flags wrong: softDelete=%v deletedBy=%v", document.HasSoftDelete, document.HasDeletedBy)
 	}
-	if len(document.Relationships) != 0 {
-		t.Errorf("manyToMany must be skipped; got relationships %+v", document.Relationships)
+	if len(document.Relationships) != 1 || !document.Relationships[0].IsManyToMany || document.Relationships[0].FieldName != "labels" || document.Relationships[0].Join == nil {
+		t.Errorf("expected Document.labels @manyToMany join relationship; got %+v", document.Relationships)
 	}
 	if !document.NeedsTime {
 		t.Error("soft-deleted table needs the time import")

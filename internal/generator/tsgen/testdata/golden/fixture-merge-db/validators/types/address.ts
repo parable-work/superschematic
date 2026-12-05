@@ -145,6 +145,15 @@ export function applyAddressDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a Address with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeAddressScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a Address from JSON wire format into runtime types
  */
 

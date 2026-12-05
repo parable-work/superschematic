@@ -106,6 +106,33 @@ type APIOutputConfig struct {
 	// the router's read of SUPERSCHEMATIC_CONFORMANCE_TRACE. Off, the
 	// generated router never references the conformance runtime.
 	ConformanceTrace bool `json:"conformanceTrace,omitempty"`
+
+	// Subscriptions configures live subscription transport and resilience
+	// settings for @subscribable operations (#927).
+	Subscriptions *APISubscriptionsConfig `json:"subscriptions,omitempty"`
+}
+
+// APISubscriptionsConfig configures outputs.api.subscriptions (#927).
+type APISubscriptionsConfig struct {
+	// SSE enables per-route Server-Sent Events (default true when nil).
+	SSE *bool `json:"sse,omitempty"`
+
+	// MultiplexWebSocket is the optional single-socket multiplexed WebSocket
+	// endpoint path (for example "/api/subscriptions"). Empty disables it.
+	MultiplexWebSocket string `json:"multiplexWebSocket,omitempty"`
+
+	// MaxSubsPerConnection caps concurrent active subscriptions on a single
+	// multiplexed WebSocket connection. Nil means 64.
+	MaxSubsPerConnection *int `json:"maxSubsPerConnection,omitempty"`
+
+	// DrainJitterMs spreads closed("server_draining") frames uniformly over
+	// [0, DrainJitterMs] on SIGTERM/SIGINT so clients do not reconnect in lockstep.
+	DrainJitterMs *int `json:"drainJitterMs,omitempty"`
+
+	// SingleflightAuthCacheMs configures an optional short-TTL singleflight
+	// cache window in milliseconds for hot connect/auth lookups (such as
+	// TeamAuthenticator). Defaults to 0 (disabled).
+	SingleflightAuthCacheMs *int `json:"singleflightAuthCacheMs,omitempty"`
 }
 
 // SQLOutputConfig configures the DB kind's sql output. The DDL and the ORM
@@ -281,6 +308,54 @@ func (o *Outputs) MCPInstructions() string {
 		return ""
 	}
 	return o.API.MCPInstructions
+}
+
+// APISubscriptions returns outputs.api.subscriptions, or nil when unset (#927).
+func (o *Outputs) APISubscriptions() *APISubscriptionsConfig {
+	if o == nil || o.API == nil {
+		return nil
+	}
+	return o.API.Subscriptions
+}
+
+// SubscriptionsSSEEnabled reports whether per-route SSE is enabled (default true).
+func (o *Outputs) SubscriptionsSSEEnabled() bool {
+	if s := o.APISubscriptions(); s != nil && s.SSE != nil {
+		return *s.SSE
+	}
+	return true
+}
+
+// SubscriptionsMultiplexWebSocket returns outputs.api.subscriptions.multiplexWebSocket, or "".
+func (o *Outputs) SubscriptionsMultiplexWebSocket() string {
+	if s := o.APISubscriptions(); s != nil {
+		return s.MultiplexWebSocket
+	}
+	return ""
+}
+
+// SubscriptionsMaxSubsPerConnection returns outputs.api.subscriptions.maxSubsPerConnection, or 64.
+func (o *Outputs) SubscriptionsMaxSubsPerConnection() int {
+	if s := o.APISubscriptions(); s != nil && s.MaxSubsPerConnection != nil {
+		return *s.MaxSubsPerConnection
+	}
+	return 64
+}
+
+// SubscriptionsDrainJitterMs returns outputs.api.subscriptions.drainJitterMs, or 0.
+func (o *Outputs) SubscriptionsDrainJitterMs() int {
+	if s := o.APISubscriptions(); s != nil && s.DrainJitterMs != nil {
+		return *s.DrainJitterMs
+	}
+	return 0
+}
+
+// SubscriptionsSingleflightAuthCacheMs returns outputs.api.subscriptions.singleflightAuthCacheMs, or 0.
+func (o *Outputs) SubscriptionsSingleflightAuthCacheMs() int {
+	if s := o.APISubscriptions(); s != nil && s.SingleflightAuthCacheMs != nil {
+		return *s.SingleflightAuthCacheMs
+	}
+	return 0
 }
 
 // SQL dialects outputs.sql.dialects may list (the SqlDialect type in
@@ -464,6 +539,32 @@ func ParseOutputs(raw map[string]any, reg *Registry) (*Outputs, error) {
 			}
 			if strings.TrimSpace(outputs.API.MCPInstructions) == "" {
 				return nil, fmt.Errorf("outputs.api.mcpInstructions must be a non-empty string")
+			}
+		}
+		if rawSubs, set := apiMap["subscriptions"]; set && rawSubs != nil {
+			subBytes, err := json.Marshal(rawSubs)
+			if err != nil {
+				return nil, fmt.Errorf("outputs.api.subscriptions: %w", err)
+			}
+			dec := json.NewDecoder(bytes.NewReader(subBytes))
+			dec.DisallowUnknownFields()
+			var subs APISubscriptionsConfig
+			if err := dec.Decode(&subs); err != nil {
+				return nil, fmt.Errorf("outputs.api.subscriptions: %w", err)
+			}
+			if subs.MultiplexWebSocket != "" {
+				if !strings.HasPrefix(subs.MultiplexWebSocket, "/") || strings.ContainsAny(subs.MultiplexWebSocket, " \t\r\n?#") {
+					return nil, fmt.Errorf("outputs.api.subscriptions.multiplexWebSocket %q must be an absolute URL path starting with '/' and containing no whitespace, query, or fragment", subs.MultiplexWebSocket)
+				}
+			}
+			if subs.MaxSubsPerConnection != nil && *subs.MaxSubsPerConnection < 1 {
+				return nil, fmt.Errorf("outputs.api.subscriptions.maxSubsPerConnection must be at least 1, not %d", *subs.MaxSubsPerConnection)
+			}
+			if subs.DrainJitterMs != nil && *subs.DrainJitterMs < 0 {
+				return nil, fmt.Errorf("outputs.api.subscriptions.drainJitterMs must be at least 0, not %d", *subs.DrainJitterMs)
+			}
+			if subs.SingleflightAuthCacheMs != nil && *subs.SingleflightAuthCacheMs < 0 {
+				return nil, fmt.Errorf("outputs.api.subscriptions.singleflightAuthCacheMs must be at least 0, not %d", *subs.SingleflightAuthCacheMs)
 			}
 		}
 	}

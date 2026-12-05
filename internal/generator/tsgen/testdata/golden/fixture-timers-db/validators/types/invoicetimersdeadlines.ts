@@ -202,6 +202,15 @@ export function applyInvoiceTimersDeadlinesDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a InvoiceTimersDeadlines with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeInvoiceTimersDeadlinesScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a InvoiceTimersDeadlines from JSON wire format into runtime types
  */
 

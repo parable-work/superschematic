@@ -577,7 +577,11 @@ async fn serve(port: u16, app: Router, readiness: Arc<Readiness>) -> Result<(), 
     readiness.draining.store(true, Ordering::SeqCst);
 {{- if .HasSubscriptions }}
     for hub in &subscription_hubs {
+{{- if gt .DrainJitterMs 0 }}
+        hub.drain(Duration::from_millis({{ .DrainJitterMs }})).await;
+{{- else }}
         hub.close();
+{{- end }}
     }
 {{- end }}
     tracing::info!(signal = name, "shutting down");

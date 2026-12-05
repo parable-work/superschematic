@@ -81,3 +81,11 @@ func (s *{{.SDKStructName}}) ClearToken() {
 func (s *{{.SDKStructName}}) SetPublicEncryptionKey(key *PublicEncryptionKey) {
 	s.client.SetPublicEncryptionKey(key)
 }
+{{- if .MultiplexWebSocketPath}}
+
+// Subscriptions creates a shared single-socket multiplexed WebSocket client
+// connected to {{.MultiplexWebSocketPath}} (#927).
+func (s *{{.SDKStructName}}) Subscriptions(opts ...SubscriptionClientOption) *SubscriptionClient {
+	return NewSubscriptionClient(s.client, opts...)
+}
+{{- end}}

@@ -221,7 +221,11 @@ export const {{.Const}}: TableDefinition = {
 {{- if .Many}}
   many: [
 {{- range .Many}}
+{{- if .Join}}
+    { name: {{jsonString .Name}}, target: {{jsonString .SourceMember}}, join: { table: {{jsonString .Join.Table}}, ownerColumn: {{jsonString .Join.OwnerColumn}}, targetColumn: {{jsonString .Join.TargetColumn}},{{if .Join.TenantScoped}} tenantScoped: true,{{end}} pairs: {{jsonString .Join.Pairs}}, probe: {{jsonString .Join.Probe}} } },
+{{- else}}
     { name: {{jsonString .Name}}, target: {{jsonString .SourceMember}}, column: {{jsonString .Column}} },
+{{- end}}
 {{- end}}
   ],
 {{- end}}

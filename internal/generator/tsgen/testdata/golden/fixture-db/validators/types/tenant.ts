@@ -312,6 +312,15 @@ export function applyTenantDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a Tenant with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeTenantScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a Tenant from JSON wire format into runtime types
  */
 

@@ -172,6 +172,15 @@ export function applySessionDeadlineDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a SessionDeadline with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeSessionDeadlineScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a SessionDeadline from JSON wire format into runtime types
  */
 

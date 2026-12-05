@@ -165,6 +165,7 @@ GO_MODULES = [
     "extensions/tailscale",
     "extensions/embedded",
     "extensions/resolvers",
+    "extensions/keyauth",
     "extensions/pulumi",
     "cmd/superschematic",
     "cmd/superschematic-net-tailscale",
@@ -491,7 +492,7 @@ def sites():
     # The extension modules and the installed binary, for the same reason,
     # and because each is tagged: a consumer at a tag resolves its siblings
     # from theirs.
-    for ext in ("gcp", "cloudflare", "tailscale", "embedded", "resolvers"):
+    for ext in ("gcp", "cloudflare", "tailscale", "embedded", "resolvers", "keyauth"):
         out.append(
             (
                 ROOT / "extensions" / ext / "go.mod",
@@ -525,6 +526,7 @@ def sites():
                 (go_require_pattern(GO_MODULE + "/extensions/tailscale"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/embedded"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/resolvers"), 1),
+                (go_require_pattern(GO_MODULE + "/extensions/keyauth"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/pulumi"), 1),
             ],
             "gomod",
@@ -545,6 +547,7 @@ def sites():
                 (go_require_pattern(GO_MODULE + "/extensions/tailscale"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/embedded"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/resolvers"), 1),
+                (go_require_pattern(GO_MODULE + "/extensions/keyauth"), 1),
                 (go_require_pattern(GO_MODULE + "/extensions/pulumi"), 1),
             ],
             "gomod",

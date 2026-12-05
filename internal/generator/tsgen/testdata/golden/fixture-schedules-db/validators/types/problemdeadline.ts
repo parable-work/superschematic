@@ -172,6 +172,15 @@ export function applyProblemDeadlineDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a ProblemDeadline with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeProblemDeadlineScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a ProblemDeadline from JSON wire format into runtime types
  */
 

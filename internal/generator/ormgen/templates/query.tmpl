@@ -899,6 +899,9 @@ type {{ .TypeName }}Filter struct {
 	{{- if .Internal }}
 	// {{ .GoField }} keeps the rows whose Seats occupants sub-table seats a subject (D104, D108).
 	{{ .GoField }} *{{ .Source }}Filter
+	{{- else if .ManyToMany }}
+	// {{ .GoField }} keeps the rows linked through {{ .Join.Table }} to some{{ if .SourceLive }} live{{ end }} {{ .Source }} row the filter finds.
+	{{ .GoField }} *{{ .Source }}Filter
 	{{- else }}
 	// {{ .GoField }} keeps the rows that some{{ if .SourceLive }} live{{ end }} {{ .Source }} row the filter
 	// finds points at by its {{ .Field }} (D108, D180): one condition, the key
@@ -1348,6 +1351,12 @@ func (f *{{ .TypeName }}Filter) conditions(args *[]interface{}, paramOffset int)
 				*args = append(*args, {{ .Value }})
 			}
 			conditions = append(conditions, fmt.Sprintf({{ goRawString .SQL }}, strings.Join(placeholders, ", ")))
+		}
+{{- else if eq .Op "uuidArray" }}
+		if len({{ .Field }}.{{ .Member }}) > 0 {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf({{ goRawString .SQL }}, paramNum))
+			*args = append(*args, {{ .Value }})
 		}
 {{- else if eq .Op "between" }}
 		if {{ .Field }}.Between != nil {

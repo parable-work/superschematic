@@ -330,6 +330,7 @@ type SDKOutput struct {
 	HasFilteredEndpoints     bool            // Whether any endpoint takes a filter (FilterBy, D106), which gates filterParams and withFilter in client.ts
 	HasPagedEndpoints        bool            // Whether any endpoint is @paginated (gates Page and pageItems, D60)
 	HasSubscribableEndpoints bool            // Whether any endpoint is @subscribable (gates SubscribeOptions and HttpClient.subscribe, #696)
+	MultiplexWebSocketPath   string          // Configured outputs.api.subscriptions.multiplexWebSocket path (#927), empty when disabled
 	HasSortedEndpoints       bool            // Whether a paged endpoint takes a sort (SortBy, D60 amended), which the README's paged lists then name
 	Timestamp                string          // Generation timestamp
 	Version                  string          // Package version
@@ -523,6 +524,9 @@ func Generate(apiOutput *apigen.APIOutput, parseableTypes map[string]bool, clock
 			namespaceMap[ns].HasSubscribableEndpoints = true
 			output.HasSubscribableEndpoints = true
 		}
+	}
+	if apiOutput.HasMultiplexWebSocket() {
+		output.MultiplexWebSocketPath = apiOutput.MultiplexWebSocketPath()
 	}
 
 	// Each namespace's behavior uses become its members (D103), checked

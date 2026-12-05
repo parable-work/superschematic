@@ -102,6 +102,31 @@ export type TypesOutputConfig = Partial<Record<TargetLanguage, TargetOutputConfi
 export type ApiLanguage = "GO" | "RUST" | "TYPESCRIPT";
 
 /**
+ * Live subscription transport and resilience settings for `@subscribable` operations (#696, #927).
+ */
+export type ApiSubscriptionsConfig = {
+  /** Enable per-route SSE (`Accept: text/event-stream`). Defaults to true. */
+  readonly sse?: boolean;
+  /**
+   * Optional single-socket multiplexed WebSocket endpoint path (for example `"/api/subscriptions"`).
+   * Shares route authentication, `@rateLimit` (counted per `SUB` open), and RFC 9457 error codes.
+   */
+  readonly multiplexWebSocket?: string;
+  /** Maximum concurrent subscriptions per multiplexed WebSocket connection. Defaults to 64. */
+  readonly maxSubsPerConnection?: number;
+  /**
+   * Maximum milliseconds over which `closed("server_draining")` frames are spread uniformly
+   * on `SIGTERM`/`SIGINT` so fleets do not reconnect in lockstep. Defaults to 0 unless set.
+   */
+  readonly drainJitterMs?: number;
+  /**
+   * Short-TTL singleflight cache window in milliseconds for hot connect/auth lookups
+   * (such as `TeamAuthenticator` and session/grant verification). Defaults to 0 (disabled).
+   */
+  readonly singleflightAuthCacheMs?: number;
+};
+
+/**
  * The REST API server. The server imports the service's types in its language, so an enabled API needs that language enabled in types: go for GO (the default), rust for RUST, typescript for TYPESCRIPT.
  */
 export type ApiOutputConfig = {
@@ -124,6 +149,10 @@ export type ApiOutputConfig = {
    * Arm the router's runtime conformance seams (#928): the trace middleware, each route's operation marker and auth gate guard, and a read of SUPERSCHEMATIC_CONFORMANCE_TRACE when the router is built. With the variable unset, or with no in-memory collector installed, every seam is a no-op that allocates nothing and does no file I/O. No request can turn tracing on. superschematic conformance check replays the trace against the schema. Unset is false.
    */
   readonly conformanceTrace?: boolean;
+  /**
+   * Live subscription transport and resilience settings for `@subscribable` operations (#927).
+   */
+  readonly subscriptions?: ApiSubscriptionsConfig;
 };
 
 /**

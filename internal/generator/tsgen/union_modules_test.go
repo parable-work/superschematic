@@ -52,6 +52,7 @@ export {
   validateShape,
   parseShapeJson,
   applyShapeDefaults,
+  normalizeShapeScalars,
 } from '../unions';
 `
 	if got := readShapes("validators/types/shape.ts"); got != shapeModule {
@@ -66,7 +67,7 @@ export {
 	index := readDrawing("validators/types/index.ts")
 	for _, union := range []string{"Figure", "Marker", "Contact"} {
 		module := readDrawing("validators/types/" + strings.ToLower(union) + ".ts")
-		for _, want := range []string{"  parse" + union + "FromJSON,\n  validate" + union + ",\n  parse" + union + "Json,\n  apply" + union + "Defaults,\n} from '../unions';"} {
+		for _, want := range []string{"  parse" + union + "FromJSON,\n  validate" + union + ",\n  parse" + union + "Json,\n  apply" + union + "Defaults,\n  normalize" + union + "Scalars,\n} from '../unions';"} {
 			if !strings.Contains(module, want) {
 				t.Errorf("validators/types/%s.ts lacks %q:\n%s", strings.ToLower(union), want, module)
 			}
@@ -82,7 +83,7 @@ export {
 		t.Fatal(err)
 	}
 	readVariant, _ := writePackage(t, variant, "fixture-variant-field-db", nil, unionModulesOn)
-	if module := readVariant("validators/types/stepresult.ts"); !strings.Contains(module, "  parseStepResultJson,\n  applyStepResultDefaults,\n  validateStepResultBy,\n  parseStepResultFromJSONBy,\n  applyStepResultDefaultsBy,\n} from '../unions';") {
+	if module := readVariant("validators/types/stepresult.ts"); !strings.Contains(module, "  parseStepResultJson,\n  applyStepResultDefaults,\n  normalizeStepResultScalars,\n  validateStepResultBy,\n  parseStepResultFromJSONBy,\n  applyStepResultDefaultsBy,\n  normalizeStepResultScalarsBy,\n} from '../unions';") {
 		t.Errorf("validators/types/stepresult.ts lacks the variant union's functions:\n%s", module)
 	}
 }

@@ -54,6 +54,28 @@ type AuthProvider interface {
 	OpenAPIParameters(output *APIOutput) []map[string]any
 }
 
+// RenderedFile is a file an AuthProvider emits beside a generated TypeScript
+// or Rust server (docs/extension-model.md section 8.4).
+type RenderedFile struct {
+	Path    string
+	Content []byte
+}
+
+// TypeScriptAuthProvider is an optional interface an AuthProvider implements
+// to emit provider-specific files into a generated TypeScript REST API package
+// (tsrestgen), along with barrel export specifiers (such as "./auth-provider")
+// re-exported from index.ts.
+type TypeScriptAuthProvider interface {
+	TypeScriptFiles(output *APIOutput) (files []RenderedFile, exports []string, err error)
+}
+
+// RustAuthProvider is an optional interface an AuthProvider implements to emit
+// provider-specific modules into a generated Rust REST API crate (rustrestgen),
+// along with top-level module names (such as "auth_provider") declared in lib.rs.
+type RustAuthProvider interface {
+	RustFiles(output *APIOutput) (files []RenderedFile, modules []string, err error)
+}
+
 // AuthModel is what AuthProvider.Analyze returns. User and Identity are
 // the core's half, the user model (D50) the upstream schema declares and
 // whether the server authenticates with it; Extra is the provider's own

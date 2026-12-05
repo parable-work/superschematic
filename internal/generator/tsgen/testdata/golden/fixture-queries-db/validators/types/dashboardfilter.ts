@@ -197,6 +197,15 @@ export function applyDashboardFilterDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a DashboardFilter with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeDashboardFilterScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a DashboardFilter from JSON wire format into runtime types
  */
 

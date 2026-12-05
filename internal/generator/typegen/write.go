@@ -76,11 +76,13 @@ func (o *ModuleOutput) NeedsRuneCount() bool {
 // element type's zero value, which Validate cannot tell from a real one. A
 // map whose values are lists is not among them; no validator checks the
 // elements of a map value. Nor is a list whose null elements
-// go.json_list_null_elements = "keep" keeps (KeepsNullJSONElements).
+// go.json_list_null_elements = "keep" keeps (KeepsNullJSONElements), or
+// one go.list_null_elements = "zero" leaves to encoding/json
+// (ZeroesNullElements).
 func (t TypeInfo) ListFields() []FieldInfo {
 	var fields []FieldInfo
 	for _, field := range t.Fields {
-		if field.IsArray && !field.IsMap && !field.KeepsNullJSONElements {
+		if field.IsArray && !field.IsMap && !field.KeepsNullJSONElements && !field.ZeroesNullElements {
 			fields = append(fields, field)
 		}
 	}
@@ -240,6 +242,31 @@ func (t TypeInfo) RecordedDurationFields() []FieldInfo {
 // DurationFields returns, so the file carries decodeDurationField.
 func (o *ModuleOutput) HasDurationFields() bool {
 	return len(o.DurationTextChecks()) > 0
+}
+
+// NormalizableScalarFields returns the string-backed fields of t whose scalar
+// has a custom normalize step (isNormalizableScalarField), in field order.
+// UnmarshalJSON normalizes each decoded value via scalars.Normalize before
+// callers run Validate.
+func (t TypeInfo) NormalizableScalarFields() []FieldInfo {
+	var fields []FieldInfo
+	for _, field := range t.Fields {
+		if isNormalizableScalarField(field) {
+			fields = append(fields, field)
+		}
+	}
+	return fields
+}
+
+// HasNormalizableScalarFields reports whether any type in types.go has a field
+// NormalizableScalarFields returns, so the file carries normalizeScalarValue.
+func (o *ModuleOutput) HasNormalizableScalarFields() bool {
+	for _, typeInfo := range o.Types {
+		if len(typeInfo.NormalizableScalarFields()) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // DurationTextCheck is one check<Symbol>Text function in types.go: a

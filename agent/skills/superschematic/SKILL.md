@@ -223,6 +223,14 @@ path for when the store is unavailable.
   serves MCP makes the API its own OAuth 2.1 authorization server (#695):
   discovery, a consent page and grants narrowed as a key is. Do not put an
   identity provider in front of it.
+  For keypair-signed requests (`Authorization: KeySig v1, ...` with Ed25519
+  or BIP-340 Schnorr) and stateless federated `X-Identity-Voucher` JWS
+  instead of bearer sessions, set `auth_provider = "keyauth"` with
+  `[extension.keyauth]` in `superschematic.toml` and mark the binding table
+  with `@publicKeyBindings()` from `@superschematic/keyauth` (docs:
+  `guides/keyauth/`). All four generated SDKs accept a provider-neutral
+  request-signer hook (`SignRequest` / `signRequest` / `request_signer`)
+  paired with each runtime's `withKeypairSigner` helper.
 - **Row-level multi-tenancy is declared.** Mark one DB table
   `@tenant({ hostField })` (single UUID key), an empty membership class
   `@tenantMembers()`, scoped tables `@tenantScoped()`, and global tables
@@ -299,6 +307,20 @@ path for when the store is unavailable.
   `@accessLog` records each reveal (D156). These hold on TypeScript
   servers and Postgres only, for now (docs:
   `guides/api-routes/#per-record-access`).
+- **Live feeds are declared on the `GET` route and its DB tables.** Add
+  `@notifyChanges` on watched DB tables and `@subscribable({ mode?,
+  cursorField?, maxBackfillRows?, retentionWindowSeconds? })` on any `GET`
+  operation (#696, #927). Default `mode: "snapshot"` streams deduplicated
+  views; `mode: "delta"` requires a monotonic `cursorField` and runs an
+  overlap-safe 4-step Buffering -> Backfill + `eose` -> Drain (`item`/`gone`
+  with zero row fields on `@audience`/grant revocation) -> Live sequence. Set
+  `outputs.api.subscriptions` in `schema.config.ts` (`sse`,
+  `multiplexWebSocket`, `maxSubsPerConnection`, `drainJitterMs`,
+  `singleflightAuthCacheMs`) to enable single-socket WebSocket multiplexing,
+  jittered `SIGTERM` drain closes, and singleflight auth coalescing. All four
+  SDKs generate cursor-resuming `subscribe*` iterators with full-jitter
+  backoff and a `SubscriptionClient` when `multiplexWebSocket` is configured
+  (docs: `guides/subscriptions/`).
 - **Retries, per-caller budgets and old clients are declared.** A write a
   client may send twice takes `@idempotent({ ttl? })` and a table
   `IdempotencyKey implements IdempotencyKeys` in its database (D140; Go,

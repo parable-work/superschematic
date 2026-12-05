@@ -4,7 +4,7 @@ import type { ValidationResult } from '{{$.Naming.ScalarNpmPackage}}/validation'
 import { ParseError } from './errors';
 import type { {{join .UnionNames ", "}} } from '../types';
 {{- range .UnionMemberImports}}
-import { {{range $i, $name := .Names}}{{if $i}}, {{end}}parse{{$name}}FromJSON, parse{{$name}}JsonNonStrict, apply{{$name}}Defaults{{end}} } from '{{.Module}}';
+import { {{range $i, $name := .Names}}{{if $i}}, {{end}}parse{{$name}}FromJSON, parse{{$name}}JsonNonStrict, apply{{$name}}Defaults, normalize{{$name}}Scalars{{end}} } from '{{.Module}}';
 {{- end}}
 {{- range .UnionReads.ScalarImports}}
 import { {{join .Names ", "}} } from '{{.Module}}';
@@ -20,6 +20,7 @@ type UnionMember = readonly [
   parse: (input: unknown) => unknown,
   check: (input: unknown) => unknown,
   defaults: (input: unknown) => unknown,
+  normalize: (input: unknown) => unknown,
 ];
 
 /**
@@ -275,7 +276,7 @@ function noMemberReads(union: string): ValidationResult {
 /** {{.Name}}'s members, in the order READ_UNIONS lists them. */
 const {{.Name}}Members: readonly UnionMember[] = [
 {{- range .Members}}
-  [parse{{.Name}}FromJSON, parse{{.Name}}JsonNonStrict, apply{{.Name}}Defaults],
+  [parse{{.Name}}FromJSON, parse{{.Name}}JsonNonStrict, apply{{.Name}}Defaults, normalize{{.Name}}Scalars],
 {{- end}}
 ];
 {{- if $byTag}}
@@ -423,6 +424,23 @@ export function apply{{.Name}}Defaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a {{.Name}} with string-backed normalizable scalars of
+ * the member it is rewritten to their canonical form.
+ */
+export function normalize{{.Name}}Scalars(input: unknown): unknown {
+  const payload = unionPayload(input);
+  if (payload === undefined) {
+    return input;
+  }
+{{- if $byTag}}
+  const index = {{.Name}}Tags.get(payload[{{jsonString .Discriminator}}]) ?? -1;
+{{- else}}
+  const index = withPicks(() => pickUnionMember({{jsonString .Name}}, payload));
+{{- end}}
+  return index < 0 ? input : {{.Name}}Members[index][3](payload);
+}
+
+/**
  * Checks a {{.Name}} as a request's body argument holds it, as
  * parse<Type>Json checks an object: it throws ParseError when the member
  * the union picks breaks a rule of its own (`validation failed`, with the
@@ -430,11 +448,12 @@ export function apply{{.Name}}Defaults(input: unknown): unknown {
  * parse{{.Name}}FromJSON to read.
  */
 export function parse{{.Name}}Json(input: unknown): unknown {
-  const errors = validate{{.Name}}(input as {{.Name}});
+  const normalized = normalize{{.Name}}Scalars(input);
+  const errors = validate{{.Name}}(normalized as {{.Name}});
   if (errors !== true) {
     throw new ParseError(`parse{{.Name}} json validation failed: ${JSON.stringify(errors)}`, 'validation failed', errors);
   }
-  return input;
+  return normalized;
 }
 {{- if .By}}
 
@@ -495,6 +514,20 @@ export function apply{{.Name}}DefaultsBy(by: unknown, input: unknown): unknown {
     return input;
   }
   return {{.Name}}Members[index][2](payload);
+}
+
+/**
+ * Returns a copy of a field's {{.Name}} with string-backed normalizable
+ * scalars of the member its sibling {{.By}} names rewritten to their
+ * canonical form.
+ */
+export function normalize{{.Name}}ScalarsBy(by: unknown, input: unknown): unknown {
+  const index = {{.Name}}Arms.get(by);
+  const payload = unionPayload(input);
+  if (index === undefined || payload === undefined) {
+    return input;
+  }
+  return {{.Name}}Members[index][3](payload);
 }
 {{- end}}
 {{end -}}

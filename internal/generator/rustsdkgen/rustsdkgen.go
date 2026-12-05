@@ -69,6 +69,8 @@ type SDKOutput struct {
 	// @subscribable (#696); src/subscribe.rs then provides SubscribeOptions
 	// and SubscriptionStream.
 	HasSubscribableEndpoints bool
+	// MultiplexWebSocketPath is outputs.api.subscriptions.multiplexWebSocket (#927).
+	MultiplexWebSocketPath string
 	// HasFileDownloads reports whether an operation answers a FileDownload
 	// (D81); src/runtime.rs then carries FileDownload and
 	// filename_from_content_disposition, src/client.rs carries request_file,
@@ -584,6 +586,9 @@ func Generate(apiOutput *apigen.APIOutput, crateName, typesCrate string, clock c
 			continue
 		}
 		ns.Endpoints = append(ns.Endpoints, converted)
+	}
+	if apiOutput.HasMultiplexWebSocket() {
+		output.MultiplexWebSocketPath = apiOutput.MultiplexWebSocketPath()
 	}
 
 	// Each namespace's behavior uses become its members (D103), checked

@@ -258,9 +258,14 @@ pub fn validate_tenant_view_required(value: Option<&Value>) -> rt::ScalarResult 
     rt::require_object(value, validate_tenant_view)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_tenant_view(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TenantView`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_tenant_view` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_tenant_view` decodes.
 pub fn prepare_tenant_view(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -423,9 +428,14 @@ pub fn validate_create_tenant_input_required(value: Option<&Value>) -> rt::Scala
     rt::require_object(value, validate_create_tenant_input)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_create_tenant_input(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `CreateTenantInput`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_create_tenant_input` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_create_tenant_input` decodes.
 pub fn prepare_create_tenant_input(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);

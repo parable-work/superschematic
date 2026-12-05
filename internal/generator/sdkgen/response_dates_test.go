@@ -202,7 +202,7 @@ func TestImportedTypesAreParseable(t *testing.T) {
 	}
 	lib := naming.Default().NpmTypesPackage(sdktest.ResponseDatesLibrary)
 	for _, want := range []string{
-		"  parseStampFromJSON,\n  applyStampDefaults,\n} from '" + lib + "/validators/types';",
+		"  parseStampFromJSON,\n  applyStampDefaults,\n  normalizeStampScalars,\n} from '" + lib + "/validators/types';",
 		"export { parseMarkFromJSON } from '" + lib + "/validators';",
 	} {
 		if !strings.Contains(string(index), want) {

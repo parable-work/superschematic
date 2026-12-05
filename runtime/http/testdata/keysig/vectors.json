@@ -1,0 +1,120 @@
+{
+  "version": "v1",
+  "request_vectors": [
+    {
+      "name": "ed25519-get-empty-body",
+      "alg": "ed25519",
+      "secret_hex": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+      "pub_hex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+      "method": "GET",
+      "host": "api.example.org",
+      "path_and_query": "/v1/items?limit=10\u0026sort=asc",
+      "body_utf8": "",
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "ts": 1700000000,
+      "nonce": "550e8400-e29b-41d4-a716-446655440000",
+      "canonical": "v1\nGET\napi.example.org\n/v1/items?limit=10\u0026sort=asc\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n1700000000\n550e8400-e29b-41d4-a716-446655440000",
+      "sig_hex": "8a525ee978d40244d9d76e4cfe737dd89af4cad2d863e749abeb805f584a2598979b0455828e39fe0a311291d6c8d77291a79ad0e190db53dffe99e9134b6508",
+      "authorization_header": "KeySig v1, alg=\"ed25519\", pub=\"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\", ts=\"1700000000\", nonce=\"550e8400-e29b-41d4-a716-446655440000\", body_sha256=\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\", sig=\"8a525ee978d40244d9d76e4cfe737dd89af4cad2d863e749abeb805f584a2598979b0455828e39fe0a311291d6c8d77291a79ad0e190db53dffe99e9134b6508\""
+    },
+    {
+      "name": "ed25519-post-json-body",
+      "alg": "ed25519",
+      "secret_hex": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+      "pub_hex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+      "method": "POST",
+      "host": "API.Example.ORG:8443",
+      "path_and_query": "/v1/orders",
+      "body_utf8": "{\"amount\":42,\"currency\":\"USD\"}",
+      "body_sha256": "eb7f5cf711e76180283fb499aacdc32408904d0099f169b636fb96b22426ceea",
+      "ts": 1700000123,
+      "nonce": "7a9c5b20-1111-4222-8333-444455556666",
+      "canonical": "v1\nPOST\napi.example.org:8443\n/v1/orders\neb7f5cf711e76180283fb499aacdc32408904d0099f169b636fb96b22426ceea\n1700000123\n7a9c5b20-1111-4222-8333-444455556666",
+      "sig_hex": "18c0b529f9e299fac17462fa22f55f3dd5a28e8343cbede81c436d5983b24fd8ec10cb63ece447cd70445e02c79e09a423d5030bbe6918990aa83a575e54e100",
+      "authorization_header": "KeySig v1, alg=\"ed25519\", pub=\"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\", ts=\"1700000123\", nonce=\"7a9c5b20-1111-4222-8333-444455556666\", body_sha256=\"eb7f5cf711e76180283fb499aacdc32408904d0099f169b636fb96b22426ceea\", sig=\"18c0b529f9e299fac17462fa22f55f3dd5a28e8343cbede81c436d5983b24fd8ec10cb63ece447cd70445e02c79e09a423d5030bbe6918990aa83a575e54e100\""
+    },
+    {
+      "name": "schnorr-get-empty-body",
+      "alg": "secp256k1-schnorr",
+      "secret_hex": "0000000000000000000000000000000000000000000000000000000000000003",
+      "pub_hex": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+      "aux_hex": "0000000000000000000000000000000000000000000000000000000000000001",
+      "method": "GET",
+      "host": "api.example.org",
+      "path_and_query": "/v1/items?limit=10\u0026sort=asc",
+      "body_utf8": "",
+      "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "ts": 1700000000,
+      "nonce": "550e8400-e29b-41d4-a716-446655440000",
+      "canonical": "v1\nGET\napi.example.org\n/v1/items?limit=10\u0026sort=asc\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n1700000000\n550e8400-e29b-41d4-a716-446655440000",
+      "sig_hex": "daa0b55d2d65d9c3fd91b3a5293033e3abb3e1fae888f5b5b002b7f6fa7fe3300fe539d176e3ec1df4fa4b58c9ebe6c4f50ac6b0c5300d917f6fedba4d35fa99",
+      "authorization_header": "KeySig v1, alg=\"secp256k1-schnorr\", pub=\"f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9\", ts=\"1700000000\", nonce=\"550e8400-e29b-41d4-a716-446655440000\", body_sha256=\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\", sig=\"daa0b55d2d65d9c3fd91b3a5293033e3abb3e1fae888f5b5b002b7f6fa7fe3300fe539d176e3ec1df4fa4b58c9ebe6c4f50ac6b0c5300d917f6fedba4d35fa99\""
+    },
+    {
+      "name": "schnorr-post-json-body",
+      "alg": "secp256k1-schnorr",
+      "secret_hex": "0000000000000000000000000000000000000000000000000000000000000003",
+      "pub_hex": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+      "aux_hex": "0000000000000000000000000000000000000000000000000000000000000001",
+      "method": "POST",
+      "host": "api.example.org",
+      "path_and_query": "/v1/orders",
+      "body_utf8": "{\"amount\":42,\"currency\":\"USD\"}",
+      "body_sha256": "eb7f5cf711e76180283fb499aacdc32408904d0099f169b636fb96b22426ceea",
+      "ts": 1700000123,
+      "nonce": "7a9c5b20-1111-4222-8333-444455556666",
+      "canonical": "v1\nPOST\napi.example.org\n/v1/orders\neb7f5cf711e76180283fb499aacdc32408904d0099f169b636fb96b22426ceea\n1700000123\n7a9c5b20-1111-4222-8333-444455556666",
+      "sig_hex": "74e0bcd0cce29b50217dffe54eca1de8096f8436a4b617c7b920efbcc25a260c2410565031e9c85ee9e4568b00e5d092e775a9986197db1591a7b2b0153b73b3",
+      "authorization_header": "KeySig v1, alg=\"secp256k1-schnorr\", pub=\"f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9\", ts=\"1700000123\", nonce=\"7a9c5b20-1111-4222-8333-444455556666\", body_sha256=\"eb7f5cf711e76180283fb499aacdc32408904d0099f169b636fb96b22426ceea\", sig=\"74e0bcd0cce29b50217dffe54eca1de8096f8436a4b617c7b920efbcc25a260c2410565031e9c85ee9e4568b00e5d092e775a9986197db1591a7b2b0153b73b3\""
+    }
+  ],
+  "owner_attestation_vectors": [
+    {
+      "name": "ed25519-owner-attestation",
+      "alg": "ed25519",
+      "owner_secret_hex": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+      "owner_pub_hex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+      "agent_pub_hex": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+      "scope_host": "api.example.org",
+      "issued_at": 1700000000,
+      "canonical": "v1-owner\nf9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9\napi.example.org\n1700000000",
+      "sig_hex": "cdf3890e2cdf680800a90ac4cc4c5ddcd555609b91b09ed515aa2e182ef245c25c5addfddb671e5335b1e504153050bd19827b837088a1949ba3cc07743f9a05",
+      "header_value": "v1, alg=\"ed25519\", owner_pub=\"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\", scope_host=\"api.example.org\", issued_at=\"1700000000\", sig=\"cdf3890e2cdf680800a90ac4cc4c5ddcd555609b91b09ed515aa2e182ef245c25c5addfddb671e5335b1e504153050bd19827b837088a1949ba3cc07743f9a05\""
+    },
+    {
+      "name": "schnorr-owner-attestation",
+      "alg": "secp256k1-schnorr",
+      "owner_secret_hex": "0000000000000000000000000000000000000000000000000000000000000003",
+      "owner_pub_hex": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
+      "aux_hex": "0000000000000000000000000000000000000000000000000000000000000001",
+      "agent_pub_hex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+      "scope_host": "api.example.org",
+      "issued_at": 1700000000,
+      "canonical": "v1-owner\nd75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\napi.example.org\n1700000000",
+      "sig_hex": "3424b4f297f9d73feee126a561c2b49676dea5d93a3afbde84c9a2fbf21e9d5aca14c4f31c40bf956e8f59a58a3d793af6ec54cb6cc289ce6e5e15128729cfec",
+      "header_value": "v1, alg=\"secp256k1-schnorr\", owner_pub=\"f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9\", scope_host=\"api.example.org\", issued_at=\"1700000000\", sig=\"3424b4f297f9d73feee126a561c2b49676dea5d93a3afbde84c9a2fbf21e9d5aca14c4f31c40bf956e8f59a58a3d793af6ec54cb6cc289ce6e5e15128729cfec\""
+    }
+  ],
+  "invalid_headers": [
+    {
+      "name": "missing-scheme",
+      "header": "Bearer abc"
+    },
+    {
+      "name": "wrong-version",
+      "header": "KeySig v2, alg=\"ed25519\", pub=\"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\", ts=\"1700000000\", nonce=\"n1\", body_sha256=\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\", sig=\"00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\""
+    },
+    {
+      "name": "missing-ts",
+      "header": "KeySig v1, alg=\"ed25519\", pub=\"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\", nonce=\"n1\", body_sha256=\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\", sig=\"00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\""
+    },
+    {
+      "name": "unknown-alg",
+      "header": "KeySig v1, alg=\"rsa\", pub=\"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\", ts=\"1700000000\", nonce=\"n1\", body_sha256=\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\", sig=\"00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\""
+    },
+    {
+      "name": "uppercase-pub-hex",
+      "header": "KeySig v1, alg=\"ed25519\", pub=\"D75A980182B10AB7D54BFED3C964073A0EE172F3DAA62325AF021A68F707511A\", ts=\"1700000000\", nonce=\"n1\", body_sha256=\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\", sig=\"00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\""
+    }
+  ]
+}

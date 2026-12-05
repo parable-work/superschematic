@@ -145,6 +145,15 @@ export function applyCourierDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a Courier with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeCourierScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a Courier from JSON wire format into runtime types
  */
 

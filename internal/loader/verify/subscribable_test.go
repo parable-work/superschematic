@@ -413,4 +413,101 @@ func TestCheckSubscribable(t *testing.T) {
 			t.Fatalf("got err=%v, want Team @notifyChanges refusal", err)
 		}
 	})
+
+	t.Run("delta mode validates cursorField and @audience visibility (#927)", func(t *testing.T) {
+		db := subscribableTestDB(true, []string{"customerId"})
+		db.Types["Order"].Fields = append(db.Types["Order"].Fields,
+			&ir.FieldDef{Name: "updatedAt", TypeRef: ir.TypeRef{Name: "Time.DateTime"}, Required: true},
+			&ir.FieldDef{Name: "active", TypeRef: ir.TypeRef{Name: "boolean"}, Required: true},
+		)
+		db.Types["Order"].Audience = &ir.AudienceDef{Owner: "customerId"}
+
+		// Valid authenticated delta operation on @audience table.
+		validOp := &ir.FieldDef{
+			Name:       "listOrdersDelta",
+			HTTPMethod: "GET",
+			RestPath:   "orders",
+			Auth:       true,
+			Required:   true,
+			TypeRef:    ir.TypeRef{Name: "OrderView", IsArray: true},
+			TableOperation: &ir.TableOperation{
+				Kind: ir.TableOperationList,
+				Type: "Order",
+				By:   []string{"customerId"},
+			},
+			Subscribable: &ir.SubscribableConfig{
+				Mode:            ir.SubscribableModeDelta,
+				CursorField:     "updatedAt",
+				MaxBackfillRows: intPtr(500),
+			},
+		}
+		api := subscribableTestAPI(validOp, true)
+		res := CheckSubscribable(api, Input{Database: db})
+		if err := res.Err(); err != nil {
+			t.Fatalf("unexpected error on valid delta @audience op: %v", err)
+		}
+		if len(validOp.Subscribable.ResolvedWatches) != 1 || !validOp.Subscribable.ResolvedWatches[0].AudienceScoped {
+			t.Fatalf("expected AudienceScoped=true on resolved watch, got %+v", validOp.Subscribable.ResolvedWatches)
+		}
+		if len(validOp.Subscribable.ResolvedWatches[0].By) != 0 {
+			t.Fatalf("expected @audience table not to narrow out caller-only by filters, got %+v", validOp.Subscribable.ResolvedWatches[0].By)
+		}
+
+		// Refuses unauthenticated subscription on @audience table.
+		unauthOp := &ir.FieldDef{
+			Name:       "listOrdersPublic",
+			HTTPMethod: "GET",
+			RestPath:   "orders/public",
+			Auth:       false,
+			Required:   true,
+			TypeRef:    ir.TypeRef{Name: "OrderView", IsArray: true},
+			Subscribable: &ir.SubscribableConfig{
+				Watches:     []string{"Order"},
+				Mode:        ir.SubscribableModeDelta,
+				CursorField: "updatedAt",
+			},
+		}
+		resUnauth := CheckSubscribable(subscribableTestAPI(unauthOp, true), Input{Database: db})
+		if err := resUnauth.Err(); err == nil || !strings.Contains(err.Error(), "@audience") {
+			t.Fatalf("got err=%v, want @audience authentication refusal", err)
+		}
+
+		// Refuses missing cursorField column.
+		missingCursorOp := &ir.FieldDef{
+			Name:       "listOrdersMissingCursor",
+			HTTPMethod: "GET",
+			RestPath:   "orders/missing",
+			Auth:       true,
+			Required:   true,
+			TypeRef:    ir.TypeRef{Name: "OrderView", IsArray: true},
+			Subscribable: &ir.SubscribableConfig{
+				Watches:     []string{"Order"},
+				Mode:        ir.SubscribableModeDelta,
+				CursorField: "nonexistentCol",
+			},
+		}
+		resMissing := CheckSubscribable(subscribableTestAPI(missingCursorOp, true), Input{Database: db})
+		if err := resMissing.Err(); err == nil || !strings.Contains(err.Error(), "nonexistentCol") {
+			t.Fatalf("got err=%v, want missing cursorField refusal", err)
+		}
+
+		// Refuses boolean cursorField (not monotonic).
+		boolCursorOp := &ir.FieldDef{
+			Name:       "listOrdersBoolCursor",
+			HTTPMethod: "GET",
+			RestPath:   "orders/bool",
+			Auth:       true,
+			Required:   true,
+			TypeRef:    ir.TypeRef{Name: "OrderView", IsArray: true},
+			Subscribable: &ir.SubscribableConfig{
+				Watches:     []string{"Order"},
+				Mode:        ir.SubscribableModeDelta,
+				CursorField: "active",
+			},
+		}
+		resBool := CheckSubscribable(subscribableTestAPI(boolCursorOp, true), Input{Database: db})
+		if err := resBool.Err(); err == nil || !strings.Contains(err.Error(), "monotonic") {
+			t.Fatalf("got err=%v, want monotonic cursorField refusal", err)
+		}
+	})
 }

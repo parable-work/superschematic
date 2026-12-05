@@ -121,7 +121,11 @@ func (a *TypeScriptAPI) WrapIdentityExpr() string {
 		inner = "grantAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + ", runTokens: 'inner' })"
 	}
 	if a.Teams {
-		inner = "teamAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + " })"
+		if a.SingleflightAuthCacheMs > 0 {
+			inner = fmt.Sprintf("teamAuthenticator({ orm: %s.orm, inner: %s, singleflightCacheMs: %d })", a.Deps, inner, a.SingleflightAuthCacheMs)
+		} else {
+			inner = "teamAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + " })"
+		}
 	}
 	if a.CallerKeys {
 		inner = a.Module + ".callerAuthenticator(" + a.Config + ", " + inner + ")"
@@ -142,7 +146,11 @@ func (a *TypeScriptAPI) AuthenticatorFactory() string {
 		inner = "grantAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + ", runTokens: 'inner' })"
 	}
 	if a.Teams {
-		inner = "teamAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + " })"
+		if a.SingleflightAuthCacheMs > 0 {
+			inner = fmt.Sprintf("teamAuthenticator({ orm: %s.orm, inner: %s, singleflightCacheMs: %d })", a.Deps, inner, a.SingleflightAuthCacheMs)
+		} else {
+			inner = "teamAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + " })"
+		}
 	}
 	if a.CallerKeys {
 		// Outermost: a provider's key runs as the provider, with its role

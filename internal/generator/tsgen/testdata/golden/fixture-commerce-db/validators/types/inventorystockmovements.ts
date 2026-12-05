@@ -224,6 +224,15 @@ export function applyInventoryStockMovementsDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a InventoryStockMovements with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeInventoryStockMovementsScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a InventoryStockMovements from JSON wire format into runtime types
  */
 

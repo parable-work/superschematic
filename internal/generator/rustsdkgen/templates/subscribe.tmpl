@@ -1,8 +1,14 @@
 use std::marker::PhantomData;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+{{- if .MultiplexWebSocketPath}}
+use std::collections::HashMap;
+{{- end}}
 
 use reqwest::header::{HeaderMap, CONTENT_TYPE};
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use crate::client::HttpClient;
 use crate::errors::SDKError;
@@ -11,33 +17,126 @@ use crate::runtime::RequestOptions;
 const DEFAULT_RETRY_DELAY: Duration = Duration::from_millis(250);
 const DEFAULT_MAX_RETRY_DELAY: Duration = Duration::from_secs(10);
 
-/// Options for a `@subscribable` SSE stream (#696).
+static JITTER_SEED: AtomicU64 = AtomicU64::new(0x9e37_79b9_7f4a_7c15);
+
+fn full_jitter_delay(attempt: u32, base: Duration, max: Duration) -> Duration {
+    let base_ms = (base.as_millis() as u64).max(1);
+    let max_ms = (max.as_millis() as u64).max(base_ms);
+    let shift = attempt.min(20);
+    let cap_ms = base_ms.saturating_mul(1u64 << shift).min(max_ms).max(1);
+    let now_ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0u64, |d| d.as_nanos() as u64);
+    let mut x = JITTER_SEED
+        .fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed)
+        ^ now_ns;
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    let delay_ms = (x % cap_ms).max(1);
+    Duration::from_millis(delay_ms)
+}
+
+/// Redaction marker emitted when a previously visible row leaves caller
+/// visibility or is deleted (#927). Carries zero row fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubscriptionGoneEvent {
+    pub sub_id: String,
+    pub cursor: String,
+    pub id: String,
+}
+
+/// End-of-stored-events watermark marking backfill-to-live transition (#927).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubscriptionEoseEvent {
+    pub sub_id: String,
+    pub cursor: String,
+}
+
+/// Resync instruction when a client's cursor predates retention (#927).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubscriptionResetEvent {
+    pub sub_id: String,
+    pub reason: String,
+}
+
+/// Terminal or drain close marker (#927).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubscriptionClosedEvent {
+    pub sub_id: String,
+    pub code: String,
+    pub status: Option<u16>,
+    pub message: Option<String>,
+}
+
+/// Typed event yielded by a multiplexed WebSocket subscription (#927).
+#[derive(Clone, Debug)]
+pub enum SubscriptionEvent {
+    Item {
+        sub_id: String,
+        cursor: String,
+        data: Value,
+    },
+    Snapshot {
+        sub_id: String,
+        cursor: String,
+        data: Value,
+    },
+    Gone(SubscriptionGoneEvent),
+    Eose(SubscriptionEoseEvent),
+    Reset(SubscriptionResetEvent),
+    Closed(SubscriptionClosedEvent),
+}
+
+/// Options for a `@subscribable` SSE stream (#696, #927).
 #[derive(Clone, Default)]
 pub struct SubscribeOptions {
     /// Initial `Last-Event-ID` header sent on the first connection so the
     /// server skips an unchanged initial frame and resumes sequence numbering.
     pub last_event_id: Option<String>,
+    /// Initial catch-up cursor for delta subscriptions (#927).
+    pub cursor: Option<String>,
     /// Initial reconnect backoff delay after a transient drop or 5xx response
     /// (default: 250ms).
     pub retry_delay: Option<Duration>,
     /// Maximum exponential reconnect backoff delay (default: 10s).
     pub max_retry_delay: Option<Duration>,
+    /// Optional cap on consecutive transient/network/5xx failures before
+    /// returning a terminal error (#927). Persistent 401/403 always fail immediately.
+    pub max_consecutive_failures: Option<u32>,
+    /// Optional callback invoked on `gone` redaction events (#927).
+    pub on_gone: Option<Arc<dyn Fn(SubscriptionGoneEvent) + Send + Sync>>,
+    /// Optional callback invoked on `eose` watermark events (#927).
+    pub on_eose: Option<Arc<dyn Fn(SubscriptionEoseEvent) + Send + Sync>>,
+    /// Optional callback invoked on `reset` events (#927).
+    pub on_reset: Option<Arc<dyn Fn(SubscriptionResetEvent) + Send + Sync>>,
+    /// Optional callback invoked on `closed` events (#927).
+    pub on_closed: Option<Arc<dyn Fn(SubscriptionClosedEvent) + Send + Sync>>,
     /// Optional per-request options (forwarded user, request hook, etc.).
     pub request_options: Option<RequestOptions>,
 }
 
-/// Async stream of typed updates for a `@subscribable` GET operation (#696).
+/// Async stream of typed updates for a `@subscribable` GET operation (#696, #927).
 ///
-/// Reconnects automatically with `Last-Event-ID` on `event: reconnect` and
-/// transient 5xx/network drops. Drop the stream to close the HTTP connection.
+/// Tracks `cursor` / `Last-Event-ID`, handles `item`, `snapshot`, `gone`,
+/// `eose`, `reset`, and `closed` frames, applies full-jitter exponential
+/// backoff on transient failures, and terminates cleanly on persistent 401/403
+/// or `max_consecutive_failures`.
 pub struct SubscriptionStream<T> {
     client: HttpClient,
     path: String,
     query: Vec<(String, String)>,
     last_event_id: Option<String>,
+    cursor: Option<String>,
     retry_delay: Duration,
     max_retry_delay: Duration,
-    backoff: Duration,
+    max_consecutive_failures: u32,
+    failure_attempt: u32,
+    consecutive_failures: u32,
+    on_gone: Option<Arc<dyn Fn(SubscriptionGoneEvent) + Send + Sync>>,
+    on_eose: Option<Arc<dyn Fn(SubscriptionEoseEvent) + Send + Sync>>,
+    on_reset: Option<Arc<dyn Fn(SubscriptionResetEvent) + Send + Sync>>,
+    on_closed: Option<Arc<dyn Fn(SubscriptionClosedEvent) + Send + Sync>>,
     request_options: Option<RequestOptions>,
     response: Option<reqwest::Response>,
     response_headers: HeaderMap,
@@ -63,14 +162,23 @@ impl<T> SubscriptionStream<T> {
             .max_retry_delay
             .unwrap_or(DEFAULT_MAX_RETRY_DELAY)
             .max(retry_delay);
+        let cursor = opts.cursor.or_else(|| opts.last_event_id.clone());
+        let last_event_id = opts.last_event_id.or_else(|| cursor.clone());
         Self {
             client,
             path,
             query,
-            last_event_id: opts.last_event_id,
+            last_event_id,
+            cursor,
             retry_delay,
             max_retry_delay,
-            backoff: retry_delay,
+            max_consecutive_failures: opts.max_consecutive_failures.unwrap_or(0),
+            failure_attempt: 0,
+            consecutive_failures: 0,
+            on_gone: opts.on_gone,
+            on_eose: opts.on_eose,
+            on_reset: opts.on_reset,
+            on_closed: opts.on_closed,
             request_options: opts.request_options,
             response: None,
             response_headers: HeaderMap::new(),
@@ -89,6 +197,11 @@ impl<T> SubscriptionStream<T> {
         self.last_event_id.as_deref()
     }
 
+    /// The most recent delta `cursor` received on this stream, if any.
+    pub fn cursor(&self) -> Option<&str> {
+        self.cursor.as_deref()
+    }
+
     fn reset_parser(&mut self) {
         self.raw_buffer.clear();
         self.frame_id = None;
@@ -97,9 +210,9 @@ impl<T> SubscriptionStream<T> {
         self.has_fields = false;
     }
 
-    fn bump_backoff(&mut self) -> Duration {
-        let wait = self.backoff;
-        self.backoff = self.backoff.saturating_mul(2).min(self.max_retry_delay);
+    fn next_backoff(&mut self) -> Duration {
+        let wait = full_jitter_delay(self.failure_attempt, self.retry_delay, self.max_retry_delay);
+        self.failure_attempt = self.failure_attempt.saturating_add(1);
         wait
     }
 }
@@ -108,6 +221,7 @@ enum FrameAction<T> {
     Continue,
     Yield(Result<T, SDKError>),
     ReconnectImmediate,
+    ReconnectDraining,
 }
 
 impl<T: DeserializeOwned> SubscriptionStream<T> {
@@ -140,7 +254,17 @@ impl<T: DeserializeOwned> SubscriptionStream<T> {
                     FrameAction::ReconnectImmediate => {
                         self.response = None;
                         self.reset_parser();
-                        self.backoff = self.retry_delay;
+                        self.failure_attempt = 0;
+                        self.consecutive_failures = 0;
+                        continue;
+                    }
+                    FrameAction::ReconnectDraining => {
+                        self.response = None;
+                        self.reset_parser();
+                        self.failure_attempt = 0;
+                        self.consecutive_failures = 0;
+                        let wait = full_jitter_delay(0, self.retry_delay, self.max_retry_delay);
+                        tokio::time::sleep(wait).await;
                         continue;
                     }
                     FrameAction::Continue => {}
@@ -169,7 +293,18 @@ impl<T: DeserializeOwned> SubscriptionStream<T> {
                             FrameAction::ReconnectImmediate => {
                                 self.response = None;
                                 self.reset_parser();
-                                self.backoff = self.retry_delay;
+                                self.failure_attempt = 0;
+                                self.consecutive_failures = 0;
+                                continue;
+                            }
+                            FrameAction::ReconnectDraining => {
+                                self.response = None;
+                                self.reset_parser();
+                                self.failure_attempt = 0;
+                                self.consecutive_failures = 0;
+                                let wait =
+                                    full_jitter_delay(0, self.retry_delay, self.max_retry_delay);
+                                tokio::time::sleep(wait).await;
                                 continue;
                             }
                             FrameAction::Continue => {}
@@ -177,13 +312,13 @@ impl<T: DeserializeOwned> SubscriptionStream<T> {
                     }
                     self.response = None;
                     self.reset_parser();
-                    let wait = self.bump_backoff();
+                    let wait = self.next_backoff();
                     tokio::time::sleep(wait).await;
                 }
                 Err(_) => {
                     self.response = None;
                     self.reset_parser();
-                    let wait = self.bump_backoff();
+                    let wait = self.next_backoff();
                     tokio::time::sleep(wait).await;
                 }
             }
@@ -196,11 +331,18 @@ impl<T: DeserializeOwned> SubscriptionStream<T> {
         let mut fresh_service_token = false;
 
         loop {
+            let mut query = self.query.clone();
+            if let Some(cur) = &self.cursor {
+                if !cur.is_empty() && !query.iter().any(|(k, _)| k == "cursor") {
+                    query.push(("cursor".to_string(), cur.clone()));
+                }
+            }
+
             let resp = match self
                 .client
                 .open_subscription_response(
                     &self.path,
-                    &self.query,
+                    &query,
                     self.last_event_id.as_deref(),
                     self.request_options.as_ref(),
                     fresh_service_token,
@@ -208,8 +350,14 @@ impl<T: DeserializeOwned> SubscriptionStream<T> {
                 .await
             {
                 Ok(resp) => resp,
-                Err(SDKError::Network(_)) => {
-                    let wait = self.bump_backoff();
+                Err(SDKError::Network(err)) => {
+                    self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+                    if self.max_consecutive_failures > 0
+                        && self.consecutive_failures >= self.max_consecutive_failures
+                    {
+                        return Err(SDKError::Network(err));
+                    }
+                    let wait = self.next_backoff();
                     tokio::time::sleep(wait).await;
                     continue;
                 }
@@ -265,7 +413,13 @@ impl<T: DeserializeOwned> SubscriptionStream<T> {
                 continue;
             }
             if status.is_server_error() {
-                let wait = self.bump_backoff();
+                self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+                if self.max_consecutive_failures > 0
+                    && self.consecutive_failures >= self.max_consecutive_failures
+                {
+                    return Err(SDKError::api(status.as_u16(), &headers, &body));
+                }
+                let wait = self.next_backoff();
                 tokio::time::sleep(wait).await;
                 continue;
             }
@@ -276,7 +430,7 @@ impl<T: DeserializeOwned> SubscriptionStream<T> {
     fn drain_buffered_lines(&mut self) -> Option<FrameAction<T>> {
         while let Some(newline_pos) = self.raw_buffer.iter().position(|&b| b == b'\n') {
             let mut raw_line: Vec<u8> = self.raw_buffer.drain(..=newline_pos).collect();
-            raw_line.pop(); // remove trailing '\n'
+            raw_line.pop();
             if raw_line.last() == Some(&b'\r') {
                 raw_line.pop();
             }
@@ -350,22 +504,169 @@ impl<T: DeserializeOwned> SubscriptionStream<T> {
         }
         match ev.as_str() {
             "data" | "message" => {
-                self.backoff = self.retry_delay;
+                self.failure_attempt = 0;
+                self.consecutive_failures = 0;
                 match serde_json::from_str::<T>(&data) {
                     Ok(value) => FrameAction::Yield(Ok(value)),
                     Err(err) => FrameAction::Yield(Err(SDKError::Json(err))),
                 }
             }
+            "item" | "snapshot" => {
+                self.failure_attempt = 0;
+                self.consecutive_failures = 0;
+                match serde_json::from_str::<Value>(&data) {
+                    Ok(Value::Object(mut map)) if map.contains_key("data") => {
+                        if let Some(cur) = map.get("cursor").and_then(Value::as_str) {
+                            if !cur.is_empty() {
+                                self.cursor = Some(cur.to_string());
+                                self.last_event_id = Some(cur.to_string());
+                            }
+                        }
+                        let inner = map.remove("data").unwrap_or(Value::Null);
+                        match serde_json::from_value::<T>(inner) {
+                            Ok(value) => FrameAction::Yield(Ok(value)),
+                            Err(err) => FrameAction::Yield(Err(SDKError::Json(err))),
+                        }
+                    }
+                    Ok(val) => match serde_json::from_value::<T>(val) {
+                        Ok(value) => FrameAction::Yield(Ok(value)),
+                        Err(err) => FrameAction::Yield(Err(SDKError::Json(err))),
+                    },
+                    Err(err) => FrameAction::Yield(Err(SDKError::Json(err))),
+                }
+            }
+            "gone" => {
+                self.failure_attempt = 0;
+                self.consecutive_failures = 0;
+                let parsed = serde_json::from_str::<Value>(&data).unwrap_or(Value::Null);
+                let cur = parsed
+                    .get("cursor")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| self.last_event_id.clone())
+                    .unwrap_or_default();
+                if !cur.is_empty() {
+                    self.cursor = Some(cur.clone());
+                    self.last_event_id = Some(cur.clone());
+                }
+                if let Some(cb) = &self.on_gone {
+                    cb(SubscriptionGoneEvent {
+                        sub_id: parsed
+                            .get("subId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        cursor: cur,
+                        id: parsed
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                    });
+                }
+                FrameAction::Continue
+            }
+            "eose" => {
+                self.failure_attempt = 0;
+                self.consecutive_failures = 0;
+                let parsed = serde_json::from_str::<Value>(&data).unwrap_or(Value::Null);
+                let cur = parsed
+                    .get("cursor")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .or_else(|| self.last_event_id.clone())
+                    .unwrap_or_default();
+                if !cur.is_empty() {
+                    self.cursor = Some(cur.clone());
+                    self.last_event_id = Some(cur.clone());
+                }
+                if let Some(cb) = &self.on_eose {
+                    cb(SubscriptionEoseEvent {
+                        sub_id: parsed
+                            .get("subId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        cursor: cur,
+                    });
+                }
+                FrameAction::Continue
+            }
+            "reset" => {
+                self.failure_attempt = 0;
+                self.consecutive_failures = 0;
+                self.cursor = None;
+                self.last_event_id = None;
+                let parsed = serde_json::from_str::<Value>(&data).unwrap_or(Value::Null);
+                if let Some(cb) = &self.on_reset {
+                    cb(SubscriptionResetEvent {
+                        sub_id: parsed
+                            .get("subId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        reason: parsed
+                            .get("reason")
+                            .and_then(Value::as_str)
+                            .unwrap_or("cursor_expired")
+                            .to_string(),
+                    });
+                }
+                FrameAction::ReconnectImmediate
+            }
+            "closed" => {
+                let parsed = serde_json::from_str::<Value>(&data).unwrap_or(Value::Null);
+                let code = parsed
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .unwrap_or("closed")
+                    .to_string();
+                let status = parsed
+                    .get("status")
+                    .and_then(Value::as_u64)
+                    .and_then(|s| u16::try_from(s).ok());
+                let message = parsed
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                if let Some(cb) = &self.on_closed {
+                    cb(SubscriptionClosedEvent {
+                        sub_id: parsed
+                            .get("subId")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        code: code.clone(),
+                        status,
+                        message: message.clone(),
+                    });
+                }
+                if code == "max_lifetime" {
+                    return FrameAction::ReconnectImmediate;
+                }
+                if code == "server_draining" {
+                    return FrameAction::ReconnectDraining;
+                }
+                let err_status = status.unwrap_or(match code.as_str() {
+                    "unauthorized" => 401,
+                    "forbidden" => 403,
+                    _ => 500,
+                });
+                FrameAction::Yield(Err(SDKError::api(
+                    err_status,
+                    &self.response_headers,
+                    &data,
+                )))
+            }
             "reconnect" => {
-                self.backoff = self.retry_delay;
+                self.failure_attempt = 0;
+                self.consecutive_failures = 0;
                 FrameAction::ReconnectImmediate
             }
             "error" => {
                 let mut status: u16 = 500;
-                if let Ok(serde_json::Value::Object(map)) =
-                    serde_json::from_str::<serde_json::Value>(&data)
-                {
-                    if let Some(s) = map.get("status").and_then(serde_json::Value::as_u64) {
+                if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&data) {
+                    if let Some(s) = map.get("status").and_then(Value::as_u64) {
                         if s > 0 && s <= u64::from(u16::MAX) {
                             status = s as u16;
                         }
@@ -377,3 +678,529 @@ impl<T: DeserializeOwned> SubscriptionStream<T> {
         }
     }
 }
+{{- if .MultiplexWebSocketPath}}
+
+/// Configuration for the single-socket multiplexed `SubscriptionClient` (#927).
+#[derive(Clone, Default)]
+pub struct SubscriptionClientOptions {
+    pub path: Option<String>,
+    pub retry_delay: Option<Duration>,
+    pub max_retry_delay: Option<Duration>,
+    pub max_consecutive_failures: Option<u32>,
+}
+
+struct MultiplexSubState {
+    sub_id: String,
+    op: String,
+    params: Value,
+    cursor: String,
+    tx: tokio::sync::mpsc::Sender<Result<SubscriptionEvent, SDKError>>,
+}
+
+struct MultiplexShared {
+    client: HttpClient,
+    path: String,
+    retry_delay: Duration,
+    max_retry_delay: Duration,
+    max_consecutive_failures: u32,
+    state: tokio::sync::Mutex<MultiplexInner>,
+    seq: AtomicU64,
+}
+
+struct MultiplexInner {
+    subs: HashMap<String, MultiplexSubState>,
+    out_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    running: bool,
+    closed: bool,
+}
+
+/// Shared single-socket multiplexed WebSocket client (#927).
+#[derive(Clone)]
+pub struct SubscriptionClient {
+    shared: Arc<MultiplexShared>,
+}
+
+/// Handle to one multiplexed subscription on a `SubscriptionClient` (#927).
+pub struct MultiplexSubscription {
+    sub_id: String,
+    shared: Arc<MultiplexShared>,
+    rx: tokio::sync::mpsc::Receiver<Result<SubscriptionEvent, SDKError>>,
+}
+
+impl MultiplexSubscription {
+    pub async fn next(&mut self) -> Option<Result<SubscriptionEvent, SDKError>> {
+        self.rx.recv().await
+    }
+
+    pub async fn unsubscribe(self) {
+        let mut inner = self.shared.state.lock().await;
+        if inner.subs.remove(&self.sub_id).is_some() {
+            if let Some(tx) = &inner.out_tx {
+                let frame = serde_json::json!(["UNSUB", self.sub_id]).to_string();
+                let _ = tx.send(frame);
+            }
+        }
+    }
+}
+
+impl SubscriptionClient {
+    pub fn new(client: HttpClient, options: Option<SubscriptionClientOptions>) -> Self {
+        let opts = options.unwrap_or_default();
+        let retry_delay = opts.retry_delay.unwrap_or(DEFAULT_RETRY_DELAY);
+        let max_retry_delay = opts
+            .max_retry_delay
+            .unwrap_or(DEFAULT_MAX_RETRY_DELAY)
+            .max(retry_delay);
+        Self {
+            shared: Arc::new(MultiplexShared {
+                client,
+                path: opts
+                    .path
+                    .unwrap_or_else(|| {{printf "%q" .MultiplexWebSocketPath}}.to_string()),
+                retry_delay,
+                max_retry_delay,
+                max_consecutive_failures: opts.max_consecutive_failures.unwrap_or(0),
+                state: tokio::sync::Mutex::new(MultiplexInner {
+                    subs: HashMap::new(),
+                    out_tx: None,
+                    running: false,
+                    closed: false,
+                }),
+                seq: AtomicU64::new(0),
+            }),
+        }
+    }
+
+    pub async fn subscribe(
+        &self,
+        op: impl Into<String>,
+        params: Value,
+        cursor: Option<String>,
+    ) -> Result<MultiplexSubscription, SDKError> {
+        let sub_id = format!("sub-{}", self.shared.seq.fetch_add(1, Ordering::Relaxed) + 1);
+        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        let op = op.into();
+        let cur = cursor.unwrap_or_default();
+        let frame = build_sub_frame(&sub_id, &op, &params, &cur);
+
+        let mut inner = self.shared.state.lock().await;
+        if inner.closed {
+            return Err(SDKError::request("SubscriptionClient is closed"));
+        }
+        inner.subs.insert(
+            sub_id.clone(),
+            MultiplexSubState {
+                sub_id: sub_id.clone(),
+                op,
+                params,
+                cursor: cur,
+                tx,
+            },
+        );
+        if let Some(out_tx) = &inner.out_tx {
+            let _ = out_tx.send(frame);
+        } else if !inner.running {
+            inner.running = true;
+            let shared = Arc::clone(&self.shared);
+            tokio::spawn(async move {
+                run_multiplex_loop(shared).await;
+            });
+        }
+        Ok(MultiplexSubscription {
+            sub_id,
+            shared: Arc::clone(&self.shared),
+            rx,
+        })
+    }
+
+    pub async fn close(&self) {
+        let mut inner = self.shared.state.lock().await;
+        inner.closed = true;
+        inner.out_tx = None;
+        inner.subs.clear();
+    }
+}
+
+fn build_sub_frame(sub_id: &str, op: &str, params: &Value, cursor: &str) -> String {
+    if cursor.is_empty() {
+        serde_json::json!(["SUB", sub_id, op, params]).to_string()
+    } else {
+        serde_json::json!(["SUB", sub_id, op, params, cursor]).to_string()
+    }
+}
+
+async fn run_multiplex_loop(shared: Arc<MultiplexShared>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut attempt: u32 = 0;
+    let mut consecutive: u32 = 0;
+    loop {
+        {
+            let mut inner = shared.state.lock().await;
+            if inner.closed || inner.subs.is_empty() {
+                inner.running = false;
+                return;
+            }
+        }
+        let Ok((url, headers)) = shared.client.websocket_endpoint(&shared.path).await else {
+            consecutive = consecutive.saturating_add(1);
+            if shared.max_consecutive_failures > 0 && consecutive >= shared.max_consecutive_failures
+            {
+                fail_all_subs(&shared, SDKError::request("failed to resolve websocket endpoint"))
+                    .await;
+                return;
+            }
+            tokio::time::sleep(full_jitter_delay(
+                attempt,
+                shared.retry_delay,
+                shared.max_retry_delay,
+            ))
+            .await;
+            attempt = attempt.saturating_add(1);
+            continue;
+        };
+        let host = url.host_str().unwrap_or("127.0.0.1");
+        let port = url.port_or_known_default().unwrap_or(80);
+        let addr = format!("{host}:{port}");
+        let mut stream = match tokio::net::TcpStream::connect(&addr).await {
+            Ok(s) => s,
+            Err(err) => {
+                consecutive = consecutive.saturating_add(1);
+                if shared.max_consecutive_failures > 0
+                    && consecutive >= shared.max_consecutive_failures
+                {
+                    fail_all_subs(&shared, SDKError::request(format!("websocket connect: {err}")))
+                        .await;
+                    return;
+                }
+                tokio::time::sleep(full_jitter_delay(
+                    attempt,
+                    shared.retry_delay,
+                    shared.max_retry_delay,
+                ))
+                .await;
+                attempt = attempt.saturating_add(1);
+                continue;
+            }
+        };
+        let ws_key = b64_encode(&ws_random_key());
+        let mut req = format!(
+            "GET {} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {ws_key}\r\nSec-WebSocket-Version: 13\r\n",
+            url.path()
+        );
+        for (k, v) in headers {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        req.push_str("\r\n");
+        if stream.write_all(req.as_bytes()).await.is_err() {
+            continue;
+        }
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") && head.len() < 8192 {
+            if stream.read_exact(&mut byte).await.is_err() {
+                break;
+            }
+            head.push(byte[0]);
+        }
+        let head_str = String::from_utf8_lossy(&head);
+        let status_code = head_str
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        if status_code == 401 || status_code == 403 {
+            fail_all_subs(
+                &shared,
+                SDKError::api(status_code, &HeaderMap::new(), "websocket auth rejected"),
+            )
+            .await;
+            return;
+        }
+        if status_code != 101 {
+            consecutive = consecutive.saturating_add(1);
+            if shared.max_consecutive_failures > 0 && consecutive >= shared.max_consecutive_failures
+            {
+                fail_all_subs(
+                    &shared,
+                    SDKError::request(format!("websocket upgrade failed: HTTP {status_code}")),
+                )
+                .await;
+                return;
+            }
+            tokio::time::sleep(full_jitter_delay(
+                attempt,
+                shared.retry_delay,
+                shared.max_retry_delay,
+            ))
+            .await;
+            attempt = attempt.saturating_add(1);
+            continue;
+        }
+        attempt = 0;
+        consecutive = 0;
+
+        let (mut rd, mut wr) = stream.into_split();
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let initial_frames: Vec<String> = {
+            let mut inner = shared.state.lock().await;
+            if inner.closed {
+                inner.running = false;
+                return;
+            }
+            inner.out_tx = Some(out_tx.clone());
+            inner
+                .subs
+                .values()
+                .map(|s| build_sub_frame(&s.sub_id, &s.op, &s.params, &s.cursor))
+                .collect()
+        };
+        for f in initial_frames {
+            let _ = out_tx.send(f);
+        }
+        let writer = tokio::spawn(async move {
+            while let Some(msg) = out_rx.recv().await {
+                let encoded = encode_masked_text_frame(msg.as_bytes());
+                if wr.write_all(&encoded).await.is_err() {
+                    break;
+                }
+            }
+        });
+        while let Some(text) = read_ws_text_frame(&mut rd).await {
+            handle_multiplex_frame(&shared, &out_tx, &text).await;
+        }
+        writer.abort();
+        {
+            let mut inner = shared.state.lock().await;
+            inner.out_tx = None;
+        }
+        tokio::time::sleep(full_jitter_delay(
+            attempt,
+            shared.retry_delay,
+            shared.max_retry_delay,
+        ))
+        .await;
+        attempt = attempt.saturating_add(1);
+    }
+}
+
+async fn fail_all_subs(shared: &Arc<MultiplexShared>, err: SDKError) {
+    let mut inner = shared.state.lock().await;
+    inner.running = false;
+    inner.out_tx = None;
+    let subs: Vec<MultiplexSubState> = inner.subs.drain().map(|(_, v)| v).collect();
+    drop(inner);
+    let msg = err.to_string();
+    for s in subs {
+        let _ = s.tx.try_send(Err(SDKError::request(msg.clone())));
+    }
+}
+
+async fn handle_multiplex_frame(
+    shared: &Arc<MultiplexShared>,
+    out_tx: &tokio::sync::mpsc::UnboundedSender<String>,
+    raw: &str,
+) {
+    let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
+        return;
+    };
+    let Some(ftype) = parsed.get("type").and_then(Value::as_str) else {
+        return;
+    };
+    if ftype == "pong" {
+        return;
+    }
+    let sub_id = parsed
+        .get("subId")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let cur = parsed
+        .get("cursor")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let mut inner = shared.state.lock().await;
+    let Some(sub) = inner.subs.get_mut(&sub_id) else {
+        return;
+    };
+    if !cur.is_empty() && matches!(ftype, "item" | "snapshot" | "gone" | "eose") {
+        sub.cursor = cur.clone();
+    }
+    match ftype {
+        "item" => {
+            let _ = sub.tx.try_send(Ok(SubscriptionEvent::Item {
+                sub_id,
+                cursor: cur,
+                data: parsed.get("data").cloned().unwrap_or(Value::Null),
+            }));
+        }
+        "snapshot" => {
+            let _ = sub.tx.try_send(Ok(SubscriptionEvent::Snapshot {
+                sub_id,
+                cursor: cur,
+                data: parsed.get("data").cloned().unwrap_or(Value::Null),
+            }));
+        }
+        "gone" => {
+            let _ = sub.tx.try_send(Ok(SubscriptionEvent::Gone(SubscriptionGoneEvent {
+                sub_id,
+                cursor: cur,
+                id: parsed
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+            })));
+        }
+        "eose" => {
+            let _ = sub.tx.try_send(Ok(SubscriptionEvent::Eose(SubscriptionEoseEvent {
+                sub_id,
+                cursor: cur,
+            })));
+        }
+        "reset" => {
+            sub.cursor.clear();
+            let frame = build_sub_frame(&sub.sub_id, &sub.op, &sub.params, "");
+            let _ = sub.tx.try_send(Ok(SubscriptionEvent::Reset(SubscriptionResetEvent {
+                sub_id,
+                reason: parsed
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("cursor_expired")
+                    .to_string(),
+            })));
+            let _ = out_tx.send(frame);
+        }
+        "closed" => {
+            let code = parsed
+                .get("code")
+                .and_then(Value::as_str)
+                .unwrap_or("closed")
+                .to_string();
+            let status = parsed
+                .get("status")
+                .and_then(Value::as_u64)
+                .and_then(|s| u16::try_from(s).ok());
+            let message = parsed
+                .get("message")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            if code == "server_draining" || code == "max_lifetime" {
+                let resub = (code == "max_lifetime")
+                    .then(|| build_sub_frame(&sub.sub_id, &sub.op, &sub.params, &sub.cursor));
+                let _ = sub.tx.try_send(Ok(SubscriptionEvent::Closed(
+                    SubscriptionClosedEvent {
+                        sub_id,
+                        code,
+                        status,
+                        message,
+                    },
+                )));
+                if let Some(frame) = resub {
+                    let _ = out_tx.send(frame);
+                }
+            } else {
+                let err_status = status.unwrap_or(match code.as_str() {
+                    "unauthorized" => 401,
+                    "forbidden" => 403,
+                    _ => 500,
+                });
+                let _ = sub
+                    .tx
+                    .try_send(Err(SDKError::api(err_status, &HeaderMap::new(), raw)));
+                inner.subs.remove(&sub_id);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn ws_random_key() -> [u8; 16] {
+    let mut out = [0u8; 16];
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0u64, |d| d.as_nanos() as u64);
+    let a = JITTER_SEED.fetch_add(0x9e37_79b9_7f4a_7c15, Ordering::Relaxed) ^ now;
+    let b = a.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    out[..8].copy_from_slice(&a.to_le_bytes());
+    out[8..].copy_from_slice(&b.to_le_bytes());
+    out
+}
+
+fn b64_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 { u32::from(chunk[1]) } else { 0 };
+        let b2 = if chunk.len() > 2 { u32::from(chunk[2]) } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn encode_masked_text_frame(payload: &[u8]) -> Vec<u8> {
+    let mask = ws_random_key();
+    let m = [mask[0], mask[1], mask[2], mask[3]];
+    let mut out = Vec::with_capacity(payload.len() + 14);
+    out.push(0x81);
+    let len = payload.len();
+    if len <= 125 {
+        out.push(0x80 | (len as u8));
+    } else if len <= 65535 {
+        out.push(0x80 | 126);
+        out.extend_from_slice(&(len as u16).to_be_bytes());
+    } else {
+        out.push(0x80 | 127);
+        out.extend_from_slice(&(len as u64).to_be_bytes());
+    }
+    out.extend_from_slice(&m);
+    for (i, &b) in payload.iter().enumerate() {
+        out.push(b ^ m[i % 4]);
+    }
+    out
+}
+
+async fn read_ws_text_frame(rd: &mut tokio::net::tcp::OwnedReadHalf) -> Option<String> {
+    use tokio::io::AsyncReadExt;
+    loop {
+        let mut hdr = [0u8; 2];
+        rd.read_exact(&mut hdr).await.ok()?;
+        let opcode = hdr[0] & 0x0f;
+        let masked = (hdr[1] & 0x80) != 0;
+        let mut len = u64::from(hdr[1] & 0x7f);
+        if len == 126 {
+            let mut ext = [0u8; 2];
+            rd.read_exact(&mut ext).await.ok()?;
+            len = u64::from(u16::from_be_bytes(ext));
+        } else if len == 127 {
+            let mut ext = [0u8; 8];
+            rd.read_exact(&mut ext).await.ok()?;
+            len = u64::from_be_bytes(ext);
+        }
+        let mut mask = [0u8; 4];
+        if masked {
+            rd.read_exact(&mut mask).await.ok()?;
+        }
+        let mut payload = vec![0u8; usize::try_from(len).ok()?];
+        if !payload.is_empty() {
+            rd.read_exact(&mut payload).await.ok()?;
+        }
+        if masked {
+            for (i, b) in payload.iter_mut().enumerate() {
+                *b ^= mask[i % 4];
+            }
+        }
+        match opcode {
+            0x1 | 0x2 => return String::from_utf8(payload).ok(),
+            0x8 => return None,
+            _ => continue,
+        }
+    }
+}
+{{- end}}

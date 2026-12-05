@@ -139,9 +139,14 @@ pub fn validate_check_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_check)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_check(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Check`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_check` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_check` decodes.
 pub fn prepare_check(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -291,9 +296,14 @@ pub fn validate_review_result_required(value: Option<&Value>) -> rt::ScalarResul
     rt::require_object(value, validate_review_result)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_review_result(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `ReviewResult`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_review_result` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_review_result` decodes.
 pub fn prepare_review_result(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -459,9 +469,14 @@ pub fn validate_step_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_step)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_step(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Step`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_step` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_step` decodes.
 pub fn prepare_step(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -525,9 +540,14 @@ pub fn validate_verify_result_required(value: Option<&Value>) -> rt::ScalarResul
     rt::require_object(value, validate_verify_result)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_verify_result(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `VerifyResult`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_verify_result` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_verify_result` decodes.
 pub fn prepare_verify_result(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -887,11 +907,16 @@ pub fn validate_step_result(value: &Value) -> ValidationErrors {
     }
 }
 
+/// Normalizes string-backed scalars of the member `StepResult` picks in place.
+pub fn normalize_step_result(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `StepResult`: refuses a value that is not an
-/// object, or that no member reads, and validates it as its member
-/// (`validate_step_result`), returning the value `parse_step_result` decodes. A union's
-/// members tolerate keys they do not declare, so unknown_fields is not
-/// read.
+/// object, or that no member reads, normalizes its member's scalars, and
+/// validates it as its member (`validate_step_result`), returning the value `parse_step_result`
+/// decodes. A union's members tolerate keys they do not declare, so
+/// unknown_fields is not read.
 pub fn prepare_step_result(value: Value, _unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     if !value.is_object() {
         return Err(rt::ParseError::NotAnObject);
@@ -938,4 +963,10 @@ pub fn validate_step_result_by(by: Option<&Value>, value: &Value) -> Result<Vali
         Err(rt::ParseError::Invalid(errors)) => Ok(errors),
         _ => Ok(ValidationErrors::new()),
     }
+}
+
+/// Normalizes string-backed scalars of the member of `StepResult` named by its
+/// sibling `kind` in place.
+pub fn normalize_step_result_by(by: Option<&str>, value: &mut Value) {
+    let _ = (by, value);
 }

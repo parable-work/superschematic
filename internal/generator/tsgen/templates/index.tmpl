@@ -38,6 +38,7 @@ export * from './validators';
   parse{{.Name}}YamlNonStrict,
   parse{{.Name}}FromJSON,
   apply{{.Name}}Defaults,
+  normalize{{.Name}}Scalars,
 } from '{{.ImportPackage}}/validators/types';
 {{else if .IsUnion}}export { parse{{.Name}}FromJSON } from '{{.ImportPackage}}/validators';
 {{end}}

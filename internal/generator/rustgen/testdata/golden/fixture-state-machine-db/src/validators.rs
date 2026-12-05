@@ -230,9 +230,14 @@ pub fn validate_sign_off_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_sign_off)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_sign_off(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `SignOff`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_sign_off` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_sign_off` decodes.
 pub fn prepare_sign_off(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -424,9 +429,14 @@ pub fn validate_ticket_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_ticket)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_ticket(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Ticket`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_ticket` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_ticket` decodes.
 pub fn prepare_ticket(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
