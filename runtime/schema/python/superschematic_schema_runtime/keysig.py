@@ -449,7 +449,7 @@ def _decode_fixed_lower_hex(raw: str, want_bytes: int, field: str) -> bytes:
     return bytes.fromhex(raw)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class ParsedHeader:
     version: str
     alg: str
@@ -462,7 +462,7 @@ class ParsedHeader:
     sig: bytes
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class ParsedOwnerAttestation:
     version: str
     alg: str
