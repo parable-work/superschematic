@@ -16,13 +16,50 @@ resources:
     options:
       version: 9.37.1
   # phase infrastructure; owners http:Orders->shop-pricing
-  Orders-calls-shop-pricing-key:
-    name: Orders.calls.shop-pricing.key
+  Orders-calls-shop-pricing-key-a:
+    name: Orders.calls.shop-pricing.key.a
     type: tls:index/privateKey:PrivateKey
     properties:
       algorithm: ED25519
     options:
+      dependsOn:
+        - ${Orders-calls-shop-pricing-key-a-rotation}
       version: 5.6.2
+      replacementTrigger: ${Orders-calls-shop-pricing-key-a-rotation.rotationRfc3339}
+  # phase infrastructure; owners http:Orders->shop-pricing
+  Orders-calls-shop-pricing-key-a-rotation:
+    name: Orders.calls.shop-pricing.key.a.rotation
+    type: time:index/rotating:Rotating
+    properties:
+      rotationDays: 180
+    options:
+      version: 0.1.1
+      pluginDownloadURL: github://api.github.com/pulumiverse
+  # phase infrastructure; owners http:Orders->shop-pricing
+  Orders-calls-shop-pricing-key-b:
+    name: Orders.calls.shop-pricing.key.b
+    type: tls:index/privateKey:PrivateKey
+    properties:
+      algorithm: ED25519
+    options:
+      dependsOn:
+        - ${Orders-calls-shop-pricing-key-b-rotation}
+      version: 5.6.2
+      replacementTrigger: ${Orders-calls-shop-pricing-key-b-rotation.rotationRfc3339}
+  # phase infrastructure; owners http:Orders->shop-pricing
+  Orders-calls-shop-pricing-key-b-rotation:
+    name: Orders.calls.shop-pricing.key.b.rotation
+    type: time:index/rotating:Rotating
+    properties:
+      rfc3339: ${Orders-calls-shop-pricing-key-a-rotation.rotationRfc3339}
+      rotationDays: 90
+    options:
+      dependsOn:
+        - ${Orders-calls-shop-pricing-key-a-rotation}
+      version: 0.1.1
+      pluginDownloadURL: github://api.github.com/pulumiverse
+      ignoreChanges:
+        - rfc3339
   # phase infrastructure; owners sql:Orders->shop-db
   Orders-cloudsql-client-shop-db:
     name: Orders.cloudsql-client.shop-db
@@ -83,18 +120,32 @@ resources:
         - ${secret-PaymentsSecrets-STRIPE_KEY}
       version: 9.37.1
   # phase infrastructure; owners Orders
-  Orders-reads-SHOP_PRICING_SERVICE_CREDENTIAL_KEY:
-    name: Orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_KEY
+  Orders-reads-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY:
+    name: Orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY
     type: gcp:secretmanager/secretIamMember:SecretIamMember
     properties:
       member: ${Orders-account.member}
       project: acme-staging
       role: roles/secretmanager.secretAccessor
-      secretId: ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_KEY.id}
+      secretId: ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.id}
     options:
       dependsOn:
         - ${Orders-account}
-        - ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_KEY}
+        - ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY}
+      version: 9.37.1
+  # phase infrastructure; owners Orders
+  Orders-reads-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY:
+    name: Orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY
+    type: gcp:secretmanager/secretIamMember:SecretIamMember
+    properties:
+      member: ${Orders-account.member}
+      project: acme-staging
+      role: roles/secretmanager.secretAccessor
+      secretId: ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.id}
+    options:
+      dependsOn:
+        - ${Orders-account}
+        - ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY}
       version: 9.37.1
   # phase rollout; owners http:Orders->shop-api
   Orders-run-invoker-shop-api:
@@ -112,26 +163,49 @@ resources:
         - ${shop-api-service}
       version: 9.37.1
   # phase infrastructure; owners Orders
-  Orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_KEY:
-    name: Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_KEY
+  Orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY:
+    name: Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY
     type: gcp:secretmanager/secretVersion:SecretVersion
     properties:
-      secret: ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_KEY.id}
-      secretData: ${Orders-calls-shop-pricing-key.privateKeyPemPkcs8}
+      secret: ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.id}
+      secretData: ${Orders-calls-shop-pricing-key-a.privateKeyPemPkcs8}
     options:
       dependsOn:
-        - ${Orders-calls-shop-pricing-key}
-        - ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_KEY}
+        - ${Orders-calls-shop-pricing-key-a}
+        - ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY}
       version: 9.37.1
   # phase infrastructure; owners Orders
-  Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_KEY:
-    name: Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY
+  Orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY:
+    name: Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY
+    type: gcp:secretmanager/secretVersion:SecretVersion
+    properties:
+      secret: ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.id}
+      secretData: ${Orders-calls-shop-pricing-key-b.privateKeyPemPkcs8}
+    options:
+      dependsOn:
+        - ${Orders-calls-shop-pricing-key-b}
+        - ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY}
+      version: 9.37.1
+  # phase infrastructure; owners Orders
+  Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY:
+    name: Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY
     type: gcp:secretmanager/secret:Secret
     properties:
       project: acme-staging
       replication:
         auto: {}
-      secretId: MixedShop-Staging-orders-SHOP_PRICING_SERVICE_CREDENTIAL_KEY
+      secretId: MixedShop-Staging-orders-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY
+    options:
+      version: 9.37.1
+  # phase infrastructure; owners Orders
+  Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY:
+    name: Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY
+    type: gcp:secretmanager/secret:Secret
+    properties:
+      project: acme-staging
+      replication:
+        auto: {}
+      secretId: MixedShop-Staging-orders-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY
     options:
       version: 9.37.1
   # phase rollout; owners Orders
@@ -170,11 +244,20 @@ resources:
                 value: shop-pricing
               - name: SHOP_PRICING_SERVICE_CREDENTIAL_ISSUER
                 value: Orders
-              - name: SHOP_PRICING_SERVICE_CREDENTIAL_KEY
+              - name: SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY
                 valueSource:
                   secretKeyRef:
-                    secret: ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_KEY.secretId}
-                    version: ${Orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_KEY.version}
+                    secret: ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.secretId}
+                    version: ${Orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.version}
+              - name: SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_ROTATES
+                value: ${Orders-calls-shop-pricing-key-a-rotation.rotationRfc3339}
+              - name: SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY
+                valueSource:
+                  secretKeyRef:
+                    secret: ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.secretId}
+                    version: ${Orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.version}
+              - name: SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_ROTATES
+                value: ${Orders-calls-shop-pricing-key-b-rotation.rotationRfc3339}
               - name: SHOP_PRICING_SERVICE_CREDENTIAL_SOURCE
                 value: signed-token
               - name: SHOP_PRICING_SERVICE_URL
@@ -223,8 +306,12 @@ resources:
     options:
       dependsOn:
         - ${Orders-account}
-        - ${Orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_KEY}
-        - ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_KEY}
+        - ${Orders-calls-shop-pricing-key-a-rotation}
+        - ${Orders-calls-shop-pricing-key-b-rotation}
+        - ${Orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY}
+        - ${Orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY}
+        - ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY}
+        - ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY}
         - ${network}
         - ${network-subnet}
         - ${secret-PaymentsSecrets-STRIPE_KEY}
@@ -612,9 +699,11 @@ resources:
               - name: SHOP_API_CALLERS_ISSUERS_1_ISSUER
                 value: shop-storefront
               - name: SHOP_API_CALLERS_ISSUERS_1_KEYS
-                value: "1"
+                value: "2"
               - name: SHOP_API_CALLERS_ISSUERS_1_KEYS_0_PEM
-                value: ${shop-storefront-calls-shop-api-key.publicKeyPem}
+                value: ${shop-storefront-calls-shop-api-key-a.publicKeyPem}
+              - name: SHOP_API_CALLERS_ISSUERS_1_KEYS_1_PEM
+                value: ${shop-storefront-calls-shop-api-key-b.publicKeyPem}
               - name: SHOP_API_CALLERS_ISSUERS_1_MAX_LIFETIME_SECONDS
                 value: "300"
               - name: SHOP_DB_DATABASE_CLOUD_SQL_DATABASE
@@ -668,7 +757,8 @@ resources:
         - ${shop-db-database-shop-db}
         - ${shop-db-instance}
         - ${shop-media-bucket}
-        - ${shop-storefront-calls-shop-api-key}
+        - ${shop-storefront-calls-shop-api-key-a}
+        - ${shop-storefront-calls-shop-api-key-b}
       version: 9.37.1
   # phase infrastructure; owners bucket:shop-api->shop-media
   shop-api-sign-as-self:
@@ -802,13 +892,50 @@ resources:
     options:
       version: 9.37.1
   # phase infrastructure; owners http:shop-orders-ship-orders->shop-pricing
-  shop-orders-ship-orders-calls-shop-pricing-key:
-    name: shop-orders-ship-orders.calls.shop-pricing.key
+  shop-orders-ship-orders-calls-shop-pricing-key-a:
+    name: shop-orders-ship-orders.calls.shop-pricing.key.a
     type: tls:index/privateKey:PrivateKey
     properties:
       algorithm: ED25519
     options:
+      dependsOn:
+        - ${shop-orders-ship-orders-calls-shop-pricing-key-a-rotation}
       version: 5.6.2
+      replacementTrigger: ${shop-orders-ship-orders-calls-shop-pricing-key-a-rotation.rotationRfc3339}
+  # phase infrastructure; owners http:shop-orders-ship-orders->shop-pricing
+  shop-orders-ship-orders-calls-shop-pricing-key-a-rotation:
+    name: shop-orders-ship-orders.calls.shop-pricing.key.a.rotation
+    type: time:index/rotating:Rotating
+    properties:
+      rotationDays: 180
+    options:
+      version: 0.1.1
+      pluginDownloadURL: github://api.github.com/pulumiverse
+  # phase infrastructure; owners http:shop-orders-ship-orders->shop-pricing
+  shop-orders-ship-orders-calls-shop-pricing-key-b:
+    name: shop-orders-ship-orders.calls.shop-pricing.key.b
+    type: tls:index/privateKey:PrivateKey
+    properties:
+      algorithm: ED25519
+    options:
+      dependsOn:
+        - ${shop-orders-ship-orders-calls-shop-pricing-key-b-rotation}
+      version: 5.6.2
+      replacementTrigger: ${shop-orders-ship-orders-calls-shop-pricing-key-b-rotation.rotationRfc3339}
+  # phase infrastructure; owners http:shop-orders-ship-orders->shop-pricing
+  shop-orders-ship-orders-calls-shop-pricing-key-b-rotation:
+    name: shop-orders-ship-orders.calls.shop-pricing.key.b.rotation
+    type: time:index/rotating:Rotating
+    properties:
+      rfc3339: ${shop-orders-ship-orders-calls-shop-pricing-key-a-rotation.rotationRfc3339}
+      rotationDays: 90
+    options:
+      dependsOn:
+        - ${shop-orders-ship-orders-calls-shop-pricing-key-a-rotation}
+      version: 0.1.1
+      pluginDownloadURL: github://api.github.com/pulumiverse
+      ignoreChanges:
+        - rfc3339
   # phase infrastructure; owners sql:shop-orders-ship-orders->shop-db
   shop-orders-ship-orders-cloudsql-client-shop-db:
     name: shop-orders-ship-orders.cloudsql-client.shop-db
@@ -888,11 +1015,20 @@ resources:
                   value: shop-pricing
                 - name: SHOP_PRICING_SERVICE_CREDENTIAL_ISSUER
                   value: shop-orders-ship-orders
-                - name: SHOP_PRICING_SERVICE_CREDENTIAL_KEY
+                - name: SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY
                   valueSource:
                     secretKeyRef:
-                      secret: ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_KEY.secretId}
-                      version: ${shop-orders-ship-orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_KEY.version}
+                      secret: ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.secretId}
+                      version: ${shop-orders-ship-orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.version}
+                - name: SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_ROTATES
+                  value: ${shop-orders-ship-orders-calls-shop-pricing-key-a-rotation.rotationRfc3339}
+                - name: SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY
+                  valueSource:
+                    secretKeyRef:
+                      secret: ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.secretId}
+                      version: ${shop-orders-ship-orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.version}
+                - name: SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_ROTATES
+                  value: ${shop-orders-ship-orders-calls-shop-pricing-key-b-rotation.rotationRfc3339}
                 - name: SHOP_PRICING_SERVICE_CREDENTIAL_SOURCE
                   value: signed-token
                 - name: SHOP_PRICING_SERVICE_URL
@@ -932,8 +1068,12 @@ resources:
         - ${shop-db-database-shop-db}
         - ${shop-db-instance}
         - ${shop-orders-ship-orders-account}
-        - ${shop-orders-ship-orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_KEY}
-        - ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_KEY}
+        - ${shop-orders-ship-orders-calls-shop-pricing-key-a-rotation}
+        - ${shop-orders-ship-orders-calls-shop-pricing-key-b-rotation}
+        - ${shop-orders-ship-orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY}
+        - ${shop-orders-ship-orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY}
+        - ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY}
+        - ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY}
       version: 9.37.1
   # phase infrastructure; owners shop-orders-ship-orders
   shop-orders-ship-orders-reads-PaymentsSecrets-STRIPE_KEY:
@@ -950,18 +1090,32 @@ resources:
         - ${shop-orders-ship-orders-account}
       version: 9.37.1
   # phase infrastructure; owners shop-orders-ship-orders
-  shop-orders-ship-orders-reads-SHOP_PRICING_SERVICE_CREDENTIAL_KEY:
-    name: shop-orders-ship-orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_KEY
+  shop-orders-ship-orders-reads-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY:
+    name: shop-orders-ship-orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY
     type: gcp:secretmanager/secretIamMember:SecretIamMember
     properties:
       member: ${shop-orders-ship-orders-account.member}
       project: acme-staging
       role: roles/secretmanager.secretAccessor
-      secretId: ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_KEY.id}
+      secretId: ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.id}
     options:
       dependsOn:
         - ${shop-orders-ship-orders-account}
-        - ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_KEY}
+        - ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY}
+      version: 9.37.1
+  # phase infrastructure; owners shop-orders-ship-orders
+  shop-orders-ship-orders-reads-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY:
+    name: shop-orders-ship-orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY
+    type: gcp:secretmanager/secretIamMember:SecretIamMember
+    properties:
+      member: ${shop-orders-ship-orders-account.member}
+      project: acme-staging
+      role: roles/secretmanager.secretAccessor
+      secretId: ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.id}
+    options:
+      dependsOn:
+        - ${shop-orders-ship-orders-account}
+        - ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY}
       version: 9.37.1
   # phase rollout; owners http:shop-orders-ship-orders->shop-api
   shop-orders-ship-orders-run-invoker-shop-api:
@@ -1016,26 +1170,49 @@ resources:
         - ${shop-orders-ship-orders-job}
       version: 9.37.1
   # phase infrastructure; owners shop-orders-ship-orders
-  shop-orders-ship-orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_KEY:
-    name: shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_KEY
+  shop-orders-ship-orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY:
+    name: shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY
     type: gcp:secretmanager/secretVersion:SecretVersion
     properties:
-      secret: ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_KEY.id}
-      secretData: ${shop-orders-ship-orders-calls-shop-pricing-key.privateKeyPemPkcs8}
+      secret: ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.id}
+      secretData: ${shop-orders-ship-orders-calls-shop-pricing-key-a.privateKeyPemPkcs8}
     options:
       dependsOn:
-        - ${shop-orders-ship-orders-calls-shop-pricing-key}
-        - ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_KEY}
+        - ${shop-orders-ship-orders-calls-shop-pricing-key-a}
+        - ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY}
       version: 9.37.1
   # phase infrastructure; owners shop-orders-ship-orders
-  shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_KEY:
-    name: shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY
+  shop-orders-ship-orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY:
+    name: shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY
+    type: gcp:secretmanager/secretVersion:SecretVersion
+    properties:
+      secret: ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.id}
+      secretData: ${shop-orders-ship-orders-calls-shop-pricing-key-b.privateKeyPemPkcs8}
+    options:
+      dependsOn:
+        - ${shop-orders-ship-orders-calls-shop-pricing-key-b}
+        - ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY}
+      version: 9.37.1
+  # phase infrastructure; owners shop-orders-ship-orders
+  shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY:
+    name: shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY
     type: gcp:secretmanager/secret:Secret
     properties:
       project: acme-staging
       replication:
         auto: {}
-      secretId: MixedShop-Staging-shop-orders-ship-orders-SHOP_PRICING_SERVICE_CREDENTIAL_KEY
+      secretId: MixedShop-Staging-shop-orders-ship-orders-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY
+    options:
+      version: 9.37.1
+  # phase infrastructure; owners shop-orders-ship-orders
+  shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY:
+    name: shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY
+    type: gcp:secretmanager/secret:Secret
+    properties:
+      project: acme-staging
+      replication:
+        auto: {}
+      secretId: MixedShop-Staging-shop-orders-ship-orders-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY
     options:
       version: 9.37.1
   # phase infrastructure; owners shop-pricing
@@ -1078,9 +1255,11 @@ resources:
         - name: SHOP_PRICING_CALLERS_ISSUERS_0_ISSUER
           value: Orders
         - name: SHOP_PRICING_CALLERS_ISSUERS_0_KEYS
-          value: "1"
+          value: "2"
         - name: SHOP_PRICING_CALLERS_ISSUERS_0_KEYS_0_PEM
-          value: ${Orders-calls-shop-pricing-key.publicKeyPem}
+          value: ${Orders-calls-shop-pricing-key-a.publicKeyPem}
+        - name: SHOP_PRICING_CALLERS_ISSUERS_0_KEYS_1_PEM
+          value: ${Orders-calls-shop-pricing-key-b.publicKeyPem}
         - name: SHOP_PRICING_CALLERS_ISSUERS_0_MAX_LIFETIME_SECONDS
           value: "300"
         - name: SHOP_PRICING_CALLERS_ISSUERS_1_ALGORITHMS
@@ -1098,9 +1277,11 @@ resources:
         - name: SHOP_PRICING_CALLERS_ISSUERS_1_ISSUER
           value: shop-orders-ship-orders
         - name: SHOP_PRICING_CALLERS_ISSUERS_1_KEYS
-          value: "1"
+          value: "2"
         - name: SHOP_PRICING_CALLERS_ISSUERS_1_KEYS_0_PEM
-          value: ${shop-orders-ship-orders-calls-shop-pricing-key.publicKeyPem}
+          value: ${shop-orders-ship-orders-calls-shop-pricing-key-a.publicKeyPem}
+        - name: SHOP_PRICING_CALLERS_ISSUERS_1_KEYS_1_PEM
+          value: ${shop-orders-ship-orders-calls-shop-pricing-key-b.publicKeyPem}
         - name: SHOP_PRICING_CALLERS_ISSUERS_1_MAX_LIFETIME_SECONDS
           value: "300"
       image: images.fake.test/shop-pricing
@@ -1109,8 +1290,10 @@ resources:
       public: true
     options:
       dependsOn:
-        - ${Orders-calls-shop-pricing-key}
-        - ${shop-orders-ship-orders-calls-shop-pricing-key}
+        - ${Orders-calls-shop-pricing-key-a}
+        - ${Orders-calls-shop-pricing-key-b}
+        - ${shop-orders-ship-orders-calls-shop-pricing-key-a}
+        - ${shop-orders-ship-orders-calls-shop-pricing-key-b}
         - ${shop-pricing-account}
   # phase infrastructure; owners shop-storefront
   shop-storefront-account:
@@ -1119,25 +1302,74 @@ resources:
     properties:
       name: shop-storefront
   # phase infrastructure; owners http:shop-storefront->shop-api
-  shop-storefront-calls-shop-api-key:
-    name: shop-storefront.calls.shop-api.key
+  shop-storefront-calls-shop-api-key-a:
+    name: shop-storefront.calls.shop-api.key.a
     type: tls:index/privateKey:PrivateKey
     properties:
       algorithm: ED25519
     options:
+      dependsOn:
+        - ${shop-storefront-calls-shop-api-key-a-rotation}
       version: 5.6.2
+      replacementTrigger: ${shop-storefront-calls-shop-api-key-a-rotation.rotationRfc3339}
+  # phase infrastructure; owners http:shop-storefront->shop-api
+  shop-storefront-calls-shop-api-key-a-rotation:
+    name: shop-storefront.calls.shop-api.key.a.rotation
+    type: time:index/rotating:Rotating
+    properties:
+      rotationDays: 180
+    options:
+      version: 0.1.1
+      pluginDownloadURL: github://api.github.com/pulumiverse
+  # phase infrastructure; owners http:shop-storefront->shop-api
+  shop-storefront-calls-shop-api-key-b:
+    name: shop-storefront.calls.shop-api.key.b
+    type: tls:index/privateKey:PrivateKey
+    properties:
+      algorithm: ED25519
+    options:
+      dependsOn:
+        - ${shop-storefront-calls-shop-api-key-b-rotation}
+      version: 5.6.2
+      replacementTrigger: ${shop-storefront-calls-shop-api-key-b-rotation.rotationRfc3339}
+  # phase infrastructure; owners http:shop-storefront->shop-api
+  shop-storefront-calls-shop-api-key-b-rotation:
+    name: shop-storefront.calls.shop-api.key.b.rotation
+    type: time:index/rotating:Rotating
+    properties:
+      rfc3339: ${shop-storefront-calls-shop-api-key-a-rotation.rotationRfc3339}
+      rotationDays: 90
+    options:
+      dependsOn:
+        - ${shop-storefront-calls-shop-api-key-a-rotation}
+      version: 0.1.1
+      pluginDownloadURL: github://api.github.com/pulumiverse
+      ignoreChanges:
+        - rfc3339
   # phase infrastructure; owners shop-storefront
-  shop-storefront-reads-SHOP_API_SERVICE_CREDENTIAL_KEY:
-    name: shop-storefront.reads.SHOP_API_SERVICE_CREDENTIAL_KEY
+  shop-storefront-reads-SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY:
+    name: shop-storefront.reads.SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY
     type: fake:iam/grant:Grant
     properties:
       member: ${shop-storefront-account.email}
-      resource: ${shop-storefront-secret-SHOP_API_SERVICE_CREDENTIAL_KEY.id}
+      resource: ${shop-storefront-secret-SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY.id}
       role: secret.accessor
     options:
       dependsOn:
         - ${shop-storefront-account}
-        - ${shop-storefront-secret-SHOP_API_SERVICE_CREDENTIAL_KEY}
+        - ${shop-storefront-secret-SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY}
+  # phase infrastructure; owners shop-storefront
+  shop-storefront-reads-SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY:
+    name: shop-storefront.reads.SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY
+    type: fake:iam/grant:Grant
+    properties:
+      member: ${shop-storefront-account.email}
+      resource: ${shop-storefront-secret-SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY.id}
+      role: secret.accessor
+    options:
+      dependsOn:
+        - ${shop-storefront-account}
+        - ${shop-storefront-secret-SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY}
   # phase exposure; owners shop-storefront
   shop-storefront-route:
     name: shop-storefront.route
@@ -1149,22 +1381,39 @@ resources:
       dependsOn:
         - ${shop-storefront-service}
   # phase infrastructure; owners shop-storefront
-  shop-storefront-secret-version-SHOP_API_SERVICE_CREDENTIAL_KEY:
-    name: shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_KEY
+  shop-storefront-secret-version-SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY:
+    name: shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY
     type: fake:secrets/version:Version
     properties:
-      data: ${shop-storefront-calls-shop-api-key.privateKeyPemPkcs8}
-      secret: ${shop-storefront-secret-SHOP_API_SERVICE_CREDENTIAL_KEY.id}
+      data: ${shop-storefront-calls-shop-api-key-a.privateKeyPemPkcs8}
+      secret: ${shop-storefront-secret-SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY.id}
     options:
       dependsOn:
-        - ${shop-storefront-calls-shop-api-key}
-        - ${shop-storefront-secret-SHOP_API_SERVICE_CREDENTIAL_KEY}
+        - ${shop-storefront-calls-shop-api-key-a}
+        - ${shop-storefront-secret-SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY}
   # phase infrastructure; owners shop-storefront
-  shop-storefront-secret-SHOP_API_SERVICE_CREDENTIAL_KEY:
-    name: shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_KEY
+  shop-storefront-secret-version-SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY:
+    name: shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY
+    type: fake:secrets/version:Version
+    properties:
+      data: ${shop-storefront-calls-shop-api-key-b.privateKeyPemPkcs8}
+      secret: ${shop-storefront-secret-SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY.id}
+    options:
+      dependsOn:
+        - ${shop-storefront-calls-shop-api-key-b}
+        - ${shop-storefront-secret-SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY}
+  # phase infrastructure; owners shop-storefront
+  shop-storefront-secret-SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY:
+    name: shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY
     type: fake:secrets/secret:Secret
     properties:
-      name: shop-storefront-SHOP_API_SERVICE_CREDENTIAL_KEY
+      name: shop-storefront-SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY
+  # phase infrastructure; owners shop-storefront
+  shop-storefront-secret-SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY:
+    name: shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY
+    type: fake:secrets/secret:Secret
+    properties:
+      name: shop-storefront-SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY
   # phase rollout; owners shop-storefront
   shop-storefront-service:
     name: shop-storefront.service
@@ -1176,8 +1425,14 @@ resources:
           value: shop-api
         - name: SHOP_API_SERVICE_CREDENTIAL_ISSUER
           value: shop-storefront
-        - name: SHOP_API_SERVICE_CREDENTIAL_KEY
-          secret: ${shop-storefront-secret-version-SHOP_API_SERVICE_CREDENTIAL_KEY.id}
+        - name: SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY
+          secret: ${shop-storefront-secret-version-SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY.id}
+        - name: SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_ROTATES
+          value: ${shop-storefront-calls-shop-api-key-a-rotation.rotationRfc3339}
+        - name: SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY
+          secret: ${shop-storefront-secret-version-SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY.id}
+        - name: SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_ROTATES
+          value: ${shop-storefront-calls-shop-api-key-b-rotation.rotationRfc3339}
         - name: SHOP_API_SERVICE_CREDENTIAL_SOURCE
           value: signed-token
         - name: SHOP_API_SERVICE_URL
@@ -1189,23 +1444,37 @@ resources:
     options:
       dependsOn:
         - ${shop-storefront-account}
-        - ${shop-storefront-secret-version-SHOP_API_SERVICE_CREDENTIAL_KEY}
+        - ${shop-storefront-calls-shop-api-key-a-rotation}
+        - ${shop-storefront-calls-shop-api-key-b-rotation}
+        - ${shop-storefront-secret-version-SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY}
+        - ${shop-storefront-secret-version-SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY}
 outputs:
   Orders.account.email: ${Orders-account.email}
   Orders.account.id: ${Orders-account.id}
   Orders.account.member: ${Orders-account.member}
-  Orders.calls.shop-pricing.key.id: ${Orders-calls-shop-pricing-key.id}
-  Orders.calls.shop-pricing.key.publicKeyPem: ${Orders-calls-shop-pricing-key.publicKeyPem}
+  Orders.calls.shop-pricing.key.a.id: ${Orders-calls-shop-pricing-key-a.id}
+  Orders.calls.shop-pricing.key.a.publicKeyPem: ${Orders-calls-shop-pricing-key-a.publicKeyPem}
+  Orders.calls.shop-pricing.key.a.rotation.id: ${Orders-calls-shop-pricing-key-a-rotation.id}
+  Orders.calls.shop-pricing.key.a.rotation.rotationRfc3339: ${Orders-calls-shop-pricing-key-a-rotation.rotationRfc3339}
+  Orders.calls.shop-pricing.key.b.id: ${Orders-calls-shop-pricing-key-b.id}
+  Orders.calls.shop-pricing.key.b.publicKeyPem: ${Orders-calls-shop-pricing-key-b.publicKeyPem}
+  Orders.calls.shop-pricing.key.b.rotation.id: ${Orders-calls-shop-pricing-key-b-rotation.id}
+  Orders.calls.shop-pricing.key.b.rotation.rotationRfc3339: ${Orders-calls-shop-pricing-key-b-rotation.rotationRfc3339}
   Orders.cloudsql-client.shop-db.id: ${Orders-cloudsql-client-shop-db.id}
   Orders.cloudsql-login.shop-db.id: ${Orders-cloudsql-login-shop-db.id}
   Orders.database-user.shop-db.id: ${Orders-database-user-shop-db.id}
   Orders.reads.PaymentsSecrets.STRIPE_KEY.id: ${Orders-reads-PaymentsSecrets-STRIPE_KEY.id}
-  Orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_KEY.id: ${Orders-reads-SHOP_PRICING_SERVICE_CREDENTIAL_KEY.id}
+  Orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.id: ${Orders-reads-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.id}
+  Orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.id: ${Orders-reads-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.id}
   Orders.run-invoker.shop-api.id: ${Orders-run-invoker-shop-api.id}
-  Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_KEY.id: ${Orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_KEY.id}
-  Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_KEY.version: ${Orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_KEY.version}
-  Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY.id: ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_KEY.id}
-  Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY.secretId: ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_KEY.secretId}
+  Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.id: ${Orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.id}
+  Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.version: ${Orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.version}
+  Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.id: ${Orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.id}
+  Orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.version: ${Orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.version}
+  Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.id: ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.id}
+  Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.secretId: ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.secretId}
+  Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.id: ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.id}
+  Orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.secretId: ${Orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.secretId}
   Orders.service.id: ${Orders-service.id}
   Orders.service.uri: ${Orders-service.uri}
   dns.shop-api.a.id: ${dns-shop-api-a.id}
@@ -1258,22 +1527,33 @@ outputs:
   shop-orders-ship-orders.account.email: ${shop-orders-ship-orders-account.email}
   shop-orders-ship-orders.account.id: ${shop-orders-ship-orders-account.id}
   shop-orders-ship-orders.account.member: ${shop-orders-ship-orders-account.member}
-  shop-orders-ship-orders.calls.shop-pricing.key.id: ${shop-orders-ship-orders-calls-shop-pricing-key.id}
-  shop-orders-ship-orders.calls.shop-pricing.key.publicKeyPem: ${shop-orders-ship-orders-calls-shop-pricing-key.publicKeyPem}
+  shop-orders-ship-orders.calls.shop-pricing.key.a.id: ${shop-orders-ship-orders-calls-shop-pricing-key-a.id}
+  shop-orders-ship-orders.calls.shop-pricing.key.a.publicKeyPem: ${shop-orders-ship-orders-calls-shop-pricing-key-a.publicKeyPem}
+  shop-orders-ship-orders.calls.shop-pricing.key.a.rotation.id: ${shop-orders-ship-orders-calls-shop-pricing-key-a-rotation.id}
+  shop-orders-ship-orders.calls.shop-pricing.key.a.rotation.rotationRfc3339: ${shop-orders-ship-orders-calls-shop-pricing-key-a-rotation.rotationRfc3339}
+  shop-orders-ship-orders.calls.shop-pricing.key.b.id: ${shop-orders-ship-orders-calls-shop-pricing-key-b.id}
+  shop-orders-ship-orders.calls.shop-pricing.key.b.publicKeyPem: ${shop-orders-ship-orders-calls-shop-pricing-key-b.publicKeyPem}
+  shop-orders-ship-orders.calls.shop-pricing.key.b.rotation.id: ${shop-orders-ship-orders-calls-shop-pricing-key-b-rotation.id}
+  shop-orders-ship-orders.calls.shop-pricing.key.b.rotation.rotationRfc3339: ${shop-orders-ship-orders-calls-shop-pricing-key-b-rotation.rotationRfc3339}
   shop-orders-ship-orders.cloudsql-client.shop-db.id: ${shop-orders-ship-orders-cloudsql-client-shop-db.id}
   shop-orders-ship-orders.cloudsql-login.shop-db.id: ${shop-orders-ship-orders-cloudsql-login-shop-db.id}
   shop-orders-ship-orders.database-user.shop-db.id: ${shop-orders-ship-orders-database-user-shop-db.id}
   shop-orders-ship-orders.job.id: ${shop-orders-ship-orders-job.id}
   shop-orders-ship-orders.job.name: ${shop-orders-ship-orders-job.name}
   shop-orders-ship-orders.reads.PaymentsSecrets.STRIPE_KEY.id: ${shop-orders-ship-orders-reads-PaymentsSecrets-STRIPE_KEY.id}
-  shop-orders-ship-orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_KEY.id: ${shop-orders-ship-orders-reads-SHOP_PRICING_SERVICE_CREDENTIAL_KEY.id}
+  shop-orders-ship-orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.id: ${shop-orders-ship-orders-reads-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.id}
+  shop-orders-ship-orders.reads.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.id: ${shop-orders-ship-orders-reads-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.id}
   shop-orders-ship-orders.run-invoker.shop-api.id: ${shop-orders-ship-orders-run-invoker-shop-api.id}
   shop-orders-ship-orders.schedule-invoker.id: ${shop-orders-ship-orders-schedule-invoker.id}
   shop-orders-ship-orders.schedule.id: ${shop-orders-ship-orders-schedule.id}
-  shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_KEY.id: ${shop-orders-ship-orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_KEY.id}
-  shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_KEY.version: ${shop-orders-ship-orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_KEY.version}
-  shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY.id: ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_KEY.id}
-  shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_KEY.secretId: ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_KEY.secretId}
+  shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.id: ${shop-orders-ship-orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.id}
+  shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.version: ${shop-orders-ship-orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.version}
+  shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.id: ${shop-orders-ship-orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.id}
+  shop-orders-ship-orders.secret-version.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.version: ${shop-orders-ship-orders-secret-version-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.version}
+  shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.id: ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.id}
+  shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.secretId: ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_A_KEY.secretId}
+  shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.id: ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.id}
+  shop-orders-ship-orders.secret.SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.secretId: ${shop-orders-ship-orders-secret-SHOP_PRICING_SERVICE_CREDENTIAL_SLOTS_B_KEY.secretId}
   shop-pricing.account.email: ${shop-pricing-account.email}
   shop-pricing.account.id: ${shop-pricing-account.id}
   shop-pricing.route.id: ${shop-pricing-route.id}
@@ -1282,12 +1562,21 @@ outputs:
   shop-pricing.service.url: ${shop-pricing-service.url}
   shop-storefront.account.email: ${shop-storefront-account.email}
   shop-storefront.account.id: ${shop-storefront-account.id}
-  shop-storefront.calls.shop-api.key.id: ${shop-storefront-calls-shop-api-key.id}
-  shop-storefront.calls.shop-api.key.publicKeyPem: ${shop-storefront-calls-shop-api-key.publicKeyPem}
-  shop-storefront.reads.SHOP_API_SERVICE_CREDENTIAL_KEY.id: ${shop-storefront-reads-SHOP_API_SERVICE_CREDENTIAL_KEY.id}
+  shop-storefront.calls.shop-api.key.a.id: ${shop-storefront-calls-shop-api-key-a.id}
+  shop-storefront.calls.shop-api.key.a.publicKeyPem: ${shop-storefront-calls-shop-api-key-a.publicKeyPem}
+  shop-storefront.calls.shop-api.key.a.rotation.id: ${shop-storefront-calls-shop-api-key-a-rotation.id}
+  shop-storefront.calls.shop-api.key.a.rotation.rotationRfc3339: ${shop-storefront-calls-shop-api-key-a-rotation.rotationRfc3339}
+  shop-storefront.calls.shop-api.key.b.id: ${shop-storefront-calls-shop-api-key-b.id}
+  shop-storefront.calls.shop-api.key.b.publicKeyPem: ${shop-storefront-calls-shop-api-key-b.publicKeyPem}
+  shop-storefront.calls.shop-api.key.b.rotation.id: ${shop-storefront-calls-shop-api-key-b-rotation.id}
+  shop-storefront.calls.shop-api.key.b.rotation.rotationRfc3339: ${shop-storefront-calls-shop-api-key-b-rotation.rotationRfc3339}
+  shop-storefront.reads.SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY.id: ${shop-storefront-reads-SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY.id}
+  shop-storefront.reads.SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY.id: ${shop-storefront-reads-SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY.id}
   shop-storefront.route.id: ${shop-storefront-route.id}
   shop-storefront.route.target: ${shop-storefront-route.target}
-  shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_KEY.id: ${shop-storefront-secret-version-SHOP_API_SERVICE_CREDENTIAL_KEY.id}
-  shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_KEY.id: ${shop-storefront-secret-SHOP_API_SERVICE_CREDENTIAL_KEY.id}
+  shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY.id: ${shop-storefront-secret-version-SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY.id}
+  shop-storefront.secret-version.SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY.id: ${shop-storefront-secret-version-SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY.id}
+  shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY.id: ${shop-storefront-secret-SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY.id}
+  shop-storefront.secret.SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY.id: ${shop-storefront-secret-SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY.id}
   shop-storefront.service.id: ${shop-storefront-service.id}
   shop-storefront.service.url: ${shop-storefront-service.url}

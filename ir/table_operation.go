@@ -158,6 +158,10 @@ type TableOperation struct {
 	// Max caps the length of Member's list on an add operation (#814). Zero
 	// uses DefaultTableOperationMax; refused on remove.
 	Max int `json:"max,omitempty" yaml:"max,omitempty"`
+
+	// Tombstone configures tombstone masking on a read or list whose @source
+	// table implements Moderation (#931).
+	Tombstone *ModerationTombstone `json:"tombstone,omitempty" yaml:"tombstone,omitempty" jsonschema:"-"`
 }
 
 // EffectiveMax returns the maximum list length enforced by an add operation:

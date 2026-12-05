@@ -3,6 +3,7 @@ import { bearerAuth } from 'hono/bearer-auth';
 import { bodyLimit } from 'hono/body-limit';
 import { HTTPException } from 'hono/http-exception';
 import { authorize, hasAnyPermission, type Authenticator, type PermissionMatcher } from './auth.js';
+import { enforceAttachedModeration } from './moderation.js';
 import { callEntry, type AccessLog } from './access.js';
 import { currentBridgedPrincipal, withBridgedPrincipal, withCaller } from './caller.js';
 import {
@@ -602,6 +603,7 @@ async function establishCaller(ctx: RequestContext, options: RouterRuntimeOption
   try {
     const bridged = currentBridgedPrincipal();
     ctx.principal = bridged ?? (options.authenticate ? await options.authenticate(ctx) : null);
+    enforceAttachedModeration(ctx.principal, ctx.method, ctx.path);
     if (ctx.principal) {
       setConformanceActor(ctx.principal.subject, ctx.principal.kind ?? 'user', ctx.principal.actingFor?.subject);
     } else {

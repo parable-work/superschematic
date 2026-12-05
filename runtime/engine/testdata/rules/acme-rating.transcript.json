@@ -30,6 +30,7 @@
     "Recurrence",
     "Blueprint",
     "Aliased",
+    "Moderation",
     "acme.Rating"
   ],
   "declarations": [

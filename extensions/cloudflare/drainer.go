@@ -47,6 +47,19 @@ import (
 // Every drainer's Worker is also a Workflow of the class its drain.ts
 // exports, which a write wakes before the next firing, and a drainer
 // another drainer wakes has a wake relay too (wakes.go).
+//
+// A worker the environment runs on more than one instance (#670) runs that
+// many claim loops at each firing: the firing's own, and one run of its
+// Workflow for each other instance, which the firing starts through its own
+// wake relay before it claims (fanOutFiring in the TypeScript runtime's
+// ./workers), each an invocation with CPU time of its own. Its version binds
+// WORKER_INSTANCES, WORKER_SELF_WAKE and the relay, as a lengthened tick's
+// does. A run's id is the firing's and the instance's, so a firing
+// Cloudflare retries starts none twice, and a run stops once the queue held
+// and found nothing for a while, as a wake's does, so a quiet queue keeps
+// one claim loop for the window, not each. Overlapping claims are what a
+// wake's run and a firing already make: a claim takes a message once,
+// whoever claims (D53, D80). Instances are at most MaxDrainerInstances.
 
 // Drainer runs TypeScript workers as Cloudflare Workers that drain their
 // queues at each firing of a Cron Trigger.
@@ -60,6 +73,14 @@ const (
 	DrainerHTTPConnector = "cloudflare.drainer-workers"
 	DrainerR2Connector   = "cloudflare.drainer-r2"
 )
+
+// MaxDrainerInstances is the most instances a worker on the drainer
+// platform runs (#670): each holds up to the runtime's four connections
+// through Hyperdrive (DEFAULT_MAX_CONNECTIONS in ./hyperdrive), so a firing
+// of 25 holds at most 100, and its fan-out is 24 calls to its relay, each
+// a subrequest of the firing's invocation. A queue that needs more claims
+// at once raises the worker's concurrency.
+const MaxDrainerInstances = 25
 
 // DefaultCPUMilliseconds is the CPU time an invocation of a Worker may
 // take unless its version's limits say otherwise: 30 seconds, by the CPU
@@ -148,12 +169,13 @@ func drainerPlatform() registry.PlatformSpec {
 // lowerDrainer lowers a worker to its Worker's three nodes, workers.dev
 // off, whose version runs its bundle, and, unless the environment runs it
 // on no instance, a Cron Trigger every minute once its deployment is there.
-// It refuses, as unrealizable: more than one instance, since each firing
-// runs one claim loop and a Cron Trigger fires once a minute, so the
-// worker's concurrency is what grows; an instance range, which no target
-// scales yet (D53, amended); and a window and grace past the CPU time a
-// firing may take, which Cloudflare would cut short. The CPU time is at
-// most 300 s, so they never reach MaxScheduledRunSeconds.
+// More than one instance binds WORKER_INSTANCES and the worker's own wake
+// relay, through which each firing starts its other claim loops (#670).
+// It refuses, as unrealizable: more than MaxDrainerInstances; an instance
+// range, maxInstances over instances, which no target scales yet (D53,
+// amended; #688); and a window and grace past the CPU time a firing may
+// take, which Cloudflare would cut short. The CPU time is at most 300 s, so
+// they never reach MaxScheduledRunSeconds.
 func lowerDrainer(ctx registry.PlatformContext) (registry.Lowered, error) {
 	d := ctx.Deployable
 	env := ctx.Environment
@@ -165,11 +187,11 @@ func lowerDrainer(ctx registry.PlatformContext) (registry.Lowered, error) {
 	if err := checkWorkerName("the Worker of worker "+d.Name, d.ResourceName, workerNameParts(env, d, "the worker")); err != nil {
 		return registry.Lowered{}, err
 	}
-	if run.Instances > 1 {
-		return registry.Lowered{}, registry.Unrealizable("worker %s runs %d instances in environment %s, and on Workers each firing of its Cron Trigger, once a minute, runs one claim loop; raise its concurrency, %d, which a firing handles at a time, and set instances to 1", d.Name, run.Instances, env.Name, run.Concurrency)
+	if run.Instances > MaxDrainerInstances {
+		return registry.Lowered{}, registry.Unrealizable("worker %s runs %d instances in environment %s, and on Workers each firing of its Cron Trigger starts a claim loop per instance, %d at most (MaxDrainerInstances), each holding up to 4 connections to its database; raise its concurrency, %d, which each claim loop handles at a time, and set instances to %d or fewer", d.Name, run.Instances, env.Name, MaxDrainerInstances, run.Concurrency, MaxDrainerInstances)
 	}
-	if run.MaxInstances > 0 {
-		return registry.Lowered{}, registry.Unrealizable("worker %s may run up to %d instances (maxInstances) in environment %s, and no target scales a worker with its queue's depth yet (D53, amended); leave maxInstances out", d.Name, run.MaxInstances, env.Name)
+	if run.MaxInstances > run.Instances {
+		return registry.Lowered{}, registry.Unrealizable("worker %s may run up to %d instances (maxInstances) in environment %s, over its %d (instances), and no target scales a worker with its queue's depth yet (D53, amended); leave maxInstances out or set it to instances", d.Name, run.MaxInstances, env.Name, run.Instances)
 	}
 	grace := run.GraceSeconds
 	if grace <= 0 {
@@ -225,7 +247,17 @@ func lowerDrainer(ctx registry.PlatformContext) (registry.Lowered, error) {
 	// schedule a one-shot continuation run without keeping the database
 	// awake on empty cron ticks.
 	selfWake := tickSeconds > DefaultDrainTickSeconds && run.Instances > 0
-	if selfWake {
+	// A drainer of more than one instance starts its other claim loops at
+	// each firing as runs of its Workflow, through the same relay (#670).
+	fanOut := run.Instances > 1
+	if fanOut {
+		plainBindings = append(plainBindings, map[string]any{
+			"type": bindingPlainText,
+			"name": ir.WorkerInstancesVariable,
+			"text": strconv.Itoa(run.Instances),
+		})
+	}
+	if selfWake || fanOut {
 		plainBindings = append(plainBindings, map[string]any{
 			"type": bindingPlainText,
 			"name": ir.WorkerSelfWakeVariable,
@@ -247,7 +279,7 @@ func lowerDrainer(ctx registry.PlatformContext) (registry.Lowered, error) {
 	if err != nil {
 		return registry.Lowered{}, err
 	}
-	if selfWake {
+	if selfWake || fanOut {
 		relayWorker := workerID(relayID(d.Name))
 		binding := map[string]any{"type": bindingService, "name": wakeBinding(d.Name), "service": ir.Output{Resource: relayWorker, Name: "name"}}
 		if err := addBinding(version, binding); err != nil {
@@ -289,10 +321,11 @@ func lowerDrainer(ctx registry.PlatformContext) (registry.Lowered, error) {
 				"schedules":  []any{map[string]any{"cron": cron}},
 			},
 		})
-		// Another drainer's writes reach this one's queues, or this drainer
-		// self-wakes between lengthened fallback ticks: it uses a wake relay
-		// whose version binds the Workflow (#600).
-		if wokenByDrainer(d) || selfWake {
+		// Another drainer's writes reach this one's queues, this drainer
+		// self-wakes between lengthened fallback ticks, or its firings start
+		// its other instances: it uses a wake relay whose version binds the
+		// Workflow (#600, #670).
+		if wokenByDrainer(d) || selfWake || fanOut {
 			relay, err := wakeRelay(ctx, v, logs)
 			if err != nil {
 				return registry.Lowered{}, err

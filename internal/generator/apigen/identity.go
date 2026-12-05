@@ -42,7 +42,7 @@ import (
 // (UnservedTableOperations); one the loader did not fill is an error that
 // names it.
 func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
-	identity, behavior, table, graph, rowFeature, grants, triage, erasureOps := false, false, false, false, false, false, false, false
+	identity, behavior, table, graph, rowFeature, grants, triage, erasureOps, moderation := false, false, false, false, false, false, false, false, false
 	for _, endpoint := range output.Endpoints {
 		identity = identity || endpoint.IdentityOperation != ""
 		behavior = behavior || endpoint.BehaviorOperation() != nil
@@ -52,8 +52,9 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 		grants = grants || endpoint.AccessGrantsOperation() != nil
 		triage = triage || endpoint.TriageOperation() != nil
 		erasureOps = erasureOps || endpoint.ErasureOperation() != nil
+		moderation = moderation || endpoint.ModerationOperation() != nil
 	}
-	if !identity && !behavior && !table && !graph && !rowFeature && !grants && !triage && !erasureOps {
+	if !identity && !behavior && !table && !graph && !rowFeature && !grants && !triage && !erasureOps && !moderation {
 		filterCopies, err := planFilterCopies(output)
 		if err != nil {
 			return nil, err
@@ -91,6 +92,11 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 			return nil, err
 		}
 	}
+	if moderation {
+		if err := output.checkModeration(); err != nil {
+			return nil, err
+		}
+	}
 	var tables *tablePlan
 	if table {
 		var err error
@@ -118,6 +124,7 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 	view.AccessGrantEndpoints = nil
 	view.TriageEndpoints = nil
 	view.ErasureEndpoints = nil
+	view.ModerationEndpoints = nil
 	view.Graphs = graphs
 	if graphs != nil && graphs.DBTypesModule != "" {
 		view.AddIndirectModules([]string{graphs.DBTypesModule})
@@ -138,6 +145,8 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 			view.TriageEndpoints = append(view.TriageEndpoints, endpoint)
 		case endpoint.ErasureOperation() != nil:
 			view.ErasureEndpoints = append(view.ErasureEndpoints, endpoint)
+		case endpoint.ModerationOperation() != nil:
+			view.ModerationEndpoints = append(view.ModerationEndpoints, endpoint)
 		case endpoint.BehaviorOperation() != nil:
 			view.BehaviorEndpoints = append(view.BehaviorEndpoints, endpoint)
 		case endpoint.ServedTable() != nil && tables.byHand[endpoint.Operation]:
@@ -189,6 +198,10 @@ func ImplementedOutput(output *APIOutput) (*APIOutput, error) {
 	}
 	// And the erasure operations' (#926).
 	for _, endpoint := range view.ErasureEndpoints {
+		view.summarizeRoute(endpoint)
+	}
+	// And the moderation operations' (#931).
+	for _, endpoint := range view.ModerationEndpoints {
 		view.summarizeRoute(endpoint)
 	}
 	if table {

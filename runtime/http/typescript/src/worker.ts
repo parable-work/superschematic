@@ -72,6 +72,16 @@ export const DEFAULT_TICK_SECONDS = 60;
 export const WORKER_SELF_WAKE_VARIABLE = 'WORKER_SELF_WAKE';
 
 /**
+ * The environment variable, a binding on Workers, the cloudflare target
+ * sets to a drainer's instances when the environment runs more than one
+ * (D92, #670): each firing of its Cron Trigger runs that many claim loops,
+ * its own and one run of the worker's Workflow for each other instance,
+ * which it starts through the relay WORKER_SELF_WAKE names (fanOutFiring in
+ * ./workers).
+ */
+export const WORKER_INSTANCES_VARIABLE = 'WORKER_INSTANCES';
+
+/**
  * The environment variables a platform sets on a worker in drain mode
  * (D145): WORKER_MODE is "drain", WORKER_IDLE_SECONDS how long the worker
  * waits with no message ready or held before it exits, and WORKER_SLOTS
@@ -291,6 +301,21 @@ export function workerTickSeconds(fallback: number, env: Readonly<Record<string,
   const n = Number(value);
   if (!/^\d+$/.test(value.trim()) || !Number.isSafeInteger(n) || n < 1) {
     throw new Error(`${WORKER_TICK_SECONDS_VARIABLE} is ${JSON.stringify(value)}; it is a whole number of seconds, one or more`);
+  }
+  return n;
+}
+
+/**
+ * How many claim loops each firing of a drainer on Workers runs: what the
+ * environment gives in WORKER_INSTANCES, or fallback when it sets none
+ * (D92, #670). Throws for a value that is not a whole number, one or more.
+ */
+export function workerInstances(fallback: number, env: Readonly<Record<string, string | undefined>> = processEnv()): number {
+  const value = env[WORKER_INSTANCES_VARIABLE];
+  if (value === undefined || value === '') return fallback;
+  const n = Number(value);
+  if (!/^\d+$/.test(value.trim()) || !Number.isSafeInteger(n) || n < 1) {
+    throw new Error(`${WORKER_INSTANCES_VARIABLE} is ${JSON.stringify(value)}; it is a whole number, one or more`);
   }
   return n;
 }

@@ -121,10 +121,27 @@ rl.on('line', async (line) => {
 function processAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch {
     return false;
   }
+  // A zombie awaiting its reaper answers signal 0 yet runs nothing.
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    return stat[stat.lastIndexOf(')') + 2] !== 'Z';
+  } catch {
+    return true;
+  }
+}
+
+// waitProcessGone reports whether pid is gone within timeoutMs: a
+// process-group kill takes effect asynchronously.
+async function waitProcessGone(pid: number, timeoutMs = 3000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (processAlive(pid)) {
+    if (Date.now() > deadline) return false;
+    await new Promise(r => setTimeout(r, 25));
+  }
+  return true;
 }
 
 describe('ACP stdio bridge runner (#930)', () => {
@@ -286,8 +303,7 @@ describe('ACP stdio bridge runner (#930)', () => {
       expect(existsSync(pidFile)).toBe(true);
       const grandchildPid = Number(readFileSync(pidFile, 'utf8').trim());
       expect(grandchildPid).toBeGreaterThan(0);
-      await new Promise(r => setTimeout(r, 100));
-      expect(processAlive(grandchildPid)).toBe(false);
+      expect(await waitProcessGone(grandchildPid)).toBe(true);
     } finally {
       if (existsSync(pidFile)) {
         const pid = Number(readFileSync(pidFile, 'utf8').trim());

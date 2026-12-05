@@ -37,6 +37,19 @@ import (
 	runtimeconformance "{{ .HTTPRuntimeGoModule }}/conformance"
 {{- end }}
 )
+{{- if and .OmitUpserts (or .NeedsTime .NeedsReflect) }}
+
+// The upserts go.orm_upserts = "off" leaves out may have been the only use
+// of these imports.
+var (
+{{- if .NeedsTime }}
+	_ time.Time
+{{- end }}
+{{- if .NeedsReflect }}
+	_ = reflect.TypeOf
+{{- end }}
+)
+{{- end }}
 {{- if .BehaviorsWithoutJSON }}
 
 // The behaviors' core writes this table, which has no use, deadline,
@@ -3088,6 +3101,8 @@ func (r *{{ .Name }}) hydrateHasMany(ctx context.Context, results []*types.{{ .T
 }
 {{- end }}
 
+{{- if not .OmitFindPage }}
+
 // FindPage reads a page of the {{ .TypeName }} rows filter finds (D60, amended), in
 // opts.Sort's order, ties broken by {{ .PrimaryKeySortField.Name }} in the same direction: up to
 // opts.Limit rows after opts.After, and Next when more follow. It runs one
@@ -3279,7 +3294,9 @@ func (r *{{ .Name }}) FindPage(ctx context.Context, filter *{{ .TypeName }}Filte
 		page.Next = {{ lowerFirst .TypeName }}PageKeyOf(page.Rows[limit-1])
 	}
 	return page, nil
-}
+}{{- end }}
+
+{{- if not .OmitFindPage }}
 
 // pageKeyExists is nil when the table holds a row whose primary key is key,
 // soft-deleted or not, and ErrPageKey when it holds none.
@@ -3318,7 +3335,7 @@ func (r *{{ .Name }}) pageKeyExists(ctx context.Context, key any) error {
 		return fmt.Errorf("%w: no {{ .TypeName }} row has the key's {{ .PrimaryKeySortField.Name }}", ErrPageKey)
 	}
 	return nil
-}
+}{{- end }}
 
 {{- /*
 A read-only repository (D139) ends here, but for database, which its
@@ -3922,6 +3939,7 @@ func (r *{{ .Name }}) QueryRows(ctx context.Context, query string, args ...any) 
 }
 {{- if not .Released }}
 
+{{- if not .OmitUpserts }}
 {{- if .HasBehaviors }}
 {{- if not .NoUpsert }}
 {{ template "behaviorUpsertOne" . }}
@@ -5461,6 +5479,7 @@ func (r *{{ .Name }}) resealMany(ctx context.Context, matched []*UpsertResult[*t
 	}
 	return nil
 }
+{{- end }}
 {{- end }}
 {{- end }}
 {{- if .HasBehaviors }}
