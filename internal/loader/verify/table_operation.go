@@ -423,6 +423,10 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 		r.errorf("", "%s: its result %s is @source(%s), the released rows of %s, which the graph's release writes; a @tableOperation reads and lists them, and a %s would be overwritten", owner, result.view.Name, result.source.Name, result.source.ReleasedOf, kind)
 		return
 	}
+	if result.source.IsAppendOnlyAudit() && (kind == ir.TableOperationUpdate || kind == ir.TableOperationDelete || kind == ir.TableOperationAdd || kind == ir.TableOperationRemove || kind == ir.TableOperationMerge) {
+		r.errorf("", "%s: its result %s is @source(%s), an append-only audit table (#925); @tableOperation %s is refused because audit chain rows cannot be updated or deleted", owner, result.view.Name, result.source.Name, kind)
+		return
+	}
 
 	isMemberOp := kind == ir.TableOperationAdd || kind == ir.TableOperationRemove
 	var memberCol *sqlutil.ColumnModel

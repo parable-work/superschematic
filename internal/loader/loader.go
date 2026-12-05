@@ -21,6 +21,7 @@ import (
 	"github.com/parable-work/superschematic/internal/loader/access"
 	"github.com/parable-work/superschematic/internal/loader/accessgrantsops"
 	"github.com/parable-work/superschematic/internal/loader/agents"
+	"github.com/parable-work/superschematic/internal/loader/audit"
 	"github.com/parable-work/superschematic/internal/loader/behaviorfields"
 	"github.com/parable-work/superschematic/internal/loader/behaviorops"
 	"github.com/parable-work/superschematic/internal/loader/bundles"
@@ -1059,6 +1060,7 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	// @teamMembers class reads its team relation (#809).
 	access.ExpandExternal(vin.ExternalTypes, vin.Database, vin.AuthDB)
 	tenancy.ExpandExternal(vin.ExternalTypes, vin.Database, vin.AuthDB)
+	audit.ExpandExternal(vin.ExternalTypes, vin.Database, vin.AuthDB)
 	notifications.ExpandExternal(vin.ExternalTypes)
 	agents.ExpandExternal(vin.ExternalTypes)
 	// The table that keeps idempotency keys gets its key and columns
@@ -1272,6 +1274,14 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	// @tenantMembers, and propagate TenantScoped to companion and feature
 	// tables before verification.
 	if added := tenancy.Expand(schema); len(added) > 0 {
+		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
+			return nil, err
+		}
+	}
+	// Tamper-evident audit chains and decision receipts (#925): add chain
+	// columns/indexes (defaulting scopeField to tenantId on @tenantScoped
+	// tables) and auto-fill empty decision receipt tables before verification.
+	if added := audit.Expand(schema); len(added) > 0 {
 		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
 			return nil, err
 		}
