@@ -47,8 +47,18 @@ func TestRegisterInputDecodeAnswer(t *testing.T) {
 		want   string
 	}{
 		{"a second answer for the type", func() apigen.InputDecodeAnswer { a := safePathAnswer; a.Extension = "other"; return a }(), "extension vendor registered the input decode answer for TriggerSyncInput; extension other cannot"},
-		{"no extension", func() apigen.InputDecodeAnswer { a := safePathAnswer; a.InputType = "Other"; a.Extension = ""; return a }(), "names no extension"},
-		{"an unexported function", func() apigen.InputDecodeAnswer { a := safePathAnswer; a.InputType = "Other"; a.Func = "safePath"; return a }(), "exported"},
+		{"no extension", func() apigen.InputDecodeAnswer {
+			a := safePathAnswer
+			a.InputType = "Other"
+			a.Extension = ""
+			return a
+		}(), "names no extension"},
+		{"an unexported function", func() apigen.InputDecodeAnswer {
+			a := safePathAnswer
+			a.InputType = "Other"
+			a.Func = "safePath"
+			return a
+		}(), "exported"},
 		{"no input type", func() apigen.InputDecodeAnswer { a := safePathAnswer; a.InputType = ""; return a }(), "input type"},
 	} {
 		if err := reg.RegisterInputDecodeAnswer(tc.answer); err == nil || !strings.Contains(err.Error(), tc.want) {
