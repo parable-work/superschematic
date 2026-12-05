@@ -1,0 +1,148 @@
+---
+title: Moderation
+description: Composable Moderation behavior, private report queues, tombstones, identity-seam bans and timeouts, and two-layer platform escalation.
+---
+
+Composable moderation (#931) adds user reporting, moderator queues,
+content tombstones, account timeouts and bans enforced at the identity
+seam, and durable platform-safety escalation to any database table without
+hand-wiring per-route ban checks.
+
+## Declare reportable tables and structural tables
+
+Attach `implements Moderation<Table, Config>` to any table whose rows users
+can report or moderators can remove, and declare the four auto-filled
+structural tables in the same DB schema with `@moderation(...)`:
+
+```ts
+import { Identity, Temporal } from 'superscalar';
+import {
+  AutoGenerate,
+  Comments,
+  Moderation,
+  key,
+  moderation,
+  queue,
+} from '@superschematic/db';
+
+export abstract class Post
+  implements
+    Comments<Post, {}>,
+    Moderation<
+      Post,
+      {
+        reasons: ['spam', 'harassment', 'illegal'];
+        moderatorPermission: 'moderation.act';
+        escalatePermission: 'moderation.escalate';
+        ownerPermission: 'moderation.owner';
+        tombstoneField: 'body';
+        authorField: 'createdBy';
+      }
+    >
+{
+  @key
+  id: AutoGenerate<Identity.UUID>;
+
+  body: string;
+  createdBy: Identity.UUID;
+  createdAt: Temporal.DateTime;
+}
+
+@moderation('reports')
+export abstract class ModerationReport {}
+
+@moderation('restrictions')
+export abstract class ModerationRestriction {}
+
+@moderation('audit')
+export abstract class ModerationDecision {}
+
+@moderation('escalations')
+@queue()
+export abstract class PlatformEscalation {}
+```
+
+The compiler adds:
+
+- **Row columns on `Post`**: `moderation_removed_at`,
+  `moderation_tombstone_reason`, and `moderation_removed_by`.
+- **Private `reports` table**: open and resolved reports with a unique
+  partial index on `(scope_id, target_type, target_id, reporter_id) WHERE status = 'open'`
+  (Postgres and SQLite) so one caller cannot flood duplicate open reports.
+  `@searchable` and `@audience` are refused on `@moderation` tables so
+  reporter IDs and internal notes never leak into search or public reads.
+- **`restrictions` table**: active `timeout` and `ban` records with
+  `sanitized_reason`, `internal_note`, `issued_by`, `starts_at`,
+  `expires_at`, and `revoked_at`.
+- **`audit` table**: immutable decision records capturing `decision_kind`,
+  `actor_id`, `target_type`, `target_id`, `restricted_principal_id`,
+  `sanitized_reason`, `internal_reason`, `report_ids`, and `enforced_at`.
+- **`escalations` queue**: a `@queue()` table holding durable
+  platform-safety escalations with frozen `target_snapshot` payloads.
+
+## Tombstone masking
+
+When a row is removed (`moderation_removed_at` is set):
+
+- Non-moderator `@tableOperation` reads and lists of `@source(Post)` views
+  mask `tombstoneField` (`body`) to `null` (or empty value in Go structs),
+  strip `moderationRemovedBy`, and expose sanitized tombstone metadata.
+- `Comments` reads (`listMessages` / `getMessage`) mask bodies for
+  non-moderators while preserving thread structure.
+- Callers holding `moderatorPermission` continue to read unmasked content
+  and internal moderation metadata.
+
+## Serve moderation routes
+
+Declare `@moderationOperations(Post)` on an empty class in your API schema:
+
+```ts
+import { moderationOperations } from '@superschematic/api';
+import { Post } from '@schemas/forum-db';
+
+@moderationOperations(Post)
+export abstract class PostModeration {}
+```
+
+The build expands three routes into OpenAPI, all four SDKs (TypeScript,
+Go, Python, Rust), and the TypeScript, Go, and Rust servers:
+
+- `POST /api/post/{id}/report` -- authenticated callers submit a report
+  with a configured reason; private rows return `404` and duplicate open
+  reports return `409 duplicate_report`.
+- `GET /api/moderation/queue` -- callers holding `moderatorPermission`
+  read open reports grouped by `(targetType, targetId)` with counts and
+  reasons.
+- `POST /api/moderation/act` -- atomic transaction supporting `dismiss`,
+  `remove`, `timeout`, `ban`, and `escalate` (the last requiring
+  `escalatePermission`).
+
+Hierarchy guardrails refuse restricting yourself, a peer moderator, or an
+owner unless the actor holds explicit `ownerPermission`
+(`403 cannot_restrict_peer_or_owner`).
+
+After the database transaction commits, the runtime performs best-effort
+side effects that never roll back or block enforcement on failure:
+
+- Publishes a ban revocation signal on `MemoryStore` when configured.
+- Dispatches closed-loop `@notifier` notices (`moderation.restricted` with
+  sanitized reason only, never `internalNote`; and
+  `moderation.reportResolved` with outcome only).
+
+## Identity-seam enforcement
+
+When a database declares `@moderation('restrictions')`, generated
+TypeScript (`moderationAuthenticator`), Go (`moderation.Authenticator`),
+and Rust (`ModerationAuthenticator`) servers automatically wrap the API
+authenticator at the identity seam:
+
+- Checks active, unrevoked, unexpired restrictions for both
+  `principal.subject` and `principal.actingFor` (so an agent run acting
+  for a restricted user inherits the restriction).
+- **`ban`**: rejects REST, behavior operations, and `/api/mcp` with
+  `403 account_banned` (`{ reason, expiresAt: null }`), keeping logout and
+  status paths accessible.
+- **`timeout`**: allows `GET`, `HEAD`, `OPTIONS`, and read-only MCP tool
+  calls, and rejects mutating HTTP requests, mutating behavior operations,
+  and mutating MCP tool calls with `403 account_timed_out`
+  (`{ reason, expiresAt }`) until `expiresAt` passes.

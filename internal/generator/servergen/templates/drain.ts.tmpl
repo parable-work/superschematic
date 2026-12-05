@@ -31,6 +31,10 @@
 // its table's (D80, D68), whatever claims it. A firing that leaves a backlog
 // logs a warning that names the queue (D151).
 //
+// A worker the environment runs on more than one instance has the firing
+// start a run of {{ .QueueWakeClass }} per instance past its own, due at once, so each
+// firing runs that many claim loops (WORKER_INSTANCES, #670).
+//
 // The Worker also exports {{ .QueueWakeClass }}, the class of the worker's Workflow
 // (D151). An enqueue of a message due before the next firing, at once or
 // after a short delay, creates an instance of it through the binding
@@ -59,7 +63,7 @@ import { claimsOver, type SqlDatabase } from '{{ .Naming.HTTPRuntimeNpmPackage }
 {{- else }}
 import { postgresQueue } from '{{ .Naming.HTTPRuntimeNpmPackage }}/postgres';
 {{- end }}
-import { runFiring, WAKE_HORIZON_MS, WAKE_IDLE_MS, workerConcurrency, workerDrainSeconds, workerTickSeconds } from '{{ .Naming.HTTPRuntimeNpmPackage }}/worker';
+import { runFiring, WAKE_HORIZON_MS, WAKE_IDLE_MS, workerConcurrency, workerDrainSeconds, workerInstances, workerTickSeconds } from '{{ .Naming.HTTPRuntimeNpmPackage }}/worker';
 {{- if .Buckets }}
 import { openR2Bucket } from '{{ .Naming.HTTPRuntimeNpmPackage }}/r2';
 {{- end }}
@@ -112,6 +116,12 @@ const concurrency = workerConcurrency({{ .Worker.Concurrency }}, stackEnvOf(env)
 const drainSeconds = workerDrainSeconds({{ .DrainSeconds }}, stackEnvOf(env));
 const tickSeconds = workerTickSeconds(60, stackEnvOf(env));
 
+// How many claim loops each firing runs: one unless WORKER_INSTANCES, which
+// the platform sets when the environment runs more than one instance, says
+// more (#670); a refused value throws here, and Cloudflare refuses the
+// version.
+const instances = workerInstances(1, stackEnvOf(env));
+
 // The wakes the worker's own enqueues send, as its QUEUE_WAKES binding
 // names them (D151): on the cloudflare target, a binding of each other
 // drainer's wake relay (#600); none where the platform binds none.
@@ -132,6 +142,9 @@ configure({{ tsQuote $api.Service }}, () => {{ $api.Module }}.{{ $api.ConfigLoad
 export default {
   async scheduled(controller: ScheduledController, _env: unknown, ctx: ExecutionContext): Promise<void> {
     try {
+      // The firing's other instances, one run of the worker's Workflow each,
+      // claim beside it (#670); with one instance it starts none.
+      await fanOutFiring(env, instances, controller.scheduledTime, logger);
 {{- if .PostgresDatabases }}
       // The firing opens its database connections through Hyperdrive and
       // ends them as it ends (D92).

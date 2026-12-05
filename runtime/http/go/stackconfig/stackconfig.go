@@ -102,7 +102,9 @@ type Credential struct {
 	// Issuer is a signed token's iss and sub.
 	Issuer string
 
-	// Key is the private JWK a signed-token source signs with.
+	// Key is the private JWK or PKCS#8 PEM a signed-token source signs
+	// with: field_CREDENTIAL_KEY, or of the edge's two rotating key slots
+	// the younger's (LoadService).
 	Key string
 
 	// Headers are the headers the credential travels in; empty means
@@ -189,6 +191,15 @@ func LoadDatabase(field string) (Database, error) {
 // LoadService reads the service field named field from the environment:
 // field_URL, and the field_CREDENTIAL_ variables when field_CREDENTIAL_SOURCE
 // is set. A service binding, which only a Worker reads, is refused.
+//
+// A signed-token credential reads one key, field_CREDENTIAL_KEY, or an
+// edge's two rotating key slots (docs/stack-model.md, section 9.2), each a
+// key and the time it rotates: field_CREDENTIAL_SLOTS_A_KEY,
+// field_CREDENTIAL_SLOTS_A_ROTATES, and the same for B. The credential's
+// Key is then the younger slot's key, the slot that rotates later, a's on
+// a tie. A time is RFC 3339 in UTC and whole seconds,
+// 2027-06-03T12:00:00Z, as the time provider's Rotating node writes it, so
+// two compare as strings.
 func LoadService(field string) (Service, error) {
 	return loadService(field, os.Getenv)
 }
@@ -358,6 +369,14 @@ func loadDatabase(field string, getenv func(string) string) (Database, error) {
 	return Database{CloudSQL: &CloudSQL{Instance: values[0], Database: values[1], User: values[2]}}, nil
 }
 
+// slotMembers are the variables of a signed-token credential's two key
+// slots, under its field_CREDENTIAL_ prefix, in the order they are read.
+var slotMembers = []string{"SLOTS_A_KEY", "SLOTS_A_ROTATES", "SLOTS_B_KEY", "SLOTS_B_ROTATES"}
+
+// rotatesPattern is the form of a key slot's rotation time: RFC 3339 in
+// UTC and whole seconds, which compares as a string.
+var rotatesPattern = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$`)
+
 func loadService(field string, getenv func(string) string) (Service, error) {
 	if err := workerOnly(getenv, "a service binding", field+"_BINDING_NAME", field+"_BINDING_WORKER"); err != nil {
 		return Service{}, err
@@ -378,10 +397,16 @@ func loadService(field string, getenv func(string) string) (Service, error) {
 		members[name] = dst
 	}
 	headers := getenv(prefix + "HEADERS")
+	slots := map[string]string{}
+	slotted := false
+	for _, name := range slotMembers {
+		slots[name] = getenv(prefix + name)
+		slotted = slotted || slots[name] != ""
+	}
 	credential.Source = getenv(prefix + "SOURCE")
 	if credential.Source == "" {
-		for _, name := range []string{"AUDIENCE", "TOKEN_FILE", "ISSUER", "KEY"} {
-			if *members[name] != "" {
+		for _, name := range append([]string{"AUDIENCE", "TOKEN_FILE", "ISSUER", "KEY"}, slotMembers...) {
+			if slots[name] != "" || (members[name] != nil && *members[name] != "") {
 				return Service{}, fmt.Errorf("environment variable %s%s is set and %sSOURCE is not", prefix, name, prefix)
 			}
 		}
@@ -398,6 +423,9 @@ func loadService(field string, getenv func(string) string) (Service, error) {
 		needs = []string{"TOKEN_FILE"}
 	case SourceSignedToken:
 		needs = []string{"AUDIENCE", "ISSUER", "KEY"}
+		if slotted {
+			needs = []string{"AUDIENCE", "ISSUER"}
+		}
 	default:
 		return Service{}, fmt.Errorf("environment variable %sSOURCE is %q; want %s, %s or %s", prefix, credential.Source, SourceGoogleIDToken, SourceTokenFile, SourceSignedToken)
 	}
@@ -408,10 +436,31 @@ func loadService(field string, getenv func(string) string) (Service, error) {
 			needed = needed || need == name
 		}
 		switch value := *members[name]; {
+		case name == "KEY" && slotted && value != "" && credential.Source == SourceSignedToken:
+			errs = append(errs, fmt.Errorf("environment variable %sKEY is set beside %sSLOTS_; a signed-token credential reads one key or two slots", prefix, prefix))
 		case needed && value == "":
 			errs = append(errs, fmt.Errorf("required environment variable %s%s is not set: a %s credential reads it", prefix, name, credential.Source))
 		case !needed && value != "":
 			errs = append(errs, fmt.Errorf("environment variable %s%s is set, which a %s credential does not read", prefix, name, credential.Source))
+		}
+	}
+	if slotted {
+		for _, name := range slotMembers {
+			value := slots[name]
+			switch {
+			case credential.Source != SourceSignedToken && value != "":
+				errs = append(errs, fmt.Errorf("environment variable %s%s is set, which a %s credential does not read", prefix, name, credential.Source))
+			case credential.Source != SourceSignedToken:
+			case value == "":
+				errs = append(errs, fmt.Errorf("required environment variable %s%s is not set: a signed-token credential with slots reads it", prefix, name))
+			case strings.HasSuffix(name, "_ROTATES") && !rotatesPattern.MatchString(value):
+				errs = append(errs, fmt.Errorf("environment variable %s%s is %q; want an RFC 3339 time in UTC and whole seconds, such as 2027-06-03T12:00:00Z", prefix, name, value))
+			}
+		}
+		// The younger slot rotates later; on a tie, a's.
+		credential.Key = slots["SLOTS_A_KEY"]
+		if slots["SLOTS_B_ROTATES"] > slots["SLOTS_A_ROTATES"] {
+			credential.Key = slots["SLOTS_B_KEY"]
 		}
 	}
 	if headers != "" {

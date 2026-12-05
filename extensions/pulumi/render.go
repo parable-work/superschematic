@@ -37,9 +37,14 @@ const parentKey = "parent-stack"
 //   - a property that references another node's output reads
 //     `${key.output}`, and one that references a parameter reads
 //     `${parameter}`;
-//   - `options.dependsOn` lists the node's dependencies, and
+//   - `options.dependsOn` lists the node's dependencies,
 //     `options.version` the plugin version ProviderVersions pins for its
-//     package;
+//     package, and `options.pluginDownloadURL` where PluginDownloadURLs
+//     says its plugin is downloaded from;
+//   - a node's IgnoreChanges is `options.ignoreChanges`, and its
+//     ReplacedBy `options.replacementTrigger`, the output it names, so a
+//     key slot's key is replaced when its Rotating node is recreated
+//     (docs/stack-model.md, section 9.2);
 //   - an inherited node is not a resource. The program reads its outputs
 //     from the parent environment's stack through a stack reference;
 //   - the outputs are Exports(env): every node's `id` and every output the
@@ -51,7 +56,7 @@ const parentKey = "parent-stack"
 // reaches the file. It leaves the stack settings files the CLI keeps beside
 // it (Pulumi.<stack>.yaml) alone.
 func (p *Provisioner) Render(env *ir.ResolvedEnvironment, dir string) error {
-	data, err := renderProgram(env, p.ProviderVersions)
+	data, err := renderProgram(env, p.ProviderVersions, p.PluginDownloadURLs)
 	if err != nil {
 		return err
 	}
@@ -86,7 +91,7 @@ type Export struct {
 // reads it: a secret's version reads the generic connector's private key
 // (D63), which no reader of the outputs needs.
 func Exports(env *ir.ResolvedEnvironment) ([]Export, error) {
-	prog, err := newProgram(env, nil)
+	prog, err := newProgram(env, nil, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -98,6 +103,7 @@ type program struct {
 	env       *ir.ResolvedEnvironment
 	project   string
 	versions  map[string]string
+	downloads map[string]string
 	keys      map[string]string // node ID -> resource key
 	inherited map[string]bool
 	params    map[string]bool
@@ -110,7 +116,7 @@ type program struct {
 	parent string
 }
 
-func newProgram(env *ir.ResolvedEnvironment, versions map[string]string) (*program, error) {
+func newProgram(env *ir.ResolvedEnvironment, versions, downloads map[string]string) (*program, error) {
 	if env == nil || env.Resources == nil {
 		return nil, fmt.Errorf("pulumi: no resource graph to render")
 	}
@@ -122,6 +128,7 @@ func newProgram(env *ir.ResolvedEnvironment, versions map[string]string) (*progr
 		env:       env,
 		project:   project,
 		versions:  versions,
+		downloads: downloads,
 		keys:      map[string]string{},
 		inherited: map[string]bool{},
 		params:    map[string]bool{},
@@ -352,8 +359,8 @@ func resourceKey(id string) string {
 }
 
 // renderProgram returns the bytes of Pulumi.yaml for env.
-func renderProgram(env *ir.ResolvedEnvironment, versions map[string]string) ([]byte, error) {
-	prog, err := newProgram(env, versions)
+func renderProgram(env *ir.ResolvedEnvironment, versions, downloads map[string]string) ([]byte, error) {
+	prog, err := newProgram(env, versions, downloads)
 	if err != nil {
 		return nil, err
 	}
@@ -475,6 +482,19 @@ func (p *program) resource(res *ir.Resource) (*yaml.Node, error) {
 		if version := p.versions[pkg]; version != "" {
 			addPair(options, "version", str(version))
 		}
+		if url := p.downloads[pkg]; url != "" {
+			addPair(options, "pluginDownloadURL", str(url))
+		}
+	}
+	if len(res.IgnoreChanges) > 0 {
+		list := &yaml.Node{Kind: yaml.SequenceNode}
+		for _, name := range res.IgnoreChanges {
+			list.Content = append(list.Content, str(name))
+		}
+		addPair(options, "ignoreChanges", list)
+	}
+	if res.ReplacedBy != nil {
+		addPair(options, "replacementTrigger", str(p.ref(*res.ReplacedBy)))
 	}
 	if len(options.Content) > 0 {
 		addPair(node, "options", options)

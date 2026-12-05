@@ -58,6 +58,7 @@ export interface App {
   comment?: string;
   extensions?: string[];
   name: string;
+  readiness?: string;
 }
 
 export interface ArgumentDef {
@@ -688,6 +689,15 @@ export interface MiddlewareConfig {
   timeout?: number;
 }
 
+export interface ModerationDef {
+  part: string;
+}
+
+export interface ModerationOperationsConfig {
+  ownerPermission?: string;
+  table: string;
+}
+
 export interface NetworkDecl {
   members: DeployableRef[];
   peers?: { [key: string]: NetworkPeer };
@@ -798,6 +808,7 @@ export interface OperationSet {
   graphOperations?: GraphOperationsConfig;
   mcp?: OperationSetMCP;
   middleware?: MiddlewareConfig;
+  moderationOperations?: ModerationOperationsConfig;
   name: string;
   operations: FieldDef[];
   permissions?: string[];
@@ -823,6 +834,7 @@ export interface OperationSetFile {
   kind: 'OperationSet';
   mcp?: OperationSetMCP;
   middleware?: MiddlewareConfig;
+  moderationOperations?: ModerationOperationsConfig;
   name: string;
   operations: FieldDef[];
   permissions?: string[];
@@ -1316,6 +1328,7 @@ export interface TypeDef {
   jsonField?: boolean;
   kind?: string;
   mergeable?: boolean;
+  moderation?: ModerationDef;
   name: string;
   network?: NetworkDecl;
   notifier?: NotifierDef;

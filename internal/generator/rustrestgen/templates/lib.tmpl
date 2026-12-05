@@ -28,6 +28,9 @@ pub mod triage;
 {{ if .HasErasureOperations -}}
 pub mod erasure;
 {{ end -}}
+{{ if .HasModerationOperations -}}
+pub mod moderation;
+{{ end -}}
 {{ if .HasFileProcessing -}}
 pub mod files;
 {{ end -}}

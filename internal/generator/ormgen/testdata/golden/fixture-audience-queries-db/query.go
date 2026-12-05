@@ -287,6 +287,72 @@ type ArrayDecimalFilter struct {
 	IsNull   *bool // true for IS NULL, false for IS NOT NULL
 }
 
+// appendFilterValue appends a filter operation's condition, sql with its
+// one placeholder numbered after *paramNum, and binds *value, when value is
+// set. A filter's conditions call it, and appendFilterArg, appendFilterIn,
+// appendFilterBetween and appendFilterNull, rather than spell each out, so
+// the package compiles in less time.
+func appendFilterValue[T any](conditions []string, args *[]interface{}, paramNum *int, sql string, value *T) []string {
+	if value == nil {
+		return conditions
+	}
+	return appendFilterArg(conditions, args, paramNum, sql, *value)
+}
+
+// appendFilterArg appends sql with its one placeholder numbered after
+// *paramNum and binds value.
+func appendFilterArg(conditions []string, args *[]interface{}, paramNum *int, sql string, value interface{}) []string {
+	*paramNum++
+	*args = append(*args, value)
+	return append(conditions, fmt.Sprintf(sql, *paramNum))
+}
+
+// appendFilterIn appends sql over a placeholder per value, joined by ", ",
+// and binds each value; no values append nothing.
+func appendFilterIn[T any](conditions []string, args *[]interface{}, paramNum *int, sql string, values []T) []string {
+	if len(values) == 0 {
+		return conditions
+	}
+	placeholders := make([]string, len(values))
+	for i, value := range values {
+		*paramNum++
+		placeholders[i] = fmt.Sprintf("$%d", *paramNum)
+		*args = append(*args, value)
+	}
+	return append(conditions, fmt.Sprintf(sql, strings.Join(placeholders, ", ")))
+}
+
+// appendFilterInText is appendFilterIn binding each value's text, as a
+// state enum's In does.
+func appendFilterInText[T ~string](conditions []string, args *[]interface{}, paramNum *int, sql string, values []T) []string {
+	if len(values) == 0 {
+		return conditions
+	}
+	text := make([]string, len(values))
+	for i, value := range values {
+		text[i] = string(value)
+	}
+	return appendFilterIn(conditions, args, paramNum, sql, text)
+}
+
+// appendFilterBetween appends Between's two conditions, low's then high's.
+func appendFilterBetween(conditions []string, args *[]interface{}, paramNum *int, lowSQL, highSQL string, low, high interface{}) []string {
+	conditions = appendFilterArg(conditions, args, paramNum, lowSQL, low)
+	return appendFilterArg(conditions, args, paramNum, highSQL, high)
+}
+
+// appendFilterNull appends IsNull's condition, isNullSQL when it is true and
+// notNullSQL when false; an unset IsNull appends nothing.
+func appendFilterNull(conditions []string, isNull *bool, isNullSQL, notNullSQL string) []string {
+	if isNull == nil {
+		return conditions
+	}
+	if *isNull {
+		return append(conditions, isNullSQL)
+	}
+	return append(conditions, notNullSQL)
+}
+
 // uuidListArgs converts a list of UUID scalars to the 16-byte values pgx
 // encodes for a Postgres UUID[] parameter.
 func uuidListArgs(ids []types.IdentityUUID) [][16]byte {
@@ -1092,14 +1158,10 @@ func (f *DocumentFilter) conditions(args *[]interface{}, paramOffset int) []stri
 	paramNum := paramOffset
 	if f.Id != nil {
 		if f.Id.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.id = $%d`, paramNum))
-			*args = append(*args, f.Id.Eq.ToUUID())
+			conditions = appendFilterArg(conditions, args, &paramNum, `document.id = $%d`, f.Id.Eq.ToUUID())
 		}
 		if f.Id.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.id IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, f.Id.Ne.ToUUID())
+			conditions = appendFilterArg(conditions, args, &paramNum, `document.id IS DISTINCT FROM $%d`, f.Id.Ne.ToUUID())
 		}
 		if len(f.Id.In) > 0 {
 			placeholders := make([]string, len(f.Id.In))
@@ -1119,131 +1181,38 @@ func (f *DocumentFilter) conditions(args *[]interface{}, paramOffset int) []stri
 			}
 			conditions = append(conditions, fmt.Sprintf(`(document.id IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
-		if f.Id.IsNull != nil {
-			if *f.Id.IsNull {
-				conditions = append(conditions, `document.id IS NULL`)
-			} else {
-				conditions = append(conditions, `document.id IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.Id.IsNull, `document.id IS NULL`, `document.id IS NOT NULL`)
 	}
 	if f.Title != nil {
-		if f.Title.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.title = $%d`, paramNum))
-			*args = append(*args, *f.Title.Eq)
-		}
-		if f.Title.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.title IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Title.Ne)
-		}
-		if len(f.Title.In) > 0 {
-			placeholders := make([]string, len(f.Title.In))
-			for i, value := range f.Title.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`document.title IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.Title.NotIn) > 0 {
-			placeholders := make([]string, len(f.Title.NotIn))
-			for i, value := range f.Title.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(document.title IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `document.title = $%d`, f.Title.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `document.title IS DISTINCT FROM $%d`, f.Title.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `document.title IN (%s)`, f.Title.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(document.title IN (%s)) IS NOT TRUE`, f.Title.NotIn)
 		if f.Title.ILike != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.title ILIKE $%d`, paramNum))
-			*args = append(*args, "%"+*f.Title.ILike+"%")
+			conditions = appendFilterArg(conditions, args, &paramNum, `document.title ILIKE $%d`, "%"+*f.Title.ILike+"%")
 		}
-		if f.Title.IsNull != nil {
-			if *f.Title.IsNull {
-				conditions = append(conditions, `document.title IS NULL`)
-			} else {
-				conditions = append(conditions, `document.title IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.Title.IsNull, `document.title IS NULL`, `document.title IS NOT NULL`)
 	}
 	if f.CreatedAt != nil {
-		if f.CreatedAt.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.created_at = $%d`, paramNum))
-			*args = append(*args, *f.CreatedAt.Eq)
-		}
-		if f.CreatedAt.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.created_at IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.CreatedAt.Ne)
-		}
-		if f.CreatedAt.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.created_at > $%d`, paramNum))
-			*args = append(*args, *f.CreatedAt.Gt)
-		}
-		if f.CreatedAt.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.created_at >= $%d`, paramNum))
-			*args = append(*args, *f.CreatedAt.Gte)
-		}
-		if f.CreatedAt.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.created_at < $%d`, paramNum))
-			*args = append(*args, *f.CreatedAt.Lt)
-		}
-		if f.CreatedAt.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.created_at <= $%d`, paramNum))
-			*args = append(*args, *f.CreatedAt.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `document.created_at = $%d`, f.CreatedAt.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `document.created_at IS DISTINCT FROM $%d`, f.CreatedAt.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `document.created_at > $%d`, f.CreatedAt.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `document.created_at >= $%d`, f.CreatedAt.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `document.created_at < $%d`, f.CreatedAt.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `document.created_at <= $%d`, f.CreatedAt.Lte)
 		if f.CreatedAt.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.created_at >= $%d`, paramNum))
-			*args = append(*args, f.CreatedAt.Between.Start)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.created_at <= $%d`, paramNum))
-			*args = append(*args, f.CreatedAt.Between.End)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `document.created_at >= $%d`, `document.created_at <= $%d`, f.CreatedAt.Between.Start, f.CreatedAt.Between.End)
 		}
-		if len(f.CreatedAt.In) > 0 {
-			placeholders := make([]string, len(f.CreatedAt.In))
-			for i, value := range f.CreatedAt.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`document.created_at IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.CreatedAt.NotIn) > 0 {
-			placeholders := make([]string, len(f.CreatedAt.NotIn))
-			for i, value := range f.CreatedAt.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(document.created_at IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.CreatedAt.IsNull != nil {
-			if *f.CreatedAt.IsNull {
-				conditions = append(conditions, `document.created_at IS NULL`)
-			} else {
-				conditions = append(conditions, `document.created_at IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `document.created_at IN (%s)`, f.CreatedAt.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(document.created_at IN (%s)) IS NOT TRUE`, f.CreatedAt.NotIn)
+		conditions = appendFilterNull(conditions, f.CreatedAt.IsNull, `document.created_at IS NULL`, `document.created_at IS NOT NULL`)
 	}
 	if f.CreatedBy != nil {
 		if f.CreatedBy.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.created_by = $%d`, paramNum))
-			*args = append(*args, f.CreatedBy.Eq.ToUUID())
+			conditions = appendFilterArg(conditions, args, &paramNum, `document.created_by = $%d`, f.CreatedBy.Eq.ToUUID())
 		}
 		if f.CreatedBy.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.created_by IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, f.CreatedBy.Ne.ToUUID())
+			conditions = appendFilterArg(conditions, args, &paramNum, `document.created_by IS DISTINCT FROM $%d`, f.CreatedBy.Ne.ToUUID())
 		}
 		if len(f.CreatedBy.In) > 0 {
 			placeholders := make([]string, len(f.CreatedBy.In))
@@ -1263,198 +1232,68 @@ func (f *DocumentFilter) conditions(args *[]interface{}, paramOffset int) []stri
 			}
 			conditions = append(conditions, fmt.Sprintf(`(document.created_by IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
-		if f.CreatedBy.IsNull != nil {
-			if *f.CreatedBy.IsNull {
-				conditions = append(conditions, `document.created_by IS NULL`)
-			} else {
-				conditions = append(conditions, `document.created_by IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.CreatedBy.IsNull, `document.created_by IS NULL`, `document.created_by IS NOT NULL`)
 	}
 	if f.Audience != nil {
-		if f.Audience.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.audience = $%d`, paramNum))
-			*args = append(*args, *f.Audience.Eq)
-		}
-		if f.Audience.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.audience IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Audience.Ne)
-		}
-		if len(f.Audience.In) > 0 {
-			placeholders := make([]string, len(f.Audience.In))
-			for i, value := range f.Audience.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`document.audience IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.Audience.NotIn) > 0 {
-			placeholders := make([]string, len(f.Audience.NotIn))
-			for i, value := range f.Audience.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(document.audience IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `document.audience = $%d`, f.Audience.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `document.audience IS DISTINCT FROM $%d`, f.Audience.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `document.audience IN (%s)`, f.Audience.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(document.audience IN (%s)) IS NOT TRUE`, f.Audience.NotIn)
 		if f.Audience.ILike != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.audience ILIKE $%d`, paramNum))
-			*args = append(*args, "%"+*f.Audience.ILike+"%")
+			conditions = appendFilterArg(conditions, args, &paramNum, `document.audience ILIKE $%d`, "%"+*f.Audience.ILike+"%")
 		}
-		if f.Audience.IsNull != nil {
-			if *f.Audience.IsNull {
-				conditions = append(conditions, `document.audience IS NULL`)
-			} else {
-				conditions = append(conditions, `document.audience IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.Audience.IsNull, `document.audience IS NULL`, `document.audience IS NOT NULL`)
 	}
 	if f.AudienceNamed != nil {
 		if f.AudienceNamed.Contains != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.audience_named @> $%d`, paramNum))
-			*args = append(*args, uuidListArgs(f.AudienceNamed.Contains))
+			conditions = appendFilterArg(conditions, args, &paramNum, `document.audience_named @> $%d`, uuidListArgs(f.AudienceNamed.Contains))
 		}
 		if f.AudienceNamed.Overlaps != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.audience_named && $%d`, paramNum))
-			*args = append(*args, uuidListArgs(f.AudienceNamed.Overlaps))
+			conditions = appendFilterArg(conditions, args, &paramNum, `document.audience_named && $%d`, uuidListArgs(f.AudienceNamed.Overlaps))
 		}
 		if f.AudienceNamed.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.audience_named = $%d`, paramNum))
-			*args = append(*args, uuidListArgs(f.AudienceNamed.Eq))
+			conditions = appendFilterArg(conditions, args, &paramNum, `document.audience_named = $%d`, uuidListArgs(f.AudienceNamed.Eq))
 		}
-		if f.AudienceNamed.IsNull != nil {
-			if *f.AudienceNamed.IsNull {
-				conditions = append(conditions, `document.audience_named IS NULL`)
-			} else {
-				conditions = append(conditions, `document.audience_named IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.AudienceNamed.IsNull, `document.audience_named IS NULL`, `document.audience_named IS NOT NULL`)
 	}
 	if f.AgentAccess != nil {
-		if f.AgentAccess.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.agent_access = $%d`, paramNum))
-			*args = append(*args, *f.AgentAccess.Eq)
-		}
-		if f.AgentAccess.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.agent_access IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.AgentAccess.Ne)
-		}
-		if len(f.AgentAccess.In) > 0 {
-			placeholders := make([]string, len(f.AgentAccess.In))
-			for i, value := range f.AgentAccess.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`document.agent_access IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.AgentAccess.NotIn) > 0 {
-			placeholders := make([]string, len(f.AgentAccess.NotIn))
-			for i, value := range f.AgentAccess.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(document.agent_access IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `document.agent_access = $%d`, f.AgentAccess.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `document.agent_access IS DISTINCT FROM $%d`, f.AgentAccess.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `document.agent_access IN (%s)`, f.AgentAccess.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(document.agent_access IN (%s)) IS NOT TRUE`, f.AgentAccess.NotIn)
 		if f.AgentAccess.ILike != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.agent_access ILIKE $%d`, paramNum))
-			*args = append(*args, "%"+*f.AgentAccess.ILike+"%")
+			conditions = appendFilterArg(conditions, args, &paramNum, `document.agent_access ILIKE $%d`, "%"+*f.AgentAccess.ILike+"%")
 		}
-		if f.AgentAccess.IsNull != nil {
-			if *f.AgentAccess.IsNull {
-				conditions = append(conditions, `document.agent_access IS NULL`)
-			} else {
-				conditions = append(conditions, `document.agent_access IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.AgentAccess.IsNull, `document.agent_access IS NULL`, `document.agent_access IS NOT NULL`)
 	}
 	if f.EffectiveAudience != nil {
 		if f.EffectiveAudience.Contains != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.effective_audience @> $%d`, paramNum))
-			*args = append(*args, uuidListArgs(f.EffectiveAudience.Contains))
+			conditions = appendFilterArg(conditions, args, &paramNum, `document.effective_audience @> $%d`, uuidListArgs(f.EffectiveAudience.Contains))
 		}
 		if f.EffectiveAudience.Overlaps != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.effective_audience && $%d`, paramNum))
-			*args = append(*args, uuidListArgs(f.EffectiveAudience.Overlaps))
+			conditions = appendFilterArg(conditions, args, &paramNum, `document.effective_audience && $%d`, uuidListArgs(f.EffectiveAudience.Overlaps))
 		}
 		if f.EffectiveAudience.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.effective_audience = $%d`, paramNum))
-			*args = append(*args, uuidListArgs(f.EffectiveAudience.Eq))
+			conditions = appendFilterArg(conditions, args, &paramNum, `document.effective_audience = $%d`, uuidListArgs(f.EffectiveAudience.Eq))
 		}
-		if f.EffectiveAudience.IsNull != nil {
-			if *f.EffectiveAudience.IsNull {
-				conditions = append(conditions, `document.effective_audience IS NULL`)
-			} else {
-				conditions = append(conditions, `document.effective_audience IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.EffectiveAudience.IsNull, `document.effective_audience IS NULL`, `document.effective_audience IS NOT NULL`)
 	}
 	if f.EffectiveAgents != nil {
-		if f.EffectiveAgents.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.effective_agents = $%d`, paramNum))
-			*args = append(*args, *f.EffectiveAgents.Eq)
-		}
-		if f.EffectiveAgents.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.effective_agents IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.EffectiveAgents.Ne)
-		}
-		if len(f.EffectiveAgents.In) > 0 {
-			placeholders := make([]string, len(f.EffectiveAgents.In))
-			for i, value := range f.EffectiveAgents.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`document.effective_agents IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.EffectiveAgents.NotIn) > 0 {
-			placeholders := make([]string, len(f.EffectiveAgents.NotIn))
-			for i, value := range f.EffectiveAgents.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(document.effective_agents IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `document.effective_agents = $%d`, f.EffectiveAgents.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `document.effective_agents IS DISTINCT FROM $%d`, f.EffectiveAgents.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `document.effective_agents IN (%s)`, f.EffectiveAgents.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(document.effective_agents IN (%s)) IS NOT TRUE`, f.EffectiveAgents.NotIn)
 		if f.EffectiveAgents.ILike != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.effective_agents ILIKE $%d`, paramNum))
-			*args = append(*args, "%"+*f.EffectiveAgents.ILike+"%")
+			conditions = appendFilterArg(conditions, args, &paramNum, `document.effective_agents ILIKE $%d`, "%"+*f.EffectiveAgents.ILike+"%")
 		}
-		if f.EffectiveAgents.IsNull != nil {
-			if *f.EffectiveAgents.IsNull {
-				conditions = append(conditions, `document.effective_agents IS NULL`)
-			} else {
-				conditions = append(conditions, `document.effective_agents IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.EffectiveAgents.IsNull, `document.effective_agents IS NULL`, `document.effective_agents IS NOT NULL`)
 	}
 	if f.FolderID != nil {
 		if f.FolderID.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.folder_id = $%d`, paramNum))
-			*args = append(*args, f.FolderID.Eq.ToUUID())
+			conditions = appendFilterArg(conditions, args, &paramNum, `document.folder_id = $%d`, f.FolderID.Eq.ToUUID())
 		}
 		if f.FolderID.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`document.folder_id IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, f.FolderID.Ne.ToUUID())
+			conditions = appendFilterArg(conditions, args, &paramNum, `document.folder_id IS DISTINCT FROM $%d`, f.FolderID.Ne.ToUUID())
 		}
 		if len(f.FolderID.In) > 0 {
 			placeholders := make([]string, len(f.FolderID.In))
@@ -1474,13 +1313,7 @@ func (f *DocumentFilter) conditions(args *[]interface{}, paramOffset int) []stri
 			}
 			conditions = append(conditions, fmt.Sprintf(`(document.folder_id IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
-		if f.FolderID.IsNull != nil {
-			if *f.FolderID.IsNull {
-				conditions = append(conditions, `document.folder_id IS NULL`)
-			} else {
-				conditions = append(conditions, `document.folder_id IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.FolderID.IsNull, `document.folder_id IS NULL`, `document.folder_id IS NOT NULL`)
 	}
 	if f.holdsAudienceNamed != nil {
 		paramNum++
@@ -1725,14 +1558,10 @@ func (f *FolderFilter) conditions(args *[]interface{}, paramOffset int) []string
 	paramNum := paramOffset
 	if f.Id != nil {
 		if f.Id.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.id = $%d`, paramNum))
-			*args = append(*args, f.Id.Eq.ToUUID())
+			conditions = appendFilterArg(conditions, args, &paramNum, `folder.id = $%d`, f.Id.Eq.ToUUID())
 		}
 		if f.Id.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.id IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, f.Id.Ne.ToUUID())
+			conditions = appendFilterArg(conditions, args, &paramNum, `folder.id IS DISTINCT FROM $%d`, f.Id.Ne.ToUUID())
 		}
 		if len(f.Id.In) > 0 {
 			placeholders := make([]string, len(f.Id.In))
@@ -1752,66 +1581,24 @@ func (f *FolderFilter) conditions(args *[]interface{}, paramOffset int) []string
 			}
 			conditions = append(conditions, fmt.Sprintf(`(folder.id IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
-		if f.Id.IsNull != nil {
-			if *f.Id.IsNull {
-				conditions = append(conditions, `folder.id IS NULL`)
-			} else {
-				conditions = append(conditions, `folder.id IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.Id.IsNull, `folder.id IS NULL`, `folder.id IS NOT NULL`)
 	}
 	if f.Name != nil {
-		if f.Name.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder."name" = $%d`, paramNum))
-			*args = append(*args, *f.Name.Eq)
-		}
-		if f.Name.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder."name" IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Name.Ne)
-		}
-		if len(f.Name.In) > 0 {
-			placeholders := make([]string, len(f.Name.In))
-			for i, value := range f.Name.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`folder."name" IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.Name.NotIn) > 0 {
-			placeholders := make([]string, len(f.Name.NotIn))
-			for i, value := range f.Name.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(folder."name" IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `folder."name" = $%d`, f.Name.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `folder."name" IS DISTINCT FROM $%d`, f.Name.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `folder."name" IN (%s)`, f.Name.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(folder."name" IN (%s)) IS NOT TRUE`, f.Name.NotIn)
 		if f.Name.ILike != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder."name" ILIKE $%d`, paramNum))
-			*args = append(*args, "%"+*f.Name.ILike+"%")
+			conditions = appendFilterArg(conditions, args, &paramNum, `folder."name" ILIKE $%d`, "%"+*f.Name.ILike+"%")
 		}
-		if f.Name.IsNull != nil {
-			if *f.Name.IsNull {
-				conditions = append(conditions, `folder."name" IS NULL`)
-			} else {
-				conditions = append(conditions, `folder."name" IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.Name.IsNull, `folder."name" IS NULL`, `folder."name" IS NOT NULL`)
 	}
 	if f.Owner != nil {
 		if f.Owner.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder."owner" = $%d`, paramNum))
-			*args = append(*args, f.Owner.Eq.ToUUID())
+			conditions = appendFilterArg(conditions, args, &paramNum, `folder."owner" = $%d`, f.Owner.Eq.ToUUID())
 		}
 		if f.Owner.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder."owner" IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, f.Owner.Ne.ToUUID())
+			conditions = appendFilterArg(conditions, args, &paramNum, `folder."owner" IS DISTINCT FROM $%d`, f.Owner.Ne.ToUUID())
 		}
 		if len(f.Owner.In) > 0 {
 			placeholders := make([]string, len(f.Owner.In))
@@ -1831,89 +1618,28 @@ func (f *FolderFilter) conditions(args *[]interface{}, paramOffset int) []string
 			}
 			conditions = append(conditions, fmt.Sprintf(`(folder."owner" IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
-		if f.Owner.IsNull != nil {
-			if *f.Owner.IsNull {
-				conditions = append(conditions, `folder."owner" IS NULL`)
-			} else {
-				conditions = append(conditions, `folder."owner" IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.Owner.IsNull, `folder."owner" IS NULL`, `folder."owner" IS NOT NULL`)
 	}
 	if f.CreatedAt != nil {
-		if f.CreatedAt.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.created_at = $%d`, paramNum))
-			*args = append(*args, *f.CreatedAt.Eq)
-		}
-		if f.CreatedAt.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.created_at IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.CreatedAt.Ne)
-		}
-		if f.CreatedAt.Gt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.created_at > $%d`, paramNum))
-			*args = append(*args, *f.CreatedAt.Gt)
-		}
-		if f.CreatedAt.Gte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.created_at >= $%d`, paramNum))
-			*args = append(*args, *f.CreatedAt.Gte)
-		}
-		if f.CreatedAt.Lt != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.created_at < $%d`, paramNum))
-			*args = append(*args, *f.CreatedAt.Lt)
-		}
-		if f.CreatedAt.Lte != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.created_at <= $%d`, paramNum))
-			*args = append(*args, *f.CreatedAt.Lte)
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `folder.created_at = $%d`, f.CreatedAt.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `folder.created_at IS DISTINCT FROM $%d`, f.CreatedAt.Ne)
+		conditions = appendFilterValue(conditions, args, &paramNum, `folder.created_at > $%d`, f.CreatedAt.Gt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `folder.created_at >= $%d`, f.CreatedAt.Gte)
+		conditions = appendFilterValue(conditions, args, &paramNum, `folder.created_at < $%d`, f.CreatedAt.Lt)
+		conditions = appendFilterValue(conditions, args, &paramNum, `folder.created_at <= $%d`, f.CreatedAt.Lte)
 		if f.CreatedAt.Between != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.created_at >= $%d`, paramNum))
-			*args = append(*args, f.CreatedAt.Between.Start)
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.created_at <= $%d`, paramNum))
-			*args = append(*args, f.CreatedAt.Between.End)
+			conditions = appendFilterBetween(conditions, args, &paramNum, `folder.created_at >= $%d`, `folder.created_at <= $%d`, f.CreatedAt.Between.Start, f.CreatedAt.Between.End)
 		}
-		if len(f.CreatedAt.In) > 0 {
-			placeholders := make([]string, len(f.CreatedAt.In))
-			for i, value := range f.CreatedAt.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`folder.created_at IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.CreatedAt.NotIn) > 0 {
-			placeholders := make([]string, len(f.CreatedAt.NotIn))
-			for i, value := range f.CreatedAt.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(folder.created_at IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
-		if f.CreatedAt.IsNull != nil {
-			if *f.CreatedAt.IsNull {
-				conditions = append(conditions, `folder.created_at IS NULL`)
-			} else {
-				conditions = append(conditions, `folder.created_at IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterIn(conditions, args, &paramNum, `folder.created_at IN (%s)`, f.CreatedAt.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(folder.created_at IN (%s)) IS NOT TRUE`, f.CreatedAt.NotIn)
+		conditions = appendFilterNull(conditions, f.CreatedAt.IsNull, `folder.created_at IS NULL`, `folder.created_at IS NOT NULL`)
 	}
 	if f.CreatedBy != nil {
 		if f.CreatedBy.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.created_by = $%d`, paramNum))
-			*args = append(*args, f.CreatedBy.Eq.ToUUID())
+			conditions = appendFilterArg(conditions, args, &paramNum, `folder.created_by = $%d`, f.CreatedBy.Eq.ToUUID())
 		}
 		if f.CreatedBy.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.created_by IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, f.CreatedBy.Ne.ToUUID())
+			conditions = appendFilterArg(conditions, args, &paramNum, `folder.created_by IS DISTINCT FROM $%d`, f.CreatedBy.Ne.ToUUID())
 		}
 		if len(f.CreatedBy.In) > 0 {
 			placeholders := make([]string, len(f.CreatedBy.In))
@@ -1933,187 +1659,61 @@ func (f *FolderFilter) conditions(args *[]interface{}, paramOffset int) []string
 			}
 			conditions = append(conditions, fmt.Sprintf(`(folder.created_by IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
 		}
-		if f.CreatedBy.IsNull != nil {
-			if *f.CreatedBy.IsNull {
-				conditions = append(conditions, `folder.created_by IS NULL`)
-			} else {
-				conditions = append(conditions, `folder.created_by IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.CreatedBy.IsNull, `folder.created_by IS NULL`, `folder.created_by IS NOT NULL`)
 	}
 	if f.Audience != nil {
-		if f.Audience.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.audience = $%d`, paramNum))
-			*args = append(*args, *f.Audience.Eq)
-		}
-		if f.Audience.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.audience IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.Audience.Ne)
-		}
-		if len(f.Audience.In) > 0 {
-			placeholders := make([]string, len(f.Audience.In))
-			for i, value := range f.Audience.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`folder.audience IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.Audience.NotIn) > 0 {
-			placeholders := make([]string, len(f.Audience.NotIn))
-			for i, value := range f.Audience.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(folder.audience IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `folder.audience = $%d`, f.Audience.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `folder.audience IS DISTINCT FROM $%d`, f.Audience.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `folder.audience IN (%s)`, f.Audience.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(folder.audience IN (%s)) IS NOT TRUE`, f.Audience.NotIn)
 		if f.Audience.ILike != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.audience ILIKE $%d`, paramNum))
-			*args = append(*args, "%"+*f.Audience.ILike+"%")
+			conditions = appendFilterArg(conditions, args, &paramNum, `folder.audience ILIKE $%d`, "%"+*f.Audience.ILike+"%")
 		}
-		if f.Audience.IsNull != nil {
-			if *f.Audience.IsNull {
-				conditions = append(conditions, `folder.audience IS NULL`)
-			} else {
-				conditions = append(conditions, `folder.audience IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.Audience.IsNull, `folder.audience IS NULL`, `folder.audience IS NOT NULL`)
 	}
 	if f.AudienceNamed != nil {
 		if f.AudienceNamed.Contains != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.audience_named @> $%d`, paramNum))
-			*args = append(*args, uuidListArgs(f.AudienceNamed.Contains))
+			conditions = appendFilterArg(conditions, args, &paramNum, `folder.audience_named @> $%d`, uuidListArgs(f.AudienceNamed.Contains))
 		}
 		if f.AudienceNamed.Overlaps != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.audience_named && $%d`, paramNum))
-			*args = append(*args, uuidListArgs(f.AudienceNamed.Overlaps))
+			conditions = appendFilterArg(conditions, args, &paramNum, `folder.audience_named && $%d`, uuidListArgs(f.AudienceNamed.Overlaps))
 		}
 		if f.AudienceNamed.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.audience_named = $%d`, paramNum))
-			*args = append(*args, uuidListArgs(f.AudienceNamed.Eq))
+			conditions = appendFilterArg(conditions, args, &paramNum, `folder.audience_named = $%d`, uuidListArgs(f.AudienceNamed.Eq))
 		}
-		if f.AudienceNamed.IsNull != nil {
-			if *f.AudienceNamed.IsNull {
-				conditions = append(conditions, `folder.audience_named IS NULL`)
-			} else {
-				conditions = append(conditions, `folder.audience_named IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.AudienceNamed.IsNull, `folder.audience_named IS NULL`, `folder.audience_named IS NOT NULL`)
 	}
 	if f.AgentAccess != nil {
-		if f.AgentAccess.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.agent_access = $%d`, paramNum))
-			*args = append(*args, *f.AgentAccess.Eq)
-		}
-		if f.AgentAccess.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.agent_access IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.AgentAccess.Ne)
-		}
-		if len(f.AgentAccess.In) > 0 {
-			placeholders := make([]string, len(f.AgentAccess.In))
-			for i, value := range f.AgentAccess.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`folder.agent_access IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.AgentAccess.NotIn) > 0 {
-			placeholders := make([]string, len(f.AgentAccess.NotIn))
-			for i, value := range f.AgentAccess.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(folder.agent_access IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `folder.agent_access = $%d`, f.AgentAccess.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `folder.agent_access IS DISTINCT FROM $%d`, f.AgentAccess.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `folder.agent_access IN (%s)`, f.AgentAccess.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(folder.agent_access IN (%s)) IS NOT TRUE`, f.AgentAccess.NotIn)
 		if f.AgentAccess.ILike != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.agent_access ILIKE $%d`, paramNum))
-			*args = append(*args, "%"+*f.AgentAccess.ILike+"%")
+			conditions = appendFilterArg(conditions, args, &paramNum, `folder.agent_access ILIKE $%d`, "%"+*f.AgentAccess.ILike+"%")
 		}
-		if f.AgentAccess.IsNull != nil {
-			if *f.AgentAccess.IsNull {
-				conditions = append(conditions, `folder.agent_access IS NULL`)
-			} else {
-				conditions = append(conditions, `folder.agent_access IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.AgentAccess.IsNull, `folder.agent_access IS NULL`, `folder.agent_access IS NOT NULL`)
 	}
 	if f.EffectiveAudience != nil {
 		if f.EffectiveAudience.Contains != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.effective_audience @> $%d`, paramNum))
-			*args = append(*args, uuidListArgs(f.EffectiveAudience.Contains))
+			conditions = appendFilterArg(conditions, args, &paramNum, `folder.effective_audience @> $%d`, uuidListArgs(f.EffectiveAudience.Contains))
 		}
 		if f.EffectiveAudience.Overlaps != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.effective_audience && $%d`, paramNum))
-			*args = append(*args, uuidListArgs(f.EffectiveAudience.Overlaps))
+			conditions = appendFilterArg(conditions, args, &paramNum, `folder.effective_audience && $%d`, uuidListArgs(f.EffectiveAudience.Overlaps))
 		}
 		if f.EffectiveAudience.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.effective_audience = $%d`, paramNum))
-			*args = append(*args, uuidListArgs(f.EffectiveAudience.Eq))
+			conditions = appendFilterArg(conditions, args, &paramNum, `folder.effective_audience = $%d`, uuidListArgs(f.EffectiveAudience.Eq))
 		}
-		if f.EffectiveAudience.IsNull != nil {
-			if *f.EffectiveAudience.IsNull {
-				conditions = append(conditions, `folder.effective_audience IS NULL`)
-			} else {
-				conditions = append(conditions, `folder.effective_audience IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.EffectiveAudience.IsNull, `folder.effective_audience IS NULL`, `folder.effective_audience IS NOT NULL`)
 	}
 	if f.EffectiveAgents != nil {
-		if f.EffectiveAgents.Eq != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.effective_agents = $%d`, paramNum))
-			*args = append(*args, *f.EffectiveAgents.Eq)
-		}
-		if f.EffectiveAgents.Ne != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.effective_agents IS DISTINCT FROM $%d`, paramNum))
-			*args = append(*args, *f.EffectiveAgents.Ne)
-		}
-		if len(f.EffectiveAgents.In) > 0 {
-			placeholders := make([]string, len(f.EffectiveAgents.In))
-			for i, value := range f.EffectiveAgents.In {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`folder.effective_agents IN (%s)`, strings.Join(placeholders, ", ")))
-		}
-		if len(f.EffectiveAgents.NotIn) > 0 {
-			placeholders := make([]string, len(f.EffectiveAgents.NotIn))
-			for i, value := range f.EffectiveAgents.NotIn {
-				paramNum++
-				placeholders[i] = fmt.Sprintf("$%d", paramNum)
-				*args = append(*args, value)
-			}
-			conditions = append(conditions, fmt.Sprintf(`(folder.effective_agents IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
-		}
+		conditions = appendFilterValue(conditions, args, &paramNum, `folder.effective_agents = $%d`, f.EffectiveAgents.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `folder.effective_agents IS DISTINCT FROM $%d`, f.EffectiveAgents.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `folder.effective_agents IN (%s)`, f.EffectiveAgents.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(folder.effective_agents IN (%s)) IS NOT TRUE`, f.EffectiveAgents.NotIn)
 		if f.EffectiveAgents.ILike != nil {
-			paramNum++
-			conditions = append(conditions, fmt.Sprintf(`folder.effective_agents ILIKE $%d`, paramNum))
-			*args = append(*args, "%"+*f.EffectiveAgents.ILike+"%")
+			conditions = appendFilterArg(conditions, args, &paramNum, `folder.effective_agents ILIKE $%d`, "%"+*f.EffectiveAgents.ILike+"%")
 		}
-		if f.EffectiveAgents.IsNull != nil {
-			if *f.EffectiveAgents.IsNull {
-				conditions = append(conditions, `folder.effective_agents IS NULL`)
-			} else {
-				conditions = append(conditions, `folder.effective_agents IS NOT NULL`)
-			}
-		}
+		conditions = appendFilterNull(conditions, f.EffectiveAgents.IsNull, `folder.effective_agents IS NULL`, `folder.effective_agents IS NOT NULL`)
 	}
 	if f.holdsAudienceNamed != nil {
 		paramNum++

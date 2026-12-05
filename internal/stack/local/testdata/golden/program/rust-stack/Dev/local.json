@@ -87,19 +87,49 @@
   ],
   "keyPairs": [
     {
-      "id": "Orders.calls.shop-api.key",
+      "id": "Orders.calls.shop-api.key.a",
       "caller": "Orders",
-      "callee": "shop-api"
+      "callee": "shop-api",
+      "slot": "a",
+      "rotationDays": 180
     },
     {
-      "id": "shop-orders-fulfil-orders.calls.shop-api.key",
+      "id": "Orders.calls.shop-api.key.b",
+      "caller": "Orders",
+      "callee": "shop-api",
+      "slot": "b",
+      "rotationDays": 180,
+      "firstRotationDays": 90
+    },
+    {
+      "id": "shop-orders-fulfil-orders.calls.shop-api.key.a",
       "caller": "shop-orders-fulfil-orders",
-      "callee": "shop-api"
+      "callee": "shop-api",
+      "slot": "a",
+      "rotationDays": 180
     },
     {
-      "id": "shop-orders-ship-orders.calls.shop-api.key",
+      "id": "shop-orders-fulfil-orders.calls.shop-api.key.b",
+      "caller": "shop-orders-fulfil-orders",
+      "callee": "shop-api",
+      "slot": "b",
+      "rotationDays": 180,
+      "firstRotationDays": 90
+    },
+    {
+      "id": "shop-orders-ship-orders.calls.shop-api.key.a",
       "caller": "shop-orders-ship-orders",
-      "callee": "shop-api"
+      "callee": "shop-api",
+      "slot": "a",
+      "rotationDays": 180
+    },
+    {
+      "id": "shop-orders-ship-orders.calls.shop-api.key.b",
+      "caller": "shop-orders-ship-orders",
+      "callee": "shop-api",
+      "slot": "b",
+      "rotationDays": 180,
+      "firstRotationDays": 90
     }
   ],
   "migrations": [
@@ -175,11 +205,38 @@
           "value": "Orders"
         },
         {
-          "name": "SHOP_API_SERVICE_CREDENTIAL_KEY",
+          "name": "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY",
           "value": {
             "$output": {
-              "resource": "Orders.calls.shop-api.key",
+              "resource": "Orders.calls.shop-api.key.a",
               "name": "privateJwk"
+            }
+          }
+        },
+        {
+          "name": "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_ROTATES",
+          "value": {
+            "$output": {
+              "resource": "Orders.calls.shop-api.key.a",
+              "name": "rotates"
+            }
+          }
+        },
+        {
+          "name": "SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+          "value": {
+            "$output": {
+              "resource": "Orders.calls.shop-api.key.b",
+              "name": "privateJwk"
+            }
+          }
+        },
+        {
+          "name": "SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_ROTATES",
+          "value": {
+            "$output": {
+              "resource": "Orders.calls.shop-api.key.b",
+              "name": "rotates"
             }
           }
         },
@@ -229,11 +286,38 @@
           "value": "shop-orders-fulfil-orders"
         },
         {
-          "name": "SHOP_API_SERVICE_CREDENTIAL_KEY",
+          "name": "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY",
           "value": {
             "$output": {
-              "resource": "shop-orders-fulfil-orders.calls.shop-api.key",
+              "resource": "shop-orders-fulfil-orders.calls.shop-api.key.a",
               "name": "privateJwk"
+            }
+          }
+        },
+        {
+          "name": "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_ROTATES",
+          "value": {
+            "$output": {
+              "resource": "shop-orders-fulfil-orders.calls.shop-api.key.a",
+              "name": "rotates"
+            }
+          }
+        },
+        {
+          "name": "SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+          "value": {
+            "$output": {
+              "resource": "shop-orders-fulfil-orders.calls.shop-api.key.b",
+              "name": "privateJwk"
+            }
+          }
+        },
+        {
+          "name": "SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_ROTATES",
+          "value": {
+            "$output": {
+              "resource": "shop-orders-fulfil-orders.calls.shop-api.key.b",
+              "name": "rotates"
             }
           }
         },
@@ -293,11 +377,38 @@
           "value": "shop-orders-ship-orders"
         },
         {
-          "name": "SHOP_API_SERVICE_CREDENTIAL_KEY",
+          "name": "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY",
           "value": {
             "$output": {
-              "resource": "shop-orders-ship-orders.calls.shop-api.key",
+              "resource": "shop-orders-ship-orders.calls.shop-api.key.a",
               "name": "privateJwk"
+            }
+          }
+        },
+        {
+          "name": "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_ROTATES",
+          "value": {
+            "$output": {
+              "resource": "shop-orders-ship-orders.calls.shop-api.key.a",
+              "name": "rotates"
+            }
+          }
+        },
+        {
+          "name": "SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY",
+          "value": {
+            "$output": {
+              "resource": "shop-orders-ship-orders.calls.shop-api.key.b",
+              "name": "privateJwk"
+            }
+          }
+        },
+        {
+          "name": "SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_ROTATES",
+          "value": {
+            "$output": {
+              "resource": "shop-orders-ship-orders.calls.shop-api.key.b",
+              "name": "rotates"
             }
           }
         },
