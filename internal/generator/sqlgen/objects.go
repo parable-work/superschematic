@@ -214,20 +214,34 @@ func ProjectionSelectSQL(view ProjectionView) string {
 	return b.String()
 }
 
-// ProjectionViewStatements renders the CREATE VIEW statement of one
-// projection and its COMMENT statements, in order, each without its
-// trailing semicolon. security_barrier keeps a function in a reader's query
-// from seeing rows the predicates exclude.
+// ProjectionViewStatements renders the CREATE VIEW (or CREATE MATERIALIZED VIEW
+// plus its unique key index, #664) statement of one projection and its COMMENT
+// statements, in order, each without its trailing semicolon. For plain views,
+// security_barrier keeps a function in a reader's query from seeing rows the
+// predicates exclude.
 func ProjectionViewStatements(view ProjectionView) []string {
-	statements := []string{fmt.Sprintf(
-		"CREATE VIEW %s WITH (security_barrier = true) AS\n-- Projection column order is the published Arrow contract.\n%s",
-		view.QualifiedView, ProjectionSelectSQL(view))}
-
 	doc := oneLine(view.Doc)
 	if doc == "" {
 		doc = "Generated from projection type: " + view.TypeName
 	}
-	statements = append(statements, fmt.Sprintf("COMMENT ON VIEW %s IS %s", view.QualifiedView, sqlutil.QuoteLiteral(doc)))
+
+	var statements []string
+	if view.Materialized {
+		statements = append(statements, fmt.Sprintf(
+			"CREATE MATERIALIZED VIEW %s AS\n-- Projection column order is the published Arrow contract.\n%s",
+			view.QualifiedView, ProjectionSelectSQL(view)))
+		if view.UniqueIndexName != "" && view.QuotedKeyColumn != "" {
+			statements = append(statements, fmt.Sprintf(
+				"CREATE UNIQUE INDEX %s ON %s (%s)",
+				sqlutil.QuoteIdentifier(view.UniqueIndexName), view.QualifiedView, view.QuotedKeyColumn))
+		}
+		statements = append(statements, fmt.Sprintf("COMMENT ON MATERIALIZED VIEW %s IS %s", view.QualifiedView, sqlutil.QuoteLiteral(doc)))
+	} else {
+		statements = append(statements, fmt.Sprintf(
+			"CREATE VIEW %s WITH (security_barrier = true) AS\n-- Projection column order is the published Arrow contract.\n%s",
+			view.QualifiedView, ProjectionSelectSQL(view)))
+		statements = append(statements, fmt.Sprintf("COMMENT ON VIEW %s IS %s", view.QualifiedView, sqlutil.QuoteLiteral(doc)))
+	}
 	for _, col := range view.Columns {
 		if col.Doc == "" {
 			continue

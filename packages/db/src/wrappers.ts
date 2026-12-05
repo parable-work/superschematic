@@ -49,10 +49,11 @@ export type AutoGenerate<T> = T & { readonly __autogen: true };
 // The field is stored as JSONB.
 export type JsonField<T> = T & { readonly __jsonField: true };
 // The column holds the value encrypted with the DB service's field keys
-// (outputs.sql.encryption, D85): AES-256-GCM, bound to the table, the column
-// and the row's key. The ORMs encrypt it on write and decrypt it on read, and
-// a read holds it as a SecretValue. It has no filter, index or default.
-export type Encrypted<T extends string> = T & { readonly __encrypted: true };
+// (outputs.sql.encryption, D85, #661): AES-256-GCM, bound to the table, the
+// column and the row's key (v1 for strings, v2 with a type tag for other
+// types). The ORMs encrypt it on write and decrypt it on read, and a read
+// holds it as a SecretValue. Pair with @blindIndex for equality lookups.
+export type Encrypted<T> = T & { readonly __encrypted: true };
 
 // Workflow's config on a table (D103, D104): @superschematic/schema's
 // WorkflowConfig, whose transitions may name who makes them (by), with the
@@ -1260,3 +1261,29 @@ export interface PaymentsOn<T> {
  * type; the first type argument is the table itself.
  */
 export type Payments<T, C extends PaymentsOn<T>> = NonNullable<unknown>;
+
+/** Moderation's config on a table (#931): allowed report reasons, permissions, tombstone field, and author field. */
+export interface ModerationOn<T> {
+  /** The abuse-report reasons callers may submit, at least one and unique. */
+  readonly reasons: readonly [string, ...string[]];
+  /** The permission a caller needs to view reports, remove/restore content, and apply restrictions. */
+  readonly moderatorPermission: string;
+  /** The permission a caller needs to escalate an item to platform safety; moderatorPermission when absent. */
+  readonly escalatePermission?: string;
+  /** The permission whose holder may restrict a peer moderator or owner; absent, no moderator may restrict another moderator or owner. */
+  readonly ownerPermission?: string;
+  /** The own field of the table replaced with a sanitized tombstone on removal for non-moderators. */
+  readonly tombstoneField: Extract<keyof T, string>;
+  /** The field of the table holding the author principal subject to timeout/ban actions. */
+  readonly authorField: FieldOf<T> | "createdBy";
+}
+
+/**
+ * Composable content moderation on a reportable table (#931):
+ * `export abstract class Post implements Moderation<Post, { reasons: ["spam", ...]; moderatorPermission: "moderation.act"; tombstoneField: "body"; authorField: "createdBy" }>`.
+ * Adds owned fields `moderation_removed_at`, `moderation_tombstone_reason`, and
+ * internal `moderation_removed_by`, operations `moderation.report`,
+ * `moderation.remove`, and `moderation.restore`, and masks `tombstoneField` on
+ * non-moderator `@source` views and `Comments` reads when removed.
+ */
+export type Moderation<T, C extends ModerationOn<T>> = NonNullable<unknown>;

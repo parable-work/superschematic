@@ -360,6 +360,11 @@ type TypeDef struct {
 	Notifier          *NotifierDef          `json:"notifier,omitempty" yaml:"notifier,omitempty"`
 	ChannelIdentities *ChannelIdentitiesDef `json:"channelIdentities,omitempty" yaml:"channelIdentities,omitempty"`
 
+	// Moderation marks a DB class that is one of the moderation system's
+	// structural tables (#931); the loader fills its fields and indexes.
+	// Nil for every other type. See [ModerationDef].
+	Moderation *ModerationDef `json:"moderation,omitempty" yaml:"moderation,omitempty"`
+
 	// Agents marks a DB class that is one of the agent orchestration's
 	// tables (D158); the loader adds the fields of its part the class does
 	// not declare. Nil for every other type. See [AgentsDef].
@@ -761,10 +766,15 @@ type FieldDef struct {
 	Encrypted bool `json:"encrypted,omitempty" yaml:"encrypted,omitempty"`
 
 	// EncryptedAtRest marks a DB table field whose column holds ciphertext
-	// (Encrypted<T>, D85): the ORMs encrypt it on write and decrypt it on
+	// (Encrypted<T>, D85, #661): the ORMs encrypt it on write and decrypt it on
 	// read with the DB service's field keys. It implies Secret. Unrelated
 	// to Encrypted, which is a request body's envelope (D20).
 	EncryptedAtRest bool `json:"encryptedAtRest,omitempty" yaml:"encryptedAtRest,omitempty"`
+
+	// BlindIndex marks an Encrypted<T> field that keeps a deterministic keyed
+	// HMAC-SHA256 digest in a companion `<column>_bidx` indexed column for
+	// equality lookups (eq, in, isNull) across key rotations (#661).
+	BlindIndex bool `json:"blindIndex,omitempty" yaml:"blindIndex,omitempty"`
 
 	// Decrypted marks a field of a @source view that carries the plaintext
 	// of its source's Encrypted<T> field (@decrypted, D85), an opt-in a view
@@ -870,6 +880,13 @@ type FieldDef struct {
 	// erasure engine. Nil for every authored operation. The data forms
 	// have no key for it. See [ErasureOperation].
 	ErasureOperation *ErasureOperation `json:"erasureOperation,omitempty" yaml:"erasureOperation,omitempty" jsonschema:"-"`
+
+	// ModerationOperation marks an operation the loader added for a
+	// @moderationOperations set (#931): a server routes it to a generated
+	// handler that runs it through the moderation runtime. Nil for every
+	// authored operation. The data forms have no key for it. See
+	// [ModerationOperation].
+	ModerationOperation *ModerationOperation `json:"moderationOperation,omitempty" yaml:"moderationOperation,omitempty" jsonschema:"-"`
 
 	// TableOperation is @tableOperation (D106): the operation reads or
 	// writes one table through its @source views, with a handler the build

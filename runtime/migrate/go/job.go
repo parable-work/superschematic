@@ -327,5 +327,5 @@ type Grants struct {
 }
 
 // StateTables are the runner's own tables, which no server is given
-// privileges on.
-func StateTables() []string { return []string{stateTable, logTable} }
+// privileges on: the state tables and the scaler's (ScalerTable).
+func StateTables() []string { return []string{stateTable, logTable, ScalerTable} }

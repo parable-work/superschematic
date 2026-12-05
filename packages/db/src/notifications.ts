@@ -73,21 +73,27 @@ export type NotifierPart =
   | "subscriptions"
   | "channelTrust"
   | "replies"
-  | "dispatch";
+  | "dispatch"
+  | "pushDevices";
 
 /**
  * Marks a class as one of the notifier's tables (D153), whose fields the
  * build fills: the inbox, one notice per recipient and event; the
  * deliveries, one row per recipient, channel and attempt; the routes; the
  * preferences; the subscriptions (digests and briefs); the trust of each
- * channel kind; the replies, the audit of what came back; and the dispatch
- * queue, a @queue class the notifier's worker drains.
+ * channel kind; the replies, the audit of what came back; the dispatch
+ * queue, a @queue class the notifier's worker drains; and, optionally, the
+ * push devices a wake channel signals (#932): one row per device a user
+ * registered, its push token sealed at rest when the database encrypts
+ * fields, which a wake adapter receives as an opaque handle and nothing of
+ * the notice beside it.
  *
  * ```ts
  * @notifier("inbox") export abstract class Notice {}
  * @notifier("deliveries") export abstract class Delivery {}
  * @notifier("routes") export abstract class NoticeRoute {}
  * @queue() @notifier("dispatch") export abstract class NoticeWork {}
+ * @notifier("pushDevices") export abstract class PushDevice {}
  * ```
  */
 export function notifier(_part: NotifierPart): ClassDecorator {

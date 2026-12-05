@@ -120,7 +120,7 @@ func (d *differ) expandedModel() (*Model, error) {
 
 	m.Views = append(m.Views, d.to.Views...)
 	for _, c := range d.changes {
-		if c.phase == Contract && c.op == opDropView {
+		if c.phase == Contract && (c.op == opDropView || c.op == opDropMaterializedView) {
 			m.Views = append(m.Views, d.renamedView(c.oldView))
 		}
 	}

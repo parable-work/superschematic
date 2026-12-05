@@ -588,6 +588,9 @@ type TypeScriptAPI struct {
 	// emailConfirmation }) (#815) sends its code through the notifier Deps
 	// holds, which the identity service takes as its verifier.
 	IdentityVerifier bool
+	// IdentityPushDevices is true when the API's database declares
+	// @notifier("pushDevices") (#932), so session revocation revokes bound devices.
+	IdentityPushDevices bool
 
 	// Callers is its callers field, which serviceAuthenticator reads, when
 	// an operation has a service clause (D37), and Loopback the variable of
@@ -646,6 +649,10 @@ type TypeScriptAPI struct {
 	MultiplexWebSocket string
 	// SubscriptionsSSEDisabled is true when outputs.api.subscriptions.sse is false (#927).
 	SubscriptionsSSEDisabled bool
+
+	// Moderation wraps the router's authenticator in moderationAuthenticator,
+	// enforcing active bans and timeouts at the identity seam (#931).
+	Moderation bool
 
 	// CallerKeys is true when a provider the API's config lists calls the
 	// app with its key (#744): the router's authenticator is the API
@@ -951,11 +958,14 @@ type tsProviderDocker struct {
 // tsRulesDocker is the behaviors' core's npm package (D103), TypeScript,
 // whose dist/ the build stage emits with the WebAssembly module the rules
 // stage builds in it, from the engine's Cargo workspace, Workspace, which
-// holds the core's crates, and the crates it reaches by path, Crates.
+// holds the core's crates, and the crates it reaches by path, Crates; or,
+// when the checkout pins a prebuilt rules family its sources key, Prebuilt,
+// fetches from that prerelease (D82, #657).
 type tsRulesDocker struct {
 	TypeScript string
 	Workspace  string
 	Crates     []string
+	Prebuilt   *tsRulesPrebuilt
 }
 
 // RulesModule is the WebAssembly module of the behaviors' core, which the
@@ -1230,6 +1240,7 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 			api.Identity = taken.take(stem + "Identity")
 			api.IdentityField = ir.IdentityConfigField(o.SchemaName)
 			api.IdentityVerifier = o.Identity.EmailConfirmation != "" && o.HasNotifier()
+			api.IdentityPushDevices = o.HasNotifier() && o.Deps.Notifier != nil && o.Deps.Notifier.PushDevices
 		}
 		if a.Config != nil && a.Config.ClientVersions && api.Config != "" && mountRoutes {
 			// A job or a worker serves no request, so it turns no client
@@ -1888,6 +1899,9 @@ func (s *TypeScriptServer) RuntimeImports() []string {
 		// The runtime's routes authenticate as the router does (D153).
 		out = append(out, "requestAuthenticator")
 	}
+	if slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool { return a.Moderation }) {
+		out = append(out, "moderationAuthenticator")
+	}
 	if slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool { return a.WrapAuthenticate != "" }) {
 		out = append(out, "type Authenticator")
 	}
@@ -2078,7 +2092,9 @@ func (s *TypeScriptServer) WorkersImports() []string {
 		out = append(out, "installQueueWakes", "queueWakesSettled")
 	}
 	if s.Worker != nil {
-		out = append(out, "scheduleSelfWake")
+		// drain.ts starts its other instances' claim loops (#670) and its
+		// self-wakes through its own wake relay.
+		out = append(out, "fanOutFiring", "scheduleSelfWake")
 	}
 	return out
 }
@@ -2390,8 +2406,12 @@ func planTypeScriptDocker(in TypeScriptInput, s *TypeScriptServer, dir string) (
 			return nil, why, nil
 		}
 		d.Rules = rules
-		d.Include = append(d.Include, rules.TypeScript, rules.Workspace)
-		d.Include = append(d.Include, rules.Crates...)
+		d.Include = append(d.Include, rules.TypeScript)
+		if rules.Prebuilt == nil {
+			// A stage that fetches the prebuilt module reads no source.
+			d.Include = append(d.Include, rules.Workspace)
+			d.Include = append(d.Include, rules.Crates...)
+		}
 	}
 	slices.Sort(d.Include)
 	d.Include = slices.Compact(d.Include)
@@ -2413,7 +2433,9 @@ func planTypeScriptDocker(in TypeScriptInput, s *TypeScriptServer, dir string) (
 // the package, the engine's Cargo workspace of the checkout it lies in,
 // runtime/engine/rust, which builds the core's WebAssembly module
 // (superschematic-rules-wasm), and the crates that workspace reaches by
-// path must be under the build context, root.
+// path must be under the build context, root. When the checkout's
+// prebuilt.pin pins a rules family its sources key, the stage fetches the
+// module from that prerelease instead (pinnedRulesPrebuilt).
 func planTSRulesDocker(rulesTS, kind, root string, rel func(string) (string, bool)) (*tsRulesDocker, string) {
 	if rulesTS == "" {
 		return nil, fmt.Sprintf("the %s opens the repositories of a database whose fields are behaviors (D103), which run them through the behaviors' core, and the naming file's [paths] rules_typescript, the core's npm package, whose WebAssembly module the image builds from the checkout it lies in, is unset; set it to a superschematic checkout's runtime/rules/typescript", kind)
@@ -2426,7 +2448,8 @@ func planTSRulesDocker(rulesTS, kind, root string, rel func(string) (string, boo
 	if why != "" {
 		return nil, why
 	}
-	return &tsRulesDocker{TypeScript: pkg, Workspace: workspace, Crates: crates}, ""
+	checkout := filepath.Dir(filepath.Dir(filepath.Dir(rulesTS)))
+	return &tsRulesDocker{TypeScript: pkg, Workspace: workspace, Crates: crates, Prebuilt: pinnedRulesPrebuilt(checkout)}, ""
 }
 
 // manifestName reads the name of the manifest at dir.

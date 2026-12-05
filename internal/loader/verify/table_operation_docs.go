@@ -117,7 +117,7 @@ func documentTableOperations(schema *ir.Schema, policy registry.ToolInvocationPo
 // @tableOperation, and its policy key and values must fit the registry's
 // ToolInvocationPolicy.
 func checkOperationSetMCP(set *ir.OperationSet, hasTableOp bool, policy registry.ToolInvocationPolicy, r *Result) {
-	if set.IsIdentityRoutes() || set.IsBehaviorOperations() || set.IsGraphOperations() || set.IsRowFeatureOperations() || set.IsTriageOperations() || set.IsAccessGrantsOperations() {
+	if set.IsIdentityRoutes() || set.IsBehaviorOperations() || set.IsGraphOperations() || set.IsRowFeatureOperations() || set.IsTriageOperations() || set.IsAccessGrantsOperations() || set.IsModerationOperations() {
 		r.errorf("", "%s: set-level @mcp applies only to an operation set of @tableOperation methods; generated operation sets configure MCP through their own decorator options", set.Name)
 		return
 	}
@@ -152,6 +152,8 @@ func tableOperationSentence(to *ir.TableOperation) string {
 		return "Creates a " + to.Type + "."
 	case ir.TableOperationUpdate:
 		return "Updates the " + to.Type + " its key names: a member left out stays as it is."
+	case ir.TableOperationUpsert:
+		return "Creates or replaces the " + to.Type + " its key names."
 	case ir.TableOperationAdd:
 		if to.Of == ir.TableOperationOfCaller {
 			return "Adds the caller to " + to.Member + " on the " + to.Type + " its key names."

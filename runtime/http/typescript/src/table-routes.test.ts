@@ -4,6 +4,7 @@ import {
   HttpProblem,
   ListLimitError,
   SecretValue,
+  VersionConflictError,
   copyTableFilter,
   decodeCursor,
   encodeCursor,
@@ -22,6 +23,8 @@ import {
   tableRemoveCheck,
   tableUpdate,
   tableUpdateCheck,
+  tableUpsert,
+  tableUpsertCheck,
   type RequestContext,
   type TableOperation,
   type TableRequest,
@@ -1876,5 +1879,270 @@ describe('copyTableFilter whole-filter helper (D112)', () => {
   test('returns empty filter when no fields are set and ignores undefined members', () => {
     const filter: HandWrittenFilter = { title: undefined, or: [] };
     expect(copyTableFilter<FakeIssueOrmFilter>(filter)).toEqual({});
+  });
+});
+
+describe('table operations: version fencing, PUT upsert, and nested views (#679)', () => {
+  const ctxWithHeaders = (headers: Record<string, string>, principal?: RequestContext['principal']): RequestContext => ({
+    requestId: 'req-679',
+    headers: new Headers(headers),
+    operation: { name: 'getIssueDetail', method: 'GET', path: '/issues/{id}', auth: true },
+    principal: principal ?? { subject: '00000000-0000-4000-8000-000000000001', permissions: [] },
+  });
+
+  test('tableUpdate and tableDelete fence on If-Match / expectedVersion and map VersionConflictError to 409', async () => {
+    const updateOp: TableOperation = {
+      kind: 'update',
+      type: 'Issue',
+      repository: 'issue',
+      key: 'id',
+      view: ['id', 'title'],
+      body: ['title'],
+    };
+    const deleteOp: TableOperation = {
+      kind: 'delete',
+      type: 'Issue',
+      repository: 'issue',
+      key: 'id',
+      view: ['id', 'title'],
+    };
+    const versionedCols = [
+      { name: 'id', column: 'id', key: true, required: true },
+      { name: 'title', column: 'title', required: true },
+      { name: '_version', column: '_version', int64: true, auto: true, required: true, internal: true },
+    ];
+
+    let expectedSeen: number | undefined;
+    const makeOrm = (mode: 'ok' | 'conflict') => {
+      const repo = {
+        def: { name: 'Issue', table: 'issue', key: 'id', columns: versionedCols },
+        findOne: async () => ({ id: 'i1', title: 'Old', _version: 3 }),
+        updateOne: async () => ({ id: 'i1', title: 'Unfenced', _version: 4 }),
+        updateOneIfVersion: async (_key: unknown, expected: number, patch: Record<string, unknown>) => {
+          expectedSeen = expected;
+          if (mode === 'conflict') throw new VersionConflictError('Issue', 'i1', expected, 4);
+          return { id: 'i1', title: patch.title ?? 'Old', _version: expected + 1 };
+        },
+        deleteOne: async () => {},
+        deleteOneIfVersion: async (_key: unknown, expected: number) => {
+          expectedSeen = expected;
+          if (mode === 'conflict') throw new VersionConflictError('Issue', 'i1', expected, 4);
+        },
+      };
+      const tx = { issue: repo, asSystem: () => ({ issue: repo }) };
+      return {
+        as() {
+          return this;
+        },
+        withBehaviorCaller() {
+          return this;
+        },
+        transaction<T>(fn: (t: typeof tx) => Promise<T>): Promise<T> {
+          return fn(tx);
+        },
+      };
+    };
+
+    // Explicit If-Match matching row._version calls updateOneIfVersion with 3.
+    expectedSeen = undefined;
+    const updated = await tableUpdate(makeOrm('ok'), updateOp, ctxWithHeaders({ 'if-match': '"3"' }), request({ id: 'i1' }, { title: 'New' }));
+    expect(updated).toEqual({ id: 'i1', title: 'New' });
+    expect(expectedSeen).toBe(3);
+
+    // Explicit If-Match stale against liveRow._version -> 409 without even calling write!
+    const staleBeforeWrite = await problemOf(
+      tableUpdate(makeOrm('ok'), updateOp, ctxWithHeaders({ 'if-match': 'W/"2"' }), request({ id: 'i1' }, { title: 'Stale' }))
+    );
+    expect(staleBeforeWrite).toMatchObject({ status: 409, code: 'conflict' });
+
+    // Concurrent write conflict during updateOneIfVersion -> 409.
+    const concurrentUpdate = await problemOf(
+      tableUpdate(makeOrm('conflict'), updateOp, ctxWithHeaders({}), request({ id: 'i1' }, { title: 'Race' }))
+    );
+    expect(concurrentUpdate).toMatchObject({ status: 409, code: 'conflict' });
+    expect(expectedSeen).toBe(3);
+
+    // Concurrent write conflict during deleteOneIfVersion -> 409.
+    const concurrentDelete = await problemOf(
+      tableDelete(makeOrm('conflict'), deleteOp, ctxWithHeaders({ 'if-match': '"3"' }), request({ id: 'i1' }))
+    );
+    expect(concurrentDelete).toMatchObject({ status: 409, code: 'conflict' });
+
+    // Malformed If-Match -> 400 bad_request.
+    const malformed = await problemOf(
+      tableUpdate(makeOrm('ok'), updateOp, ctxWithHeaders({ 'if-match': '"not-a-number"' }), request({ id: 'i1' }, { title: 'X' }))
+    );
+    expect(malformed).toMatchObject({ status: 400, code: 'bad_request' });
+
+    // Check handlers mirror version checks too.
+    expect(
+      await problemOf(tableUpdateCheck(makeOrm('ok'), updateOp, ctxWithHeaders({ 'if-match': '"2"' }), request({ id: 'i1' }, { title: 'X' })))
+    ).toMatchObject({ status: 409, code: 'conflict' });
+    expect(
+      await problemOf(tableDeleteCheck(makeOrm('ok'), deleteOp, ctxWithHeaders({ 'if-match': '"2"' }), request({ id: 'i1' })))
+    ).toMatchObject({ status: 409, code: 'conflict' });
+  });
+
+  test('tableUpsert inserts or replaces by key, clears omitted nullable fields, and enforces required columns', async () => {
+    const upsertOp: TableOperation = {
+      kind: 'upsert',
+      type: 'Team',
+      repository: 'team',
+      key: 'id',
+      view: ['id', 'name', 'note'],
+      body: ['name', 'note'],
+    };
+    const teamCols = [
+      { name: 'id', column: 'id', key: true, required: true },
+      { name: 'name', column: 'name', required: true },
+      { name: 'note', column: 'note' },
+    ];
+    let captured: { input: Record<string, unknown>; on: readonly string[]; update: Record<string, unknown> } | undefined;
+    const repo = {
+      def: { name: 'Team', table: 'team', key: 'id', columns: teamCols },
+      findOne: async () => null,
+      upsertOne: async (input: Record<string, unknown>, on: readonly string[], update: Record<string, unknown>) => {
+        captured = { input, on, update };
+        return { id: input.id, name: input.name, note: update.note ?? null };
+      },
+    };
+    const tx = { team: repo, asSystem: () => ({ team: repo }) };
+    const orm = {
+      as() {
+        return this;
+      },
+      withBehaviorCaller() {
+        return this;
+      },
+      transaction<T>(fn: (t: typeof tx) => Promise<T>): Promise<T> {
+        return fn(tx);
+      },
+    };
+
+    // Omitting optional nullable field `note` sets update.note = null on PUT replace.
+    const res = await tableUpsert(orm, upsertOp, ctxWithHeaders({}), request({ id: 't1' }, { name: 'Core' }));
+    expect(res).toEqual({ id: 't1', name: 'Core', note: null });
+    expect(captured).toEqual({
+      input: { id: 't1', name: 'Core' },
+      on: ['id'],
+      update: { name: 'Core', note: null },
+    });
+
+    // Explicit null on required column `name` is refused with 400 at member.
+    const refused = await problemOf(tableUpsert(orm, upsertOp, ctxWithHeaders({}), request({ id: 't1' }, { name: null })));
+    expect(refused).toMatchObject({
+      status: 400,
+      errors: { name: [{ validator: 'required', message: 'required field' }] },
+    });
+
+    // Check handler agrees.
+    await expect(tableUpsertCheck(orm, upsertOp, ctxWithHeaders({}), request({ id: 't1' }, { name: 'Core' }))).resolves.toBeUndefined();
+  });
+
+  test('nested views via include pass ORM include, project to-one & one-to-many views, and log nested reveals', async () => {
+    const readDetailOp: TableOperation = {
+      kind: 'read',
+      type: 'Issue',
+      name: 'getIssueDetail',
+      repository: 'issue',
+      key: 'id',
+      view: ['id', 'title', 'assignee', 'comments'],
+      include: {
+        assignee: {
+          type: 'User',
+          key: 'id',
+          view: ['id', 'name', 'ssn'],
+          decrypted: ['ssn'],
+          reveal: { ssn: 'users:reveal' },
+        },
+        comments: {
+          type: 'Comment',
+          key: 'id',
+          many: true,
+          view: ['id', 'body'],
+        },
+      },
+    };
+    let includePassed: unknown;
+    const accessLogs: Record<string, unknown>[] = [];
+    const issueRepo = {
+      def: { name: 'Issue', table: 'issue', key: 'id', columns: [{ name: 'id', column: 'id', key: true, required: true }] },
+      findOne: async (_filter: unknown, options?: { include?: unknown }) => {
+        includePassed = options?.include;
+        return {
+          id: 'i1',
+          title: 'Bug',
+          secret: 'dropped',
+          assignee: { id: 'u1', name: 'Ada', ssn: new SecretValue('123-45-6789'), internal: true },
+          comments: [
+            { id: 'c1', body: 'First', raw: 1 },
+            { id: 'c2', body: 'Second', raw: 2 },
+          ],
+        };
+      },
+    };
+    const logRepo = {
+      def: { name: 'AccessLog', table: 'access_log', key: 'id', access: 'log', columns: [] },
+      createMany: async (rows: Record<string, unknown>[]) => {
+        accessLogs.push(...rows);
+        return rows;
+      },
+    };
+    const tx = {
+      issue: issueRepo,
+      accessLog: logRepo,
+      asSystem: () => ({ issue: issueRepo, accessLog: logRepo }),
+    };
+    const orm = {
+      as() {
+        return this;
+      },
+      withBehaviorCaller() {
+        return this;
+      },
+      transaction<T>(fn: (t: typeof tx) => Promise<T>): Promise<T> {
+        return fn(tx);
+      },
+    };
+
+    // Unprivileged caller sees nested ssn masked (SecretValue serializing as "[secret]") and no access log entry.
+    const masked = await tableRead(orm, readDetailOp, ctxWithHeaders({}, { subject: 'u-caller', permissions: [] }), request({ id: 'i1' }));
+    expect(includePassed).toEqual({ assignee: true, comments: true });
+    expect((masked as { assignee: { ssn: unknown } }).assignee.ssn).toBeInstanceOf(SecretValue);
+    expect(JSON.parse(JSON.stringify(masked))).toEqual({
+      id: 'i1',
+      title: 'Bug',
+      assignee: { id: 'u1', name: 'Ada', ssn: '[secret]' },
+      comments: [
+        { id: 'c1', body: 'First' },
+        { id: 'c2', body: 'Second' },
+      ],
+    });
+    expect(accessLogs).toHaveLength(0);
+
+    // Privileged caller sees nested ssn opened and access log targets User / u1 / ssn.
+    const opened = await tableRead(
+      orm,
+      readDetailOp,
+      ctxWithHeaders({}, { subject: 'u-admin', permissions: ['users:reveal'] }),
+      request({ id: 'i1' })
+    );
+    expect(opened).toEqual({
+      id: 'i1',
+      title: 'Bug',
+      assignee: { id: 'u1', name: 'Ada', ssn: '123-45-6789' },
+      comments: [
+        { id: 'c1', body: 'First' },
+        { id: 'c2', body: 'Second' },
+      ],
+    });
+    expect(accessLogs).toHaveLength(1);
+    expect(accessLogs[0]).toMatchObject({
+      kind: 'reveal',
+      operation: 'getIssueDetail',
+      targetType: 'User',
+      targetId: 'u1',
+      field: 'ssn',
+    });
   });
 });

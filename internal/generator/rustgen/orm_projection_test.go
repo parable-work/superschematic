@@ -112,6 +112,43 @@ func TestProjectionRepositoryOnlyReads(t *testing.T) {
 	if !foundRefusal {
 		t.Errorf("expected SQLite refusal for pooled projection AppPreference, got %+v", pooledOut.ORM.SQLiteRefused)
 	}
+
+	// Materialized projection emits refresh(&self, concurrently: bool) on
+	// Postgres and is refused on SQLite (#664).
+	matSchema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-finances-db"))
+	if err != nil {
+		t.Fatalf("load fixture-finances-db: %v", err)
+	}
+	matSchema.Types["TransactionListRow"].Projection.Materialized = true
+	matOut, err := Generate(matSchema, Options{
+		SchemaName: "fixture-finances-db",
+		SQLite:     true,
+		Clock:      codegen.FixedClock(time.Unix(0, 0).UTC()),
+	})
+	if err != nil {
+		t.Fatalf("generate materialized fixture-finances-db: %v", err)
+	}
+	matDir := t.TempDir()
+	if err := WriteTypes(matOut, matDir); err != nil {
+		t.Fatalf("WriteTypes: %v", err)
+	}
+	matData, err := os.ReadFile(filepath.Join(matDir, "src", ORMFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	matPgMod := ormModule(t, string(matData), "postgres")
+	if !strings.Contains(matPgMod, "pub async fn refresh(&self, concurrently: bool) -> Result<(), orm::Error>") {
+		t.Errorf("postgres materialized projection repository lacks refresh method")
+	}
+	matRefused := false
+	for _, refused := range matOut.ORM.SQLiteRefused {
+		if refused.Type == "TransactionListRow" && strings.Contains(refused.Reason, "materialized") {
+			matRefused = true
+		}
+	}
+	if !matRefused {
+		t.Errorf("expected SQLite refusal for materialized projection, got %+v", matOut.ORM.SQLiteRefused)
+	}
 }
 
 // TestProjectionRepositoryCompiles verifies fixture-finances-db's Rust types

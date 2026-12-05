@@ -1512,7 +1512,10 @@ its rollout, the records to create by hand
 for a domain no DNS platform holds, and the run's deploy lock when a
 deploy holds it, since what the plan reads may change when that deploy
 ends. It takes no lock itself. It exits 1 after printing when a plan
-has a hazard of a `--fail-on` class that no `--allow` names.
+has a hazard of a `--fail-on` class that no `--allow` names and no
+acknowledgment of `--acknowledgments` acknowledges, or when an
+acknowledgment matches no hazard of the plans
+([Migration acknowledgments](/superschematic/guides/stacks/#migration-acknowledgments)).
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
@@ -1521,6 +1524,7 @@ has a hazard of a `--fail-on` class that no `--allow` names.
 | `--bundle` | the manifest's | the bundle a server, job or worker runs, `<deployable>=sha256:<digest>`; repeatable |
 | `--fail-on` | `all` | hazard classes, comma-separated, `all`, or `none` |
 | `--allow` | none | a hazard id to acknowledge; repeatable |
+| `--acknowledgments` | none | a directory of committed acknowledgments, `<stack>/acknowledgments` in the generated CI: acknowledge the hazards its `<environment>.json` names, and refuse one that matches no hazard of the plans |
 | `--out` | none | write the plan as JSON, for `stack deploy --expect` |
 | `--format` | `text` | print the plan as `text` or `json` |
 | `--prepared` | none | the directory `stack prepare` wrote: read the sidecar documents, and for a deploy or a build each build context, site and bundle, from it, and run no Bun, install or build |
@@ -1647,6 +1651,7 @@ superschematic stack deploy Preview --param pr=123 --expect plan.json --allow 'd
 | `--no-build` | false | build no image, no site and no bundle: take each from `--image`, `--site`, `--bundle` or the manifest |
 | `--fail-on` | `all` | hazard classes that stop the deploy unless `--allow` names each hazard, comma-separated, `all`, or `none` |
 | `--allow` | none | a hazard id to acknowledge; repeatable |
+| `--acknowledgments` | none | a directory of committed acknowledgments, as `stack plan` takes it |
 | `--expect` | none | a plan `stack plan --out` wrote: refuse migration plans other than its |
 | `--prepared` | none | the directory `stack prepare` wrote: read the sidecar documents, and for a deploy or a build each build context, site and bundle, from it, and run no Bun, install or build |
 

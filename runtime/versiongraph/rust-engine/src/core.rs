@@ -267,6 +267,22 @@ impl Core {
         )?;
         decode(Op::Arrange, out["rows"].take())
     }
+
+    /// The tree of rows written at epoch `from`, as epoch `to` reads them,
+    /// through each of the graph's epoch steps (`epochs`) between.
+    pub fn upgrade(&self, epochs: &Value, from: i64, to: i64, tree: &Tree) -> Result<Tree, Error> {
+        let mut out = run(
+            Op::Upgrade,
+            &json!({
+                "descriptor": self.descriptor,
+                "epochs": epochs,
+                "from": from,
+                "to": to,
+                "tree": tree_json(tree),
+            }),
+        )?;
+        decode_tree(out["tree"].take())
+    }
 }
 
 /// `count` order keys that sort strictly between `before` and `after`, the

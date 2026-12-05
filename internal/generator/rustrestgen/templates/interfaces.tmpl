@@ -266,6 +266,10 @@ pub struct Implementations {
     /// before authentication, route dispatch, rate limiting, and `/api/mcp`.
     pub tenancy: TenantResolutionConfig,
 {{- end }}
+{{- if .HasModerationOperations }}
+    /// Moderation service handling `@moderationOperations` routes (#931).
+    pub moderation: Arc<dyn crate::runtime::moderation::ModerationHandler>,
+{{- end }}
 }
 {{- if .WebhookProviders }}
 

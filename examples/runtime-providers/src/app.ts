@@ -62,7 +62,7 @@ export async function sendNotice(providers: Providers, notice: Notice): Promise<
   const sms = await providers.channel('SMS');
   const health = await sms.health();
   if (!health.ok) throw new Error(`the SMS channel is down: ${health.detail ?? 'no detail'}`);
-  return sms.send({ to: notice.to, body: `${notice.body} (ref ${notice.reference})`, reference: notice.reference, idempotencyKey: notice.reference });
+  return sms.send!({ to: notice.to, body: `${notice.body} (ref ${notice.reference})`, reference: notice.reference, idempotencyKey: notice.reference });
 }
 
 /** The replies a @webhook request from the SMS slot's relay carries; none from an adapter that takes no replies. */

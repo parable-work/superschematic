@@ -37,7 +37,7 @@
 // graph's maintenance.
 
 import { CanonicalError, uuidCanonical } from "./canonical.js";
-import type { Descriptor, Finding, OperationName, Take } from "./contract.js";
+import type { Descriptor, EpochStep, Finding, OperationName, Take } from "./contract.js";
 import {
   EngineError,
   EntityNotFoundError,
@@ -87,6 +87,14 @@ export const DefaultDiscardGrace = 7 * 24 * 60 * 60 * 1000;
 export interface EngineOptions {
   /** The graph's schema epoch: every commit records it, and materialize refuses a commit from a newer one. 0 when absent. */
   schemaEpoch?: number;
+  /**
+   * The graph's epoch steps, the core's upgrade steps (or their JSON text):
+   * how a row written before each epoch reads at it, each epoch at most
+   * schemaEpoch. A tree of a commit from an older epoch is read through
+   * every step above its epoch. Absent is none: every older commit reads as
+   * it was written.
+   */
+  epochs?: readonly EpochStep[] | string;
   /** Bounds a commit walk; absent or not positive is DefaultWalkCeiling. */
   walkCeiling?: number;
   /** The graph's snapshot interval (@versionGraph({ snapshotEvery })); absent or not positive is DefaultSnapshotEvery. */
@@ -260,6 +268,32 @@ function entity(kind: string, key: string): string {
 
 /** A commit's tree as the row versions it holds, by entity. */
 type PinSet = Map<string, SnapshotEntry>;
+
+/** A commit's tree as its pin set (see resolve). */
+interface ResolvedPins {
+  pins: PinSet;
+  /**
+   * The commit's distance from the nearest snapshot on its chain: 0 for a
+   * snapshotted commit, else how many commits separate them, the snapshot
+   * excluded, counting a chain with no snapshot from before its first
+   * commit.
+   */
+  distance: number;
+  /** The commit's schema epoch, which its tree's rows are read at; the engine's for the empty commit. */
+  epoch: number;
+  /** The oldest epoch of a commit that pinned a row version the tree holds; the engine's for the empty commit. */
+  oldest: number;
+}
+
+/** What a commit writes so that every row version it pins was written at the engine's epoch (see #boundary). */
+interface EpochBoundary {
+  /** Whether the commit writes every live entity again. */
+  full: boolean;
+  /** Whether rows the ref reads through from its base are from an older epoch. */
+  baseStale: boolean;
+  /** The rows a full boundary wrote, as stored, by entity. */
+  written: Map<string, { kind: string; entityKey: string; row: string }>;
+}
 
 /** Rows of a tree by kind, then by entity key. */
 type Index = Map<string, Map<string, string>>;
@@ -464,6 +498,7 @@ export class EngineBase {
     ) => this;
     return new Ctor(ops.core, ops.descriptor, changes.storage ?? this.#storage, {
       schemaEpoch: ops.schemaEpoch,
+      epochs: ops.epochs,
       walkCeiling: changes.walkCeiling ?? ops.walkCeiling,
       snapshotEvery: ops.snapshotEvery,
     });
@@ -732,6 +767,7 @@ export class SyncEngine {
     const ops = this.#ops;
     return new SyncEngine(ops.core, ops.descriptor, changes.storage ?? this.#storage, {
       schemaEpoch: ops.schemaEpoch,
+      epochs: ops.epochs,
       walkCeiling: changes.walkCeiling ?? ops.walkCeiling,
       snapshotEvery: ops.snapshotEvery,
     });
@@ -893,6 +929,9 @@ class Operations {
   readonly core: VersionGraph;
   readonly descriptor: string;
   readonly schemaEpoch: number;
+  /** The epoch steps' JSON text, and each step's epoch. */
+  readonly epochs: string;
+  readonly #steps: number[];
   readonly walkCeiling: number;
   readonly snapshotEvery: number;
   readonly #kinds: KindRoles[];
@@ -919,6 +958,17 @@ class Operations {
     this.#keepsReleased = this.#kinds.some((k) => k.released);
     this.#byName = new Map(this.#kinds.map((k) => [k.name, k]));
     this.schemaEpoch = options.schemaEpoch ?? 0;
+    this.epochs = "[]";
+    this.#steps = [];
+    if (options.epochs !== undefined) {
+      const epochs = typeof options.epochs === "string" ? options.epochs : JSON.stringify(options.epochs);
+      core.run(
+        "upgrade",
+        `{"descriptor":${text},"epochs":${epochs},"from":${this.schemaEpoch},"to":${this.schemaEpoch},"tree":{}}`,
+      );
+      this.epochs = epochs;
+      this.#steps = (JSON.parse(epochs) as { epoch: number }[]).map((step) => step.epoch);
+    }
     this.walkCeiling = options.walkCeiling !== undefined && options.walkCeiling > 0 ? options.walkCeiling : DefaultWalkCeiling;
     this.snapshotEvery =
       options.snapshotEvery !== undefined && options.snapshotEvery > 0 ? options.snapshotEvery : DefaultSnapshotEvery;
@@ -1105,7 +1155,7 @@ class Operations {
       yield* this.#overlay(tx, moved, theirs, merged.merged, ours, own, actor);
       let written: Commit | null = null;
       try {
-        written = yield* this.#commit(tx, moved, {}, actor);
+        written = yield* this.#commit(tx, moved, {}, actor, d.head ?? d.base);
       } catch (err) {
         if (!(err instanceof NothingToCommitError)) {
           throw err;
@@ -1466,28 +1516,36 @@ class Operations {
    * from before its first commit. An empty commit is the empty set at
    * distance 0.
    */
-  *#resolve(tx: Calls, commit: string | null): Steps<{ pins: PinSet; distance: number }> {
+  *#resolve(tx: Calls, commit: string | null): Steps<ResolvedPins> {
     const pins: PinSet = new Map();
     if (commit === null || commit === "") {
-      return { pins, distance: 0 };
+      return { pins, distance: 0, epoch: this.schemaEpoch, oldest: this.schemaEpoch };
     }
     const chain = yield* tx.walk(commit, this.walkCeiling);
     if (chain.length === 0) {
       throw new NotFoundError();
     }
+    const epochs = new Map<string, number>();
     for (const c of chain) {
       if (c.schemaEpoch > this.schemaEpoch) {
         throw new SchemaEpochError(
           `the commit is from a newer schema epoch: commit ${c.id} has epoch ${c.schemaEpoch}, this graph ${this.schemaEpoch}`,
         );
       }
+      epochs.set(c.id, c.schemaEpoch);
     }
+    const epoch = chain[0]!.schemaEpoch;
+    let oldest = epoch;
     const last = chain[chain.length - 1]!;
     let distance = chain.length;
     let patched = chain;
     if (last.snapshot) {
-      for (const entry of yield* tx.snapshot(last.id)) {
+      const entries = yield* tx.snapshot(last.id);
+      for (const entry of entries) {
         pins.set(entity(entry.kind, entry.entityKey), entry);
+      }
+      if (entries.length > 0) {
+        oldest = Math.min(oldest, last.schemaEpoch);
       }
       distance = chain.length - 1;
       patched = chain.slice(0, -1);
@@ -1495,7 +1553,7 @@ class Operations {
       throw new WalkCeilingError(`the commit walk passed its ceiling: ${this.walkCeiling} commits`);
     }
     if (patched.length === 0) {
-      return { pins, distance };
+      return { pins, distance, epoch, oldest };
     }
     const depth = new Map(patched.map((c, i) => [c.id, i]));
     const patches = yield* tx.patches(patched.map((c) => c.id));
@@ -1507,8 +1565,47 @@ class Operations {
         nearest.set(at, p);
       }
     }
+    for (const p of nearest.values()) {
+      if (p.operation !== "DELETE") {
+        oldest = Math.min(oldest, epochs.get(p.commit)!);
+      }
+    }
     applyPatches(pins, nearest);
-    return { pins, distance };
+    return { pins, distance, epoch, oldest };
+  }
+
+  /** Whether an epoch step lies above from and at most to: whether a row written at from reads differently at to. */
+  #transformsBetween(from: number, to: number): boolean {
+    return this.#steps.some((step) => step > from && step <= to);
+  }
+
+  /** A tree of rows written at epoch from, as the engine's epoch reads them, through every epoch step between. */
+  #upgrade(tree: Tree, from: number): Tree {
+    if (!this.#transformsBetween(from, this.schemaEpoch)) {
+      return tree;
+    }
+    const output = this.#run(
+      "upgrade",
+      `{"descriptor":${this.descriptor},"epochs":${this.epochs},"from":${from},"to":${this.schemaEpoch},"tree":${treeJson(tree)}}`,
+    );
+    return decodeTree(output.get("tree")!);
+  }
+
+  /**
+   * Whether rows a commit pinned, or a ref's own rows written since it, may
+   * read differently at the engine's epoch: the commit is from an older
+   * epoch with an epoch step between, or there is no commit, which bounds
+   * nothing, and the graph has an epoch step.
+   */
+  *#stale(tx: Calls, commit: string | null): Steps<boolean> {
+    if (this.#steps.length === 0) {
+      return false;
+    }
+    if (commit === null || commit === "") {
+      return true;
+    }
+    const c = yield* tx.readCommit(commit);
+    return this.#transformsBetween(c.schemaEpoch, this.schemaEpoch);
   }
 
   /** Reads the history image of every row version a pin set holds. */
@@ -1538,16 +1635,31 @@ class Operations {
     return tree;
   }
 
-  /** Reads a commit's tree: the row versions its pin set holds, read from history. An empty commit is the empty tree. */
+  /**
+   * Reads a commit's tree: the row versions its pin set holds, read from
+   * history, as the engine's epoch reads them. An empty commit is the empty
+   * tree.
+   */
   *#materialize(tx: Calls, commit: string | null): Steps<Tree> {
     return (yield* this.#materializePins(tx, commit)).tree;
   }
 
-  /** materialize, with the commit's pin set and its distance from the nearest snapshot (see resolve). */
-  *#materializePins(tx: Calls, commit: string | null): Steps<{ tree: Tree; pins: PinSet; distance: number }> {
-    const { pins, distance } = yield* this.#resolve(tx, commit);
-    const tree = yield* this.#images(tx, pins);
-    return { tree, pins, distance };
+  /**
+   * materialize, with the commit's pin set (see resolve). A tree is read at
+   * its commit's epoch, so every row version it pins must have been pinned
+   * by a commit no epoch step separates from it; a commit written past a
+   * step without an epoch boundary is SchemaEpochError. The tree is then
+   * read through every step above its commit's epoch.
+   */
+  *#materializePins(tx: Calls, commit: string | null): Steps<ResolvedPins & { tree: Tree }> {
+    const resolved = yield* this.#resolve(tx, commit);
+    if (this.#transformsBetween(resolved.oldest, resolved.epoch)) {
+      throw new SchemaEpochError(
+        `the commit is from a newer schema epoch: commit ${commit}, of epoch ${resolved.epoch}, holds rows a commit of epoch ${resolved.oldest} pinned, with an epoch step between them`,
+      );
+    }
+    const tree = this.#upgrade(yield* this.#images(tx, resolved.pins), resolved.epoch);
+    return { ...resolved, tree };
   }
 
   /**
@@ -1652,8 +1764,13 @@ class Operations {
    * Composes the ref, diffs it against its last commit (or its base) and
    * writes a commit with a patch per changed entity. Returns the new commit,
    * or throws NothingToCommitError. The caller moves the ref's head.
+   *
+   * Every row version a commit pins was written at its epoch, so its tree
+   * reads at its epoch (see #boundary). ownSince is the commit the ref's own
+   * rows were written since: its head, else its base, as they were before
+   * the operation that commits.
    */
-  *#commit(tx: Calls, ref: Ref, options: CommitOptions, actor: string): Steps<Commit> {
+  *#commit(tx: Calls, ref: Ref, options: CommitOptions, actor: string, ownSince: string | null): Steps<Commit> {
     const { tree: composed, own } = yield* this.#compose(tx, ref);
     const validated = this.#run("validate", `{"descriptor":${this.descriptor},"tree":${treeJson(composed)}}`);
     const findings = decodeFindings(validated.get("findings")!);
@@ -1667,15 +1784,26 @@ class Operations {
       throw new NothingToCommitError();
     }
     const ownByKey = this.#index(own);
+    const boundary = yield* this.#boundary(tx, ref, composed, parent, ownSince, actor);
     const previousByKey = this.#index(previous.tree);
     const patches: Patch[] = [];
     const nearest = new Map<string, Patch>();
     for (const change of changes) {
       const kind = this.#kind(change.kind);
-      // An ADD or UPDATE pins the winning row. A DELETE pins the ref's
+      // An ADD or UPDATE pins the winning row, as written again at the
+      // engine's epoch when the boundary wrote it. A DELETE pins the ref's
       // tombstone, or the entity's last committed row when a removed parent
       // took it with it.
       let pinned = change.row;
+      const rewritten = boundary.written.get(entity(change.kind, change.entityKey));
+      if (rewritten !== undefined) {
+        pinned = rewritten.row;
+      } else if (change.operation !== "DELETE" && boundary.baseStale && !ownByKey.get(change.kind)?.has(change.entityKey)) {
+        // A row the ref does not hold reads through from the base, of an
+        // older epoch: it is written onto the ref. (A row the ref holds as
+        // a tombstone leaves the entity out of its tree.)
+        pinned = yield* this.#writeRow(tx, change.kind, ref, change.row!, false, actor);
+      }
       if (change.operation === "DELETE") {
         pinned = previousByKey.get(change.kind)?.get(change.entityKey);
         const raw = ownByKey.get(change.kind)?.get(change.entityKey);
@@ -1724,15 +1852,79 @@ class Operations {
     yield* tx.insertPatches(written.id, patches);
     // A tagged commit is snapshotted, and so is one snapshotEvery commits
     // past the nearest snapshot on its chain: its parent's pins with its own
-    // patches laid over them.
-    if (options.tag === true || previous.distance + 1 >= this.snapshotEvery) {
-      applyPatches(previous.pins, nearest);
-      if (previous.pins.size > 0) {
-        yield* tx.insertSnapshot(written.id, pinEntries(previous.pins));
+    // patches laid over them. An epoch boundary is snapshotted with the rows
+    // it wrote, so no later read walks past it.
+    if (options.tag === true || boundary.full || previous.distance + 1 >= this.snapshotEvery) {
+      let pins = previous.pins;
+      if (boundary.full) {
+        pins = this.#pinsOf(boundary.written);
+      } else {
+        applyPatches(pins, nearest);
+      }
+      if (pins.size > 0) {
+        yield* tx.insertSnapshot(written.id, pinEntries(pins));
         written.snapshot = true;
       }
     }
     return written;
+  }
+
+  /**
+   * What a commit writes so that every row version it pins was written at
+   * the engine's epoch.
+   *
+   * A commit's tree is read at its commit's epoch, so a commit pins only
+   * rows written at its epoch. The rows a commit pins are the ref's own rows
+   * and rows its tree reads through from its base or its last commit. When
+   * the ref's last commit (or its base, with none), or the commit its own
+   * rows were written since, is from an older epoch with an epoch step
+   * between, or there is none and the graph has a step, the commit is a
+   * full boundary: it writes every live entity of the ref's tree again onto
+   * the ref, as the engine's epoch reads it, pins those rows, and is
+   * snapshotted with them, so no read of it or a later commit walks past it
+   * to an older epoch. Otherwise, when only the ref's base is from such an
+   * epoch, each row the commit pins that reads through from the base is
+   * written onto the ref first.
+   */
+  *#boundary(
+    tx: Calls,
+    ref: Ref,
+    composed: Tree,
+    parent: string | null,
+    ownSince: string | null,
+    actor: string,
+  ): Steps<EpochBoundary> {
+    const boundary: EpochBoundary = { full: false, baseStale: false, written: new Map() };
+    if (this.#steps.length === 0) {
+      return boundary;
+    }
+    boundary.full = yield* this.#stale(tx, parent);
+    if (!boundary.full && ownSince !== parent) {
+      boundary.full = yield* this.#stale(tx, ownSince);
+    }
+    if (!boundary.full) {
+      if (ref.base !== null && ref.base !== "") {
+        boundary.baseStale = yield* this.#stale(tx, ref.base);
+      }
+      return boundary;
+    }
+    // Each live entity's row, with every content column the descriptor
+    // declares, as diff gives an added row.
+    for (const change of this.#diff({}, composed)) {
+      const row = yield* this.#writeRow(tx, change.kind, ref, change.row!, false, actor);
+      boundary.written.set(entity(change.kind, change.entityKey), { kind: change.kind, entityKey: change.entityKey, row });
+    }
+    return boundary;
+  }
+
+  /** The pin set of rows as stored, by entity. */
+  #pinsOf(rows: EpochBoundary["written"]): PinSet {
+    const pins: PinSet = new Map();
+    for (const [at, { kind, entityKey, row }] of rows) {
+      const r = this.#readRow(this.#kind(kind), row);
+      pins.set(at, { kind, entityKey, entityId: r.id, entityVersion: r.version });
+    }
+    return pins;
   }
 
   /**
@@ -1750,7 +1942,7 @@ class Operations {
   ): Steps<CommitResult> {
     let written: Commit | null = null;
     try {
-      written = yield* this.#commit(tx, ref, options, actor);
+      written = yield* this.#commit(tx, ref, options, actor, ref.head ?? ref.base);
     } catch (err) {
       if (!(allowEmpty && err instanceof NothingToCommitError)) {
         throw err;

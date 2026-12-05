@@ -213,3 +213,43 @@ func TestTimersSDKGolden(t *testing.T) {
 		}
 	}
 }
+
+// commentsAPI is the API that serves fixture-comments-db's tables' behavior
+// operations, Comments' under comments among them, its per-reader view
+// with them (#713).
+const commentsAPI = "fixture-comments-api"
+
+// commentsAPIGolden is fixture-comments-api's SDK, whose types package
+// depends on fixture-comments-db's.
+func commentsAPIGolden(t *testing.T) goldenSDK {
+	schema, db, apiOutput, parseable := loadBehaviorAPI(t, commentsAPI, "fixture-comments-db")
+	return goldenSDK{
+		apiOutput: apiOutput,
+		parseable: parseable,
+		clock:     nestedArraysClock,
+		types: []goldenTypes{
+			{name: commentsAPI, schema: schema, deps: map[string]*ir.Schema{"fixture-comments-db": db}},
+			{name: "fixture-comments-db", schema: db},
+		},
+	}
+}
+
+// TestCommentsSDKGolden pins every file of the TypeScript SDK for
+// fixture-comments-api, its tool documents included: Comments' view, the
+// caller's per-reader fields of a row (#713), is a GET under the use's
+// member, sdk.ticket.comments.view(id), which sends no body, and its tool
+// is ticket.comments.view. TestEveryGoldenSDKTypeChecks type-checks it.
+// Regenerate with:
+// go test ./internal/generator/sdkgen -run TestCommentsSDKGolden -update
+func TestCommentsSDKGolden(t *testing.T) {
+	_, _, apiOutput, parseable := loadBehaviorAPI(t, commentsAPI, "fixture-comments-db")
+	outDir := t.TempDir()
+	sdkOutput, err := Generate(apiOutput, parseable, nestedArraysClock)
+	if err != nil {
+		t.Fatalf("Generate: %v", err)
+	}
+	if err := WriteSDKWithTools(sdkOutput, apiOutput, outDir, nestedArraysClock); err != nil {
+		t.Fatalf("WriteSDKWithTools: %v", err)
+	}
+	compareGoldenTree(t, outDir, filepath.Join("testdata", "golden", commentsAPI))
+}

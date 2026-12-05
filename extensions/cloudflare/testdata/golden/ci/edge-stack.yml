@@ -170,7 +170,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PLANNER_TOKEN_EDGE_STACK_STAGING }}
           PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE_EDGE_STACK_STAGING }}
-        run: superschematic stack plan Staging --stack schemas/services/edge-stack --prepared "$RUNNER_TEMP/prepared"
+        run: superschematic stack plan Staging --stack schemas/services/edge-stack --prepared "$RUNNER_TEMP/prepared" --acknowledgments schemas/services/edge-stack/acknowledgments
 
   preview-preview:
     name: preview Preview
@@ -218,7 +218,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_PREVIEW_TOKEN_EDGE_STACK_PREVIEW }}
           PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE_EDGE_STACK_PREVIEW }}
-        run: superschematic stack deploy Preview --stack schemas/services/edge-stack --prepared "$RUNNER_TEMP/prepared" --param pr=${{ github.event.pull_request.number }}
+        run: superschematic stack deploy Preview --stack schemas/services/edge-stack --prepared "$RUNNER_TEMP/prepared" --param pr=${{ github.event.pull_request.number }} --acknowledgments schemas/services/edge-stack/acknowledgments
       - name: Destroy Preview for the pull request
         if: github.event.action == 'closed'
         env:
@@ -272,4 +272,4 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_DEPLOYER_TOKEN_EDGE_STACK_STAGING }}
           PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_CONFIG_PASSPHRASE_EDGE_STACK_STAGING }}
-        run: superschematic stack deploy Staging --stack schemas/services/edge-stack --prepared "$RUNNER_TEMP/prepared"
+        run: superschematic stack deploy Staging --stack schemas/services/edge-stack --prepared "$RUNNER_TEMP/prepared" --acknowledgments schemas/services/edge-stack/acknowledgments

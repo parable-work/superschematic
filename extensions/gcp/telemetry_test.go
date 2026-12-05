@@ -134,6 +134,101 @@ func TestTelemetryToACollector(t *testing.T) {
 	}
 }
 
+// collectorShop is the shop whose Staging, and so Preview's members,
+// export to a collector whose headers, its token, come from the stack
+// secret headersSecret names (#644).
+func collectorShop(headersSecret string) *ir.Stack {
+	s := shop()
+	s.Environment("Staging").Values["telemetry"] = map[string]any{
+		"endpoint":      "https://otel-collector.acme.dev",
+		"headersSecret": headersSecret,
+	}
+	return s
+}
+
+// headersSource returns the variable OTEL_EXPORTER_OTLP_HEADERS of the
+// container of node id as its JSON, or empty when it has none.
+func headersSource(t *testing.T, env *ir.ResolvedEnvironment, id string) string {
+	t.Helper()
+	res := node(t, env, id)
+	template, _ := res.Properties["template"].(map[string]any)
+	if inner, ok := template["template"].(map[string]any); ok {
+		template = inner
+	}
+	containers, _ := template["containers"].([]any)
+	envs, _ := containers[0].(map[string]any)["envs"].([]any)
+	for _, e := range envs {
+		if m := e.(map[string]any); m["name"] == "OTEL_EXPORTER_OTLP_HEADERS" {
+			return mustJSON(t, m)
+		}
+	}
+	return ""
+}
+
+// TestTelemetryHeadersFromASecret (#644): an environment's telemetry that
+// names headersSecret beside its collector's endpoint gives each
+// deployable that exports OTEL_EXPORTER_OTLP_HEADERS from that secret in
+// Secret Manager, at its latest version, with no value of its own, as a
+// Secret<T> field's variable is: the secret, named as a field's of the
+// same identity, inherited by Preview's members, and an accessor grant for
+// each deployable's account. The secret is one of the environment's, which
+// `stack secrets set` asks for, read by each deployable that exports; one
+// a field already declares is that secret, with no second node. A
+// deployable whose export is off reads none of it.
+func TestTelemetryHeadersFromASecret(t *testing.T) {
+	reg := assemble(t)
+	for _, env := range []string{"Staging", "Preview"} {
+		s := collectorShop("Telemetry.OTLP_HEADERS")
+		ordersSettings(s.Environment("Staging")).Values = map[string]any{"telemetry": false}
+		resolved := resolve(t, reg, s, stacktest.AcmeShop(), env)
+		secret := node(t, resolved, "secret.Telemetry.OTLP_HEADERS")
+		if secret.Type != gcp.TypeSecret || secret.Properties["secretId"] != "Shop-Telemetry-OTLP_HEADERS" || secret.Inherited != (env == "Preview") {
+			t.Errorf("%s: the headers' secret is %+v", env, secret)
+		}
+		readers := []string{"shop-api", fulfilOrders, shipOrders}
+		for id, deployable := range map[string]string{
+			"shop-api.service":            "shop-api",
+			shipOrders + ".job":           shipOrders,
+			fulfilOrders + ".worker-pool": fulfilOrders,
+		} {
+			want := `{"name":"OTEL_EXPORTER_OTLP_HEADERS","valueSource":{"secretKeyRef":{"secret":{"$output":{"resource":"secret.Telemetry.OTLP_HEADERS","name":"secretId"}},"version":"latest"}}}`
+			if got := headersSource(t, resolved, id); got != want {
+				t.Errorf("%s: %s's headers are\n  %s\nwant\n  %s", env, id, got, want)
+			}
+			grant := node(t, resolved, deployable+".reads.Telemetry.OTLP_HEADERS")
+			if grant.Properties["role"] != "roles/secretmanager.secretAccessor" || mustJSON(t, grant.Properties["member"]) != `{"$output":{"resource":"`+deployable+`.account","name":"member"}}` {
+				t.Errorf("%s: %s's grant is %+v", env, deployable, grant)
+			}
+		}
+		if got := headersSource(t, resolved, "Orders.service"); got != "" || resolved.Resources.Resource("Orders.reads.Telemetry.OTLP_HEADERS") != nil {
+			t.Errorf("%s: Orders, whose export is off, reads the headers: %s", env, got)
+		}
+		slices.Sort(readers)
+		var found bool
+		for _, sec := range resolved.Secrets {
+			if sec.ID == "Telemetry.OTLP_HEADERS" {
+				found = true
+				if sec.Type != "Telemetry" || sec.Field != "OTLP_HEADERS" || !slices.Equal(sec.Readers, readers) {
+					t.Errorf("%s: the environment's headers secret is %+v, want read by %v", env, sec, readers)
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s: the environment's secrets %v leave the headers out", env, resolved.Secrets)
+		}
+	}
+
+	// The secret of a field's identity: one node, and one secret whose
+	// readers are the field's.
+	resolved := resolve(t, reg, collectorShop("PaymentsSecrets.STRIPE_KEY"), stacktest.AcmeShop(), "Staging")
+	if len(resolved.Secrets) != 1 || strings.Join(resolved.Secrets[0].Readers, ",") != "Orders,shop-api,shop-orders-fulfil-orders,shop-orders-ship-orders" {
+		t.Errorf("the secrets are %+v", resolved.Secrets)
+	}
+	if got := headersSource(t, resolved, "shop-api.service"); !strings.Contains(got, `"resource":"secret.PaymentsSecrets.STRIPE_KEY"`) {
+		t.Errorf("shop-api's headers are %s", got)
+	}
+}
+
 // ordersSettings returns the settings e gives the server Orders.
 func ordersSettings(e *ir.Environment) *ir.DeployableSettings {
 	for _, set := range e.Settings {
@@ -164,7 +259,8 @@ func TestTelemetryOfOneDeployable(t *testing.T) {
 // TestTelemetryRefuses (D67, amended): resolution refuses an endpoint that
 // is no http or https URL, a sample ratio outside 0 to 1, a member it does
 // not know, Google's endpoint over http, over which no runtime sends the
-// account's token, and a deployable's telemetry that is not a boolean.
+// account's token, a deployable's telemetry that is not a boolean, and a
+// headers secret that is no <Type>.<FIELD> or names no collector (#644).
 func TestTelemetryRefuses(t *testing.T) {
 	reg := assemble(t)
 	for _, c := range []struct {
@@ -181,6 +277,12 @@ func TestTelemetryRefuses(t *testing.T) {
 			e.Values["telemetry"] = map[string]any{"endpoint": "http://telemetry.googleapis.com"}
 		}, "Google's OTLP endpoint takes https alone"},
 		{"setting", func(e *ir.Environment) { ordersSettings(e).Values = map[string]any{"telemetry": "on"} }, "telemetry"},
+		{"headers secret without an endpoint", func(e *ir.Environment) {
+			e.Values["telemetry"] = map[string]any{"headersSecret": "Telemetry.OTLP_HEADERS"}
+		}, "names headersSecret Telemetry.OTLP_HEADERS and no endpoint"},
+		{"headers secret that is no identity", func(e *ir.Environment) {
+			e.Values["telemetry"] = map[string]any{"endpoint": "https://collector.acme.dev", "headersSecret": "x-api-key=k1"}
+		}, "telemetry"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := shop()

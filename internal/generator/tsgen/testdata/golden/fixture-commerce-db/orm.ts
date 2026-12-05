@@ -235,6 +235,9 @@ export const checkoutTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM checkout WHERE id = $1",
     deleteMany: "DELETE FROM checkout%s",
+    version: "SELECT _version FROM checkout WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM checkout WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = checkout.id", rows: "SELECT \"id\", \"title\", \"lines\", \"wrap_id\", \"holds_state\", \"holds_total\", \"status\", \"status_entered_at\", \"_version\" FROM checkout WHERE (id) IN (%s)" },
@@ -506,6 +509,9 @@ export const inventoryTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM inventory WHERE id = $1",
     deleteMany: "DELETE FROM inventory%s",
+    version: "SELECT _version FROM inventory WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM inventory WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = inventory.id", rows: "SELECT \"id\", \"title\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"stock_low\", \"_version\" FROM inventory WHERE (id) IN (%s)" },

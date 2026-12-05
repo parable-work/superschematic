@@ -21,13 +21,18 @@
 // deployable's name, holding each Derived config's permission. On SIGTERM or
 // SIGINT it stops and exits 0.
 //
+// DERIVER_MODELS, which the platform sets when the environment maps the model
+// labels, gives each method the provider's model of its label, and
+// DERIVER_DAILY_COST_CAP_MICROS caps what the methods' answers cost in a UTC
+// day: once they reach it, it calls no method until the next day (#651).
+//
 // The API's implementation is the package at the naming file's
 // [implementation_paths] typescript template (section 8.6):
 // @schemas/derived-ts-api-implementation, at typescript/derived-ts-api
 
 import { createLogger, type Database } from '@superschematic/http-runtime';
 import { connectPostgres } from '@superschematic/http-runtime/postgres';
-import { runDeriver, type DerivationAnswer, type DerivationItem, type DerivedTable } from '@superschematic/http-runtime/deriver';
+import { deriverFromEnv, runDeriver, type DerivationAnswer, type DerivationItem, type DerivedTable } from '@superschematic/http-runtime/deriver';
 import { workerConcurrency } from '@superschematic/http-runtime/worker';
 import { startTelemetry } from '@superschematic/http-runtime/telemetry';
 import type { Pool } from 'pg';
@@ -88,6 +93,10 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
     onRetry: (error, waitMs, table) => {
       logger.warn('deriver waits', { table, error: error instanceof Error ? error.message : String(error), waitMs });
     },
+    onCapped: (spentMicros, capMicros, resumesAt) => {
+      logger.error('deriver reached its daily cost cap and calls no method until the next UTC day; its stale fields wait', { spentMicros, dailyCostCapMicros: capMicros, resumesAt: resumesAt.toISOString() });
+    },
+    ...deriverFromEnv(),
   });
 }
 
@@ -101,7 +110,7 @@ function answer(
   item: DerivationItem,
   signal: AbortSignal
 ): Promise<DerivationAnswer> | DerivationAnswer {
-  const derived = { id: item.id, attempt: item.attempt, model: item.model, instruction: item.instruction, inputs: item.inputs as never, output: item.output };
+  const derived = { id: item.id, attempt: item.attempt, model: item.model, providerModel: item.providerModel, instruction: item.instruction, inputs: item.inputs as never, output: item.output };
   switch (`${table}.${item.field}`) {
     case 'Ticket.category':
       return deriver.ticketCategory(derived, signal);

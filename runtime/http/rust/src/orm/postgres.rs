@@ -605,6 +605,34 @@ impl<C: GenericClient + Sync> Repository<'_, C> {
         self.runner().read_many(relation, keys).await
     }
 
+    /// Recomputes a materialized projection view (#664). Pass
+    /// `concurrently = true` to run `REFRESH MATERIALIZED VIEW CONCURRENTLY`
+    /// (cannot run inside a transaction block).
+    pub async fn refresh(&self, concurrently: bool) -> Result<(), Error> {
+        let s = &self.table.statements;
+        let sql = if concurrently {
+            &s.refresh_concurrently
+        } else {
+            &s.refresh
+        };
+        if !self.table.materialized || sql.is_empty() {
+            return Err(Error::Invalid(format!(
+                "{} is not a materialized projection",
+                self.table.name
+            )));
+        }
+        self.client
+            .execute(
+                self.table,
+                &Statement {
+                    sql: sql.clone(),
+                    args: Vec::new(),
+                },
+            )
+            .await?;
+        Ok(())
+    }
+
     /// Inserts a row; a member left unset takes its column's default, or
     /// the schema's.
     pub async fn create_one(&self, input: &Values) -> Result<Values, Error> {

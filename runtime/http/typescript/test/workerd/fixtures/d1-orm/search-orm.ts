@@ -935,6 +935,9 @@ export const unitTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM unit WHERE id = ?1",
     deleteMany: "DELETE FROM unit%s",
+    version: "SELECT _version FROM unit WHERE id = ?1",
+    versionFence: " AND _version = ?%d",
+    deleteIfVersion: "DELETE FROM unit WHERE id = ?1 AND _version = ?2",
   },
   searchable: {"index":"search_index","document":"","queue":"SearchIndexing","fts":"search_index_fts","indexAudience":{"contains":"EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))","placeholder":"?%d"},"table":"unit","key":"id","keyType":"text","uuid":true,"title":"\"name\"","body":["notes"],"comments":{"table":"unit_comments_messages","row":"unit_id","body":"body","state":"state","order":"message"},"files":{"table":"unit_attachments","row":"unit_id","text":"extracted_text","state":"state"}},
   uniqueKeys: {

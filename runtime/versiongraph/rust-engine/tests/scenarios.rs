@@ -92,6 +92,7 @@ struct Step {
     walk_ceiling: usize,
     #[serde(rename = "schemaEpoch")]
     schema_epoch: Option<i64>,
+    epochs: Option<Value>,
     #[serde(rename = "snapshotEvery")]
     snapshot_every: usize,
     sweep: Option<StepSweep>,
@@ -625,11 +626,11 @@ impl Runner {
         }
     }
 
-    /// The scenario's engine, at the step's walk ceiling, schema epoch and
-    /// snapshot interval when it names them.
+    /// The scenario's engine, at the step's walk ceiling, schema epoch, epoch
+    /// steps and snapshot interval when it names them.
     fn engine_for(&self, st: &Step) -> Engine {
         let mut engine = self.engine.clone();
-        if st.schema_epoch.is_some() || st.snapshot_every != 0 {
+        if st.schema_epoch.is_some() || st.snapshot_every != 0 || st.epochs.is_some() {
             engine = Engine::new(
                 &self.descriptor,
                 self.engine.storage().clone(),
@@ -644,6 +645,11 @@ impl Runner {
                 },
             )
             .expect("the step's engine");
+            if let Some(epochs) = &st.epochs {
+                engine = engine
+                    .with_epochs(&epochs.to_string())
+                    .expect("the step's epoch steps");
+            }
         }
         if st.walk_ceiling != 0 {
             engine = engine.with_walk_ceiling(st.walk_ceiling);

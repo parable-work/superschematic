@@ -24,11 +24,13 @@ const (
 
 // RoutesOptions are what Routes takes.
 type RoutesOptions struct {
-	// InboxPath and RelayPath are where the inbox and the relays'
-	// callbacks are served; DefaultInboxPath and DefaultRelayPath unless
-	// set.
-	InboxPath string
-	RelayPath string
+	// InboxPath, RelayPath, and NotificationsPath are where the inbox, the
+	// relays' callbacks, and the push device / wake-pull routes are served;
+	// DefaultInboxPath, DefaultRelayPath, and DefaultNotificationsPath unless
+	// set (#932).
+	InboxPath         string
+	RelayPath         string
+	NotificationsPath string
 	// Inbound reads the messages a relay's callback carries: the
 	// notifier's Inbound unless set. A database with parties sets the
 	// inbound path's (D157), which hands a user's reply to the notifier.
@@ -64,6 +66,10 @@ func (n *Notifier) Routes(opts RoutesOptions) http.Handler {
 	if relay == "" {
 		relay = DefaultRelayPath
 	}
+	notificationsBase := strings.TrimSuffix(opts.NotificationsPath, "/")
+	if notificationsBase == "" {
+		notificationsBase = DefaultNotificationsPath
+	}
 	read := opts.Inbound
 	if read == nil {
 		read = func(ctx context.Context, slot string, request providers.WebhookRequest) (any, error) {
@@ -74,6 +80,8 @@ func (n *Notifier) Routes(opts RoutesOptions) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		switch {
+		case path == notificationsBase+"/devices" || strings.HasPrefix(path, notificationsBase+"/devices/") || path == notificationsBase+"/inbox/since":
+			n.serveNotifications(w, r, strings.TrimPrefix(path, notificationsBase))
 		case path == inbox || strings.HasPrefix(path, inbox+"/"):
 			n.serveInbox(w, r, strings.TrimPrefix(path, inbox))
 		case strings.HasPrefix(path, relay+"/"):
@@ -151,6 +159,111 @@ func (n *Notifier) serveInbox(w http.ResponseWriter, r *http.Request, rest strin
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (n *Notifier) serveNotifications(w http.ResponseWriter, r *http.Request, rest string) {
+	caller := session.GetCaller(r.Context())
+	if caller.Anonymous() {
+		routeProblem(w, http.StatusUnauthorized, "Unauthorized", "Authentication required")
+		return
+	}
+	if caller.KindOrUser() != "user" {
+		routeProblem(w, http.StatusForbidden, "Forbidden", "notifications are a user's")
+		return
+	}
+	recipient := RecipientRef{Kind: "user", ID: caller.Subject}
+	ctx := r.Context()
+	reqID := r.Header.Get("X-Request-Id")
+	switch {
+	case rest == "/devices":
+		if r.Method != http.MethodPost {
+			routeProblem(w, http.StatusMethodNotAllowed, "Method Not Allowed", "registering a push device is a POST")
+			return
+		}
+		var input RegisterPushDeviceInput
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&input); err != nil {
+			routeProblem(w, http.StatusBadRequest, "Bad Request", "request body must be valid JSON")
+			return
+		}
+		input.Session = session.GetSessionID(ctx)
+		reg, err := n.RegisterPushDevice(ctx, recipient, input)
+		if err != nil {
+			var refusal *Error
+			if errors.As(err, &refusal) {
+				routeProblem(w, http.StatusBadRequest, "Bad Request", refusal.Message)
+				return
+			}
+			n.routeFailure(w, err)
+			return
+		}
+		payload := map[string]any{
+			"id":         reg.ID,
+			"platform":   reg.Platform,
+			"lastSeenAt": reg.LastSeenAt.UTC().Format(time.RFC3339Nano),
+			"createdAt":  reg.CreatedAt.UTC().Format(time.RFC3339Nano),
+		}
+		if reg.WakeCapability != "" {
+			payload["wakeCapability"] = reg.WakeCapability
+		}
+		writeRouteJSON(w, http.StatusOK, map[string]any{"data": payload, "meta": map[string]any{"requestId": reqID}})
+	case strings.HasPrefix(rest, "/devices/"):
+		rawID := strings.TrimPrefix(rest, "/devices/")
+		if rawID == "" || strings.Contains(rawID, "/") {
+			routeProblem(w, http.StatusNotFound, "Not Found", "no such push device route")
+			return
+		}
+		if r.Method != http.MethodDelete {
+			routeProblem(w, http.StatusMethodNotAllowed, "Method Not Allowed", "revoking a push device is a DELETE")
+			return
+		}
+		id, err := url.PathUnescape(rawID)
+		if err != nil || id == "" {
+			routeProblem(w, http.StatusNotFound, "Not Found", "no such push device of the caller")
+			return
+		}
+		if err := n.RevokePushDevice(ctx, recipient, id, "user"); err != nil {
+			n.routeFailure(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case rest == "/inbox/since":
+		if r.Method != http.MethodGet {
+			routeProblem(w, http.StatusMethodNotAllowed, "Method Not Allowed", "pulling the inbox is a GET")
+			return
+		}
+		q := r.URL.Query()
+		cursor := q.Get("cursor")
+		limit := 0
+		if q.Has("limit") {
+			parsed, err := strconv.Atoi(q.Get("limit"))
+			if err != nil || parsed <= 0 {
+				routeProblem(w, http.StatusBadRequest, "Bad Request", "limit is a positive whole number, not "+q.Get("limit"))
+				return
+			}
+			limit = parsed
+		}
+		principal := caller
+		result, err := n.PullInboxSince(ctx, recipient, PullInboxSinceOptions{Cursor: cursor, Limit: limit, Principal: &principal})
+		if err != nil {
+			var refusal *Error
+			if errors.As(err, &refusal) {
+				routeProblem(w, http.StatusBadRequest, "Bad Request", refusal.Message)
+				return
+			}
+			n.routeFailure(w, err)
+			return
+		}
+		out := make([]map[string]any, len(result.Notices))
+		for i, notice := range result.Notices {
+			out[i] = noticeJSON(notice)
+		}
+		writeRouteJSON(w, http.StatusOK, map[string]any{
+			"data": map[string]any{"notices": out, "cursor": result.Cursor, "hasMore": result.HasMore},
+			"meta": map[string]any{"requestId": reqID},
+		})
+	default:
+		routeProblem(w, http.StatusNotFound, "Not Found", "no such notifier route")
+	}
 }
 
 func (n *Notifier) serveRelay(w http.ResponseWriter, r *http.Request, rest string, read func(context.Context, string, providers.WebhookRequest) (any, error)) {

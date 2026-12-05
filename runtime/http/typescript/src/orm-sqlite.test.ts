@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebFieldKeyring, type SqlDatabase, type SqlPreparedStatement, type SqlValue } from './d1.js';
 import { FieldKeyring } from './fieldcrypt.js';
-import { NotFoundError, audienceConditions, type Clauses, type Orm, type OrmDefinition, type TableStatements, type UpsertResult } from './orm.js';
+import { NotFoundError, VersionConflictError, audienceConditions, type Clauses, type Orm, type OrmDefinition, type TableStatements, type UpsertResult } from './orm.js';
 import { sqliteOrm, sqliteOrmPool } from './orm-sqlite.js';
 import { HOLDS, SEAT } from './row-rule.js';
 import { base62UUID, uuidValue } from './uuid.js';
@@ -1579,5 +1579,132 @@ describe('Encrypted<T> fields and mergeInto on D1 (WebCrypto, #611)', () => {
     const orm = sqliteOrm<{ readonly note: { mergeInto(input: { from: string; into: string }): Promise<unknown> } }>(d1, mergeDef);
     await expect(orm.note.mergeInto({ from: 'a', into: 'b' })).rejects.toThrow(/D1 runs no interactive transaction/);
     expect(ran.length).toBe(0);
+  });
+
+  test('updateOneIfVersion and deleteOneIfVersion distinguish 404 missing from 409 VersionConflictError on SQLite (#679)', async () => {
+    const db = openSqlite(join(dir, 'version-fencing.sqlite'));
+    try {
+      await db.exec('CREATE TABLE hard_doc (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, _version INTEGER NOT NULL DEFAULT 1)');
+      await db.exec('CREATE TABLE soft_doc (id TEXT NOT NULL PRIMARY KEY, title TEXT NOT NULL, deleted_at TEXT, _version INTEGER NOT NULL DEFAULT 1)');
+      await db.exec('CREATE TRIGGER hard_doc_bump AFTER UPDATE ON hard_doc WHEN NEW._version = OLD._version BEGIN UPDATE hard_doc SET _version = OLD._version + 1 WHERE id = NEW.id; END');
+      await db.exec('CREATE TRIGGER soft_doc_bump AFTER UPDATE ON soft_doc WHEN NEW._version = OLD._version BEGIN UPDATE soft_doc SET _version = OLD._version + 1 WHERE id = NEW.id; END');
+
+      const hardCols = '"id", "title", "_version"';
+      const softCols = '"id", "title", "deleted_at", "_version"';
+      const versionDef: OrmDefinition = {
+        ...clockDefinition,
+        tables: {
+          hardDoc: {
+            name: 'HardDoc',
+            table: 'hard_doc',
+            key: 'id',
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: 'hard_doc.id', key: true, required: true },
+              { name: 'title', column: 'title', field: 'title', qualified: 'hard_doc.title', required: true },
+              { name: '_version', column: '_version', field: '_version', qualified: 'hard_doc._version', int64: true, auto: true, required: true, internal: true },
+            ],
+            statements: {
+              ...clockNote.statements,
+              columns: hardCols,
+              qualifiedColumns: 'hard_doc.id, hard_doc.title, hard_doc._version',
+              getOne: `SELECT ${hardCols} FROM hard_doc WHERE id = ?1`,
+              findOne: 'SELECT %s FROM hard_doc%s%s LIMIT 1',
+              findMany: 'SELECT %s FROM hard_doc%s%s%s',
+              count: 'SELECT COUNT(*) FROM hard_doc%s',
+              insert: 'INSERT INTO hard_doc (%s) VALUES (%s) RETURNING %s',
+              update: 'UPDATE hard_doc SET %s WHERE id = ?%d',
+              returning: ` RETURNING ${hardCols}`,
+              delete: 'DELETE FROM hard_doc WHERE id = ?1',
+              version: 'SELECT "_version" FROM hard_doc WHERE id = ?1',
+              versionFence: ' AND "_version" = ?%d',
+              deleteIfVersion: 'DELETE FROM hard_doc WHERE id = ?1 AND "_version" = ?2',
+            },
+          },
+          softDoc: {
+            name: 'SoftDoc',
+            table: 'soft_doc',
+            key: 'id',
+            softDelete: true,
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: 'soft_doc.id', key: true, required: true },
+              { name: 'title', column: 'title', field: 'title', qualified: 'soft_doc.title', required: true },
+              { name: 'deletedAt', column: 'deleted_at', field: 'deletedAt', qualified: 'soft_doc.deleted_at', timestamp: true, audit: 'deletedAt' },
+              { name: '_version', column: '_version', field: '_version', qualified: 'soft_doc._version', int64: true, auto: true, required: true, internal: true },
+            ],
+            statements: {
+              ...clockNote.statements,
+              columns: softCols,
+              qualifiedColumns: 'soft_doc.id, soft_doc.title, soft_doc.deleted_at, soft_doc._version',
+              getOne: `SELECT ${softCols} FROM soft_doc WHERE id = ?1 AND "deleted_at" IS NULL`,
+              findOne: 'SELECT %s FROM soft_doc%s%s LIMIT 1',
+              findMany: 'SELECT %s FROM soft_doc%s%s%s',
+              count: 'SELECT COUNT(*) FROM soft_doc%s',
+              live: ' AND "deleted_at" IS NULL',
+              liveWhere: ' WHERE "deleted_at" IS NULL',
+              liveCondition: '"deleted_at" IS NULL',
+              insert: 'INSERT INTO soft_doc (%s) VALUES (%s) RETURNING %s',
+              update: 'UPDATE soft_doc SET %s WHERE id = ?%d AND "deleted_at" IS NULL',
+              returning: ` RETURNING ${softCols}`,
+              softDelete: 'UPDATE soft_doc SET "deleted_at" = ?1 WHERE id = ?2 AND "deleted_at" IS NULL',
+              softDeleteIfVersion: 'UPDATE soft_doc SET "deleted_at" = ?1 WHERE id = ?2 AND "deleted_at" IS NULL AND "_version" = ?3',
+              delete: 'DELETE FROM soft_doc WHERE id = ?1',
+              deleteIfVersion: 'DELETE FROM soft_doc WHERE id = ?1 AND "_version" = ?2',
+              version: 'SELECT "_version" FROM soft_doc WHERE id = ?1 AND "deleted_at" IS NULL',
+              versionFence: ' AND "_version" = ?%d',
+            },
+          },
+        },
+      };
+
+      type DocRow = { id: string; title: string; _version: number };
+      interface DocRepos {
+        readonly hardDoc: {
+          createOne(input: { id: string; title: string }): Promise<DocRow>;
+          getOne(id: string): Promise<DocRow>;
+          updateOneIfVersion(id: string, expectedVersion: number, update: { title: string }): Promise<DocRow>;
+          deleteOneIfVersion(id: string, expectedVersion: number): Promise<void>;
+        };
+        readonly softDoc: {
+          createOne(input: { id: string; title: string }): Promise<DocRow>;
+          getOne(id: string): Promise<DocRow>;
+          updateOneIfVersion(id: string, expectedVersion: number, update: { title: string }): Promise<DocRow>;
+          deleteOneIfVersion(id: string, expectedVersion: number): Promise<void>;
+        };
+      }
+
+      const orm = (sqliteOrm<DocRepos>(db, versionDef) as Orm<DocRepos>).withUser('00000000-0000-4000-8000-000000000001');
+      const h1 = await orm.hardDoc.createOne({ id: 'h1', title: 'v1' });
+      expect(h1._version).toBe(1);
+
+      // Matching version updates and advances _version.
+      await orm.hardDoc.updateOneIfVersion('h1', 1, { title: 'v2' });
+      const afterUpdate = await orm.hardDoc.getOne('h1');
+      expect(afterUpdate.title).toBe('v2');
+      expect(afterUpdate._version).toBe(2);
+
+      // Stale version raises VersionConflictError (not NotFoundError).
+      await expect(orm.hardDoc.updateOneIfVersion('h1', 1, { title: 'stale' })).rejects.toBeInstanceOf(VersionConflictError);
+      await expect(orm.hardDoc.deleteOneIfVersion('h1', 1)).rejects.toBeInstanceOf(VersionConflictError);
+
+      // Missing row raises NotFoundError (not VersionConflictError).
+      await expect(orm.hardDoc.updateOneIfVersion('missing', 1, { title: 'x' })).rejects.toBeInstanceOf(NotFoundError);
+      await expect(orm.hardDoc.deleteOneIfVersion('missing', 1)).rejects.toBeInstanceOf(NotFoundError);
+
+      // Matching version deletes the row.
+      await orm.hardDoc.deleteOneIfVersion('h1', 2);
+      await expect(orm.hardDoc.getOne('h1')).rejects.toBeInstanceOf(NotFoundError);
+
+      // Soft-delete table: stale version -> VersionConflictError, matching version -> soft-deleted, then NotFoundError.
+      const s1 = await orm.softDoc.createOne({ id: 's1', title: 'soft-v1' });
+      expect(s1._version).toBe(1);
+      await orm.softDoc.updateOneIfVersion('s1', 1, { title: 'soft-v2' });
+      expect((await orm.softDoc.getOne('s1'))._version).toBe(2);
+      await expect(orm.softDoc.deleteOneIfVersion('s1', 1)).rejects.toBeInstanceOf(VersionConflictError);
+      await orm.softDoc.deleteOneIfVersion('s1', 2);
+      await expect(orm.softDoc.deleteOneIfVersion('s1', 2)).rejects.toBeInstanceOf(NotFoundError);
+      await expect(orm.softDoc.updateOneIfVersion('s1', 2, { title: 'gone' })).rejects.toBeInstanceOf(NotFoundError);
+    } finally {
+      db.close();
+    }
   });
 });

@@ -110,7 +110,10 @@ workspace's `dist` profile, with the toolchain `tools.env` names and the
 `wasm32-unknown-unknown` target, and copies the module into `dist/`. Without
 `cargo` on `PATH`, it stages the prebuilt module in `prebuilt/` via
 `scripts/prebuilt_deps.py fetch rules --only rules-wasm` (verified against
-`prebuilt.pin`, D82) and copies it into `dist/`.
+`prebuilt.pin`, D82) and copies it into `dist/`. A generated TypeScript
+server's image takes the same prebuilt module when the checkout's
+`prebuilt.pin` pins the `rules` key its sources give, and builds it from the
+engine workspace otherwise.
 `test/contract.test.ts` holds `src/contract.ts` to the module's real JSON,
 `test/load.test.ts` every source `init` and `initSync` take, and
 `test/node.mjs` that the package loads in Node and its entry imports

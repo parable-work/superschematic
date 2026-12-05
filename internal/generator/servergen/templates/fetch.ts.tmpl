@@ -259,6 +259,9 @@ async function build(): Promise<Handle> {
 {{- if .Teams }}
   // The caller's teams, read on every call, go on its principal (#735).
 {{- end }}
+{{- if .Moderation }}
+  // Active bans and timeouts are enforced at the identity seam (#931).
+{{- end }}
 {{- if .CallerKeys }}
   // A provider that calls the app with its key, its slot's CALLER_KEY,
   // runs as the provider with its role alone, before any other (#744).
@@ -269,7 +272,7 @@ async function build(): Promise<Handle> {
   // The identity runtime authenticates its callers and serves its user
   // model's routes, with the config its identity config field holds.
   const {{ .Identity }} = await construct({{ tsQuote .Service }}, 'identity', () =>
-    {{ .Module }}.identityService({ store: {{ .Database.Store }}, config: identityConfig({{ tsQuote .IdentityField }}, values){{ if .IdentityVerifier }}, verifier: {{ .Deps }}.notifier{{ end }} })
+    {{ .Module }}.identityService({ store: {{ .Database.Store }}, config: identityConfig({{ tsQuote .IdentityField }}, values){{ if .IdentityVerifier }}, verifier: {{ .Deps }}.notifier{{ end }}{{ if .IdentityPushDevices }}, pushDevices: {{ .Deps }}.notifier{{ end }} })
   );
 {{- if .WrapAuthenticate }}
 {{- if .Grants }}
@@ -279,6 +282,9 @@ async function build(): Promise<Handle> {
 {{- end }}
 {{- if .Teams }}
   // The caller's teams, read on every call, go on its principal (#735).
+{{- end }}
+{{- if .Moderation }}
+  // Active bans and timeouts are enforced at the identity seam (#931).
 {{- end }}
 {{- if .CallerKeys }}
   // A provider that calls the app with its key, its slot's CALLER_KEY,

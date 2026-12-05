@@ -334,6 +334,24 @@ export type DeriverRun = {
   readonly concurrency?: number;
   /** Turns the deriver on or off. */
   readonly enabled?: boolean;
+  /**
+   * The provider's model each model label of the deriver's tables stands
+   * for in this environment, the `model` of each field of their Derived
+   * configs: `{ standard: "claude-haiku-4-5" }`. An environment's map
+   * merges over its parent's, label by label. A method gets the label as
+   * `model` and its provider's model as `providerModel`. Once any
+   * environment maps a label of the deriver, each environment that runs it
+   * maps every one, or the build refuses it.
+   */
+  readonly models?: Readonly<Record<string, string>>;
+  /**
+   * The most the deriver's answers may cost in a UTC day, in millionths of
+   * the unit the answers' `usage.costMicros` counts. Once they reach it, the
+   * deriver calls no method until the next day, and logs that it stopped;
+   * its fields stay stale meanwhile. An answer that reports no cost costs
+   * nothing.
+   */
+  readonly dailyCostCapMicros?: number;
 };
 
 /**

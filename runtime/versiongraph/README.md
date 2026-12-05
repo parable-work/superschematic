@@ -1,8 +1,9 @@
 # Version-graph core
 
 The version-graph core composes, merges, diffs, hashes and validates trees
-of versioned rows, and makes the order keys that place a row among its
-siblings (D17, D19, D32 and D137). It is one Rust crate
+of versioned rows, makes the order keys that place a row among its
+siblings, and reads a tree written at an older schema epoch as a newer one
+reads it (D17, D19, D32 and D137). It is one Rust crate
 with no IO, clock or randomness. Its operations take one JSON document and
 return one. A graph descriptor tells it which columns of each kind's rows
 play which role, so it holds no per-kind code.
@@ -503,6 +504,45 @@ be exactly the parent's live children, each once: a key that is not one, a
 tombstoned child, a child left out, a key twice, or a `parent` for a kind
 without a parent edge is refused as `invalid_arrangement`.
 
+### upgrade
+
+Input `{"descriptor", "epochs", "from", "to", "tree"}`, output `{"tree"}`.
+
+Reads a tree whose rows were written at schema epoch `from` as epoch `to`
+reads them ([Schema epochs](#schema-epochs)). `epochs` are the graph's
+epoch steps, listed in rising epoch order, each epoch once and each at most
+`to`: a step `{"epoch", "kinds": {"<kind>": [transform, ...]}}` says how a
+row written before `epoch` reads at it. `upgrade` applies, in epoch order,
+each step above `from` and at most `to`, and each kind's transforms in the
+order listed, to every row of the kind, tombstones included; then it reads
+the result as a tree of the descriptor, which `compose` would accept, and
+returns it with every kind of the descriptor and its rows in the core's
+order. With no step in range it returns the rows as given.
+
+A transform is an object of one member:
+
+| Transform | A row of the kind |
+|---|---|
+| `{"rename": {"from", "to"}}` | that holds `from` holds its value under `to` instead, over any value `to` held. A row without `from` is left alone. |
+| `{"drop": {"column"}}` | loses the column. |
+| `{"fill": {"column", "value"}}` | that lacks the column or holds it `null` holds `value` there. `value` is not `null`. |
+| `{"map": {"column", "values": [[old, new], ...]}}` | whose column equals an `old`, as JSON (a number as written, so `1.0` is not `1`), holds that pair's `new` instead. The first pair that matches wins and is applied once, so `[["a","b"],["b","a"]]` swaps. Each `old` is listed once. |
+
+A transform names a column of the row as it stands when the transform runs,
+so a step reads the shape the step before it left, and a rename can bring an
+old name to the descriptor's parent key or order column, which `upgrade`
+reads only after every step has run. No transform names a role column (the
+kind's `key`, `id`, `ref`, `root`, `tombstone`, `version` or `author`):
+history and pins find a row by them. A kind is never renamed, split or
+merged by a step.
+
+`upgrade` reads forward only. `from` above `to` is refused as
+`invalid_request`: `drop` and `fill` lose what a row held and `map` may fold
+two values into one, so no step has an inverse. Every other malformed step
+or transform is `invalid_transform`, and a kind the descriptor lacks
+`unknown_kind`. `from` and `to` are integers from 0 to 2^53-1, a commit's
+`schema_epoch`.
+
 ## Errors
 
 A refused input returns `{"error": {"code", "message"}}`. `code` is stable;
@@ -520,6 +560,7 @@ A refused input returns `{"error": {"code", "message"}}`. `code` is stable;
 | `no_order_key` | `order_keys` bounds with no key between them. |
 | `order_not_a_key` | `arrange` of a kind whose order is not a string. |
 | `invalid_arrangement` | `arrange` keys that are not exactly the parent's live children. |
+| `invalid_transform` | An `upgrade` epoch step or transform is malformed, out of order, above `to`, or names a role column. |
 | `invalid_resolution` | A resolution is malformed, names an unknown kind, or repeats a unit. |
 | `unmatched_resolution` | A resolution matches no conflict of the merge. |
 | `internal` | The core panicked (a bug). |
@@ -606,7 +647,7 @@ version. An engine's errors have stable codes, shared by every language:
 | `ref_sealed` | A write through a sealed ref. |
 | `nothing_to_commit` | A commit of a ref that composes to its last commit's tree (or its base's). |
 | `walk_ceiling` | A commit walk past the engine's ceiling (default 4096). |
-| `schema_epoch` | A commit from a newer schema epoch than the engine's. |
+| `schema_epoch` | A commit from a newer schema epoch than the engine's, or one whose tree holds a row a commit of an older epoch pinned, with an epoch step between them ([Schema epochs](#schema-epochs)). |
 | `entity_not_found` | A delete of an entity the ref does not hold, or an unset of an override it does not have. |
 | `history_missing` | A row version a commit pins that history no longer holds. |
 | `invalid_tree` | A commit whose tree `validate` finds wrong. |
@@ -617,7 +658,79 @@ version. An engine's errors have stable codes, shared by every language:
 | `no_parent` | A rebase of a primary line. |
 
 An input the core refuses keeps the core's code (`unmatched_resolution`,
-`invalid_arrangement`, `order_not_a_key`, `no_order_key`).
+`invalid_arrangement`, `order_not_a_key`, `no_order_key`), and so do epoch
+steps an engine is given that the core refuses (`invalid_transform`).
+
+### Schema epochs
+
+A graph's schema epoch (`@versionGraph({ schemaEpoch })`) is the engine's:
+every commit records it, and a read refuses a commit from a newer epoch.
+The epoch rises when a version changes a member's content columns in a way
+a row written before cannot be read as written: a rename, a retype, a value
+that now means something else. A graph's epoch steps (D17, D19, D32) are
+the core's [`upgrade`](#upgrade) steps, which an engine is given beside its
+epoch (`Options.Epochs` in Go, `epochs` in TypeScript and Python,
+`Engine::with_epochs` in Rust) and checks through the core when it is
+built: each step says how a row written before its epoch reads at it, and
+none is above the engine's epoch.
+
+A tree's rows are history images, and history keeps each image as it was
+written. A migration changes the live rows (a rename or retype by `ALTER
+TABLE`, a value by an `UPDATE` the author writes), never the images, as the
+migration plan's `history` hazard says. So a step describes what happened
+to the rows' shape, the engine reads every image through it, and the live
+rows are the migration's: the engine reads a ref's own rows as the current
+epoch's, untransformed.
+
+**Reading forward.** A tree is read at its commit's epoch: materialize
+reads the images the commit pins and, when a step lies above the commit's
+epoch, has the core's `upgrade` read them from the commit's epoch to the
+engine's. Compose, diff, merge, rebase, revert and release read every tree
+through materialize, so the three trees of a merge, and the two of a diff,
+are all at the engine's epoch whatever epochs their commits are from. A
+commit's recorded `contentHash` is its tree's hash at its own epoch; once a
+step lies between, materialize returns the hash of the tree as the engine's
+epoch reads it.
+
+**Writing at an epoch.** For a tree to read at its commit's epoch, every
+row version the commit pins must have been written at that epoch, and a
+commit pins the ref's own rows and rows its tree reads through from its
+base or its last commit, which may be older. So a commit is an epoch
+boundary when the ref's last commit (or its base, with none), or the
+commit the ref's own rows were written since (its head, else its base, as
+they were before the operation: a rebase's previous base), is from an
+older epoch with a step between, or there is none and the graph has a
+step. A boundary writes every live entity of the ref's tree again onto the
+ref, as the engine's epoch reads it, so each has an image written at the
+engine's epoch; its patches pin those rows, and it is snapshotted with them,
+so no read of it or of a later commit walks past it to an older epoch.
+When only the ref's base is from such an epoch, as for a change set
+branched before the epoch rose whose first commit since was a boundary, a
+commit writes onto the ref each row it pins that reads through from the
+base (an entity whose own row was unset) before pinning it. A merge's
+commit on the target and a rebase's on the change set follow the same
+rules. A commit with nothing to commit writes nothing, and the next commit
+that has something is the boundary. A boundary costs one write per entity
+of the ref's tree, once per ref per epoch; a graph without steps never
+writes one, and a root's first commit in a graph with steps is one,
+since nothing bounds when its rows were written.
+
+**What stays refused.** A commit from a newer epoch than the engine's is
+`schema_epoch`, as before: reading back is not sound, since a step may drop
+or fold values, an older binary does not know the steps declared after it,
+and a commit written over a newer chain would pin rows of an older shape
+under a newer tree. A tree whose rows were pinned by commits of different
+epochs with a step between them is `schema_epoch` too: an engine without
+the step wrote it past the epoch with no boundary (an epoch raised before
+its step was declared), and no epoch reads all of its rows right. A step
+never renames, splits or merges a kind, or names a role column.
+
+**Steps across engines.** The steps are one JSON document read by one
+implementation, the core's, so the Go, TypeScript, Rust and Python engines
+read a tree the same way. The `upgrade` vectors pin each transform, and
+the scenario `schema_epochs` runs a step, a migration of the live rows, a
+boundary, a base row written again, a merge into a primary line of an older
+epoch and both refusals through every engine on every backend.
 
 ### Released rows
 
@@ -955,8 +1068,9 @@ name refs (`from` names commits for `diff`), and `commit`, `toCommit` and
 `version` is the named ref's version as the last step that returned the
 ref left it, unless the step gives one; a `release` step's is the root's
 pointer's version as the last release left it, 0 before any. `walkCeiling`,
-`schemaEpoch` and `snapshotEvery` run the step on an engine with that
-ceiling, epoch or interval. Entity keys, roots and
+`schemaEpoch`, `epochs` and `snapshotEvery` run the step on an engine with
+that ceiling, epoch, epoch steps (the core's `upgrade` steps) or interval;
+the others keep the fixture's. Entity keys, roots and
 actors are UUIDs written in their canonical form, which reads as a word
 (`"Mix"`, `"Bread"`).
 
@@ -1038,6 +1152,7 @@ int32_t vg_content_hash(...);
 int32_t vg_validate(...);
 int32_t vg_order_keys(...);
 int32_t vg_arrange(...);
+int32_t vg_upgrade(...);
 void vg_free(uint8_t *ptr, size_t len);
 /* wasm32 only */
 uint8_t *vg_alloc(size_t len);

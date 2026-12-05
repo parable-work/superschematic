@@ -541,7 +541,7 @@ func TestGenerateFixtureDBShape(t *testing.T) {
 		t.Fatalf("expected one hasMany relationship on Tenant, got %+v", tenant.Relationships)
 	}
 	users := tenant.Relationships[0]
-	if back := users.Back; back == nil || *back != (HasManyBack{GoField: "Tenant", FilterField: "TenantID"}) {
+	if back := users.Back; back == nil || *back != (HasManyBack{GoField: "Tenant", FilterField: "TenantID", QualifiedColumn: "tenant_user.tenant_id"}) {
 		t.Errorf("hasMany back relation = %+v, want Tenant, by TenantID, required", back)
 	}
 
@@ -713,7 +713,7 @@ func TestGenerateReferencedByAndAuditTimestampFilters(t *testing.T) {
 		// createdAt/updatedAt are filterable; the rest of the audit set is not.
 		"CreatedAt *DateTimeFilter",
 		"UpdatedAt *DateTimeFilter",
-		"conditions = append(conditions, fmt.Sprintf(`tenant.updated_at < $%d`, paramNum))",
+		"conditions = appendFilterValue(conditions, args, &paramNum, `tenant.updated_at < $%d`, f.UpdatedAt.Lt)",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("query.go missing %q", want)

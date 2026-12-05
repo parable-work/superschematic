@@ -98,10 +98,17 @@ func run(logger *zap.Logger) error {
 	if err != nil {
 		return fmt.Errorf("identity config of {{ .Service }}: %w", err)
 	}
-{{- if .EmailConfirmation }}
+{{- if and .EmailConfirmation .NotifierPushDevices }}
+	// Its email confirmation routes send and check their code through the
+	// notifier (#815), and session revocation revokes bound push devices (#932).
+	{{ .Var }}Identity, err := {{ .Package }}.NewIdentity({{ .ConfigDB.Var }}IdentityStore, {{ .Var }}IdentityConfig, {{ .Package }}.WithEmailConfirmation({{ if .NotifierVerifier }}{{ .Var }}Deps.Notifier{{ else }}nil{{ end }}), {{ .Package }}.WithPushDeviceRevoker({{ .Var }}Deps.Notifier))
+{{- else if .EmailConfirmation }}
 	// Its email confirmation routes send and check their code through the
 	// notifier (#815).
 	{{ .Var }}Identity, err := {{ .Package }}.NewIdentity({{ .ConfigDB.Var }}IdentityStore, {{ .Var }}IdentityConfig, {{ .Package }}.WithEmailConfirmation({{ if .NotifierVerifier }}{{ .Var }}Deps.Notifier{{ else }}nil{{ end }}))
+{{- else if .NotifierPushDevices }}
+	// Session revocation and user disable revoke bound push devices (#932).
+	{{ .Var }}Identity, err := {{ .Package }}.NewIdentity({{ .ConfigDB.Var }}IdentityStore, {{ .Var }}IdentityConfig, {{ .Package }}.WithPushDeviceRevoker({{ .Var }}Deps.Notifier))
 {{- else }}
 	{{ .Var }}Identity, err := {{ .Package }}.NewIdentity({{ .ConfigDB.Var }}IdentityStore, {{ .Var }}IdentityConfig)
 {{- end }}

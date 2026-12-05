@@ -408,6 +408,18 @@ func bound(iface Interface, made any, within func(context.Context) context.Conte
 		}
 		return &base
 	case Channel:
+		if DeliveryModeOf(made) == DeliveryModeWake {
+			wake, ok := made.(ChannelWakeAdapter)
+			if !ok {
+				// Adapter implements ChannelAdapter + ChannelWakeSender.
+				wake = wakeFromChannel{made.(ChannelAdapter), made.(ChannelWakeSender)}
+			}
+			base := wakeChannelAs{wake, within}
+			if status, hasStatus := made.(ChannelStatusReader); hasStatus {
+				return &wakeChannelWithStatus{base, status}
+			}
+			return &base
+		}
 		base := channelAs{made.(ChannelAdapter), within}
 		status, hasStatus := made.(ChannelStatusReader)
 		inbound, hasInbound := made.(ChannelInboundReader)
@@ -504,6 +516,42 @@ type channelWithBoth struct {
 
 func (c channelWithBoth) Inbound(ctx context.Context, request WebhookRequest) ([]InboundMessage, error) {
 	return c.inbound.Inbound(c.within(ctx), request)
+}
+
+type wakeFromChannel struct {
+	ChannelAdapter
+	ChannelWakeSender
+}
+
+func (w wakeFromChannel) DeliveryMode() ChannelDeliveryMode { return DeliveryModeWake }
+
+type wakeChannelAs struct {
+	inner  ChannelWakeAdapter
+	within func(context.Context) context.Context
+}
+
+func (c wakeChannelAs) Kind() string                      { return c.inner.Kind() }
+func (c wakeChannelAs) DeliveryMode() ChannelDeliveryMode { return DeliveryModeWake }
+
+func (c wakeChannelAs) Send(_ context.Context, _ OutboundMessage) (SendResult, error) {
+	return SendResult{}, fmt.Errorf("channel %q uses deliveryMode %q and does not accept plaintext OutboundMessage (#932)", c.inner.Kind(), DeliveryModeWake)
+}
+
+func (c wakeChannelAs) SendWake(ctx context.Context, wake OutboundWake) (WakeSendResult, error) {
+	return c.inner.SendWake(c.within(ctx), wake)
+}
+
+func (c wakeChannelAs) Health(ctx context.Context) (ChannelHealth, error) {
+	return c.inner.Health(c.within(ctx))
+}
+
+type wakeChannelWithStatus struct {
+	wakeChannelAs
+	status ChannelStatusReader
+}
+
+func (c wakeChannelWithStatus) Status(ctx context.Context, request WebhookRequest) ([]DeliveryStatus, error) {
+	return c.status.Status(c.within(ctx), request)
 }
 
 type sandboxAs struct {

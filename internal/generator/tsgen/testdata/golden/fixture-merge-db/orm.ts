@@ -419,6 +419,9 @@ export const customerTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM customer WHERE id = $1",
     deleteMany: "DELETE FROM customer%s",
+    version: "SELECT _version FROM customer WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM customer WHERE id = $1 AND _version = $2",
   },
   merge: {
     lock: "SELECT (id = $1) FROM customer WHERE id IN ($1, $2) ORDER BY id FOR UPDATE",

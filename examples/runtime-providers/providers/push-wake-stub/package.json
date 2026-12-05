@@ -1,0 +1,23 @@
+{
+  "name": "@example-providers/push-wake-stub",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Local stub mobile push wake channel adapter recording zero-plaintext wakes in memory (D159, #932).",
+  "type": "module",
+  "main": "./src/index.ts",
+  "license": "Apache-2.0",
+  "superschematic": {
+    "provider": {
+      "name": "push-wake-stub",
+      "implements": "channel",
+      "channelKind": "push",
+      "operations": ["sendWake", "health"],
+      "config": {
+        "INVALID_TOKENS": {
+          "optional": true,
+          "description": "Comma-separated device handles treated as unregistered (tokenInvalid: true)."
+        }
+      }
+    }
+  }
+}

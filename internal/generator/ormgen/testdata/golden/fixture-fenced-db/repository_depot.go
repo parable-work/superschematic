@@ -63,19 +63,15 @@ var depotSortColumns = map[DepotSortField]struct {
 	DepotSortByRevision: {`depot.revision`, `page_key.revision`, false},
 }
 
-// buildDepotOrderByClause builds an ORDER BY clause for Depot.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildDepotOrderByClause(orderBy []DepotOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveDepotOrderBy resolves a single DepotOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveDepotOrderBy(order DepotOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -83,14 +79,36 @@ func buildDepotOrderByClause(orderBy []DepotOrderBy, quotedTable string) string 
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	return "", false
+}
 
+// buildDepotOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for Depot (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildDepotOrderByPlan(orderBy []DepotOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveDepotOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildDepotOrderByClause builds an ORDER BY clause for Depot.
+func buildDepotOrderByClause(orderBy []DepotOrderBy, quotedTable string) string {
+	_, clause := buildDepotOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func depotUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -371,20 +389,19 @@ func (r *DepotRepository) FindOne(ctx context.Context, filter *DepotFilter, opts
 	// Build WHERE clause
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
+
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildDepotOrderByPlan(opts.OrderBy, `depot`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"depot"."id", "depot"."name", "depot"."capacity", "depot"."revision", "depot"."deleted_at"`
+	}
 	// Apply soft-delete filter unless IncludeDeleted is set
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
-			whereClause = " WHERE deleted_at IS NULL"
-		} else {
-			whereClause += " AND deleted_at IS NULL"
-		}
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `depot.deleted_at IS NULL`, orderJoins != "")
 	}
 
-	// Build ORDER BY clause
-	orderByClause := buildDepotOrderByClause(opts.OrderBy, `depot`)
-
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM depot%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM depot%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -491,23 +508,19 @@ func (r *DepotRepository) FindMany(ctx context.Context, filter *DepotFilter, opt
 	// Build WHERE clause
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
+
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildDepotOrderByPlan(opts.OrderBy, `depot`)
 	// Apply soft-delete filter unless IncludeDeleted is set
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
-			whereClause = " WHERE deleted_at IS NULL"
-		} else {
-			whereClause += " AND deleted_at IS NULL"
-		}
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `depot.deleted_at IS NULL`, orderJoins != "")
 	}
-
-	// Build ORDER BY clause
-	orderByClause := buildDepotOrderByClause(opts.OrderBy, `depot`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM depot%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM depot%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -550,16 +563,53 @@ func (r *DepotRepository) findRelated(ctx context.Context, filter *DepotFilter, 
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildDepotOrderByPlan(opts.OrderBy, `depot`)
 	if !opts.IncludeDeleted {
-		if whereClause == "" {
-			whereClause = " WHERE deleted_at IS NULL"
-		} else {
-			whereClause += " AND deleted_at IS NULL"
-		}
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `depot.deleted_at IS NULL`, orderJoins != "")
 	}
-	orderByClause := buildDepotOrderByClause(opts.OrderBy, `depot`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM depot%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM depot%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *DepotRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *DepotFilter, opts *DepotFindOptions) ([]*types.Depot, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for Depot must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.Depot{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := depotFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, DepotAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "depot")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := filter.buildWhereClause(&args, 0)
+	orderJoins, orderByClause := buildDepotOrderByPlan(opts.OrderBy, `depot`)
+	if !opts.IncludeDeleted {
+		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `depot.deleted_at IS NULL`, orderJoins != "")
+	}
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `depot.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM depot%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -1266,7 +1316,7 @@ func (r *DepotRepository) UpsertMany(ctx context.Context, inputs []*types.Depot,
 	if len(inputs) == 0 {
 		return []UpsertResult[*types.Depot]{}, nil
 	}
-	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && update != (DepotFields{}) {
+	if key.rows != "" && len(inputs) <= batch && !opts.OnlyIfChanged && !update.IsZero() {
 		return r.upsertBatches(ctx, inputs, on, update, batch, false)
 	}
 	return inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) ([]UpsertResult[*types.Depot], error) {

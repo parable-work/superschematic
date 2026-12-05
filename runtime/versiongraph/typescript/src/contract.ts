@@ -300,6 +300,51 @@ export interface ArrangeOutput {
   rows: Row[];
 }
 
+/** A transform that moves a column's value to another name, over any value there. */
+export interface RenameTransform {
+  rename: { from: string; to: string };
+}
+
+/** A transform that removes a column. */
+export interface DropTransform {
+  drop: { column: string };
+}
+
+/** A transform that sets a column a row lacks or holds as null; the value is not null. */
+export interface FillTransform {
+  fill: { column: string; value: unknown };
+}
+
+/** A transform that replaces a value equal to a pair's first (as JSON, a number as written) with its second, by the first pair that matches. */
+export interface MapTransform {
+  map: { column: string; values: [unknown, unknown][] };
+}
+
+/** One transform of a kind's rows in an epoch step. No transform names a role column. */
+export type EpochTransform = RenameTransform | DropTransform | FillTransform | MapTransform;
+
+/** How a row written before `epoch` reads at it: each kind's transforms, in order. */
+export interface EpochStep {
+  /** An integer from 1; the steps are listed in rising epoch order. */
+  epoch: number;
+  kinds: Record<string, EpochTransform[]>;
+}
+
+/** The input of upgrade: a tree written at epoch `from`, read at epoch `to`. */
+export interface UpgradeInput {
+  descriptor: Descriptor;
+  /** The graph's epoch steps, each at most `to`. */
+  epochs: EpochStep[];
+  from: number;
+  to: number;
+  tree: Tree;
+}
+
+export interface UpgradeOutput {
+  /** The tree as epoch `to` reads it, with every kind of the descriptor. */
+  tree: Tree;
+}
+
 /** The core's operations, as the vectors and the C ABI (`vg_<op>`) name them. */
 export type OperationName =
   | "compose"
@@ -308,7 +353,8 @@ export type OperationName =
   | "content_hash"
   | "validate"
   | "order_keys"
-  | "arrange";
+  | "arrange"
+  | "upgrade";
 
 export type ErrorCode =
   | "invalid_json"
@@ -323,6 +369,7 @@ export type ErrorCode =
   | "no_order_key"
   | "order_not_a_key"
   | "invalid_arrangement"
+  | "invalid_transform"
   | "internal";
 
 /** What the core returns for a refused input. */

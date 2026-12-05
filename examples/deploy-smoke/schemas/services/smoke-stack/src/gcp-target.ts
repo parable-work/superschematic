@@ -7,7 +7,7 @@ export {};
 declare module "@superschematic/stack" {
   interface Targets {
     gcp: {
-      values: { project: string; projectNumber?: string; region: string; production?: boolean; telemetry?: { endpoint?: string; sampleRatio?: number } };
+      values: { project: string; projectNumber?: string; region: string; production?: boolean; telemetry?: { endpoint?: string; sampleRatio?: number; headersSecret?: string } };
       server: { minInstances?: number; maxInstances?: number; concurrency?: number; cpu?: string; cpuAlwaysAllocated?: boolean; memory?: string; telemetry?: boolean };
       database: { tier?: string; highAvailability?: boolean; version?: "POSTGRES_15" | "POSTGRES_16" | "POSTGRES_17"; deletionProtection?: boolean; diskSize?: number };
       job: { cpu?: string; memory?: string; telemetry?: boolean };

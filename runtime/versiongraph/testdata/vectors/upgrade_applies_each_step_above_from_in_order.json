@@ -1,0 +1,196 @@
+{
+  "name": "upgrade_applies_each_step_above_from_in_order",
+  "op": "upgrade",
+  "input": {
+    "descriptor": {
+      "commitTable": "recipe_commit",
+      "graph": "recipe",
+      "kinds": [
+        {
+          "author": "updated_by",
+          "columns": {
+            "_version": "integer",
+            "deleted_on_ref": "boolean",
+            "entity_key": "uuid",
+            "id": "uuid",
+            "parent_step_key": "uuid",
+            "position": "integer",
+            "ref": "uuid",
+            "servings": "integer",
+            "title": "string",
+            "unit": "enum",
+            "updated_by": "uuid"
+          },
+          "history": {
+            "actor": "updated_by",
+            "exclude": []
+          },
+          "historyTable": "step_history",
+          "id": "id",
+          "key": "entity_key",
+          "kind": "step",
+          "order": "position",
+          "parent": {
+            "key": "parent_step_key",
+            "kind": "step"
+          },
+          "ref": "ref",
+          "table": "step",
+          "tombstone": "deleted_on_ref",
+          "version": "_version"
+        },
+        {
+          "columns": {
+            "_version": "integer",
+            "body": "string",
+            "deleted_on_ref": "boolean",
+            "entity_key": "uuid",
+            "id": "uuid",
+            "ref": "uuid"
+          },
+          "history": {
+            "exclude": []
+          },
+          "historyTable": "note_history",
+          "id": "id",
+          "key": "entity_key",
+          "kind": "note",
+          "ref": "ref",
+          "singleton": true,
+          "table": "note",
+          "tombstone": "deleted_on_ref",
+          "version": "_version"
+        }
+      ],
+      "patchTable": "recipe_patch",
+      "refTable": "recipe_ref",
+      "releaseTable": "recipe_release",
+      "root": {
+        "key": "id",
+        "table": "recipe"
+      },
+      "snapshotTable": "recipe_snapshot_entry",
+      "version": 3
+    },
+    "epochs": [
+      {
+        "epoch": 2,
+        "kinds": {
+          "step": [
+            {
+              "rename": {
+                "from": "heading",
+                "to": "title"
+              }
+            },
+            {
+              "fill": {
+                "column": "servings",
+                "value": 4
+              }
+            }
+          ]
+        }
+      },
+      {
+        "epoch": 3,
+        "kinds": {
+          "note": [
+            {
+              "drop": {
+                "column": "body"
+              }
+            }
+          ],
+          "step": [
+            {
+              "map": {
+                "column": "unit",
+                "values": [
+                  [
+                    "tsp",
+                    "teaspoon"
+                  ],
+                  [
+                    "teaspoon",
+                    "spoon"
+                  ]
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "from": 1,
+    "to": 3,
+    "tree": {
+      "note": [
+        {
+          "_version": 1,
+          "body": "old",
+          "entity_key": "n",
+          "id": "id-n-1",
+          "ref": "r1"
+        }
+      ],
+      "step": [
+        {
+          "_version": 1,
+          "entity_key": "a",
+          "heading": "Mix",
+          "id": "id-a-1",
+          "position": 2,
+          "ref": "r1",
+          "servings": null,
+          "unit": "tsp"
+        },
+        {
+          "_version": 3,
+          "entity_key": "b",
+          "heading": "Bake",
+          "id": "id-b-3",
+          "parent_step_key": "a",
+          "position": 1,
+          "ref": "r1",
+          "unit": "cup"
+        }
+      ]
+    }
+  },
+  "expect": {
+    "tree": {
+      "note": [
+        {
+          "_version": 1,
+          "entity_key": "n",
+          "id": "id-n-1",
+          "ref": "r1"
+        }
+      ],
+      "step": [
+        {
+          "_version": 3,
+          "entity_key": "b",
+          "id": "id-b-3",
+          "parent_step_key": "a",
+          "position": 1,
+          "ref": "r1",
+          "servings": 4,
+          "title": "Bake",
+          "unit": "cup"
+        },
+        {
+          "_version": 1,
+          "entity_key": "a",
+          "id": "id-a-1",
+          "position": 2,
+          "ref": "r1",
+          "servings": 4,
+          "title": "Mix",
+          "unit": "teaspoon"
+        }
+      ]
+    }
+  }
+}

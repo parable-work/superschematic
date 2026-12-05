@@ -100,7 +100,13 @@ A declared deployable only groups. It declares no needs: a server's edges
 are the union of its APIs' edges, so grouping APIs never restates one.
 
 Each `@deriver` of an API service is one deriver, named `<api>-<deriver>`
-as a worker is (D74). Each `@app` of an API service is one app too, named
+as a worker is (D74). An environment's settings element of a deriver
+maps the model labels of its tables' Derived configs to provider's
+models (`models`) and caps what its answers cost in a UTC day
+(`dailyCostCapMicros`), which its platform passes the process as
+`DERIVER_MODELS` and `DERIVER_DAILY_COST_CAP_MICROS`; once any
+environment maps a label of a deriver, resolution refuses an environment
+that runs it and leaves one of its labels unmapped (#651). Each `@app` of an API service is one app too, named
 `<api>-<app>` as a job is (D78). An app is never declared in the stack:
 the API declares it, and the stack exposes it or turns it off.
 
@@ -907,15 +913,21 @@ Hyperdrive to another cloud's Postgres (section 6.8).
   connector does (`ir.SiteEndpoint`, D55), with no resource.
 - **An http edge** needs the callee exposed (`cross-provider-unexposed`,
   section 3.3) with a public address its platform gives (`lowering`
-  without one). It adds the edge's key node,
-  `<caller>.calls.<callee>.key`, a `tls:index/privateKey:PrivateKey` of
-  the Pulumi `tls` provider with the algorithm `ED25519`, which two edges
-  from one caller to two APIs of one callee share. The caller's value is
-  the callee's public address and a `signed-token` credential, `issuer`
-  the caller's deployable and `audience` the callee's, whose `key`
-  references the node's `privateKeyPemPkcs8`, a secret member (section
-  3.4). The callee's issuer is the caller, with the node's `publicKeyPem`
-  as its one key (`pem`), EdDSA and tokens of at most 300 seconds.
+  without one). It adds the edge's two key slots, a and b (section 9.2),
+  which two edges from one caller to two APIs of one callee share. Each
+  slot is a key node, `<caller>.calls.<callee>.key.<slot>`, a
+  `tls:index/privateKey:PrivateKey` of the Pulumi `tls` provider with the
+  algorithm `ED25519`, and a rotation node,
+  `<caller>.calls.<callee>.key.<slot>.rotation`, a
+  `time:index/rotating:Rotating` of the Pulumi `time` provider, whose
+  `rotationRfc3339` replaces the key node (`ir.Resource.ReplacedBy`). The
+  caller's value is the callee's public address and a `signed-token`
+  credential, `issuer` the caller's deployable and `audience` the
+  callee's, whose `slots` hold each slot's `key`, a reference to its key
+  node's `privateKeyPemPkcs8` and a secret member (section 3.4), and
+  `rotates`, its rotation node's `rotationRfc3339`. The callee's issuer is
+  the caller, with both key nodes' `publicKeyPem` as its keys (`pem`),
+  EdDSA and tokens of at most 300 seconds.
 
 The provider generates the key, keeps it in the provisioner's state and
 writes it as PEM, the private key PKCS#8 and the public key
@@ -926,13 +938,20 @@ type's schema at pulumi-tls 5.6.2 (`internal/stack/generic/schemas`,
 `internal/tools/providerschemas`), and the connector registers it
 (`ConnectorSpec.ResourceTypes`), so a key node validates in an
 environment of any target; a distribution passes the version to the
-provisioner (`stack.GenericKeyProviderVersion`).
+provisioner (`stack.GenericKeyProviderVersion`). The rotation node's
+type is pinned the same way at pulumi-time 0.1.1, which pulumiverse
+releases (`internal/stack/generic/timeschemas`, whose pin names the
+repository), and a distribution passes its version and its plugin's
+download URL, `github://api.github.com/pulumiverse`
+(`stack.GenericRotationProviderVersion`,
+`stack.GenericRotationPluginDownloadURL`), which the Pulumi program writes
+as each rotation node's `version` and `pluginDownloadURL`.
 
 The local target's connector names its two process platforms, so the
-generic one never serves a local edge, and its own key pair, whose
-`privateJwk` the provisioner resolves from the state directory, stays the
-local one. Each edge has one key slot: rotation (section 9.2) is not
-built.
+generic one never serves a local edge, and its own key pairs, whose
+`privateJwk` and `rotates` the provisioner resolves from the state
+directory, stay the local ones. They have the same two slots per edge,
+which the provisioner rotates itself (section 9.2).
 
 One environment still has one target and one provisioner, and the deploy
 seams follow the environment's target (`internal/stackdeploy`): its state,
@@ -1486,10 +1505,12 @@ bucket (D57).
   lives in the environment's project unless `project` names another;
 - `telemetry`, which is optional and turns trace export on for every
   server, job and worker (section 8.11, D67, amended): `{}` exports to
-  Cloud Trace, `endpoint` names an OTLP/HTTP collector instead, and
+  Cloud Trace, `endpoint` names an OTLP/HTTP collector instead,
   `sampleRatio` samples that share of the traces that start in a
-  deployable. A server's, job's or worker's `telemetry: false` or `true`
-  turns its own export off or on;
+  deployable, and `headersSecret`, beside an `endpoint`, names a stack
+  secret (`<Type>.<FIELD>`) whose value is the collector's headers
+  (section 8.11, #644). A server's, job's or worker's `telemetry: false`
+  or `true` turns its own export off or on;
 - secret values, through `stack secrets set`.
 
 Bootstrap reads the GitHub repository from the git remote.
@@ -1655,13 +1676,30 @@ again: each step creates what is missing and leaves the rest.
      more parameters has no CI job and admits nothing. A pull request's
      run can so act as `deployer` only in a project a preview deploys to,
      and bootstrap refuses a `production` environment in such a project.
+     A pull request's run is admitted through `stack_pull_request`, which
+     the provider maps only for a `pull_request` run of the stack's
+     workflow, `<install>/<Stack>.yml` (`.github/workflows` unless
+     `outputs.ci.github.install` says otherwise), at the pull request's
+     own ref, for a pull request into the CI branch: another workflow's
+     pull request runs, whose steps may ask GitHub for a token too, and
+     pull requests into other branches sign in to nothing (#646). Each
+     pull request's run signs in as a principal of its own,
+     `pull_request:refs/pull/<n>/merge:run:<run id>`, which Cloud Audit
+     Logs name beside the account it acts as; GitHub's subject is the
+     same for every pull request of the repository. There is one
+     `planner` per project and not one per pull request: every pull
+     request's plan reads the same resources, so an account each would
+     hold the same roles, and no run that bootstrap or a pull request
+     starts could create one that a pull request does not control.
      A repository whose OIDC subject template GitHub was told to change
      gives `deploy_environment` another value, and its deploys sign in to
      nothing until it is the default again. Without a GitHub remote it is
      left out, `--repository` names one, and `--repository ""` leaves it
      out. A project bootstrapped before D69 lets any run of the
      repository act as either account: run bootstrap again, for any
-     environment in the project, to replace those bindings.
+     environment in the project, to replace those bindings. One
+     bootstrapped before #646 admits every pull request run of the
+     repository through `event_name` until bootstrap runs again.
 4. It creates the secret of each platform credential the environment
    needs (a DNS platform's API token, section 6.9) in Secret Manager,
    where only `deployer` and `planner` can read it, and asks for each
@@ -2176,7 +2214,6 @@ workers (D57, D65).
 
 Not built:
 
-- Key rotation: a local key pair lasts until its file is removed.
 - Restarting a server or a worker that exits: `stack dev` stops the
   environment.
 - More than one process of a worker, whatever its `instances`.
@@ -2195,7 +2232,13 @@ them: `superschematic migrate plan` and the `superschematic-migrate` runner
   SQL without a database;
 - hazards on each step: destructive, rewriting or locking, or incompatible
   with the server version that is running. The deploy gate refuses a
-  hazard the pull request has not acknowledged;
+  hazard the pull request has not acknowledged. A pull request commits
+  its acknowledgments in the Stack service's
+  `acknowledgments/<environment>.json`, each bound to the DB service, the
+  hazard's id and the hash of the model the plan moves the service to,
+  with why it is safe; the generated CI's plan and deploy jobs read it
+  with `--acknowledgments`, and an acknowledgment of another move, or of a
+  hazard the plan lacks, is refused (#636);
 - an apply step a job can run: a Cloud Run job on GCP, the container
   locally;
 - a check that a plan does not drop or retype a column that an `@source`
@@ -2908,11 +2951,27 @@ export abstract class Backoffice {}
   binary that does not link one resolves, plans and inits the stack, and
   refuses every command that builds it: `build-all`, `stack dev`, `stack
   build`, and `stack deploy` and `stack prepare` unless `--no-build`.
-- **Targets.** `local` runs a process with a port, ready once it accepts
-  a TCP connection. gcp runs a Cloud Run service, `gcp.cloudrunapp`,
-  with TCP startup and liveness probes; an app not exposed is
-  internal-only and reachable by no one. cloudflare refuses an app the
-  environment runs.
+- **Readiness.** `readiness` names a path the program answers with 200
+  once it is ready to take traffic, and with another status, 503 say,
+  until then: `@app({ readiness: "/readyz" })`. It is an absolute path
+  with no query, no fragment and no space. The program owns every route
+  and the entrypoint serves none beside it, so the path is the program's
+  to answer, and what it checks, its pools, its caches, a warm-up, is
+  the program's to say. Without it, an app is ready once its port
+  accepts a TCP connection, which passes as soon as the program listens,
+  whatever its pools reach (#654).
+- **Targets.** `local` runs a process with a port, ready once a GET of
+  its readiness path answers 200, as a server's `/readyz` does, or,
+  with none, once it accepts a TCP connection. gcp runs a Cloud Run
+  service, `gcp.cloudrunapp`, whose startup probe is a GET of the
+  readiness path on the server's `/readyz` schedule, or, with none, a
+  TCP connection, and whose liveness probe is a TCP connection either
+  way: the readiness path may answer 503 while a database is down,
+  which is no reason to restart the instance. An app not exposed is
+  internal-only and reachable by no one. cloudflare runs it in a
+  container, `cloudflare.container-app`, whose proxy takes it as ready
+  once `/healthz` answers below 500, and asks no declared readiness
+  path yet.
 
 ### 8.7 Jobs
 
@@ -3345,9 +3404,13 @@ export abstract class FulfilOrders {}
   the platform's settings. `instances` is how many run, one unless set;
   `concurrency` replaces the decorator's; and `enabled: false` runs none,
   and its queue's messages wait. `maxInstances` is the most a target may
-  run as the queue's depth grows, `instances` then the fewest (D53,
-  amended); no target scales a worker yet, so gcp refuses a range, and
-  local runs one process whatever it says. A member of a parameterized environment
+  run as the queue's depth grows, `instances` then the fewest, zero
+  among them (D53, amended): gcp scales a worker pool within it (the
+  worker scaler, below), Cloudflare refuses it, since a drainer's
+  `instances` are already claim loops that exit on an empty queue, and
+  local runs one process whatever it says. Resolution gives a worker with
+  a range its queues' tables (`ir.ResolvedWorker.Tables`), whose messages
+  a scaler counts. A member of a parameterized environment
   runs one instance unless its settings say otherwise. Resolution records
   what runs on the deployable (`ir.ResolvedWorker`): its API and class,
   its queue and the database that holds it, the instances, the
@@ -3531,10 +3594,9 @@ export abstract class FulfilOrders {}
   of its own (section 7.2).
   It scales manually to the worker's instances, and to zero when the
   environment turns the worker off, which keeps the pool and its pinned
-  image. A worker pool has no autoscaling of its own: a range of
-  instances, `maxInstances` over `instances`, is refused, since the scaler
-  that would read the queue's depth and set the pool's count is designed
-  and not built (D53, amended). Its account connects as a server's does, and the migration job
+  image. A worker pool has no autoscaling of its own, so a range of
+  instances, `maxInstances` over `instances`, is moved by the worker
+  scaler (below). Its account connects as a server's does, and the migration job
   grants its IAM database user read and write privileges, since the
   deploy's migration plan lists every deployable with a sql edge to the
   DB service. A grace of ten seconds or more is refused, since Cloud Run
@@ -3570,6 +3632,75 @@ export abstract class FulfilOrders {}
   grant. `deployer`'s `roles/run.admin` and
   `roles/cloudscheduler.admin` manage all of it, as they manage a
   scheduled job's.
+- **The worker scaler (gcp; D53, amended; #688).** Cloud Run's worker
+  pools document a manual instance count alone, so a worker whose
+  settings give it a range is scaled by superschematic:
+  - *Where it runs.* A Cloud Scheduler job per scaled worker,
+    `<worker>.scale`, named as its pool with `-scale`, runs an execution
+    of the stack's migration job every minute, as the `migrator`, with
+    `superschematic-migrate scale --worker-pool
+    projects/<project>/locations/<region>/workerPools/<pool>` (an
+    override of the job's arguments, which `scaler.run`,
+    `roles/run.jobsExecutorWithOverrides` for the migrator on that job
+    alone, allows; one node every scaled worker of the environment
+    shares). The migration job already reaches every database as the
+    migrator, needs no new image, and works for a pool at zero
+    instances, which nothing inside the pool could wake.
+  - *What it reads.* The pool's annotation `superschematic.dev/scale`
+    holds its scale document, which the deploy writes: the range, the
+    worker's concurrency, the Cloud SQL instance and database by their
+    nodes' outputs, the migrator's IAM database user, and the queues'
+    tables. The scheduler's body is literal (Cloud Scheduler takes it
+    base64-encoded), so it names only the pool, and a range in a
+    parameterized environment, whose pool's name holds a parameter, is
+    refused as unrealizable.
+  - *What it decides.* Depth is the worker's queues' ready and due
+    messages plus their claimed ones; desired is ⌈depth ÷ concurrency⌉,
+    clamped to [`instances`, `maxInstances`]. It scales up at once, and
+    down one instance at a time, each step after desired has stayed below
+    the pool's count for five minutes (`migrate.ScaleDownAfter`), so a
+    burst does not flap the pool. A count outside the range, after a
+    deploy moved it, goes to its bound at once. Each run takes the pool's
+    row of `superschematic_scaler`, a table the runner keeps beside its
+    state tables in the queue's database, `FOR UPDATE`, so overlapping
+    runs decide one after the other, and records the depth, the desired
+    and set counts, when desired went below and when it last changed
+    the count. No server is given privileges on it, and drift ignores
+    it. It sets the count with `updateMask=scaling.manualInstanceCount`,
+    which makes no revision.
+  - *IAM: the migrator, narrowly.* The migrator holds the stack's
+    worker pool scaler role, a custom role bootstrap creates
+    (`<stack>_worker_pool_scaler`: `run.workerPools.get` and
+    `run.workerPools.update` and nothing else), on each scaled pool
+    alone (`<worker>.scaler`, a `WorkerPoolIamMember`). `update` is the
+    narrowest permission that sets a count. It would let its holder
+    change the pool's image or environment only with
+    `iam.serviceAccounts.actAs` on the worker's account too, which a
+    revision running as that account needs and the migrator does not
+    hold; and the migrator's credentials are held only by the migration
+    job's executions, the release's runner, and by whoever may act as
+    the migrator, the deployer, who may already redeploy the worker. A
+    scaler account of its own would hold the same grant, reached by the
+    same runner and the same deployer, and would need an IAM database
+    user and grants of its own on every database to read a depth: it
+    narrows nothing the migrator's grant does not, so the design takes
+    the migrator. A stack bootstrapped before the role existed is
+    bootstrapped again before its first range.
+  - *Deploys.* A scaled pool's node ignores its instance count once it
+    exists (`ir.Resource.IgnoreChanges`, Pulumi's `ignoreChanges:
+    [scaling.manualInstanceCount]`): a deploy creates it at `instances`
+    and leaves the scaler's count after. Removing the range removes the
+    ignore, so the next deploy writes `instances` again.
+  - *Cost.* Each run is a job execution of a few seconds of one CPU, a
+    minute apart: about 43,200 a month per scaled worker, a few dollars
+    beside the always-allocated instance a range lets the pool give
+    back, plus Cloud Scheduler's job. Only a worker with a range has a
+    scheduler, so a stack whose workers run a fixed count pays nothing,
+    and a parameterized environment's members, which would each pay it,
+    cannot set one.
+  - *Bounds.* `maxInstances` is the hard ceiling; a run is bounded at 50
+    seconds; a run that fails (the database or the API down) changes
+    nothing, and the next minute's tries again.
 - **Dead messages.** A dead message stays in the table, with its last
   error, for an operator: `superschematic stack queue dead|retry|drop
   <environment> <db>.<Queue>` (section 11.1) lists the dead messages,
@@ -4078,7 +4209,28 @@ container:
   `cloud.provider` and `cloud.region`; and `service.version`, the image,
   which the deploy pins to its digest as it pins the container's;
 - with `telemetry.sampleRatio`, `OTEL_TRACES_SAMPLER=parentbased_traceidratio`
-  and the ratio as its argument.
+  and the ratio as its argument;
+- with `telemetry.headersSecret`, `OTEL_EXPORTER_OTLP_HEADERS` from that
+  secret (#644).
+
+A collector that takes a credential, such as a vendor's API key, takes it
+in a header, and the header's value is a secret: `telemetry.headersSecret`
+names a stack secret, `<Type>.<FIELD>` as a `Secret<T>` field's identity
+is (section 4.2), whose value is the headers in
+`OTEL_EXPORTER_OTLP_HEADERS`' own form, `key=value` pairs joined with
+commas, each part percent-encoded. It needs an `endpoint`, since the
+headers are a collector's. The secret is one of the environment's like
+any other: a deployable that exports reads it, so `stack secrets set`
+asks for it, `stack plan` names it while it has no value, and the deploy
+needs its value before the rollout; a `Secret<T>` field of the same
+identity is that secret. On gcp the variable references the secret's
+latest version in Secret Manager, as a field's does, with an accessor
+grant for each account that exports; the Go, TypeScript and Rust runtimes
+read it as OpenTelemetry's own variable, so none changes. A headers
+secret that names an `authorization` header keeps a runtime from sending
+the account's token, as any headers variable does. No value reaches the
+graph, `environment.json`, the program or a log: a header without `=` is
+refused naming the variable alone.
 
 Cloud Trace's endpoint takes an OAuth access token, which expires within
 the hour, so no fixed `OTEL_EXPORTER_OTLP_HEADERS` carries it. Each
@@ -4097,12 +4249,22 @@ trace role, so code that calls Cloud Trace itself turns its deployable's
 Metrics and logs are not exported.
 
 On cloudflare an environment's `telemetry` value, `{ endpoint,
-sampleRatio? }`, turns export on for each server and job, to that
-collector, and a server's or a job's `telemetry` setting turns its own off
-or on; the target sets the same variables as `plain_text` bindings, with
-`cloud.provider=cloudflare`, `cloud.platform=cloudflare_workers`,
-`cloud.account.id` and the bundle's digest as `service.version`, and the
-runtime's `./workers-telemetry` reads them (section 18.5, D64, amended).
+sampleRatio?, headersSecret? }`, turns export on for each server and job,
+to that collector, and a server's or a job's `telemetry` setting turns its
+own off or on; the target sets the same variables as `plain_text`
+bindings, with `cloud.provider=cloudflare`,
+`cloud.platform=cloudflare_workers`, `cloud.account.id` and the bundle's
+digest as `service.version`, and the runtime's `./workers-telemetry` reads
+them (section 18.5, D64, amended). A headers secret is a
+`secrets_store_secret` binding, `OTEL_EXPORTER_OTLP_HEADERS`, naming the
+environment's secret in its Secrets Store as a `Secret<T>` field's binding
+does (section 18.4): `./workers-telemetry` awaits it at the first flush,
+once per isolate, since a Worker runs no I/O at module scope, and drops
+that flush's spans with a warning when the read fails or the value holds a
+member without `=`; a Cloudflare Container's proxy awaits it with the
+container's other variables, which now include the `OTEL_` bindings, for
+the Go or Rust process (#644). A collector the target runs is not built
+on either target.
 
 ### 8.12 Memory stores
 
@@ -4321,9 +4483,9 @@ and refuses every service credential.
 
 | Connector | Issuer | Keys | Audience | Caller |
 | --- | --- | --- | --- | --- |
-| local | the caller's deployable | the edge's key pair's `publicJwk` output | the callee's deployable | the caller's deployable in `sub`; a token lives at most 300 seconds |
+| local | the caller's deployable | the `publicJwk` outputs of the edge's two key slots' key pairs | the callee's deployable | the caller's deployable in `sub`; a token lives at most 300 seconds |
 | gcp | `https://accounts.google.com`, alias `accounts.google.com` | `https://www.googleapis.com/oauth2/v3/certs` | the callee's custom audience | the caller's service account, `<service>@<project>.iam.gserviceaccount.com`, in `email` |
-| generic (D63) | the caller's deployable | the edge's key node's `publicKeyPem` output, a SubjectPublicKeyInfo PEM (`pem`) | the callee's deployable | the caller's deployable in `sub`; a token lives at most 300 seconds |
+| generic (D63) | the caller's deployable | the `publicKeyPem` outputs of the edge's two key slots' key nodes, SubjectPublicKeyInfo PEMs (`pem`) | the callee's deployable | the caller's deployable in `sub`; a token lives at most 300 seconds |
 
 In environment variables the field follows section 3.4's encoding, with
 two rules it adds: a list of objects is a variable that holds the list's
@@ -4414,22 +4576,55 @@ the graph. Only an Ed25519 key's RFC 8410 encodings are read, one PEM
 block with nothing but whitespace around it; the `signing` section of the
 parity vectors (section 9.8) holds the three runtimes to one token.
 
-Each edge has two key slots. Each slot is replaced every 180 days, the two
-offset by 90 days, by a `Rotating` node of the `time` provider in the
-resource graph; the period is a connector setting. The callee accepts both
+Each edge has two key slots, a and b. Each slot is replaced every 180
+days, the two offset by 90 days, by a `Rotating` node of the `time`
+provider in the resource graph (`generic.KeySlots`); the period is the
+connector's constant, `generic.RotationDays`. The callee accepts both
 public keys and the caller signs with the younger private key. Callees
 deploy before callers (section 5.3), so a callee holds a new public key
 before any caller signs with it. A key pair is a credential the platform
 generates, not a secret a person enters (section 4.2): the private key goes
 into the caller's secret store, the public key into the callee's config.
-Rotation is not built: the generic connector and the local target give
-each edge one key slot today, and a key changes only when its node is
-replaced.
+
+- **The offset.** a's Rotating node rotates every 180 days from when it
+  is made. b's takes as its base timestamp a's rotation time and rotates
+  90 days after it, so its first key lasts until half a period after a's.
+  b's node ignores later changes of its base (`ir.Resource.IgnoreChanges`),
+  so a's rotation does not replace it; when its own time passes it is
+  made again from a's rotation time then, so from then on each slot
+  rotates every 180 days, 90 days after the other.
+- **The replacement.** A key node is replaced whenever its slot's
+  `rotationRfc3339` changes (`ir.Resource.ReplacedBy`, the Pulumi option
+  `replacementTrigger`). The `time` provider notices that a Rotating node's
+  time has passed only when it reads the node, so the pulumi provisioner
+  refreshes the rotation nodes of a step (`ir.Resource.Expires`) before
+  the step's `up`, which then makes an expired one again, and its key.
+- **The younger.** The caller's credential holds both private keys, each
+  with the time its slot next rotates (`ir.ServiceCredentialSlots`,
+  `<field>_CREDENTIAL_SLOTS_A_KEY`, `_SLOTS_A_ROTATES` and the same for
+  B). The HTTP runtimes' readers (Go `stackconfig.LoadService`, TypeScript
+  `loadService`, Rust `load_service`) sign with the key of the slot that
+  rotates later, a's on a tie: the key that is not the next to go. A time
+  is RFC 3339 in UTC and whole seconds, as the `time` provider writes it,
+  so the readers compare two as strings. A single `key` stays a credential
+  of its own, for a deployment outside a stack and the loopback key.
+- **A late deploy.** A stack that deploys less often than every 90 days
+  may find both slots expired in one deploy, which replaces both keys:
+  calls fail between the callee's rollout and the caller's, as the caller
+  still signs with a key the callee no longer holds.
+
+The local target rotates its key pairs itself: each slot's key pair is a
+`local:serviceauth/keyPair:KeyPair` with its `slot`, its `rotationDays`
+and, for b, `firstRotationDays` 90, and the provisioner keeps, beside each
+key's JWK in the state directory, the time it rotates. Applying the
+environment's infrastructure makes a missing key pair, and a key pair whose
+time has passed again, a period from then; the key pair's `rotates`
+output is that time.
 
 The `local` target uses the same tokens. `stack dev` generates a key pair
-per edge into the gitignored local file, and the callee's callers field
-references its public key, so a local stack runs the code path a deployed
-one does.
+per key slot of each edge into the gitignored state directory, and the
+callee's callers field references both public keys, so a local stack runs
+the code path a deployed one does.
 
 **A call within one server.** When an API's implementation calls another
 API the same server serves, the call goes through the callee's SDK client
@@ -4864,7 +5059,7 @@ The callers field has its own tests:
 - A credential the callee config cannot express, such as a service mesh's
   mTLS identity in `X-Forwarded-Client-Cert`. A deployment can pass its
   own service authenticator today; a platform kind of credential can come
-  with the first platform that needs it.
+  with the first platform that needs it (#635).
 - Workers service bindings, settled by D64: a service binding admits a
   caller, and Workers callers sign key-pair tokens like the generic
   connector's (section 18.10). No runtime reads `ctx.props`.
@@ -5102,7 +5297,8 @@ pull request's plan and the hazard gate review what it deploys.
 2. plans each database's migration from the model the manifest records
    (D27), with the readers of the schemas root as the readers after the
    rollout, refuses a hazard of a `--fail-on` class (every class by
-   default) that no `--allow` acknowledges, and with `--expect` refuses
+   default) that no `--allow` nor `--acknowledgments` file (section 8.4)
+   acknowledges, and with `--expect` refuses
    plans other than the ones `stack plan --out` wrote; when a migration
    phase is to run, the target's migration runner then readies what the
    phases need, on gcp the runner's image (section 8.4), or refuses the
@@ -5401,7 +5597,7 @@ request as the `deployer` of the preview's project. `plan` and `preview`
 jobs run in no GitHub environment. A pull request that edits the workflow
 to name a GitHub environment or another account still runs as a pull
 request, which only the planners and the deployer of a preview's project
-admit. The provider's name holds the project's number, `projectNumber`
+admit, and only from the stack's workflow (#646). The provider's name holds the project's number, `projectNumber`
 (section 7.1), which bootstrap records.
 An environment without it has no cloud jobs, and the workflow names the
 bootstrap to run. `google-github-actions/auth` signs in, and its
@@ -5649,7 +5845,9 @@ export abstract class Staging {}
   each server and job, to that OTLP/HTTP collector, with `sampleRatio`
   the share of traces sampled (section 18.5). The endpoint is an `https`
   URL with no userinfo, query or fragment, or `http` to loopback, since
-  the bindings are plain text.
+  the bindings are plain text. `headersSecret` names a stack secret,
+  `<Type>.<FIELD>`, whose value is the collector's headers, bound from
+  the Secrets Store (section 8.11, #644).
 - **`domain`** is optional. With a domain, `dns` must be `cloudflare`, the
   target's default DNS platform, and its zone must be in the same account.
 - **Secrets** come through `stack secrets set`.
@@ -5669,7 +5867,7 @@ account when no gcp one is added. Every line is built:
 declare module "@superschematic/stack" {
   interface Targets {
     cloudflare: {
-      values: { accountId: string; workersSubdomain?: string; secretsStoreId?: string; telemetry?: { endpoint: string; sampleRatio?: number }; drainerTick?: string };
+      values: { accountId: string; workersSubdomain?: string; secretsStoreId?: string; telemetry?: { endpoint: string; sampleRatio?: number; headersSecret?: string }; drainerTick?: string };
       server: { logs?: boolean; compatibilityDate?: string; cpuMs?: number; placement?: "smart"; telemetry?: boolean };
       database: { locationHint?: "wnam" | "enam" | "weur" | "eeur" | "apac" | "oc"; jurisdiction?: "eu" | "fedramp" | "us" } | { hyperdrive?: string; caching?: boolean };
       job: { cpuMs?: number; logs?: boolean; telemetry?: boolean };
@@ -5697,14 +5895,14 @@ app runs (`TargetSpec.Unplaced`, section 18.15, D78).
 | sql edge | `cloudflare.workers-d1` derives `d1: { binding: "<FIELD>", database: <uuid output> }`, the uuid an output of the database's node. The platform writes `{type: "d1", name: <binding>, id: <database>}` beside the field's two `plain_text` variables, and the binding is the grant: D1 has no roles, so a Worker bound to a database reads and writes all of it, and the edge has no node. To a database on Hyperdrive, `cloudflare.workers-hyperdrive`, `cloudflare.cron-hyperdrive` and `cloudflare.drainer-hyperdrive` derive `hyperdrive: { binding: "<FIELD>", config: <the settings' id> }`, and the Worker connects as the config's user. |
 | migration | The runner on the deploying machine, against `d1://<accountId>/<uuid>`, each uuid read from the applied graph's outputs, with the run's token and no privileges (section 18.6). A database on Hyperdrive is migrated on its origin, the connection string in the shell's `HYPERDRIVE_ORIGIN_<DB>`, once the runner has read the config and found it names that database (D92). |
 | queue operation | `stack queue` on a database on Hyperdrive: the runner on the deploying machine, `superschematic-migrate queue`, on its origin, with the connection string and the check a migration has (section 18.6, D96); on a D1 database, the runner there too, at its `d1://` URL, the uuid the deploy's outputs hold, with the shell's token (D68). |
-| http edge | A service binding `{type: "service", name: <binding>, service: <callee's Worker>}`, and D37's signed token with the edge's key, the generic connector's `tls:index/privateKey:PrivateKey` node `<caller>.calls.<callee>.key` (D63), in infrastructure. The value is `{url: "https://<callee's Worker>", binding: {name, worker}, credential: {source: signed-token, issuer, audience, key}}`: the binding's name is the derived field's, its worker the output `name` of the callee's `worker` node, the issuer the caller's deployable, the audience the callee's, and the key the node's `privateKeyPemPkcs8`, a secret member. The callee's callers field gets the edge's issuer: the caller, the node's `publicKeyPem`, EdDSA, at most 300 seconds. A call between two APIs one server serves derives the server's own address alone (section 18.10). |
+| http edge | A service binding `{type: "service", name: <binding>, service: <callee's Worker>}`, and D37's signed token with the younger of the edge's two rotating key slots, the generic connector's (section 9.2): per slot a `tls:index/privateKey:PrivateKey` node `<caller>.calls.<callee>.key.<slot>` (D63) and the `time:index/rotating:Rotating` node that replaces it, in infrastructure. The value is `{url: "https://<callee's Worker>", binding: {name, worker}, credential: {source: signed-token, issuer, audience, slots: {a, b}}}`: the binding's name is the derived field's, its worker the output `name` of the callee's `worker` node, the issuer the caller's deployable, the audience the callee's, and each slot's key its node's `privateKeyPemPkcs8`, a secret member, beside the time it rotates. The callee's callers field gets the edge's issuer: the caller, both nodes' `publicKeyPem`, EdDSA, at most 300 seconds. A call between two APIs one server serves derives the server's own address alone (section 18.10). |
 | internal server | No workers.dev, no custom domain and no route: only a service binding reaches it. |
 | bucket | An `r2Bucket` (`<bucket>.bucket`, in infrastructure), `<stack>-<env>-<bucket>`, with a suffix under a parameter, its `location` the settings' `locationHint`, its `storageClass` theirs, and its `jurisdiction`, `eu` or `fedramp`, theirs, which a location hint beside it is refused with. `deleteAfterDays` becomes an `r2BucketLifecycle` (`<bucket>.lifecycle`) whose one rule deletes each object that many days after it was written, and `cors` an `r2BucketCors` (`<bucket>.cors`) with a rule per element, `cors-1`, `cors-2` (D148). Its address is the node's output `name`. A name R2 refuses, outside 3 to 63 lowercase letters, digits and hyphens, and the name of either bucket bootstrap makes, are refused as unrealizable. |
 | bucket edge | An `r2_bucket` binding named after the field, and an `accountToken` (`<caller>.r2.<bucket>.token`, in infrastructure), `<stack>-<env>-<caller>-<bucket>` with a suffix under a parameter, whose one policy allows Workers R2 Storage Bucket Item Write on `com.cloudflare.edge.r2.bucket.<account>_<jurisdiction>_<bucket>`, `default` for a bucket in no jurisdiction: the bucket's objects alone. The value is `{name, binding, r2: {account, jurisdiction?, accessKeyId: <token id>, token: <token value, secret>}}`. |
 | site | A Worker of `cloudflare.sites` per site, named as a server's is, workers.dev on without a domain, whose version holds the site's files as `assets.directory` `artifacts/<site>/{site-digest}` with `htmlHandling` and `notFoundHandling` `none` and `runWorkerFirst: ["/__superschematic/*"]`; the script the extension embeds, `site.js`, as its one module, inline (`contentBase64`); an `assets` binding, `ASSETS`; `SITE_CONFIG`, a `plain_text` binding composed from the site's bindings; and `SITE_FALLBACK` when it has one (section 18.8). Its address and public address are both `https://<label>.<domain>`, the label the site's name, or `https://<name>.<workersSubdomain>.workers.dev`, the name its Worker's. |
 | site edge | `cloudflare.site-workers` derives the server's public address, which goes in the site's config, and the core puts the site's origin in the server's CORS field (section 8.10). |
 | job | A Worker of `cloudflare.cron` per job, named as a server's is, workers.dev off, whose version runs the job's bundle, built from `scheduled.ts`, with `limits.cpuMs` from `cpuMs`, under a `workersCronTrigger` (`<job>.schedule`) on the job's schedule in UTC once the deployment is there, and a `workflow` (`<job>.workflow`) named as the Worker, of the class `JobRun` its bundle exports, through which the job runner runs it once; the version binds `SUPERSCHEMATIC_BUNDLE` to its bundle's digest. A job with no schedule has a Worker, its Workflow and no trigger. Its edges are its API's, through `cloudflare.cron-workers`, `cloudflare.cron-r2` and `cloudflare.cron-d1`, whose values are the server's connectors': a job calls even an API it serves through a service binding, and its Worker depends on each Worker it binds. TypeScript only; a schedule in another time zone, and a timeout times tries over 15 minutes, are refused as unrealizable (section 18.9). |
-| worker | A Worker of `cloudflare.drainer` per worker, named as a server's is, workers.dev off, whose version runs the worker's bundle, built from `drain.ts`, with `WORKER_CONCURRENCY` and `WORKER_DRAIN_SECONDS` as `plain_text` bindings, under a `workersCronTrigger` (`<worker>.schedule`) firing every minute by default or on the cron of the worker's `tick` / environment's `cloudflare.drainerTick` (up to `1h`); when `tick > 1m`, the version also binds `WORKER_TICK_SECONDS`, `WORKER_SELF_WAKE`, and a service binding to its own wake relay so quiet Cron firings exit immediately on empty queues and backlogs or upcoming retries/deadlines self-wake before the next cron. Each firing claims the worker's queue on Postgres through Hyperdrive (or on D1) for the window. Its edges are its API's, through `cloudflare.drainer-workers`, `cloudflare.drainer-r2`, `cloudflare.drainer-hyperdrive` and `cloudflare.drainer-d1`. TypeScript only; more than one instance, `maxInstances`, and a window and grace over the firing's CPU time are refused as unrealizable (section 18.9, D92). |
+| worker | A Worker of `cloudflare.drainer` per worker, named as a server's is, workers.dev off, whose version runs the worker's bundle, built from `drain.ts`, with `WORKER_CONCURRENCY` and `WORKER_DRAIN_SECONDS` as `plain_text` bindings, under a `workersCronTrigger` (`<worker>.schedule`) firing every minute by default or on the cron of the worker's `tick` / environment's `cloudflare.drainerTick` (up to `1h`); when `tick > 1m`, the version also binds `WORKER_TICK_SECONDS`, `WORKER_SELF_WAKE`, and a service binding to its own wake relay so quiet Cron firings exit immediately on empty queues and backlogs or upcoming retries/deadlines self-wake before the next cron. On more than one instance (#670), the version binds `WORKER_INSTANCES`, `WORKER_SELF_WAKE` and the service binding to its own wake relay, and each firing starts a run of the worker's Workflow per instance past its own. Each firing claims the worker's queue on Postgres through Hyperdrive (or on D1) for the window. Its edges are its API's, through `cloudflare.drainer-workers`, `cloudflare.drainer-r2`, `cloudflare.drainer-hyperdrive` and `cloudflare.drainer-d1`. TypeScript only; more than 25 instances (`MaxDrainerInstances`), `maxInstances` over `instances`, and a window and grace over the firing's CPU time are refused as unrealizable (section 18.9, D92). |
 | secret | A Secrets Store secret `<Stack>-<Environment>-<Type>-<FIELD>`, written by `stack secrets set`. A member of a parameterized environment reads its environment's. |
 | exposure | A `workersCustomDomain` (`<deployable>.domain`) for `<label>.<domain>`, the label the deployable's name with a suffix under a parameter, in the exposure step; Cloudflare writes its DNS record and certificate. Without a domain, the public address is `https://<name>.<workersSubdomain>.workers.dev`, the Worker's name, and an environment that exposes a server without a domain and records no `workersSubdomain` is refused, saying to run bootstrap. |
 | parameter | Names are suffixed with the parameter's value. Each member gets its own D1 database and R2 bucket, and the target's `DestroyPreparer` (`TargetSpec.PreDestroy`) empties the bucket before the member's destroy. Secrets are the environment's. |
@@ -6128,8 +6326,13 @@ sets (section 18.1); off, every hook only calls through. On:
 
 The bindings follow OpenTelemetry's variables as on Bun, with the same
 refusals, and a member of `OTEL_RESOURCE_ATTRIBUTES` or of a headers
-variable without `=` is refused too. A collector that needs a header from
-a secret is not built, as on gcp.
+variable without `=` is refused too, naming the variable but not a
+headers variable's member. A headers variable may be a Secrets Store
+secret binding, as the environment's `telemetry.headersSecret` binds
+`OTEL_EXPORTER_OTLP_HEADERS` (section 8.11, #644): it is read at the
+first flush, once per isolate and again after a read that failed, and a
+read that fails, or a value with a member without `=`, drops that flush's
+spans with a warning.
 There is no drain: Cloudflare finishes requests in flight on a new
 deployment.
 
@@ -6598,8 +6801,23 @@ deadline due before the next cron schedules a one-shot continuation run
 through its self-wake relay. The queue is its database table,
 so the outbox, keys, serialization, backoff, retention and dead messages
 are D53's, D68's and D80's. `WORKER_CONCURRENCY` is how many messages a
-firing handles at a time. The platform refuses more than one instance, an
-instance range, and a window and grace over the firing's CPU time;
+firing handles at a time. A worker on more than one instance (#670) runs
+that many claim loops at each firing: the version binds `WORKER_INSTANCES`
+and, as a lengthened tick's does, `WORKER_SELF_WAKE` and a service binding
+to its own wake relay, and the `scheduled` handler first creates a run of
+the worker's Workflow per instance past its own (the runtime's
+`fanOutFiring`), each due at the firing's scheduled time and named
+`firing-<second>-<n>`, so a firing Cloudflare retries starts none twice.
+Each run is a drain as a wake's is: an invocation of its own, with its own
+CPU time and its own connections, that stops once the queue held and found
+nothing for a while, so a quiet queue keeps one claim loop for the window,
+not each. Claims that overlap are what a wake's run and a firing already
+make, and a claim takes a message once. The platform refuses more than 25
+instances (`MaxDrainerInstances`: each holds up to four connections through
+Hyperdrive), an instance range (`maxInstances` over `instances`: its
+claim loops already exit on an empty queue, so `instances` is the most it
+runs, and only gcp's worker pools scale with a queue's depth, #688), and a
+window and grace over the firing's CPU time;
 `instances: 0` leaves the Worker with no trigger. A Go or Rust worker is
 refused.
 
@@ -6617,12 +6835,13 @@ program. This settles section 9.9's Workers question: callers sign
 key-pair tokens, and no runtime reads `ctx.props`.
 
 The connector is `cloudflare.workers-workers`, between two Workers. The
-core registers the key node's type with the generic connector, so the
-extension pins no `tls` type, and a distribution pins the provider for
-the provisioner as it does for the generic connector
-(`stack.GenericKeyProviderVersion`). Each edge has its own key, which two
-edges from one caller to two APIs of one callee share, as the generic
-connector's do. `fetch.ts` builds each client over the binding its
+core registers the key and rotation nodes' types with the generic
+connector, so the extension pins no `tls` or `time` type, and a
+distribution pins the providers for the provisioner as it does for the
+generic connector (`stack.GenericKeyProviderVersion`,
+`stack.GenericRotationProviderVersion`). Each edge has its own two
+rotating key slots (section 9.2), which two edges from one caller to two
+APIs of one callee share, as the generic connector's do. `fetch.ts` builds each client over the binding its
 endpoint names (`serviceFetch`) with the credential's token source
 (`serviceCredentialFor`). A call to an API the server serves itself has
 no binding to name: its endpoint is the server's own address with no

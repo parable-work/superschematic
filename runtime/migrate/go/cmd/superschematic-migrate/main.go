@@ -7,6 +7,7 @@
 //	superschematic-migrate adopt --model model.json [--database-url URL]
 //	superschematic-migrate job --job job.json|gs://bucket/job.json
 //	superschematic-migrate queue --queue queue.json|gs://bucket/queue.json [--database-url URL | --cloud-sql INSTANCE --cloud-sql-user USER --database NAME] [--result gs://bucket/result.json|result.json]
+//	superschematic-migrate scale --worker-pool projects/P/locations/R/workerPools/NAME
 //	superschematic-migrate describe --statements statements.json [--database-url URL]
 //	superschematic-migrate inspect [--database-url URL]
 //	superschematic-migrate record [--model] [--database-url URL]
@@ -17,7 +18,8 @@
 // connect their privileges, on Cloud SQL through the Cloud SQL Go
 // connector. A queue document lists, retries or drops a queue's dead
 // messages on Postgres, at a URL or on Cloud SQL, and its result goes to
-// stdout or, with --result, to an object no log reads.
+// stdout or, with --result, to an object no log reads. scale moves a Cloud
+// Run worker pool's instance count with its queues' depth.
 // Exit codes: 0 done, 1 refused or failed, 2 usage.
 package main
 
@@ -55,6 +57,7 @@ const usage = `usage:
   superschematic-migrate job --job job.json|gs://bucket/job.json
   superschematic-migrate queue --queue queue.json [--database-url URL | --cloud-sql INSTANCE
       --cloud-sql-user USER --database NAME] [--result result.json|gs://bucket/result.json]
+  superschematic-migrate scale --worker-pool projects/P/locations/R/workerPools/NAME
   superschematic-migrate describe --statements statements.json [--database-url URL]
   superschematic-migrate inspect [--database-url URL]
   superschematic-migrate record [--model] [--database-url URL]
@@ -90,6 +93,17 @@ database is one on a Cloud SQL instance, reached as a job's are. With
 --result it writes what it did to that object or file, which must not
 exist yet, in place of stdout, and prints only where it went: a listing
 holds the messages' bodies, which stay out of logs.
+
+scale runs one decision of the worker scaler for a Cloud Run worker pool
+whose worker has a range of instances: it reads the scale document the
+deploy wrote in the pool's superschematic.dev/scale annotation, counts the
+ready and due and the claimed messages of the worker's queues on the
+Cloud SQL database the document names, as the document's IAM database
+user, and sets the pool's instance count to ceil(depth / concurrency)
+within the range: up at once, down one instance at a time once the queues
+have needed fewer for five minutes. It keeps each pool's last decision in
+the database's superschematic_scaler table, which it creates. A Cloud
+Scheduler job runs it every minute as an execution of the migration job.
 
 describe runs a describe document, which superschematic queries verify
 writes: it creates a database of its own on the Postgres the URL names,
@@ -137,6 +151,10 @@ type options struct {
 	// results writes a queue operation's result where --result names it;
 	// nil is storageWriter. Tests fake it.
 	results resultWriter
+	// run is the Cloud Run Admin API scale reads and sets a worker pool
+	// through, and now its clock; nil is the real one. Tests fake them.
+	run *runAPI
+	now func() time.Time
 }
 
 func runWith(ctx context.Context, args []string, o options) int {
@@ -156,6 +174,8 @@ func runWith(ctx context.Context, args []string, o options) int {
 		err = job(ctx, args[1:], o)
 	case "queue":
 		err = queue(ctx, args[1:], o)
+	case "scale":
+		err = scale(ctx, args[1:], o)
 	case "describe":
 		err = describe(ctx, args[1:], o)
 	case "inspect":

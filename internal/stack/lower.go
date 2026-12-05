@@ -61,6 +61,7 @@ func (r *resolver) lower(out *ir.ResolvedEnvironment) {
 			phase = ir.PhaseRollout
 		}
 		r.produce(name, phase, lowered.Resources)
+		r.readSecrets(out, name, d.platform.Name, lowered.Secrets)
 		if lowered.Host != nil {
 			h := *lowered.Host
 			d.res.Host = &h
@@ -193,10 +194,18 @@ func (r *resolver) mergeResources(out *ir.ResolvedEnvironment) {
 			Inherited:     src.Inherited,
 			Provider:      src.Provider,
 			SecretOutputs: slices.Clone(src.SecretOutputs),
+			IgnoreChanges: slices.Clone(src.IgnoreChanges),
+			Expires:       src.Expires,
 			Owners:        []string{p.owner},
 		}
 		slices.Sort(res.SecretOutputs)
 		res.SecretOutputs = slices.Compact(res.SecretOutputs)
+		slices.Sort(res.IgnoreChanges)
+		res.IgnoreChanges = slices.Compact(res.IgnoreChanges)
+		if src.ReplacedBy != nil {
+			replacedBy := *src.ReplacedBy
+			res.ReplacedBy = &replacedBy
+		}
 		if res.Phase == "" {
 			res.Phase = p.phase
 		}
@@ -216,6 +225,9 @@ func (r *resolver) mergeResources(out *ir.ResolvedEnvironment) {
 		outputs, _ := ir.ValueRefs(res.Properties)
 		for _, o := range outputs {
 			deps = append(deps, o.Resource)
+		}
+		if res.ReplacedBy != nil {
+			deps = append(deps, res.ReplacedBy.Resource)
 		}
 		slices.Sort(deps)
 		res.DependsOn = slices.Compact(deps)
@@ -240,6 +252,9 @@ func (r *resolver) mergeResources(out *ir.ResolvedEnvironment) {
 
 func sameResource(a, b *ir.Resource) bool {
 	if a.Type != b.Type || a.Phase != b.Phase || a.Inherited != b.Inherited || a.Provider != b.Provider || !slices.Equal(a.SecretOutputs, b.SecretOutputs) || !slices.Equal(a.DependsOn, b.DependsOn) {
+		return false
+	}
+	if a.Expires != b.Expires || !slices.Equal(a.IgnoreChanges, b.IgnoreChanges) || (a.ReplacedBy == nil) != (b.ReplacedBy == nil) || (a.ReplacedBy != nil && *a.ReplacedBy != *b.ReplacedBy) {
 		return false
 	}
 	pa, errA := json.Marshal(a.Properties)

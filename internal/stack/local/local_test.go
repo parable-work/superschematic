@@ -425,11 +425,20 @@ func TestWiring(t *testing.T) {
 	if got := values["SHOP_DB_DATABASE"]; !equalJSON(t, got, wantDB) {
 		t.Errorf("Orders SHOP_DB_DATABASE = %v, want %v", got, wantDB)
 	}
+	// Two rotating key slots (section 9.2): each slot's private key, and
+	// the time the slot rotates, both outputs of its key pair node.
+	slots := func(caller string) map[string]any {
+		slot := func(name string) map[string]any {
+			id := caller + ".calls.shop-api.key." + name
+			return map[string]any{"key": ir.Output{Resource: id, Name: "privateJwk"}, "rotates": ir.Output{Resource: id, Name: "rotates"}}
+		}
+		return map[string]any{"a": slot("a"), "b": slot("b")}
+	}
 	wantAPI := map[string]any{"url": local.ServerURL(apiPort), "credential": map[string]any{
 		"source":   "signed-token",
 		"audience": "shop-api",
 		"issuer":   "Orders",
-		"key":      ir.Output{Resource: "Orders.calls.shop-api.key", Name: "privateJwk"},
+		"slots":    slots("Orders"),
 	}}
 	if got := values["SHOP_API_SERVICE"]; !equalJSON(t, got, wantAPI) {
 		t.Errorf("Orders SHOP_API_SERVICE = %v, want %v", got, wantAPI)
@@ -441,7 +450,7 @@ func TestWiring(t *testing.T) {
 		values[b.Field] = b.Value
 	}
 	wantAPI["credential"].(map[string]any)["issuer"] = stacktest.ShipOrdersJob
-	wantAPI["credential"].(map[string]any)["key"] = ir.Output{Resource: stacktest.ShipOrdersJob + ".calls.shop-api.key", Name: "privateJwk"}
+	wantAPI["credential"].(map[string]any)["slots"] = slots(stacktest.ShipOrdersJob)
 	if got := values["SHOP_API_SERVICE"]; !equalJSON(t, got, wantAPI) {
 		t.Errorf("the job's SHOP_API_SERVICE = %v, want %v", got, wantAPI)
 	}
@@ -454,15 +463,18 @@ func TestWiring(t *testing.T) {
 		}
 	}
 	wantCallers := map[string]any{"issuers": []any{map[string]any{
-		"issuer":             "Orders",
-		"audience":           "shop-api",
-		"algorithms":         []any{"EdDSA"},
-		"keys":               []any{map[string]any{"jwk": ir.Output{Resource: "Orders.calls.shop-api.key", Name: "publicJwk"}}},
+		"issuer":     "Orders",
+		"audience":   "shop-api",
+		"algorithms": []any{"EdDSA"},
+		"keys": []any{
+			map[string]any{"jwk": ir.Output{Resource: "Orders.calls.shop-api.key.a", Name: "publicJwk"}},
+			map[string]any{"jwk": ir.Output{Resource: "Orders.calls.shop-api.key.b", Name: "publicJwk"}},
+		},
 		"maxLifetimeSeconds": float64(300),
 		"callers":            []any{map[string]any{"subject": "Orders", "deployable": "Orders", "serves": []any{"shop-orders"}}},
 	}}}
 	if callers == nil || callers.CallersOf != "shop-api" || !equalJSON(t, callers.Value, wantCallers) {
-		t.Errorf("shop-api SHOP_API_CALLERS = %+v, want Orders, verified with its edge's public key", callers)
+		t.Errorf("shop-api SHOP_API_CALLERS = %+v, want Orders, verified with its edge's two public keys", callers)
 	}
 
 	container := dev.Resources.Resource(local.PostgresContainer)
@@ -761,6 +773,26 @@ func TestADrainWorkerRunsAsAnyWorker(t *testing.T) {
 	}
 }
 
+// TestAScaledWorkerRunsOneProcess (D53, amended): `stack dev` runs one
+// process for a worker whose settings give it a range, one from zero
+// among them, as it runs any worker, and none for zero instances alone.
+func TestAScaledWorkerRunsOneProcess(t *testing.T) {
+	reg := assemble(t)
+	zero, three := 0, 3
+	s := shop()
+	set := &ir.DeployableSettings{Of: stacktest.WorkerOf(stacktest.ShopOrders, "FulfilOrders"), Instances: &zero, MaxInstances: &three}
+	s.Environments[0].Settings = append(s.Environments[0].Settings, set)
+	env := resolve(t, reg, s, stacktest.AcmeShop(), "Dev")
+	if !env.Deployable(stacktest.FulfilOrdersWorker).Worker.Scales() || env.Resources.Resource(stacktest.FulfilOrdersWorker+".process") == nil {
+		t.Errorf("a worker from zero to three instances runs no process")
+	}
+	set.MaxInstances = nil
+	env = resolve(t, reg, s, stacktest.AcmeShop(), "Dev")
+	if env.Resources.Resource(stacktest.FulfilOrdersWorker+".process") != nil {
+		t.Errorf("a worker at zero instances runs a process")
+	}
+}
+
 // TestDeriverProcess: a deriver (D74) is a process of its own, as a worker
 // is: the entrypoint module the build writes at server/<stack>/<deriver>,
 // in its API's TypeScript, no port, ready once it starts, its API's
@@ -814,6 +846,30 @@ func TestDeriverProcess(t *testing.T) {
 	}
 	if !found {
 		t.Errorf("the program runs no %s: %+v", deriver, prog.Servers)
+	}
+
+	for _, v := range process.Properties["env"].([]any) {
+		if name := v.(map[string]any)["name"]; name == ir.DeriverModelsVariable || name == ir.DeriverDailyCostCapVariable {
+			t.Errorf("the deriver's env sets %s with no models and no cap", name)
+		}
+	}
+
+	// Its models and its cost cap (#651) reach the process as the variables
+	// the deriver loop reads.
+	mapped := shop()
+	capMicros := int64(5_000_000)
+	for i := range services {
+		if services[i].Name == "shop-db" {
+			services[i].DerivedModels = map[string][]string{"Ticket": {"standard"}}
+		}
+	}
+	mapped.Environments[0].Settings = append(mapped.Environments[0].Settings, &ir.DeployableSettings{Of: stacktest.DeriverOf(stacktest.ShopOrders, "TriageTickets"), Models: map[string]string{"standard": "claude-haiku-4-5"}, DailyCostCapMicros: &capMicros})
+	env = resolve(t, assemble(t), mapped, services, "Dev")
+	if got := serverVariable(t, env, deriver, ir.DeriverModelsVariable); got != `{"standard":"claude-haiku-4-5"}` {
+		t.Errorf("%s = %v", ir.DeriverModelsVariable, got)
+	}
+	if got := serverVariable(t, env, deriver, ir.DeriverDailyCostCapVariable); got != "5000000" {
+		t.Errorf("%s = %v", ir.DeriverDailyCostCapVariable, got)
 	}
 
 	off := false

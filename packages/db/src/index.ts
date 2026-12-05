@@ -1,4 +1,5 @@
 export {
+  blindIndex,
   column,
   conflictUnit,
   enqueueOnChange,
@@ -97,6 +98,8 @@ export type {
   Lease,
   LeaseOn,
   ManyToMany,
+  Moderation,
+  ModerationOn,
   Numbering,
   NumberingConfig,
   Aliased,
@@ -165,7 +168,7 @@ export type {
   Reservation,
   ReservationSettings,
 } from "./bundles";
-export type { IdempotencyKeys, RoleSeed, User, UserConfig, UserRole, UserRoleConfig, UserRoleReviewConfig } from "./user";
+export type { IdempotencyKeys, IdentityTableNaming, RoleSeed, User, UserConfig, UserRole, UserRoleConfig, UserRoleReviewConfig } from "./user";
 export type { Mergeable } from "./mergeable";
 export { seedRoles } from "./user";
 export { seedRows } from "./seed";
@@ -179,6 +182,8 @@ export type { ErasureApproval, ErasurePart, ErasureRetentionEntry, ErasureRootOp
 export { attachments, references } from "./rowrefs";
 export { channelIdentities, event, notifier } from "./notifications";
 export type { EventOptions, EventRaise, NotifierPart, Urgency } from "./notifications";
+export { moderation } from "./moderation";
+export type { ModerationPart } from "./moderation";
 export { AGENT_EXECUTION_MODES, agents } from "./agents";
 export type { AgentExecutionMode, AgentsPart, RemoteBodyAgentConfig } from "./agents";
 export { conversations, party, runRequests } from "./parties";

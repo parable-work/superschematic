@@ -4,6 +4,7 @@ import (
 	"slices"
 	"sort"
 
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/goutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -51,6 +52,12 @@ type DepsWiring struct {
 	// database that hosts no notifier.
 	Notifier string
 
+	// PushDevices reports whether the database declares @notifier("pushDevices")
+	// alongside the notifier (#932): Routes mounts the push device registration
+	// and wake-pull endpoints, and SDKs emit registerPushDevice, revokePushDevice,
+	// and pullInboxSince.
+	PushDevices bool
+
 	// Agents is the database's @agents("requests") queue, which Deps holds
 	// the dispatcher of (Database.Orchestration()); empty for none.
 	Agents string
@@ -91,6 +98,11 @@ type DepsWiring struct {
 	// on Postgres or on SQLite.
 	Teams bool
 
+	// ModerationRestrictionsTable is the SQL table name of the database's
+	// @moderation("restrictions") table (#931), which Authenticator wraps
+	// with moderation.Authenticator when non-empty.
+	ModerationRestrictionsTable string
+
 	// Files reports whether wiring.go holds ProcessPendingFiles, the file
 	// processor's pass (#603): the database declares @attachments and the
 	// API fills a files slot (WithFiles).
@@ -114,6 +126,7 @@ func WiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 	if db.UsesNotifications() {
 		if dispatch := db.NotifierTable(ir.NotifierDispatch); dispatch != nil {
 			w.Notifier = dispatch.Name
+			w.PushDevices = db.NotifierTable(ir.NotifierPushDevices) != nil
 		}
 	}
 	if w.Notifier != "" {
@@ -149,7 +162,14 @@ func WiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 	sort.Strings(w.AudienceQueues)
 	w.Grants = db.AccessGrantsTable() != nil
 	w.Teams = db.TeamMembersTable() != nil
-	if !w.Builds() && !w.Calendar && !w.Search && !w.Grants && !w.Teams && len(w.AudienceQueues) == 0 {
+	if restr := db.ModerationTable(ir.ModerationRestrictions); restr != nil {
+		if restr.SQLName != "" {
+			w.ModerationRestrictionsTable = restr.SQLName
+		} else {
+			w.ModerationRestrictionsTable = codegen.ToSnakeCase(restr.Name)
+		}
+	}
+	if !w.Builds() && !w.Calendar && !w.Search && !w.Grants && !w.Teams && w.ModerationRestrictionsTable == "" && len(w.AudienceQueues) == 0 {
 		return nil
 	}
 	return w
@@ -169,7 +189,7 @@ func (w *DepsWiring) Constructs() bool {
 // Authenticates reports whether Authenticator adds a step to the API's
 // own: a grant's token, a run's, or the caller's teams.
 func (w *DepsWiring) Authenticates() bool {
-	return w != nil && (w.Grants || w.Teams || w.Agents != "")
+	return w != nil && (w.Grants || w.Teams || w.ModerationRestrictionsTable != "" || w.Agents != "")
 }
 
 // Serves reports whether Routes serves a route: the inbox and the relays'

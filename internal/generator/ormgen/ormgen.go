@@ -107,13 +107,20 @@ type ORMOutput struct {
 	// NUMERIC column, whose filter is a DecimalFilter. NearestMetrics are the
 	// metrics Nearest orders by, sqlutil's, and DefaultNearestK the rows it
 	// reads unless told.
-	HasVectors         bool
-	HasNearest         bool
-	HasVectorLists     bool
-	HasVectorHistory   bool
-	HasDecimalHistory  bool
-	HasDecimalFilters  bool
+	HasVectors        bool
+	HasNearest        bool
+	HasVectorLists    bool
+	HasVectorHistory  bool
+	HasDecimalHistory bool
+	HasDecimalFilters bool
+	// OmitFindPage is go.orm_find_page = "off": no repository or projection
+	// has FindPage (Repository.OmitFindPage).
+	OmitFindPage       bool
 	HasUUIDListFilters bool
+	// HasUUIDArrayIn is true when a UUID filter's In and NotIn bind one
+	// uuid[] parameter (go.orm_uuid_in = "array"): query.go then declares
+	// uuidArrayText.
+	HasUUIDArrayIn bool
 	// HasSeats is true when a repository's table implements Seats (D104,
 	// D108): query.go then emits the internal seatOccupantFilter and
 	// seatCanonicalSubject helpers used by <Type>SeatedIn.
@@ -195,7 +202,9 @@ type ORMOutput struct {
 	// go.mod requires the schema runtime, whose fieldcrypt package seals
 	// and opens the envelopes. SchemaRuntimeReplacePath is that module's
 	// replace target, relative to the output directory; empty omits it.
-	HasEncryptedFields bool
+	HasEncryptedFields      bool
+	HasTypedEncryptedFields bool
+	HasBlindIndexFields     bool
 
 	// HasMergeable is true when a table implements Mergeable (D147):
 	// merge.go then holds each one's MergeInto.
@@ -531,9 +540,11 @@ type Repository struct {
 	// generates a UUID key the input leaves unset, since each envelope is
 	// bound to its row's key (sqlutil.TableModel.GeneratesKey); and
 	// PrimaryKeyIsPointer a key the Go type holds as a pointer.
-	EncryptedFields     []Field
-	GeneratesKey        bool
-	PrimaryKeyIsPointer bool
+	EncryptedFields         []Field
+	HasTypedEncryptedFields bool
+	HasBlindIndexFields     bool
+	GeneratesKey            bool
+	PrimaryKeyIsPointer     bool
 
 	// VectorFields are the table's vector(n) fields (D84), which Nearest
 	// orders its rows by; a table with one gets Nearest, and findRows
@@ -578,6 +589,17 @@ type Repository struct {
 	// arms a deadline (D103, Left for later).
 	DeadlineQueue string
 	NoUpsert      bool
+
+	// OmitUpserts leaves the table's upserts out under go.orm_upserts =
+	// "off": UpsertOne, UpsertOneResult and UpsertMany and the code only
+	// they run. It sets NoUpsert too, which leaves them out of the
+	// interface and the no-op repository.
+	OmitUpserts bool
+
+	// OmitFindPage leaves FindPage out under go.orm_find_page = "off": the
+	// method, its interface's and its no-op repository's, and the code only
+	// it runs, the sort parser and the page key's argument among them.
+	OmitFindPage bool
 
 	// Deadline is how RunDeadline reads a message of DeadlineQueue; nil
 	// for a table without one.
@@ -634,7 +656,8 @@ type Repository struct {
 // in PascalCase, then go.orm_relation_filter_suffix (D163).
 type PathRelation struct {
 	sqlutil.ToOne
-	GoField string
+	GoField      string
+	OrderGoField string
 }
 
 // ManyRelation is a one-to-many relation a filter reaches through (D108,
@@ -763,6 +786,40 @@ func (r Repository) HasExpressionKeys() bool {
 	return false
 }
 
+// UseSealedValues reports whether the repository carries sealed encrypted
+// ciphertexts and/or blind-index tokens outside types.<Type> (typed v2
+// envelopes or @blindIndex columns, #661).
+func (r Repository) UseSealedValues() bool {
+	return r.HasTypedEncryptedFields || r.HasBlindIndexFields
+}
+
+// BlindIndexFields returns the repository's @blindIndex Encrypted<T> fields.
+func (r Repository) BlindIndexFields() []Field {
+	var out []Field
+	for _, f := range r.EncryptedFields {
+		if f.HasBlindIndex {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// NeedsEncryptedReflect reports whether encrypted.go uses reflect.ValueOf for
+// any optional non-pointer typed Encrypted<T> field (#661).
+func (o *ORMOutput) NeedsEncryptedReflect() bool {
+	for _, repo := range o.Repositories {
+		if repo.Released || !repo.UseSealedValues() {
+			continue
+		}
+		for _, f := range repo.EncryptedFields {
+			if f.IsTypedEncrypted && !f.DerefValue && !f.IsRequired && !f.OptionalNilCheck {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Field represents a database column backed by a schema field.
 type Field struct {
 	Name               string // schema field name (e.g. "displayName")
@@ -794,6 +851,7 @@ type Field struct {
 	// entity. Empty for every other field.
 	VariantByFunc    string
 	VariantByBody    string
+	VariantByDBName  string
 	IsNullableEnum   bool // optional enum: typegen emits *Enum
 	IsNullableScalar bool // optional scalar typegen emits as *Scalar (an integer-like one only without a default, or DistinctNull)
 	IsNullableBool   bool // optional boolean, number or string typegen emits as a pointer (codegen.GoOptionalShapes): *bool for a boolean without a default
@@ -826,7 +884,16 @@ type Field struct {
 	IsSecret            bool // @secret: never sent to a client
 	// IsEncrypted is an Encrypted<T> field (D85), whose column holds its
 	// envelope: a write seals it and a read opens it (encrypted.go).
-	IsEncrypted bool
+	// EncryptedTypeTag is the v2 envelope type tag for non-string Encrypted<T>
+	// fields (empty for v1 string envelopes, #661). HasBlindIndex marks an
+	// @blindIndex Encrypted<T> field with a companion <col>_bidx column.
+	IsEncrypted               bool
+	EncryptedTypeTag          string
+	IsTypedEncrypted          bool
+	HasBlindIndex             bool
+	BlindIndexDBName          string
+	QuotedBlindIndexDBName    string
+	QualifiedBlindIndexDBName string
 	// IsOwned is a field a behavior owns (D103, ir.FieldDef.Owned): its row
 	// and its filter hold it, and <Type>Create and <Type>Update leave it
 	// out, since only the behavior's operations change it.
@@ -913,6 +980,24 @@ type FilterCondition struct {
 	Min, Max string
 }
 
+// ValueIsDeref reports whether the condition binds the operation's member
+// as it is, *f.X.Member, which appendFilterValue binds when it is set.
+func (c FilterCondition) ValueIsDeref() bool {
+	return c.Value == "*"+c.Field+"."+c.Member
+}
+
+// ValueIsText reports whether an In's condition binds each element as its
+// text, string(value), which appendFilterInText binds: a state enum's.
+func (c FilterCondition) ValueIsText() bool {
+	return c.Op == sqlutil.FilterIn && c.Loop != "" && c.Value == "string("+c.Loop+")"
+}
+
+// ValueIsElement reports whether an In's condition binds each element as it
+// is, which appendFilterIn binds.
+func (c FilterCondition) ValueIsElement() bool {
+	return c.Op == sqlutil.FilterIn && c.Loop != "" && c.Value == c.Loop
+}
+
 // FilterConditions are the conditions of the field's filter, in the order
 // sqlutil.FilterOps gives its kind's operations.
 func (f Field) FilterConditions() []FilterCondition {
@@ -924,13 +1009,31 @@ func (f Field) FilterConditions() []FilterCondition {
 }
 
 // FilterConditions are the conditions of the relationship's foreign key
-// filter, f.<Field>ID, a UUID filter.
+// filter, f.<Field>ID, selected from the target table's key FilterKind (#679).
 func (r Relationship) FilterConditions() []FilterCondition {
-	conditions := filterConditions("f."+codegen.ToPascalCase(r.FieldName)+"ID", sqlutil.FilterUUID, r.SQL.Filter, false)
-	if r.UUIDArrayIn {
+	kind := r.FilterKind
+	if kind == "" {
+		kind = sqlutil.FilterUUID
+	}
+	conditions := filterConditions("f."+codegen.ToPascalCase(r.FieldName)+"ID", kind, r.SQL.Filter, false)
+	if r.UUIDArrayIn && kind == sqlutil.FilterUUID {
 		uuidArrayIn(conditions, r.SQL.Qualified)
 	}
 	return conditions
+}
+
+// FilterType is the Go ORM filter struct name for the relationship's foreign
+// key filter, f.<Field>ID, selected from the target table's key FilterKind
+// (#679). Defaults to UUIDFilter.
+func (r Relationship) FilterType() string {
+	kind := r.FilterKind
+	if kind == "" {
+		kind = sqlutil.FilterUUID
+	}
+	if ft := (Field{FilterKind: kind}).FilterType(); ft != "" {
+		return ft
+	}
+	return "UUIDFilter"
 }
 
 // filterUUIDArray is the operation of a UUID filter's In or NotIn under
@@ -950,7 +1053,7 @@ func uuidArrayIn(conditions []FilterCondition, qualified string) {
 			in = "(" + in + ") IS NOT TRUE"
 		}
 		conditions[i].Op, conditions[i].SQL, conditions[i].Loop = filterUUIDArray, in, ""
-		conditions[i].Value = "uuidListArgs(" + c.Field + "." + c.Member + ")"
+		conditions[i].Value = "uuidArrayText(" + c.Field + "." + c.Member + ")"
 	}
 }
 
@@ -1103,7 +1206,7 @@ func (f Field) JSONListDepth() int {
 // column. A history row is to_jsonb(row), where the column is a JSON list
 // whose NULL element is null; the history decoder refuses one.
 func (f Field) NativeList() bool {
-	return f.IsArray && !f.IsJSONField
+	return f.IsArray && !f.IsJSONField && !f.IsTypedEncrypted
 }
 
 // NativeGenericJSONList reports whether the field is a Generic.JSON list
@@ -1355,6 +1458,9 @@ type Relationship struct {
 	IsArray                   bool // true for hasMany and manyToMany relationships
 	IsManyToMany              bool // true for @manyToMany join-table relationships
 	TargetPrimaryKeyIsPointer bool
+	// FilterKind is the foreign key filter kind from the target table's key
+	// column (sqlutil.FilterKind, #679). Defaults to sqlutil.FilterUUID.
+	FilterKind sqlutil.FilterKind
 
 	// NestedByPointer makes a to-one relationship's Nested field selection
 	// a pointer: the target's field selection holds this type's, directly
@@ -1533,6 +1639,10 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		}
 		repo.OwnSelection = opts.Naming.Go.ReadsOwnByDefault()
 		repo.FindWithTotal = opts.Naming.Go.CountsOnlyWithTotal()
+		if opts.Naming.Go.OmitsUpserts() {
+			repo.NoUpsert, repo.OmitUpserts = true, true
+		}
+		repo.OmitFindPage = opts.Naming.Go.OmitsFindPage()
 		repo.ConformanceTrace = opts.ConformanceTrace
 		repo.HasAudience = typeDef.Audience != nil
 		if opts.ConformanceTrace && len(typeDef.StateMachines) > 0 {
@@ -1622,8 +1732,9 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		for i := range repositories {
 			mark(repositories[i].Fields)
 			for j := range repositories[i].Relationships {
-				if !repositories[i].Relationships[j].IsArray {
-					repositories[i].Relationships[j].UUIDArrayIn, hasUUIDArrayIn = true, true
+				rel := &repositories[i].Relationships[j]
+				if !rel.IsArray && (rel.FilterKind == "" || rel.FilterKind == sqlutil.FilterUUID) {
+					rel.UUIDArrayIn, hasUUIDArrayIn = true, true
 				}
 			}
 		}
@@ -1664,6 +1775,8 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 	hasVectors, hasNearest, hasVectorLists, hasVectorHistory, hasDecimalHistory, hasDecimalFilters, hasUUIDListFilters := false, false, false, false, false, false, false
 	hasSearch := false
 	hasEncryptedFields := false
+	hasTypedEncryptedFields := false
+	hasBlindIndexFields := false
 	for _, p := range projections {
 		// A view searches its source's search column (D99).
 		if p.SearchProbe != "" {
@@ -1680,6 +1793,12 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		}
 		if len(repo.EncryptedFields) > 0 {
 			hasEncryptedFields = true
+		}
+		if repo.HasTypedEncryptedFields {
+			hasTypedEncryptedFields = true
+		}
+		if repo.HasBlindIndexFields {
+			hasBlindIndexFields = true
 		}
 		for _, field := range repo.Fields {
 			if field.FilterKind == sqlutil.FilterUUIDList {
@@ -1708,7 +1827,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 			if field.PreservesExplicitJSONNull {
 				hasGenericJSON = true
 			}
-			if field.IsArrayOfArrays {
+			if field.IsArrayOfArrays && !field.IsTypedEncrypted {
 				hasArraysOfArrays = true
 			}
 			if field.JSONListDepth() > 0 || (field.NativeList() && !field.IsGeoPointList && !field.IsIntervalList && repo.Versioned) {
@@ -1813,13 +1932,17 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		HasVectorHistory:         hasVectorHistory,
 		HasDecimalHistory:        hasDecimalHistory,
 		HasDecimalFilters:        hasDecimalFilters,
-		HasUUIDListFilters:       hasUUIDListFilters || hasUUIDArrayIn,
+		HasUUIDListFilters:       hasUUIDListFilters,
+		HasUUIDArrayIn:           hasUUIDArrayIn,
+		OmitFindPage:             opts.Naming.Go.OmitsFindPage(),
 		HasSeats:                 slices.ContainsFunc(repositories, func(repo Repository) bool { return repo.Seats != nil }),
 		NearestMetrics:           sqlutil.NearestMetrics(),
 		DefaultNearestK:          sqlutil.DefaultNearestK,
 		HistoryActorCTE:          sqlutil.HistoryActorCTE(opts.Naming.HistoryActorSetting),
 		ClearHistoryActor:        sqlutil.ClearHistoryActor(opts.Naming.HistoryActorSetting),
 		HasEncryptedFields:       hasEncryptedFields,
+		HasTypedEncryptedFields:  hasTypedEncryptedFields,
+		HasBlindIndexFields:      hasBlindIndexFields,
 		HasMergeable:             slices.ContainsFunc(repositories, func(repo Repository) bool { return repo.Merge != nil }),
 		DefaultLimit:             sqlutil.DefaultLimit,
 		Clauses:                  sqlutil.PostgresClauses(),
@@ -2167,6 +2290,12 @@ func extractRepository(typeDef *ir.TypeDef, schema *ir.Schema, scalars map[strin
 				field.VariantByFunc = codegen.ToCamelCase(typeDef.Name) + codegen.ToPascalCase(field.Name) + "VariantBy"
 			}
 		}
+		if field.IsTypedEncrypted {
+			repo.HasTypedEncryptedFields = true
+		}
+		if field.HasBlindIndex {
+			repo.HasBlindIndexFields = true
+		}
 		repo.Fields = append(repo.Fields, field)
 		fieldIdx := len(repo.Fields) - 1
 		repo.OrderedMembers = append(repo.OrderedMembers, ColumnMember{
@@ -2335,7 +2464,13 @@ func columnClass(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[string]sc
 // filter, and who created a row and who last wrote it are filtered by as any
 // id is (D108).
 func fieldFilterKind(fieldDef *ir.FieldDef, class sqlutil.ColumnClass) sqlutil.FilterKind {
-	if fieldDef.Name == "deletedAt" || fieldDef.Name == "deletedBy" || fieldDef.EncryptedAtRest {
+	if fieldDef.Name == "deletedAt" || fieldDef.Name == "deletedBy" {
+		return sqlutil.FilterNone
+	}
+	if fieldDef.EncryptedAtRest {
+		if fieldDef.BlindIndex {
+			return sqlutil.FilterBlindIndex
+		}
 		return sqlutil.FilterNone
 	}
 	return goFilterKind(class.FilterKind(fieldDef.TypeRef.IsArray))
@@ -2448,6 +2583,36 @@ func extractField(fieldDef *ir.FieldDef, schema *ir.Schema, scalars map[string]s
 		field.IsNullableEnum || field.IsNullableScalar || field.IsNullableBool
 	field.DerefValue = nullableComplex || field.IsNullableEnum || field.IsNullableScalar || field.IsNullableBool
 
+	if fieldDef.EncryptedAtRest {
+		field.EncryptedTypeTag = sqlutil.EncryptedTypeTag(fieldDef.TypeRef)
+		field.IsTypedEncrypted = field.EncryptedTypeTag != ""
+		if fieldDef.BlindIndex {
+			field.HasBlindIndex = true
+			field.BlindIndexDBName = sqlutil.BlindIndexColumn(dbName)
+			field.QuotedBlindIndexDBName = sqlutil.QuoteIdentifier(field.BlindIndexDBName)
+		}
+		if field.IsTypedEncrypted {
+			// The SQL column holds a TEXT v2 ciphertext envelope; clear
+			// DB-layer codec flags so SQL scanning and binding treat it as TEXT
+			// while keeping Go struct shape flags intact (#661).
+			field.IsJSONField = false
+			field.IsUUIDScalar = false
+			field.IsIDList = false
+			field.IsDateTimeScalar = false
+			field.IsGeoPoint = false
+			field.IsGeoPointList = false
+			field.IsInterval = false
+			field.IsIntervalList = false
+			field.IsVector = false
+			field.IsVectorList = false
+			field.IsDecimal = false
+			field.IsDateLike = false
+			field.IsLocalDateTimeLike = false
+			field.PreservesExplicitJSONNull = false
+			field.IsGenericJSONList = false
+		}
+	}
+
 	return field
 }
 
@@ -2492,9 +2657,10 @@ func targetPrimaryKeyIsPointer(targetType string, schema *ir.Schema, scalars map
 // FilterField the filter of its foreign key, and Pointer marks an optional
 // relation, a pointer on the target's struct.
 type HasManyBack struct {
-	GoField     string
-	FilterField string
-	Pointer     bool
+	GoField         string
+	FilterField     string
+	QualifiedColumn string
+	Pointer         bool
 }
 
 // attachSeats gives each repository whose table implements Seats the seat
@@ -2622,7 +2788,12 @@ func attachHasManyBacks(repositories []Repository) {
 					continue
 				}
 				goField := codegen.ToPascalCase(back.FieldName)
-				rel.Back = &HasManyBack{GoField: goField, FilterField: goField + "ID", Pointer: !back.IsRequired}
+				rel.Back = &HasManyBack{
+					GoField:         goField,
+					FilterField:     goField + "ID",
+					QualifiedColumn: sqlutil.Qualify(target.TableName, back.DBColumnName),
+					Pointer:         !back.IsRequired,
+				}
 				break
 			}
 		}
@@ -2708,19 +2879,33 @@ func attachTable(repo *Repository, table *sqlutil.TableModel) error {
 			return fmt.Errorf("ormgen: %s.%s filters as %q, and sqlutil's column as %q", repo.TypeName, field.Name, field.FilterKind, column.Filter)
 		}
 		field.SQL = sqlutil.ColumnStatementsOf(column)
+		field.QualifiedBlindIndexDBName = column.BlindIndexQualified
 		field.IsIDList = column.IsIDList()
 		field.Sortable = column.Sortable
 		field.SortNulls = column.Sortable && !column.Required
 	}
 	for i := range repo.Relationships {
 		if rel := &repo.Relationships[i]; !rel.IsArray {
-			rel.SQL = sqlutil.ColumnStatementsOf(table.Column(rel.DBColumnName))
+			col := table.Column(rel.DBColumnName)
+			rel.SQL = sqlutil.ColumnStatementsOf(col)
+			if col != nil && col.Filter != "" {
+				rel.FilterKind = goFilterKind(col.Filter)
+			}
 		}
 	}
 	repo.SortFields = sortFields(repo.Fields)
 	repo.SearchCondition = sqlutil.SearchConditionOf(table)
 	for _, rel := range table.ToOne {
-		repo.PathRelations = append(repo.PathRelations, PathRelation{ToOne: rel, GoField: codegen.ToPascalCase(rel.Field)})
+		goField := codegen.ToPascalCase(rel.Field)
+		orderGoField := goField
+		if orderGoField == "Field" || orderGoField == "Desc" {
+			orderGoField += "Relation"
+		}
+		repo.PathRelations = append(repo.PathRelations, PathRelation{
+			ToOne:        rel,
+			GoField:      goField,
+			OrderGoField: orderGoField,
+		})
 	}
 	for _, c := range table.Columns {
 		if c.IsIDList() {
@@ -2956,7 +3141,7 @@ func computeImportNeeds(repo *Repository) {
 		}
 		// A JSON column (a map among them) scans through []byte, never
 		// sql.NullString.
-		if !field.IsJSONField && !field.IsRequired && !field.IsPrimaryKey && !field.IsAuditField && !field.IsArray && field.GoType == "string" && !field.IsNullableBool {
+		if !field.IsJSONField && !field.IsTypedEncrypted && !field.IsRequired && !field.IsPrimaryKey && !field.IsAuditField && !field.IsArray && field.GoType == "string" && !field.IsNullableBool {
 			repo.NeedsSQLNull = true
 		}
 
@@ -2970,7 +3155,8 @@ func computeImportNeeds(repo *Repository) {
 		// (was papered over by a `var _ = reflect.ValueOf` band-aid).
 		optionalInsert := !field.IsPrimaryKey && !field.IsInternalMetadata &&
 			field.Name != "createdAt" && field.Name != "updatedAt" &&
-			(!field.IsRequired || field.IsAutoGenerated || field.DefaultsToNow)
+			(!field.IsRequired || field.IsAutoGenerated || field.DefaultsToNow) &&
+			(!field.IsEncrypted || !repo.UseSealedValues() || repo.HasBehaviors)
 		if optionalInsert && !field.OptionalNilCheck && !repo.Released {
 			repo.NeedsReflect = true
 		}

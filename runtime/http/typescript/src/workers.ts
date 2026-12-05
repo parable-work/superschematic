@@ -21,7 +21,7 @@ import type { Logger } from './logger.js';
 import { isR2BucketBinding, type R2BucketBinding } from './r2.js';
 import { parseQueueWakes, QUEUE_WAKES_VARIABLE, queueWaker, setProcessQueueWaker, wakeRunId, type QueueWakeBinding } from './queue-wake.js';
 import type { StackEnv } from './stackconfig.js';
-import { WORKER_SELF_WAKE_VARIABLE, type Firing } from './worker.js';
+import { WORKER_INSTANCES_VARIABLE, WORKER_SELF_WAKE_VARIABLE, type Firing } from './worker.js';
 
 /*
 What a generated Workers entry, fetch.ts and scheduled.ts, reads its config
@@ -334,6 +334,66 @@ export async function scheduleSelfWake(
     if (/already exists|already_exists|duplicate/i.test(message)) return;
     warn('self-wake failed: the fallback cron finds the message', { binding: bindingName, id, reason, error: message });
   }
+}
+
+/**
+ * The id of the run of a drainer's Workflow that is instance `instance`
+ * (1-based, past the firing's own) of the Cron Trigger firing scheduled at
+ * scheduledTime: one id per firing and instance, so a firing Cloudflare
+ * retries starts no second run, and none shares a wake's `due-<second>`.
+ */
+export function fanOutRunId(scheduledTime: number, instance: number): string {
+  return `firing-${Math.floor(scheduledTime / 1000)}-${instance}`;
+}
+
+/**
+ * Starts the other claim loops of a firing of a drainer that runs more than
+ * one instance (D92, #670): instances - 1 runs of the worker's own
+ * Workflow, through its self-wake relay binding (WORKER_SELF_WAKE), each due
+ * at the firing's scheduled time, so each runs one drain as a wake's run
+ * does, an invocation of its own with its own CPU time, beside the firing's.
+ * A run stops once the queue held and found nothing for a while, so a quiet
+ * queue does not keep the other instances, or their database connections,
+ * for the window. The cloudflare target binds WORKER_INSTANCES and the relay
+ * when an environment runs the worker on more than one instance.
+ *
+ * Resolves to how many runs it started; a run of that id that exists
+ * already, from a firing Cloudflare retried, is not counted again. A missing
+ * relay or a failed create is logged and never throws: the firing's own
+ * claim loop still runs, and the next firing starts the runs again.
+ */
+export async function fanOutFiring(env: WorkersEnv, instances: number, scheduledTime: number, logger?: Logger): Promise<number> {
+  if (!Number.isSafeInteger(instances) || instances <= 1) return 0;
+  const warn = (msg: string, fields: Readonly<Record<string, unknown>>): void => {
+    if (logger) logger.warn(msg, fields);
+    else console.warn(JSON.stringify({ level: 'warn', msg, ...fields }));
+  };
+  const bindingName = env[WORKER_SELF_WAKE_VARIABLE];
+  const relay = typeof bindingName === 'string' && bindingName !== '' ? env[bindingName] : undefined;
+  if (!hasMethods<QueueWakeBinding>('create')(relay)) {
+    warn('fan-out skipped: the drainer holds no self-wake binding, so this firing runs one claim loop', {
+      [WORKER_INSTANCES_VARIABLE]: instances,
+      binding: typeof bindingName === 'string' ? bindingName : undefined,
+    });
+    return 0;
+  }
+  const dueAt = Number.isFinite(scheduledTime) ? scheduledTime : Date.now();
+  const started = await Promise.all(
+    Array.from({ length: instances - 1 }, async (_, i) => {
+      const id = fanOutRunId(dueAt, i + 1);
+      try {
+        await relay.create({ id, params: { dueAt } });
+        return 1;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!/already exists|already_exists|duplicate/i.test(message)) {
+          warn('fan-out run failed: this firing runs one claim loop fewer', { binding: bindingName, id, error: message });
+        }
+        return 0;
+      }
+    })
+  );
+  return started.reduce<number>((sum, n) => sum + n, 0);
 }
 
 /**

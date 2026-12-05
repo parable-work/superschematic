@@ -90,6 +90,15 @@ func WithEmailConfirmation(verifier identity.Verifier) identity.Option {
 	return identity.WithEmailConfirmation(IdentityEmailConfirmation, verifier)
 }
 {{- end }}
+{{- if and .Deps .Deps.Wiring .Deps.Wiring.PushDevices }}
+
+// WithPushDeviceRevoker wires a PushDeviceRevoker (Deps.Notifier) into the
+// identity service so sign-out, session revocation, password resets, and user
+// disable revoke bound push devices (#932).
+func WithPushDeviceRevoker(revoker identity.PushDeviceRevoker) identity.Option {
+	return identity.WithPushDeviceRevoker(revoker)
+}
+{{- end }}
 {{- if .IdentityEndpoints }}
 
 // identityOperations are the user model's operations {{ .SchemaName }} serves,

@@ -136,6 +136,11 @@ type Input struct {
 	// expansion reads.
 	SearchFoldsDiacritics bool
 
+	// SQLEncryption reports a DB service whose outputs.sql.encryption
+	// names its field keys (D85): the notifications expansion seals a push
+	// device's token at rest then (#932).
+	SQLEncryption bool
+
 	// SearchEnvironment is outputs.sql.search.environment (#740): the
 	// database's index rows are copied into its environment's index, and
 	// SearchEnvironmentIndex is outputs.sql.search.environmentIndex: the
@@ -333,6 +338,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkTriageOperations(schema, in, r)
 	checkAccessGrantsOperations(schema, in, r)
 	checkErasureOperations(schema, in, r)
+	checkModerationOperations(schema, in, r)
 	checkWritableBy(schema, in, r)
 	checkProjections(schema, in, r)
 	checkArraysOfArrays(schema, r)
@@ -362,6 +368,7 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkSearchables(schema, in, r)
 	checkSearchEnvironment(schema, in, r)
 	checkNotifications(schema, in, r)
+	checkModeration(schema, in, r)
 	checkAgents(schema, in, r)
 	checkParties(schema, in, r)
 	checkSQLiteVersioned(schema, in, r)

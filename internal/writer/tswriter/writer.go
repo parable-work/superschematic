@@ -174,7 +174,7 @@ var symbolPackages = map[string]string{
 	"jsonField": "@superschematic/schema",
 	// @superschematic/db
 	"index": "@superschematic/db", "rawSql": "@superschematic/db", "key": "@superschematic/db",
-	"searchField": "@superschematic/db", "sourceMustProject": "@superschematic/db", "halfvec": "@superschematic/db", "unique": "@superschematic/db",
+	"searchField": "@superschematic/db", "blindIndex": "@superschematic/db", "sourceMustProject": "@superschematic/db", "halfvec": "@superschematic/db", "unique": "@superschematic/db",
 	"versioned": "@superschematic/db", "optimistic": "@superschematic/db", "queue": "@superschematic/db", "enqueueOnChange": "@superschematic/db", "notifyChanges": "@superschematic/db",
 	"seedRoles": "@superschematic/db", "seedRows": "@superschematic/db", "agents": "@superschematic/db",
 	"calendarSource": "@superschematic/db", "event": "@superschematic/db", "notifier": "@superschematic/db",
@@ -310,15 +310,22 @@ func (e *emitter) emitDocument() {
 }
 
 // emitApp renders an app as the class the reader reads it from (D78):
-// `@app({ extensions: ["<extension>", ...] })` on an abstract class with no
-// members, or `@app()` when it names no extension.
+// `@app({ extensions: ["<extension>", ...], readiness: "<path>" })` on an
+// abstract class with no members, or `@app()` when it sets neither.
 func (e *emitter) emitApp(app *ir.App) {
 	if app == nil {
 		return
 	}
-	args := ""
+	var options []string
 	if len(app.Extensions) > 0 {
-		args = objectLiteral([]string{"extensions: " + stringListLiteral(app.Extensions)})
+		options = append(options, "extensions: "+stringListLiteral(app.Extensions))
+	}
+	if app.Readiness != "" {
+		options = append(options, "readiness: "+quote(app.Readiness))
+	}
+	args := ""
+	if len(options) > 0 {
+		args = objectLiteral(options)
 	}
 	e.body.WriteString("\n")
 	e.comment("", app.Comment)

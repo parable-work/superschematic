@@ -387,7 +387,7 @@ func describe(schema *ir.Schema, userTable, roleTable *ir.TypeDef) (Descriptor, 
 	}
 	session := columnsOf(schema, sessionTable)
 	d.Session = Session{
-		Table: codegen.ToSnakeCase(sessionTable.Name),
+		Table: sqlutil.TableName(sessionTable),
 		Columns: SessionColumns{
 			ID:         session.column(session.key()),
 			User:       session.relation(ir.IdentitySessionUserField, userTable),
@@ -408,7 +408,7 @@ func describe(schema *ir.Schema, userTable, roleTable *ir.TypeDef) (Descriptor, 
 	}
 	credential := columnsOf(schema, credentialTable)
 	d.Credential = Credential{
-		Table: codegen.ToSnakeCase(credentialTable.Name),
+		Table: sqlutil.TableName(credentialTable),
 		Columns: CredentialColumns{
 			ID:                credential.column(credential.key()),
 			User:              credential.relation(ir.IdentityCredentialUserField, userTable),
@@ -483,7 +483,7 @@ func describe(schema *ir.Schema, userTable, roleTable *ir.TypeDef) (Descriptor, 
 	}
 	grant := columnsOf(schema, grantTable)
 	d.RoleGrant = &RoleGrant{
-		Table: codegen.ToSnakeCase(grantTable.Name),
+		Table: sqlutil.TableName(grantTable),
 		Columns: RoleGrantColumns{
 			ID:        grant.column(grant.key()),
 			User:      grant.relation(ir.IdentityRoleGrantUserField, userTable),

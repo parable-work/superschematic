@@ -21,7 +21,8 @@
       ],
       "optional": [
         "status",
-        "inbound"
+        "inbound",
+        "sendWake"
       ]
     },
     {

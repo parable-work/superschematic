@@ -68,7 +68,10 @@ takes the version-graph core too: `bun run build` in
 stages its static archive for a Go binary. A schema whose tables compose
 behaviors takes `@superschematic/rules` too: `bun run build` in
 `runtime/rules/typescript` stages its prebuilt wasm32 module when `cargo` is
-missing. An API's
+missing, and a generated server's Dockerfile downloads that module from the
+prerelease `prebuilt.pin` pins, checked against the pinned digest, rather
+than build it with Rust, when the pin's `rules` key is the checkout's (with
+no such pin it builds the module from the checkout). An API's
 [app](/superschematic/guides/stacks/#apps) is the project's own Rust program,
 which `stack dev` builds with cargo, so a project with one needs Rust too:
 no prebuilt stands in for the project's code.

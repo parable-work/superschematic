@@ -523,6 +523,15 @@ func TestVerifyStack(t *testing.T) {
 		{"a schedule on a deriver", func(s *ir.Schema) {
 			s.Types["Staging"].Environment.Settings[0] = &ir.DeployableSettings{Of: ir.DeployableRef{Service: &api, Deriver: "TriageTickets"}, Schedule: "0 * * * *"}
 		}, "sets a schedule or a time zone on deriver TriageTickets, which runs until it is stopped"},
+		{"an empty model of a deriver's label", func(s *ir.Schema) {
+			s.Types["Staging"].Environment.Settings[0] = &ir.DeployableSettings{Of: ir.DeployableRef{Service: &api, Deriver: "TriageTickets"}, Models: map[string]string{"standard": ""}}
+		}, `@environment class Staging settings[0] models.standard is ""; a model label maps to a provider's model`},
+		{"a deriver's cost cap of zero", func(s *ir.Schema) {
+			s.Types["Staging"].Environment.Settings[0] = &ir.DeployableSettings{Of: ir.DeployableRef{Service: &api, Deriver: "TriageTickets"}, DailyCostCapMicros: new(int64)}
+		}, "@environment class Staging settings[0] dailyCostCapMicros is 0; it is one or more"},
+		{"models on a worker", func(s *ir.Schema) {
+			s.Types["Staging"].Environment.Settings[0] = &ir.DeployableSettings{Of: ir.DeployableRef{Service: &api, Worker: "FulfilOrders"}, Models: map[string]string{"standard": "m"}}
+		}, "sets models or dailyCostCapMicros, which only a deriver takes"},
 		{"a deriver and a worker", func(s *ir.Schema) {
 			s.Types["Staging"].Environment.Settings[0] = &ir.DeployableSettings{Of: ir.DeployableRef{Service: &api, Deriver: "TriageTickets", Worker: "FulfilOrders"}}
 		}, "names deriver TriageTickets and a job or a worker; an element names one"},

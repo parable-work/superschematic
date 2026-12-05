@@ -21,12 +21,14 @@ import (
 type ProjectionRepository struct {
 	// TypeName is the projection's type, Name its repository's,
 	// Relation the view as a reader names it, QuotedRelation the SQL-quoted
-	// view name, Doc the class's comment.
+	// view name, Doc the class's comment, and Materialized whether the view
+	// is a PostgreSQL MATERIALIZED VIEW (#664).
 	TypeName       string
 	Name           string
 	Relation       string
 	QuotedRelation string
 	Doc            string
+	Materialized   bool
 
 	// Fields are the view's columns, Members them as the scan templates
 	// read them, Key the key's field and SortFields the fields FindPage
@@ -141,10 +143,14 @@ func (f Field) FilterType() string {
 }
 
 // ProjectionsUse reports whether projections.go uses the package what
-// names: "sql" for a nullable text column's sql.NullString, "pgtype" for a
-// date's or a point's scan, "time" for an interval's or a time key's, and
-// "types" for a column of a scalar or an enum of the types package.
+// names: "sql" for a nullable text column's sql.NullString, "pgconn" for a
+// materialized view's Refresh Exec call (#664), "pgtype" for a date's or a
+// point's scan, "time" for an interval's or a time key's, and "types" for a
+// column of a scalar or an enum of the types package.
 func (o *ORMOutput) ProjectionsUse(what string) bool {
+	if what == "pgconn" {
+		return o.ProjectionsHaveMaterialized()
+	}
 	for _, p := range o.Projections {
 		for _, f := range p.Fields {
 			switch what {
@@ -170,6 +176,17 @@ func (o *ORMOutput) ProjectionsUse(what string) bool {
 	return false
 }
 
+// ProjectionsHaveMaterialized reports whether any projection repository is
+// backed by a materialized view (#664).
+func (o *ORMOutput) ProjectionsHaveMaterialized() bool {
+	for _, p := range o.Projections {
+		if p.Materialized {
+			return true
+		}
+	}
+	return false
+}
+
 // projectionRepositories are the repositories of schema's projections with
 // a key, sorted by name, each column classified as a table's column of its
 // type (extractField), then held to the view sqlutil models: the same
@@ -190,6 +207,7 @@ func projectionRepositories(schema *ir.Schema, dependencies map[string]*ir.Schem
 			Relation:       td.Projection.Relation(),
 			QuotedRelation: view.Quoted,
 			Doc:            codegen.DocText(td.Description, td.Comment),
+			Materialized:   view.Materialized,
 			SQL:            sqlutil.TableStatementsOf(view),
 			Source:         td.Projection.Source,
 			// A view whose source has search fields searches the source's
@@ -248,6 +266,7 @@ func projectionRepositories(schema *ir.Schema, dependencies map[string]*ir.Schem
 					continue
 				}
 				ref := "entity." + codegen.ToPascalCase(by.Name)
+				field.VariantByDBName = by.DBName
 				if by.IsNullableEnum || by.IsNullableBool || by.IsNullableScalar {
 					field.VariantByBody = "if " + ref + " == nil {\n\t\treturn \"\"\n\t}\n\treturn string(*" + ref + ")"
 				} else {

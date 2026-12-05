@@ -21,6 +21,12 @@ type Hazard struct {
 	ID     string `json:"id"`
 	Class  string `json:"class"`
 	Reason string `json:"reason"`
+
+	// Service and To are the DB service whose plan has the hazard and the
+	// hash of the model the plan moves it to, which an acknowledgment
+	// names. Only the hazards a gate stops on carry them.
+	Service string `json:"service,omitempty"`
+	To      string `json:"to,omitempty"`
 }
 
 // DatabasePlan is the migration plan of one DB service, as the deploy
@@ -179,44 +185,74 @@ func planMigrations(env *ir.ResolvedEnvironment, prev *Manifest, planner Planner
 }
 
 // Gate is the hazards a deploy refuses unless each is acknowledged
-// (docs/stack-model.md, section 8.4): those of the classes in FailOn whose
-// IDs Allow does not list. A nil FailOn is every class.
+// (docs/stack-model.md, section 8.4): those of the classes in FailOn that
+// neither Allow lists nor Acknowledged acknowledges. A nil FailOn is every
+// class.
 type Gate struct {
 	FailOn []string
 	Allow  []string
+
+	// Acknowledged are the acknowledgments the repository commits for the
+	// environment (ReadAcknowledgments), and File the file they are read
+	// from, or would be, which a refusal names.
+	Acknowledged []Acknowledgment
+	File         string
 }
 
-// unallowed returns the hazards of plans the gate stops on.
-func (g Gate) unallowed(plans []*DatabasePlan) []Hazard {
+// check returns the hazards of plans the gate stops on, and an
+// *AcknowledgmentsError when an acknowledgment does not match the plans,
+// whatever FailOn: an acknowledgment that matches nothing is refused, not
+// left to acknowledge a later hazard of its id.
+func (g Gate) check(plans []*DatabasePlan) ([]Hazard, error) {
 	failOn := g.FailOn
 	if failOn == nil {
 		for _, class := range sqlmigrate.HazardClasses {
 			failOn = append(failOn, string(class))
 		}
 	}
+	acked, problems := g.acknowledgments(plans)
 	var out []Hazard
 	for _, plan := range plans {
 		for _, h := range plan.Hazards {
-			if slices.Contains(failOn, h.Class) && !slices.Contains(g.Allow, h.ID) {
+			if slices.Contains(failOn, h.Class) && !slices.Contains(g.Allow, h.ID) && !slices.Contains(acked[plan.Service], h.ID) {
+				h.Service, h.To = plan.Service, plan.To
 				out = append(out, h)
 			}
 		}
 	}
-	return out
+	if len(problems) > 0 {
+		return out, &AcknowledgmentsError{File: g.File, Problems: problems}
+	}
+	return out, nil
 }
 
-// HazardsError is a deploy refused by its gate.
+// HazardsError is a deploy refused by its gate. File is the
+// acknowledgments file the gate read, when it read one.
 type HazardsError struct {
 	Hazards []Hazard
+	File    string
 }
 
 func (e *HazardsError) Error() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "the migration plans have %d hazard(s) no --allow acknowledges:", len(e.Hazards))
+	by := "--allow"
+	if e.File != "" {
+		by += " nor " + e.File
+	}
+	fmt.Fprintf(&b, "the migration plans have %d hazard(s) no %s acknowledges:", len(e.Hazards), by)
 	for _, h := range e.Hazards {
 		fmt.Fprintf(&b, "\n  %s\n    %s", h.ID, h.Reason)
 	}
 	b.WriteString("\nReview each, then acknowledge it with --allow '<id>'.")
+	if e.File != "" && len(e.Hazards) > 0 && e.Hazards[0].Service != "" {
+		fmt.Fprintf(&b, " A pull request acknowledges it for the CI's deploy in %s, saying why it is safe:\n", e.File)
+		file := AcknowledgmentsFile{}
+		for _, h := range e.Hazards {
+			file.Acknowledgments = append(file.Acknowledgments, h.suggest())
+		}
+		data, _ := json.MarshalIndent(file, "", "  ")
+		b.Write(data)
+	}
 	return b.String()
 }
 

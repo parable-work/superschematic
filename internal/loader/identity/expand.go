@@ -179,7 +179,7 @@ type model struct {
 // at expiresAt or when revokedAt is set, which is not a soft delete, so the
 // ORM's soft-delete filter never hides a revoked session (D33).
 func (m *model) addSession() {
-	m.addType(&ir.TypeDef{
+	td := &ir.TypeDef{
 		Name:    ir.IdentitySessionTable,
 		Comment: "A signed-in session: the user it signs in, the SHA-256 of its token, and when it ends.",
 		Fields: []*ir.FieldDef{
@@ -198,7 +198,11 @@ func (m *model) addSession() {
 			dateTime(ir.IdentitySessionRevokedAtField, false, "When the session was revoked, by logout or by a change to its user."),
 		},
 		Indexes: []ir.IndexDef{sessionUserIndex()},
-	})
+	}
+	if m.user.User != nil {
+		applyTableNaming(td, m.user.User.Session)
+	}
+	m.addType(td)
 }
 
 // addCredential adds UserCredential: a user's password hash, apart from the
@@ -206,7 +210,7 @@ func (m *model) addSession() {
 func (m *model) addCredential() {
 	user := relation(ir.IdentityCredentialUserField, m.user.Name, "The user the credential signs in; a user has one.")
 	user.Unique = true
-	m.addType(&ir.TypeDef{
+	td := &ir.TypeDef{
 		Name:    ir.IdentityCredentialTable,
 		Comment: "A user's password hash, kept apart from the user row.",
 		Fields: []*ir.FieldDef{
@@ -223,7 +227,11 @@ func (m *model) addCredential() {
 			dateTime(ir.IdentityCredentialDisabledAtField, false, "When the user was disabled; a disabled user cannot sign in."),
 			dateTime(ir.IdentityCredentialPendingAtField, false, "When the user registered to wait for an administrator's approval; a pending user cannot sign in (D81)."),
 		},
-	})
+	}
+	if m.user.User != nil {
+		applyTableNaming(td, m.user.User.Credential)
+	}
+	m.addType(td)
 }
 
 // addAPIKey adds UserApiKey (D114): one row per API key, a named token a
@@ -465,7 +473,29 @@ func RoleGrantType(user, role *ir.TypeDef) *ir.TypeDef {
 		copied.Of = ""
 		td.EnqueueOnChange = append(td.EnqueueOnChange, &copied)
 	}
+	if role.UserRole != nil {
+		applyTableNaming(td, role.UserRole.Grant)
+	}
 	return td
+}
+
+// applyTableNaming applies optional SQL table and column overrides from an
+// identity trait onto an expanded identity table (#661).
+func applyTableNaming(td *ir.TypeDef, naming *ir.IdentityTableNaming) {
+	if naming == nil {
+		return
+	}
+	if naming.Table != "" {
+		td.SQLName = naming.Table
+	}
+	if len(naming.Columns) == 0 {
+		return
+	}
+	for _, fd := range td.Fields {
+		if col, ok := naming.Columns[fd.Name]; ok && col != "" {
+			fd.SQLName = col
+		}
+	}
 }
 
 // addType adds td as a DB table owned by the User table's file, and marks

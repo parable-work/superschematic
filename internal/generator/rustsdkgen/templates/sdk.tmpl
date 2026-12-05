@@ -1,6 +1,44 @@
 use crate::client::{ClientConfig, HttpClient, JsonResponseObserver, ResponseObserver};
 use crate::errors::SDKError;
 use crate::namespaces;
+{{- if .HasPushDevices}}
+use crate::runtime::{path_segment, RequestOptions};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Request body for registering or rotating a mobile push wake device.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisterPushDeviceInput {
+    pub platform: String,
+    pub device_token: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_attestation: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wake_capability: Option<String>,
+}
+
+/// Registration response returned by `POST /api/notifications/devices`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PushDeviceRegistration {
+    pub id: String,
+    pub platform: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake_capability: Option<String>,
+    pub last_seen_at: String,
+    pub created_at: String,
+}
+
+/// Cursor-paginated inbox pull response returned by `GET /api/notifications/inbox/since`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PullInboxSinceResult {
+    pub notices: Vec<Value>,
+    pub cursor: String,
+    pub has_more: bool,
+}
+{{- end}}
 
 #[derive(Clone)]
 pub struct {{.SDKStructName}} {
@@ -88,6 +126,53 @@ impl {{.SDKStructName}} {
         self.client.clear_token();
     }
 
+{{- end}}
+{{- if .HasPushDevices}}
+
+    /// Registers or rotates a mobile push wake device for the authenticated principal.
+    pub async fn register_push_device(
+        &self,
+        input: &RegisterPushDeviceInput,
+        options: Option<&RequestOptions>,
+    ) -> Result<PushDeviceRegistration, SDKError> {
+        let body = serde_json::to_value(input)?;
+        self.client
+            .request_json("POST", "/api/notifications/devices", &[], Some(body), options)
+            .await
+    }
+
+    /// Revokes a registered mobile push wake device owned by the authenticated principal.
+    pub async fn revoke_push_device(
+        &self,
+        id: &str,
+        options: Option<&RequestOptions>,
+    ) -> Result<(), SDKError> {
+        let path = format!("/api/notifications/devices/{}", path_segment(id));
+        self.client
+            .request_json("DELETE", &path, &[], None, options)
+            .await
+    }
+
+    /// Pulls inbox notices visible to the authenticated principal after a blind wake.
+    pub async fn pull_inbox_since(
+        &self,
+        cursor: Option<&str>,
+        limit: Option<usize>,
+        options: Option<&RequestOptions>,
+    ) -> Result<PullInboxSinceResult, SDKError> {
+        let mut query = Vec::new();
+        if let Some(c) = cursor {
+            if !c.is_empty() {
+                query.push(("cursor".to_string(), c.to_string()));
+            }
+        }
+        if let Some(n) = limit {
+            query.push(("limit".to_string(), n.to_string()));
+        }
+        self.client
+            .request_json("GET", "/api/notifications/inbox/since", &query, None, options)
+            .await
+    }
 {{- end}}
 {{- range .Namespaces}}
 {{- if .IsScopedNS}}

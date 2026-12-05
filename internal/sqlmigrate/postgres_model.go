@@ -634,11 +634,12 @@ func modelTrigger(t sqlgen.Trigger, origin string) (*Trigger, error) {
 
 func modelView(view sqlgen.ProjectionView) *View {
 	v := &View{
-		Schema:     view.Schema,
-		Name:       view.Name,
-		Owner:      view.ViewOwner,
-		Definition: sqlgen.ProjectionViewStatements(view),
-		Origin:     view.TypeName,
+		Schema:       view.Schema,
+		Name:         view.Name,
+		Materialized: view.Materialized,
+		Owner:        view.ViewOwner,
+		Definition:   sqlgen.ProjectionViewStatements(view),
+		Origin:       view.TypeName,
 	}
 	for _, col := range view.Columns {
 		v.Columns = append(v.Columns, &ViewColumn{Name: col.Name, Type: col.Type, Nullable: col.Nullable})

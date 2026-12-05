@@ -9879,7 +9879,6 @@ pub mod postgres {
         ) -> Result<RowPage<PartReleasedRow>, orm::Error> {
             self.0.find_page(filter, options).await
         }
-
         /// Reads the live target rows of a one-to-many or `@manyToMany`
         /// relation for each key in `keys` (D107).
         pub async fn read_many<Target: serde::de::DeserializeOwned>(

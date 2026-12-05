@@ -1,0 +1,759 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "schemaVersion": "1.0",
+  "generatedAt": "2026-01-02T03:04:05Z",
+  "apiId": "fixture-comments-api",
+  "sdkClassName": "FixtureCommentsApiSDK",
+  "tools": [
+    {
+      "toolName": "ticket-comments.comments.deleteMessage",
+      "apiId": "fixture-comments-api",
+      "namespace": "ticket-comments",
+      "methodName": "deleteMessage",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "message",
+          "required": true,
+          "kind": "input",
+          "target": "input.message"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["message"]
+        }
+      ]
+    },
+    {
+      "toolName": "ticket-comments.comments.edit",
+      "apiId": "fixture-comments-api",
+      "namespace": "ticket-comments",
+      "methodName": "edit",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "blocks",
+          "required": false,
+          "kind": "input",
+          "target": "input.blocks"
+        },
+        {
+          "toolParameter": "body",
+          "required": false,
+          "kind": "input",
+          "target": "input.body"
+        },
+        {
+          "toolParameter": "mentions",
+          "required": false,
+          "kind": "input",
+          "target": "input.mentions"
+        },
+        {
+          "toolParameter": "message",
+          "required": true,
+          "kind": "input",
+          "target": "input.message"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["blocks", "body", "mentions", "message"]
+        }
+      ]
+    },
+    {
+      "toolName": "ticket-comments.comments.follow",
+      "apiId": "fixture-comments-api",
+      "namespace": "ticket-comments",
+      "methodName": "follow",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "on",
+          "required": true,
+          "kind": "input",
+          "target": "input.on"
+        },
+        {
+          "toolParameter": "thread",
+          "required": true,
+          "kind": "input",
+          "target": "input.thread"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["on", "thread"]
+        }
+      ]
+    },
+    {
+      "toolName": "ticket-comments.comments.getMessage",
+      "apiId": "fixture-comments-api",
+      "namespace": "ticket-comments",
+      "methodName": "getMessage",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "message",
+          "required": true,
+          "kind": "input",
+          "target": "input.message"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["message"]
+        }
+      ]
+    },
+    {
+      "toolName": "ticket-comments.comments.listEdits",
+      "apiId": "fixture-comments-api",
+      "namespace": "ticket-comments",
+      "methodName": "listEdits",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "cursor",
+          "required": false,
+          "kind": "input",
+          "target": "input.cursor"
+        },
+        {
+          "toolParameter": "limit",
+          "required": false,
+          "kind": "input",
+          "target": "input.limit"
+        },
+        {
+          "toolParameter": "message",
+          "required": true,
+          "kind": "input",
+          "target": "input.message"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["cursor", "limit", "message"]
+        }
+      ]
+    },
+    {
+      "toolName": "ticket-comments.comments.listMessages",
+      "apiId": "fixture-comments-api",
+      "namespace": "ticket-comments",
+      "methodName": "listMessages",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "after",
+          "required": false,
+          "kind": "input",
+          "target": "input.after"
+        },
+        {
+          "toolParameter": "around",
+          "required": false,
+          "kind": "input",
+          "target": "input.around"
+        },
+        {
+          "toolParameter": "before",
+          "required": false,
+          "kind": "input",
+          "target": "input.before"
+        },
+        {
+          "toolParameter": "limit",
+          "required": false,
+          "kind": "input",
+          "target": "input.limit"
+        },
+        {
+          "toolParameter": "thread",
+          "required": false,
+          "kind": "input",
+          "target": "input.thread"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["after", "around", "before", "limit", "thread"]
+        }
+      ]
+    },
+    {
+      "toolName": "ticket-comments.comments.listPinned",
+      "apiId": "fixture-comments-api",
+      "namespace": "ticket-comments",
+      "methodName": "listPinned",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "cursor",
+          "required": false,
+          "kind": "input",
+          "target": "input.cursor"
+        },
+        {
+          "toolParameter": "limit",
+          "required": false,
+          "kind": "input",
+          "target": "input.limit"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["cursor", "limit"]
+        }
+      ]
+    },
+    {
+      "toolName": "ticket-comments.comments.listReactions",
+      "apiId": "fixture-comments-api",
+      "namespace": "ticket-comments",
+      "methodName": "listReactions",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "cursor",
+          "required": false,
+          "kind": "input",
+          "target": "input.cursor"
+        },
+        {
+          "toolParameter": "emoji",
+          "required": true,
+          "kind": "input",
+          "target": "input.emoji"
+        },
+        {
+          "toolParameter": "limit",
+          "required": false,
+          "kind": "input",
+          "target": "input.limit"
+        },
+        {
+          "toolParameter": "message",
+          "required": true,
+          "kind": "input",
+          "target": "input.message"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["cursor", "emoji", "limit", "message"]
+        }
+      ]
+    },
+    {
+      "toolName": "ticket-comments.comments.markRead",
+      "apiId": "fixture-comments-api",
+      "namespace": "ticket-comments",
+      "methodName": "markRead",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "thread",
+          "required": false,
+          "kind": "input",
+          "target": "input.thread"
+        },
+        {
+          "toolParameter": "upTo",
+          "required": true,
+          "kind": "input",
+          "target": "input.upTo"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["thread", "upTo"]
+        }
+      ]
+    },
+    {
+      "toolName": "ticket-comments.comments.pin",
+      "apiId": "fixture-comments-api",
+      "namespace": "ticket-comments",
+      "methodName": "pin",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "message",
+          "required": true,
+          "kind": "input",
+          "target": "input.message"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["message"]
+        }
+      ]
+    },
+    {
+      "toolName": "ticket-comments.comments.post",
+      "apiId": "fixture-comments-api",
+      "namespace": "ticket-comments",
+      "methodName": "post",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "blocks",
+          "required": false,
+          "kind": "input",
+          "target": "input.blocks"
+        },
+        {
+          "toolParameter": "body",
+          "required": true,
+          "kind": "input",
+          "target": "input.body"
+        },
+        {
+          "toolParameter": "clientId",
+          "required": false,
+          "kind": "input",
+          "target": "input.clientId"
+        },
+        {
+          "toolParameter": "mentions",
+          "required": false,
+          "kind": "input",
+          "target": "input.mentions"
+        },
+        {
+          "toolParameter": "quotes",
+          "required": false,
+          "kind": "input",
+          "target": "input.quotes"
+        },
+        {
+          "toolParameter": "thread",
+          "required": false,
+          "kind": "input",
+          "target": "input.thread"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["blocks", "body", "clientId", "mentions", "quotes", "thread"]
+        }
+      ]
+    },
+    {
+      "toolName": "ticket-comments.comments.purge",
+      "apiId": "fixture-comments-api",
+      "namespace": "ticket-comments",
+      "methodName": "purge",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "message",
+          "required": true,
+          "kind": "input",
+          "target": "input.message"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["message"]
+        }
+      ]
+    },
+    {
+      "toolName": "ticket-comments.comments.react",
+      "apiId": "fixture-comments-api",
+      "namespace": "ticket-comments",
+      "methodName": "react",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "emoji",
+          "required": true,
+          "kind": "input",
+          "target": "input.emoji"
+        },
+        {
+          "toolParameter": "message",
+          "required": true,
+          "kind": "input",
+          "target": "input.message"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["emoji", "message"]
+        }
+      ]
+    },
+    {
+      "toolName": "ticket-comments.comments.reopen",
+      "apiId": "fixture-comments-api",
+      "namespace": "ticket-comments",
+      "methodName": "reopen",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "thread",
+          "required": true,
+          "kind": "input",
+          "target": "input.thread"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["thread"]
+        }
+      ]
+    },
+    {
+      "toolName": "ticket-comments.comments.resolve",
+      "apiId": "fixture-comments-api",
+      "namespace": "ticket-comments",
+      "methodName": "resolve",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "thread",
+          "required": true,
+          "kind": "input",
+          "target": "input.thread"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["thread"]
+        }
+      ]
+    },
+    {
+      "toolName": "ticket-comments.comments.unpin",
+      "apiId": "fixture-comments-api",
+      "namespace": "ticket-comments",
+      "methodName": "unpin",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "message",
+          "required": true,
+          "kind": "input",
+          "target": "input.message"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["message"]
+        }
+      ]
+    },
+    {
+      "toolName": "ticket-comments.comments.unreact",
+      "apiId": "fixture-comments-api",
+      "namespace": "ticket-comments",
+      "methodName": "unreact",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "emoji",
+          "required": true,
+          "kind": "input",
+          "target": "input.emoji"
+        },
+        {
+          "toolParameter": "message",
+          "required": true,
+          "kind": "input",
+          "target": "input.message"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["emoji", "message"]
+        }
+      ]
+    },
+    {
+      "toolName": "ticket-comments.comments.view",
+      "apiId": "fixture-comments-api",
+      "namespace": "ticket-comments",
+      "methodName": "view",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        }
+      ]
+    }
+  ]
+}

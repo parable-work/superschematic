@@ -8,11 +8,13 @@ import { createReplyInterpreter, referenceInText } from './reply-interpreter.js'
 import type { AgentTool } from './agents.js';
 import { createLogger, type Logger } from './logger.js';
 import type { EventDefinition, PlainRepository } from './orm.js';
-import type { ChannelAdapter, DeliveryState, InboundMessage, WebhookRequest } from './providers/channel.js';
+import type { ChannelAdapter, DeliveryState, InboundMessage, OutboundWake, PushPlatform, WakePriority, WebhookRequest } from './providers/channel.js';
 import type { Providers } from './providers/registry.js';
 import type { QueueDefinition } from './queue-core.js';
 import { claimsOver, enqueue, workerQueueOf, type QueueSource } from './queue-orm.js';
+import { revealed } from './secret.js';
 import { sha256Hex } from './sha256.js';
+import { teamsOf } from './teams.js';
 import { idKey, uuidValue } from './uuid.js';
 import type { WorkerQueue } from './worker.js';
 
@@ -96,6 +98,15 @@ export const CODE_TTL_SECONDS = 1800;
 
 /** How many wrong answers a code takes before it is spent. */
 export const CODE_ATTEMPTS = 5;
+
+/** Default maximum active push devices per principal before oldest unseen devices are LRU-evicted (#932). */
+export const DEFAULT_PUSH_DEVICE_CAP = 20;
+
+/** Default consecutive failed wake attempts before a push device is auto-revoked (#932). */
+export const DEFAULT_PUSH_DEVICE_FAILURE_CAP = 5;
+
+/** Supported push platforms (#932). */
+export const PUSH_PLATFORMS: readonly PushPlatform[] = ['apns', 'fcm', 'webpush'];
 
 /** The channel kind of the in-app inbox, which every notice reaches. */
 export const INAPP = 'inapp';
@@ -250,6 +261,12 @@ export interface NotifierOptions {
   readonly expand?: (input: Record<string, unknown>) => { readonly occurrences: readonly { readonly dueAt: number }[] };
   readonly deliveryTimeoutSeconds?: number;
   readonly deliveryRetentionDays?: number;
+  /** Maximum active push devices per principal before LRU eviction (default 20, #932). */
+  readonly pushDeviceCap?: number;
+  /** Consecutive failed wake deliveries before auto-revoking a push device (default 5, #932). */
+  readonly pushDeviceFailureCap?: number;
+  /** When true, omit unread badge counts from OutboundWake payloads (#932). */
+  readonly zeroMetadataWake?: boolean;
   /**
    * Optional hook invoked by `fromBehaviorEvent` before the default raise.
    * Return an event id (or `""` to suppress raising a notice) when handled;
@@ -352,8 +369,49 @@ export interface AddIdentityInput {
   readonly trust?: 'unverified' | 'entered';
 }
 
+/** Input for registering or rotating a push device (#932). */
+export interface RegisterPushDeviceInput {
+  readonly platform: PushPlatform;
+  readonly deviceToken: string;
+  /** Optional opaque wake capability returned on initial registration to rotate the token in place. */
+  readonly wakeCapability?: string;
+  /** Optional device key attestation payload (App Attest, Android Key Attestation). */
+  readonly keyAttestation?: Readonly<Record<string, unknown>> | null;
+  /** Optional session id this device is bound to; revoking the session revokes the device. */
+  readonly session?: string | null;
+}
+
+/** Result of registering or rotating a push device (#932). Never exposes the token or hashes. */
+export interface PushDeviceRegistration {
+  readonly id: string;
+  readonly platform: PushPlatform;
+  /** Returned once on initial registration so the client can rotate its token later. */
+  readonly wakeCapability?: string;
+  readonly lastSeenAt: Date;
+  readonly createdAt: Date;
+}
+
+/** Options for cursor-based inbox pull invoked by a woken client (#932). */
+export interface PullInboxSinceOptions {
+  /** Opaque cursor returned by a previous pullInboxSince call; absent or "0" starts from the beginning. */
+  readonly cursor?: string;
+  /** Maximum notices to return (default 50, max 200). */
+  readonly limit?: number;
+  /** Authenticated caller principal used to re-verify record visibility (@audience, @team, @accessGrants). */
+  readonly principal?: Principal;
+}
+
+/** Result of cursor-based inbox pull (#932). */
+export interface PullInboxSinceResult {
+  readonly notices: readonly NoticeRow[];
+  readonly cursor: string;
+  readonly hasMore: boolean;
+}
+
 /** The notifier. */
 export interface Notifier {
+  /** Whether the underlying database declares @notifier("pushDevices") (#932). */
+  readonly hasPushDevices: boolean;
   /** Raises an event in tx, the transaction of the change that caused it, and resolves to its id. */
   raise(tx: any, event: RaiseInput): Promise<string>;
   /** Raises a behavior's event (D104), as its behavior worker's Workers method hands it: kind is the use's member, a dot and the behavior's kind. */
@@ -377,8 +435,18 @@ export interface Notifier {
   checkHealth(): Promise<readonly { readonly slot: string; readonly kind: string; readonly ok: boolean; readonly detail?: string }[]>;
   /** The caller's notices, newest first. */
   inbox(recipient: RecipientRef, options?: { readonly state?: readonly string[]; readonly limit?: number }): Promise<NoticeRow[]>;
+  /** Cursor-based inbox pull for woken clients, re-verifying record visibility at read time (#932). */
+  pullInboxSince(recipient: RecipientRef, options?: PullInboxSinceOptions): Promise<PullInboxSinceResult>;
   markRead(recipient: RecipientRef, notice: string): Promise<void>;
   acknowledge(recipient: RecipientRef, notice: string, via?: string): Promise<void>;
+  /** Registers or rotates a push device for recipient, enforcing the per-principal LRU cap (#932). */
+  registerPushDevice(recipient: RecipientRef, input: RegisterPushDeviceInput): Promise<PushDeviceRegistration>;
+  /** Revokes one push device owned by recipient (#932). */
+  revokePushDevice(recipient: RecipientRef, id: string, reason?: string): Promise<void>;
+  /** Revokes all active push devices bound to sessionId (#932). */
+  revokeSessionPushDevices(sessionId: string): Promise<number>;
+  /** Revokes all active push devices of principalId, optionally keeping keepSessionId (#932). */
+  revokePrincipalPushDevices(principalId: string, keepSessionId?: string): Promise<number>;
   /** Adds an address of a principal; unverified until it replies with the code startVerification sends. */
   addIdentity(input: AddIdentityInput): Promise<ChannelIdentityRow>;
   /** Sends a code to an identity's address, which a reply on that channel, or confirmIdentity, answers. */
@@ -471,6 +539,16 @@ function randomCode(): string {
 
 function newId(): string {
   return crypto.randomUUID();
+}
+
+function randomCapability(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function isWakeChannel(adapter: ChannelAdapter): boolean {
+  return adapter.deliveryMode === 'wake' || (typeof adapter.sendWake === 'function' && typeof adapter.send !== 'function');
 }
 
 /** The wall minutes of the day at instant in zone. */
@@ -684,6 +762,9 @@ export function createNotifier(options: NotifierOptions): Notifier {
   const now = options.now ?? (() => new Date());
   const timeoutSeconds = options.deliveryTimeoutSeconds ?? DEFAULT_DELIVERY_TIMEOUT_SECONDS;
   const retentionDays = options.deliveryRetentionDays ?? DEFAULT_DELIVERY_RETENTION_DAYS;
+  const pushDeviceCap = Math.max(1, options.pushDeviceCap ?? DEFAULT_PUSH_DEVICE_CAP);
+  const pushDeviceFailureCap = Math.max(1, options.pushDeviceFailureCap ?? DEFAULT_PUSH_DEVICE_FAILURE_CAP);
+  const zeroMetadataWake = options.zeroMetadataWake === true;
   const addressKinds = { ...DEFAULT_ADDRESS_KINDS, ...(options.addressKinds ?? {}) };
   const addressKindOf = (channel: string): 'email' | 'phone' | 'handle' => addressKinds[channel] ?? 'handle';
 
@@ -698,6 +779,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
     trust: memberOf('channelTrust'),
     replies: memberOf('replies'),
     identities: memberOf('channelIdentities'),
+    pushDevices: memberOf('pushDevices'),
   };
   for (const part of ['inbox', 'deliveries', 'routes'] as const) {
     if (!parts[part]) throw new TypeError(`createNotifier: the ORM has no @notifier("${part}") table`);
@@ -724,17 +806,31 @@ export function createNotifier(options: NotifierOptions): Notifier {
     readonly adapter: ChannelAdapter;
   }
   let channels: Promise<Channel[]> | undefined;
+  const validateWakeChannelTrust = async (channel: Channel): Promise<void> => {
+    if (!isWakeChannel(channel.adapter)) return;
+    if (channel.adapter.inbound) {
+      throw new NotifierError(`wake channel "${channel.kind}" cannot implement inbound replies (#932)`);
+    }
+    if (!parts.trust) return;
+    const row = await repo(sys(orm), parts.trust).findOne({ channelKind: { eq: channel.kind } });
+    if (row) {
+      throw new NotifierError(`wake channel "${channel.kind}" cannot be listed as a reply-capable channel in ChannelTrust (#932)`);
+    }
+  };
   const channelsOf = (): Promise<Channel[]> => {
     channels ??= (async () => {
       const out: Channel[] = [];
       for (const configured of options.providers?.configured('channel') ?? []) {
         const adapter = await options.providers!.channel(configured.slot);
-        out.push({ slot: configured.slot, kind: adapter.kind, adapter });
+        const channel: Channel = { slot: configured.slot, kind: adapter.kind, adapter };
+        await validateWakeChannelTrust(channel);
+        out.push(channel);
       }
       return out;
     })();
     return channels;
   };
+  const hasWakeChannelOfKind = async (kind: string): Promise<boolean> => (await channelsOf()).some(c => c.kind === kind && isWakeChannel(c.adapter));
   const health = new Map<string, { ok: boolean; detail?: string; at: number }>();
   const healthOf = async (channel: Channel): Promise<{ ok: boolean; detail?: string }> => {
     const cached = health.get(channel.slot);
@@ -833,33 +929,60 @@ export function createNotifier(options: NotifierOptions): Notifier {
     return rolePermissions(grants.rows.map(grant => (grant.roleId === null || grant.roleId === undefined ? undefined : byId.get(idKey(grant.roleId)))));
   };
 
-  /** The principal a recipient reads as (D156): a user by its id, a party or an agent with its active grants. */
+  /** The principal a recipient reads as (D156): a user by its id (with its current teams/grants when declared), a party or an agent with its active grants. */
+  const hasTeamMembers = all.some(([, r]) => r.def.access === 'teamMembers' && Boolean(r.def.teams));
+  const hasAccessGrants = all.some(([, r]) => r.def.access === 'grants');
   const readerOf = async (recipient: RecipientRef): Promise<Principal> => {
-    if (recipient.kind === 'user') return { subject: recipient.id, kind: 'user', permissions: [] };
     const db = sys(orm);
     const rolesMember = rolesMemberOf(db);
-    const held = await activeGrants(db, { holder: recipient.id, now: now() });
-    const byName = await rolesByName(rolesMember ? repo(db, rolesMember) : undefined, held.map(grant => grant.role));
-    const grants: GrantReach[] = held.map(grant => ({
-      id: String(grant.id),
-      targetType: String(grant.targetType),
-      targetId: String(grant.targetId),
-      reaches: reachesOf(byName.get(String(grant.role))?.reaches as string[] | undefined),
-    }));
-    return { subject: recipient.id, kind: recipient.kind, permissions: [], grants };
+    let grants: GrantReach[] | undefined;
+    if (recipient.kind !== 'user' || hasAccessGrants) {
+      const held = await activeGrants(db, { holder: recipient.id, now: now() });
+      if (held.length > 0 || recipient.kind !== 'user') {
+        const byName = await rolesByName(rolesMember ? repo(db, rolesMember) : undefined, held.map(grant => grant.role));
+        grants = held.map(grant => ({
+          id: String(grant.id),
+          targetType: String(grant.targetType),
+          targetId: String(grant.targetId),
+          reaches: reachesOf(byName.get(String(grant.role))?.reaches as string[] | undefined),
+        }));
+      }
+    }
+    let teams: string[] | undefined;
+    if (recipient.kind === 'user' && hasTeamMembers) {
+      try {
+        teams = await teamsOf(orm, [recipient.id]);
+      } catch {
+        teams = [];
+      }
+    }
+    return {
+      subject: recipient.id,
+      kind: recipient.kind,
+      permissions: [],
+      ...(grants ? { grants } : {}),
+      ...(teams ? { teams } : {}),
+    };
+  };
+
+  /** Whether principal reads the record (table, key) through its table's repository. */
+  const readsAs = async (tx: any, principal: Principal, table: string, key: string): Promise<boolean> => {
+    const definition = definitionOf(table);
+    if (!definition) return false;
+    const as = tx.as(principal);
+    const member = tableMember(as, definition.name);
+    if (!member) return false;
+    try {
+      return (await repo(as, member).findOne({ [definition.key]: { eq: key } })) !== null;
+    } catch {
+      return false;
+    }
   };
 
   /** Whether recipient reads the event's record, through its table's repository as the recipient. */
   const reads = async (tx: any, recipient: RecipientRef, event: RaisedEvent): Promise<boolean> => {
     if (event.table === undefined || event.key === undefined) return true;
-    const definition = definitionOf(event.table)!;
-    const reader = await readerOf(recipient);
-    const as = tx.as(reader);
-    try {
-      return (await repo(as, tableMember(as, definition.name)).findOne({ [definition.key]: { eq: event.key } })) !== null;
-    } catch {
-      return false;
-    }
+    return readsAs(tx, await readerOf(recipient), event.table, event.key);
   };
 
   /** The principals a path of the record names: each middle step a to-one relation, the last an own field of ids or a to-one relation by field name or key member (#808). */
@@ -1226,6 +1349,126 @@ export function createNotifier(options: NotifierOptions): Notifier {
     if (next) await queueDelivery(tx, notice, recipient, next, Number(delivery.attempt ?? 1) + 1);
   };
 
+  /**
+   * Blind mobile push wake delivery (#932): fans out an opaque OutboundWake
+   * to each active PushDevice of recipient with zero plaintext title, body,
+   * table, eventKind, or recordKey. Revokes dead tokens (tokenInvalid) and
+   * consecutive permanent failures durably, and falls through to the next
+   * preference channel when zero devices succeed.
+   */
+  const deliverWake = async (id: string, delivery: Values, notice: NoticeRow | null, recipient: RecipientRef | undefined, channel: Channel): Promise<void> => {
+    if (!channel.adapter.sendWake) {
+      await orm.transaction((tx: any) => fallThrough(tx, { ...delivery, slot: channel.slot }, `wake channel ${channel.kind} implements no sendWake`));
+      return;
+    }
+    if (!parts.pushDevices) {
+      await orm.transaction((tx: any) => fallThrough(tx, { ...delivery, slot: channel.slot }, 'the database declares no @notifier("pushDevices") table'));
+      return;
+    }
+    if (!recipient) {
+      await orm.transaction((tx: any) => fallThrough(tx, { ...delivery, slot: channel.slot }, 'wake delivery requires a recipient'));
+      return;
+    }
+    // Re-check quiet hours for non-urgent notices so fallthroughs and retries
+    // never wake a device during quiet hours while urgent wakes always pass.
+    if (notice && notice.urgency !== 'urgent') {
+      const preference = await preferenceOf(orm, recipient, notice.eventKind, notice.urgency);
+      const delay = quietDelaySeconds(now(), preference.timeZone, preference.quietStart, preference.quietEnd);
+      if (delay > 0) {
+        await orm.transaction(async (tx: any) => {
+          await repo(sys(tx), parts.deliveries).updateOne(id, { dueAt: new Date(now().getTime() + delay * 1000) });
+          await enqueue(tx, options.dispatch, { step: 'deliver', delivery: id }, { delaySeconds: delay });
+        });
+        return;
+      }
+    }
+    const devicesRepo = repo(sys(orm), parts.pushDevices);
+    const active = (
+      await devicesRepo.findMany(
+        { principal: { eq: recipient.id }, revokedAt: { isNull: true } },
+        { limit: pushDeviceCap, count: false, orderBy: [{ field: 'lastSeenAt', desc: true }] }
+      )
+    ).rows;
+    if (active.length === 0) {
+      await orm.transaction((tx: any) => fallThrough(tx, { ...delivery, slot: channel.slot }, 'the recipient has no active push devices'));
+      return;
+    }
+    const priority: WakePriority = notice?.urgency === 'urgent' ? 'urgent' : 'normal';
+    let badge: number | undefined;
+    if (!zeroMetadataWake) {
+      const unread = await repo(sys(orm), parts.inbox).findMany({ recipient: { eq: recipient.id }, state: { eq: 'unread' } }, { limit: 1000, count: false });
+      badge = unread.rows.length;
+    }
+    let succeeded = 0;
+    let firstMessageId = '';
+    let firstState: DeliveryState = 'sent';
+    let lastDetail = 'all push device wakes failed';
+    for (const device of active) {
+      const rawToken = device.deviceToken;
+      const handle = rawToken === null || rawToken === undefined ? '' : String(revealed(rawToken as string));
+      if (!handle) {
+        lastDetail = 'push device has no token';
+        continue;
+      }
+      const platform = String(device.platform) as PushPlatform;
+      // Structurally zero-plaintext OutboundWake (#932): carries only opaque
+      // device handle, platform, fresh wakeId, coarse priority, optional badge,
+      // and idempotencyKey.
+      const wake: OutboundWake = {
+        deviceHandle: handle,
+        platform,
+        wakeId: newId(),
+        priority,
+        ...(badge !== undefined ? { badge } : {}),
+        idempotencyKey: `${String(id)}:${String(device.id)}`,
+      };
+      try {
+        const result = await channel.adapter.sendWake(wake);
+        if (result.tokenInvalid) {
+          lastDetail = 'push device token invalid';
+          await devicesRepo.updateOne(device.id, { revokedAt: now(), revokedReason: 'tokenInvalid' });
+          continue;
+        }
+        if (result.state === 'failed') {
+          lastDetail = 'push service reported failure';
+          const failures = Number(device.failedDeliveries ?? 0) + 1;
+          await devicesRepo.updateOne(device.id, failures >= pushDeviceFailureCap ? { failedDeliveries: failures, revokedAt: now(), revokedReason: 'failures' } : { failedDeliveries: failures });
+          continue;
+        }
+        if (Number(device.failedDeliveries ?? 0) > 0) {
+          await devicesRepo.updateOne(device.id, { failedDeliveries: 0 });
+        }
+        succeeded++;
+        if (succeeded === 1) {
+          firstMessageId = result.providerMessageId;
+          firstState = result.state === 'queued' ? 'sent' : result.state;
+        }
+      } catch (err) {
+        lastDetail = err instanceof Error ? err.message : String(err);
+        log.warn('sendWake failed', { slot: channel.slot, delivery: String(id), device: String(device.id), detail: lastDetail });
+        const failures = Number(device.failedDeliveries ?? 0) + 1;
+        await devicesRepo.updateOne(device.id, failures >= pushDeviceFailureCap ? { failedDeliveries: failures, revokedAt: now(), revokedReason: 'failures' } : { failedDeliveries: failures });
+      }
+    }
+    if (succeeded === 0) {
+      await orm.transaction((tx: any) => fallThrough(tx, { ...delivery, slot: channel.slot }, lastDetail));
+      return;
+    }
+    const deliveries = repo(sys(orm), parts.deliveries);
+    await deliveries.updateOne(id, {
+      state: firstState,
+      slot: channel.slot,
+      providerMessageId: firstMessageId || null,
+      sentAt: now(),
+      ...(firstState === 'delivered' ? { deliveredAt: now() } : {}),
+    });
+    if (channel.adapter.status && firstState !== 'delivered' && firstState !== 'read') {
+      await orm.transaction((tx: any) => enqueue(tx, options.dispatch, { step: 'timeout', delivery: id }, { delaySeconds: timeoutSeconds }));
+    } else if (!channel.adapter.status) {
+      await deliveries.updateOne(id, { endedAt: now() });
+    }
+  };
+
   const deliver = async (id: string): Promise<void> => {
     const deliveries = repo(sys(orm), parts.deliveries);
     const delivery = await deliveries.findOne({ id: { eq: id } });
@@ -1242,11 +1485,6 @@ export function createNotifier(options: NotifierOptions): Notifier {
       return;
     }
     const recipient = notice ? recipientOfNotice(notice) : undefined;
-    const address = (delivery.address as string | null) ?? (recipient ? await addressOf(orm, recipient, kind) : undefined);
-    if (!address) {
-      await orm.transaction((tx: any) => fallThrough(tx, delivery, `the recipient has no verified ${addressKindOf(kind)} address`));
-      return;
-    }
     // A notice's recipient is held to its record again at send time: one
     // who lost the record since the event reaches nothing.
     if (notice && recipient && notice.subjectTable && notice.subjectKey) {
@@ -1255,6 +1493,19 @@ export function createNotifier(options: NotifierOptions): Notifier {
         await deliveries.updateOne(id, { state: 'failed', detail: 'withheld', failedAt: now(), endedAt: now() });
         return;
       }
+    }
+    if (isWakeChannel(channel.adapter)) {
+      await deliverWake(id, delivery, notice, recipient, channel);
+      return;
+    }
+    const address = (delivery.address as string | null) ?? (recipient ? await addressOf(orm, recipient, kind) : undefined);
+    if (!address) {
+      await orm.transaction((tx: any) => fallThrough(tx, delivery, `the recipient has no verified ${addressKindOf(kind)} address`));
+      return;
+    }
+    if (!channel.adapter.send) {
+      await orm.transaction((tx: any) => fallThrough(tx, { ...delivery, slot: channel.slot }, `channel ${kind} implements no send`));
+      return;
     }
     const text = notice ? render(notice, kind) : { subject: String(delivery.detail ?? ''), body: String(delivery.detail ?? '') };
     try {
@@ -1395,6 +1646,10 @@ export function createNotifier(options: NotifierOptions): Notifier {
       await deliveries.updateOne(id, { state: 'failed', detail: !channel ? `no ${kind} channel is up` : 'no address', failedAt: now(), endedAt: now() });
       return;
     }
+    if (isWakeChannel(channel.adapter) || !channel.adapter.send) {
+      await deliveries.updateOne(id, { state: 'failed', slot: channel.slot, detail: `wake channel ${kind} cannot carry plaintext content (#932)`, failedAt: now(), endedAt: now() });
+      return;
+    }
     const text = String(delivery.detail ?? '');
     const [subject, ...rest] = text.split('\n');
     try {
@@ -1464,6 +1719,10 @@ export function createNotifier(options: NotifierOptions): Notifier {
     if (!channel) {
       await deliveries.updateOne(row.id, { state: 'failed', detail: `no ${input.channel} channel is up`, failedAt: now(), endedAt: now() });
       throw new NotifierError(`no ${input.channel} channel is up`);
+    }
+    if (isWakeChannel(channel.adapter) || !channel.adapter.send) {
+      await deliveries.updateOne(row.id, { state: 'failed', slot: channel.slot, detail: `wake channel ${input.channel} cannot carry plaintext content (#932)`, failedAt: now(), endedAt: now() });
+      throw new NotifierError(`wake channel ${input.channel} cannot carry plaintext content (#932)`);
     }
     try {
       const sent = await channel.adapter.send({
@@ -1548,7 +1807,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
   const echo = async (input: ReplyInput, address: string, text: string, recipient?: string): Promise<void> => {
     try {
       const channel = await channelOfKind(input.channel, input.slot);
-      if (!channel) return;
+      if (!channel || isWakeChannel(channel.adapter) || !channel.adapter.send) return;
       const deliveries = repo(sys(orm), parts.deliveries);
       const row = await deliveries.createOne({ purpose: 'echo', recipient: recipient ?? null, channelKind: input.channel, slot: channel.slot, address, attempt: 1, state: 'queued' });
       const sent = await channel.adapter.send({ to: address, body: text, idempotencyKey: String(row.id) });
@@ -1582,6 +1841,9 @@ export function createNotifier(options: NotifierOptions): Notifier {
   });
 
   const reply = async (input: ReplyInput): Promise<ReplyOutcome> => {
+    if (await hasWakeChannelOfKind(input.channel)) {
+      throw new NotifierError(`wake channel "${input.channel}" does not accept replies (#932)`);
+    }
     const addressKind = addressKindOf(input.channel);
     const address = normaliseAddress(addressKind, input.from);
     const text = input.body.trim();
@@ -1738,6 +2000,196 @@ export function createNotifier(options: NotifierOptions): Notifier {
     return { outcome: 'done', ...(id ? { reply: id } : {}), notice: notice.id, verb: UNDO_VERB, echo: said, principal: recipient };
   };
 
+  // ---- push devices and wake pull (#932) ----
+
+  const pushDevicesRepo = (db: any): RepositoryShape => {
+    if (!parts.pushDevices) throw new NotifierError('the database declares no @notifier("pushDevices") table');
+    return repo(sys(db), parts.pushDevices);
+  };
+
+  const registerPushDevice = async (recipient: RecipientRef, input: RegisterPushDeviceInput): Promise<PushDeviceRegistration> => {
+    if (!PUSH_PLATFORMS.includes(input.platform)) {
+      throw new NotifierError(`platform must be one of ${PUSH_PLATFORMS.join(', ')}; got ${JSON.stringify(input.platform)}`);
+    }
+    const token = typeof input.deviceToken === 'string' ? input.deviceToken.trim() : '';
+    if (!token) throw new NotifierError('deviceToken is required');
+    const tokenHash = sha256Hex(token);
+    const at = now();
+    return orm.transaction(async (tx: any) => {
+      const devices = pushDevicesRepo(tx);
+      // 1. Rotate an existing device in place when its wakeCapability is presented.
+      if (input.wakeCapability && input.wakeCapability.trim() !== '') {
+        const capHash = sha256Hex(input.wakeCapability.trim());
+        const existing = await devices.findOne({ principal: { eq: recipient.id }, wakeCapabilityHash: { eq: capHash }, revokedAt: { isNull: true } });
+        if (existing) {
+          // If another active row holds the new token, revoke it so one token belongs to one device.
+          const clash = (await devices.findMany({ deviceTokenHash: { eq: tokenHash }, revokedAt: { isNull: true } }, { limit: 20, count: false })).rows;
+          for (const row of clash) {
+            if (sameId(row.id) !== sameId(existing.id)) {
+              await devices.updateOne(row.id, { revokedAt: at, revokedReason: 'reassigned' });
+            }
+          }
+          const updated = await devices.updateOne(existing.id, {
+            platform: input.platform,
+            deviceToken: token,
+            deviceTokenHash: tokenHash,
+            ...(input.keyAttestation !== undefined ? { keyAttestation: input.keyAttestation } : {}),
+            ...(input.session !== undefined ? { session: input.session } : {}),
+            lastSeenAt: at,
+            failedDeliveries: 0,
+          });
+          return {
+            id: String(updated.id),
+            platform: String(updated.platform) as PushPlatform,
+            lastSeenAt: new Date(updated.lastSeenAt as string | Date),
+            createdAt: new Date(updated.createdAt as string | Date),
+          };
+        }
+      }
+      // 2. Check if this device token is already registered and active.
+      const matching = (await devices.findMany({ deviceTokenHash: { eq: tokenHash }, revokedAt: { isNull: true } }, { limit: 20, count: false })).rows;
+      let ownExisting: Values | undefined;
+      for (const row of matching) {
+        if (sameId(row.principal) === sameId(recipient.id) && !ownExisting) {
+          ownExisting = row;
+        } else {
+          // Shared device or reassigned token: revoke the previous owner's binding.
+          await devices.updateOne(row.id, { revokedAt: at, revokedReason: 'reassigned' });
+        }
+      }
+      if (ownExisting) {
+        const updated = await devices.updateOne(ownExisting.id, {
+          platform: input.platform,
+          deviceToken: token,
+          ...(input.keyAttestation !== undefined ? { keyAttestation: input.keyAttestation } : {}),
+          ...(input.session !== undefined ? { session: input.session } : {}),
+          lastSeenAt: at,
+          failedDeliveries: 0,
+        });
+        return {
+          id: String(updated.id),
+          platform: String(updated.platform) as PushPlatform,
+          lastSeenAt: new Date(updated.lastSeenAt as string | Date),
+          createdAt: new Date(updated.createdAt as string | Date),
+        };
+      }
+      // 3. Register a new device with a fresh opaque wake capability returned once.
+      const wakeCapability = randomCapability();
+      const created = await devices.createOne({
+        principal: recipient.id,
+        platform: input.platform,
+        deviceToken: token,
+        deviceTokenHash: tokenHash,
+        wakeCapabilityHash: sha256Hex(wakeCapability),
+        keyAttestation: input.keyAttestation ?? null,
+        session: input.session ?? null,
+        lastSeenAt: at,
+        failedDeliveries: 0,
+        createdAt: at,
+      });
+      // 4. Enforce per-principal active device cap by LRU-evicting oldest unseen devices.
+      const active = (
+        await devices.findMany(
+          { principal: { eq: recipient.id }, revokedAt: { isNull: true } },
+          { limit: pushDeviceCap + 50, count: false, orderBy: [{ field: 'lastSeenAt', desc: true }, { field: 'createdAt', desc: true }] }
+        )
+      ).rows;
+      if (active.length > pushDeviceCap) {
+        for (const excess of active.slice(pushDeviceCap)) {
+          if (sameId(excess.id) === sameId(created.id)) continue;
+          await devices.updateOne(excess.id, { revokedAt: at, revokedReason: 'evicted' });
+        }
+      }
+      return {
+        id: String(created.id),
+        platform: String(created.platform) as PushPlatform,
+        wakeCapability,
+        lastSeenAt: new Date(created.lastSeenAt as string | Date),
+        createdAt: new Date(created.createdAt as string | Date),
+      };
+    });
+  };
+
+  const revokePushDevice = async (recipient: RecipientRef, id: string, reason = 'user'): Promise<void> => {
+    const devices = pushDevicesRepo(orm);
+    const device = await devices.findOne({ id: { eq: id } });
+    if (!device || sameId(device.principal) !== sameId(recipient.id)) {
+      throw new NotifierError('no such push device of the caller');
+    }
+    if (device.revokedAt == null) {
+      await devices.updateOne(device.id, { revokedAt: now(), revokedReason: reason });
+    }
+  };
+
+  const revokeSessionPushDevices = async (sessionId: string): Promise<number> => {
+    if (!parts.pushDevices || !sessionId) return 0;
+    const devices = pushDevicesRepo(orm);
+    const active = (await devices.findMany({ session: { eq: sessionId }, revokedAt: { isNull: true } }, { limit: 1000, count: false })).rows;
+    if (active.length === 0) return 0;
+    const at = now();
+    await devices.updateMany({ id: { in: active.map(row => row.id) } }, { revokedAt: at, revokedReason: 'signout' });
+    return active.length;
+  };
+
+  const revokePrincipalPushDevices = async (principalId: string, keepSessionId?: string): Promise<number> => {
+    if (!parts.pushDevices || !principalId) return 0;
+    const devices = pushDevicesRepo(orm);
+    const active = (await devices.findMany({ principal: { eq: principalId }, revokedAt: { isNull: true } }, { limit: 1000, count: false })).rows;
+    const targets = keepSessionId ? active.filter(row => String(row.session ?? '') !== keepSessionId) : active;
+    if (targets.length === 0) return 0;
+    const at = now();
+    await devices.updateMany({ id: { in: targets.map(row => row.id) } }, { revokedAt: at, revokedReason: 'signout' });
+    return targets.length;
+  };
+
+  const pullInboxSince = async (recipient: RecipientRef, opts: PullInboxSinceOptions = {}): Promise<PullInboxSinceResult> => {
+    const rawCursor = opts.cursor?.trim() ?? '';
+    let cursorRef = 0;
+    if (rawCursor !== '') {
+      if (!/^\d+$/u.test(rawCursor)) throw new NotifierError(`cursor must be a non-negative integer; got ${JSON.stringify(rawCursor)}`);
+      cursorRef = Number(rawCursor);
+    }
+    const limit = Math.min(200, Math.max(1, opts.limit ?? 50));
+    const principal = opts.principal ?? (await readerOf(recipient));
+    const inbox = repo(sys(orm), parts.inbox);
+    const notices: NoticeRow[] = [];
+    let lastRef = cursorRef;
+    let hasMore = false;
+    const batchSize = Math.min(200, Math.max(limit * 2, 50));
+    while (notices.length < limit) {
+      const batch = (
+        await inbox.findMany(
+          { recipient: { eq: recipient.id }, reference: { gt: lastRef } },
+          { limit: batchSize, count: false, orderBy: [{ field: 'reference' }] }
+        )
+      ).rows as NoticeRow[];
+      if (batch.length === 0) break;
+      for (let i = 0; i < batch.length; i++) {
+        const candidate = batch[i]!;
+        const refNum = Number(candidate.reference ?? 0);
+        // Re-verify underlying record visibility as the authenticated caller
+        // (@audience, @team, @accessGrants) at pull time (#932).
+        const subjectTable = candidate.subjectTable ? String(candidate.subjectTable) : undefined;
+        const subjectKey = candidate.subjectKey !== null && candidate.subjectKey !== undefined ? String(candidate.subjectKey) : undefined;
+        if (subjectTable && subjectKey) {
+          const visible = await readsAs(orm, principal, subjectTable, subjectKey);
+          if (!visible) {
+            lastRef = refNum;
+            continue;
+          }
+        }
+        if (notices.length >= limit) {
+          hasMore = true;
+          break;
+        }
+        notices.push(candidate);
+        lastRef = refNum;
+      }
+      if (hasMore || batch.length < batchSize) break;
+    }
+    return { notices, cursor: String(lastRef), hasMore };
+  };
+
   const slotChannel = async (slot: string): Promise<Channel> => {
     const channel = (await channelsOf()).find(c => c.slot === slot);
     if (!channel) throw new NotifierError(`slot ${slot} is no channel of this environment`);
@@ -1747,6 +2199,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
   const order: Readonly<Record<string, number>> = { queued: 0, sent: 1, delivered: 2, read: 3, failed: 4, acknowledged: 5 };
 
   return {
+    hasPushDevices: parts.pushDevices !== undefined,
     raise,
     async fromBehaviorEvent(tx, table, member, event) {
       if (options.onBehaviorEvent) {
@@ -1766,6 +2219,9 @@ export function createNotifier(options: NotifierOptions): Notifier {
     reply,
     async inbound(slot, request) {
       const channel = await slotChannel(slot);
+      if (isWakeChannel(channel.adapter)) {
+        throw new NotifierError(`wake channel "${channel.kind}" does not accept inbound replies (#932)`);
+      }
       if (!channel.adapter.inbound) return [];
       const messages: readonly InboundMessage[] = await channel.adapter.inbound(request);
       const out: ReplyOutcome[] = [];
@@ -1804,6 +2260,7 @@ export function createNotifier(options: NotifierOptions): Notifier {
       const filter: Values = { recipient: { eq: recipient.id }, ...(opts.state ? { state: { in: opts.state } } : {}) };
       return (await repo(sys(orm), parts.inbox).findMany(filter, { limit: opts.limit ?? 50, count: false, orderBy: [{ field: 'reference', desc: true }] })).rows as NoticeRow[];
     },
+    pullInboxSince,
     async markRead(recipient, id) {
       const notice = await ownNotice(orm, recipient, id);
       if (notice.state === 'unread') await repo(sys(orm), parts.inbox).updateOne(notice.id, { state: 'read', readAt: now() });
@@ -1813,6 +2270,10 @@ export function createNotifier(options: NotifierOptions): Notifier {
       if (notice.state === 'acknowledged' || notice.state === 'done') return;
       await orm.transaction((tx: any) => acknowledgeIn(tx, notice, via));
     },
+    registerPushDevice,
+    revokePushDevice,
+    revokeSessionPushDevices,
+    revokePrincipalPushDevices,
     async addIdentity(input) {
       const row = await identitiesRepo(orm).createOne({
         kind: input.kind,

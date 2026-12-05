@@ -161,6 +161,10 @@ export const shelfTable: TableDefinition = {
     softDeleteMany: "UPDATE shelf SET deleted_at = $1, deleted_by = $2%s",
     delete: "DELETE FROM shelf WHERE id = $1",
     deleteMany: "DELETE FROM shelf%s",
+    version: "SELECT _version FROM shelf WHERE id = $1 AND deleted_at IS NULL",
+    versionFence: " AND _version = $%d",
+    softDeleteIfVersion: "UPDATE shelf SET deleted_at = $1, deleted_by = $2 WHERE id = $3 AND _version = $4 AND deleted_at IS NULL",
+    deleteIfVersion: "DELETE FROM shelf WHERE id = $1 AND _version = $2",
   },
   softDelete: true,
   uniqueKeys: {
@@ -295,6 +299,9 @@ export const stockTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM stock WHERE id = $1",
     deleteMany: "DELETE FROM stock%s",
+    version: "SELECT _version FROM stock WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM stock WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = stock.id", rows: "SELECT \"id\", \"shelf_id\", \"ingredient\", \"quantity\", \"_version\" FROM stock WHERE (id) IN (%s)" },

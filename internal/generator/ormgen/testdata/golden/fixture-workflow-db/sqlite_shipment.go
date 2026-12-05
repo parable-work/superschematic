@@ -572,14 +572,9 @@ func (r *ShipmentSQLiteRepository) where(filter *ShipmentFilter, args *[]any, in
 	return shipmentSQLite.where(filter.sqliteConditions(args), includeDeleted)
 }
 
-// orderBy is the ORDER BY of orderBy.
-func (r *ShipmentSQLiteRepository) orderBy(orderBy []ShipmentOrderBy) string {
-	fields := make([]string, len(orderBy))
-	desc := make([]bool, len(orderBy))
-	for i, order := range orderBy {
-		fields[i], desc[i] = string(order.Field), order.Desc
-	}
-	return shipmentSQLite.orderBy(fields, desc, ShipmentQuotedFields)
+// orderByPlan returns the optional LEFT JOINs and ORDER BY clause for orderBy (#664).
+func (r *ShipmentSQLiteRepository) orderByPlan(orderBy []ShipmentOrderBy) (string, string) {
+	return buildShipmentOrderByPlan(orderBy, shipmentSQLite.quoted)
 }
 
 // FindOne retrieves the first Shipment matching the filter
@@ -589,7 +584,8 @@ func (r *ShipmentSQLiteRepository) FindOne(ctx context.Context, filter *Shipment
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
-	record, err := shipmentSQLite.findOne(ctx, r.q(), where, r.orderBy(opts.OrderBy), args)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	record, err := shipmentSQLite.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
 		return nil, err
 	}
@@ -608,7 +604,8 @@ func (r *ShipmentSQLiteRepository) FindMany(ctx context.Context, filter *Shipmen
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
-	records, total, err := shipmentSQLite.findMany(ctx, r.q(), where, r.orderBy(opts.OrderBy), args, opts.Limit, opts.Offset, opts.SkipCount)
+	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
+	records, total, err := shipmentSQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}

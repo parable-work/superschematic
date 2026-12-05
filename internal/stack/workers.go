@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -213,7 +214,10 @@ func (r *resolver) applyWorkerSettings(where, env string, d *deployable, entry *
 // the decorator's. A worker its settings put in drain mode (D145) runs as
 // a job that empties its queue and exits: its instances are then how many
 // of it may run at once, so a range of them is refused, and its idle time
-// is the settings', ir.DefaultWorkerIdleSeconds unless they say.
+// is the settings', ir.DefaultWorkerIdleSeconds unless they say. A worker
+// whose settings give it a range, maxInstances over instances, gets its
+// queues' tables, which a target's scaler counts the messages of (D53,
+// amended).
 func (r *resolver) runWorkers() {
 	for _, name := range slices.Sorted(maps.Keys(r.deployables)) {
 		d := r.deployables[name]
@@ -300,6 +304,18 @@ func (r *resolver) runWorkers() {
 		if s.enabled != nil && !*s.enabled {
 			run.Instances, run.MaxInstances = 0, 0
 		}
+		if run.Scales() {
+			// A scaler counts the messages of each of its queues' tables
+			// (D53, amended): a table its class's @table names (D85), or
+			// the class's name with _queue.
+			for _, queue := range run.AllQueues() {
+				table := r.services[db].QueueTables[queue]
+				if table == "" {
+					table = sqlutil.QueueTableName(&ir.TypeDef{Name: queue})
+				}
+				run.Tables = append(run.Tables, table)
+			}
+		}
 		run.GraceSeconds = registry.WorkerGraceSeconds(d.worker)
 	}
 }
@@ -373,7 +389,7 @@ func (r *resolver) checkBehaviorQueues() {
 	for _, name := range slices.Sorted(maps.Keys(r.deployables)) {
 		d := r.deployables[name]
 		run := d.res.Worker
-		if d.res.Kind != ir.DeployableWorker || run == nil || run.Instances == 0 || run.Database == "" {
+		if d.res.Kind != ir.DeployableWorker || run == nil || (run.Instances == 0 && !run.Scales()) || run.Database == "" {
 			continue
 		}
 		for _, queue := range run.AllQueues() {

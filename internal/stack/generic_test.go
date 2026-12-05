@@ -99,10 +99,13 @@ func mixedShop(platform string) (*ir.Stack, []stack.Service) {
 
 // TestGenericConnector: a fake server calling an exposed server of another
 // provider gets the generic connector (D63): the callee's public address,
-// a token signed with the edge's key, whose private key is a secret
-// member referencing the key node's PKCS#8 PEM; the key node, a tls
-// provider's Ed25519 private key; and the callee's callers field naming
-// the caller as an issuer of its own with the key node's public key PEM.
+// a token signed with the younger of the edge's two rotating key slots
+// (section 9.2), whose private keys are secret members referencing the key
+// nodes' PKCS#8 PEMs, each beside the time its slot rotates; per slot a
+// tls provider's Ed25519 private key, which its slot's  Rotating node
+// replaces, a's every 180 days, b's first half a period after a's; and the
+// callee's callers field naming the caller as an issuer of its own with
+// both key nodes' public key PEMs.
 func TestGenericConnector(t *testing.T) {
 	s, services := mixedShop("other.run")
 	env := mustResolve(t, assemble(t, &otherProvider{}), s, services, "Staging")
@@ -117,7 +120,10 @@ func TestGenericConnector(t *testing.T) {
 			endpoint = b
 		}
 	}
-	if got, want := jsonOf(t, endpoint.Value), `{"credential":{"audience":"shop-api","issuer":"Orders","key":{"$output":{"resource":"Orders.calls.shop-api.key","name":"privateKeyPemPkcs8"}},"source":"signed-token"},"url":"https://shop-api.other.test"}`; got != want {
+	slot := func(name string) string {
+		return `{"key":{"$output":{"resource":"Orders.calls.shop-api.key.` + name + `","name":"privateKeyPemPkcs8"}},"rotates":{"$output":{"resource":"Orders.calls.shop-api.key.` + name + `.rotation","name":"rotationRfc3339"}}}`
+	}
+	if got, want := jsonOf(t, endpoint.Value), `{"credential":{"audience":"shop-api","issuer":"Orders","slots":{"a":`+slot("a")+`,"b":`+slot("b")+`},"source":"signed-token"},"url":"https://shop-api.other.test"}`; got != want {
 		t.Errorf("SHOP_API_SERVICE =\n  %s\nwant\n  %s", got, want)
 	}
 	vars, err := ir.DerivedVariables(endpoint.Field, endpoint.Value)
@@ -125,27 +131,48 @@ func TestGenericConnector(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, v := range vars {
-		if v.Secret != (v.Name == "SHOP_API_SERVICE_CREDENTIAL_KEY") {
+		if v.Secret != (v.Name == "SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY" || v.Name == "SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY") {
 			t.Errorf("%s: Secret = %v", v.Name, v.Secret)
 		}
 	}
 
-	var key *ir.Resource
+	nodes := map[string]*ir.Resource{}
 	for _, res := range env.Resources.Resources {
-		if res.ID == "Orders.calls.shop-api.key" {
-			key = res
+		nodes[res.ID] = res
+	}
+	for _, name := range []string{"a", "b"} {
+		id := "Orders.calls.shop-api.key." + name
+		key, rotation := nodes[id], nodes[id+".rotation"]
+		if key == nil || key.Type != "tls:index/privateKey:PrivateKey" || key.Properties["algorithm"] != "ED25519" ||
+			key.Phase != ir.PhaseInfrastructure || strings.Join(key.Owners, ",") != edge.ID ||
+			key.ReplacedBy == nil || *key.ReplacedBy != (ir.Output{Resource: id + ".rotation", Name: "rotationRfc3339"}) ||
+			strings.Join(key.DependsOn, ",") != id+".rotation" {
+			t.Errorf("key node %s = %s", name, mustMarshal(t, key))
+		}
+		if rotation == nil || rotation.Type != "time:index/rotating:Rotating" || !rotation.Expires ||
+			rotation.Phase != ir.PhaseInfrastructure || strings.Join(rotation.Owners, ",") != edge.ID {
+			t.Errorf("rotation node %s = %s", name, mustMarshal(t, rotation))
 		}
 	}
-	if key == nil || key.Type != "tls:index/privateKey:PrivateKey" || key.Properties["algorithm"] != "ED25519" ||
-		key.Phase != ir.PhaseInfrastructure || strings.Join(key.Owners, ",") != edge.ID {
-		t.Fatalf("key node = %s", mustMarshal(t, key))
+	// a rotates every 180 days from when it is made; b first half a period
+	// after a, from a's rotation time, which it keeps when a rotates, so
+	// the two slots rotate 90 days apart.
+	if got, want := jsonOf(t, nodes["Orders.calls.shop-api.key.a.rotation"].Properties), `{"rotationDays":180}`; got != want {
+		t.Errorf("a's rotation = %s, want %s", got, want)
+	}
+	b := nodes["Orders.calls.shop-api.key.b.rotation"]
+	if got, want := jsonOf(t, b.Properties), `{"rfc3339":{"$output":{"resource":"Orders.calls.shop-api.key.a.rotation","name":"rotationRfc3339"}},"rotationDays":90}`; got != want {
+		t.Errorf("b's rotation = %s, want %s", got, want)
+	}
+	if strings.Join(b.IgnoreChanges, ",") != "rfc3339" || strings.Join(b.DependsOn, ",") != "Orders.calls.shop-api.key.a.rotation" {
+		t.Errorf("b's rotation = %s, want it to keep its base and depend on a's", mustMarshal(t, b))
 	}
 
 	callers := callersOf(env, "shop-api", "shop-api")
 	if callers == nil {
 		t.Fatal("shop-api has no callers field")
 	}
-	if got, want := jsonOf(t, callers.Value), `{"issuers":[{"algorithms":["EdDSA"],"audience":"shop-api","callers":[{"deployable":"Orders","serves":["shop-orders"],"subject":"Orders"}],"issuer":"Orders","keys":[{"pem":{"$output":{"resource":"Orders.calls.shop-api.key","name":"publicKeyPem"}}}],"maxLifetimeSeconds":300}]}`; got != want {
+	if got, want := jsonOf(t, callers.Value), `{"issuers":[{"algorithms":["EdDSA"],"audience":"shop-api","callers":[{"deployable":"Orders","serves":["shop-orders"],"subject":"Orders"}],"issuer":"Orders","keys":[{"pem":{"$output":{"resource":"Orders.calls.shop-api.key.a","name":"publicKeyPem"}}},{"pem":{"$output":{"resource":"Orders.calls.shop-api.key.b","name":"publicKeyPem"}}}],"maxLifetimeSeconds":300}]}`; got != want {
 		t.Errorf("SHOP_API_CALLERS =\n  %s\nwant\n  %s", got, want)
 	}
 

@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/internal/stack/generic"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -68,9 +70,11 @@ const (
 	// worker's: ready once it starts (D53).
 	ReadinessStarted = "started"
 
-	// ReadinessListening is the readiness of an app's process (D78): ready
-	// once its port accepts a connection. The app is the project's own
-	// program, which answers no readiness path of the entrypoint's.
+	// ReadinessListening is the readiness of an app's process (D78) whose
+	// `@app` declares no readiness path: ready once its port accepts a
+	// connection. The app is the project's own program, which answers no
+	// readiness path of the entrypoint's. An app that declares one is
+	// ready once a GET of that path answers 200, as a server is (#654).
 	ReadinessListening = "listening"
 
 	// WorkerConcurrencyVariable is the environment variable a worker reads
@@ -792,14 +796,15 @@ func processEnv(d ir.ResolvedDeployable, claim func(string) error) ([]any, error
 // the build wrote at `server/<stack>/<worker>`, its environment as a
 // server's is, with WorkerConcurrencyVariable set to the concurrency the
 // environment gives it, no port, and a readiness of started. stack dev
-// runs one process for a worker whatever its instances, and none for one
-// the environment turns off.
+// runs one process for a worker whatever its instances, a range of them
+// from zero among them (D53, amended), and none for one the environment
+// turns off.
 func lowerWorker(ctx registry.PlatformContext) (registry.Lowered, error) {
 	d := ctx.Deployable
 	if d.Worker == nil {
 		return registry.Lowered{}, fmt.Errorf("worker %s has no run", d.Name)
 	}
-	if d.Worker.Instances == 0 {
+	if d.Worker.Instances == 0 && !d.Worker.Scales() {
 		return registry.Lowered{}, nil
 	}
 	env, err := processEnv(d, func(name string) error {
@@ -829,8 +834,9 @@ func lowerWorker(ctx registry.PlatformContext) (registry.Lowered, error) {
 // lowerDeriver lowers a deriver to its process (D74): the entrypoint
 // module the build wrote at `server/<stack>/<deriver>`, its environment as
 // a server's is, with WorkerConcurrencyVariable set to the concurrency the
-// environment gives it, no port, and a readiness of started. stack dev
-// runs one process for it, and none when the environment turns it off.
+// environment gives it and the variables of its models and its cost cap
+// (#651), no port, and a readiness of started. stack dev runs one process
+// for it, and none when the environment turns it off.
 func lowerDeriver(ctx registry.PlatformContext) (registry.Lowered, error) {
 	d := ctx.Deployable
 	if d.Deriver == nil {
@@ -840,8 +846,11 @@ func lowerDeriver(ctx registry.PlatformContext) (registry.Lowered, error) {
 		return registry.Lowered{}, nil
 	}
 	env, err := processEnv(d, func(name string) error {
-		if name == WorkerConcurrencyVariable {
+		switch name {
+		case WorkerConcurrencyVariable:
 			return fmt.Errorf("config field %s is the variable the local platform sets to the deriver's concurrency; set it with the deriver's concurrency setting instead", WorkerConcurrencyVariable)
+		case ir.DeriverModelsVariable, ir.DeriverDailyCostCapVariable:
+			return fmt.Errorf("config field %s is a variable the local platform sets to the deriver's models or its cost cap; set it with the deriver's models or dailyCostCapMicros setting instead", name)
 		}
 		return nil
 	})
@@ -849,6 +858,11 @@ func lowerDeriver(ctx registry.PlatformContext) (registry.Lowered, error) {
 		return registry.Lowered{}, err
 	}
 	env = append(env, map[string]any{"name": WorkerConcurrencyVariable, "value": strconv.Itoa(d.Deriver.Concurrency)})
+	// Its models and its cost cap, which the deriver loop reads (#651).
+	variables := d.Deriver.Variables()
+	for _, name := range slices.Sorted(maps.Keys(variables)) {
+		env = append(env, map[string]any{"name": name, "value": variables[name]})
+	}
 	return registry.Lowered{Resources: []*ir.Resource{{
 		ID:   processID(d.Name),
 		Type: TypeProcess,
@@ -876,6 +890,8 @@ func appAddress(ctx registry.PlatformContext) any {
 // (lowerProcess): the entrypoint crate the build wrote at
 // `server/<stack>/<app>`, its environment as its API's server's, and the
 // port its settings give it or one derived as a server's is. It is ready
+// once a GET of the readiness path its `@app` declares answers 200 there,
+// as a server is once its /readyz does (#654), or, when it declares none,
 // once it listens there (ReadinessListening). stack dev runs none for an
 // app the environment turns off.
 func lowerApp(ctx registry.PlatformContext) (registry.Lowered, error) {
@@ -893,6 +909,9 @@ func lowerApp(ctx registry.PlatformContext) (registry.Lowered, error) {
 	process := out.Resources[0].Properties
 	process["kind"] = "app"
 	process["readiness"] = ReadinessListening
+	if d.App.Readiness != "" {
+		process["readiness"] = d.App.Readiness
+	}
 	return out, nil
 }
 
@@ -1042,15 +1061,19 @@ func connectSQL(ctx registry.ConnectorContext) (registry.Connected, error) {
 }
 
 // connectHTTP derives the callee's loopback URL and the service
-// credential the caller sends it (D37): a token signed with the edge's
-// Ed25519 key, whose iss and sub are the caller's deployable and whose aud
-// is the callee's. The edge's key pair is a node the provisioner generates
-// into the environment's state directory, so the derived key is a
-// reference to its private key, which the provisioner resolves when it
-// starts the caller and which no file under the output root holds.
+// credential the caller sends it (D37): a token signed with one of the
+// edge's two Ed25519 key slots, whose iss and sub are the caller's
+// deployable and whose aud is the callee's. Each slot's key pair is a node
+// the provisioner generates into the environment's state directory and
+// replaces every RotationDays, b's first key after half of that, so the
+// two rotate half a period apart (section 9.2). The derived slots are
+// references to each key pair's private key and the time it rotates, which
+// the provisioner resolves when it starts the caller, and which no file
+// under the output root holds; the caller signs with the slot that rotates
+// later, the younger key.
 //
-// The callee gets the edge's public key, a reference to the node's
-// publicJwk output: the caller is an issuer of its own, named by its
+// The callee gets both slots' public keys, references to the nodes'
+// publicJwk outputs: the caller is an issuer of its own, named by its
 // deployable, whose tokens carry the callee's deployable as their audience
 // and live at most SignedTokenLifetime seconds.
 //
@@ -1068,40 +1091,52 @@ func connectHTTP(ctx registry.ConnectorContext) (registry.Connected, error) {
 	for i, ref := range from.Services {
 		serves[i] = ref.Name
 	}
+	var resources []*ir.Resource
+	var public []ir.ServiceAuthKey
+	slot := func(name string, first int) ir.ServiceCredentialSlot {
+		id := generic.KeySlotID(key, name)
+		properties := map[string]any{
+			"caller":       from.Name,
+			"callee":       to.Name,
+			"algorithm":    KeyAlgorithm,
+			"slot":         name,
+			"rotationDays": generic.RotationDays,
+		}
+		if first > 0 {
+			properties["firstRotationDays"] = first
+		}
+		resources = append(resources, &ir.Resource{ID: id, Type: TypeKeyPair, Properties: properties, Phase: ir.PhaseInfrastructure})
+		public = append(public, ir.ServiceAuthKey{JWK: ir.Output{Resource: id, Name: "publicJwk"}})
+		return ir.ServiceCredentialSlot{Key: ir.Output{Resource: id, Name: "privateJwk"}, Rotates: ir.Output{Resource: id, Name: "rotates"}}
+	}
+	a := slot(generic.SlotA, 0)
+	b := slot(generic.SlotB, generic.RotationDays/2)
 	return registry.Connected{
-		Resources: []*ir.Resource{{
-			ID:   key,
-			Type: TypeKeyPair,
-			Properties: map[string]any{
-				"caller":    from.Name,
-				"callee":    to.Name,
-				"algorithm": KeyAlgorithm,
-			},
-			Phase: ir.PhaseInfrastructure,
-		}},
+		Resources: resources,
 		Value: ir.ServiceEndpoint{
 			URL: to.Address,
 			Credential: &ir.ServiceCredential{
 				Source:   ir.CredentialSignedToken,
 				Audience: to.Name,
 				Issuer:   from.Name,
-				Key:      ir.Output{Resource: key, Name: "privateJwk"},
+				Slots:    &ir.ServiceCredentialSlots{A: a, B: b},
 			},
 		},
 		Callee: ir.ServiceAuthIssuer{
 			Issuer:             from.Name,
 			Audience:           to.Name,
 			Algorithms:         []string{ir.AlgorithmEdDSA},
-			Keys:               []ir.ServiceAuthKey{{JWK: ir.Output{Resource: key, Name: "publicJwk"}}},
+			Keys:               public,
 			MaxLifetimeSeconds: SignedTokenLifetime,
 			Callers:            []ir.ServiceAuthCaller{{Subject: from.Name, Deployable: from.Name, Serves: serves}},
 		},
 	}, nil
 }
 
-// keyPairID is the ID of the key pair of the http edges from one server to
-// another. Two edges between the same servers, to two APIs the callee
-// serves, share it: the caller is one issuer to the callee.
+// keyPairID is the prefix of the IDs of the key slots of the http edges
+// from one server to another, `<caller>.calls.<callee>.key.<slot>`. Two
+// edges between the same servers, to two APIs the callee serves, share
+// them: the caller is one issuer to the callee.
 func keyPairID(caller, callee string) string { return caller + ".calls." + callee + ".key" }
 
 // checkNoDomain refuses a domain: a local server is reached on loopback,

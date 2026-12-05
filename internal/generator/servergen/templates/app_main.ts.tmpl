@@ -88,7 +88,7 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   // The identity runtime authenticates its callers, with the config its
   // identity config field holds.
   const {{ $api.Identity }} = await construct({{ tsQuote $api.Service }}, 'identity', () =>
-    {{ $api.Module }}.identityService({ store: {{ $api.Database.Store }}, config: identityConfig({{ tsQuote $api.IdentityField }}){{ if $api.IdentityVerifier }}, verifier: {{ $api.Deps }}.notifier{{ end }} })
+    {{ $api.Module }}.identityService({ store: {{ $api.Database.Store }}, config: identityConfig({{ tsQuote $api.IdentityField }}){{ if $api.IdentityVerifier }}, verifier: {{ $api.Deps }}.notifier{{ end }}{{ if $api.IdentityPushDevices }}, pushDevices: {{ $api.Deps }}.notifier{{ end }} })
   );
 {{- else if $api.Authenticate }}
   const {{ $api.Authenticate }} = await construct({{ tsQuote $api.Service }}, 'authenticator', () => {{ $api.Impl }}.authenticate({{ $api.Deps }}));

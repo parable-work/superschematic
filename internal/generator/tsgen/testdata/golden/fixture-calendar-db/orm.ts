@@ -245,6 +245,9 @@ export const bookingTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM booking WHERE id = $1",
     deleteMany: "DELETE FROM booking%s",
+    version: "SELECT _version FROM booking WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM booking WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = booking.id", rows: "SELECT \"id\", \"title\", \"slot_start\", \"slot_end\", \"desk_id\", \"holds_state\", \"holds_total\", \"status\", \"status_entered_at\", \"_version\" FROM booking WHERE (id) IN (%s)" },
@@ -483,6 +486,9 @@ export const deskTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM desk WHERE id = $1",
     deleteMany: "DELETE FROM desk%s",
+    version: "SELECT _version FROM desk WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM desk WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = desk.id", rows: "SELECT \"id\", \"title\", \"_version\" FROM desk WHERE (id) IN (%s)" },

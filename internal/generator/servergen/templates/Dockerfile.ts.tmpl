@@ -40,11 +40,23 @@
 #
 #   {{ .TypeScript }}
 #
+{{- if .Prebuilt }}
+# The checkout's prebuilt.pin pins the prebuilt rules family its engine
+# sources key (D82), the prerelease {{ .Prebuilt.Tag }}: the rules
+# stage fetches the module from it, checks the manifest against the pinned
+# digest and the tarball against the manifest's, as
+# scripts/prebuilt_deps.py fetch does, and needs no Rust. Regenerate after
+# the pin moves; with no pin for the checkout's sources the stage builds the
+# module from the engine's Cargo workspace instead. The build stage emits
+# the package's dist/ with the module in it, which the workspace's root
+# overrides the package with.
+{{- else }}
 # The rules stage builds the module for wasm32-unknown-unknown from the
 # engine's Cargo workspace of the same checkout, with the crates it reaches
 # by path at their places in it, as the package's build does; the build
 # stage emits the package's dist/ with the module in it, which the
 # workspace's root overrides the package with.
+{{- end }}
 {{- end }}
 {{- with .Docker.VersionGraph }}
 #
@@ -99,6 +111,16 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     && mkdir /native \
     && cp target/release/libsuperscalar_napi.so "/native/superscalar-napi.$triple.node"
 {{- with .Docker.Rules }}
+{{- with .Prebuilt }}
+
+FROM oven/bun:${BUN_VERSION} AS rules
+WORKDIR /prebuilt
+ADD {{ .URL }}/manifest.json {{ .URL }}/{{ .Archive }} ./
+RUN echo "{{ .ManifestSHA256 }}  manifest.json" | sha256sum -c - \
+    && bun -e 'const m = JSON.parse(require("fs").readFileSync("manifest.json", "utf8")); const a = (m.artifacts || []).find((a) => a.file === "{{ .Archive }}"); if (m.family !== "rules" || m.key !== "{{ .Key }}" || !a) throw new Error("manifest.json lists no {{ .Archive }} of rules key {{ .Key }}"); console.log(a.sha256 + "  " + a.file)' | sha256sum -c - \
+    && mkdir /wasm \
+    && tar -xzf {{ .Archive }} -C /wasm {{ $.Docker.Rules.Module }}
+{{- else }}
 
 FROM rust:${RUST_VERSION}-trixie AS rules
 WORKDIR /src
@@ -111,6 +133,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked \
     && cargo build --locked --profile dist --target wasm32-unknown-unknown --manifest-path {{ .Workspace }}/Cargo.toml -p superschematic-rules-wasm \
     && mkdir /wasm \
     && cp {{ .Workspace }}/target/wasm32-unknown-unknown/dist/{{ .Module }} /wasm/
+{{- end }}
 {{- end }}
 {{- with .Docker.VersionGraph }}
 

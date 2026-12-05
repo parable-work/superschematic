@@ -192,6 +192,9 @@ export const orderTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM \"order\" WHERE id = $1",
     deleteMany: "DELETE FROM \"order\"%s",
+    version: "SELECT _version FROM \"order\" WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM \"order\" WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = \"order\".id", rows: "SELECT \"id\", \"title\", \"placed_at\", \"status\", \"status_entered_at\", \"_version\" FROM \"order\" WHERE (id) IN (%s)" },
@@ -353,6 +356,9 @@ export const shipmentTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM shipment WHERE id = $1",
     deleteMany: "DELETE FROM shipment%s",
+    version: "SELECT _version FROM shipment WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM shipment WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = shipment.id", rows: "SELECT \"id\", \"reference\", \"status\", \"status_entered_at\", \"payment_status\", \"payment_status_entered_at\", \"_version\" FROM shipment WHERE (id) IN (%s)" },

@@ -26,6 +26,7 @@ var ops = map[string]op{
 	"validate":     opValidate,
 	"order_keys":   opOrderKeys,
 	"arrange":      opArrange,
+	"upgrade":      opUpgrade,
 }
 
 // TestVectors runs every vector through the C ABI and compares the output
@@ -78,6 +79,8 @@ func TestVectors(t *testing.T) {
 				checkTyped(t, v, OrderKeys)
 			case "arrange":
 				checkTyped(t, v, Arrange)
+			case "upgrade":
+				checkTyped(t, v, Upgrade)
 			}
 		})
 	}

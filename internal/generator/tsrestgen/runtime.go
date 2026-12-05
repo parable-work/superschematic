@@ -151,6 +151,8 @@ func (p *DepsProviders) ChannelSlots() []string {
 type DepsNotifier struct {
 	// Dispatch is the database's dispatch queue class.
 	Dispatch string
+	// PushDevices reports whether the database declares @notifier("pushDevices") (#932).
+	PushDevices bool
 }
 
 // DispatchConst is the name the database's types export the dispatch
@@ -207,6 +209,11 @@ type DepsRoutes struct {
 	// router's authenticator puts a caller's teams on its principal on
 	// every call, through teamAuthenticator around the others.
 	Teams bool
+
+	// Moderation is set for a database with a @moderation("restrictions")
+	// table (#931): the router's authenticator enforces active bans and
+	// timeouts on every authenticated request via moderationAuthenticator.
+	Moderation bool
 
 	// Files is set for a database with an @attachments table (D154): with
 	// a files slot among the API's providers, runtime.ts exports
@@ -408,6 +415,8 @@ func (o *APIOutput) checkRuntimeDeps(deps DepsInfo) error {
 		piece = "the grants and the access log (D156)"
 	case deps.Routes.Teams:
 		piece = "the teams (#735)"
+	case deps.Routes.Moderation:
+		piece = "moderation enforcement (#931)"
 	case deps.Routes.Files && deps.Providers != nil:
 		piece = "the file processor (D159)"
 	default:

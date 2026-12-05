@@ -88,7 +88,12 @@ func overrideRefusal(td *ir.TypeDef) string {
 	case td.VersionGraph != nil || td.GraphMember != nil:
 		return "a version graph's runtimes name its tables themselves (support follows)"
 	case td.Origin == ir.OriginIdentity:
-		return "the user model adds it"
+		// Session, UserCredential, and UserRoleGrant take @table/@column
+		// overrides (#661) read through identitydesc; other expanded
+		// identity tables still keep their default names.
+		if td.Name != ir.IdentitySessionTable && td.Name != ir.IdentityCredentialTable && td.Name != ir.IdentityRoleGrantTable {
+			return "the user model adds it"
+		}
 	case td.Role == ir.RoleProjection:
 		return "it is a projection view, which @projection names"
 	}
@@ -161,6 +166,17 @@ func checkColumnCollisions(schema *ir.Schema, td *ir.TypeDef, r *Result) {
 	}
 	if td.Versioned || td.Optimistic {
 		added(sqlutil.VersionColumn, "a @versioned or @optimistic table keeps its version in")
+	}
+	for _, fd := range td.Fields {
+		if fd == nil || !fd.EncryptedAtRest || !fd.BlindIndex {
+			continue
+		}
+		bidxCol := sqlutil.ColumnName(fd) + "_bidx"
+		if other, taken := columns[bidxCol]; taken {
+			r.errorf(td.Owner, "%s.%s: its column is %s, the blind index column of %s.%s; give one of them another name with @column", td.Name, other, bidxCol, td.Name, fd.Name)
+		} else {
+			columns[bidxCol] = fd.Name + " (blind index)"
+		}
 	}
 }
 

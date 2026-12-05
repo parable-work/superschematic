@@ -272,6 +272,9 @@ export const noteTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM note WHERE id = $1",
     deleteMany: "DELETE FROM note%s",
+    version: "SELECT _version FROM note WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM note WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = note.id", rows: "SELECT \"id\", \"text\", \"revisions_revision\", \"_version\" FROM note WHERE (id) IN (%s)" },
@@ -509,6 +512,9 @@ export const policyTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM policy WHERE id = $1",
     deleteMany: "DELETE FROM policy%s",
+    version: "SELECT _version FROM policy WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM policy WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = policy.id", rows: "SELECT \"id\", \"title\", \"body\", \"updated_at\", \"revisions_revision\", \"_version\" FROM policy WHERE (id) IN (%s)" },

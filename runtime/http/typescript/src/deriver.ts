@@ -37,6 +37,13 @@ than busy (forbidden, a caller without the config's permission, among
 them) or a programming error, rejects runDeriver with the table's name, as
 the engine's loop throws it, so the process ends and says why. The loop
 resolves when its signal aborts, and starts no answer after that.
+
+An environment's settings may map each model label to a provider's model
+and cap what the answers cost in a UTC day (#651), which reach the process
+as DERIVER_MODELS and DERIVER_DAILY_COST_CAP_MICROS (deriverFromEnv). The
+loop hands each item the provider's model of its label, and once the day's
+answers, by the costMicros their usage reports, have cost the cap, it calls
+no answer until the next UTC day.
 */
 
 /** How many stale fields a pull asks for unless set. */
@@ -60,6 +67,12 @@ const MAX_FAILURE = 2_000;
 const MAX_FAILURE_CLASS = 64;
 const MAX_MODEL_ID = 200;
 
+/** The variables deriverFromEnv reads, which a deriver platform sets (#651). */
+export const DERIVER_MODELS_VARIABLE = 'DERIVER_MODELS';
+export const DERIVER_DAILY_COST_CAP_VARIABLE = 'DERIVER_DAILY_COST_CAP_MICROS';
+
+const DAY_MS = 86_400_000;
+
 /** The core's refusals time does not cure: every code of its but busy. */
 const PERMANENT_CODES = new Set(['invalid_schema', 'incompatible_change', 'not_found', 'invalid_argument', 'forbidden', 'invalid_instance', 'conflict', 'vetoed', 'behavior_error', 'internal']);
 
@@ -75,6 +88,8 @@ export interface DerivationItem {
   readonly instruction: string;
   /** The config's model label, which the project maps to a provider's model. */
   readonly model: string;
+  /** The provider's model the environment maps the label to (#651), which runDeriver sets; none when it maps none. */
+  readonly providerModel?: string;
   /** The inputs that hold a value, by field name. */
   readonly inputs: Readonly<Record<string, unknown>>;
   /** The derived field's JSON Schema: what the value must be. */
@@ -139,6 +154,114 @@ export interface DeriverOptions {
   readonly onSettled?: (table: string, result: SettleResult) => void;
   /** Called with a failure of a pull or a settle the loop waits out, the wait before it tries that table again, and the table, for logs. */
   readonly onRetry?: (error: unknown, waitMs: number, table: string) => void;
+  /**
+   * Each model label's provider's model in the environment (#651), which
+   * the answer gets as the item's providerModel. Empty, it gets the label
+   * alone. An item whose label a non-empty map lacks fails as
+   * `unmapped_model`, which counts an attempt, with no answer: the build
+   * refuses such an environment, so only a variable set by hand meets it.
+   */
+  readonly models?: Readonly<Record<string, string>>;
+  /**
+   * The most the answers may cost in a UTC day, the sum of the costMicros
+   * their usage reports, an answer that reports none costing nothing
+   * (#651). Once the day's sum reaches it, the loop calls no answer until
+   * the next UTC day: the items it does not answer stay stale, settled
+   * with nothing and counting no attempt, and onCapped is called once a
+   * day. The answers running when the sum reaches it finish, and their
+   * costs count. Unset or zero is no cap. The sum is the process's: one
+   * that restarts counts the day from zero.
+   */
+  readonly dailyCostCapMicros?: number;
+  /** Called once a UTC day when the answers reach the cost cap, with what they cost, the cap, and when the loop resumes, for logs. */
+  readonly onCapped?: (spentMicros: number, capMicros: number, resumesAt: Date) => void;
+  /** The clock the cost cap's day is read on, in milliseconds: Date.now unless set. */
+  readonly now?: () => number;
+}
+
+/**
+ * Reads the deriver's models and its daily cost cap from the variables its
+ * platform sets (#651): DERIVER_MODELS, a JSON object of each model label to
+ * its provider's model, and DERIVER_DAILY_COST_CAP_MICROS, a whole number of
+ * one or more. An unset variable is none. A value of no shape throws.
+ */
+export function deriverFromEnv(env: Readonly<Record<string, string | undefined>> = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {}): {
+  models?: Record<string, string>;
+  dailyCostCapMicros?: number;
+} {
+  const out: { models?: Record<string, string>; dailyCostCapMicros?: number } = {};
+  const models = env[DERIVER_MODELS_VARIABLE];
+  if (models !== undefined && models !== '') {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(models);
+    } catch (error) {
+      throw new Error(`${DERIVER_MODELS_VARIABLE} is no JSON object of model labels to provider's models: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed) || Object.values(parsed).some(model => typeof model !== 'string')) {
+      throw new Error(`${DERIVER_MODELS_VARIABLE} is no JSON object of model labels to provider's models: ${models}`);
+    }
+    out.models = parsed as Record<string, string>;
+  }
+  const cap = env[DERIVER_DAILY_COST_CAP_VARIABLE];
+  if (cap !== undefined && cap !== '') {
+    const micros = Number(cap);
+    if (!/^[0-9]+$/.test(cap) || !Number.isSafeInteger(micros) || micros < 1) {
+      throw new Error(`${DERIVER_DAILY_COST_CAP_VARIABLE} is ${JSON.stringify(cap)}; it is a whole number of micros, one or more`);
+    }
+    out.dailyCostCapMicros = micros;
+  }
+  return out;
+}
+
+/** What the answers cost in the current UTC day, against a cap (#651). */
+class CostBudget {
+  private day = -1;
+  private spentMicros = 0;
+
+  constructor(
+    readonly capMicros: number,
+    private readonly now: () => number,
+  ) {}
+
+  private roll(): void {
+    const day = Math.floor(this.now() / DAY_MS);
+    if (day !== this.day) {
+      this.day = day;
+      this.spentMicros = 0;
+    }
+  }
+
+  /** The day's sum when it has reached the cap, or undefined: never with no cap. */
+  exhausted(): number | undefined {
+    if (!(this.capMicros > 0)) return undefined;
+    this.roll();
+    return this.spentMicros >= this.capMicros ? this.spentMicros : undefined;
+  }
+
+  /** Adds what an answer cost, by its usage's costMicros, to the day's sum. */
+  charge(answer: unknown): void {
+    if (!(this.capMicros > 0) || typeof answer !== 'object' || answer === null) return;
+    const cost = (answer as { usage?: { costMicros?: unknown } }).usage?.costMicros;
+    if (typeof cost !== 'number' || !Number.isFinite(cost) || cost <= 0) return;
+    this.roll();
+    this.spentMicros += cost;
+  }
+
+  /** The UTC midnight after now, when a capped loop resumes. */
+  resumesAt(): Date {
+    return new Date((Math.floor(this.now() / DAY_MS) + 1) * DAY_MS);
+  }
+}
+
+/** The answer an item whose label a non-empty models lacks gets, with none called. */
+function unmapped(table: string, item: DerivationItem): DerivationAnswer {
+  return {
+    failure: {
+      class: 'unmapped_model',
+      message: `model label ${item.model} of ${table}.${item.field} has no provider's model in ${DERIVER_MODELS_VARIABLE}, which maps the environment's labels; map it in the deriver's models setting and deploy again`,
+    },
+  };
 }
 
 /**
@@ -163,6 +286,10 @@ export async function runDeriver(options: DeriverOptions): Promise<void> {
   const retryMinMs = Math.max(options.retryMinMs ?? RETRY_MIN_MS, 1);
   const retryMaxMs = Math.max(options.retryMaxMs ?? RETRY_MAX_MS, retryMinMs);
   const signal = options.signal ?? new AbortController().signal;
+  const now = options.now ?? Date.now;
+  const budget = new CostBudget(Math.trunc(options.dailyCostCapMicros ?? 0), now);
+  // The UTC day the loop last reported reaching its cap on.
+  let cappedDay = -1;
   let wake: (() => void) | undefined;
   const aborted = (): void => wake?.();
   signal.addEventListener('abort', aborted);
@@ -171,8 +298,30 @@ export async function runDeriver(options: DeriverOptions): Promise<void> {
   // Each skipped item, keyed by (table, id, field), backed off while its
   // sourceHash is unchanged.
   const backedOff = new Map<string, ItemBackoff>();
+  const sleep = (waitMs: number): Promise<void> =>
+    new Promise<void>(resolve => {
+      const timer = setTimeout(done, waitMs);
+      function done(): void {
+        clearTimeout(timer);
+        wake = undefined;
+        resolve();
+      }
+      wake = done;
+    });
   try {
     while (!signal.aborted) {
+      const spent = budget.exhausted();
+      if (spent !== undefined) {
+        // The day's answers cost the cap: call none until the next day,
+        // looking again each idle wait, so a clock that moves on resumes.
+        const day = Math.floor(now() / DAY_MS);
+        if (day !== cappedDay) {
+          cappedDay = day;
+          options.onCapped?.(spent, budget.capMicros, budget.resumesAt());
+        }
+        await sleep(idleMs);
+        continue;
+      }
       let progressed = false;
       for (const [name, table] of Object.entries(options.tables)) {
         if (signal.aborted) {
@@ -183,7 +332,7 @@ export async function runDeriver(options: DeriverOptions): Promise<void> {
           continue;
         }
         try {
-          progressed = (await derive(options, name, table, batchSize, concurrency, backedOff, retryMinMs, retryMaxMs, signal)) || progressed;
+          progressed = (await derive(options, budget, name, table, batchSize, concurrency, backedOff, retryMinMs, retryMaxMs, signal)) || progressed;
           waiting.delete(name);
         } catch (error) {
           if (signal.aborted) {
@@ -203,15 +352,7 @@ export async function runDeriver(options: DeriverOptions): Promise<void> {
         for (const { retryAt } of waiting.values()) {
           waitMs = Math.min(waitMs, Math.max(retryAt - Date.now(), 0));
         }
-        await new Promise<void>(resolve => {
-          const timer = setTimeout(done, waitMs);
-          function done(): void {
-            clearTimeout(timer);
-            wake = undefined;
-            resolve();
-          }
-          wake = done;
-        });
+        await sleep(waitMs);
       }
     }
   } finally {
@@ -237,6 +378,7 @@ function itemKey(table: string, id: string, field: string): string {
 // their wait passes.
 async function derive(
   options: DeriverOptions,
+  budget: CostBudget,
   name: string,
   table: DerivedTable,
   batchSize: number,
@@ -278,14 +420,20 @@ async function derive(
     if (due.length === 0) {
       continue;
     }
-    const answers = await answerAll(options, name, due, concurrency, signal);
+    const answers = await answerAll(options, budget, name, due, concurrency, signal);
     if (signal.aborted) {
       return progressed;
     }
-    const result = await table.settleDerivations({ items: due.map((item, i) => settlementOf(item, answers[i])) });
+    // An item the cost cap kept from its answer settles nothing: it stays
+    // stale, and counts no attempt.
+    const answered = due.flatMap((item, i) => (answers[i] === CAPPED ? [] : [{ item, answer: answers[i] }]));
+    if (answered.length === 0) {
+      return progressed;
+    }
+    const result = await table.settleDerivations({ items: answered.map(({ item, answer }) => settlementOf(item, answer)) });
     const skipped = new Set(result.skipped.map(entry => itemKey(name, entry.id, entry.field)));
     const settledAt = Date.now();
-    for (const item of due) {
+    for (const { item } of answered) {
       const key = itemKey(name, item.id, item.field);
       if (skipped.has(key)) {
         const prev = backedOff.get(key);
@@ -297,6 +445,9 @@ async function derive(
     }
     progressed = progressed || result.settled > 0 || result.failed > 0;
     options.onSettled?.(name, result);
+    if (budget.exhausted() !== undefined) {
+      return progressed;
+    }
   } while (cursor !== null && !signal.aborted);
   if (cursor === null && !signal.aborted) {
     for (const [key, entry] of backedOff) {
@@ -355,18 +506,39 @@ function settlementOf(item: DerivationItem, answer: unknown): DerivationSettleme
   return out;
 }
 
+/** What answerAll holds for an item the cost cap kept from its answer. */
+const CAPPED = Symbol('capped');
+
 // answerAll answers items, concurrency at a time, in their order; a throw
 // is the item's failure. Once the signal aborts it starts no answer more,
-// and the items it did not reach hold none.
-async function answerAll(options: DeriverOptions, name: string, items: readonly DerivationItem[], concurrency: number, signal: AbortSignal): Promise<unknown[]> {
+// and the items it did not reach hold none. Once the day's answers have
+// cost the cap it starts none either, and the items it did not start hold
+// CAPPED; each answer's cost is charged as it returns. With models, an
+// item gets the provider's model of its label, and one whose label they
+// lack fails with no answer.
+async function answerAll(options: DeriverOptions, budget: CostBudget, name: string, items: readonly DerivationItem[], concurrency: number, signal: AbortSignal): Promise<unknown[]> {
   const out: unknown[] = new Array(items.length);
+  const models = options.models !== undefined && Object.keys(options.models).length > 0 ? options.models : undefined;
   let next = 0;
   const lane = async (): Promise<void> => {
     while (next < items.length && !signal.aborted) {
       const i = next++;
-      const item = items[i]!;
+      let item = items[i]!;
+      if (budget.exhausted() !== undefined) {
+        out[i] = CAPPED;
+        continue;
+      }
+      if (models !== undefined) {
+        const providerModel = Object.hasOwn(models, item.model) ? models[item.model] : undefined;
+        if (providerModel === undefined) {
+          out[i] = unmapped(name, item);
+          continue;
+        }
+        item = { ...item, providerModel };
+      }
       try {
         out[i] = await options.answer(name, item, signal);
+        budget.charge(out[i]);
       } catch (error) {
         out[i] = { failure: { class: 'thrown', message: error instanceof Error ? error.message : String(error) } };
       }

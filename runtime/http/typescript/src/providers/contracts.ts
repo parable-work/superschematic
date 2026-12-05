@@ -23,7 +23,7 @@ export interface RuntimeContract {
 /** The seven contracts, in the Go runtime's order. */
 export const RUNTIME_CONTRACTS: readonly RuntimeContract[] = Object.freeze([
   { interface: 'credentials', title: 'credential provider', required: ['list', 'resolve'], optional: ['write'] },
-  { interface: 'channel', title: 'channel adapter', required: ['send', 'health'], optional: ['status', 'inbound'] },
+  { interface: 'channel', title: 'channel adapter', required: ['send', 'health'], optional: ['status', 'inbound', 'sendWake'] },
   { interface: 'sandbox', title: 'sandbox provider', required: ['start', 'cancel', 'status', 'cost'] },
   { interface: 'model', title: 'model provider', required: ['complete'] },
   { interface: 'files', title: 'file processor', required: ['extractText', 'preview'] },

@@ -93,7 +93,7 @@ impl From<deadpool_postgres::PoolError> for NotifierError {
     }
 }
 
-fn refused(message: impl Into<String>) -> NotifierError {
+pub(super) fn refused(message: impl Into<String>) -> NotifierError {
     NotifierError::Refused(message.into())
 }
 
@@ -202,7 +202,7 @@ pub struct NoticeWork {
 }
 
 impl NoticeWork {
-    fn step(step: &str) -> Self {
+    pub(super) fn step(step: &str) -> Self {
         Self {
             step: step.to_owned(),
             ..Self::default()
@@ -322,15 +322,16 @@ pub(super) struct Parts {
     pub(super) trust: Option<String>,
     pub(super) replies: Option<String>,
     pub(super) identities: Option<String>,
+    pub(super) push_devices: Option<String>,
 }
 
 #[derive(Clone)]
-struct Channel {
-    slot: String,
-    kind: String,
-    adapter: Arc<dyn ChannelAdapter>,
-    status: bool,
-    inbound: bool,
+pub(super) struct Channel {
+    pub(super) slot: String,
+    pub(super) kind: String,
+    pub(super) adapter: Arc<dyn ChannelAdapter>,
+    pub(super) status: bool,
+    pub(super) inbound: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -340,19 +341,19 @@ struct Health {
     at: SystemTime,
 }
 
-struct Preference {
-    channels: Vec<String>,
-    quiet_start: Option<String>,
-    quiet_end: Option<String>,
-    time_zone: String,
-    digest: Option<String>,
+pub(super) struct Preference {
+    pub(super) channels: Vec<String>,
+    pub(super) quiet_start: Option<String>,
+    pub(super) quiet_end: Option<String>,
+    pub(super) time_zone: String,
+    pub(super) digest: Option<String>,
 }
 
 pub(super) struct Inner {
     tables: Store,
     queue: PartQueue<NoticeWork>,
     definition: &'static Definition,
-    dispatch: QueueDefinition,
+    pub(super) dispatch: QueueDefinition,
     pub(super) parts: Parts,
     providers: Arc<Providers>,
     replies: BTreeMap<String, BTreeMap<String, Arc<dyn ReplyAction>>>,
@@ -361,8 +362,11 @@ pub(super) struct Inner {
     render: Option<Render>,
     permissions_of: Option<Arc<dyn PermissionsOf>>,
     expand: Option<Expand>,
-    timeout_seconds: u64,
+    pub(super) timeout_seconds: u64,
     retention_days: u64,
+    pub(super) push_device_cap: usize,
+    pub(super) push_device_failure_cap: i64,
+    pub(super) zero_metadata_wake: bool,
     now: Option<Clock>,
     health: Mutex<HashMap<String, Health>>,
     pub(super) agents: Option<QueueDefinition>,
@@ -444,7 +448,7 @@ fn many(limit: u32) -> FindOptions {
     }
 }
 
-fn ordered(limit: u32, order: OrderBy) -> FindOptions {
+pub(super) fn ordered(limit: u32, order: OrderBy) -> FindOptions {
     FindOptions {
         order_by: vec![order],
         ..many(limit)
@@ -474,7 +478,7 @@ fn state_order(state: &str) -> u8 {
     }
 }
 
-fn wire_state(state: crate::providers::DeliveryState) -> &'static str {
+pub(super) fn wire_state(state: crate::providers::DeliveryState) -> &'static str {
     use crate::providers::DeliveryState as S;
     match state {
         S::Queued | S::Sent => "sent",
@@ -492,7 +496,7 @@ fn random_code() -> String {
 }
 
 /// The id of a new event, hyphenated, as TypeScript's crypto.randomUUID.
-fn new_id() -> String {
+pub(super) fn new_id() -> String {
     uuid::Uuid::new_v4().hyphenated().to_string()
 }
 
@@ -567,6 +571,7 @@ impl Notifier {
             trust: part("channelTrust"),
             replies: part("replies"),
             identities: part("channelIdentities"),
+            push_devices: part("pushDevices"),
         };
         Ok(Self {
             inner: Arc::new(Inner {
@@ -584,6 +589,9 @@ impl Notifier {
                 expand: None,
                 timeout_seconds: DEFAULT_DELIVERY_TIMEOUT_SECONDS,
                 retention_days: DEFAULT_DELIVERY_RETENTION_DAYS,
+                push_device_cap: super::DEFAULT_PUSH_DEVICE_CAP,
+                push_device_failure_cap: super::DEFAULT_PUSH_DEVICE_FAILURE_CAP,
+                zero_metadata_wake: false,
                 now: None,
                 health: Mutex::new(HashMap::new()),
                 agents: None,
@@ -592,7 +600,7 @@ impl Notifier {
         })
     }
 
-    fn edit(mut self, change: impl FnOnce(&mut Inner)) -> Self {
+    pub(super) fn edit(mut self, change: impl FnOnce(&mut Inner)) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
             change(inner);
         }
@@ -727,7 +735,7 @@ impl Notifier {
 
     /// The repositories over `client` as `reader`, keeping to what it
     /// reads (D156).
-    fn as_reader<'c, C: PgClient>(
+    pub(super) fn as_reader<'c, C: PgClient>(
         &'c self,
         client: Db<'c, C>,
         reader: &Principal,
@@ -742,7 +750,10 @@ impl Notifier {
         Ok(repositories)
     }
 
-    fn definition_of(&self, table: Option<&str>) -> Option<&'static super::super::Table> {
+    pub(super) fn definition_of(
+        &self,
+        table: Option<&str>,
+    ) -> Option<&'static super::super::Table> {
         let table = table?;
         self.inner
             .definition
@@ -796,7 +807,7 @@ impl Notifier {
 
     // ---- channels ----
 
-    fn channels(&self) -> Vec<Channel> {
+    pub(super) fn channels(&self) -> Vec<Channel> {
         let mut out = Vec::new();
         for configured in self
             .inner
@@ -1236,7 +1247,7 @@ impl Notifier {
 
     /// The principal a recipient reads as (D156): a user by its id, a
     /// party or an agent with its active grants.
-    async fn reader_of(&self, recipient: &RecipientRef) -> Result<Principal> {
+    pub(super) async fn reader_of(&self, recipient: &RecipientRef) -> Result<Principal> {
         let kind = recipient.principal_kind();
         if kind == PrincipalKind::User {
             return Ok(Principal::new(recipient.id.as_str(), Vec::<String>::new()));
@@ -1587,7 +1598,7 @@ impl Notifier {
 
     // ---- preferences ----
 
-    async fn preference_of<C: PgClient>(
+    pub(super) async fn preference_of<C: PgClient>(
         &self,
         client: Db<'_, C>,
         recipient: &RecipientRef,
@@ -2197,7 +2208,7 @@ impl Notifier {
             .await?)
     }
 
-    async fn update_delivery(&self, id: &str, update: Values) -> Result<()> {
+    pub(super) async fn update_delivery(&self, id: &str, update: Values) -> Result<()> {
         let client = self.store().client().await?;
         self.sys(client.db())?
             .table(&self.inner.parts.deliveries)?
@@ -2206,7 +2217,7 @@ impl Notifier {
         Ok(())
     }
 
-    async fn fall_through_alone(&self, delivery: &Values, detail: &str) -> Result<()> {
+    pub(super) async fn fall_through_alone(&self, delivery: &Values, detail: &str) -> Result<()> {
         let mut client = self.store().client().await?;
         let tx = client.transaction().await?;
         self.fall_through(tx.db(), delivery, detail).await?;
@@ -2242,21 +2253,6 @@ impl Notifier {
                 .await;
         };
         let recipient = notice.as_ref().map(Self::recipient_of_notice);
-        let address = match (text(&delivery, "address"), &recipient) {
-            (Some(address), _) => Some(address.to_owned()),
-            (None, Some(recipient)) => {
-                let client = self.store().client().await?;
-                self.address_of(client.db(), recipient, &kind).await?
-            }
-            (None, None) => None,
-        };
-        let Some(address) = address else {
-            let detail = format!(
-                "the recipient has no verified {} address",
-                self.address_kind_of(&kind)
-            );
-            return self.fall_through_alone(&delivery, &detail).await;
-        };
         // A notice's recipient is held to its record again at send time:
         // one who lost the record since the event reaches nothing.
         if let (Some(notice), Some(recipient)) = (&notice, &recipient) {
@@ -2275,6 +2271,26 @@ impl Notifier {
                 }
             }
         }
+        if super::push_devices::is_wake_channel(&channel) {
+            return self
+                .deliver_wake(&delivery, notice.as_ref(), recipient.as_ref(), &channel)
+                .await;
+        }
+        let address = match (text(&delivery, "address"), &recipient) {
+            (Some(address), _) => Some(address.to_owned()),
+            (None, Some(recipient)) => {
+                let client = self.store().client().await?;
+                self.address_of(client.db(), recipient, &kind).await?
+            }
+            (None, None) => None,
+        };
+        let Some(address) = address else {
+            let detail = format!(
+                "the recipient has no verified {} address",
+                self.address_kind_of(&kind)
+            );
+            return self.fall_through_alone(&delivery, &detail).await;
+        };
         self.send_notice(&delivery, notice.as_ref(), &channel, &address)
             .await
     }
@@ -2386,6 +2402,15 @@ impl Notifier {
                 .update_delivery(id, obj(json!({ "state": "failed", "detail": detail, "failedAt": now, "endedAt": now })))
                 .await;
         };
+        if super::push_devices::is_wake_channel(&channel) {
+            let detail = format!("wake channel {kind} cannot carry plaintext content (#932)");
+            return self
+                .update_delivery(
+                    id,
+                    obj(json!({ "state": "failed", "slot": channel.slot, "detail": detail, "failedAt": now, "endedAt": now })),
+                )
+                .await;
+        }
         let detail = string(&delivery, "detail");
         let (subject, body) = match detail.split_once('\n') {
             Some((subject, rest)) => (subject.to_owned(), rest.to_owned()),
@@ -2987,6 +3012,20 @@ impl Notifier {
             .await?;
             return Err(refused(detail));
         };
+        if super::push_devices::is_wake_channel(&channel) {
+            let detail = format!(
+                "wake channel {} cannot carry plaintext content (#932)",
+                input.channel
+            );
+            self.update_delivery(
+                &id,
+                obj(
+                    json!({ "state": "failed", "slot": channel.slot, "detail": detail, "failedAt": now, "endedAt": now }),
+                ),
+            )
+            .await?;
+            return Err(refused(detail));
+        }
         let message = OutboundMessage {
             to: input.to.clone(),
             subject: Some(input.subject.unwrap_or_default()),
@@ -3203,6 +3242,9 @@ impl Notifier {
             else {
                 return Ok::<_, NotifierError>(());
             };
+            if super::push_devices::is_wake_channel(&channel) {
+                return Ok::<_, NotifierError>(());
+            }
             let row = {
                 let client = self.store().client().await?;
                 self.sys(client.db())?
@@ -3259,6 +3301,9 @@ impl Notifier {
             else {
                 return Ok::<_, NotifierError>(());
             };
+            if super::push_devices::is_wake_channel(&channel) {
+                return Ok::<_, NotifierError>(());
+            }
             let row = self
                 .sys(client)?
                 .table(&self.inner.parts.deliveries)?
@@ -3352,6 +3397,12 @@ impl Notifier {
     /// The entry point of an inbound message (D153, D157): a reply, a
     /// verification code, or a sender the notifier does not know.
     pub async fn reply(&self, input: ReplyInput) -> Result<ReplyOutcome> {
+        if self.has_wake_channel_of_kind(&input.channel) {
+            return Err(refused(format!(
+                "wake channel {:?} does not accept replies (#932)",
+                input.channel
+            )));
+        }
         let address_kind = self.address_kind_of(&input.channel);
         let address = normalise_address(&address_kind, &input.from);
         let body_text = input.body.trim().to_owned();
@@ -3919,6 +3970,12 @@ impl Notifier {
     /// messages.
     pub async fn inbound(&self, slot: &str, request: &WebhookRequest) -> Result<Vec<ReplyOutcome>> {
         let channel = self.slot_channel(slot)?;
+        if super::push_devices::is_wake_channel(&channel) {
+            return Err(refused(format!(
+                "wake channel {:?} does not accept inbound replies (#932)",
+                channel.kind
+            )));
+        }
         if !channel.inbound {
             return Ok(Vec::new());
         }

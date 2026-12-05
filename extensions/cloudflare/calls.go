@@ -13,10 +13,11 @@ import (
 // D64). A Worker reaches another through a service binding, which admits
 // it: a Worker that is not exposed has no route, so only a Worker holding a
 // binding to it reaches it. The caller identifies itself with D37's signed
-// token, signed with the generic connector's per-edge Ed25519 key (D63), a
-// `tls` PrivateKey node the core registers, whose private key's PEM reaches
-// the caller as a secret_text binding through the secret flag, and whose
-// public key the callee's callers field holds. No runtime reads a service
+// token, signed with the generic connector's per-edge Ed25519 keys (D63),
+// two rotating key slots of `tls` PrivateKey and `time` Rotating nodes the
+// core registers (section 9.2), whose private keys' PEMs reach the caller
+// as secret_text bindings through the secret flag, and whose public keys
+// the callee's callers field holds. No runtime reads a service
 // binding's ctx.props.
 //
 // The binding names the callee's Worker through the output of its worker
@@ -36,53 +37,33 @@ const WorkersHTTPConnector = "cloudflare.workers-workers"
 //   - binding, a service binding named after the derived field to the
 //     callee's Worker, which the platform writes (resourceBinding);
 //   - credential, a signed token whose iss and sub are the caller's
-//     deployable and whose aud is the callee's, signed with the edge key's
-//     private key, a secret member.
+//     deployable and whose aud is the callee's, signed with the younger of
+//     the edge's two rotating key slots' private keys, secret members
+//     (docs/stack-model.md, section 9.2).
 //
-// It returns the edge's key node, which two edges from one caller to two
-// APIs of one callee share, and the callee's issuer: the caller, the key's
-// public key, EdDSA, tokens that live at most 300 seconds. A call between
-// two APIs one server serves stays in process: its value is the server's
-// own address, with no binding and no credential, and fetch.ts hands the
-// request to its own app.
+// It returns the edge's key slots' nodes, which two edges from one caller
+// to two APIs of one callee share, and the callee's issuer: the caller,
+// both slots' public keys, EdDSA, tokens that live at most 300 seconds. A
+// call between two APIs one server serves stays in process: its value is
+// the server's own address, with no binding and no credential, and
+// fetch.ts hands the request to its own app.
 func connectWorkers(ctx registry.ConnectorContext) (registry.Connected, error) {
 	from, to := ctx.From, ctx.To
 	if from.Name == to.Name {
 		return registry.Connected{Value: ir.ServiceEndpoint{URL: to.Address}}, nil
 	}
-	key := stack.GenericKeyPairID(from.Name, to.Name)
-	serves := make([]string, len(from.Services))
-	for i, ref := range from.Services {
-		serves[i] = ref.Name
-	}
+	resources, credential, callee := stack.GenericSignedTokenEdge(from, to)
 	return registry.Connected{
-		Resources: []*ir.Resource{{
-			ID:         key,
-			Type:       stack.GenericKeyType,
-			Properties: map[string]any{"algorithm": stack.GenericKeyAlgorithm},
-			Phase:      ir.PhaseInfrastructure,
-		}},
+		Resources: resources,
 		Value: ir.ServiceEndpoint{
 			URL: to.Address,
 			Binding: &ir.ServiceBinding{
 				Name:   ctx.Edge.Field,
 				Worker: ir.Output{Resource: workerID(to.Name), Name: "name"},
 			},
-			Credential: &ir.ServiceCredential{
-				Source:   ir.CredentialSignedToken,
-				Audience: to.Name,
-				Issuer:   from.Name,
-				Key:      ir.Output{Resource: key, Name: stack.GenericKeyPrivateOutput},
-			},
+			Credential: credential,
 		},
-		Callee: ir.ServiceAuthIssuer{
-			Issuer:             from.Name,
-			Audience:           to.Name,
-			Algorithms:         []string{ir.AlgorithmEdDSA},
-			Keys:               []ir.ServiceAuthKey{{PEM: ir.Output{Resource: key, Name: stack.GenericKeyPublicOutput}}},
-			MaxLifetimeSeconds: stack.GenericSignedTokenLifetime,
-			Callers:            []ir.ServiceAuthCaller{{Subject: from.Name, Deployable: from.Name, Serves: serves}},
-		},
+		Callee: callee,
 	}, nil
 }
 

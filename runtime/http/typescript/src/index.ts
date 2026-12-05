@@ -425,9 +425,11 @@ export {
   tableRemoveCheck,
   tableUpdate,
   tableUpdateCheck,
+  tableUpsert,
+  tableUpsertCheck,
 } from './table-routes.js';
-export type { FilterPathTarget, TableOperation, TableOperationKind, TableRequest } from './table-routes.js';
-export { ListLimitError, isIdListUpdate } from './orm.js';
+export type { FilterPathTarget, TableInclude, TableOperation, TableOperationKind, TableRequest } from './table-routes.js';
+export { ListLimitError, VersionConflictError, isIdListUpdate } from './orm.js';
 export type { IdListUpdate } from './orm.js';
 export {
   GRAPH_PRIMARY_NAME,
@@ -737,6 +739,45 @@ export type {
   MemoryDurableStreamBrokerOptions,
   MemoryStoreDurableStreamBrokerOptions,
 } from './durable-stream.js';
+export {
+  MODERATION_REVOCATION_REF,
+  ModerationErrorCode,
+  accountBannedProblem,
+  accountTimedOutProblem,
+  activeModerationRestrictionOf,
+  attachModerationRestriction,
+  cannotRestrictPeerOrOwnerProblem,
+  checkRestrictionHierarchy,
+  createModeration,
+  enforceAttachedModeration,
+  moderationAuthenticator,
+  moderationOperation,
+  ormRestrictionReader,
+  publishBanRevocation,
+  restrictionSubjects,
+  subscribeBanRevocations,
+} from './moderation.js';
+export type {
+  ActiveRestriction,
+  BanRevocationEvent,
+  CreateModerationOptions,
+  HierarchyCheckInput,
+  ModerationActInput,
+  ModerationActResult,
+  ModerationAction,
+  ModerationAuthenticatorOptions,
+  ModerationNotifier,
+  ModerationOperationKind,
+  ModerationQueueItem,
+  ModerationRouteOp,
+  ModerationRouteRequest,
+  ModerationService,
+  ModerationTargetConfig,
+  QueueReportEntry,
+  ReportReceipt,
+  RestrictionKind,
+  RestrictionReader,
+} from './moderation.js';
 export {
   AGENT_EXECUTION_MODES,
   runRemoteBodyTether,

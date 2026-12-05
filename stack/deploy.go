@@ -59,6 +59,14 @@ type (
 	Gate         = stackdeploy.Gate
 	HazardsError = stackdeploy.HazardsError
 
+	// Acknowledgment is one hazard a pull request acknowledges for an
+	// environment, which an AcknowledgmentsFile in the Stack service's
+	// AcknowledgmentsDir holds (#636); AcknowledgmentsError is a
+	// gate whose acknowledgments do not match the plans.
+	Acknowledgment       = stackdeploy.Acknowledgment
+	AcknowledgmentsFile  = stackdeploy.AcknowledgmentsFile
+	AcknowledgmentsError = stackdeploy.AcknowledgmentsError
+
 	// Prompter asks a person for a secret value.
 	Prompter = stackdeploy.Prompter
 
@@ -239,3 +247,14 @@ func NewOutputs(env *ir.ResolvedEnvironment, parameters map[string]string, resou
 // UnmarshalOutputs decodes an outputs file; see
 // internal/stackdeploy.UnmarshalOutputs.
 func UnmarshalOutputs(data []byte) (*RunOutputs, error) { return stackdeploy.UnmarshalOutputs(data) }
+
+// AcknowledgmentsDir is the directory of a Stack service that holds the
+// acknowledgments of its environments, one <environment>.json each.
+const AcknowledgmentsDir = stackdeploy.AcknowledgmentsDir
+
+// ReadAcknowledgments reads environment's acknowledgments from an
+// acknowledgments directory, refusing an entry that is no
+// <environment>.json of environments, and returns the file's path.
+func ReadAcknowledgments(dir, environment string, environments []string) ([]Acknowledgment, string, error) {
+	return stackdeploy.ReadAcknowledgments(dir, environment, environments)
+}

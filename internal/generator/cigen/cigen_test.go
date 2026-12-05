@@ -317,8 +317,20 @@ func TestGoldenWorkflow(t *testing.T) {
 	}
 	review := w.jobs["preview-review"]
 	if s := review.step("Deploy Review for the pull request"); s == nil || s.If != "github.event.action != 'closed'" ||
-		s.Run != `superschematic stack deploy Review --stack schemas/services/shop-stack --prepared "$RUNNER_TEMP/prepared" --param pr=${{ github.event.pull_request.number }}` {
+		s.Run != `superschematic stack deploy Review --stack schemas/services/shop-stack --prepared "$RUNNER_TEMP/prepared" --param pr=${{ github.event.pull_request.number }} --acknowledgments schemas/services/shop-stack/acknowledgments` {
 		t.Errorf("preview-review's deploy = %+v", s)
+	}
+	// A plan and a deploy read the migration hazards the repository
+	// acknowledges, from beside the Stack service (#636); a
+	// destroy plans no migration.
+	for _, tc := range []struct{ job, step, run string }{
+		{"plan-beta", "Plan Beta", `superschematic stack plan Beta --stack schemas/services/shop-stack --prepared "$RUNNER_TEMP/prepared" --acknowledgments schemas/services/shop-stack/acknowledgments`},
+		{"deploy-beta", "Deploy Beta", `superschematic stack deploy Beta --stack schemas/services/shop-stack --prepared "$RUNNER_TEMP/prepared" --acknowledgments schemas/services/shop-stack/acknowledgments`},
+		{"deploy-live", "Deploy Live", `superschematic stack deploy Live --stack schemas/services/shop-stack --prepared "$RUNNER_TEMP/prepared" --acknowledgments schemas/services/shop-stack/acknowledgments`},
+	} {
+		if s := w.jobs[tc.job].step(tc.step); s == nil || s.Run != tc.run {
+			t.Errorf("%s's %q = %+v, want it to run %s", tc.job, tc.step, s, tc.run)
+		}
 	}
 	if s := review.step("Destroy Review for the pull request"); s == nil || s.If != "github.event.action == 'closed'" ||
 		s.Run != `superschematic stack destroy Review --stack schemas/services/shop-stack --prepared "$RUNNER_TEMP/prepared" --param pr=${{ github.event.pull_request.number }} --yes` {

@@ -44,4 +44,8 @@ pub use subscribe::{
 {{- end}}
 };
 {{- end}}
+{{- if .HasPushDevices}}
+pub use sdk::{PullInboxSinceResult, PushDeviceRegistration, RegisterPushDeviceInput, {{.SDKStructName}}};
+{{- else}}
 pub use sdk::{{.SDKStructName}};
+{{- end}}

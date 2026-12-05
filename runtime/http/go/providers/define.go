@@ -172,14 +172,23 @@ func has(iface Interface, op string, instance any) bool {
 		}
 	case Channel:
 		switch op {
-		case "send", "health":
+		case "send":
+			ch, ok := instance.(ChannelAdapter)
+			return ok && DeliveryModeOf(ch) != DeliveryModeWake
+		case "health":
 			_, ok := instance.(ChannelAdapter)
+			if !ok {
+				_, ok = instance.(ChannelWakeAdapter)
+			}
 			return ok
 		case "status":
 			_, ok := instance.(ChannelStatusReader)
 			return ok
 		case "inbound":
 			_, ok := instance.(ChannelInboundReader)
+			return ok
+		case "sendWake":
+			_, ok := instance.(ChannelWakeSender)
 			return ok
 		}
 	case Sandbox:
@@ -239,6 +248,42 @@ func CheckInstance(d Definition, instance any) ([]string, error) {
 	if instance == nil {
 		return nil, contractErrorf("%s: create made no provider", where)
 	}
+	if d.Implements == Channel {
+		var kind string
+		switch ch := instance.(type) {
+		case ChannelAdapter:
+			kind = ch.Kind()
+		case ChannelWakeAdapter:
+			kind = ch.Kind()
+		default:
+			return nil, contractErrorf("%s: implements no %s, which every %s implements (a %T is no %s or providers.ChannelWakeAdapter)", where, strings.Join(contract.Required, ", "), contract.Title, instance, goInterfaceOf(d.Implements))
+		}
+		mode := DeliveryModeOf(instance)
+		if mode != DeliveryModeContent && mode != DeliveryModeWake {
+			return nil, contractErrorf("%s: deliveryMode must be %q or %q, got %q", where, DeliveryModeContent, DeliveryModeWake, mode)
+		}
+		hasWake := has(Channel, "sendWake", instance)
+		if mode == DeliveryModeWake && !hasWake {
+			return nil, contractErrorf("%s: declares deliveryMode %q and implements no ChannelWakeSender (#932)", where, DeliveryModeWake)
+		}
+		if (mode == DeliveryModeWake || hasWake) && has(Channel, "inbound", instance) {
+			return nil, contractErrorf("%s: a wake channel takes no replies and cannot implement ChannelInboundReader (#932)", where)
+		}
+		if d.ChannelKind != "" && kind != d.ChannelKind {
+			return nil, contractErrorf("%s: declares channelKind %q, and the provider has kind %q", where, d.ChannelKind, kind)
+		}
+		var out []string
+		if mode != DeliveryModeWake {
+			out = append(out, "send")
+		}
+		out = append(out, "health")
+		for _, op := range contract.Optional {
+			if has(d.Implements, op, instance) {
+				out = append(out, op)
+			}
+		}
+		return out, nil
+	}
 	var missing []string
 	for _, op := range contract.Required {
 		if !has(d.Implements, op, instance) {
@@ -247,11 +292,6 @@ func CheckInstance(d Definition, instance any) ([]string, error) {
 	}
 	if len(missing) > 0 {
 		return nil, contractErrorf("%s: implements no %s, which every %s implements (a %T is no %s)", where, strings.Join(missing, ", "), contract.Title, instance, goInterfaceOf(d.Implements))
-	}
-	if d.Implements == Channel && d.ChannelKind != "" {
-		if ch, ok := instance.(ChannelAdapter); ok && ch.Kind() != d.ChannelKind {
-			return nil, contractErrorf("%s: declares channelKind %q, and the provider has kind %q", where, d.ChannelKind, ch.Kind())
-		}
 	}
 	out := slices.Clone(contract.Required)
 	for _, op := range contract.Optional {

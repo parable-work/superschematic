@@ -43,14 +43,15 @@ var templatesFS embed.FS
 
 // SDKOutput contains all generated Python SDK metadata.
 type SDKOutput struct {
-	SchemaName    string
-	Author        string // manifest author, from Naming.PackageAuthor
-	PackageName   string
-	TypesPackage  string
-	SDKClassName  string
-	Namespaces    []NamespaceInfo
-	HasAuth       bool
-	HasPathParams bool // Gates path_segment in client.py, which encodes a path parameter value.
+	SchemaName     string
+	Author         string // manifest author, from Naming.PackageAuthor
+	PackageName    string
+	TypesPackage   string
+	SDKClassName   string
+	Namespaces     []NamespaceInfo
+	HasAuth        bool
+	HasPushDevices bool
+	HasPathParams  bool // Gates path_segment in client.py, which encodes a path parameter value.
 	// HasFilteredEndpoints gates FilterField and filter_query_params in
 	// client.py, which write an operation's typed filter in the bracket
 	// form (D106).
@@ -487,6 +488,7 @@ func Generate(apiOutput *apigen.APIOutput, packageName, typesPackage string, clo
 		Author:             names.PackageAuthor,
 		Namespaces:         nil,
 		HasAuth:            apiOutput.HasAuth,
+		HasPushDevices:     apiOutput.Deps.Wiring != nil && apiOutput.Deps.Wiring.PushDevices,
 		RaisesReaderErrors: names.Python.RaisesSDKReaderErrors(),
 		Timestamp:          clock.RFC3339(),
 		Version:            "1.0.0",

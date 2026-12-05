@@ -1054,19 +1054,15 @@ var ticketSortColumns = map[TicketSortField]struct {
 	TicketSortByTitle: {`ticket.title`, `page_key.title`, false},
 }
 
-// buildTicketOrderByClause builds an ORDER BY clause for Ticket.
-// quotedTable is the table's name as the FROM clause spells it, quoted when
-// it is a keyword (a table named order is "order").
-func buildTicketOrderByClause(orderBy []TicketOrderBy, quotedTable string) string {
-	if len(orderBy) == 0 {
-		return ""
-	}
-
-	var clauses []string
-	for _, order := range orderBy {
+// resolveTicketOrderBy resolves a single TicketOrderBy term
+// (own column or recursive to-one relation path) and appends any required LEFT
+// JOINs to state (#664).
+func resolveTicketOrderBy(order TicketOrderBy, parentAlias, pathPrefix string, inheritedDesc bool, state *orderByJoinState) (string, bool) {
+	desc := inheritedDesc || order.Desc
+	if order.Field != "" {
 		fieldStr := string(order.Field)
 		direction := "ASC"
-		if order.Desc {
+		if desc {
 			direction = "DESC"
 		}
 		// Use pre-computed quoted field name
@@ -1074,14 +1070,36 @@ func buildTicketOrderByClause(orderBy []TicketOrderBy, quotedTable string) strin
 		if !ok {
 			quotedField = fieldStr // Fallback to unquoted if not found
 		}
-		clauses = append(clauses, fmt.Sprintf("%s.%s %s", quotedTable, quotedField, direction))
+		return fmt.Sprintf("%s.%s %s", parentAlias, quotedField, direction), true
 	}
+	return "", false
+}
 
+// buildTicketOrderByPlan builds optional LEFT JOIN clauses for
+// to-one relation sort paths and the ORDER BY clause for Ticket (#664).
+// quotedTable is the table's name as the FROM clause spells it, quoted when
+// it is a keyword (a table named order is "order").
+func buildTicketOrderByPlan(orderBy []TicketOrderBy, quotedTable string) (string, string) {
+	if len(orderBy) == 0 {
+		return "", ""
+	}
+	var state orderByJoinState
+	var clauses []string
+	for _, order := range orderBy {
+		if clause, ok := resolveTicketOrderBy(order, quotedTable, "", false, &state); ok {
+			clauses = append(clauses, clause)
+		}
+	}
 	if len(clauses) == 0 {
-		return ""
+		return "", ""
 	}
+	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+}
 
-	return " ORDER BY " + strings.Join(clauses, ", ")
+// buildTicketOrderByClause builds an ORDER BY clause for Ticket.
+func buildTicketOrderByClause(orderBy []TicketOrderBy, quotedTable string) string {
+	_, clause := buildTicketOrderByPlan(orderBy, quotedTable)
+	return clause
 }
 
 func ticketUUIDValue(value any) (types.IdentityUUID, bool) {
@@ -1470,11 +1488,14 @@ func (r *TicketRepository) FindOne(ctx context.Context, filter *TicketFilter, op
 	var args []interface{}
 	whereClause := r.accessWhere(ctx, filter, &args, 0, false)
 
-	// Build ORDER BY clause
-	orderByClause := buildTicketOrderByClause(opts.OrderBy, `ticket`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildTicketOrderByPlan(opts.OrderBy, `ticket`)
+	if orderJoins != "" && !usePartialFields {
+		selectFields = `"ticket"."id", "ticket"."title", "ticket"."_version"`
+	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM ticket%s%s LIMIT 1`, selectFields, whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM ticket%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -1574,14 +1595,14 @@ func (r *TicketRepository) FindMany(ctx context.Context, filter *TicketFilter, o
 	var args []interface{}
 	whereClause := r.accessWhere(ctx, filter, &args, 0, false)
 
-	// Build ORDER BY clause
-	orderByClause := buildTicketOrderByClause(opts.OrderBy, `ticket`)
+	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
+	orderJoins, orderByClause := buildTicketOrderByPlan(opts.OrderBy, `ticket`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM ticket%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM ticket%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
@@ -1624,9 +1645,47 @@ func (r *TicketRepository) findRelated(ctx context.Context, filter *TicketFilter
 	}
 	var args []interface{}
 	whereClause := r.accessWhere(ctx, filter, &args, 0, false)
-	orderByClause := buildTicketOrderByClause(opts.OrderBy, `ticket`)
+	orderJoins, orderByClause := buildTicketOrderByPlan(opts.OrderBy, `ticket`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM ticket%s%s%s`, selectFields, whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM ticket%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+}
+
+// findRelatedPerParent reads up to perParentLimit rows per distinct value of
+// partitionBy (a qualified FK column) in opts.OrderBy's order, using
+// ROW_NUMBER() OVER (PARTITION BY ...) so multi-parent @hasMany limits cap
+// each parent independently (#664).
+func (r *TicketRepository) findRelatedPerParent(ctx context.Context, partitionBy string, perParentLimit int, filter *TicketFilter, opts *TicketFindOptions) ([]*types.Ticket, error) {
+	if perParentLimit < 0 {
+		return nil, fmt.Errorf("orm: include limit for Ticket must be non-negative, not %d", perParentLimit)
+	}
+	if perParentLimit == 0 {
+		return []*types.Ticket{}, nil
+	}
+	if opts == nil || opts.Fields.IsZero() {
+		return nil, fmt.Errorf("fields must be specified in FindOptions for performance")
+	}
+	fieldStrings := ticketFieldStrings(opts.Fields)
+	if err := validateFields(fieldStrings, TicketAllowedFields); err != nil {
+		return nil, err
+	}
+	selectFields := buildSelectFieldsTyped(fieldStrings, "ticket")
+	if selectFields == "" {
+		return nil, fmt.Errorf("no valid fields specified")
+	}
+	var args []interface{}
+	whereClause := r.accessWhere(ctx, filter, &args, 0, false)
+	orderJoins, orderByClause := buildTicketOrderByPlan(opts.OrderBy, `ticket`)
+	if orderByClause == "" {
+		orderByClause = " ORDER BY " + `ticket.id` + " ASC"
+	}
+	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
+	innerQuery := fmt.Sprintf(`SELECT %s FROM ticket%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	outerCols := make([]string, len(fieldStrings))
+	for i, col := range fieldStrings {
+		outerCols[i] = `_w."` + col + `"`
+	}
+	query := fmt.Sprintf("SELECT %s FROM (%s) AS _w WHERE _w._rn <= %d ORDER BY _w._rn ASC", strings.Join(outerCols, ", "), innerQuery, perParentLimit)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 

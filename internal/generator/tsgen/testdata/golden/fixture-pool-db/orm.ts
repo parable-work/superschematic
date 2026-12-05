@@ -358,6 +358,9 @@ export const accountTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM account WHERE id = $1",
     deleteMany: "DELETE FROM account%s",
+    version: "SELECT _version FROM account WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM account WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = account.id", rows: "SELECT \"id\", \"owner\", \"name\", \"vendor\", \"kind\", \"rank\", \"pool_availability\", \"pool_out_until\", \"pool_out_reason\", \"pool_checked_at\", \"_version\" FROM account WHERE (id) IN (%s)" },

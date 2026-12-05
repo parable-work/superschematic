@@ -196,6 +196,9 @@ export const projectTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM project WHERE id = $1",
     deleteMany: "DELETE FROM project%s",
+    version: "SELECT _version FROM project WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM project WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = project.id", rows: "SELECT \"id\", \"name\", \"status\", \"status_entered_at\", \"_version\" FROM project WHERE (id) IN (%s)" },
@@ -355,6 +358,9 @@ export const taskTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM task WHERE id = $1",
     deleteMany: "DELETE FROM task%s",
+    version: "SELECT _version FROM task WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM task WHERE id = $1 AND _version = $2",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = task.id", rows: "SELECT \"id\", \"title\", \"priority\", \"project_id\", \"status\", \"status_entered_at\", \"_version\" FROM task WHERE (id) IN (%s)" },

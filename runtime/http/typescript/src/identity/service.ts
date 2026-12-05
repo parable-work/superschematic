@@ -194,6 +194,16 @@ export interface EmailVerifier {
   confirmIdentity(identity: string, code: string): Promise<boolean>;
 }
 
+/**
+ * Revokes push devices bound to a session or principal on sign-out, session
+ * revocation, password change/reset, or user disable (#932). Implemented by
+ * Notifier from createNotifier.
+ */
+export interface PushDeviceRevoker {
+  revokeSessionPushDevices(sessionId: string): Promise<number>;
+  revokePrincipalPushDevices(principalId: string, keepSessionId?: string): Promise<number>;
+}
+
 export interface IdentityUser {
   readonly id: string;
   readonly login: string;
@@ -382,6 +392,8 @@ export interface IdentityServiceOptions {
   readonly emailConfirmation?: 'code' | 'trusted' | boolean;
   /** The notifier the email confirmation routes send and check their code through (#815). */
   readonly verifier?: EmailVerifier;
+  /** Revokes push devices bound to a revoked session or disabled user (#932). */
+  readonly pushDevices?: PushDeviceRevoker;
 }
 
 /** Go's RFC 3339 with the fraction's trailing zeros dropped, in UTC: how the Go runtime writes a time. */
@@ -575,6 +587,7 @@ export class IdentityService {
   /** The trust a login's email identity is written with (#815). */
   readonly identityTrust: LoginIdentityTrust;
   private readonly verifier: EmailVerifier | undefined;
+  private readonly pushDevices: PushDeviceRevoker | undefined;
 
   /** Validates the config and starts hashing the dummy password an unknown login verifies against, at the config's cost. */
   constructor(options: IdentityServiceOptions) {
@@ -625,6 +638,7 @@ export class IdentityService {
     this.emailConfirmation = confirmation !== undefined;
     this.identityTrust = confirmation === 'trusted' ? 'entered' : 'unverified';
     this.verifier = options.verifier;
+    this.pushDevices = options.pushDevices;
     this.params = this.config.password.argon2;
     this.dummy = dummyHash(this.params);
     // A failure surfaces on the first login that needs the hash.
@@ -924,6 +938,7 @@ export class IdentityService {
     sessionOnly(p);
     if (p.sessionId === '') throw unauthenticated(new Error('the caller has no session'));
     await this.store.revokeSession(p.sessionId, this.now());
+    await this.pushDevices?.revokeSessionPushDevices(p.sessionId);
   }
 
   /** The caller's user, roles and permissions. */
@@ -960,6 +975,7 @@ export class IdentityService {
     if (!verified.ok || rec.passwordHash === '') throw invalidCredentials();
     const hash = await hashPassword(input.password, this.params);
     await this.store.setPassword(p.id, hash, this.now(), p.sessionId);
+    await this.pushDevices?.revokePrincipalPushDevices(p.id, p.sessionId);
   }
 
   /**
@@ -1004,6 +1020,7 @@ export class IdentityService {
     } catch (error) {
       throw storeProblem(error, 'Session');
     }
+    await this.pushDevices?.revokeSessionPushDevices(sessionId);
   }
 
   /**
@@ -1023,6 +1040,7 @@ export class IdentityService {
     } catch (error) {
       throw storeProblem(error, 'User');
     }
+    await this.pushDevices?.revokePrincipalPushDevices(userId);
   }
 
   /**
@@ -1168,6 +1186,9 @@ export class IdentityService {
     } catch (error) {
       throw storeProblem(error, 'User');
     }
+    if (disabled) {
+      await this.pushDevices?.revokePrincipalPushDevices(id);
+    }
     return this.storedUser(id);
   }
 
@@ -1206,6 +1227,7 @@ export class IdentityService {
     } catch (error) {
       throw storeProblem(error, 'User');
     }
+    await this.pushDevices?.revokePrincipalPushDevices(id);
   }
 
   /**
