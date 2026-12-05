@@ -1,0 +1,21 @@
+[package]
+name = "schemas-fixture-comments-api-sdk"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.99.0"
+description = "Generated Rust SDK for fixture-comments-api schema"
+license = "UNLICENSED"
+
+[dependencies]
+reqwest = { version = "0.13.2", default-features = false, features = ["json", "multipart", "query", "native-tls"] }
+serde = "1.0.228"
+serde_json = "1.0.149"
+serde_path_to_error = "0.1"
+# The wait before a call is sent again after a 429, and the HTTP date its
+# Retry-After may hold.
+tokio = { version = "1", default-features = false, features = ["time"] }
+httpdate = "1.0"
+regex = "1.12"
+thiserror = "2.0"
+percent-encoding = "2.3"
+schemas-fixture-comments-api-types = { path = "../../../types/rust/fixture-comments-api" }
