@@ -206,6 +206,11 @@ func (sqliteDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, erro
 		t := c.SQLiteTrigger(qs)
 		m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: c.Origin})
 	}
+	for _, imm := range out.AuditImmutabilities {
+		for _, t := range imm.SQLiteTriggers(qs) {
+			m.Triggers = append(m.Triggers, &Trigger{Name: t.Name, Table: t.Table, Definition: t.Definition, Origin: imm.Origin, Refuses: t.Refuses})
+		}
+	}
 	// Search's row triggers (D155, D186): each @searchable table's after
 	// each write, which delete its index row with it, copy its audience and
 	// enqueue it, and its sub-tables', which enqueue the row they belong to.
