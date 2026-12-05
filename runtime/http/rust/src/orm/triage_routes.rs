@@ -409,6 +409,12 @@ mod tests {
             extracted_text: None,
             preview: ProcessingState::None,
             preview_object: None,
+            sniffed_media_type: None,
+            width: None,
+            height: None,
+            blurhash: None,
+            sanitized: None,
+            derivatives: None,
         }];
         let mapped = message_json(&row, &files);
         assert_eq!(mapped["id"], "msg-1");

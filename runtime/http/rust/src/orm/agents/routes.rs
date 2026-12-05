@@ -556,7 +556,9 @@ async fn serve_local_gate(agents: &Agents, principal: &Principal, body: &Value) 
             match class {
                 OperationClass::Read => "reads",
                 OperationClass::MessageParty => "messagesSent",
-                OperationClass::InternalWrite | OperationClass::MoneyMovement => "writes",
+                OperationClass::InternalWrite
+                | OperationClass::MoneyMovement
+                | OperationClass::ExternalEgress => "writes",
             },
             1i64,
         )];

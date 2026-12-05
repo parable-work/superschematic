@@ -209,6 +209,16 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 	if err := writeOrchestration(generator, outputDir, output); err != nil {
 		return err
 	}
+	// audit_chain.go holds Append, VerifyChain, and ExportChain for @auditChain
+	// and chained @accessLog repositories (#925).
+	auditChainFile := filepath.Join(outputDir, "audit_chain.go")
+	if len(output.AuditChains) > 0 {
+		if err := generateFile(generator, "audit_chain.tmpl", auditChainFile, output); err != nil {
+			return fmt.Errorf("failed to write audit_chain.go: %w", err)
+		}
+	} else if err := os.Remove(auditChainFile); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove audit_chain.go: %w", err)
+	}
 	if err := writeNotifierSQLite(generator, outputDir, output); err != nil {
 		return err
 	}

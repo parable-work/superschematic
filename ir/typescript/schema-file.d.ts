@@ -44,6 +44,10 @@ export interface AccessGrantsOperationsConfig {
 }
 
 export interface AccessLogDef {
+  chained?: boolean;
+  retentionDays?: number;
+  scopeField?: string;
+  signingKeyEnv?: string;
 }
 
 export interface AgentsDef {
@@ -80,12 +84,35 @@ export interface ArgumentDef {
   validateScale?: number;
 }
 
+export interface AttachmentThumbnailDef {
+  format: string;
+  maxHeight: number;
+  maxWidth: number;
+  name: string;
+}
+
 export interface AttachmentsDef {
+  derivatives?: AttachmentsDerivativesDef;
   maxFileBytes?: number;
   maxFiles?: number;
   maxRowBytes?: number;
   mediaTypes?: string[];
   released: string;
+  sanitize?: AttachmentsSanitizeDef;
+  verifyMagicBytes?: boolean;
+}
+
+export interface AttachmentsDerivativesDef {
+  blurhash?: boolean;
+  queue?: string;
+  thumbnails?: AttachmentThumbnailDef[];
+}
+
+export interface AttachmentsSanitizeDef {
+  canonicalizeMp4?: boolean;
+  maxImagePixels?: number;
+  rejectSvgScripts?: boolean;
+  stripExif?: boolean;
 }
 
 export interface AudienceDef {
@@ -94,6 +121,12 @@ export interface AudienceDef {
   inheritFrom?: string;
   owner?: string;
   queue?: string;
+}
+
+export interface AuditChainDef {
+  retentionDays?: number;
+  scopeField?: string;
+  signingKeyEnv?: string;
 }
 
 export interface BehaviorOperationMCP {
@@ -178,6 +211,21 @@ export interface CalendarSourceDef {
 export interface ChannelIdentitiesDef {
 }
 
+export interface ClassificationDef {
+  field?: string;
+  level?: string;
+  monotonic?: boolean;
+  overridePermission?: string;
+  policy: string;
+}
+
+export interface ClassificationPolicyDef {
+  className?: string;
+  comment?: string;
+  levels: string[];
+  name: string;
+}
+
 export interface ConversationsDef {
   part: string;
 }
@@ -189,6 +237,12 @@ export interface DNSPlacement {
 
 export interface DatabaseDecl {
   hosts: ServiceRef[];
+}
+
+export interface DecisionReceiptsConfig {
+  recordRefusals?: boolean;
+  signingKeyEnv?: string;
+  table: string;
 }
 
 export interface DeployableImage {
@@ -252,6 +306,7 @@ export interface DisplayState {
 
 export interface Document {
   apps?: App[];
+  classificationPolicies?: ClassificationPolicyDef[];
   comment?: string;
   derivers?: Deriver[];
   description?: string;
@@ -337,6 +392,25 @@ export interface EnvironmentDecl {
   settings?: DeployableSettings[];
   target?: string;
   values?: { [key: string]: unknown };
+}
+
+export interface ErasureDef {
+  part: string;
+}
+
+export interface ErasureOperationsConfig {
+  root: string;
+}
+
+export interface ErasureRetention {
+  anonymize?: string[];
+  table: string;
+}
+
+export interface ErasureRootDef {
+  approval?: string;
+  retentionExempt?: ErasureRetention[];
+  settleDelaySeconds?: number;
 }
 
 export interface EventDef {
@@ -713,6 +787,7 @@ export interface OperationSet {
   comment?: string;
   description?: string;
   encrypted?: boolean;
+  erasureOperations?: ErasureOperationsConfig;
   extensions?: Extensions;
   graphOperations?: GraphOperationsConfig;
   mcp?: OperationSetMCP;
@@ -736,6 +811,7 @@ export interface OperationSetFile {
   comment?: string;
   description?: string;
   encrypted?: boolean;
+  erasureOperations?: ErasureOperationsConfig;
   extensions?: Extensions;
   graphOperations?: GraphOperationsConfig;
   kind: 'OperationSet';
@@ -1196,6 +1272,7 @@ export interface TypeDef {
   allowUnknownFields?: boolean;
   attachments?: AttachmentsDef;
   audience?: AudienceDef;
+  auditChain?: AuditChainDef;
   /**
    * The behaviors the type composes, in the order their checks run. A registry
    * admits the behaviors it registers: the core's and its extensions'.
@@ -1204,6 +1281,7 @@ export interface TypeDef {
   bundles?: BundleRef[];
   calendarSources?: CalendarSourceDef[];
   channelIdentities?: ChannelIdentitiesDef;
+  classification?: ClassificationDef;
   comment?: string;
   conversations?: ConversationsDef;
   database?: DatabaseDecl;
@@ -1213,6 +1291,8 @@ export interface TypeDef {
   enqueueOnChange?: EnqueueOnChange[];
   envVars?: boolean;
   environment?: EnvironmentDecl;
+  erasure?: ErasureDef;
+  erasureRoot?: ErasureRootDef;
   events?: EventDef[];
   extends?: string;
   extensions?: Extensions;
@@ -1344,6 +1424,7 @@ export interface VersionGraphConfig {
   enqueueOnCommit?: string;
   enqueueOnRelease?: string;
   name?: string;
+  receipts?: DecisionReceiptsConfig;
   schemaEpoch?: number;
   snapshotEvery?: number;
 }

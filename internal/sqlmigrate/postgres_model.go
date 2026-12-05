@@ -176,6 +176,24 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 		m.Triggers = append(m.Triggers, trigger)
 	}
 
+	// Cross-store erasure fenced-root check helper and fence triggers (#926).
+	if h := out.ErasureFenceHelper; h != nil {
+		m.Functions = append(m.Functions, &Function{
+			Name:       h.FunctionName,
+			Arguments:  sqlgen.ErasureFenceHelperArguments,
+			Definition: h.FunctionSQL(),
+			Origin:     h.Origin,
+		})
+	}
+	for _, ef := range out.ErasureFenceTriggers {
+		m.Functions = append(m.Functions, &Function{Name: ef.FunctionName, Definition: ef.FunctionSQL(), Origin: ef.Origin})
+		trigger, err := modelTrigger(ef.Trigger(), ef.Origin)
+		if err != nil {
+			return nil, err
+		}
+		m.Triggers = append(m.Triggers, trigger)
+	}
+
 	// An @audience table's trigger and a parent's cascade (D156): each
 	// function, and the trigger that runs it. The audience trigger resolves
 	// a table's rows once when it is created on one that holds rows.
@@ -211,6 +229,14 @@ func (postgresDialect) model(schema *ir.Schema, opts sqlgen.Options) (*Model, er
 	for _, c := range out.TeamMemberClears {
 		m.Functions = append(m.Functions, &Function{Name: c.FunctionName, Definition: c.FunctionSQL(), Origin: c.Origin})
 		trigger, err := modelTrigger(c.Trigger(), c.Origin)
+		if err != nil {
+			return nil, err
+		}
+		m.Triggers = append(m.Triggers, trigger)
+	}
+	for _, imm := range out.AuditImmutabilities {
+		m.Functions = append(m.Functions, &Function{Name: imm.FunctionName, Definition: imm.FunctionSQL(), Origin: imm.Origin})
+		trigger, err := modelTrigger(imm.Trigger(), imm.Origin)
 		if err != nil {
 			return nil, err
 		}

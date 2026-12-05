@@ -26,6 +26,15 @@ export type ApprovalsConfigSchema = {
     readonly excludeCreatorPerson?: boolean;
     /** Own fields that list subjects, persons and Agents who may not sign: a caller is excluded when its subject, the person it acts for or its run's Agent is listed. A table's alone: an engine type refuses it. */
     readonly excludeSubjectsIn?: readonly string[];
+    /** Additive governance floor (#925): reads non-overridable requirements from rows of a higher-scope policy table. Every applicable requirement in floorFrom MUST pass conjunctively alongside requirementsFrom (or static gate requirements); lower scopes can add rules, never weaken the floor. */
+    readonly floorFrom?: {
+      /** An own list field of the instance that holds the keys link points at; absent, link points at the instance itself. */
+      readonly in?: string;
+      /** The to-one relation of schema's rows the rows are found by. */
+      readonly link: string;
+      /** The type whose rows are the requirements. */
+      readonly schema: string;
+    };
     /** The states of the type's Workflow a transition from is gated; every state when absent. */
     readonly from?: readonly string[];
     /** The permission a caller needs to sign off. Needed unless the gate reads its requirements from rows. */
@@ -38,6 +47,15 @@ export type ApprovalsConfigSchema = {
     readonly proof?: 'none' | 'recent-sign-in' | 'user-verification';
     /** For recent-sign-in, the most milliseconds a sign-in may come before the sign-off. A table's alone: an engine type refuses it. */
     readonly proofWithinMs?: number;
+    /** Signed, offline-verifiable decision receipts emitted when this gate accepts or refuses a transition (#925). */
+    readonly receipts?: {
+      /** When true, also emit receipts when the gate refuses a transition. */
+      readonly recordRefusals?: boolean;
+      /** Name of a Secret<string> field in @envVars holding the Ed25519 signing key. */
+      readonly signingKeyEnv?: string;
+      /** Append-only table storing signed decision receipts. */
+      readonly table: string;
+    };
     /** Whether each transition the gate guards reads each signer's permission again, so a signer who has lost it stops counting; false when absent, which reads it at the sign-off. A table's alone: an engine type refuses it. */
     readonly recheckPermission?: boolean;
     /** Reads the gate's requirements from the rows of a type, so each instance writes its own: the rows of schema whose to-one relation link points at the instance, or, with in, at one of the keys the instance's own list field in holds. A row holds a requirement's members as its own fields (count, permission, callers, proof, proofWithinMs, excludeCreator, excludeCreatorPerson, excludeSubjectsIn, recheckPermission, agentRole, when) and may hold name, resetOn and archivedAt. An archived row asks for nothing. A row's resetOn spends a sign-off for that requirement alone: a sign-off records the value of each field the rows reset on, and counts for a requirement only while its fields still hold them. The gate then names none of the requirement's members, and names its own resetOn. A table's alone: an engine type refuses it. */

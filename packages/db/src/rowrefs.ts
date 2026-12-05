@@ -44,6 +44,46 @@ export function references<T>(_options?: ReferencesOptions): ClassDecorator {
   return () => {};
 }
 
+/** Privacy sanitization and decompression-bomb limits for @attachments (#933). */
+export interface AttachmentsSanitizeOptions {
+  /** Removes EXIF/GPS/XMP metadata while baking EXIF orientation into pixels before the attachment becomes ready. */
+  readonly stripExif?: boolean;
+  /** Canonicalizes MP4/MOV container metadata when supported by the configured FileProcessor. */
+  readonly canonicalizeMp4?: boolean;
+  /** Refuses active content (scripts, event handlers, javascript: URIs) when image/svg+xml is permitted; true by default. */
+  readonly rejectSvgScripts?: boolean;
+  /** Maximum pixel count (width * height) checked from image headers before pixel decode; 25_000_000 (25 MP) unless set. */
+  readonly maxImagePixels?: number;
+}
+
+/** Supported output formats for declarative attachment thumbnails (#933). */
+export type AttachmentThumbnailFormat = "webp" | "jpeg" | "png";
+
+/** A declarative resized thumbnail derivative for @attachments (#933). */
+export interface AttachmentThumbnailOptions {
+  /** Variant name served via ?variant=<name> (for example "thumb" or "preview"). */
+  readonly name: string;
+  /** Maximum width in pixels, in (0, 4096]. */
+  readonly maxWidth: number;
+  /** Maximum height in pixels, in (0, 4096]. */
+  readonly maxHeight: number;
+  /** Output image format: "webp", "jpeg", or "png". */
+  readonly format: AttachmentThumbnailFormat;
+}
+
+/** Declarative media derivatives and async processing queue for @attachments (#933). */
+export interface AttachmentsDerivativesOptions {
+  /**
+   * Optional empty @queue class for async sanitization and derivative generation.
+   * The build fills its fields: tableName, attachmentId, objectKey, and mediaType.
+   */
+  readonly queue?: SchemaClass;
+  /** Computes a compact BlurHash placeholder string stored on the attachment row. */
+  readonly blurhash?: boolean;
+  /** Bounded image thumbnails generated and stored alongside the attachment. */
+  readonly thumbnails?: readonly AttachmentThumbnailOptions[];
+}
+
 /** The options of @attachments. */
 export interface AttachmentsOptions {
   /**
@@ -60,6 +100,12 @@ export interface AttachmentsOptions {
   readonly maxFiles?: number;
   /** The media types a file may have, each a type (image/png) or a range (image/*); any unless set. */
   readonly mediaTypes?: readonly string[];
+  /** Verifies uploaded bytes against magic-byte signatures during completeUpload (#933); defaults to true when mediaTypes is set. */
+  readonly verifyMagicBytes?: boolean;
+  /** Privacy sanitization and decompression-bomb limits applied during upload completion or async processing (#933). */
+  readonly sanitize?: AttachmentsSanitizeOptions;
+  /** Declarative BlurHash and thumbnail derivatives (#933). */
+  readonly derivatives?: AttachmentsDerivativesOptions;
 }
 
 /**

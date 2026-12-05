@@ -81,6 +81,8 @@ var repositoryMembers = []string{
 	"resolveTenantForReadOrModify", "requireTenantForInsert",
 	"tenantConditionSql", "tenantAndSql", "tenantQualifiedAndSql",
 	"withTenantTransaction", "keyRowsIncludesTenant",
+	// Tamper-evident hash-chained audit logs (#925).
+	"append", "verifyChain", "exportChain", "readChainEntries",
 }
 
 // ORMUse is a use of a behavior on a table as orm.ts writes it: ID, the

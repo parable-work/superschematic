@@ -224,6 +224,8 @@ WASM = "superschematic_versiongraph.wasm"
 RULES_SOURCES = [
     "Cargo.toml",
     "Cargo.lock",
+    "ifc/Cargo.toml",
+    "ifc/src",
     "rules/Cargo.toml",
     "rules/src",
     "rules-behaviors/Cargo.toml",

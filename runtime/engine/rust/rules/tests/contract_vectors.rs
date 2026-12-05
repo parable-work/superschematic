@@ -22,10 +22,10 @@ use serde_json::{json, Map, Value};
 
 use superschematic_rules::{
     Action, Anchor, Answer, Answered, Answers, Assurance, Caller, ChangeSet, Code, Command,
-    DeadlineChange, FieldSpec, KeyedRow, LinkedRows, ListOp, LockKey, OutboxEvent, Outcome,
-    ReadRequest, Refusal, RelationSpec, Row, RowChange, RowImage, RowRef, RowWrite, SharedRow,
-    SharedRowChange, SharedRowWrite, Signal, Step, SubRow, SubRowChange, SubRowWrite, TableRef,
-    TypeSpec, UseSpec, WriteKind,
+    DeadlineChange, DecisionReceiptRecord, FieldSpec, KeyedRow, LinkedRows, ListOp, LockKey,
+    OutboxEvent, Outcome, ReadRequest, Refusal, RelationSpec, Row, RowChange, RowImage, RowRef,
+    RowWrite, SharedRow, SharedRowChange, SharedRowWrite, Signal, Step, SubRow, SubRowChange,
+    SubRowWrite, TableRef, TypeSpec, UseSpec, WriteKind,
 };
 
 fn object(value: Value) -> Map<String, Value> {
@@ -463,6 +463,23 @@ fn signal() -> Signal {
     }
 }
 
+fn decision_receipt() -> DecisionReceiptRecord {
+    DecisionReceiptRecord {
+        table: "DecisionReceipt".to_owned(),
+        signing_key_env: Some("RECEIPT_SIGNING_KEY".to_owned()),
+        scope_id: "tenant-a".to_owned(),
+        target_type: "Order".to_owned(),
+        target_id: "o1".to_owned(),
+        operation: "Workflow.transition:approved".to_owned(),
+        outcome: "accepted".to_owned(),
+        rule_snapshot: json!({"floor": []}),
+        evidence_snapshot: json!({"signOffs": ["alice"]}),
+        actor_id: "alice".to_owned(),
+        acting_for_id: Some("bob".to_owned()),
+        created_at_ms: 1000,
+    }
+}
+
 fn change_set() -> ChangeSet {
     ChangeSet {
         rows: vec![row_writes().remove(1)],
@@ -471,6 +488,7 @@ fn change_set() -> ChangeSet {
         events: vec![outbox_event()],
         deadlines: vec![deadline_changes().remove(0)],
         signals: vec![signal()],
+        receipts: vec![decision_receipt()],
         result: json!({"ok": true}),
     }
 }
@@ -547,6 +565,7 @@ fn contract() -> Map<String, Value> {
     put("CoreOutboxEvent", values(&[outbox_event()]));
     put("CoreDeadlineChange", values(&deadline_changes()));
     put("CoreSignal", values(&[signal()]));
+    put("CoreDecisionReceipt", values(&[decision_receipt()]));
     put("CoreChangeSet", values(&[change_set()]));
     out
 }

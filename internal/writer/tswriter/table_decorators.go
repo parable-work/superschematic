@@ -15,6 +15,11 @@ func init() {
 	symbolPackages["tenantMembers"] = "@superschematic/db"
 	symbolPackages["tenantScoped"] = "@superschematic/db"
 	symbolPackages["tenantGlobal"] = "@superschematic/db"
+	symbolPackages["erasureRoot"] = "@superschematic/db"
+	symbolPackages["erasure"] = "@superschematic/db"
+	symbolPackages["erasureOperations"] = "@superschematic/api"
+	symbolPackages["classificationPolicy"] = "@superschematic/db"
+	symbolPackages["classification"] = "@superschematic/db"
 }
 
 // emitTableFeatureDecorators writes the declarations of a DB class that
@@ -51,6 +56,9 @@ func (e *emitter) emitTableFeatureDecorators(def *ir.TypeDef) {
 	if audience := def.Audience; audience != nil {
 		e.decorator("audience", def.Name, e.audienceArgs(audience))
 	}
+	if cls := def.Classification; cls != nil {
+		e.decorator("classification", def.Name, e.classificationArgs(cls))
+	}
 	if def.AccessGrants != nil {
 		e.decorator("accessGrants", "", "")
 	}
@@ -78,6 +86,34 @@ func (e *emitter) emitTableFeatureDecorators(def *ir.TypeDef) {
 	}
 	if def.TenantGlobal {
 		e.decorator("tenantGlobal", "", "")
+	}
+	if root := def.ErasureRoot; root != nil {
+		var parts []string
+		if root.Approval != "" {
+			parts = append(parts, "approval: "+quote(root.Approval))
+		}
+		if root.SettleDelaySeconds != nil {
+			parts = append(parts, "settleDelaySeconds: "+strconv.Itoa(*root.SettleDelaySeconds))
+		}
+		if len(root.RetentionExempt) > 0 {
+			entries := make([]string, 0, len(root.RetentionExempt))
+			for _, ex := range root.RetentionExempt {
+				if len(ex.Anonymize) == 0 {
+					entries = append(entries, ex.Table)
+				} else {
+					fields := make([]string, len(ex.Anonymize))
+					for i, f := range ex.Anonymize {
+						fields[i] = quote(f)
+					}
+					entries = append(entries, "{ table: "+ex.Table+", anonymize: ["+strings.Join(fields, ", ")+"] }")
+				}
+			}
+			parts = append(parts, "retentionExempt: ["+strings.Join(entries, ", ")+"]")
+		}
+		e.decorator("erasureRoot", "", optionalObject(parts))
+	}
+	if def.Erasure != nil {
+		e.decorator("erasure", "", quote(def.Erasure.Part))
 	}
 	if party := def.Party; party != nil {
 		var parts []string
@@ -201,7 +237,7 @@ func (e *emitter) rowReferencesArgs(refs *ir.RowReferencesDef) string {
 	return optionalObject(parts)
 }
 
-// attachmentsArgs renders @attachments's options (D154).
+// attachmentsArgs renders @attachments's options (D154, #933).
 func (e *emitter) attachmentsArgs(files *ir.AttachmentsDef) string {
 	parts := []string{"released: " + e.classValue(files.Released)}
 	for _, opt := range []struct {
@@ -214,6 +250,47 @@ func (e *emitter) attachmentsArgs(files *ir.AttachmentsDef) string {
 	}
 	if len(files.MediaTypes) > 0 {
 		parts = append(parts, "mediaTypes: "+stringListLiteral(files.MediaTypes))
+	}
+	if files.VerifyMagicBytes != nil {
+		parts = append(parts, fmt.Sprintf("verifyMagicBytes: %t", *files.VerifyMagicBytes))
+	}
+	if s := files.Sanitize; s != nil {
+		var sp []string
+		if s.StripExif {
+			sp = append(sp, "stripExif: true")
+		}
+		if s.CanonicalizeMp4 {
+			sp = append(sp, "canonicalizeMp4: true")
+		}
+		if s.RejectSvgScripts != nil {
+			sp = append(sp, fmt.Sprintf("rejectSvgScripts: %t", *s.RejectSvgScripts))
+		}
+		if s.MaxImagePixels != 0 {
+			sp = append(sp, "maxImagePixels: "+strconv.FormatInt(s.MaxImagePixels, 10))
+		}
+		parts = append(parts, "sanitize: "+objectLiteral(sp))
+	}
+	if d := files.Derivatives; d != nil {
+		var dp []string
+		if d.Queue != "" {
+			dp = append(dp, "queue: "+e.classValue(d.Queue))
+		}
+		if d.Blurhash {
+			dp = append(dp, "blurhash: true")
+		}
+		if len(d.Thumbnails) > 0 {
+			thumbs := make([]string, len(d.Thumbnails))
+			for i, thumb := range d.Thumbnails {
+				thumbs[i] = objectLiteral([]string{
+					"name: " + quote(thumb.Name),
+					"maxWidth: " + strconv.Itoa(thumb.MaxWidth),
+					"maxHeight: " + strconv.Itoa(thumb.MaxHeight),
+					"format: " + quote(thumb.Format),
+				})
+			}
+			dp = append(dp, "thumbnails: ["+strings.Join(thumbs, ", ")+"]")
+		}
+		parts = append(parts, "derivatives: "+objectLiteral(dp))
 	}
 	return objectLiteral(parts)
 }
@@ -261,6 +338,24 @@ func (e *emitter) audienceArgs(audience *ir.AudienceDef) string {
 	return optionalObject(parts)
 }
 
+// classificationArgs renders @classification's options (#924).
+func (e *emitter) classificationArgs(cls *ir.ClassificationDef) string {
+	parts := []string{"policy: " + e.classValue(cls.Policy)}
+	if cls.Field != "" {
+		parts = append(parts, "field: "+quote(cls.Field))
+	}
+	if cls.Level != "" {
+		parts = append(parts, "level: "+quote(cls.Level))
+	}
+	if cls.Monotonic {
+		parts = append(parts, "monotonic: true")
+	}
+	if cls.OverridePermission != "" {
+		parts = append(parts, "overridePermission: "+quote(cls.OverridePermission))
+	}
+	return objectLiteral(parts)
+}
+
 // tableFeatureClassRefs returns the classes def's feature declarations
 // name as values, which must be declared before it: the tables its
 // references keep to, the queues its references, attachments and search
@@ -275,6 +370,9 @@ func tableFeatureClassRefs(def *ir.TypeDef) []string {
 	}
 	if def.Attachments != nil {
 		refs = append(refs, def.Attachments.Released)
+		if def.Attachments.Derivatives != nil && def.Attachments.Derivatives.Queue != "" {
+			refs = append(refs, def.Attachments.Derivatives.Queue)
+		}
 	}
 	if def.Searchable != nil {
 		refs = append(refs, def.Searchable.Queue)

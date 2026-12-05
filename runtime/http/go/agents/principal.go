@@ -448,6 +448,9 @@ func (a *Agents) decide(ctx context.Context, h orchestration.Host, principal orc
 	if principal.Kind == access.KindAgent {
 		return refuse(403, "forbidden", "an agent run may not decide an approval")
 	}
+	if err := a.checkDeclassificationApprover(ctx, approval, principal); err != nil {
+		return err
+	}
 	if approval.Str("state") != "pending" {
 		return refuse(409, "not_pending", "the approval is %s", approval.Str("state"))
 	}

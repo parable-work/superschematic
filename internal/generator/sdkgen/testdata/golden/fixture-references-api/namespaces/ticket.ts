@@ -150,6 +150,7 @@ export class TicketNamespace {
    * @requires Authentication
    * @param id - id parameter
    * @param file - file parameter
+   * @param params - Optional query parameters
    * @param signal - Optional AbortSignal, or RequestOptions with a signal and an end user to forward
    * @returns RowAttachmentDownload
    * @throws {ValidationError} if input validation fails
@@ -158,13 +159,14 @@ export class TicketNamespace {
   public async download(
     id: string,
     file: string,
+    params?: any,
     signal?: any,
     ...extraArgs: any[]
   ): Promise<RowAttachmentDownload> {
     // Make GET request
     const result = await this.client.get<RowAttachmentDownload>(
       `/api/ticket/${encodeURIComponent(id)}/files/${encodeURIComponent(file)}`,
-      { ...toRequestOptions(signal) }
+      { ...toRequestOptions(signal), params }
     );
     return parseRowAttachmentDownloadFromJSON(result);
   }

@@ -86,18 +86,81 @@ export function accessGrants(): ClassDecorator {
   return () => {};
 }
 
+/** The options of @accessLog (D156, #925). */
+export interface AccessLogOptions {
+  /**
+   * When true, upgrades the access log to a tamper-evident hash chain with
+   * seq, prev_hash, entry_hash, created_at, SQL immutability triggers, and
+   * repository append/verifyChain/exportChain methods (#925).
+   */
+  readonly chained?: boolean;
+  /**
+   * Field that partitions independent hash chains (for example, "tenantId").
+   * On tenant-scoped schemas this defaults to "tenantId"; on non-tenant
+   * schemas omitting it uses a single global chain.
+   */
+  readonly scopeField?: string;
+  /**
+   * Name of a Secret<string> field in @envVars holding an Ed25519 signing key
+   * used to sign chain export head checkpoints.
+   */
+  readonly signingKeyEnv?: string;
+  /**
+   * Minimum retention period in days enforced against premature deletion.
+   */
+  readonly retentionDays?: number;
+}
+
 /**
- * Marks the class that is the access log (D156). The build fills its fields:
- * when, what (a reveal, an agent run's read, an API key's call, a grant's
- * call), who and for whom, the credential, the operation, and the row and
- * field read.
+ * Marks the class that is the access log (D156, #925). The build fills its
+ * fields: when, what (a reveal, an agent run's read, an API key's call, a
+ * grant's call), who and for whom, the credential, the operation, and the row
+ * and field read. Pass `{ chained: true }` to make it a tamper-evident hash
+ * chain.
  *
  * ```ts
- * @accessLog()
+ * @accessLog({ chained: true, scopeField: "tenantId", retentionDays: 2555 })
  * export abstract class AccessEntry {}
  * ```
  */
-export function accessLog(): ClassDecorator {
+export function accessLog(_options?: AccessLogOptions): ClassDecorator {
+  return () => {};
+}
+
+/** The options of @auditChain (#925). */
+export interface AuditChainOptions<T> {
+  /**
+   * Field of T that partitions independent hash chains (for example,
+   * "workspaceId" or "tenantId"). On @tenantScoped tables this defaults to
+   * "tenantId"; omitting it on non-tenant tables creates a single global chain.
+   */
+  readonly scopeField?: (keyof T & string) | RelationKeyOf<T>;
+  /**
+   * Name of a Secret<string> field in @envVars holding an Ed25519 signing key
+   * used to sign export head checkpoints.
+   */
+  readonly signingKeyEnv?: string;
+  /**
+   * Minimum retention period in days enforced against premature deletion.
+   */
+  readonly retentionDays?: number;
+}
+
+/**
+ * Marks a DB table as a tamper-evident, append-only hash-chained audit log
+ * (#925). The build adds seq, prevHash, entryHash, and createdAt columns, a
+ * unique (scopeField, seq) index, database immutability triggers, and
+ * repository append, verifyChain, and exportChain methods.
+ *
+ * ```ts
+ * @auditChain<GovernanceAudit>({
+ *   scopeField: "workspaceId",
+ *   signingKeyEnv: "AUDIT_SIGNING_KEY",
+ * })
+ * export abstract class GovernanceAudit { ... }
+ * ```
+ */
+export function auditChain<T = Record<string, unknown>>(_options?: AuditChainOptions<T>): ClassDecorator {
   return () => {};
 }
 
@@ -175,5 +238,63 @@ export interface CalendarSourceOptions<T> {
  * hold, and a feed shows only what its token's principal reads.
  */
 export function calendarSource<T>(_options: CalendarSourceOptions<T>): ClassDecorator {
+  return () => {};
+}
+
+/** IFC egress enforcement mode on an agent definition (#924). */
+export type IfcMode = "enforce" | "ask-declassify" | "audit-only";
+
+/** The options of @classificationPolicy (#924). */
+export interface ClassificationPolicyOptions {
+  /** Policy identifier referenced by @classification and maxClearance maps (e.g. "personnel"). */
+  readonly name: string;
+  /** Strictly ordered confidentiality levels from least sensitive (index 0) to most sensitive. */
+  readonly levels: readonly [string, ...string[]];
+}
+
+/**
+ * Declares an ordered confidentiality policy alongside @audience (#924).
+ *
+ * ```ts
+ * @classificationPolicy({
+ *   name: "personnel",
+ *   levels: ["none", "internal", "confidential"],
+ * })
+ * export abstract class PersonnelPolicy {}
+ * ```
+ */
+export function classificationPolicy(_options: ClassificationPolicyOptions): ClassDecorator {
+  return () => {};
+}
+
+/** The options of @classification (#924). */
+export interface ClassificationOptions<T> {
+  /** The @classificationPolicy class (or its policy name) governing this table. */
+  readonly policy: SchemaClass | string;
+  /** Row field holding the per-row classification level; mutually exclusive with level. */
+  readonly field?: keyof T & string;
+  /** Static classification level applied to every row of the table; mutually exclusive with field. */
+  readonly level?: string;
+  /** When true, the classification field may only move up unless the caller holds overridePermission. */
+  readonly monotonic?: boolean;
+  /** Permission required to lower a monotonic classification field. */
+  readonly overridePermission?: string;
+}
+
+/**
+ * Attaches an ordered @classificationPolicy level to a DB table for agent
+ * information-flow control (#924).
+ *
+ * ```ts
+ * @audience<CandidateNote>({ owner: "ownerId" })
+ * @classification<CandidateNote>({
+ *   policy: PersonnelPolicy,
+ *   field: "sensitivity",
+ *   monotonic: true,
+ * })
+ * export abstract class CandidateNote { ... }
+ * ```
+ */
+export function classification<T>(_options: ClassificationOptions<T>): ClassDecorator {
   return () => {};
 }

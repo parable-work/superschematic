@@ -29,11 +29,12 @@ pub struct ExtractedText {
     pub truncated: bool,
 }
 
-/// How large a preview may be.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// How large a preview may be and its optional output format (#933).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PreviewOptions {
     pub max_width: Option<u32>,
     pub max_height: Option<u32>,
+    pub format: Option<String>,
 }
 
 /// A preview: an image's bytes and what they are.
@@ -43,6 +44,45 @@ pub struct Preview {
     pub bytes: Vec<u8>,
     pub width: u32,
     pub height: u32,
+}
+
+/// Media metadata extracted without mutating bytes (#933).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaMetadata {
+    pub sniffed_media_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blurhash: Option<String>,
+}
+
+/// Options for [`FileProcessor::sanitize`] (#933).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SanitizeOptions {
+    pub strip_exif: bool,
+    pub canonicalize_mp4: bool,
+    pub max_image_pixels: Option<u64>,
+}
+
+/// Result of [`FileProcessor::sanitize`] (#933).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SanitizeResult {
+    pub bytes: Vec<u8>,
+    pub media_type: String,
+    pub sha256: String,
+    pub metadata: MediaMetadata,
+    pub stripped_metadata: bool,
+}
+
+/// Options for [`FileProcessor::inspect`] (#933).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InspectOptions {
+    pub blurhash: bool,
 }
 
 /// A file processor.
@@ -60,6 +100,24 @@ pub trait FileProcessor: Send + Sync {
         file: &FileInput,
         options: &PreviewOptions,
     ) -> Result<Option<Preview>, BoxError>;
+
+    /// Optional: verify magic bytes, cap pixel dimensions, and strip EXIF/metadata (#933).
+    async fn sanitize(
+        &self,
+        _file: &FileInput,
+        _options: &SanitizeOptions,
+    ) -> Result<Option<SanitizeResult>, BoxError> {
+        Ok(None)
+    }
+
+    /// Optional: extract dimensions, duration, and BlurHash without mutating bytes (#933).
+    async fn inspect(
+        &self,
+        _file: &FileInput,
+        _options: &InspectOptions,
+    ) -> Result<Option<MediaMetadata>, BoxError> {
+        Ok(None)
+    }
 }
 
 /// Whether a processor that reads `media_types` reads a file of

@@ -301,6 +301,9 @@ func (e *emitter) emitDocument() {
 	for _, app := range e.doc.Apps {
 		e.emitApp(app)
 	}
+	for _, policy := range e.doc.ClassificationPolicies {
+		e.emitClassificationPolicy(policy)
+	}
 	for _, decl := range e.doc.MemoryStoreDeclarations {
 		e.emitMemoryStoreDeclaration(decl)
 	}
@@ -320,6 +323,24 @@ func (e *emitter) emitApp(app *ir.App) {
 	e.body.WriteString("\n")
 	e.comment("", app.Comment)
 	fmt.Fprintf(&e.body, "@%s(%s)\nexport abstract class %s {}\n", e.use("app"), args, e.ident(app.Name, "app"))
+}
+
+// emitClassificationPolicy renders a @classificationPolicy declaration (#924).
+func (e *emitter) emitClassificationPolicy(policy *ir.ClassificationPolicyDef) {
+	if policy == nil {
+		return
+	}
+	className := policy.ClassName
+	if className == "" {
+		className = policy.Name
+	}
+	args := objectLiteral([]string{
+		"name: " + quote(policy.Name),
+		"levels: " + stringListLiteral(policy.Levels),
+	})
+	e.body.WriteString("\n")
+	e.comment("", policy.Comment)
+	fmt.Fprintf(&e.body, "@%s(%s)\nexport abstract class %s {}\n", e.use("classificationPolicy"), args, e.ident(className, "classificationPolicy"))
 }
 
 // emitDeriver renders a deriver as the class the reader reads it from

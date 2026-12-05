@@ -5151,7 +5151,9 @@ pub const POSTGRES: &str = r#"{
           "image/*",
           "application/pdf"
         ],
-        "released": "attachment_released_queue"
+        "released": "attachment_released_queue",
+        "mediaColumns": true,
+        "verifyMagicBytes": true
       },
       "Ticket": {
         "table": "ticket_attachments",
@@ -5961,7 +5963,9 @@ pub const SQLITE: &str = r#"{
           "image/*",
           "application/pdf"
         ],
-        "released": "attachment_released_queue"
+        "released": "attachment_released_queue",
+        "mediaColumns": true,
+        "verifyMagicBytes": true
       },
       "Ticket": {
         "table": "ticket_attachments",

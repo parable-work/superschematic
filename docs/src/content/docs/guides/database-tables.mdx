@@ -1541,6 +1541,9 @@ export abstract class Note {
 | `@attachments` `maxRowBytes` | the most bytes one row's files hold together, uploads under way among them; 1 GiB unless set |
 | `@attachments` `maxFiles` | the most files one row holds; 100 unless set |
 | `@attachments` `mediaTypes` | the media types a file may have, each `type/subtype` or `type/*`; any unless set |
+| `@attachments` `verifyMagicBytes` | sniff uploaded bytes during `completeUpload` and refuse mismatched or active/executable payloads with `422 media_type_mismatch` while deleting the object (#933); defaults to `true` when `mediaTypes` is set |
+| `@attachments` `sanitize` | `{ stripExif?, canonicalizeMp4?, rejectSvgScripts?, maxImagePixels? }`: pre-decode header dimension cap (`maxImagePixels`, default 25 MP, `422 image_too_large`), active SVG script rejection (`rejectSvgScripts`, default `true`), and EXIF/metadata stripping via a configured `FileProcessor` (#933) |
+| `@attachments` `derivatives` | `{ queue?, blurhash?, thumbnails? }`: BlurHash placeholder and bounded resized thumbnails (`{ name, maxWidth, maxHeight, format: "webp" \| "jpeg" \| "png" }`, dims in `(0, 4096]`), generated inline or asynchronously through an empty `@queue` class (`tableName`, `attachmentId`, `objectKey`, `mediaType`) and served via `?variant=<name>` (#933) |
 
 The build adds a sub-table beside each table that declares one, a child
 of the row that its delete deletes, with no repository of its own:
@@ -1553,7 +1556,10 @@ of the row that its delete deletes, with no repository of its own:
   SHA-256, caption, who uploaded it and when, and the name of the object
   that holds its bytes, which two rows may share. A file processor's
   extraction and preview state sit beside them (`none`, `pending`, `done`
-  or `failed`).
+  or `failed`). When media verification, sanitization, or derivatives are
+  enabled (#933), the sub-table also holds `sniffed_media_type`, `width`,
+  `height`, `blurhash`, `sanitized`, and `derivatives` (`JSONB` on Postgres,
+  `TEXT` on SQLite/D1), and `state` may also be `processing` or `failed`.
 
 A target is not a foreign key, since it is a row of any table. A trigger
 on each table a reference may point at stands in for one: after a delete
@@ -1617,7 +1623,22 @@ files and the uploads under way, records it `pending`, and signs a `PUT`
 of its media type for an object of its own. `complete` reads the object
 back as it streams, hashing it, through workerd's native digest on
 Workers, and holds it to the size and SHA-256 `begin` declared: a file
-whose bytes differ is removed. An upload never completed is released an
+whose bytes differ is removed. When media verification or sanitization is
+enabled (#933), `complete` also sniffs leading magic bytes (refusing
+mismatched types, executables, HTML, or scripted SVGs with `422
+media_type_mismatch` and deleting the bucket object) and checks image
+header dimensions before pixel decode (refusing images above
+`maxImagePixels` with `422 image_too_large` and deleting the object). If
+`stripExif`, `blurhash`, or `thumbnails` are configured, `complete` either
+sanitizes inline via the `FileProcessor` slot (writing a new sanitized
+object and deleting the raw key) or stages `state = "processing"` and
+enqueues a job on `derivatives.queue`. Downloads of `processing`
+attachments fail with `409 attachment_processing` so raw unsanitized bytes
+are never served. Once `ready`, `GET /api/<table>/{id}/files/{file}` accepts
+`?variant=<name>` to sign a derivative object, `file` carries `width`,
+`height`, `blurhash`, and `derivatives` onto the target row, and `release`
+garbage-collects original, preview, and all derivative keys once no row
+references the object. An upload never completed is released an
 hour after its URL expires. A bucket's [CORS rules](/superschematic/guides/buckets/#let-a-page-reach-the-bucket)
 must admit `PUT` from the page's origin with the `content-type` header.
 

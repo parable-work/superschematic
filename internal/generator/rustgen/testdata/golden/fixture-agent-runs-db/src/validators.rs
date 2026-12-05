@@ -733,7 +733,7 @@ pub fn parse_account_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> R
 }
 
 /// The fields `Agent` declares, by their wire names.
-pub const AGENT_FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "image", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "inbound", "createdAt", "_version"];
+pub const AGENT_FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "image", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "ifcMode", "ifcMaxClearance", "allowUntrustedInternetWithConfidentialReads", "inbound", "createdAt", "_version"];
 
 /// Validates a JSON value as `Agent`. A null value passes; the errors
 /// are empty when the value is valid.
@@ -829,6 +829,23 @@ pub fn validate_agent(value: &Value) -> ValidationErrors {
         errors.set_result("maxSubagentsPerRun", scalars::validate_generic_int64_required(field));
     }
     {
+        let field = value.get("ifcMode");
+        rt::expect_string(&mut errors, "ifcMode", field);
+    }
+    {
+        let field = value.get("ifcMaxClearance");
+        if !rt::is_absent(field) {
+            errors.set_result("ifcMaxClearance", scalars::validate_generic_json(field));
+        }
+    }
+    {
+        let field = value.get("allowUntrustedInternetWithConfidentialReads");
+        if rt::is_absent(field) {
+            errors.push("allowUntrustedInternetWithConfidentialReads", ValidationError::required());
+        }
+        rt::expect_boolean(&mut errors, "allowUntrustedInternetWithConfidentialReads", field);
+    }
+    {
         let field = value.get("inbound");
         if rt::is_absent(field) {
             errors.push("inbound", ValidationError::required());
@@ -861,6 +878,7 @@ pub fn prepare_agent(value: Value, unknown_fields: rt::UnknownFields) -> Result<
     };
     rt::fill_default(&mut object, "maxSubagentDepth", "0", true);
     rt::fill_default(&mut object, "maxSubagentsPerRun", "0", true);
+    rt::fill_default(&mut object, "allowUntrustedInternetWithConfidentialReads", "false", true);
     rt::fill_default(&mut object, "inbound", "false", true);
     rt::check_unknown_fields(&object, AGENT_FIELDS, unknown_fields)?;
     let value = Value::Object(object);
@@ -884,7 +902,7 @@ pub fn parse_agent_bytes(bytes: &[u8], unknown_fields: rt::UnknownFields) -> Res
 }
 
 /// The fields `AgentApproval` declares, by their wire names.
-pub const AGENT_APPROVAL_FIELDS: &[&str] = &["id", "summary", "agent", "run", "operation", "operationClass", "params", "paramsHash", "permission", "state", "requestedAt", "decidedBy", "decidedVia", "decidedAt", "usedAt", "expiresAt", "holds"];
+pub const AGENT_APPROVAL_FIELDS: &[&str] = &["id", "summary", "agent", "run", "operation", "operationClass", "params", "paramsHash", "permission", "state", "requestedAt", "decidedBy", "decidedVia", "decidedAt", "usedAt", "expiresAt", "holds", "ifcDeclassification"];
 
 /// Validates a JSON value as `AgentApproval`. A null value passes; the errors
 /// are empty when the value is valid.
@@ -985,6 +1003,12 @@ pub fn validate_agent_approval(value: &Value) -> ValidationErrors {
     {
         let field = value.get("holds");
         rt::expect_string(&mut errors, "holds", field);
+    }
+    {
+        let field = value.get("ifcDeclassification");
+        if !rt::is_absent(field) {
+            errors.set_result("ifcDeclassification", scalars::validate_generic_json(field));
+        }
     }
     errors
 }
@@ -1791,7 +1815,7 @@ pub fn parse_agent_control_budget_meters_bytes(bytes: &[u8], unknown_fields: rt:
 }
 
 /// The fields `AgentRun` declares, by their wire names.
-pub const AGENT_RUN_FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "usageIntegrity", "pricingIdentity", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "parentRunId", "rootRunId", "depth", "createdAt", "startedAt", "endedAt", "_version"];
+pub const AGENT_RUN_FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "ifcFlowState", "ifcEgressBlocks", "ifcDeclassifications", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "usageIntegrity", "pricingIdentity", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "parentRunId", "rootRunId", "depth", "createdAt", "startedAt", "endedAt", "_version"];
 
 /// Validates a JSON value as `AgentRun`. A null value passes; the errors
 /// are empty when the value is valid.
@@ -2030,6 +2054,20 @@ pub fn validate_agent_run(value: &Value) -> ValidationErrors {
         errors.set_result("untrusted", scalars::validate_generic_int64_required(field));
     }
     {
+        let field = value.get("ifcFlowState");
+        if !rt::is_absent(field) {
+            errors.set_result("ifcFlowState", scalars::validate_generic_json(field));
+        }
+    }
+    {
+        let field = value.get("ifcEgressBlocks");
+        errors.set_result("ifcEgressBlocks", scalars::validate_generic_int64_required(field));
+    }
+    {
+        let field = value.get("ifcDeclassifications");
+        errors.set_result("ifcDeclassifications", scalars::validate_generic_int64_required(field));
+    }
+    {
         let field = value.get("inputTokens");
         errors.set_result("inputTokens", scalars::validate_generic_int64_required(field));
     }
@@ -2150,6 +2188,8 @@ pub fn prepare_agent_run(value: Value, unknown_fields: rt::UnknownFields) -> Res
     rt::fill_default(&mut object, "messagesSent", "0", true);
     rt::fill_default(&mut object, "approvals", "0", true);
     rt::fill_default(&mut object, "untrusted", "0", true);
+    rt::fill_default(&mut object, "ifcEgressBlocks", "0", true);
+    rt::fill_default(&mut object, "ifcDeclassifications", "0", true);
     rt::fill_default(&mut object, "inputTokens", "0", true);
     rt::fill_default(&mut object, "outputTokens", "0", true);
     rt::fill_default(&mut object, "cost", "0", true);

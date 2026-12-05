@@ -212,7 +212,7 @@ func (e EndpointInfo) RowFeatureCall() string {
 	case ir.RowOpCompleteUpload:
 		return "r.attachments().Complete(ctx, ref, r.bucket)"
 	case ir.RowOpDownload:
-		return "r.attachments().Download(ctx, ref, r.bucket, 0)"
+		return "r.attachments().DownloadVariant(ctx, ref, r.bucket, rowFeatureVariant(variant), 0)"
 	case ir.RowOpCaptionAttachment:
 		return "r.attachments().Caption(ctx, ref, body.Caption)"
 	case ir.RowOpFileAttachment:
@@ -264,6 +264,10 @@ func (o *APIOutput) RowFeatureUses(feature string) bool {
 			}
 		case "backlinks":
 			if op.Operation == ir.RowOpBacklinks {
+				return true
+			}
+		case "download":
+			if op.Operation == ir.RowOpDownload {
 				return true
 			}
 		case "attachments":

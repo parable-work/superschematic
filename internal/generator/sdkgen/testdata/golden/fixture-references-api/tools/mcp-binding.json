@@ -140,6 +140,12 @@
           "required": true,
           "kind": "path",
           "target": "path.file"
+        },
+        {
+          "toolParameter": "variant",
+          "required": false,
+          "kind": "query",
+          "target": "query.variant"
         }
       ],
       "methodArgs": [
@@ -148,6 +154,12 @@
           "kind": "path",
           "target": "path",
           "sources": ["id", "file"]
+        },
+        {
+          "position": 1,
+          "kind": "query",
+          "target": "query",
+          "sources": ["variant"]
         }
       ]
     },
@@ -543,6 +555,12 @@
           "required": true,
           "kind": "path",
           "target": "path.file"
+        },
+        {
+          "toolParameter": "variant",
+          "required": false,
+          "kind": "query",
+          "target": "query.variant"
         }
       ],
       "methodArgs": [
@@ -551,6 +569,12 @@
           "kind": "path",
           "target": "path",
           "sources": ["id", "file"]
+        },
+        {
+          "position": 1,
+          "kind": "query",
+          "target": "query",
+          "sources": ["variant"]
         }
       ]
     },

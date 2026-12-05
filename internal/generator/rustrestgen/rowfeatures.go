@@ -41,10 +41,11 @@ type RowFeatureInfo struct {
 	// the file the path names (empty when it names none), LimitField the
 	// optional query limit of backlinks (empty for other operations), and
 	// Input whether the Args hold a body.
-	KeyField   string
-	FileField  string
-	LimitField string
-	Input      bool
+	KeyField     string
+	FileField    string
+	LimitField   string
+	VariantField string
+	Input        bool
 }
 
 // rowFeatureInfo is the row feature operation endpoint runs, nil for every
@@ -78,8 +79,11 @@ func rowFeatureInfo(endpoint apigen.EndpointInfo, info EndpointInfo) (*RowFeatur
 		}
 	}
 	for _, arg := range info.QueryArgs {
-		if arg.Name == ir.RowFeatureLimitParam {
+		switch arg.Name {
+		case ir.RowFeatureLimitParam:
 			r.LimitField = arg.Field
+		case ir.RowFeatureVariantParam:
+			r.VariantField = arg.Field
 		}
 	}
 	if r.KeyField == "" {

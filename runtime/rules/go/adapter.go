@@ -121,6 +121,13 @@ type Host struct {
 	// most once in five seconds. It returns at once and fails nothing. Nil
 	// wakes nothing.
 	Wake func(queue string)
+	// PersistReceipt persists an accepted governance decision receipt inside
+	// the caller's transaction right after the change set applies (#925).
+	PersistReceipt func(ctx context.Context, receipt DecisionReceiptRecord) error
+	// PersistRefusalReceipt persists a refused governance decision receipt in
+	// an independent audit transaction when a gate vetoes with recordRefusals
+	// enabled (#925).
+	PersistRefusalReceipt func(ctx context.Context, receipt DecisionReceiptRecord) error
 }
 
 // WakeHorizon is how far ahead of a command's time a deadline it arms
@@ -326,6 +333,12 @@ func execute(ctx context.Context, host Host, typeName string, command Command, o
 		}
 		changes, reads, err := settle(ctx, host, core, table.Spec, run, opts.ExpectedVersion)
 		if err != nil {
+			var ref *Refusal
+			if errors.As(err, &ref) && host.PersistRefusalReceipt != nil {
+				if rec, ok := ExtractRefusalReceipt(ref); ok {
+					_ = host.PersistRefusalReceipt(ctx, *rec)
+				}
+			}
 			return nil, busyOr(err, typeName, run, attempt)
 		}
 		fences, err := fencesOf(host, reads)
@@ -341,6 +354,13 @@ func execute(ctx context.Context, host Host, typeName string, command Command, o
 			return nil, busyOr(err, typeName, run, attempt)
 		}
 		if applied {
+			if host.PersistReceipt != nil {
+				for _, rec := range changes.Receipts {
+					if err := host.PersistReceipt(ctx, rec); err != nil {
+						return nil, err
+					}
+				}
+			}
 			wakeQueues(host, changes, run.Now)
 			result := changes.Result
 			if len(result) == 0 {

@@ -24,6 +24,7 @@ serde = { version = "1.0.228", features = ["derive"] }
 # The engine's JSON features (D58): a number keeps its text, an object its
 # members' order.
 serde_json = { version = "1.0.149", features = ["arbitrary_precision", "preserve_order"] }
+superschematic-ifc = { path = "../ifc" }
 superschematic-rules = { path = "../rules" }
 superschematic-rules-behaviors = { path = "../rules-behaviors" }
 

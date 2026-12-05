@@ -48,6 +48,8 @@ pub struct NoteDownloadArgs {
     pub id: types::IdentityUUID,
     /// The `file` path parameter.
     pub file: String,
+    /// The `variant` query parameter.
+    pub variant: Option<String>,
 }
 
 /// The arguments of note.captionAttachment (`PATCH /api/note/{id}/files/{file}/caption`),
@@ -169,6 +171,8 @@ pub struct TicketDownloadArgs {
     pub id: types::IdentityUUID,
     /// The `file` path parameter.
     pub file: String,
+    /// The `variant` query parameter.
+    pub variant: Option<String>,
 }
 
 /// The arguments of ticket.captionAttachment (`PATCH /api/ticket/{id}/files/{file}/caption`),

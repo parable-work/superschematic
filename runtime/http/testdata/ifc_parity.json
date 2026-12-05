@@ -1,0 +1,424 @@
+{
+  "version": 1,
+  "policies": [
+    {
+      "name": "personnel",
+      "levels": ["none", "internal", "confidential"]
+    },
+    {
+      "name": "finance",
+      "levels": ["public", "restricted", "sox"]
+    }
+  ],
+  "cases": [
+    {
+      "name": "observe_private_row_tightens_from_everyone",
+      "command": {
+        "op": "observe",
+        "state": null,
+        "label": {
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice"] },
+          "clearances": {}
+        },
+        "source": { "table": "CandidateNote", "key": "note-1", "kind": "row" }
+      },
+      "expect": {
+        "ok": true,
+        "state": {
+          "version": 1,
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice"] },
+          "clearances": {},
+          "sources": [{ "table": "CandidateNote", "key": "note-1", "kind": "row" }]
+        }
+      }
+    },
+    {
+      "name": "observe_public_row_after_private_is_monotonic",
+      "command": {
+        "op": "observe",
+        "state": {
+          "version": 1,
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice"] },
+          "clearances": { "personnel": 2 },
+          "sources": [{ "table": "CandidateNote", "key": "note-1", "kind": "row" }]
+        },
+        "label": {
+          "universe": "default",
+          "readers": { "kind": "everyone" },
+          "clearances": {}
+        },
+        "source": { "table": "PublicDoc", "key": "doc-1", "kind": "row" }
+      },
+      "expect": {
+        "ok": true,
+        "state": {
+          "version": 1,
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice"] },
+          "clearances": { "personnel": 2 },
+          "sources": [
+            { "table": "CandidateNote", "key": "note-1", "kind": "row" },
+            { "table": "PublicDoc", "key": "doc-1", "kind": "row" }
+          ]
+        }
+      }
+    },
+    {
+      "name": "observe_intersects_readers_and_takes_max_clearance",
+      "command": {
+        "op": "observe",
+        "state": {
+          "version": 1,
+          "universe": "tenant-1",
+          "readers": { "kind": "only", "principals": ["alice", "bob", "carol"] },
+          "clearances": { "personnel": 1 },
+          "sources": []
+        },
+        "label": {
+          "universe": "tenant-1",
+          "readers": { "kind": "only", "principals": ["bob", "carol", "dave"] },
+          "clearances": {},
+          "clearanceLevels": { "personnel": "confidential", "finance": "restricted" }
+        },
+        "source": { "table": "Payroll", "key": "p-9", "field": "salary", "kind": "reveal" }
+      },
+      "expect": {
+        "ok": true,
+        "state": {
+          "version": 1,
+          "universe": "tenant-1",
+          "readers": { "kind": "only", "principals": ["bob", "carol"] },
+          "clearances": { "finance": 1, "personnel": 2 },
+          "sources": [{ "table": "Payroll", "key": "p-9", "field": "salary", "kind": "reveal" }]
+        }
+      }
+    },
+    {
+      "name": "observe_disjoint_readers_produces_empty_intersection",
+      "command": {
+        "op": "observe",
+        "state": {
+          "version": 1,
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice"] },
+          "clearances": {},
+          "sources": []
+        },
+        "label": {
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["bob"] },
+          "clearances": {}
+        }
+      },
+      "expect": {
+        "ok": true,
+        "state": {
+          "version": 1,
+          "universe": "default",
+          "readers": { "kind": "only", "principals": [] },
+          "clearances": {},
+          "sources": []
+        }
+      }
+    },
+    {
+      "name": "observe_cross_universe_rejected",
+      "command": {
+        "op": "observe",
+        "state": {
+          "version": 1,
+          "universe": "tenant-a",
+          "readers": { "kind": "only", "principals": ["alice"] },
+          "clearances": {},
+          "sources": []
+        },
+        "label": {
+          "universe": "tenant-b",
+          "readers": { "kind": "only", "principals": ["alice"] },
+          "clearances": {}
+        }
+      },
+      "expect": {
+        "ok": false,
+        "error": {
+          "code": "cross_universe",
+          "observed": "tenant-a",
+          "destination": "tenant-b"
+        }
+      }
+    },
+    {
+      "name": "egress_private_alice_to_everyone_blocked",
+      "command": {
+        "op": "check_egress",
+        "state": {
+          "version": 1,
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice"] },
+          "clearances": {},
+          "sources": []
+        },
+        "destination": {
+          "universe": "default",
+          "readers": { "kind": "everyone" },
+          "clearances": {}
+        }
+      },
+      "expect": {
+        "ok": false,
+        "error": {
+          "code": "egress_widens_readers",
+          "addedReaders": [],
+          "destinationIsEveryone": true,
+          "emptyReaderSet": false
+        }
+      }
+    },
+    {
+      "name": "egress_private_alice_to_alice_allowed",
+      "command": {
+        "op": "check_egress",
+        "state": {
+          "version": 1,
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice"] },
+          "clearances": {},
+          "sources": []
+        },
+        "destination": {
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice"] },
+          "clearances": {}
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "egress_narrowing_alice_bob_to_alice_allowed",
+      "command": {
+        "op": "check_egress",
+        "state": {
+          "version": 1,
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice", "bob"] },
+          "clearances": {},
+          "sources": []
+        },
+        "destination": {
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice"] },
+          "clearances": {}
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "egress_widening_alice_bob_to_alice_bob_carol_blocked",
+      "command": {
+        "op": "check_egress",
+        "state": {
+          "version": 1,
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice", "bob"] },
+          "clearances": {},
+          "sources": []
+        },
+        "destination": {
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice", "bob", "carol"] },
+          "clearances": {}
+        }
+      },
+      "expect": {
+        "ok": false,
+        "error": {
+          "code": "egress_widens_readers",
+          "addedReaders": ["carol"],
+          "destinationIsEveryone": false,
+          "emptyReaderSet": false
+        }
+      }
+    },
+    {
+      "name": "egress_empty_intersection_blocks_alice",
+      "command": {
+        "op": "check_egress",
+        "state": {
+          "version": 1,
+          "universe": "default",
+          "readers": { "kind": "only", "principals": [] },
+          "clearances": {},
+          "sources": []
+        },
+        "destination": {
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice"] },
+          "clearances": {}
+        }
+      },
+      "expect": {
+        "ok": false,
+        "error": {
+          "code": "egress_widens_readers",
+          "addedReaders": ["alice"],
+          "destinationIsEveryone": false,
+          "emptyReaderSet": true
+        }
+      }
+    },
+    {
+      "name": "egress_classification_downgrade_blocked",
+      "command": {
+        "op": "check_egress",
+        "state": {
+          "version": 1,
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice"] },
+          "clearances": { "personnel": 2 },
+          "sources": []
+        },
+        "destination": {
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice"] },
+          "clearances": {},
+          "clearanceLevels": { "personnel": "internal" }
+        }
+      },
+      "expect": {
+        "ok": false,
+        "error": {
+          "code": "classification_downgrade",
+          "policy": "personnel",
+          "requiredIndex": 2,
+          "destinationIndex": 1,
+          "requiredLevel": "confidential",
+          "destinationLevel": "internal"
+        }
+      }
+    },
+    {
+      "name": "egress_classification_equal_or_higher_allowed",
+      "command": {
+        "op": "check_egress",
+        "state": {
+          "version": 1,
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice"] },
+          "clearances": { "personnel": 1 },
+          "sources": []
+        },
+        "destination": {
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice"] },
+          "clearances": {},
+          "clearanceLevels": { "personnel": "confidential" }
+        }
+      },
+      "expect": {
+        "ok": true
+      }
+    },
+    {
+      "name": "egress_cross_universe_blocked",
+      "command": {
+        "op": "check_egress",
+        "state": {
+          "version": 1,
+          "universe": "tenant-a",
+          "readers": { "kind": "everyone" },
+          "clearances": {},
+          "sources": []
+        },
+        "destination": {
+          "universe": "tenant-b",
+          "readers": { "kind": "only", "principals": ["alice"] },
+          "clearances": {}
+        }
+      },
+      "expect": {
+        "ok": false,
+        "error": {
+          "code": "cross_universe",
+          "observed": "tenant-a",
+          "destination": "tenant-b"
+        }
+      }
+    },
+    {
+      "name": "eligible_approvers_requires_both_reader_set_and_clearances",
+      "command": {
+        "op": "eligible_approvers",
+        "state": {
+          "version": 1,
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice", "bob"] },
+          "clearances": { "personnel": 2 },
+          "sources": []
+        },
+        "candidates": [
+          { "principal": "carol", "clearances": { "personnel": 2 } },
+          { "principal": "bob", "clearances": { "personnel": 1 } },
+          { "principal": "alice", "clearances": { "personnel": 2 } },
+          { "principal": "alice", "clearances": { "personnel": 2 } }
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "approvers": ["alice"]
+      }
+    },
+    {
+      "name": "eligible_approvers_empty_when_reader_set_empty",
+      "command": {
+        "op": "eligible_approvers",
+        "state": {
+          "version": 1,
+          "universe": "default",
+          "readers": { "kind": "only", "principals": [] },
+          "clearances": {},
+          "sources": []
+        },
+        "candidates": [
+          { "principal": "alice", "clearances": { "personnel": 2 } },
+          { "principal": "bob", "clearances": { "personnel": 2 } }
+        ]
+      },
+      "expect": {
+        "ok": true,
+        "approvers": []
+      }
+    },
+    {
+      "name": "join_two_labels_canonical_clearances",
+      "command": {
+        "op": "join",
+        "left": {
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice", "bob"] },
+          "clearances": { "personnel": 0, "finance": 1 }
+        },
+        "right": {
+          "universe": "default",
+          "readers": { "kind": "everyone" },
+          "clearances": {},
+          "clearanceLevels": { "personnel": "none", "finance": "sox" }
+        }
+      },
+      "expect": {
+        "ok": true,
+        "label": {
+          "universe": "default",
+          "readers": { "kind": "only", "principals": ["alice", "bob"] },
+          "clearances": { "finance": 2 }
+        }
+      }
+    }
+  ]
+}

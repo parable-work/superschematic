@@ -755,6 +755,14 @@ func RecordAccess(ctx context.Context, db accessLogRepositories, entry access.Lo
 	if err := json.Unmarshal(data, &row); err != nil {
 		return fmt.Errorf("orm: record access: %w", err)
 	}
+	{{- if .Access.LogChained }}
+	if chainRepo, ok := db.Get{{ .Access.Log }}Repository().(interface {
+		Append(context.Context, *types.{{ .Access.Log }}) (*types.{{ .Access.Log }}, error)
+	}); ok {
+		_, err = chainRepo.Append(AsSystem(ctx), &row)
+		return err
+	}
+	{{- end }}
 	_, err = db.Get{{ .Access.Log }}Repository().CreateOne(AsSystem(ctx), &row)
 	return err
 }

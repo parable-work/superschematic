@@ -502,6 +502,8 @@ func createNoteDownloadHandler(impl *noteRowFeatures) gohttp.HandlerFunc {
 			return
 		}
 		File := FileStr
+		// Extract query parameters
+		Variant := parseStringQueryParamPtr(r, "variant")
 
 		// Ensure request context is still valid before entering implementation logic.
 		if err := CheckContext(r.Context()); err != nil {
@@ -511,7 +513,7 @@ func createNoteDownloadHandler(impl *noteRowFeatures) gohttp.HandlerFunc {
 		}
 
 		// Call implementation
-		result, err := impl.Download(callerContext(r.Context()), Id, File)
+		result, err := impl.Download(callerContext(r.Context()), Id, File, Variant)
 		if err != nil {
 			// Get logger from context and use proper error handling
 			logger := LoggerFromContext(r.Context())
@@ -1170,6 +1172,8 @@ func createTicketDownloadHandler(impl *ticketRowFeatures) gohttp.HandlerFunc {
 			return
 		}
 		File := FileStr
+		// Extract query parameters
+		Variant := parseStringQueryParamPtr(r, "variant")
 
 		// Ensure request context is still valid before entering implementation logic.
 		if err := CheckContext(r.Context()); err != nil {
@@ -1179,7 +1183,7 @@ func createTicketDownloadHandler(impl *ticketRowFeatures) gohttp.HandlerFunc {
 		}
 
 		// Call implementation
-		result, err := impl.Download(callerContext(r.Context()), Id, File)
+		result, err := impl.Download(callerContext(r.Context()), Id, File, Variant)
 		if err != nil {
 			// Get logger from context and use proper error handling
 			logger := LoggerFromContext(r.Context())

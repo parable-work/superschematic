@@ -108,9 +108,10 @@ func rowReferencesOf(typeName string, args []any) (*ir.RowReferencesDef, error) 
 }
 
 // attachmentsOf reads @attachments<T>({ released, maxFileBytes,
-// maxRowBytes, maxFiles, mediaTypes }) on the class named typeName.
+// maxRowBytes, maxFiles, mediaTypes, verifyMagicBytes, sanitize,
+// derivatives }) on the class named typeName (#933, D154).
 func attachmentsOf(typeName string, args []any) (*ir.AttachmentsDef, error) {
-	const shape = "@attachments<T>({ released, maxFileBytes?, maxRowBytes?, maxFiles?, mediaTypes? })"
+	const shape = "@attachments<T>({ released, maxFileBytes?, maxRowBytes?, maxFiles?, mediaTypes?, verifyMagicBytes?, sanitize?, derivatives? })"
 	if len(args) != 1 {
 		return nil, fmt.Errorf("@attachments on %s takes one options object, which names the released queue: %s", typeName, shape)
 	}
@@ -152,12 +153,148 @@ func attachmentsOf(typeName string, args []any) (*ir.AttachmentsDef, error) {
 			if def.MediaTypes, err = stringList(value); err != nil || len(def.MediaTypes) == 0 {
 				return nil, ArgErrorf(0, "@attachments on %s: mediaTypes is a list of one or more media types or ranges, as [\"image/*\", \"application/pdf\"]", typeName)
 			}
+		case "verifyMagicBytes":
+			b, ok := value.(bool)
+			if !ok {
+				return nil, ArgErrorf(0, "@attachments on %s: verifyMagicBytes is a boolean; got %v", typeName, value)
+			}
+			def.VerifyMagicBytes = &b
+		case "sanitize":
+			if def.Sanitize, err = attachmentsSanitizeOf(typeName, value); err != nil {
+				return nil, err
+			}
+		case "derivatives":
+			if def.Derivatives, err = attachmentsDerivativesOf(typeName, value); err != nil {
+				return nil, err
+			}
 		default:
-			return nil, ArgErrorf(0, "@attachments on %s has no option %q; it takes released, maxFileBytes, maxRowBytes, maxFiles and mediaTypes", typeName, key)
+			return nil, ArgErrorf(0, "@attachments on %s has no option %q; it takes released, maxFileBytes, maxRowBytes, maxFiles, mediaTypes, verifyMagicBytes, sanitize and derivatives", typeName, key)
 		}
 	}
 	if def.Released == "" {
 		return nil, ArgErrorf(0, "@attachments on %s names no released queue: %s", typeName, shape)
+	}
+	return def, nil
+}
+
+// attachmentsSanitizeOf reads @attachments' sanitize options (#933).
+func attachmentsSanitizeOf(typeName string, value any) (*ir.AttachmentsSanitizeDef, error) {
+	obj, ok := value.(map[string]any)
+	if !ok {
+		return nil, ArgErrorf(0, "@attachments on %s: sanitize is an options object: { stripExif?, canonicalizeMp4?, rejectSvgScripts?, maxImagePixels? }", typeName)
+	}
+	def := &ir.AttachmentsSanitizeDef{}
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
+		v := obj[key]
+		switch key {
+		case "stripExif":
+			b, ok := v.(bool)
+			if !ok {
+				return nil, ArgErrorf(0, "@attachments on %s: sanitize.stripExif is a boolean; got %v", typeName, v)
+			}
+			def.StripExif = b
+		case "canonicalizeMp4":
+			b, ok := v.(bool)
+			if !ok {
+				return nil, ArgErrorf(0, "@attachments on %s: sanitize.canonicalizeMp4 is a boolean; got %v", typeName, v)
+			}
+			def.CanonicalizeMp4 = b
+		case "rejectSvgScripts":
+			b, ok := v.(bool)
+			if !ok {
+				return nil, ArgErrorf(0, "@attachments on %s: sanitize.rejectSvgScripts is a boolean; got %v", typeName, v)
+			}
+			def.RejectSvgScripts = &b
+		case "maxImagePixels":
+			n, ok := v.(float64)
+			if !ok || n < 1 || n != float64(int64(n)) {
+				return nil, ArgErrorf(0, "@attachments on %s: sanitize.maxImagePixels is a whole number above 0; got %v", typeName, v)
+			}
+			def.MaxImagePixels = int64(n)
+		default:
+			return nil, ArgErrorf(0, "@attachments on %s: sanitize has no option %q; it takes stripExif, canonicalizeMp4, rejectSvgScripts and maxImagePixels", typeName, key)
+		}
+	}
+	return def, nil
+}
+
+// attachmentsDerivativesOf reads @attachments' derivatives options (#933).
+func attachmentsDerivativesOf(typeName string, value any) (*ir.AttachmentsDerivativesDef, error) {
+	obj, ok := value.(map[string]any)
+	if !ok {
+		return nil, ArgErrorf(0, "@attachments on %s: derivatives is an options object: { queue?, blurhash?, thumbnails? }", typeName)
+	}
+	def := &ir.AttachmentsDerivativesDef{}
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
+		v := obj[key]
+		switch key {
+		case "queue":
+			name, err := classOrName(v)
+			if err != nil {
+				return nil, ArgErrorf(0, "@attachments on %s: derivatives.queue is the @queue class async media processing enqueues on: %v", typeName, err)
+			}
+			def.Queue = name
+		case "blurhash":
+			b, ok := v.(bool)
+			if !ok {
+				return nil, ArgErrorf(0, "@attachments on %s: derivatives.blurhash is a boolean; got %v", typeName, v)
+			}
+			def.Blurhash = b
+		case "thumbnails":
+			list, ok := v.([]any)
+			if !ok || len(list) == 0 {
+				return nil, ArgErrorf(0, "@attachments on %s: derivatives.thumbnails is a non-empty list of { name, maxWidth, maxHeight, format }", typeName)
+			}
+			seen := map[string]bool{}
+			for i, item := range list {
+				tObj, ok := item.(map[string]any)
+				if !ok {
+					return nil, ArgErrorf(0, "@attachments on %s: derivatives.thumbnails[%d] is an object: { name, maxWidth, maxHeight, format }", typeName, i)
+				}
+				var thumb ir.AttachmentThumbnailDef
+				for _, tKey := range slices.Sorted(maps.Keys(tObj)) {
+					tv := tObj[tKey]
+					switch tKey {
+					case "name":
+						s, ok := tv.(string)
+						if !ok || !ir.IsThumbnailName(s) {
+							return nil, ArgErrorf(0, "@attachments on %s: derivatives.thumbnails[%d].name must be 1 to 64 ASCII letters, digits, '_' or '-' starting with a letter or digit; got %v", typeName, i, tv)
+						}
+						thumb.Name = s
+					case "maxWidth":
+						n, ok := wholeNumber(tv)
+						if !ok || n <= 0 || n > ir.MaxThumbnailDimension {
+							return nil, ArgErrorf(0, "@attachments on %s: derivatives.thumbnails[%d].maxWidth must be a whole number in (0, %d]; got %v", typeName, i, ir.MaxThumbnailDimension, tv)
+						}
+						thumb.MaxWidth = n
+					case "maxHeight":
+						n, ok := wholeNumber(tv)
+						if !ok || n <= 0 || n > ir.MaxThumbnailDimension {
+							return nil, ArgErrorf(0, "@attachments on %s: derivatives.thumbnails[%d].maxHeight must be a whole number in (0, %d]; got %v", typeName, i, ir.MaxThumbnailDimension, tv)
+						}
+						thumb.MaxHeight = n
+					case "format":
+						s, ok := tv.(string)
+						if !ok || !ir.IsSupportedThumbnailFormat(s) {
+							return nil, ArgErrorf(0, "@attachments on %s: derivatives.thumbnails[%d].format must be one of webp, jpeg, png; got %v", typeName, i, tv)
+						}
+						thumb.Format = s
+					default:
+						return nil, ArgErrorf(0, "@attachments on %s: derivatives.thumbnails[%d] has no option %q; it takes name, maxWidth, maxHeight and format", typeName, i, tKey)
+					}
+				}
+				if thumb.Name == "" || thumb.MaxWidth == 0 || thumb.MaxHeight == 0 || thumb.Format == "" {
+					return nil, ArgErrorf(0, "@attachments on %s: derivatives.thumbnails[%d] requires name, maxWidth, maxHeight and format", typeName, i)
+				}
+				if seen[thumb.Name] {
+					return nil, ArgErrorf(0, "@attachments on %s: derivatives.thumbnails names %q twice", typeName, thumb.Name)
+				}
+				seen[thumb.Name] = true
+				def.Thumbnails = append(def.Thumbnails, thumb)
+			}
+		default:
+			return nil, ArgErrorf(0, "@attachments on %s: derivatives has no option %q; it takes queue, blurhash and thumbnails", typeName, key)
+		}
 	}
 	return def, nil
 }

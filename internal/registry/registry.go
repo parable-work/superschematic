@@ -170,9 +170,10 @@ func New(n naming.Naming) *Registry {
 	if err := r.RegisterRuntimeFeature(emailConfirmationFeature()); err != nil {
 		panic("registry: core runtime features: " + err.Error())
 	}
-	// Agent runs need a sandbox provider and a model provider (D158), and
-	// search over attachments' text a file processor (D154, #702).
-	for _, feature := range append(agentFeatures(), filesFeature()) {
+	// Agent runs need a sandbox provider and a model provider (D158),
+	// search over attachments' text needs a file processor (D154, #702),
+	// and @attachments media sanitization / derivatives need one too (#933).
+	for _, feature := range append(agentFeatures(), filesFeature(), mediaProcessingFeature()) {
 		if err := r.RegisterRuntimeFeature(feature); err != nil {
 			panic("registry: core runtime features: " + err.Error())
 		}

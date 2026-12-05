@@ -207,6 +207,10 @@ name = "agents_resilience"
 required-features = ["server", "sqlite"]
 
 [[test]]
+name = "agents_ifc"
+required-features = ["server", "sqlite"]
+
+[[test]]
 name = "serviceauth_parity"
 required-features = ["server"]
 
@@ -278,6 +282,10 @@ required-features = ["sqlite"]
 
 [[test]]
 name = "rowfeatures_content_sqlite"
+required-features = ["sqlite"]
+
+[[test]]
+name = "media_lifecycle_sqlite"
 required-features = ["sqlite"]
 
 [[test]]

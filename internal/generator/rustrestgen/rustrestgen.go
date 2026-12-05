@@ -152,6 +152,8 @@ type EndpointInfo struct {
 	// other: the router's handler runs it through Implementations.inbound
 	// (src/triage.rs), and its namespace's trait has no method for it.
 	Triage *TriageInfo
+	// Erasure is the cross-store erasure operation (#926), nil for every other.
+	Erasure *ErasureInfo
 
 	// Autonomy is the operation's @autonomy declaration (D158, #622), nil
 	// when undeclared: the router's handler passes it to RouterOptions.route_gate
@@ -1336,6 +1338,11 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 				return nil, err
 			}
 		}
+		if info.Behavior == nil && info.Table == nil && info.Graph == nil && info.RowFeature == nil && info.AccessGrants == nil && info.Triage == nil {
+			if info.Erasure, err = erasureInfo(endpoint, info); err != nil {
+				return nil, err
+			}
+		}
 		if !info.RouterServed() {
 			namespaceSet[info.Namespace] = struct{}{}
 		}
@@ -1571,6 +1578,7 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 		{"rowfeatures.tmpl", RowFeaturesFile, output.HasRowFeatureOperations()},
 		{"accessgrants.tmpl", AccessGrantsFile, output.HasAccessGrantOperations()},
 		{"triage.tmpl", TriageFile, output.HasTriageOperations()},
+		{"erasure.tmpl", ErasureFile, output.HasErasureOperations()},
 		{"files.tmpl", FilesFile, output.HasFileProcessing()},
 		{"providers.tmpl", ProvidersFile, output.Providers != nil},
 		{"wiring.tmpl", WiringFile, output.HasWiring()},

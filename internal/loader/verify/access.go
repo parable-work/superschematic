@@ -153,7 +153,7 @@ func checkAccessTable(schema *ir.Schema, in Input, decorator string, is func(*ir
 			r.errorf(td.Owner, "%s on %s: the class is the access tables' own, and takes no @audience", decorator, td.Name)
 		}
 		for _, fd := range td.Fields {
-			if fd != nil && fd.Origin != ir.OriginAccess {
+			if fd != nil && fd.Origin != ir.OriginAccess && fd.Origin != ir.OriginAudit {
 				r.errorf(td.Owner, "%s on %s: the class declares %s, and the build fills its fields; leave the class empty", decorator, td.Name, fd.Name)
 				break
 			}

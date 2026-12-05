@@ -377,6 +377,22 @@ export interface Signal {
   readonly data: unknown;
 }
 
+/** Governance decision receipt emitted by behaviors (superschematic_rules::DecisionReceiptRecord, #925). */
+export interface DecisionReceipt {
+  readonly table: string;
+  readonly signingKeyEnv?: string;
+  readonly scopeId?: string;
+  readonly targetType: string;
+  readonly targetId: string;
+  readonly operation: string;
+  readonly outcome: string;
+  readonly ruleSnapshot: unknown;
+  readonly evidenceSnapshot: unknown;
+  readonly actorId: string;
+  readonly actingForId?: string | null;
+  readonly createdAtMs: number;
+}
+
 /** Everything one command changes, and what it returns (superschematic_rules::ChangeSet). */
 export interface ChangeSet {
   readonly rows: readonly RowWrite[];
@@ -387,6 +403,8 @@ export interface ChangeSet {
   readonly deadlines: readonly DeadlineChange[];
   /** The signals it sends (D77's primitive 2), published after the commit and stored nowhere; absent for none. */
   readonly signals?: readonly Signal[];
+  /** Governance decision receipts emitted by behaviors (#925); absent for none. */
+  readonly receipts?: readonly DecisionReceipt[];
   /** An operation's result; null for the rest. */
   readonly result: unknown;
 }

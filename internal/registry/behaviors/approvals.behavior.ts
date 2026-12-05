@@ -30,10 +30,13 @@ interface ApprovalsConfig {
 
 /**
  * One gate: who signs off for its state, how many, and what consumes it. A
- * gate that reads its requirements from rows names none of a requirement's
- * members; any other needs count and permission.
+ * gate that reads its requirements from rows (requirementsFrom or floorFrom)
+ * needs neither count nor permission; any other needs count and permission.
  */
-type ApprovalsGate = JsonSchema<ApprovalsGateMembers, { if: { required: ["requirementsFrom"] }; else: { required: ["count", "permission"] } }>;
+type ApprovalsGate = JsonSchema<
+  ApprovalsGateMembers,
+  { if: { anyOf: [{ required: ["requirementsFrom"] }, { required: ["floorFrom"] }] }; else: { required: ["count", "permission"] } }
+>;
 
 /** The members of one gate. */
 interface ApprovalsGateMembers {
@@ -146,6 +149,28 @@ interface ApprovalsGateMembers {
    * alone: an engine type refuses it.
    */
   requirementsFrom?: ApprovalsRequirementsFrom;
+  /**
+   * Additive governance floor (#925): reads non-overridable requirements from
+   * rows of a higher-scope policy table. Every applicable requirement in
+   * floorFrom MUST pass conjunctively alongside requirementsFrom (or static
+   * gate requirements); lower scopes can add rules, never weaken the floor.
+   */
+  floorFrom?: ApprovalsRequirementsFrom;
+  /**
+   * Signed, offline-verifiable decision receipts emitted when this gate
+   * accepts or refuses a transition (#925).
+   */
+  receipts?: ApprovalsReceiptsConfig;
+}
+
+/** Signed decision receipt configuration on an Approvals gate (#925). */
+interface ApprovalsReceiptsConfig {
+  /** Append-only table storing signed decision receipts. */
+  table: JsonSchema<string, { pattern: "^[A-Za-z][A-Za-z0-9_-]{0,127}$" }>;
+  /** When true, also emit receipts when the gate refuses a transition. */
+  recordRefusals?: boolean;
+  /** Name of a Secret<string> field in @envVars holding the Ed25519 signing key. */
+  signingKeyEnv?: Named;
 }
 
 /** A condition of a requirement's when. */

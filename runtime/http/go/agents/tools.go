@@ -328,6 +328,22 @@ func (a *Agents) MCPTools(ctx context.Context, principal RunPrincipal) (*ToolSet
 			listed.Meta = map[string]any{"untrusted": true}
 		}
 		set.add(listed, func(ctx context.Context, args map[string]any) (CallOutcome, error) {
+			if tool.Class == ExternalEgress || tool.Class == MessageParty {
+				egress, err := a.CheckEgress(ctx, principal, CheckEgressInput{
+					Operation:      name,
+					OperationClass: tool.Class,
+					Params:         args,
+				})
+				if err != nil {
+					return CallOutcome{}, err
+				}
+				if !egress.Allowed {
+					if err := a.record(ctx, runID, name, args, egress.Code, nil); err != nil {
+						return CallOutcome{}, err
+					}
+					return problem(egress.Status, egress.Code, egress.Detail, egress.Approval), nil
+				}
+			}
 			gated, err := a.Gate(ctx, principal, name, args, GateOptions{Class: tool.Class, Mode: tool.Mode})
 			if err != nil {
 				return CallOutcome{}, err
@@ -617,6 +633,24 @@ func (a *Agents) messageParty(ctx context.Context, principal RunPrincipal, run o
 	subject, _ := args["subject"].(string)
 	channel := orchestration.TextOf(args["channel"])
 	body := orchestration.TextOf(args["body"])
+	egressParams := map[string]any{"party": map[string]any{"table": party.Table, "key": party.Key}, "channel": channel, "body": body}
+	if subject != "" {
+		egressParams["subject"] = subject
+	}
+	ifcEgress, err := a.CheckEgress(ctx, principal, CheckEgressInput{
+		Operation:      "message_party",
+		OperationClass: MessageParty,
+		Params:         egressParams,
+	})
+	if err != nil {
+		return CallOutcome{}, err
+	}
+	if !ifcEgress.Allowed {
+		if err := a.record(ctx, runID, "message_party", args, ifcEgress.Code, nil); err != nil {
+			return CallOutcome{}, err
+		}
+		return problem(ifcEgress.Status, ifcEgress.Code, ifcEgress.Detail, ifcEgress.Approval), nil
+	}
 	// The send's own approval hook is this run's policy (ApproveSend), so
 	// the call is not gated twice.
 	sent, err := a.inboundOf().Send(ctx, inbound.SendInput{As: principal.Principal, Party: *party, Channel: channel, Body: body, Subject: subject, About: targetsOf(run)})
@@ -686,6 +720,25 @@ func (a *Agents) askPrincipal(ctx context.Context, principal RunPrincipal, run o
 	}
 	// Posting in a thread is an internal write: an entered sender's run
 	// asks first (D183).
+	askEgressIn := CheckEgressInput{
+		Operation:      "ask_principal",
+		OperationClass: InternalWrite,
+		Params:         args,
+	}
+	if rec, found, err := a.host.Record(a.host.System(ctx), row.Table, row.Key); err == nil && found && rec != nil {
+		askEgressIn.DestinationTable = row.Table
+		askEgressIn.DestinationRow = rec
+	}
+	ifcEgress, err := a.CheckEgress(ctx, principal, askEgressIn)
+	if err != nil {
+		return CallOutcome{}, err
+	}
+	if !ifcEgress.Allowed {
+		if err := a.record(ctx, runID, "ask_principal", args, ifcEgress.Code, nil); err != nil {
+			return CallOutcome{}, err
+		}
+		return problem(ifcEgress.Status, ifcEgress.Code, ifcEgress.Detail, ifcEgress.Approval), nil
+	}
 	gated, err := a.Gate(ctx, principal, "ask_principal", args, GateOptions{Class: InternalWrite})
 	if err != nil {
 		return CallOutcome{}, err

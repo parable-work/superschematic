@@ -24,15 +24,17 @@ use rusqlite::types::{Value as SqlValue, ValueRef};
 use serde_json::Value;
 
 use super::shared::{
-    content_held, delete_objects, read_upload, sign_download, sign_upload, upload, AttachmentsIn,
-    BeginFile, FileOnto, ReferencesIn, RowHost, Sql,
+    capture_limit_for, check_uploaded_bytes, content_held, delete_object_keys, holder_needs_media,
+    read_upload, resolve_variant_key, run_media_completion, sign_download_key, sign_upload, upload,
+    AttachmentsIn, BeginFile, FileOnto, ReferencesIn, RowHost, Sql,
 };
 use super::{
-    Attachment, AttachmentBucketRef, Backlinks, Download, FileRef, PendingFile, Processed,
-    ProcessingKind, Reference, RowRef, Upload,
+    Attachment, AttachmentBucketRef, AttachmentsHolder, Backlinks, Download, FileRef,
+    FinishProcessingInput, PendingFile, Processed, ProcessingKind, Reference, RowRef, Upload,
 };
 use crate::orm::sqlite::{failure, Repositories};
 use crate::orm::{Definition, Error, FindOptions, Values};
+use crate::providers::FileProcessor;
 
 /// The SQLite repositories as the members' host.
 pub(super) struct SqliteHost<'r, 'a> {
@@ -249,7 +251,10 @@ impl<'r, 'a> Attachments<'r, 'a> {
             .0
             .prepare_begin(input, bucket.content().is_some(), expires_in))?;
         if let Some(content) = bucket.content() {
-            if content_held(content, &input.sha256, &prepared.object_key, input.size).await? {
+            let needs_media = holder_needs_media(prepared.holder);
+            if !needs_media
+                && content_held(content, &input.sha256, &prepared.object_key, input.size).await?
+            {
                 let attachment = now(self.0.insert_ready(input, &prepared))?;
                 return Ok((attachment, None));
             }
@@ -262,17 +267,56 @@ impl<'r, 'a> Attachments<'r, 'a> {
         ))
     }
 
-    /// Checks an upload's bytes, read back from the bucket, against the
-    /// size and SHA-256 its `begin` declared, and makes the file ready; a
-    /// file whose bytes differ is removed.
+    /// Returns the `@attachments` holder policy for `table`, if declared (#933).
+    pub fn holder(&self, table: &str) -> Option<&AttachmentsHolder> {
+        self.0.holder_for(table)
+    }
+
+    /// Checks an upload's bytes, read back from the bucket, against size,
+    /// SHA-256, magic bytes, and pixel caps (#933), and makes the file ready
+    /// or stages it as `processing`.
     pub async fn complete<'b>(
         &self,
         file: &FileRef,
         bucket: impl Into<AttachmentBucketRef<'b>>,
     ) -> Result<Attachment, Error> {
+        self.complete_with_processor(file, bucket, None).await
+    }
+
+    /// Completes an upload with an optional [`FileProcessor`] for inline
+    /// sanitization and derivative generation (#933).
+    pub async fn complete_with_processor<'b>(
+        &self,
+        file: &FileRef,
+        bucket: impl Into<AttachmentBucketRef<'b>>,
+        processor: Option<&dyn FileProcessor>,
+    ) -> Result<Attachment, Error> {
+        let bucket = bucket.into();
         let (holder, found) = now(self.0.pending_upload(file))?;
-        let uploaded = read_upload(bucket.into().raw(), &found).await?;
-        now(self.0.complete_row(file, holder, &found, &uploaded))
+        let capture = capture_limit_for(holder, &found, processor.is_some());
+        let uploaded = read_upload(bucket.raw(), &found, capture).await?;
+        if let Err(err) = check_uploaded_bytes(file, holder, &found, &uploaded) {
+            now(self.0.delete_pending_row(file, holder, &found))?;
+            if matches!(&err, Error::Refused(r) if r.code == "media_type_mismatch" || r.code == "image_too_large")
+                && now(self.0.object_refs(&found.object_key))? == 0
+            {
+                let _ = bucket.raw().delete(&found.object_key).await;
+            }
+            return Err(err);
+        }
+        let outcome = run_media_completion(holder, &found, &uploaded, bucket, processor).await?;
+        let completed = now(self.0.apply_completion(file, holder, &found, &outcome))?;
+        if let Some(old_key) = &outcome.replaced_object_key {
+            if now(self.0.object_refs(old_key))? == 0 {
+                let _ = bucket.raw().delete(old_key).await;
+            }
+        }
+        Ok(completed)
+    }
+
+    /// Transitions a `processing` attachment to `ready` or `failed` (#933).
+    pub fn finish_processing(&self, input: &FinishProcessingInput) -> Result<Attachment, Error> {
+        now(self.0.finish_processing(input))
     }
 
     /// The ready files of `row`, oldest first.
@@ -293,13 +337,29 @@ impl<'r, 'a> Attachments<'r, 'a> {
         bucket: impl Into<AttachmentBucketRef<'b>>,
         expires_in: Option<Duration>,
     ) -> Result<Download, Error> {
+        self.download_variant(file, bucket, None, expires_in).await
+    }
+
+    /// Signs a download URL for either the original file or a named
+    /// derivative variant (`?variant=thumb|preview`, #933). Refuses
+    /// `processing` attachments with HTTP 409 `attachment_processing`.
+    pub async fn download_variant<'b>(
+        &self,
+        file: &FileRef,
+        bucket: impl Into<AttachmentBucketRef<'b>>,
+        variant: Option<&str>,
+        expires_in: Option<Duration>,
+    ) -> Result<Download, Error> {
         let (holder, found) = now(self.0.ready(file))?;
-        let (url, expires_at) = sign_download(bucket.into().raw(), &found, expires_in).await?;
+        let (target_key, signed_variant) = resolve_variant_key(&found, variant)?;
+        let (url, expires_at) =
+            sign_download_key(bucket.into().raw(), &found.id, &target_key, expires_in).await?;
         let attachment = now(self.0.viewed(holder, file, found))?;
         Ok(Download {
             url,
             expires_at,
             attachment,
+            variant: signed_variant,
         })
     }
 
@@ -335,7 +395,8 @@ impl<'r, 'a> Attachments<'r, 'a> {
         if !now(self.0.release_rows(object_key))? {
             return Ok(false);
         }
-        delete_objects(bucket.into().raw(), object_key).await?;
+        let keys = self.0.all_derivative_keys(object_key);
+        delete_object_keys(bucket.into().raw(), &keys).await?;
         Ok(true)
     }
 

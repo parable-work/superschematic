@@ -383,6 +383,10 @@ fn default_note_attachments_preview() -> String {
     "none".to_string()
 }
 
+fn default_note_attachments_sanitized() -> bool {
+    false
+}
+
 /// The files each Note row holds in a bucket, each naming the object that holds its bytes, which two rows may share (D154).
 #[derive(Debug, Clone, PartialEq)]
 pub struct NoteAttachments {
@@ -419,6 +423,18 @@ pub struct NoteAttachments {
     pub preview: String,
     /// The object that holds its preview; null until made.
     pub preview_object: Option<String>,
+    /// The media type sniffed from uploaded bytes during completion (#933); null when sniffing did not run.
+    pub sniffed_media_type: Option<String>,
+    /// Image or video width in pixels (#933); null when unknown.
+    pub width: Option<GenericInt64>,
+    /// Image or video height in pixels (#933); null when unknown.
+    pub height: Option<GenericInt64>,
+    /// Compact BlurHash placeholder string (#933); null until computed.
+    pub blurhash: Option<String>,
+    /// Whether metadata sanitization stripped EXIF/metadata from the stored bytes (#933).
+    pub sanitized: bool,
+    /// Generated derivative variants keyed by name: { key, width, height, mediaType, size } (#933).
+    pub derivatives: Option<GenericJSON>,
 }
 
 impl Serialize for NoteAttachments {
@@ -427,7 +443,7 @@ impl Serialize for NoteAttachments {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct as _;
-        let mut len = 9_usize;
+        let mut len = 10_usize;
         if self.id.is_some() {
             len += 1;
         }
@@ -450,6 +466,21 @@ impl Serialize for NoteAttachments {
             len += 1;
         }
         if self.preview_object.is_some() {
+            len += 1;
+        }
+        if self.sniffed_media_type.is_some() {
+            len += 1;
+        }
+        if self.width.is_some() {
+            len += 1;
+        }
+        if self.height.is_some() {
+            len += 1;
+        }
+        if self.blurhash.is_some() {
+            len += 1;
+        }
+        if self.derivatives.is_some() {
             len += 1;
         }
         let mut state = serializer.serialize_struct("NoteAttachments", len)?;
@@ -486,6 +517,22 @@ impl Serialize for NoteAttachments {
         if let Some(ref value) = self.preview_object {
             state.serialize_field("previewObject", value)?;
         }
+        if let Some(ref value) = self.sniffed_media_type {
+            state.serialize_field("sniffedMediaType", value)?;
+        }
+        if let Some(ref value) = self.width {
+            state.serialize_field("width", value)?;
+        }
+        if let Some(ref value) = self.height {
+            state.serialize_field("height", value)?;
+        }
+        if let Some(ref value) = self.blurhash {
+            state.serialize_field("blurhash", value)?;
+        }
+        state.serialize_field("sanitized", &self.sanitized)?;
+        if let Some(ref value) = self.derivatives {
+            state.serialize_field("derivatives", value)?;
+        }
         state.end()
     }
 }
@@ -495,7 +542,7 @@ impl<'de> Deserialize<'de> for NoteAttachments {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["id", "note", "name", "mediaType", "size", "contentHash", "objectKey", "caption", "state", "uploadedBy", "uploadedAt", "expiresAt", "filedFrom", "extraction", "extractedText", "preview", "previewObject"];
+        const FIELDS: &[&str] = &["id", "note", "name", "mediaType", "size", "contentHash", "objectKey", "caption", "state", "uploadedBy", "uploadedAt", "expiresAt", "filedFrom", "extraction", "extractedText", "preview", "previewObject", "sniffedMediaType", "width", "height", "blurhash", "sanitized", "derivatives"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -516,6 +563,12 @@ impl<'de> Deserialize<'de> for NoteAttachments {
             F14,
             F15,
             F16,
+            F17,
+            F18,
+            F19,
+            F20,
+            F21,
+            F22,
             Ignore,
         }
 
@@ -549,6 +602,12 @@ impl<'de> Deserialize<'de> for NoteAttachments {
                     "extractedText" => Ok(Field::F14),
                     "preview" => Ok(Field::F15),
                     "previewObject" => Ok(Field::F16),
+                    "sniffedMediaType" => Ok(Field::F17),
+                    "width" => Ok(Field::F18),
+                    "height" => Ok(Field::F19),
+                    "blurhash" => Ok(Field::F20),
+                    "sanitized" => Ok(Field::F21),
+                    "derivatives" => Ok(Field::F22),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -593,6 +652,12 @@ impl<'de> Deserialize<'de> for NoteAttachments {
                 let mut f_14: Option<Option<String>> = None;
                 let mut f_15: Option<String> = None;
                 let mut f_16: Option<Option<String>> = None;
+                let mut f_17: Option<Option<String>> = None;
+                let mut f_18: Option<Option<GenericInt64>> = None;
+                let mut f_19: Option<Option<GenericInt64>> = None;
+                let mut f_20: Option<Option<String>> = None;
+                let mut f_21: Option<bool> = None;
+                let mut f_22: Option<Option<GenericJSON>> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -697,6 +762,52 @@ impl<'de> Deserialize<'de> for NoteAttachments {
                             }
                             f_16 = Some(map.next_value()?);
                         }
+                        Field::F17 => {
+                            if f_17.is_some() {
+                                return Err(serde::de::Error::duplicate_field("sniffedMediaType"));
+                            }
+                            f_17 = Some(map.next_value()?);
+                        }
+                        Field::F18 => {
+                            if f_18.is_some() {
+                                return Err(serde::de::Error::duplicate_field("width"));
+                            }
+                            f_18 = Some(map.next_value()?);
+                        }
+                        Field::F19 => {
+                            if f_19.is_some() {
+                                return Err(serde::de::Error::duplicate_field("height"));
+                            }
+                            f_19 = Some(map.next_value()?);
+                        }
+                        Field::F20 => {
+                            if f_20.is_some() {
+                                return Err(serde::de::Error::duplicate_field("blurhash"));
+                            }
+                            f_20 = Some(map.next_value()?);
+                        }
+                        Field::F21 => {
+                            if f_21.is_some() {
+                                return Err(serde::de::Error::duplicate_field("sanitized"));
+                            }
+                            f_21 = Some(map.next_value()?);
+                        }
+                        Field::F22 => {
+                            if f_22.is_some() {
+                                return Err(serde::de::Error::duplicate_field("derivatives"));
+                            }
+                            struct Seed22;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed22 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_22 = Some(map.next_value_seed(Seed22)?);
+                        }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
                         }
@@ -719,6 +830,12 @@ impl<'de> Deserialize<'de> for NoteAttachments {
                 let f_14 = f_14.unwrap_or_default();
                 let f_15 = f_15.unwrap_or_else(default_note_attachments_preview);
                 let f_16 = f_16.unwrap_or_default();
+                let f_17 = f_17.unwrap_or_default();
+                let f_18 = f_18.unwrap_or_default();
+                let f_19 = f_19.unwrap_or_default();
+                let f_20 = f_20.unwrap_or_default();
+                let f_21 = f_21.unwrap_or_else(default_note_attachments_sanitized);
+                let f_22 = f_22.unwrap_or_default();
                 Ok(NoteAttachments {
                     id: f_0,
                     note: f_1,
@@ -737,6 +854,12 @@ impl<'de> Deserialize<'de> for NoteAttachments {
                     extracted_text: f_14,
                     preview: f_15,
                     preview_object: f_16,
+                    sniffed_media_type: f_17,
+                    width: f_18,
+                    height: f_19,
+                    blurhash: f_20,
+                    sanitized: f_21,
+                    derivatives: f_22,
                 })
             }
         }

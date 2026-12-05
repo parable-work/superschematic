@@ -100,8 +100,46 @@ pub struct RowReferencesDefinition {
     pub comments: BTreeMap<String, CommentsSource>,
 }
 
-/// An `@attachments` table's sub-table, its bounds, and the released
-/// queue's table.
+/// Sanitization policy on an `@attachments` holder (#933).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentsSanitize {
+    #[serde(default)]
+    pub strip_exif: bool,
+    #[serde(default)]
+    pub canonicalize_mp4: bool,
+    #[serde(default)]
+    pub reject_svg_scripts: bool,
+    #[serde(default)]
+    pub max_image_pixels: u64,
+}
+
+/// One declarative resized thumbnail variant (#933).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentThumbnail {
+    pub name: String,
+    pub max_width: u32,
+    pub max_height: u32,
+    pub format: String,
+}
+
+/// Declarative derivatives policy on an `@attachments` holder (#933).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentsDerivatives {
+    #[serde(default)]
+    pub queue: Option<String>,
+    #[serde(default)]
+    pub queue_name: Option<String>,
+    #[serde(default)]
+    pub blurhash: bool,
+    #[serde(default)]
+    pub thumbnails: Vec<AttachmentThumbnail>,
+}
+
+/// An `@attachments` table's sub-table, its bounds, media policy (#933), and
+/// the released queue's table.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttachmentsHolder {
@@ -117,6 +155,14 @@ pub struct AttachmentsHolder {
     pub released: String,
     #[serde(default)]
     pub tenant_scoped: bool,
+    #[serde(default)]
+    pub media_columns: bool,
+    #[serde(default)]
+    pub verify_magic_bytes: bool,
+    #[serde(default)]
+    pub sanitize: Option<AttachmentsSanitize>,
+    #[serde(default)]
+    pub derivatives: Option<AttachmentsDerivatives>,
 }
 
 /// The attachments of a database, by holder type (D154).
@@ -243,14 +289,29 @@ impl ProcessingState {
     }
 }
 
-/// Where a file's upload stands.
+/// Where a file's lifecycle stands (D154, #933).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FileState {
     /// Its upload is under way.
     Pending,
-    /// Its bytes were checked.
+    /// Media sanitization or derivative generation is running.
+    Processing,
+    /// Its bytes were checked and are downloadable.
     Ready,
+    /// Media processing failed.
+    Failed,
+}
+
+/// One generated derivative variant stored alongside an attachment (#933).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentDerivative {
+    pub key: String,
+    pub width: u64,
+    pub height: u64,
+    pub media_type: String,
+    pub size: u64,
 }
 
 /// A file of a row.
@@ -286,6 +347,18 @@ pub struct Attachment {
     pub preview: ProcessingState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_object: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sniffed_media_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blurhash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sanitized: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub derivatives: Option<BTreeMap<String, AttachmentDerivative>>,
 }
 
 /// What a browser sends its upload with: a PUT of the file's bytes to
@@ -307,6 +380,26 @@ pub struct Download {
     pub url: String,
     pub expires_at: String,
     pub attachment: Attachment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub variant: Option<String>,
+}
+
+/// Input to transition a `processing` attachment to `ready` or `failed` (#933).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinishProcessingInput {
+    pub table: String,
+    pub id: String,
+    pub state: FileState,
+    pub object_key: Option<String>,
+    pub media_type: Option<String>,
+    pub size: Option<u64>,
+    pub content_hash: Option<String>,
+    pub sniffed_media_type: Option<String>,
+    pub width: Option<u64>,
+    pub height: Option<u64>,
+    pub blurhash: Option<String>,
+    pub sanitized: Option<bool>,
+    pub derivatives: Option<BTreeMap<String, AttachmentDerivative>>,
 }
 
 /// A file a processor has yet to make a text or a preview of.
@@ -364,6 +457,12 @@ pub fn attachment_block(file: &Attachment) -> AttachmentBlock {
 /// processor writes and a release deletes with it.
 pub fn preview_object_of(object_key: &str) -> String {
     format!("previews/{object_key}")
+}
+
+/// The deterministic bucket key for a declarative derivative variant (#933),
+/// deleted by `release` once no attachment references the parent object.
+pub fn derivative_object_of(object_key: &str, name: &str, format: &str) -> String {
+    format!("derivatives/{object_key}/{name}.{format}")
 }
 
 /// A bucket an attachment's upload, download or release reads: a plain
@@ -477,6 +576,9 @@ impl<'a> From<&'a AttachmentBucket> for AttachmentBucketRef<'a> {
 
 /// The status a references or attachments refusal answers with.
 pub const ROW_FEATURE_STATUS: u16 = 422;
+
+/// Zero-dependency magic-byte sniffer and header-only image dimension reader (#933).
+pub use crate::media_sniff;
 
 /// The handlers of a generated router's row feature operations (#723).
 #[cfg(any(feature = "postgres", feature = "sqlite"))]

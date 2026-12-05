@@ -48,10 +48,29 @@ func accessDecorators() []DecoratorSpec {
 			Name: "accessLog", Packages: []string{pkgDB}, Target: TargetType,
 			Kinds: []string{string(ir.SchemaKindDB)},
 			Apply: func(n Node, args []any, _ Site) error {
-				if len(args) != 0 {
-					return fmt.Errorf("@accessLog on %s takes no arguments: the loader fills the class's fields", n.Type.Name)
+				if n.Type.AccessLog != nil {
+					return fmt.Errorf("a class takes one @accessLog")
 				}
-				n.Type.AccessLog = &ir.AccessLogDef{}
+				def, err := accessLogOf(n.Type.Name, args)
+				if err != nil {
+					return err
+				}
+				n.Type.AccessLog = def
+				return nil
+			},
+		},
+		{
+			Name: "auditChain", Packages: []string{pkgDB}, Target: TargetType,
+			Kinds: []string{string(ir.SchemaKindDB)},
+			Apply: func(n Node, args []any, _ Site) error {
+				if n.Type.AuditChain != nil {
+					return fmt.Errorf("a class takes one @auditChain")
+				}
+				def, err := auditChainOf(n.Type.Name, args)
+				if err != nil {
+					return err
+				}
+				n.Type.AuditChain = def
 				return nil
 			},
 		},
@@ -123,4 +142,110 @@ func audienceOf(typeName string, args []any) (*ir.AudienceDef, error) {
 		}
 	}
 	return audience, nil
+}
+
+// accessLogOf reads @accessLog({ chained?, scopeField?, signingKeyEnv?,
+// retentionDays? }?) on the class named typeName (D156, #925).
+func accessLogOf(typeName string, args []any) (*ir.AccessLogDef, error) {
+	const shape = "@accessLog({ chained?, scopeField?, signingKeyEnv?, retentionDays? }?)"
+	def := &ir.AccessLogDef{}
+	if len(args) == 0 {
+		return def, nil
+	}
+	if len(args) != 1 {
+		return nil, fmt.Errorf("@accessLog on %s takes at most one options object: %s", typeName, shape)
+	}
+	obj, ok := args[0].(map[string]any)
+	if !ok {
+		return nil, ArgErrorf(0, "@accessLog on %s takes an options object: %s", typeName, shape)
+	}
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
+		switch key {
+		case "chained":
+			b, ok := obj[key].(bool)
+			if !ok {
+				return nil, ArgErrorf(0, "@accessLog on %s: chained must be a boolean; got %v", typeName, obj[key])
+			}
+			def.Chained = b
+		case "scopeField":
+			s, ok := obj[key].(string)
+			if !ok || s == "" {
+				return nil, ArgErrorf(0, "@accessLog on %s: scopeField must be a non-empty string; got %v", typeName, obj[key])
+			}
+			def.ScopeField = s
+		case "signingKeyEnv":
+			s, ok := obj[key].(string)
+			if !ok || s == "" {
+				return nil, ArgErrorf(0, "@accessLog on %s: signingKeyEnv must be a non-empty string; got %v", typeName, obj[key])
+			}
+			def.SigningKeyEnv = s
+		case "retentionDays":
+			n, ok := wholeInt(obj[key])
+			if !ok || n < 1 {
+				return nil, ArgErrorf(0, "@accessLog on %s: retentionDays must be a positive integer; got %v", typeName, obj[key])
+			}
+			def.RetentionDays = n
+		default:
+			return nil, ArgErrorf(0, "@accessLog on %s has no option %q; it takes chained, scopeField, signingKeyEnv and retentionDays", typeName, key)
+		}
+	}
+	return def, nil
+}
+
+// auditChainOf reads @auditChain({ scopeField?, signingKeyEnv?,
+// retentionDays? }?) on the class named typeName (#925).
+func auditChainOf(typeName string, args []any) (*ir.AuditChainDef, error) {
+	const shape = "@auditChain({ scopeField?, signingKeyEnv?, retentionDays? }?)"
+	def := &ir.AuditChainDef{}
+	if len(args) == 0 {
+		return def, nil
+	}
+	if len(args) != 1 {
+		return nil, fmt.Errorf("@auditChain on %s takes at most one options object: %s", typeName, shape)
+	}
+	obj, ok := args[0].(map[string]any)
+	if !ok {
+		return nil, ArgErrorf(0, "@auditChain on %s takes an options object: %s", typeName, shape)
+	}
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
+		switch key {
+		case "scopeField":
+			s, ok := obj[key].(string)
+			if !ok || s == "" {
+				return nil, ArgErrorf(0, "@auditChain on %s: scopeField must be a non-empty string; got %v", typeName, obj[key])
+			}
+			def.ScopeField = s
+		case "signingKeyEnv":
+			s, ok := obj[key].(string)
+			if !ok || s == "" {
+				return nil, ArgErrorf(0, "@auditChain on %s: signingKeyEnv must be a non-empty string; got %v", typeName, obj[key])
+			}
+			def.SigningKeyEnv = s
+		case "retentionDays":
+			n, ok := wholeInt(obj[key])
+			if !ok || n < 1 {
+				return nil, ArgErrorf(0, "@auditChain on %s: retentionDays must be a positive integer; got %v", typeName, obj[key])
+			}
+			def.RetentionDays = n
+		default:
+			return nil, ArgErrorf(0, "@auditChain on %s has no option %q; it takes scopeField, signingKeyEnv and retentionDays", typeName, key)
+		}
+	}
+	return def, nil
+}
+
+func wholeInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	case float64:
+		if float64(int(n)) == n {
+			return int(n), true
+		}
+		return 0, false
+	default:
+		return 0, false
+	}
 }

@@ -31,6 +31,9 @@ var rowFeatureOperationErrors = []struct {
 	{422, "expired", "the upload window has expired before completion.", []string{ir.RowOpCompleteUpload}},
 	{422, "not_uploaded", "the uploaded object is not present in the bucket.", []string{ir.RowOpCompleteUpload}},
 	{422, "mismatch", "the uploaded object's byte length or SHA-256 digest does not match what `beginUpload` declared.", []string{ir.RowOpCompleteUpload}},
+	{422, "media_type_mismatch", "the uploaded object's magic bytes do not match its declared media type or are refused as active or executable content.", []string{ir.RowOpCompleteUpload}},
+	{422, "image_too_large", "the image header dimensions exceed the table's maxImagePixels decompression-bomb cap.", []string{ir.RowOpCompleteUpload}},
+	{409, "attachment_processing", "the file is currently undergoing media sanitization or derivative generation and is not yet downloadable.", []string{ir.RowOpDownload, ir.RowOpFileAttachment}},
 	{422, "not_ready", "the file is not ready to download or file onto another row.", []string{ir.RowOpDownload, ir.RowOpFileAttachment}},
 }
 

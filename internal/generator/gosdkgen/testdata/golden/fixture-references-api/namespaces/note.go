@@ -217,14 +217,26 @@ func (n *NoteNamespace) CompleteUpload(
 	return out, nil
 }
 
+type NoteDownloadQueryParams struct {
+	Variant *string `json:"variant,omitempty"`
+}
+
 // Download Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.
 // Requires authentication.
 func (n *NoteNamespace) Download(
 	ctx context.Context,
 	Id string,
 	File string,
+	query *NoteDownloadQueryParams,
 ) (types.RowAttachmentDownload, error) {
 	path := fmt.Sprintf("/api/note/%v/files/%v", pathSegment(Id), pathSegment(File))
+	var queryValues url.Values
+	if query != nil {
+		queryValues = url.Values{}
+		if query.Variant != nil {
+			runtime.AddQueryParam(queryValues, "variant", *query.Variant)
+		}
+	}
 
 	var requestBody any
 	var out types.RowAttachmentDownload
@@ -232,7 +244,7 @@ func (n *NoteNamespace) Download(
 		ctx,
 		"GET",
 		path,
-		nil,
+		queryValues,
 		requestBody,
 		&out,
 	); err != nil {

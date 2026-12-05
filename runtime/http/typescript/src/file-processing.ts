@@ -1,9 +1,17 @@
-import { ObjectNotFoundError, type Bucket } from './bucket.js';
+import { contentObjectName, ObjectNotFoundError, type Bucket, type ContentBucket } from './bucket.js';
 import { createLogger, type Logger } from './logger.js';
+import { DEFAULT_MAX_IMAGE_PIXELS, readImageDimensions, sniffMediaType } from './media-sniff.js';
 import { readsMediaType, type FileProcessor, type PreviewOptions } from './providers/files.js';
 import type { Providers } from './providers/registry.js';
 import { readCapped } from './read-capped.js';
-import { previewObjectOf, type Attachments } from './rowfeatures.js';
+import {
+  derivativeObjectOf,
+  previewObjectOf,
+  type Attachment,
+  type AttachmentDerivative,
+  type Attachments,
+  type AttachmentsBucket,
+} from './rowfeatures.js';
 
 /*
 The file processor's wiring (D154, D159, #702): attachments' pending and
@@ -123,6 +131,179 @@ export async function processFiles(options: FileProcessingOptions, run: { readon
     }
   }
   return { extracted, previewed, failed };
+}
+
+/** A message from an @attachments derivatives.queue (#933). */
+export interface ProcessAttachmentMessage {
+  readonly tableName: string;
+  readonly attachmentId: string;
+  readonly objectKey: string;
+  readonly mediaType: string;
+}
+
+/** Options for processAttachment (#933). */
+export interface ProcessAttachmentOptions {
+  readonly orm: { readonly attachments: Attachments };
+  readonly bucket: AttachmentsBucket;
+  readonly providers?: Providers;
+  readonly processor?: FileProcessor;
+  readonly processors?: readonly FileProcessor[];
+  readonly log?: Logger;
+  readonly maxBytes?: number;
+}
+
+function isContentBucketLike(bucket: AttachmentsBucket): bucket is ContentBucket {
+  return 'raw' in bucket && typeof bucket.has === 'function';
+}
+
+/**
+ * Processes one message from an @attachments derivatives.queue (#933):
+ * runs sanitization (deleting the unsanitized raw object immediately after
+ * writing the sanitized replacement), computes BlurHash/dimensions, generates
+ * declarative thumbnail derivatives, and transitions the attachment from
+ * processing to ready (or failed on unrecoverable error).
+ */
+export async function processAttachment(message: ProcessAttachmentMessage, options: ProcessAttachmentOptions): Promise<Attachment> {
+  const log = options.log ?? createLogger({ component: 'files' });
+  const maxBytes = options.maxBytes ?? DEFAULT_PROCESS_MAX_BYTES;
+  const rawBucket = isContentBucketLike(options.bucket) ? options.bucket.raw : options.bucket;
+  const content = isContentBucketLike(options.bucket) ? options.bucket : undefined;
+  const holder = options.orm.attachments.holder?.(message.tableName);
+  const finish = options.orm.attachments.finishProcessing;
+  if (!finish) {
+    throw new Error('processAttachment: attachments implementation does not expose finishProcessing');
+  }
+
+  const processorsList: FileProcessor[] = [];
+  if (options.processor) processorsList.push(options.processor);
+  if (options.processors) processorsList.push(...options.processors);
+  if (options.providers) {
+    for (const c of options.providers.configured('files')) {
+      processorsList.push(await options.providers.files(c.slot));
+    }
+  }
+  const readers = processorsList.filter(p => readsMediaType(p.mediaTypes, message.mediaType));
+
+  try {
+    const bytes = await readObject(rawBucket, message.objectKey, maxBytes);
+    const sniffed = sniffMediaType(bytes);
+    const dims = readImageDimensions(bytes);
+    const maxPixels = holder?.sanitize?.maxImagePixels ?? (holder?.sanitize ? DEFAULT_MAX_IMAGE_PIXELS : undefined);
+    if (dims && maxPixels !== undefined && BigInt(dims.width) * BigInt(dims.height) > BigInt(maxPixels)) {
+      throw new Unprocessable(`image dimensions ${dims.width}x${dims.height} exceed maxImagePixels ${maxPixels}`);
+    }
+
+    let finalObjectKey = message.objectKey;
+    let finalMediaType = message.mediaType;
+    let finalSize = bytes.byteLength;
+    let finalHash: string | undefined;
+    let workingBytes = bytes;
+    let width = dims?.width;
+    let height = dims?.height;
+    let blurhash: string | undefined;
+    let sanitized = false;
+
+    if (holder?.sanitize?.stripExif) {
+      let sanResult;
+      for (const p of readers) {
+        if (!p.sanitize) continue;
+        const res = await p.sanitize(
+          { mediaType: finalMediaType, bytes: workingBytes },
+          {
+            stripExif: holder.sanitize.stripExif,
+            canonicalizeMp4: holder.sanitize.canonicalizeMp4,
+            maxImagePixels: maxPixels,
+          }
+        );
+        if (res) {
+          sanResult = res;
+          break;
+        }
+      }
+      if (!sanResult) {
+        throw new Unprocessable(`no file processor sanitizes ${finalMediaType}`);
+      }
+      const newKey = content ? contentObjectName(sanResult.sha256) : `attachments/${crypto.randomUUID()}`;
+      await rawBucket.put(newKey, sanResult.bytes, { contentType: sanResult.mediaType });
+      const oldKey = finalObjectKey;
+      finalObjectKey = newKey;
+      finalMediaType = sanResult.mediaType;
+      finalSize = sanResult.bytes.byteLength;
+      finalHash = sanResult.sha256;
+      workingBytes = sanResult.bytes;
+      sanitized = true;
+      if (sanResult.metadata.width !== undefined) width = sanResult.metadata.width;
+      if (sanResult.metadata.height !== undefined) height = sanResult.metadata.height;
+      if (sanResult.metadata.blurhash !== undefined) blurhash = sanResult.metadata.blurhash;
+      if (oldKey !== newKey) {
+        await rawBucket.delete(oldKey).catch(err => {
+          if (!(err instanceof ObjectNotFoundError)) throw err;
+        });
+      }
+    }
+
+    if (holder?.derivatives?.blurhash && blurhash === undefined) {
+      for (const p of readers) {
+        if (!p.inspect) continue;
+        const meta = await p.inspect({ mediaType: finalMediaType, bytes: workingBytes }, { blurhash: true });
+        if (meta) {
+          if (meta.width !== undefined) width = meta.width;
+          if (meta.height !== undefined) height = meta.height;
+          if (meta.blurhash !== undefined) blurhash = meta.blurhash;
+          break;
+        }
+      }
+    }
+
+    let derivatives: Record<string, AttachmentDerivative> | undefined;
+    if (holder?.derivatives?.thumbnails && holder.derivatives.thumbnails.length > 0) {
+      const made: Record<string, AttachmentDerivative> = {};
+      for (const thumb of holder.derivatives.thumbnails) {
+        for (const p of readers) {
+          const preview = await p.preview(
+            { mediaType: finalMediaType, bytes: workingBytes },
+            { maxWidth: thumb.maxWidth, maxHeight: thumb.maxHeight, format: thumb.format }
+          );
+          if (preview) {
+            const key = derivativeObjectOf(finalObjectKey, thumb.name, thumb.format);
+            await rawBucket.put(key, preview.bytes, { contentType: preview.mediaType });
+            made[thumb.name] = {
+              key,
+              width: preview.width,
+              height: preview.height,
+              mediaType: preview.mediaType,
+              size: preview.bytes.byteLength,
+            };
+            break;
+          }
+        }
+      }
+      if (Object.keys(made).length > 0) derivatives = made;
+    }
+
+    return await finish({
+      table: message.tableName,
+      id: message.attachmentId,
+      state: 'ready',
+      objectKey: finalObjectKey,
+      mediaType: finalMediaType,
+      size: finalSize,
+      ...(finalHash !== undefined ? { contentHash: finalHash } : {}),
+      sniffedMediaType: sniffed,
+      ...(width !== undefined ? { width } : {}),
+      ...(height !== undefined ? { height } : {}),
+      ...(blurhash !== undefined ? { blurhash } : {}),
+      sanitized,
+      ...(derivatives ? { derivatives } : {}),
+    });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    log.warn('attachment processing failed', { tableName: message.tableName, attachmentId: message.attachmentId, objectKey: message.objectKey, reason });
+    if (holder?.sanitize?.stripExif) {
+      await rawBucket.delete(message.objectKey).catch(() => undefined);
+    }
+    return await finish({ table: message.tableName, id: message.attachmentId, state: 'failed' });
+  }
 }
 
 /** The bytes of the object name, refused past maxBytes or when it is gone. */

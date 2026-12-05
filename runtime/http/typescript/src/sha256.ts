@@ -154,12 +154,18 @@ type DigestStreamClass = new (algorithm: string) => WritableStream<Uint8Array> &
  * stops reading past limit bytes, when it gives the length it reached and
  * no hash.
  */
-export async function sha256Stream(body: ReadableStream<Uint8Array>, limit = Number.MAX_SAFE_INTEGER): Promise<{ hash: string; size: number }> {
+export async function sha256Stream(
+  body: ReadableStream<Uint8Array>,
+  limit = Number.MAX_SAFE_INTEGER,
+  captureBytes = 0
+): Promise<{ hash: string; size: number; head?: Uint8Array }> {
   const DigestStream = (globalThis.crypto as unknown as { DigestStream?: DigestStreamClass } | undefined)?.DigestStream;
   const reader = body.getReader();
   const native = DigestStream ? new DigestStream('SHA-256') : undefined;
   const writer = native?.getWriter();
   const portable = native ? undefined : new Sha256();
+  const headChunks: Uint8Array[] = [];
+  let headLength = 0;
   let size = 0;
   for (;;) {
     const { done, value } = await reader.read();
@@ -168,14 +174,33 @@ export async function sha256Stream(body: ReadableStream<Uint8Array>, limit = Num
     if (size > limit) {
       await reader.cancel().catch(() => undefined);
       await writer?.abort().catch(() => undefined);
-      return { hash: '', size };
+      return { hash: '', size, ...(captureBytes > 0 ? { head: concatHead(headChunks, headLength) } : {}) };
+    }
+    if (captureBytes > 0 && headLength < captureBytes) {
+      const need = captureBytes - headLength;
+      const take = value.byteLength <= need ? value : value.subarray(0, need);
+      headChunks.push(take.slice());
+      headLength += take.byteLength;
     }
     if (writer) await writer.write(value);
     else portable!.update(value);
   }
+  const head = captureBytes > 0 ? concatHead(headChunks, headLength) : undefined;
   if (writer) {
     await writer.close();
-    return { hash: hex(new Uint8Array(await native!.digest)), size };
+    return { hash: hex(new Uint8Array(await native!.digest)), size, ...(head !== undefined ? { head } : {}) };
   }
-  return { hash: hex(portable!.digest()), size };
+  return { hash: hex(portable!.digest()), size, ...(head !== undefined ? { head } : {}) };
+}
+
+function concatHead(chunks: readonly Uint8Array[], total: number): Uint8Array {
+  if (total === 0) return new Uint8Array(0);
+  if (chunks.length === 1) return chunks[0]!;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) {
+    out.set(c, off);
+    off += c.byteLength;
+  }
+  return out;
 }

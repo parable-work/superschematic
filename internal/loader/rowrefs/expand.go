@@ -25,6 +25,7 @@ const (
 	uuidScalar      = "Identity.UUID"
 	dateTimeScalar  = "Temporal.DateTime"
 	int64Scalar     = "Generic.Int64"
+	jsonScalar      = "Generic.JSON"
 	sizeScalar      = "File.SizeBytes"
 	sha256Scalar    = "Crypto.SHA256"
 	mediaTypeScalar = "File.MediaType"
@@ -37,6 +38,7 @@ const (
 // use, so the caller can hydrate any the schema did not already reference.
 func Expand(schema *ir.Schema) []string {
 	used := false
+	usedMedia := false
 	for _, td := range schema.RowReferencesTables() {
 		if add(schema, referencesTable(td)) {
 			used = true
@@ -48,15 +50,26 @@ func Expand(schema *ir.Schema) []string {
 	for _, td := range schema.AttachmentsTables() {
 		if add(schema, attachmentsTable(td)) {
 			used = true
+			if td.Attachments.HasMediaFeatures() {
+				usedMedia = true
+			}
 		}
 		if fill(schema, td.Attachments.Released, ir.OriginAttachments, releasedFields()) {
 			used = true
+		}
+		if td.Attachments.Derivatives != nil && td.Attachments.Derivatives.Queue != "" {
+			if fill(schema, td.Attachments.Derivatives.Queue, ir.OriginAttachments, processFields()) {
+				used = true
+			}
 		}
 	}
 	if !used {
 		return nil
 	}
 	scalars := []string{uuidScalar, dateTimeScalar, int64Scalar, sizeScalar, sha256Scalar, mediaTypeScalar}
+	if usedMedia {
+		scalars = append(scalars, jsonScalar)
+	}
 	for _, name := range scalars {
 		if schema.Scalars[name] == nil {
 			schema.Scalars[name] = &ir.ScalarDef{Name: name}
@@ -216,6 +229,17 @@ func attachmentsTable(td *ir.TypeDef) *ir.TypeDef {
 			{Keys: []string{ir.AttObjectKeyField}, Name: "object", Origin: origin},
 		},
 	}
+	if td.Attachments.HasMediaFeatures() {
+		falseDefault := "false"
+		sub.Fields = append(sub.Fields,
+			&ir.FieldDef{Name: ir.AttSniffedMediaTypeField, Description: "The media type sniffed from uploaded bytes during completion (#933); null when sniffing did not run.", TypeRef: ir.TypeRef{Name: "string"}},
+			&ir.FieldDef{Name: ir.AttWidthField, Description: "Image or video width in pixels (#933); null when unknown.", TypeRef: ir.TypeRef{Name: int64Scalar}},
+			&ir.FieldDef{Name: ir.AttHeightField, Description: "Image or video height in pixels (#933); null when unknown.", TypeRef: ir.TypeRef{Name: int64Scalar}},
+			&ir.FieldDef{Name: ir.AttBlurhashField, Description: "Compact BlurHash placeholder string (#933); null until computed.", TypeRef: ir.TypeRef{Name: "string"}},
+			&ir.FieldDef{Name: ir.AttSanitizedField, Description: "Whether metadata sanitization stripped EXIF/metadata from the stored bytes (#933).", TypeRef: ir.TypeRef{Name: "boolean"}, Required: true, Default: &falseDefault},
+			&ir.FieldDef{Name: ir.AttDerivativesField, Description: "Generated derivative variants keyed by name: { key, width, height, mediaType, size } (#933).", TypeRef: ir.TypeRef{Name: jsonScalar}},
+		)
+	}
 	for _, fd := range sub.Fields {
 		fd.Origin = origin
 	}
@@ -241,5 +265,17 @@ func releasedFields() []*ir.FieldDef {
 		{Name: "objectKey", Description: "The object the file named.", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
 		{Name: "contentHash", Description: "The SHA-256 of its bytes.", TypeRef: ir.TypeRef{Name: sha256Scalar}},
 		{Name: "reason", Description: "Why: detached, a file row deleted; expired, an upload never completed.", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+	}
+}
+
+// processFields are the fields of an @attachments declaration's
+// derivatives.queue (#933): one message per attachment awaiting async
+// sanitization or derivative generation.
+func processFields() []*ir.FieldDef {
+	return []*ir.FieldDef{
+		{Name: "tableName", Description: "The table of the row that holds the attachment, by its type's name.", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+		{Name: "attachmentId", Description: "The attachment's id.", TypeRef: ir.TypeRef{Name: uuidScalar}, Required: true},
+		{Name: "objectKey", Description: "The bucket object that holds the uploaded bytes.", TypeRef: ir.TypeRef{Name: "string"}, Required: true},
+		{Name: "mediaType", Description: "The attachment's declared media type.", TypeRef: ir.TypeRef{Name: mediaTypeScalar}, Required: true},
 	}
 }

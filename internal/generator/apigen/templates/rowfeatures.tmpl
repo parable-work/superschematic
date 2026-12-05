@@ -189,7 +189,11 @@ func rowFeatureResult[T any](value any, err error) (T, error) {
 func rowFeatureProblem(err error) error {
 	var refused *rowrefs.Error
 	if errors.As(err, &refused) {
-		problem := &runtimeapperror.AppError{Code: runtimeapperror.ErrCodeUnprocessable, ErrorCode: refused.Code, Message: refused.Message, Err: err}
+		code := runtimeapperror.ErrCodeUnprocessable
+		if refused.Code == rowrefs.CodeAttachmentProcessing {
+			code = runtimeapperror.ErrCodeConflict
+		}
+		problem := &runtimeapperror.AppError{Code: code, ErrorCode: refused.Code, Message: refused.Message, Err: err}
 		if len(refused.Details) > 0 {
 			problem.Details = refused.Details
 		}
@@ -236,6 +240,17 @@ func rowFeatureLimit(limit *int64) int {
 		return 1001
 	}
 	return int(*limit)
+}
+{{- end }}
+{{- if .RowFeatureUses "download" }}
+
+// rowFeatureVariant converts an optional download variant query parameter
+// into a string for rowrefs.Attachments.DownloadVariant (#933).
+func rowFeatureVariant(variant *string) string {
+	if variant == nil {
+		return ""
+	}
+	return *variant
 }
 {{- end }}
 {{- range .RowFeatureEndpoints }}

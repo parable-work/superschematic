@@ -9,6 +9,7 @@ import type {
   CoreCode,
   CoreCommand,
   CoreDeadlineChange,
+  CoreDecisionReceipt,
   CoreFieldSpec,
   CoreKeyedRow,
   CoreLinkedRows,
@@ -82,6 +83,7 @@ export interface Contract {
   readonly CoreOutboxEvent: readonly Full<CoreOutboxEvent>[];
   readonly CoreDeadlineChange: readonly Full<CoreDeadlineChange>[];
   readonly CoreSignal: readonly Full<CoreSignal>[];
+  readonly CoreDecisionReceipt: readonly Full<CoreDecisionReceipt>[];
   readonly CoreChangeSet: readonly Full<CoreChangeSet>[];
 }
 
@@ -143,6 +145,20 @@ const deadlineChanges = [
   { kind: 'clear', row: rowRef, useId: 'Timers', name: 'respond' },
 ] as const satisfies readonly Full<CoreDeadlineChange>[];
 const signal = { row: rowRef, useId: 'Comments', name: 'typing', data: { draft: true } } as const satisfies Full<CoreSignal>;
+const decisionReceipt = {
+  table: 'DecisionReceipt',
+  signingKeyEnv: 'RECEIPT_SIGNING_KEY',
+  scopeId: 'tenant-a',
+  targetType: 'Order',
+  targetId: 'o1',
+  operation: 'Workflow.transition:approved',
+  outcome: 'accepted',
+  ruleSnapshot: { floor: [] },
+  evidenceSnapshot: { signOffs: ['alice'] },
+  actorId: 'alice',
+  actingForId: 'bob',
+  createdAtMs: 1000,
+} as const satisfies Full<CoreDecisionReceipt>;
 const changeSet = {
   rows: [rowWrites[1]],
   subRows: [subRowWrites[0]],
@@ -150,6 +166,7 @@ const changeSet = {
   events: [outboxEvent],
   deadlines: [deadlineChanges[0]],
   signals: [signal],
+  receipts: [decisionReceipt],
   result: { ok: true },
 } as const satisfies Full<CoreChangeSet>;
 
@@ -220,6 +237,7 @@ export const CONTRACT = {
   CoreOutboxEvent: [outboxEvent],
   CoreDeadlineChange: deadlineChanges,
   CoreSignal: [signal],
+  CoreDecisionReceipt: [decisionReceipt],
   CoreChangeSet: [changeSet],
 } as const satisfies Contract;
 

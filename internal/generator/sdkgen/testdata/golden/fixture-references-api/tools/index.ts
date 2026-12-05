@@ -31,6 +31,7 @@ export interface NoteBeginUploadParams {
 export interface NoteDownloadParams {
   file: string;
   id: string;
+  variant?: string;
 }
 
 export interface NoteCaptionAttachmentParams {
@@ -94,6 +95,7 @@ export interface TicketRemoveAttachmentParams {
 export interface TicketDownloadParams {
   file: string;
   id: string;
+  variant?: string;
 }
 
 export interface TicketCaptionAttachmentParams {
@@ -484,13 +486,14 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:e1896b6ef60cdea8f9f8aa15c799cdd7f67c029c2d0ae88b400d4547f0c64e20',
+    inputSchemaDigest: 'sha256:3eb57e307b0f8348fdcda8c7dfb11375ef05aefe63ca866bfda2fb87ac63dd79',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         file: {"description":"The id of the file, one of the row's.","type":"string"},
         id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        variant: {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"},
       },
       required: ['file', 'id']
     },
@@ -928,13 +931,14 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:3708971223279ee5debbdbeab7cb480dee32813750e7c06670814dd2b8e78e0f',
+    inputSchemaDigest: 'sha256:73e29451006c1b5609c82d2dcac168085890c09b824913bc2c4834936d77d228',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         file: {"description":"The id of the file, one of the row's.","type":"string"},
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        variant: {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"},
       },
       required: ['file', 'id']
     },
@@ -1270,6 +1274,7 @@ export const openAIFunctions: OpenAIFunction[] = [
       properties: {
         file: {"description":"The id of the file, one of the row's.","type":"string"},
         id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        variant: {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"},
       },
       required: ['file', 'id']
     }
@@ -1421,6 +1426,7 @@ export const openAIFunctions: OpenAIFunction[] = [
       properties: {
         file: {"description":"The id of the file, one of the row's.","type":"string"},
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        variant: {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"},
       },
       required: ['file', 'id']
     }
@@ -1578,6 +1584,7 @@ export const anthropicTools: AnthropicTool[] = [
       properties: {
         file: {"description":"The id of the file, one of the row's.","type":"string"},
         id: {"description":"The key of the Note row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        variant: {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"},
       },
       required: ['file', 'id']
     }
@@ -1729,6 +1736,7 @@ export const anthropicTools: AnthropicTool[] = [
       properties: {
         file: {"description":"The id of the file, one of the row's.","type":"string"},
         id: {"description":"The key of the Ticket row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+        variant: {"description":"The derivative variant to download (for example thumb or preview); the original file unless given.","type":"string"},
       },
       required: ['file', 'id']
     }
@@ -1888,7 +1896,7 @@ export async function invokeTool<T extends ToolName>(
     case NOTE_BEGIN_UPLOAD:
       return sdk.note.beginUpload((params as NoteBeginUploadParams).id, { name: (params as NoteBeginUploadParams).name, mediaType: (params as NoteBeginUploadParams).mediaType, size: (params as NoteBeginUploadParams).size, sha256: (params as NoteBeginUploadParams).sha256, caption: (params as NoteBeginUploadParams).caption });
     case NOTE_DOWNLOAD:
-      return sdk.note.download((params as NoteDownloadParams).id, (params as NoteDownloadParams).file);
+      return sdk.note.download((params as NoteDownloadParams).id, (params as NoteDownloadParams).file, { variant: (params as NoteDownloadParams).variant });
     case NOTE_CAPTION_ATTACHMENT:
       return sdk.note.captionAttachment((params as NoteCaptionAttachmentParams).id, (params as NoteCaptionAttachmentParams).file, { caption: (params as NoteCaptionAttachmentParams).caption });
     case NOTE_COMPLETE_UPLOAD:
@@ -1910,7 +1918,7 @@ export async function invokeTool<T extends ToolName>(
     case TICKET_REMOVE_ATTACHMENT:
       return sdk.ticket.removeAttachment((params as TicketRemoveAttachmentParams).id, (params as TicketRemoveAttachmentParams).file);
     case TICKET_DOWNLOAD:
-      return sdk.ticket.download((params as TicketDownloadParams).id, (params as TicketDownloadParams).file);
+      return sdk.ticket.download((params as TicketDownloadParams).id, (params as TicketDownloadParams).file, { variant: (params as TicketDownloadParams).variant });
     case TICKET_CAPTION_ATTACHMENT:
       return sdk.ticket.captionAttachment((params as TicketCaptionAttachmentParams).id, (params as TicketCaptionAttachmentParams).file, { caption: (params as TicketCaptionAttachmentParams).caption });
     case TICKET_COMPLETE_UPLOAD:

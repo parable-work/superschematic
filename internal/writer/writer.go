@@ -250,6 +250,10 @@ func SplitSchema(schema *ir.Schema) map[string]*schemafile.Document {
 		doc := first()
 		doc.Apps = append(doc.Apps, schema.Apps...)
 	}
+	if len(schema.ClassificationPolicies) > 0 {
+		doc := first()
+		doc.ClassificationPolicies = append(doc.ClassificationPolicies, schema.ClassificationPolicies...)
+	}
 	if len(unattributed) > 0 {
 		doc := first()
 		doc.MemoryStoreDeclarations = append(doc.MemoryStoreDeclarations, unattributed...)
