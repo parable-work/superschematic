@@ -148,6 +148,7 @@ pub mod derived;
 mod flow;
 pub mod holds;
 pub mod lease;
+pub mod moderation;
 mod moves;
 pub mod numbering;
 mod paging;
@@ -188,6 +189,7 @@ pub use dependencies::{BlockerRecord, Dependencies, DependenciesConfig};
 pub use derived::{Derived, DerivedConfig, DerivedField, DerivedInput};
 pub use holds::{Holds, HoldsConfig};
 pub use lease::{Lease, LeaseConfig, HOLD_TYPES};
+pub use moderation::{Moderation, ModerationConfig};
 pub use moves::StatusMove;
 pub use numbering::{Numbering, NumberingConfig};
 pub use payments::{Payments, PaymentsConfig};
@@ -224,7 +226,7 @@ use superschematic_rules::Core;
 /// (`behaviors::NAMES`) of the ones ported so far, then the ones only the
 /// core implements (D104), then those D103's step 4 ports in its later
 /// waves, in the order they were ported.
-pub const NAMES: [&str; 28] = [
+pub const NAMES: [&str; 29] = [
     workflow::NAME,
     reactions::NAME,
     constants::NAME,
@@ -253,6 +255,7 @@ pub const NAMES: [&str; 28] = [
     recurrence::behavior::NAME,
     blueprint::NAME,
     aliased::NAME,
+    moderation::NAME,
 ];
 
 /// The declaration file of each behavior [`core`] registers, in its order:
@@ -260,7 +263,7 @@ pub const NAMES: [&str; 28] = [
 /// a binding hands its host whole (D103), each field's column type, the
 /// value field, the sub-tables, whether it arms deadlines and whether it
 /// hears its row's writes with the rest.
-pub const DECLARATIONS: [&str; 28] = [
+pub const DECLARATIONS: [&str; 29] = [
     workflow::DECLARATION,
     reactions::DECLARATION,
     constants::DECLARATION,
@@ -289,6 +292,7 @@ pub const DECLARATIONS: [&str; 28] = [
     recurrence::behavior::DECLARATION,
     blueprint::DECLARATION,
     aliased::DECLARATION,
+    moderation::DECLARATION,
 ];
 
 /// The contracts between behaviors the core defines (D104), each a name a
@@ -329,6 +333,7 @@ pub fn core() -> Core {
         .with(Recurrence)
         .with(Blueprint)
         .with(Aliased)
+        .with(Moderation)
 }
 
 // registered is a behavior of the core whose registered declaration states

@@ -237,6 +237,48 @@ func parityCorpus(t *testing.T) parityFile {
 		{Name: "service: a signed token with a PKCS#8 PEM key", Reader: readerService, Field: "SHOP_API_SERVICE",
 			Value: map[string]any{"url": "https://shop-api.acme.dev", "credential": map[string]any{"source": "signed-token", "audience": "shop-api", "issuer": "Orders", "key": privatePEM}},
 			Want:  map[string]any{"url": "https://shop-api.acme.dev", "credential": map[string]any{"source": "signed-token", "audience": "shop-api", "issuer": "Orders", "key": privatePEM}}},
+		// Two rotating key slots (docs/stack-model.md, section 9.2): the
+		// credential signs with the younger slot's key, the one that
+		// rotates later, a's on a tie.
+		{Name: "service: key slots sign with b's key when b rotates later", Reader: readerService, Field: "SHOP_API_SERVICE",
+			Value: map[string]any{"url": "https://shop-api.acme.dev", "credential": map[string]any{"source": "signed-token", "audience": "shop-api", "issuer": "Orders", "slots": map[string]any{
+				"a": map[string]any{"key": private, "rotates": "2027-06-03T12:00:00Z"},
+				"b": map[string]any{"key": privatePEM, "rotates": "2027-09-01T12:00:00Z"},
+			}}},
+			Want: map[string]any{"url": "https://shop-api.acme.dev", "credential": map[string]any{"source": "signed-token", "audience": "shop-api", "issuer": "Orders", "key": privatePEM}}},
+		{Name: "service: key slots sign with a's key when a rotates later", Reader: readerService, Field: "SHOP_API_SERVICE",
+			Value: map[string]any{"url": "https://shop-api.acme.dev", "credential": map[string]any{"source": "signed-token", "audience": "shop-api", "issuer": "Orders", "slots": map[string]any{
+				"a": map[string]any{"key": private, "rotates": "2027-11-30T12:00:00Z"},
+				"b": map[string]any{"key": privatePEM, "rotates": "2027-09-01T12:00:00Z"},
+			}}},
+			Want: map[string]any{"url": "https://shop-api.acme.dev", "credential": map[string]any{"source": "signed-token", "audience": "shop-api", "issuer": "Orders", "key": private}}},
+		{Name: "service: key slots that rotate at once sign with a's key", Reader: readerService, Field: "SHOP_API_SERVICE",
+			Value: map[string]any{"url": "https://shop-api.acme.dev", "credential": map[string]any{"source": "signed-token", "audience": "shop-api", "issuer": "Orders", "slots": map[string]any{
+				"a": map[string]any{"key": private, "rotates": "2027-09-01T12:00:00Z"},
+				"b": map[string]any{"key": privatePEM, "rotates": "2027-09-01T12:00:00Z"},
+			}}},
+			Want: map[string]any{"url": "https://shop-api.acme.dev", "credential": map[string]any{"source": "signed-token", "audience": "shop-api", "issuer": "Orders", "key": private}}},
+		{Name: "service: key slots beside a key, one unset and one time not in UTC", Reader: readerService, Field: "SHOP_API_SERVICE",
+			Value: map[string]any{"url": "https://shop-api.acme.dev", "credential": map[string]any{"source": "signed-token", "audience": "shop-api", "issuer": "Orders", "key": private, "slots": map[string]any{
+				"a": map[string]any{"key": private, "rotates": "2027-06-03T14:00:00+02:00"},
+				"b": map[string]any{"rotates": "2027-09-01T12:00:00Z"},
+			}}},
+			Refusals: []string{
+				"environment variable SHOP_API_SERVICE_CREDENTIAL_KEY is set beside SHOP_API_SERVICE_CREDENTIAL_SLOTS_; a signed-token credential reads one key or two slots",
+				`environment variable SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_ROTATES is "2027-06-03T14:00:00+02:00"; want an RFC 3339 time in UTC and whole seconds, such as 2027-06-03T12:00:00Z`,
+				"required environment variable SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY is not set: a signed-token credential with slots reads it",
+			}},
+		{Name: "service: key slots on a token-file credential", Reader: readerService, Field: "SHOP_API_SERVICE",
+			Value: map[string]any{"url": "http://127.0.0.1:8081", "credential": map[string]any{"source": "token-file", "tokenFile": "/var/run/token", "slots": map[string]any{
+				"a": map[string]any{"key": private, "rotates": "2027-06-03T12:00:00Z"},
+			}}},
+			Refusals: []string{
+				"environment variable SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_KEY is set, which a token-file credential does not read",
+				"environment variable SHOP_API_SERVICE_CREDENTIAL_SLOTS_A_ROTATES is set, which a token-file credential does not read",
+			}},
+		{Name: "service: a key slot without a source", Reader: readerService, Field: "SHOP_API_SERVICE",
+			Value: map[string]any{"url": "http://127.0.0.1:8081"}, Edits: map[string]*string{"SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY": str(private)},
+			Refusals: []string{"environment variable SHOP_API_SERVICE_CREDENTIAL_SLOTS_B_KEY is set and SHOP_API_SERVICE_CREDENTIAL_SOURCE is not"}},
 		{Name: "service: a service binding with a signed token", Reader: readerService, Field: "SHOP_API_SERVICE",
 			Value:      map[string]any{"url": "https://shop-api", "binding": binding, "credential": map[string]any{"source": "signed-token", "audience": "shop-api", "issuer": "Storefront", "key": privatePEM}},
 			Want:       map[string]any{"url": "https://shop-api", "binding": binding, "credential": map[string]any{"source": "signed-token", "audience": "shop-api", "issuer": "Storefront", "key": privatePEM}},

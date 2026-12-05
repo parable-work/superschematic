@@ -48,12 +48,13 @@ func (api *TypeScriptAPI) planRuntime(o *tsrestgen.APIOutput, stem string, taken
 		hasAuth := api.Authenticate != "" || api.Identity != ""
 		api.Grants = o.Deps.Routes.Grants && hasAuth
 		api.Teams = o.Deps.Routes.Teams && hasAuth
+		api.Moderation = o.Deps.Routes.Moderation && hasAuth
 		api.AccessLog = o.Deps.Routes.AccessLog
 		// A provider that calls the app with its key runs as itself on
 		// the routes the API authenticates, whether through a custom
 		// authenticator or the identity service (#744, #605).
 		api.CallerKeys = api.Providers && o.Deps.Providers.CallerKeys && hasAuth
-		if api.Identity != "" && (api.Grants || api.Teams || api.CallerKeys) {
+		if api.Identity != "" && (api.Grants || api.Teams || api.Moderation || api.CallerKeys) {
 			api.WrapAuthenticate = taken.take(stem + "WrapAuthenticate")
 		}
 	}
@@ -127,6 +128,9 @@ func (a *TypeScriptAPI) WrapIdentityExpr() string {
 			inner = "teamAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + " })"
 		}
 	}
+	if a.Moderation {
+		inner = "moderationAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + " })"
+	}
 	if a.CallerKeys {
 		inner = a.Module + ".callerAuthenticator(" + a.Config + ", " + inner + ")"
 	}
@@ -152,13 +156,16 @@ func (a *TypeScriptAPI) AuthenticatorFactory() string {
 			inner = "teamAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + " })"
 		}
 	}
+	if a.Moderation {
+		inner = "moderationAuthenticator({ orm: " + a.Deps + ".orm, inner: " + inner + " })"
+	}
 	if a.CallerKeys {
 		// Outermost: a provider's key runs as the provider, with its role
 		// alone, and any other token goes on to the teams', the grants' or
 		// the implementation's authenticator (#744).
 		return "async () => " + a.Module + ".callerAuthenticator(" + a.Config + ", " + inner + ")"
 	}
-	if a.Grants || a.Teams {
+	if a.Grants || a.Teams || a.Moderation {
 		return "async () => " + inner
 	}
 	return "() => " + a.Impl + ".authenticate(" + a.Deps + ")"

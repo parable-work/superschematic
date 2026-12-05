@@ -200,7 +200,7 @@
         "name": "SyncPlaidItem",
         "queue": "PlaidSyncRequested",
         "database": "finances-db",
-        "instances": 1,
+        "instances": 3,
         "concurrency": 1,
         "graceSeconds": 8
       },
@@ -948,6 +948,16 @@
               "type": "service"
             },
             {
+              "name": "WAKE_FINANCES_API_SYNC_PLAID_ITEM",
+              "service": {
+                "$output": {
+                  "resource": "finances-api-sync-plaid-item.wake-relay.worker",
+                  "name": "name"
+                }
+              },
+              "type": "service"
+            },
+            {
               "name": "WORKER_CONCURRENCY",
               "text": "1",
               "type": "plain_text"
@@ -955,6 +965,16 @@
             {
               "name": "WORKER_DRAIN_SECONDS",
               "text": "22",
+              "type": "plain_text"
+            },
+            {
+              "name": "WORKER_INSTANCES",
+              "text": "3",
+              "type": "plain_text"
+            },
+            {
+              "name": "WORKER_SELF_WAKE",
+              "text": "WAKE_FINANCES_API_SYNC_PLAID_ITEM",
               "type": "plain_text"
             }
           ],
@@ -990,6 +1010,8 @@
         "dependsOn": [
           "finances-api-embed-line-items.wake-relay.bootstrap",
           "finances-api-embed-line-items.wake-relay.worker",
+          "finances-api-sync-plaid-item.wake-relay.bootstrap",
+          "finances-api-sync-plaid-item.wake-relay.worker",
           "finances-api-sync-plaid-item.worker"
         ],
         "phase": "rollout",
@@ -1140,7 +1162,8 @@
           }
         },
         "dependsOn": [
-          "finances-api-embed-line-items.wake-relay.worker"
+          "finances-api-embed-line-items.wake-relay.worker",
+          "finances-api-sync-plaid-item.wake-relay.worker"
         ],
         "phase": "infrastructure",
         "owners": [

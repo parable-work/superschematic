@@ -327,8 +327,17 @@ by default: on Cloud Run the app would listen on the container's loopback
 and fail its startup probe. The app's crate depends on this crate by
 path under the output root; the stack's build copies the app's crate
 into the output root's `impl/` with its paths re-based, and its image
-takes in every crate it reaches by path, this one among them. The image
-carries no asset bundle yet, so a live list is a GET form there.
+takes in every crate it reaches by path, this one among them. When the
+app's crate reaches `topcoat`, the image also carries the asset bundle
+at `/assets`, beside the binary, where `AssetBundle::load()` finds it:
+its build runs `topcoat asset bundle --release` with the Topcoat CLI
+`tools.env` pins (#654). A `serve` that loads it and gives the router
+the assets, the runtime's layer and a root layout with the runtime's
+script ([Live lists](#live-lists)) serves live lists; one that loads
+none, as acme's does, serves each live list as a GET form. A `serve`
+that answers a path of its own once it is ready names it in
+`@app({ readiness })`, which `stack dev` and Cloud Run ask before the
+app takes traffic.
 acme's `examples/acme-shop/apps/backoffice` is such an app over
 `shop-stock`, with its pages under `/stock`, where staff receive stock
 through the receive form on `/stock/stock/{productId}`;

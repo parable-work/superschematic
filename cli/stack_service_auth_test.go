@@ -272,9 +272,9 @@ func TestStackDevVerifiesServiceCallers(t *testing.T) {
 
 	stateDir, err := local.EnsureStateDir(schemasRoot, "auth-stack", "Dev")
 	require.NoError(t, err)
-	orders := edgeToken(t, stateDir, "orders-api.calls.stock-api.key", "orders-api", "stock-api")
-	audit := edgeToken(t, stateDir, "audit-api.calls.orders-api.key", "audit-api", "stock-api")
-	wrongAudience := edgeToken(t, stateDir, "orders-api.calls.stock-api.key", "orders-api", "orders-api")
+	orders := edgeToken(t, stateDir, "orders-api.calls.stock-api.key.a", "orders-api", "stock-api")
+	audit := edgeToken(t, stateDir, "audit-api.calls.orders-api.key.b", "audit-api", "stock-api")
+	wrongAudience := edgeToken(t, stateDir, "orders-api.calls.stock-api.key.a", "orders-api", "orders-api")
 
 	post := func(port int, path string, headers map[string]string) (int, string) {
 		t.Helper()

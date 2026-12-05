@@ -154,12 +154,22 @@ func (db *SQLiteDatabase) path(dir string) string {
 	return filepath.Join(dir, filepath.FromSlash(db.File))
 }
 
-// KeyPair is a key pair node: the Ed25519 key the caller signs its service
-// credential with, and whose public half the callee accepts.
+// KeyPair is a key pair node: one of an edge's two key slots, an Ed25519
+// key the caller signs its service credential with while it is the
+// younger, and whose public half the callee accepts (section 9.2).
 type KeyPair struct {
 	ID     string `json:"id"`
 	Caller string `json:"caller"`
 	Callee string `json:"callee"`
+
+	// Slot is the key slot, a or b.
+	Slot string `json:"slot"`
+
+	// RotationDays is how often the slot's key is replaced, and
+	// FirstRotationDays, when set, when its first key is: b's, half a
+	// period, so the two slots rotate apart.
+	RotationDays      int `json:"rotationDays"`
+	FirstRotationDays int `json:"firstRotationDays,omitempty"`
 }
 
 // Migration is one DB schema's migration: the plan from the model its
@@ -198,8 +208,9 @@ func (m *Migration) dialect() sqlmigrate.Dialect {
 // (ReadinessStarted); it is built and run as a server in its language is,
 // a Rust one's crate included (D65). So is a deriver's (Kind "deriver",
 // D74). An app's process
-// (Kind "app", D78) is a Rust server's, with a port and a URL, but is
-// ready once it listens on its port (ReadinessListening).
+// (Kind "app", D78) is a server's, with a port and a URL, and is ready
+// once the readiness path its `@app` declares answers 200 (#654), or,
+// when it declares none, once it listens on its port (ReadinessListening).
 type Server struct {
 	ID         string   `json:"id"`
 	Deployable string   `json:"deployable"`
@@ -684,6 +695,17 @@ func keyPairOf(res *ir.Resource) (*KeyPair, error) {
 	}
 	if algorithm, _ := res.Properties["algorithm"].(string); algorithm != KeyAlgorithm {
 		return nil, fmt.Errorf("its algorithm is %q, not %s", algorithm, KeyAlgorithm)
+	}
+	if k.Slot, ok = res.Properties["slot"].(string); !ok || k.Slot == "" {
+		return nil, fmt.Errorf("its slot is not a string")
+	}
+	if k.RotationDays, ok = intValue(res.Properties["rotationDays"]); !ok || k.RotationDays < 1 {
+		return nil, fmt.Errorf("its rotationDays is not a whole number of days above 0")
+	}
+	if first, set := res.Properties["firstRotationDays"]; set {
+		if k.FirstRotationDays, ok = intValue(first); !ok || k.FirstRotationDays < 1 {
+			return nil, fmt.Errorf("its firstRotationDays is not a whole number of days above 0")
+		}
 	}
 	return k, nil
 }

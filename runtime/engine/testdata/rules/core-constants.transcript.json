@@ -29,7 +29,8 @@
     "Payments",
     "Recurrence",
     "Blueprint",
-    "Aliased"
+    "Aliased",
+    "Moderation"
   ],
   "scenarios": [
     {
