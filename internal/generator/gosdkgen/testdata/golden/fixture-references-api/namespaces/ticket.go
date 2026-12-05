@@ -219,14 +219,26 @@ func (n *TicketNamespace) CompleteUpload(
 	return out, nil
 }
 
+type TicketDownloadQueryParams struct {
+	Variant *string `json:"variant,omitempty"`
+}
+
 // Download Signs a URL that downloads one of the row's files until it expires, and answers the file, whose preview this first view asks.
 // Requires authentication.
 func (n *TicketNamespace) Download(
 	ctx context.Context,
 	Id string,
 	File string,
+	query *TicketDownloadQueryParams,
 ) (types.RowAttachmentDownload, error) {
 	path := fmt.Sprintf("/api/ticket/%v/files/%v", pathSegment(Id), pathSegment(File))
+	var queryValues url.Values
+	if query != nil {
+		queryValues = url.Values{}
+		if query.Variant != nil {
+			runtime.AddQueryParam(queryValues, "variant", *query.Variant)
+		}
+	}
 
 	var requestBody any
 	var out types.RowAttachmentDownload
@@ -234,7 +246,7 @@ func (n *TicketNamespace) Download(
 		ctx,
 		"GET",
 		path,
-		nil,
+		queryValues,
 		requestBody,
 		&out,
 	); err != nil {

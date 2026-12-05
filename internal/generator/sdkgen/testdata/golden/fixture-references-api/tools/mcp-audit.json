@@ -103,7 +103,7 @@
         "idempotencyKeyPointers": [],
         "expectedRevisionPointers": []
       },
-      "inputSchemaDigest": "sha256:e1896b6ef60cdea8f9f8aa15c799cdd7f67c029c2d0ae88b400d4547f0c64e20",
+      "inputSchemaDigest": "sha256:3eb57e307b0f8348fdcda8c7dfb11375ef05aefe63ca866bfda2fb87ac63dd79",
       "bindingStatus": "ready"
     },
     {
@@ -372,7 +372,7 @@
         "idempotencyKeyPointers": [],
         "expectedRevisionPointers": []
       },
-      "inputSchemaDigest": "sha256:3708971223279ee5debbdbeab7cb480dee32813750e7c06670814dd2b8e78e0f",
+      "inputSchemaDigest": "sha256:73e29451006c1b5609c82d2dcac168085890c09b824913bc2c4834936d77d228",
       "bindingStatus": "ready"
     },
     {

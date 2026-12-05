@@ -51,9 +51,58 @@ type RowReferencesDef struct {
 // declaration names no maxPerRow.
 const DefaultMaxReferencesPerRow = 1000
 
-// AttachmentsDef is the @attachments declaration of a DB table (D154).
+// AttachmentsSanitizeDef configures privacy sanitization and decompression-bomb
+// limits on an @attachments table (#933, D154).
+type AttachmentsSanitizeDef struct {
+	// StripExif strips EXIF/GPS/XMP metadata while baking EXIF orientation
+	// into pixels before the attachment becomes ready.
+	StripExif bool `json:"stripExif,omitempty" yaml:"stripExif,omitempty"`
+
+	// CanonicalizeMp4 canonicalizes MP4/MOV container metadata when
+	// supported by the configured FileProcessor.
+	CanonicalizeMp4 bool `json:"canonicalizeMp4,omitempty" yaml:"canonicalizeMp4,omitempty"`
+
+	// RejectSvgScripts refuses active content (scripts, event handlers,
+	// javascript: URIs) when image/svg+xml is permitted. Nil defaults to true.
+	RejectSvgScripts *bool `json:"rejectSvgScripts,omitempty" yaml:"rejectSvgScripts,omitempty"`
+
+	// MaxImagePixels caps total pixel count (width * height) checked from
+	// image headers before decoding pixels. Zero is DefaultMaxImagePixels.
+	MaxImagePixels int64 `json:"maxImagePixels,omitempty" yaml:"maxImagePixels,omitempty"`
+}
+
+// AttachmentThumbnailDef declares one bounded resized thumbnail derivative
+// for an @attachments table (#933).
+type AttachmentThumbnailDef struct {
+	// Name is the variant name served via ?variant=<name>.
+	Name string `json:"name" yaml:"name"`
+	// MaxWidth bounds thumbnail width in pixels, in (0, MaxThumbnailDimension].
+	MaxWidth int `json:"maxWidth" yaml:"maxWidth"`
+	// MaxHeight bounds thumbnail height in pixels, in (0, MaxThumbnailDimension].
+	MaxHeight int `json:"maxHeight" yaml:"maxHeight"`
+	// Format is the output image format: "webp", "jpeg", or "png".
+	Format string `json:"format" yaml:"format"`
+}
+
+// AttachmentsDerivativesDef configures declarative media metadata and
+// thumbnail derivatives on an @attachments table (#933).
+type AttachmentsDerivativesDef struct {
+	// Queue is an optional empty @queue class of the schema for async
+	// sanitization and derivative generation, whose fields the loader fills
+	// ([AttachmentsProcessFields]).
+	Queue string `json:"queue,omitempty" yaml:"queue,omitempty"`
+
+	// Blurhash requests a compact BlurHash placeholder string on each image.
+	Blurhash bool `json:"blurhash,omitempty" yaml:"blurhash,omitempty"`
+
+	// Thumbnails are the declarative bounded image thumbnails generated for
+	// each attachment.
+	Thumbnails []AttachmentThumbnailDef `json:"thumbnails,omitempty" yaml:"thumbnails,omitempty"`
+}
+
+// AttachmentsDef is the @attachments declaration of a DB table (D154, #933).
 //
-// In TypeScript: @attachments<T>({ released, maxFileBytes?, maxRowBytes?, maxFiles?, mediaTypes? })
+// In TypeScript: @attachments<T>({ released, maxFileBytes?, maxRowBytes?, maxFiles?, mediaTypes?, verifyMagicBytes?, sanitize?, derivatives? })
 type AttachmentsDef struct {
 	// Released is the @queue class of the schema a file row's delete
 	// enqueues a message on, naming its object, and an upload that was
@@ -77,9 +126,19 @@ type AttachmentsDef struct {
 	// MediaTypes are the media types a file may have, each a type
 	// (image/png) or a range (image/*). Empty takes any.
 	MediaTypes []string `json:"mediaTypes,omitempty" yaml:"mediaTypes,omitempty"`
+
+	// VerifyMagicBytes verifies uploaded bytes against magic-byte signatures
+	// during completeUpload (#933). Nil defaults to true when MediaTypes is set.
+	VerifyMagicBytes *bool `json:"verifyMagicBytes,omitempty" yaml:"verifyMagicBytes,omitempty"`
+
+	// Sanitize configures privacy sanitization and decompression-bomb limits (#933).
+	Sanitize *AttachmentsSanitizeDef `json:"sanitize,omitempty" yaml:"sanitize,omitempty"`
+
+	// Derivatives configures BlurHash, thumbnails, and async processing queue (#933).
+	Derivatives *AttachmentsDerivativesDef `json:"derivatives,omitempty" yaml:"derivatives,omitempty"`
 }
 
-// The limits of @attachments when its declaration names none (D154).
+// The limits of @attachments when its declaration names none (D154, #933).
 const (
 	// DefaultMaxFileBytes is 100 MiB.
 	DefaultMaxFileBytes int64 = 100 << 20
@@ -91,7 +150,68 @@ const (
 	// S3's API, R2's and Cloud Storage's alike. A larger file needs a
 	// multipart upload, which D154 leaves for later.
 	MaxSinglePutBytes int64 = 5 << 30
+	// DefaultMaxImagePixels is 25 MP, the decompression-bomb cap checked
+	// from image headers before pixel decode (#933).
+	DefaultMaxImagePixels int64 = 25_000_000
+	// MaxThumbnailDimension is the largest width or height a declarative
+	// thumbnail may request (#933).
+	MaxThumbnailDimension = 4096
 )
+
+// VerifiesMagicBytes reports whether completeUpload verifies uploaded bytes
+// against magic-byte signatures (#933): explicit VerifyMagicBytes if set,
+// otherwise true whenever MediaTypes is set.
+func (a *AttachmentsDef) VerifiesMagicBytes() bool {
+	if a == nil {
+		return false
+	}
+	if a.VerifyMagicBytes != nil {
+		return *a.VerifyMagicBytes
+	}
+	return len(a.MediaTypes) > 0
+}
+
+// HasMediaFeatures reports whether any media-safety or derivative feature is
+// enabled on this @attachments declaration (#933): magic-byte verification,
+// sanitization, or derivatives.
+func (a *AttachmentsDef) HasMediaFeatures() bool {
+	if a == nil {
+		return false
+	}
+	return a.VerifiesMagicBytes() || a.Sanitize != nil || a.Derivatives != nil
+}
+
+// NeedsFileProcessor reports whether this @attachments declaration requires
+// a configured FileProcessor runtime provider slot (#933, D159): stripExif,
+// canonicalizeMp4, blurhash, or thumbnails.
+func (a *AttachmentsDef) NeedsFileProcessor() bool {
+	if a == nil {
+		return false
+	}
+	if a.Sanitize != nil && (a.Sanitize.StripExif || a.Sanitize.CanonicalizeMp4) {
+		return true
+	}
+	if a.Derivatives != nil && (a.Derivatives.Blurhash || len(a.Derivatives.Thumbnails) > 0) {
+		return true
+	}
+	return false
+}
+
+// RejectsSvgScripts reports whether active content in image/svg+xml is refused (#933).
+func (s *AttachmentsSanitizeDef) RejectsSvgScripts() bool {
+	if s == nil || s.RejectSvgScripts == nil {
+		return true
+	}
+	return *s.RejectSvgScripts
+}
+
+// ImagePixels is the decompression-bomb pixel cap (#933).
+func (s *AttachmentsSanitizeDef) ImagePixels() int64 {
+	if s == nil || s.MaxImagePixels == 0 {
+		return DefaultMaxImagePixels
+	}
+	return s.MaxImagePixels
+}
 
 // FileBytes is the bound on one file.
 func (a *AttachmentsDef) FileBytes() int64 {
@@ -181,30 +301,39 @@ var RowReferencesClearedFields = []string{"holderTable", "holderKey", "targetTab
 // The fields of an attachments sub-table, beside its relation to the row
 // (D154).
 const (
-	AttIDField            = "id"
-	AttNameField          = "name"
-	AttMediaTypeField     = "mediaType"
-	AttSizeField          = "size"
-	AttContentHashField   = "contentHash"
-	AttObjectKeyField     = "objectKey"
-	AttCaptionField       = "caption"
-	AttStateField         = "state"
-	AttUploadedByField    = "uploadedBy"
-	AttUploadedAtField    = "uploadedAt"
-	AttExpiresAtField     = "expiresAt"
-	AttFiledFromField     = "filedFrom"
-	AttExtractionField    = "extraction"
-	AttExtractedField     = "extractedText"
-	AttPreviewField       = "preview"
-	AttPreviewObjectField = "previewObject"
+	AttIDField               = "id"
+	AttNameField             = "name"
+	AttMediaTypeField        = "mediaType"
+	AttSizeField             = "size"
+	AttContentHashField      = "contentHash"
+	AttObjectKeyField        = "objectKey"
+	AttCaptionField          = "caption"
+	AttStateField            = "state"
+	AttUploadedByField       = "uploadedBy"
+	AttUploadedAtField       = "uploadedAt"
+	AttExpiresAtField        = "expiresAt"
+	AttFiledFromField        = "filedFrom"
+	AttExtractionField       = "extraction"
+	AttExtractedField        = "extractedText"
+	AttPreviewField          = "preview"
+	AttPreviewObjectField    = "previewObject"
+	AttSniffedMediaTypeField = "sniffedMediaType"
+	AttWidthField            = "width"
+	AttHeightField           = "height"
+	AttBlurhashField         = "blurhash"
+	AttSanitizedField        = "sanitized"
+	AttDerivativesField      = "derivatives"
 )
 
 // The states of an attachment (the state column): an upload under way,
-// whose URL a caller holds until expiresAt, and a file whose bytes the
-// runtime checked against what the upload declared.
+// whose URL a caller holds until expiresAt; processing while media
+// sanitization or derivative generation runs (#933); ready once
+// downloadable; or failed when processing failed.
 const (
-	AttachmentPending = "pending"
-	AttachmentReady   = "ready"
+	AttachmentPending    = "pending"
+	AttachmentProcessing = "processing"
+	AttachmentReady      = "ready"
+	AttachmentFailed     = "failed"
 )
 
 // The states of an attachment's text extraction and of its preview (D154),
@@ -222,6 +351,32 @@ const (
 // @attachments declaration's released queue: the object, the SHA-256 of
 // its bytes when known, and why (detached or expired).
 var AttachmentsReleasedFields = []string{"objectKey", "contentHash", "reason"}
+
+// AttachmentsProcessFields are the fields the loader fills in an
+// @attachments declaration's derivatives.queue (#933): the table,
+// attachment id, uploaded object key, and declared media type.
+var AttachmentsProcessFields = []string{"tableName", "attachmentId", "objectKey", "mediaType"}
+
+// SupportedThumbnailFormats are the output formats a declarative
+// attachment thumbnail may name (#933).
+var SupportedThumbnailFormats = []string{"webp", "jpeg", "png"}
+
+// IsSupportedThumbnailFormat reports whether format is a supported
+// declarative thumbnail format (#933).
+func IsSupportedThumbnailFormat(format string) bool {
+	switch format {
+	case "webp", "jpeg", "png":
+		return true
+	}
+	return false
+}
+
+// thumbnailName is a declarative thumbnail variant name (#933): 1 to 64
+// ASCII letters, digits, underscores or hyphens.
+var thumbnailName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
+// IsThumbnailName reports whether name is a valid thumbnail variant name (#933).
+func IsThumbnailName(name string) bool { return thumbnailName.MatchString(name) }
 
 // RowReferencesTables returns the schema's @references tables, by name.
 func (s *Schema) RowReferencesTables() []*TypeDef {
@@ -290,6 +445,34 @@ func validateRowFeatures(td *TypeDef) []error {
 		for _, mediaType := range a.MediaTypes {
 			if !IsMediaRange(mediaType) {
 				errs = append(errs, fmt.Errorf("%s: @attachments mediaTypes holds %q; want a lowercase media type or range with no parameters, as image/png or image/*", td.Name, mediaType))
+			}
+		}
+		if s := a.Sanitize; s != nil {
+			if s.MaxImagePixels < 0 {
+				errs = append(errs, fmt.Errorf("%s: @attachments sanitize.maxImagePixels is %d; want a pixel count above 0", td.Name, s.MaxImagePixels))
+			}
+		}
+		if d := a.Derivatives; d != nil {
+			if d.Queue != "" && d.Queue == a.Released {
+				errs = append(errs, fmt.Errorf("%s: @attachments derivatives.queue names %s, the same queue as released; use a separate @queue class for media processing", td.Name, d.Queue))
+			}
+			seenThumb := map[string]bool{}
+			for _, thumb := range d.Thumbnails {
+				if !IsThumbnailName(thumb.Name) {
+					errs = append(errs, fmt.Errorf("%s: @attachments derivatives.thumbnails names %q; want 1 to 64 ASCII letters, digits, '_' or '-' starting with a letter or digit", td.Name, thumb.Name))
+				} else if seenThumb[thumb.Name] {
+					errs = append(errs, fmt.Errorf("%s: @attachments derivatives.thumbnails names %q twice", td.Name, thumb.Name))
+				}
+				seenThumb[thumb.Name] = true
+				if thumb.MaxWidth <= 0 || thumb.MaxWidth > MaxThumbnailDimension {
+					errs = append(errs, fmt.Errorf("%s: @attachments derivatives.thumbnails[%q] maxWidth is %d; want a width in (0, %d]", td.Name, thumb.Name, thumb.MaxWidth, MaxThumbnailDimension))
+				}
+				if thumb.MaxHeight <= 0 || thumb.MaxHeight > MaxThumbnailDimension {
+					errs = append(errs, fmt.Errorf("%s: @attachments derivatives.thumbnails[%q] maxHeight is %d; want a height in (0, %d]", td.Name, thumb.Name, thumb.MaxHeight, MaxThumbnailDimension))
+				}
+				if !IsSupportedThumbnailFormat(thumb.Format) {
+					errs = append(errs, fmt.Errorf("%s: @attachments derivatives.thumbnails[%q] format is %q; want one of webp, jpeg, png", td.Name, thumb.Name, thumb.Format))
+				}
 			}
 		}
 	}

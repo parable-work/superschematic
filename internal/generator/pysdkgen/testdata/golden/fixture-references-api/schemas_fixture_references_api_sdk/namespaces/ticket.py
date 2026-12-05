@@ -488,9 +488,13 @@ class TicketNamespace:
             extra_headers=extra_headers,
         )
         return self._coerce_response(response, "RowAttachment", False)
-    def download(self, id: str, file: str, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> RowAttachmentDownload:
+    def download(self, id: str, file: str, variant: str | None = None, timeout_seconds: float | None = None, extra_headers: Mapping[str, str] | None = None) -> RowAttachmentDownload:
         path = f"/api/ticket/{path_segment(id)}/files/{path_segment(file)}"
-        query_params: dict[str, Any] | None = None
+        query_params: dict[str, Any] | None = {}
+        if variant is not None:
+            query_params["variant"] = variant
+        if not query_params:
+            query_params = None
         response = self._client.request(
             method="GET",
             path=path,

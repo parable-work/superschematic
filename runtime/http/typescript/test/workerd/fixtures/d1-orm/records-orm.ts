@@ -819,7 +819,7 @@ export const fixtureReferencesDbOrm: OrmDefinition = {
   },
   rules: fixtureReferencesDbRules,
   references: {"holders":{"Note":{"member":"note","table":"note_references","row":"note_id","uuid":true,"tables":["Ticket","Note"],"maxPerRow":1000},"Ticket":{"member":"ticket","table":"ticket_references","row":"ticket_id","uuid":true,"maxPerRow":1000}},"targets":{"Note":{"member":"note","table":"note","key":"id","uuid":true,"owner":"\"owner\"","restricted":"effective_audience"},"Ticket":{"member":"ticket","table":"ticket","key":"id","uuid":true}},"comments":{"Ticket":{"member":"ticket","table":"ticket_comments_messages","row":"ticket_id","uuid":true,"blocks":"blocks","state":"state","id":"message"}}},
-  attachments: {"holders":{"Note":{"member":"note","table":"note_attachments","row":"note_id","uuid":true,"maxFileBytes":104857600,"maxRowBytes":1073741824,"maxFiles":100,"mediaTypes":["text/*","image/*","application/pdf"],"released":"attachment_released_queue"},"Ticket":{"member":"ticket","table":"ticket_attachments","row":"ticket_id","uuid":true,"maxFileBytes":1048576,"maxRowBytes":4194304,"maxFiles":10,"released":"attachment_released_queue"}}},
+  attachments: {"holders":{"Note":{"member":"note","table":"note_attachments","row":"note_id","uuid":true,"maxFileBytes":104857600,"maxRowBytes":1073741824,"maxFiles":100,"mediaTypes":["text/*","image/*","application/pdf"],"released":"attachment_released_queue","mediaColumns":true,"verifyMagicBytes":true},"Ticket":{"member":"ticket","table":"ticket_attachments","row":"ticket_id","uuid":true,"maxFileBytes":1048576,"maxRowBytes":4194304,"maxFiles":10,"released":"attachment_released_queue"}}},
 };
 
 /**

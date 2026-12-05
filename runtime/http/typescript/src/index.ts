@@ -400,6 +400,16 @@ export {
 // A stream's SHA-256 as it is read, which an attachment's upload is
 // checked against (D154): workerd's native digest on Workers.
 export { Sha256, sha256Stream } from './sha256.js';
+export {
+  DEFAULT_MAX_IMAGE_PIXELS,
+  SNIFF_HEADER_BYTES,
+  hasSvgActiveContent,
+  isBlockedMediaType,
+  isSniffedMediaTypeCompatible,
+  readImageDimensions,
+  sniffMediaType,
+  type ImageDimensions,
+} from './media-sniff.js';
 export type {
   Bucket,
   BucketBody,

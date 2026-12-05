@@ -1,0 +1,25 @@
+# Reference image FileProcessor (#933, D159): EXIF/GPS stripping with
+# orientation baking, decompression-bomb protection, BlurHash inspection, and
+# bounded thumbnails.
+[package]
+name = "image-media"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[package.metadata.superschematic.provider]
+name = "image-media"
+implements = "files"
+
+[package.metadata.superschematic.provider.config]
+MAX_IMAGE_PIXELS = { optional = true, description = "Maximum pixel count (width * height) allowed before decode; 25000000 when unset." }
+
+[dependencies]
+async-trait = "0.1.89"
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
+ring = "0.17"
+superschematic-http-runtime = { path = "../../../../runtime/http/rust" }
+
+# Its own workspace, so no Cargo.toml above this directory claims it.
+[workspace]

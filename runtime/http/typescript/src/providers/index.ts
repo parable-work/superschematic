@@ -86,7 +86,19 @@ export {
   type ModelTurn,
   type ModelUsage,
 } from './model.js';
-export { readsMediaType, type ExtractedText, type FileInput, type FileProcessor, type Preview, type PreviewOptions } from './files.js';
+export {
+  readsMediaType,
+  type ExtractedText,
+  type FileInput,
+  type FileProcessor,
+  type InspectOptions,
+  type MediaMetadata,
+  type Preview,
+  type PreviewFormat,
+  type PreviewOptions,
+  type SanitizeOptions,
+  type SanitizeResult,
+} from './files.js';
 export type { PlaceResult, PlacesQuery, SearchProvider, SearchQuery, SearchResult } from './search.js';
 export {
   checkProviderInstance,

@@ -80,12 +80,35 @@ export interface ArgumentDef {
   validateScale?: number;
 }
 
+export interface AttachmentThumbnailDef {
+  format: string;
+  maxHeight: number;
+  maxWidth: number;
+  name: string;
+}
+
 export interface AttachmentsDef {
+  derivatives?: AttachmentsDerivativesDef;
   maxFileBytes?: number;
   maxFiles?: number;
   maxRowBytes?: number;
   mediaTypes?: string[];
   released: string;
+  sanitize?: AttachmentsSanitizeDef;
+  verifyMagicBytes?: boolean;
+}
+
+export interface AttachmentsDerivativesDef {
+  blurhash?: boolean;
+  queue?: string;
+  thumbnails?: AttachmentThumbnailDef[];
+}
+
+export interface AttachmentsSanitizeDef {
+  canonicalizeMp4?: boolean;
+  maxImagePixels?: number;
+  rejectSvgScripts?: boolean;
+  stripExif?: boolean;
 }
 
 export interface AudienceDef {

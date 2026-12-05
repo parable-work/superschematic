@@ -178,7 +178,7 @@ func (e *emitter) rowReferencesArgs(refs *ir.RowReferencesDef) string {
 	return optionalObject(parts)
 }
 
-// attachmentsArgs renders @attachments's options (D154).
+// attachmentsArgs renders @attachments's options (D154, #933).
 func (e *emitter) attachmentsArgs(files *ir.AttachmentsDef) string {
 	parts := []string{"released: " + e.classValue(files.Released)}
 	for _, opt := range []struct {
@@ -191,6 +191,47 @@ func (e *emitter) attachmentsArgs(files *ir.AttachmentsDef) string {
 	}
 	if len(files.MediaTypes) > 0 {
 		parts = append(parts, "mediaTypes: "+stringListLiteral(files.MediaTypes))
+	}
+	if files.VerifyMagicBytes != nil {
+		parts = append(parts, fmt.Sprintf("verifyMagicBytes: %t", *files.VerifyMagicBytes))
+	}
+	if s := files.Sanitize; s != nil {
+		var sp []string
+		if s.StripExif {
+			sp = append(sp, "stripExif: true")
+		}
+		if s.CanonicalizeMp4 {
+			sp = append(sp, "canonicalizeMp4: true")
+		}
+		if s.RejectSvgScripts != nil {
+			sp = append(sp, fmt.Sprintf("rejectSvgScripts: %t", *s.RejectSvgScripts))
+		}
+		if s.MaxImagePixels != 0 {
+			sp = append(sp, "maxImagePixels: "+strconv.FormatInt(s.MaxImagePixels, 10))
+		}
+		parts = append(parts, "sanitize: "+objectLiteral(sp))
+	}
+	if d := files.Derivatives; d != nil {
+		var dp []string
+		if d.Queue != "" {
+			dp = append(dp, "queue: "+e.classValue(d.Queue))
+		}
+		if d.Blurhash {
+			dp = append(dp, "blurhash: true")
+		}
+		if len(d.Thumbnails) > 0 {
+			thumbs := make([]string, len(d.Thumbnails))
+			for i, thumb := range d.Thumbnails {
+				thumbs[i] = objectLiteral([]string{
+					"name: " + quote(thumb.Name),
+					"maxWidth: " + strconv.Itoa(thumb.MaxWidth),
+					"maxHeight: " + strconv.Itoa(thumb.MaxHeight),
+					"format: " + quote(thumb.Format),
+				})
+			}
+			dp = append(dp, "thumbnails: ["+strings.Join(thumbs, ", ")+"]")
+		}
+		parts = append(parts, "derivatives: "+objectLiteral(dp))
 	}
 	return objectLiteral(parts)
 }
@@ -252,6 +293,9 @@ func tableFeatureClassRefs(def *ir.TypeDef) []string {
 	}
 	if def.Attachments != nil {
 		refs = append(refs, def.Attachments.Released)
+		if def.Attachments.Derivatives != nil && def.Attachments.Derivatives.Queue != "" {
+			refs = append(refs, def.Attachments.Derivatives.Queue)
+		}
 	}
 	if def.Searchable != nil {
 		refs = append(refs, def.Searchable.Queue)

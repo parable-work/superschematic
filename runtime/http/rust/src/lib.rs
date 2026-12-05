@@ -102,6 +102,9 @@ pub mod deriver;
 // The runtime extension points (D159, D185): the five provider interfaces
 // and the providers an environment configures.
 pub mod providers;
+// Zero-dependency magic-byte sniffer and header-only image dimension reader (#933);
+// always compiled so file processor provider crates can use it without DB features.
+pub mod media_sniff;
 // Pure semantic activity-feed projection (`Verb -> Object -> Outcome`) for
 // `@agents("runs")` transcripts (#943); always compiled so hostless/API crates
 // and Topcoat apps can project runs without enabling DB features.

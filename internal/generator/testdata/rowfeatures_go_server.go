@@ -367,7 +367,7 @@ func TestRowFeatures(t *testing.T) {
 		if len(backlinks.Items) != 1 || backlinks.Items[0].Table != "Ticket" || !sameKey(backlinks.Items[0].Key, thread) || backlinks.Items[0].Via != types.RowBacklinkVia_Reference || backlinks.Items[0].Role != "filed" || backlinks.Hidden != nil {
 			t.Fatalf("the note's backlinks: %+v", backlinks)
 		}
-		viewed, err := alices.NoteNamespace.Download(ctx, other, filed.Id)
+		viewed, err := alices.NoteNamespace.Download(ctx, other, filed.Id, nil)
 		if err != nil || !strings.Contains(viewed.Url, "/reference-files/"+file.ObjectKey+"?") || viewed.Attachment.Id != filed.Id {
 			t.Fatalf("the download: %+v, %v", viewed, err)
 		}
@@ -455,7 +455,7 @@ func TestRowFeatures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := alices.TicketNamespace.Download(ctx, row, file.Id); failed(t, "another row's file", err).status != 404 {
+		if _, err := alices.TicketNamespace.Download(ctx, row, file.Id, nil); failed(t, "another row's file", err).status != 404 {
 			t.Fatalf("another row's file: %v, want 404", err)
 		}
 		if ok, err := alices.TicketNamespace.RemoveAttachment(ctx, owner, file.Id); err != nil || !ok {

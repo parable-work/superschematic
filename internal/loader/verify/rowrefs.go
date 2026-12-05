@@ -41,7 +41,7 @@ func checkRowFeatures(schema *ir.Schema, in Input, r *Result) {
 				r.errorf(td.Owner, "@references on %s: tables lists %s, whose key is not one field, so a reference cannot name a row of it by one key", td.Name, name)
 			}
 		}
-		checkFilledQueue(schema, td, "@references", "cleared", td.RowReferences.Cleared, ir.OriginReferences, r)
+		checkFilledQueue(schema, td, "@references", "cleared", td.RowReferences.Cleared, ir.OriginReferences, ir.RowReferencesClearedFields, r)
 	}
 	for _, td := range schema.AttachmentsTables() {
 		if bases == nil {
@@ -50,7 +50,14 @@ func checkRowFeatures(schema *ir.Schema, in Input, r *Result) {
 		if !checkRowFeatureTable(schema, in, td, "@attachments", ir.AttachmentsTypeName(td.Name), ir.OriginAttachments, bases, r) {
 			continue
 		}
-		checkFilledQueue(schema, td, "@attachments", "released", td.Attachments.Released, ir.OriginAttachments, r)
+		checkFilledQueue(schema, td, "@attachments", "released", td.Attachments.Released, ir.OriginAttachments, ir.AttachmentsReleasedFields, r)
+		if td.Attachments.Derivatives != nil && td.Attachments.Derivatives.Queue != "" {
+			if td.Attachments.Derivatives.Queue == td.Attachments.Released {
+				r.errorf(td.Owner, "@attachments on %s: derivatives.queue names %s, the same queue as released; use a separate @queue class", td.Name, td.Attachments.Derivatives.Queue)
+			} else {
+				checkFilledQueue(schema, td, "@attachments", "derivatives.queue", td.Attachments.Derivatives.Queue, ir.OriginAttachments, ir.AttachmentsProcessFields, r)
+			}
+		}
 	}
 }
 
@@ -107,7 +114,7 @@ func checkRowFeatureTable(schema *ir.Schema, in Input, td *ir.TypeDef, decorator
 
 // checkFilledQueue checks a queue a declaration names: a @queue class of
 // the schema whose fields the expansion filled.
-func checkFilledQueue(schema *ir.Schema, td *ir.TypeDef, decorator, option, queue, origin string, r *Result) {
+func checkFilledQueue(schema *ir.Schema, td *ir.TypeDef, decorator, option, queue, origin string, expectedFields []string, r *Result) {
 	if queue == "" {
 		return
 	}
@@ -117,5 +124,19 @@ func checkFilledQueue(schema *ir.Schema, td *ir.TypeDef, decorator, option, queu
 		r.errorf(td.Owner, "%s on %s: %s names %s, which is no @queue class of %s", decorator, td.Name, option, queue, schema.Name)
 	case len(q.Fields) == 0 || q.Fields[0].Origin != origin:
 		r.errorf(td.Owner, "%s on %s: %s names %s, which declares fields of its own; declare it with none, and the build fills them", decorator, td.Name, option, queue)
+	case !queueFieldNamesMatch(q.Fields, expectedFields):
+		r.errorf(td.Owner, "%s on %s: %s names %s, which is already filled for another queue role; declare a separate empty @queue class", decorator, td.Name, option, queue)
 	}
+}
+
+func queueFieldNamesMatch(fields []*ir.FieldDef, expected []string) bool {
+	if len(fields) != len(expected) {
+		return false
+	}
+	for i, name := range expected {
+		if fields[i] == nil || fields[i].Name != name {
+			return false
+		}
+	}
+	return true
 }

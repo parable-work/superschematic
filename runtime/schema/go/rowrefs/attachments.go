@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -50,10 +51,19 @@ type ContentBucket interface {
 // there.
 var ErrObjectNotFound = errors.New("rowrefs: no such object")
 
-// The states of a file.
+// PutBucket is an optional extension of Bucket that writes objects, used by
+// inline sanitization and derivative generation (#933). bucket.ForAttachments
+// implements it.
+type PutBucket interface {
+	Put(ctx context.Context, name string, data []byte, contentType string) error
+}
+
+// The states of a file (D154, #933).
 const (
-	StatePending = "pending"
-	StateReady   = "ready"
+	StatePending    = "pending"
+	StateProcessing = "processing"
+	StateReady      = "ready"
+	StateFailed     = "failed"
 )
 
 // The states of a file processor's text or preview of a file (D159): none
@@ -71,6 +81,16 @@ const (
 	KindPreview    = "preview"
 )
 
+// AttachmentDerivative is one generated derivative variant stored alongside
+// an attachment (#933).
+type AttachmentDerivative struct {
+	Key       string `json:"key"`
+	Width     int64  `json:"width"`
+	Height    int64  `json:"height"`
+	MediaType string `json:"mediaType"`
+	Size      int64  `json:"size"`
+}
+
 // Attachment is a file of a row.
 type Attachment struct {
 	ID string `json:"id"`
@@ -86,18 +106,23 @@ type Attachment struct {
 	// filed elsewhere shares.
 	ObjectKey string  `json:"objectKey"`
 	Caption   *string `json:"caption,omitempty"`
-	// State is StatePending while its upload is under way, StateReady once
-	// its bytes were checked.
+	// State is StatePending, StateProcessing, StateReady, or StateFailed.
 	State      string     `json:"state"`
 	UploadedBy string     `json:"uploadedBy,omitempty"`
 	UploadedAt time.Time  `json:"uploadedAt"`
 	ExpiresAt  *time.Time `json:"expiresAt,omitempty"`
 	// FiledFrom is the file it was filed from, as table:key:id.
-	FiledFrom     *string `json:"filedFrom,omitempty"`
-	Extraction    string  `json:"extraction"`
-	ExtractedText *string `json:"extractedText,omitempty"`
-	Preview       string  `json:"preview"`
-	PreviewObject *string `json:"previewObject,omitempty"`
+	FiledFrom        *string                         `json:"filedFrom,omitempty"`
+	Extraction       string                          `json:"extraction"`
+	ExtractedText    *string                         `json:"extractedText,omitempty"`
+	Preview          string                          `json:"preview"`
+	PreviewObject    *string                         `json:"previewObject,omitempty"`
+	SniffedMediaType *string                         `json:"sniffedMediaType,omitempty"`
+	Width            *int64                          `json:"width,omitempty"`
+	Height           *int64                          `json:"height,omitempty"`
+	Blurhash         *string                         `json:"blurhash,omitempty"`
+	Sanitized        *bool                           `json:"sanitized,omitempty"`
+	Derivatives      map[string]AttachmentDerivative `json:"derivatives,omitempty"`
 }
 
 // Upload is what a browser sends its upload with: a PUT of the file's
@@ -130,6 +155,13 @@ func BlockOf(file Attachment) AttachmentBlock {
 // preview, which a file processor writes and a release deletes with it.
 func PreviewObjectOf(objectKey string) string { return "previews/" + objectKey }
 
+// DerivativeObjectOf is the deterministic bucket key for a declarative
+// derivative variant (#933), deleted by Release once no attachment references
+// the parent object.
+func DerivativeObjectOf(objectKey, name, format string) string {
+	return "derivatives/" + objectKey + "/" + name + "." + format
+}
+
 // FileRef is a file, by the table of its row and its id.
 type FileRef struct {
 	Table string
@@ -160,6 +192,58 @@ type Download struct {
 	URL        string     `json:"url"`
 	ExpiresAt  time.Time  `json:"expiresAt"`
 	Attachment Attachment `json:"attachment"`
+	Variant    string     `json:"variant,omitempty"`
+}
+
+// InlineSanitizeResult is the output of an inline sanitizer passed via
+// CompleteOptions (#933).
+type InlineSanitizeResult struct {
+	Bytes     []byte
+	MediaType string
+	SHA256    string
+	Width     int64
+	Height    int64
+	Blurhash  string
+}
+
+// InlineDerivativeResult is the output of an inline thumbnail generator (#933).
+type InlineDerivativeResult struct {
+	Bytes     []byte
+	MediaType string
+	Width     int64
+	Height    int64
+}
+
+// CompleteOptions configures optional inline sanitization and derivative
+// generation during Attachments.CompleteWithOptions (#933).
+type CompleteOptions struct {
+	// Sanitize runs inline metadata stripping when stripExif is enabled.
+	Sanitize func(ctx context.Context, mediaType string, data []byte, maxPixels int64) (*InlineSanitizeResult, error)
+	// Inspect computes dimensions and optional BlurHash inline.
+	Inspect func(ctx context.Context, mediaType string, data []byte, blurhash bool) (width, height int64, hash string, err error)
+	// Thumbnail generates one resized thumbnail derivative inline.
+	Thumbnail func(ctx context.Context, mediaType string, data []byte, thumb AttachmentThumbnail) (*InlineDerivativeResult, error)
+	// InlineSanitizeMaxBytes caps the byte size eligible for inline
+	// sanitization; defaults to 10 MiB.
+	InlineSanitizeMaxBytes int64
+}
+
+// FinishProcessingInput transitions a processing attachment to ready or
+// failed after async sanitization and derivative generation (#933).
+type FinishProcessingInput struct {
+	Table            string
+	ID               string
+	State            string
+	ObjectKey        *string
+	MediaType        *string
+	Size             *int64
+	ContentHash      *string
+	SniffedMediaType *string
+	Width            *int64
+	Height           *int64
+	Blurhash         *string
+	Sanitized        *bool
+	Derivatives      map[string]AttachmentDerivative
 }
 
 // FileInput files a file onto another row: a copy, or with Move the file
@@ -197,9 +281,10 @@ type ProcessedInput struct {
 }
 
 const (
-	defaultUploadSeconds = 60 * 60
-	maxUploadSeconds     = 7 * 24 * 60 * 60
-	releaseGraceSeconds  = 60 * 60
+	defaultUploadSeconds          = 60 * 60
+	maxUploadSeconds              = 7 * 24 * 60 * 60
+	releaseGraceSeconds           = 60 * 60
+	defaultInlineSanitizeMaxBytes = 10 * 1024 * 1024
 )
 
 var (
@@ -231,11 +316,26 @@ var attachmentColumns = []string{
 	`"preview_object"`,
 }
 
+var attachmentMediaColumns = []string{
+	`"sniffed_media_type"`,
+	`"width"::text`,
+	`"height"::text`,
+	`"blurhash"`,
+	`"sanitized"`,
+	`"derivatives"`,
+}
+
 // columnsOf is the columns a read of a file of holder lists, in w's
 // words.
 func columnsOf(w sqlWords, holder AttachmentsHolder) string {
-	out := make([]string, len(attachmentColumns))
-	for i, c := range attachmentColumns {
+	cols := attachmentColumns
+	if holder.MediaColumns {
+		cols = make([]string, 0, len(attachmentColumns)+len(attachmentMediaColumns))
+		cols = append(cols, attachmentColumns...)
+		cols = append(cols, attachmentMediaColumns...)
+	}
+	out := make([]string, len(cols))
+	for i, c := range cols {
 		switch {
 		case c == "row_key":
 			c = w.text(holder.Row) + " AS row_key"
@@ -298,6 +398,15 @@ func (a *Attachments) Holds(table string) bool {
 	return ok
 }
 
+// Holder returns the AttachmentsHolder configuration for table, if declared (#933).
+func (a *Attachments) Holder(table string) (AttachmentsHolder, bool) {
+	if a == nil || a.def == nil {
+		return AttachmentsHolder{}, false
+	}
+	h, ok := a.def.Holders[table]
+	return h, ok
+}
+
 func (a *Attachments) holderOf(table string) (AttachmentsHolder, error) {
 	holder, ok := a.def.Holders[table]
 	if !ok {
@@ -326,11 +435,49 @@ func attachmentOf(table string, holder AttachmentsHolder, row Row) Attachment {
 		Preview:       text(row, "preview"),
 		PreviewObject: optional(row, "preview_object"),
 	}
-	if text(row, "state") == StateReady {
+	switch text(row, "state") {
+	case StateReady:
 		out.State = StateReady
+	case StateProcessing:
+		out.State = StateProcessing
+	case StateFailed:
+		out.State = StateFailed
 	}
 	if by := text(row, "uploaded_by"); by != "" {
 		out.UploadedBy = UUIDFromDB(by)
+	}
+	if holder.MediaColumns {
+		out.SniffedMediaType = optional(row, "sniffed_media_type")
+		if row["width"] != nil {
+			v := integer(row, "width")
+			out.Width = &v
+		}
+		if row["height"] != nil {
+			v := integer(row, "height")
+			out.Height = &v
+		}
+		out.Blurhash = optional(row, "blurhash")
+		if row["sanitized"] != nil {
+			v := boolValue(row["sanitized"])
+			out.Sanitized = &v
+		}
+		if raw := row["derivatives"]; raw != nil {
+			var b []byte
+			switch t := raw.(type) {
+			case string:
+				b = []byte(t)
+			case []byte:
+				b = t
+			default:
+				b, _ = json.Marshal(t)
+			}
+			if len(b) > 0 {
+				var parsed map[string]AttachmentDerivative
+				if err := json.Unmarshal(b, &parsed); err == nil && len(parsed) > 0 {
+					out.Derivatives = parsed
+				}
+			}
+		}
 	}
 	return out
 }
@@ -382,7 +529,7 @@ func (a *Attachments) admit(ctx context.Context, h Host, holder AttachmentsHolde
 		return err
 	}
 	w := wordsOf(h)
-	held, err := h.Query(ctx, fmt.Sprintf(`SELECT %s AS files, %s AS bytes FROM %s WHERE %s = $1 AND ("state" = 'ready' OR "expires_at" > %s)`, w.int("count(*)"), w.text(`COALESCE(sum("size"), 0)`), holder.Table, holder.Row, w.now()), key)
+	held, err := h.Query(ctx, fmt.Sprintf(`SELECT %s AS files, %s AS bytes FROM %s WHERE %s = $1 AND ("state" IN ('ready', 'processing') OR "expires_at" > %s)`, w.int("count(*)"), w.text(`COALESCE(sum("size"), 0)`), holder.Table, holder.Row, w.now()), key)
 	if err != nil {
 		return err
 	}
@@ -460,7 +607,8 @@ func (a *Attachments) Begin(ctx context.Context, in BeginInput, bucket Bucket, e
 		if in.Caption != nil {
 			caption = *in.Caption
 		}
-		if isContent {
+		needsMediaPipeline := (holder.Sanitize != nil && holder.Sanitize.StripExif) || (holder.Derivatives != nil && (holder.Derivatives.Blurhash || len(holder.Derivatives.Thumbnails) > 0))
+		if isContent && !needsMediaPipeline {
 			if err := lock(ctx, h, "attachment-object:"+objectKey); err != nil {
 				return err
 			}
@@ -512,23 +660,67 @@ func (a *Attachments) Begin(ctx context.Context, in BeginInput, bucket Bucket, e
 	return Begun{Attachment: created, Upload: &Upload{URL: url, Method: "PUT", Headers: map[string]string{"content-type": in.MediaType}, ExpiresAt: expiresAt}}, nil
 }
 
-// hashOf is the SHA-256 and the size of body, reading at most limit+1
-// bytes: a body past limit is not the file it was declared, and stops
-// there.
-func hashOf(body io.Reader, limit int64) (string, int64, error) {
+// hashAndCapture reads body, hashing SHA-256 up to limit+1 bytes while
+// capturing up to captureBytes leading bytes for magic-byte verification,
+// header dimension checks, or inline sanitization (#933).
+func hashAndCapture(body io.Reader, limit, captureBytes int64) (string, int64, []byte, error) {
 	sum := sha256.New()
-	n, err := io.Copy(sum, io.LimitReader(body, limit+1))
-	if err != nil {
-		return "", n, err
+	var head []byte
+	buf := make([]byte, 32*1024)
+	var total int64
+	for {
+		n, err := body.Read(buf)
+		if n > 0 {
+			total += int64(n)
+			if total > limit {
+				return "", total, head, nil
+			}
+			chunk := buf[:n]
+			_, _ = sum.Write(chunk)
+			if captureBytes > 0 && int64(len(head)) < captureBytes {
+				need := int(captureBytes - int64(len(head)))
+				if n < need {
+					need = n
+				}
+				head = append(head, chunk[:need]...)
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return "", total, head, err
+		}
 	}
-	return hex.EncodeToString(sum.Sum(nil)), n, nil
+	return hex.EncodeToString(sum.Sum(nil)), total, head, nil
 }
 
-// Complete checks an upload's bytes against the size and SHA-256 its
-// Begin declared, and makes the file ready; a file whose bytes differ is
-// removed, and its object with it once the released message's worker
-// runs.
+func (a *Attachments) deleteIfUnreferenced(ctx context.Context, b Bucket, objectKey string) {
+	var held int64
+	w := wordsOf(a.host)
+	for _, table := range slices.Sorted(maps.Keys(a.def.Holders)) {
+		holder := a.def.Holders[table]
+		rows, err := a.host.Query(ctx, fmt.Sprintf(`SELECT %s AS n FROM %s WHERE "object_key" = $1`, w.int("count(*)"), holder.Table), objectKey)
+		if err != nil || len(rows) == 0 {
+			return
+		}
+		held += integer(rows[0], "n")
+	}
+	if held > 0 {
+		return
+	}
+	_ = b.Delete(ctx, objectKey)
+}
+
+// Complete checks an upload's bytes against the size, SHA-256, magic bytes,
+// and pixel caps (#933), and makes the file ready or stages it as processing.
 func (a *Attachments) Complete(ctx context.Context, ref FileRef, bucket Bucket) (Attachment, error) {
+	return a.CompleteWithOptions(ctx, ref, bucket, CompleteOptions{})
+}
+
+// CompleteWithOptions runs upload completion with optional inline
+// sanitization and derivative generation callbacks (#933).
+func (a *Attachments) CompleteWithOptions(ctx context.Context, ref FileRef, bucket Bucket, opts CompleteOptions) (Attachment, error) {
 	if a == nil {
 		return Attachment{}, ErrNoDatabase
 	}
@@ -553,7 +745,25 @@ func (a *Attachments) Complete(ctx context.Context, ref FileRef, bucket Bucket) 
 		}
 		return Attachment{}, err
 	}
-	hash, size, err := hashOf(body, file.Size)
+	needsSanitize := holder.Sanitize != nil && holder.Sanitize.StripExif
+	needsDerivatives := holder.Derivatives != nil && (holder.Derivatives.Blurhash || len(holder.Derivatives.Thumbnails) > 0)
+	inlineMax := opts.InlineSanitizeMaxBytes
+	if inlineMax <= 0 {
+		inlineMax = defaultInlineSanitizeMaxBytes
+	}
+	hasQueue := holder.Derivatives != nil && holder.Derivatives.Queue != ""
+	hasInlineCallbacks := (!needsSanitize || opts.Sanitize != nil) &&
+		(holder.Derivatives == nil || !holder.Derivatives.Blurhash || opts.Inspect != nil || opts.Sanitize != nil) &&
+		(holder.Derivatives == nil || len(holder.Derivatives.Thumbnails) == 0 || opts.Thumbnail != nil)
+	putter, canPut := bucket.(PutBucket)
+	canInline := (needsSanitize || needsDerivatives) && !hasQueue && hasInlineCallbacks && (!needsSanitize && (holder.Derivatives == nil || len(holder.Derivatives.Thumbnails) == 0) || canPut) && file.Size <= inlineMax
+	var capture int64
+	if canInline {
+		capture = file.Size
+	} else if holder.VerifyMagicBytes || holder.Sanitize != nil || holder.MediaColumns {
+		capture = SniffHeaderBytes
+	}
+	hash, size, head, err := hashAndCapture(body, file.Size, capture)
 	_ = body.Close()
 	if err != nil {
 		return Attachment{}, err
@@ -572,16 +782,290 @@ func (a *Attachments) Complete(ctx context.Context, ref FileRef, bucket Bucket) 
 			"sha256": map[string]any{"declared": file.ContentHash, "uploaded": uploaded},
 		}, "the bytes uploaded for file %s are not the ones its upload declared", ref.ID)
 	}
+
+	// 1. Magic-byte verification (#933).
+	var sniffed *string
+	if holder.VerifyMagicBytes || holder.Sanitize != nil || holder.MediaColumns {
+		s := SniffMediaType(head)
+		sniffed = &s
+	}
+	if holder.VerifyMagicBytes && sniffed != nil {
+		compatible := IsSniffedMediaTypeCompatible(file.MediaType, *sniffed, holder.MediaTypes)
+		rejectSVG := holder.Sanitize == nil || holder.Sanitize.RejectSvgScripts
+		svgBlocked := (file.MediaType == "image/svg+xml" || *sniffed == "image/svg+xml") && rejectSVG && HasSVGActiveContent(head)
+		if !compatible || svgBlocked {
+			if _, err := a.host.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE id = $1 AND "state" = 'pending'`, holder.Table), id); err != nil {
+				return Attachment{}, err
+			}
+			a.deleteIfUnreferenced(ctx, bucket, file.ObjectKey)
+			details := map[string]any{"declared": file.MediaType, "sniffed": *sniffed}
+			if len(holder.MediaTypes) > 0 {
+				details["allowed"] = holder.MediaTypes
+			}
+			if svgBlocked {
+				details["reason"] = "svg_script_rejected"
+				return Attachment{}, refuse(CodeMediaTypeMismatch, details, "SVG upload for file %s contains active script content and was rejected", ref.ID)
+			}
+			return Attachment{}, refuse(CodeMediaTypeMismatch, details, "uploaded bytes for file %s sniffed as %s, which does not match declared %s", ref.ID, *sniffed, file.MediaType)
+		}
+	}
+
+	// 2. Pre-decode header-only decompression-bomb check (#933).
+	var widthArg, heightArg any
+	if dims, ok := ReadImageDimensions(head); ok {
+		widthArg = int64(dims.Width)
+		heightArg = int64(dims.Height)
+		var maxPixels int64
+		if holder.Sanitize != nil {
+			maxPixels = holder.Sanitize.MaxImagePixels
+			if maxPixels == 0 {
+				maxPixels = DefaultMaxImagePixels
+			}
+		}
+		if maxPixels > 0 && int64(dims.Width)*int64(dims.Height) > maxPixels {
+			if _, err := a.host.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE id = $1 AND "state" = 'pending'`, holder.Table), id); err != nil {
+				return Attachment{}, err
+			}
+			a.deleteIfUnreferenced(ctx, bucket, file.ObjectKey)
+			return Attachment{}, refuse(CodeImageTooLarge, map[string]any{
+				"width":          dims.Width,
+				"height":         dims.Height,
+				"pixels":         int64(dims.Width) * int64(dims.Height),
+				"maxImagePixels": maxPixels,
+			}, "image dimensions %dx%d exceed maxImagePixels limit of %d", dims.Width, dims.Height, maxPixels)
+		}
+	}
+
 	w := wordsOf(a.host)
-	rows, err := a.host.Query(ctx, fmt.Sprintf(`UPDATE %s SET "state" = 'ready', "expires_at" = NULL, "uploaded_at" = %s, "extraction" = 'pending' WHERE id = $1 AND "state" = 'pending' RETURNING %s`, holder.Table, w.now(), columnsOf(w, holder)), id)
+	finalObjectKey := file.ObjectKey
+	finalMediaType := file.MediaType
+	finalSize := file.Size
+	finalHash := file.ContentHash
+	var blurhashArg any
+	sanitized := false
+	var derivativesArg any
+	var replacedObjectKey string
+
+	if needsSanitize || needsDerivatives {
+		if canInline {
+			working := head
+			if needsSanitize && opts.Sanitize != nil {
+				var maxPixels int64 = DefaultMaxImagePixels
+				if holder.Sanitize != nil && holder.Sanitize.MaxImagePixels > 0 {
+					maxPixels = holder.Sanitize.MaxImagePixels
+				}
+				res, err := opts.Sanitize(ctx, finalMediaType, working, maxPixels)
+				if err != nil {
+					return Attachment{}, err
+				}
+				if res != nil {
+					newKey := "attachments/" + newUUID()
+					if cb, ok := bucket.(ContentBucket); ok {
+						if ck, err := cb.ContentObjectName(res.SHA256); err == nil {
+							newKey = ck
+						}
+					}
+					if err := putter.Put(ctx, newKey, res.Bytes, res.MediaType); err != nil {
+						return Attachment{}, err
+					}
+					oldKey := finalObjectKey
+					finalObjectKey = newKey
+					finalMediaType = res.MediaType
+					finalSize = int64(len(res.Bytes))
+					finalHash = res.SHA256
+					working = res.Bytes
+					sanitized = true
+					if res.Width > 0 {
+						widthArg = res.Width
+					}
+					if res.Height > 0 {
+						heightArg = res.Height
+					}
+					if res.Blurhash != "" {
+						blurhashArg = res.Blurhash
+					}
+					if oldKey != newKey {
+						replacedObjectKey = oldKey
+					}
+				}
+			}
+			if holder.Derivatives != nil && holder.Derivatives.Blurhash && blurhashArg == nil && opts.Inspect != nil {
+				iw, ih, bh, err := opts.Inspect(ctx, finalMediaType, working, true)
+				if err != nil {
+					return Attachment{}, err
+				}
+				if iw > 0 {
+					widthArg = iw
+				}
+				if ih > 0 {
+					heightArg = ih
+				}
+				if bh != "" {
+					blurhashArg = bh
+				}
+			}
+			if holder.Derivatives != nil && len(holder.Derivatives.Thumbnails) > 0 && opts.Thumbnail != nil {
+				made := map[string]AttachmentDerivative{}
+				for _, thumb := range holder.Derivatives.Thumbnails {
+					tr, err := opts.Thumbnail(ctx, finalMediaType, working, thumb)
+					if err != nil {
+						return Attachment{}, err
+					}
+					if tr != nil {
+						key := DerivativeObjectOf(finalObjectKey, thumb.Name, thumb.Format)
+						if err := putter.Put(ctx, key, tr.Bytes, tr.MediaType); err != nil {
+							return Attachment{}, err
+						}
+						made[thumb.Name] = AttachmentDerivative{
+							Key:       key,
+							Width:     tr.Width,
+							Height:    tr.Height,
+							MediaType: tr.MediaType,
+							Size:      int64(len(tr.Bytes)),
+						}
+					}
+				}
+				if len(made) > 0 {
+					rawJSON, _ := json.Marshal(made)
+					derivativesArg = string(rawJSON)
+				}
+			}
+		} else {
+			// Stage into processing state so raw unsanitized bytes are never downloadable.
+			var rows []Row
+			if holder.MediaColumns {
+				var sniffArg any
+				if sniffed != nil {
+					sniffArg = *sniffed
+				}
+				rows, err = a.host.Query(ctx, fmt.Sprintf(`UPDATE %s SET "state" = 'processing', "expires_at" = NULL, "uploaded_at" = %s, "sniffed_media_type" = $2, "width" = $3, "height" = $4 WHERE id = $1 AND "state" = 'pending' RETURNING %s`, holder.Table, w.now(), columnsOf(w, holder)), id, sniffArg, widthArg, heightArg)
+			} else {
+				rows, err = a.host.Query(ctx, fmt.Sprintf(`UPDATE %s SET "state" = 'processing', "expires_at" = NULL, "uploaded_at" = %s WHERE id = $1 AND "state" = 'pending' RETURNING %s`, holder.Table, w.now(), columnsOf(w, holder)), id)
+			}
+			if err != nil {
+				return Attachment{}, err
+			}
+			if len(rows) == 0 {
+				return Attachment{}, refuse(CodeNotPending, nil, "file %s is no longer an upload under way", ref.ID)
+			}
+			if holder.Derivatives != nil && holder.Derivatives.Queue != "" {
+				if _, err := a.host.Exec(ctx, fmt.Sprintf(`INSERT INTO %s ("table_name", "attachment_id", "object_key", "media_type") VALUES ($1, $2, $3, $4)`, holder.Derivatives.Queue), ref.Table, file.ID, file.ObjectKey, file.MediaType); err != nil {
+					return Attachment{}, err
+				}
+				wakeSearch(a.host, holder.Derivatives.QueueName)
+			}
+			return attachmentOf(ref.Table, holder, rows[0]), nil
+		}
+	}
+
+	var rows []Row
+	if holder.MediaColumns {
+		var sniffArg any
+		if sniffed != nil {
+			sniffArg = *sniffed
+		}
+		var sanArg any = sanitized
+		if wordsOf(a.host).sqlite {
+			if sanitized {
+				sanArg = 1
+			} else {
+				sanArg = 0
+			}
+		}
+		rows, err = a.host.Query(ctx, fmt.Sprintf(`UPDATE %s SET "state" = 'ready', "expires_at" = NULL, "uploaded_at" = %s, "extraction" = 'pending', "object_key" = $2, "media_type" = $3, "size" = $4, "content_hash" = $5, "sniffed_media_type" = $6, "width" = $7, "height" = $8, "blurhash" = $9, "sanitized" = $10, "derivatives" = $11 WHERE id = $1 AND "state" = 'pending' RETURNING %s`, holder.Table, w.now(), columnsOf(w, holder)),
+			id, finalObjectKey, finalMediaType, finalSize, finalHash, sniffArg, widthArg, heightArg, blurhashArg, sanArg, derivativesArg)
+	} else {
+		rows, err = a.host.Query(ctx, fmt.Sprintf(`UPDATE %s SET "state" = 'ready', "expires_at" = NULL, "uploaded_at" = %s, "extraction" = 'pending' WHERE id = $1 AND "state" = 'pending' RETURNING %s`, holder.Table, w.now(), columnsOf(w, holder)), id)
+	}
 	if err != nil {
 		return Attachment{}, err
 	}
 	if len(rows) == 0 {
 		return Attachment{}, refuse(CodeNotPending, nil, "file %s is no longer an upload under way", ref.ID)
 	}
+	if replacedObjectKey != "" {
+		a.deleteIfUnreferenced(ctx, bucket, replacedObjectKey)
+	}
 	wakeSearch(a.host, holder.SearchQueue)
 	return attachmentOf(ref.Table, holder, rows[0]), nil
+}
+
+// FinishProcessing transitions a processing attachment to ready or failed
+// after async sanitization and derivative generation (#933).
+func (a *Attachments) FinishProcessing(ctx context.Context, in FinishProcessingInput) (Attachment, error) {
+	if a == nil {
+		return Attachment{}, ErrNoDatabase
+	}
+	holder, err := a.holderOf(in.Table)
+	if err != nil {
+		return Attachment{}, err
+	}
+	id := UUIDToDB(in.ID)
+	if id == "" {
+		return Attachment{}, a.host.NotFound(fmt.Sprintf("%s holds no processing file %s", in.Table, in.ID))
+	}
+	sets := []string{`"state" = $2`}
+	args := []any{id, in.State}
+	if in.State == StateReady {
+		sets = append(sets, `"extraction" = 'pending'`)
+	}
+	push := func(col string, val any) {
+		args = append(args, val)
+		sets = append(sets, fmt.Sprintf(`%s = $%d`, col, len(args)))
+	}
+	if in.ObjectKey != nil {
+		push(`"object_key"`, *in.ObjectKey)
+	}
+	if in.MediaType != nil {
+		push(`"media_type"`, *in.MediaType)
+	}
+	if in.Size != nil {
+		push(`"size"`, *in.Size)
+	}
+	if in.ContentHash != nil {
+		push(`"content_hash"`, *in.ContentHash)
+	}
+	if holder.MediaColumns {
+		if in.SniffedMediaType != nil {
+			push(`"sniffed_media_type"`, *in.SniffedMediaType)
+		}
+		if in.Width != nil {
+			push(`"width"`, *in.Width)
+		}
+		if in.Height != nil {
+			push(`"height"`, *in.Height)
+		}
+		if in.Blurhash != nil {
+			push(`"blurhash"`, *in.Blurhash)
+		}
+		if in.Sanitized != nil {
+			var v any = *in.Sanitized
+			if wordsOf(a.host).sqlite {
+				if *in.Sanitized {
+					v = 1
+				} else {
+					v = 0
+				}
+			}
+			push(`"sanitized"`, v)
+		}
+		if len(in.Derivatives) > 0 {
+			rawJSON, _ := json.Marshal(in.Derivatives)
+			push(`"derivatives"`, string(rawJSON))
+		}
+	}
+	w := wordsOf(a.host)
+	rows, err := a.host.Query(ctx, fmt.Sprintf(`UPDATE %s SET %s WHERE id = $1 AND "state" = 'processing' RETURNING %s`, holder.Table, strings.Join(sets, ", "), columnsOf(w, holder)), args...)
+	if err != nil {
+		return Attachment{}, err
+	}
+	if len(rows) == 0 {
+		return Attachment{}, a.host.NotFound(fmt.Sprintf("%s holds no processing file %s", in.Table, in.ID))
+	}
+	if in.State == StateReady {
+		wakeSearch(a.host, holder.SearchQueue)
+	}
+	return attachmentOf(in.Table, holder, rows[0]), nil
 }
 
 // List is the ready files of row, oldest first.
@@ -625,6 +1109,14 @@ func (a *Attachments) Get(ctx context.Context, ref FileRef) (Attachment, error) 
 // this first view asks: most files are never viewed, so none is made at
 // upload (D154).
 func (a *Attachments) Download(ctx context.Context, ref FileRef, bucket Bucket, expiresInSeconds int) (Download, error) {
+	return a.DownloadVariant(ctx, ref, bucket, "", expiresInSeconds)
+}
+
+// DownloadVariant signs a download URL for either the original file (when
+// variant is empty) or a named derivative variant such as "thumb" or
+// "preview" (#933). Downloads of processing attachments are refused with
+// CodeAttachmentProcessing (HTTP 409).
+func (a *Attachments) DownloadVariant(ctx context.Context, ref FileRef, bucket Bucket, variant string, expiresInSeconds int) (Download, error) {
 	if a == nil {
 		return Download{}, ErrNoDatabase
 	}
@@ -632,14 +1124,30 @@ func (a *Attachments) Download(ctx context.Context, ref FileRef, bucket Bucket, 
 	if err != nil {
 		return Download{}, err
 	}
+	if file.State == StateProcessing {
+		return Download{}, refuse(CodeAttachmentProcessing, map[string]any{"state": file.State}, "file %s is still being processed and cannot be downloaded yet", ref.ID)
+	}
 	if file.State != StateReady {
-		return Download{}, refuse(CodeNotReady, nil, "file %s is still being uploaded", ref.ID)
+		return Download{}, refuse(CodeNotReady, map[string]any{"state": file.State}, "file %s is still being uploaded", ref.ID)
 	}
 	lives, err := expiry(expiresInSeconds)
 	if err != nil {
 		return Download{}, err
 	}
-	url, err := bucket.SignedURL(ctx, file.ObjectKey, "GET", lives, "")
+	targetKey := file.ObjectKey
+	signedVariant := ""
+	if variant != "" {
+		if deriv, ok := file.Derivatives[variant]; ok {
+			targetKey = deriv.Key
+			signedVariant = variant
+		} else if variant == "preview" && file.PreviewObject != nil && *file.PreviewObject != "" {
+			targetKey = *file.PreviewObject
+			signedVariant = variant
+		} else {
+			return Download{}, a.host.NotFound(fmt.Sprintf("file %s has no variant %s", ref.ID, variant))
+		}
+	}
+	url, err := bucket.SignedURL(ctx, targetKey, "GET", lives, "")
 	if err != nil {
 		return Download{}, err
 	}
@@ -653,7 +1161,7 @@ func (a *Attachments) Download(ctx context.Context, ref FileRef, bucket Bucket, 
 			viewed = attachmentOf(ref.Table, holder, rows[0])
 		}
 	}
-	return Download{URL: url, ExpiresAt: a.now().Add(lives), Attachment: viewed}, nil
+	return Download{URL: url, ExpiresAt: a.now().Add(lives), Attachment: viewed, Variant: signedVariant}, nil
 }
 
 // Caption sets the file's caption, or clears it with nil.
@@ -722,6 +1230,9 @@ func (a *Attachments) File(ctx context.Context, in FileInput) (Attachment, error
 			return err
 		}
 		fromQueue = from.SearchQueue
+		if file.State == StateProcessing {
+			return refuse(CodeAttachmentProcessing, map[string]any{"state": file.State}, "file %s is still being processed", in.ID)
+		}
 		if file.State != StateReady {
 			return refuse(CodeNotReady, nil, "file %s is still being uploaded", in.ID)
 		}
@@ -736,9 +1247,13 @@ func (a *Attachments) File(ctx context.Context, in FileInput) (Attachment, error
 		}
 		filedFrom := fmt.Sprintf("%s:%s:%s", in.Table, file.Key, file.ID)
 		id := UUIDToDB(file.ID)
-		rows, err := h.Query(ctx, fmt.Sprintf(`INSERT INTO %s (%s, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "filed_from", "extraction", "extracted_text", "preview", "preview_object")
-             SELECT $1, "name", "media_type", "size", "content_hash", "object_key", "caption", 'ready', $2, $3, "extraction", "extracted_text", "preview", "preview_object" FROM %s WHERE id = $4
-             RETURNING %s`, to.Table, to.Row, from.Table, columnsOf(w, to)), toKey, userArg(ctx, h), filedFrom, id)
+		mediaCols := ""
+		if from.MediaColumns && to.MediaColumns {
+			mediaCols = `, "sniffed_media_type", "width", "height", "blurhash", "sanitized", "derivatives"`
+		}
+		rows, err := h.Query(ctx, fmt.Sprintf(`INSERT INTO %s (%s, "name", "media_type", "size", "content_hash", "object_key", "caption", "state", "uploaded_by", "filed_from", "extraction", "extracted_text", "preview", "preview_object"%s)
+             SELECT $1, "name", "media_type", "size", "content_hash", "object_key", "caption", 'ready', $2, $3, "extraction", "extracted_text", "preview", "preview_object"%s FROM %s WHERE id = $4
+             RETURNING %s`, to.Table, to.Row, mediaCols, mediaCols, from.Table, columnsOf(w, to)), toKey, userArg(ctx, h), filedFrom, id)
 		if err != nil {
 			return err
 		}
@@ -800,6 +1315,23 @@ func contains(list []string, s string) bool {
 	return false
 }
 
+func boolValue(raw any) bool {
+	switch v := raw.(type) {
+	case bool:
+		return v
+	case int64:
+		return v != 0
+	case int:
+		return v != 0
+	case float64:
+		return v != 0
+	case string:
+		return v == "true" || v == "1" || v == "t"
+	default:
+		return false
+	}
+}
+
 // Release is a released message's work, which the released queue's
 // worker calls: it deletes the object, and its preview's, once no file
 // names it, and answers whether it did; uploads never completed are
@@ -833,7 +1365,21 @@ func (a *Attachments) Release(ctx context.Context, objectKey string, bucket Buck
 		if held > 0 {
 			return nil
 		}
-		for _, name := range []string{objectKey, PreviewObjectOf(objectKey)} {
+		seen := map[string]bool{}
+		targets := []string{objectKey, PreviewObjectOf(objectKey)}
+		for _, table := range slices.Sorted(maps.Keys(a.def.Holders)) {
+			holder := a.def.Holders[table]
+			if holder.Derivatives != nil {
+				for _, thumb := range holder.Derivatives.Thumbnails {
+					targets = append(targets, DerivativeObjectOf(objectKey, thumb.Name, thumb.Format))
+				}
+			}
+		}
+		for _, name := range targets {
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
 			if err := bucket.Delete(ctx, name); err != nil && !errors.Is(err, ErrObjectNotFound) {
 				return err
 			}

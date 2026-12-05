@@ -1,6 +1,7 @@
 package bucket
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -67,5 +68,10 @@ func (a attachmentsBucket) Delete(ctx context.Context, name string) error {
 	if errors.Is(err, ErrNotFound) {
 		return fmt.Errorf("%w: %w", rowrefs.ErrObjectNotFound, err)
 	}
+	return err
+}
+
+func (a attachmentsBucket) Put(ctx context.Context, name string, data []byte, contentType string) error {
+	_, err := a.b.Put(ctx, name, bytes.NewReader(data), PutOptions{ContentType: contentType})
 	return err
 }

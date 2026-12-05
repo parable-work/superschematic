@@ -101,16 +101,44 @@ type ReferencesDefinition struct {
 	Comments map[string]CommentsSource   `json:"comments,omitempty"`
 }
 
-// AttachmentsHolder is an @attachments table's sub-table, its bounds, and
-// the released queue's table.
+// AttachmentsSanitize holds sanitization policy on an @attachments holder (#933).
+type AttachmentsSanitize struct {
+	StripExif        bool  `json:"stripExif,omitempty"`
+	CanonicalizeMp4  bool  `json:"canonicalizeMp4,omitempty"`
+	RejectSvgScripts bool  `json:"rejectSvgScripts,omitempty"`
+	MaxImagePixels   int64 `json:"maxImagePixels,omitempty"`
+}
+
+// AttachmentThumbnail holds one declarative resized thumbnail variant (#933).
+type AttachmentThumbnail struct {
+	Name      string `json:"name"`
+	MaxWidth  int    `json:"maxWidth"`
+	MaxHeight int    `json:"maxHeight"`
+	Format    string `json:"format"`
+}
+
+// AttachmentsDerivatives holds declarative derivatives policy (#933).
+type AttachmentsDerivatives struct {
+	Queue      string                `json:"queue,omitempty"`
+	QueueName  string                `json:"queueName,omitempty"`
+	Blurhash   bool                  `json:"blurhash,omitempty"`
+	Thumbnails []AttachmentThumbnail `json:"thumbnails,omitempty"`
+}
+
+// AttachmentsHolder is an @attachments table's sub-table, its bounds,
+// media policy (#933), and the released queue's table.
 type AttachmentsHolder struct {
 	RowTable
-	MaxFileBytes int64    `json:"maxFileBytes"`
-	MaxRowBytes  int64    `json:"maxRowBytes"`
-	MaxFiles     int      `json:"maxFiles"`
-	MediaTypes   []string `json:"mediaTypes,omitempty"`
-	Released     string   `json:"released"`
-	SearchQueue  string   `json:"searchQueue,omitempty"`
+	MaxFileBytes     int64                   `json:"maxFileBytes"`
+	MaxRowBytes      int64                   `json:"maxRowBytes"`
+	MaxFiles         int                     `json:"maxFiles"`
+	MediaTypes       []string                `json:"mediaTypes,omitempty"`
+	Released         string                  `json:"released"`
+	SearchQueue      string                  `json:"searchQueue,omitempty"`
+	MediaColumns     bool                    `json:"mediaColumns,omitempty"`
+	VerifyMagicBytes bool                    `json:"verifyMagicBytes,omitempty"`
+	Sanitize         *AttachmentsSanitize    `json:"sanitize,omitempty"`
+	Derivatives      *AttachmentsDerivatives `json:"derivatives,omitempty"`
 }
 
 // WakeHost is implemented by hosts that wake a queue's worker after a
@@ -201,19 +229,22 @@ func (e *Error) Error() string { return e.Message }
 
 // The codes of an Error.
 const (
-	CodeNotAHolder      = "not_a_holder"
-	CodeNotATarget      = "not_a_target"
-	CodeTableNotAllowed = "table_not_allowed"
-	CodeTooMany         = "too_many"
-	CodeInvalid         = "invalid"
-	CodeMediaType       = "media_type"
-	CodeTooLarge        = "too_large"
-	CodeRowFull         = "row_full"
-	CodeNotPending      = "not_pending"
-	CodeExpired         = "expired"
-	CodeNotUploaded     = "not_uploaded"
-	CodeMismatch        = "mismatch"
-	CodeNotReady        = "not_ready"
+	CodeNotAHolder           = "not_a_holder"
+	CodeNotATarget           = "not_a_target"
+	CodeTableNotAllowed      = "table_not_allowed"
+	CodeTooMany              = "too_many"
+	CodeInvalid              = "invalid"
+	CodeMediaType            = "media_type"
+	CodeTooLarge             = "too_large"
+	CodeRowFull              = "row_full"
+	CodeNotPending           = "not_pending"
+	CodeExpired              = "expired"
+	CodeNotUploaded          = "not_uploaded"
+	CodeMismatch             = "mismatch"
+	CodeMediaTypeMismatch    = "media_type_mismatch"
+	CodeImageTooLarge        = "image_too_large"
+	CodeAttachmentProcessing = "attachment_processing"
+	CodeNotReady             = "not_ready"
 )
 
 func refuse(code string, details map[string]any, format string, args ...any) error {

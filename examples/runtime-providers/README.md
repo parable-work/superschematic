@@ -19,6 +19,8 @@ guide covers them in full.
 | `providers/local-sandbox` | A sandbox provider that runs each run's instance as a local process: a stub, not an isolation boundary |
 | `providers/stub-model` | A model provider whose answers follow from the turn |
 | `providers/text-preview` | A file processor with no dependency: the text of plain text and Markdown with an SVG preview, and a thumbnail of a greyscale PGM image |
+| `providers/image-media` | Reference image `FileProcessor` (TypeScript and Go, #933): pre-decode dimension cap, EXIF stripping with orientation baking, BlurHash computation, and bounded thumbnail generation |
+| `rust/image-media` | Reference Rust image `FileProcessor` crate (#933) using the `image` crate: EXIF orientation baking and stripping, BlurHash, and WebP/JPEG/PNG thumbnails |
 | `schemas/services/notes-db` | DB: notes, which raise `note.changed`, and the notifier's tables (D153), so every environment that runs notes-api needs a channel adapter |
 | `schemas/services/notes-api` | API over notes-db. Its config lists six of the packages under `providers`, and `NotesApiConfig` names five slots with `@providers`: `SMS`, `VAULT`, `RUNNER`, `MODEL` and `PREVIEWS`, each with the settings fields after it |
 | `schemas/services/notes-stack` | The stack: `Dev`, on this machine, sends SMS through sms-relay-a and names every slot; `Cloudflare` sends through sms-relay-b and names no vault, sandbox or model |

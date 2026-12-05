@@ -34,6 +34,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 
 	"github.com/parable-work/superschematic/runtime/http/go/bucket"
@@ -233,6 +234,249 @@ func processOne(ctx context.Context, options Options, file rowrefs.PendingObject
 	}
 	_, err = options.Attachments.Processed(ctx, rowrefs.ProcessedInput{ObjectKey: file.ObjectKey, Preview: &rowrefs.ProcessedPart{State: rowrefs.ProcessingDone, Object: &object}})
 	return err
+}
+
+// ProcessAttachmentMessage is one message from an @attachments
+// derivatives.queue (#933).
+type ProcessAttachmentMessage struct {
+	TableName    string `json:"tableName"`
+	AttachmentID string `json:"attachmentId"`
+	ObjectKey    string `json:"objectKey"`
+	MediaType    string `json:"mediaType"`
+}
+
+// MediaAttachments is the subset of *rowrefs.Attachments that
+// ProcessAttachment needs (#933).
+type MediaAttachments interface {
+	Holder(table string) (rowrefs.AttachmentsHolder, bool)
+	FinishProcessing(ctx context.Context, in rowrefs.FinishProcessingInput) (rowrefs.Attachment, error)
+}
+
+// ProcessAttachmentOptions configures ProcessAttachment (#933).
+type ProcessAttachmentOptions struct {
+	Attachments MediaAttachments
+	Bucket      bucket.Bucket
+	Providers   *providers.Providers
+	Processors  []providers.FileProcessor
+	Logger      *zap.Logger
+	MaxBytes    int64
+}
+
+// ProcessAttachment handles one message from an @attachments
+// derivatives.queue (#933): sanitizes the raw upload (deleting the raw object
+// immediately after writing the sanitized replacement), computes BlurHash and
+// dimensions, generates declarative thumbnails, and transitions the
+// attachment from processing to ready (or failed on error).
+func ProcessAttachment(ctx context.Context, msg ProcessAttachmentMessage, opts ProcessAttachmentOptions) (rowrefs.Attachment, error) {
+	if opts.Attachments == nil {
+		return rowrefs.Attachment{}, errors.New("fileprocessing: ProcessAttachment needs attachments")
+	}
+	if opts.Bucket == nil {
+		return rowrefs.Attachment{}, errors.New("fileprocessing: ProcessAttachment needs bucket")
+	}
+	log := opts.Logger
+	if log == nil {
+		log = zap.NewNop()
+	}
+	maxBytes := opts.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxBytes
+	}
+	holder, hasHolder := opts.Attachments.Holder(msg.TableName)
+
+	var readers []providers.FileProcessor
+	for _, p := range opts.Processors {
+		if p != nil && providers.ReadsMediaType(p.MediaTypes(), msg.MediaType) {
+			readers = append(readers, p)
+		}
+	}
+	if opts.Providers != nil {
+		for _, c := range opts.Providers.Configured(providers.Files) {
+			p, err := opts.Providers.Files(ctx, c.Slot)
+			if err != nil {
+				return rowrefs.Attachment{}, err
+			}
+			if providers.ReadsMediaType(p.MediaTypes(), msg.MediaType) {
+				readers = append(readers, p)
+			}
+		}
+	}
+
+	fail := func(reason error) (rowrefs.Attachment, error) {
+		log.Warn("attachment processing failed", zap.String("tableName", msg.TableName), zap.String("attachmentId", msg.AttachmentID), zap.String("objectKey", msg.ObjectKey), zap.String("reason", reason.Error()))
+		if hasHolder && holder.Sanitize != nil && holder.Sanitize.StripExif {
+			_ = opts.Bucket.Delete(ctx, msg.ObjectKey)
+		}
+		return opts.Attachments.FinishProcessing(ctx, rowrefs.FinishProcessingInput{
+			Table: msg.TableName,
+			ID:    msg.AttachmentID,
+			State: rowrefs.StateFailed,
+		})
+	}
+
+	data, err := readObject(ctx, opts.Bucket, msg.ObjectKey, maxBytes)
+	if err != nil {
+		return fail(err)
+	}
+	sniffed := rowrefs.SniffMediaType(data)
+	var widthPtr, heightPtr *int64
+	if dims, ok := rowrefs.ReadImageDimensions(data); ok {
+		w, h := int64(dims.Width), int64(dims.Height)
+		widthPtr, heightPtr = &w, &h
+		if hasHolder && holder.Sanitize != nil {
+			maxPixels := holder.Sanitize.MaxImagePixels
+			if maxPixels == 0 {
+				maxPixels = rowrefs.DefaultMaxImagePixels
+			}
+			if w*h > maxPixels {
+				return fail(refuse("image dimensions %dx%d exceed maxImagePixels %d", w, h, maxPixels))
+			}
+		}
+	}
+
+	finalKey := msg.ObjectKey
+	finalMediaType := msg.MediaType
+	finalSize := int64(len(data))
+	var finalHashPtr *string
+	working := data
+	var blurhashPtr *string
+	sanitized := false
+
+	if hasHolder && holder.Sanitize != nil && holder.Sanitize.StripExif {
+		maxPixels := holder.Sanitize.MaxImagePixels
+		if maxPixels == 0 {
+			maxPixels = rowrefs.DefaultMaxImagePixels
+		}
+		var san *providers.SanitizeResult
+		for _, p := range readers {
+			s, ok := p.(providers.MediaSanitizer)
+			if !ok {
+				continue
+			}
+			res, err := s.Sanitize(ctx, providers.FileInput{MediaType: finalMediaType, Bytes: working}, providers.SanitizeOptions{
+				StripExif:       holder.Sanitize.StripExif,
+				CanonicalizeMp4: holder.Sanitize.CanonicalizeMp4,
+				MaxImagePixels:  maxPixels,
+			})
+			if err != nil {
+				return fail(err)
+			}
+			if res != nil {
+				san = res
+				break
+			}
+		}
+		if san == nil {
+			return fail(refuse("no file processor sanitizes %s", finalMediaType))
+		}
+		newKey := "attachments/" + uuid.NewString()
+		if _, err := opts.Bucket.Put(ctx, newKey, bytes.NewReader(san.Bytes), bucket.PutOptions{ContentType: san.MediaType}); err != nil {
+			return fail(err)
+		}
+		oldKey := finalKey
+		finalKey = newKey
+		finalMediaType = san.MediaType
+		finalSize = int64(len(san.Bytes))
+		h := san.SHA256
+		finalHashPtr = &h
+		working = san.Bytes
+		sanitized = true
+		if san.Metadata.Width > 0 {
+			w := int64(san.Metadata.Width)
+			widthPtr = &w
+		}
+		if san.Metadata.Height > 0 {
+			h := int64(san.Metadata.Height)
+			heightPtr = &h
+		}
+		if san.Metadata.Blurhash != "" {
+			bh := san.Metadata.Blurhash
+			blurhashPtr = &bh
+		}
+		if oldKey != newKey {
+			if err := opts.Bucket.Delete(ctx, oldKey); err != nil && !errors.Is(err, bucket.ErrNotFound) {
+				return fail(err)
+			}
+		}
+	}
+
+	if hasHolder && holder.Derivatives != nil && holder.Derivatives.Blurhash && blurhashPtr == nil {
+		for _, p := range readers {
+			insp, ok := p.(providers.MediaInspector)
+			if !ok {
+				continue
+			}
+			meta, err := insp.Inspect(ctx, providers.FileInput{MediaType: finalMediaType, Bytes: working}, providers.InspectOptions{Blurhash: true})
+			if err != nil {
+				return fail(err)
+			}
+			if meta != nil {
+				if meta.Width > 0 {
+					w := int64(meta.Width)
+					widthPtr = &w
+				}
+				if meta.Height > 0 {
+					h := int64(meta.Height)
+					heightPtr = &h
+				}
+				if meta.Blurhash != "" {
+					bh := meta.Blurhash
+					blurhashPtr = &bh
+				}
+				break
+			}
+		}
+	}
+
+	var derivatives map[string]rowrefs.AttachmentDerivative
+	if hasHolder && holder.Derivatives != nil && len(holder.Derivatives.Thumbnails) > 0 {
+		made := map[string]rowrefs.AttachmentDerivative{}
+		for _, thumb := range holder.Derivatives.Thumbnails {
+			for _, p := range readers {
+				prev, err := p.Preview(ctx, providers.FileInput{MediaType: finalMediaType, Bytes: working}, providers.PreviewOptions{
+					MaxWidth:  thumb.MaxWidth,
+					MaxHeight: thumb.MaxHeight,
+					Format:    thumb.Format,
+				})
+				if err != nil {
+					return fail(err)
+				}
+				if prev != nil {
+					key := rowrefs.DerivativeObjectOf(finalKey, thumb.Name, thumb.Format)
+					if _, err := opts.Bucket.Put(ctx, key, bytes.NewReader(prev.Bytes), bucket.PutOptions{ContentType: prev.MediaType}); err != nil {
+						return fail(err)
+					}
+					made[thumb.Name] = rowrefs.AttachmentDerivative{
+						Key:       key,
+						Width:     int64(prev.Width),
+						Height:    int64(prev.Height),
+						MediaType: prev.MediaType,
+						Size:      int64(len(prev.Bytes)),
+					}
+					break
+				}
+			}
+		}
+		if len(made) > 0 {
+			derivatives = made
+		}
+	}
+
+	return opts.Attachments.FinishProcessing(ctx, rowrefs.FinishProcessingInput{
+		Table:            msg.TableName,
+		ID:               msg.AttachmentID,
+		State:            rowrefs.StateReady,
+		ObjectKey:        &finalKey,
+		MediaType:        &finalMediaType,
+		Size:             &finalSize,
+		ContentHash:      finalHashPtr,
+		SniffedMediaType: &sniffed,
+		Width:            widthPtr,
+		Height:           heightPtr,
+		Blurhash:         blurhashPtr,
+		Sanitized:        &sanitized,
+		Derivatives:      derivatives,
+	})
 }
 
 // readObject is the bytes of the object name, refused past maxBytes or

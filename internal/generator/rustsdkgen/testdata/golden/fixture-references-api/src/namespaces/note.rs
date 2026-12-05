@@ -52,6 +52,12 @@ pub const DOWNLOAD_HTTP_METHOD: &str = "GET";
 /// The path of `NoteNamespace::download` as the schema declares
 /// it, with a `{name}` placeholder for each path parameter.
 pub const DOWNLOAD_PATH_TEMPLATE: &str = "/api/note/{id}/files/{file}";
+#[derive(Debug, Clone)]
+pub struct DownloadQueryParams {
+    pub variant: Option<String>,
+}
+
+
 /// The HTTP method of `NoteNamespace::file_attachment`.
 pub const FILE_ATTACHMENT_HTTP_METHOD: &str = "POST";
 /// The path of `NoteNamespace::file_attachment` as the schema declares
@@ -204,16 +210,24 @@ impl NoteNamespace {
     ///
     /// Requires authentication.
     ///
+    /// - `query`: optional query parameters for this request.
+    ///
     /// - `options.timeout_ms`: optional per-request timeout override.
     /// - `options.request_hook`: optional request builder hook.
     pub async fn download(
         &self,
         id: types::IdentityUUID,
         file: String,
+        query: Option<&DownloadQueryParams>,
         options: Option<&runtime::RequestOptions>,
     ) -> Result<types::RowAttachmentDownload, SDKError> {
         let path = format!("/api/note/{}/files/{}", runtime::path_segment(&id), runtime::path_segment(&file));
-        let query_params: Vec<(String, String)> = Vec::new();
+        let mut query_params: Vec<(String, String)> = Vec::new();
+        if let Some(query) = query {
+            if let Some(query_param_value) = &query.variant {
+            query_params.push(("variant".to_string(), query_param_value.to_string()));
+            }
+        }
         self.client
             .request_json("GET", &path, &query_params, None, options)
             .await

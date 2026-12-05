@@ -176,7 +176,11 @@ func rowFeatureResult[T any](value any, err error) (T, error) {
 func rowFeatureProblem(err error) error {
 	var refused *rowrefs.Error
 	if errors.As(err, &refused) {
-		problem := &runtimeapperror.AppError{Code: runtimeapperror.ErrCodeUnprocessable, ErrorCode: refused.Code, Message: refused.Message, Err: err}
+		code := runtimeapperror.ErrCodeUnprocessable
+		if refused.Code == rowrefs.CodeAttachmentProcessing {
+			code = runtimeapperror.ErrCodeConflict
+		}
+		problem := &runtimeapperror.AppError{Code: code, ErrorCode: refused.Code, Message: refused.Message, Err: err}
 		if len(refused.Details) > 0 {
 			problem.Details = refused.Details
 		}
@@ -220,6 +224,15 @@ func rowFeatureLimit(limit *int64) int {
 	return int(*limit)
 }
 
+// rowFeatureVariant converts an optional download variant query parameter
+// into a string for rowrefs.Attachments.DownloadVariant (#933).
+func rowFeatureVariant(variant *string) string {
+	if variant == nil {
+		return ""
+	}
+	return *variant
+}
+
 // Backlinks serves GET /api/note/{id}/backlinks: Note's backlinks (#723).
 func (r *noteRowFeatures) Backlinks(ctx context.Context, id types.IdentityUUID, limit *int64) (*types.RowBacklinks, error) {
 	row := rowrefs.RowRef{Table: "Note", Key: rowFeatureKey(id)}
@@ -246,13 +259,13 @@ func (r *noteRowFeatures) BeginUpload(ctx context.Context, id types.IdentityUUID
 }
 
 // Download serves GET /api/note/{id}/files/{file}: Note's download (#723).
-func (r *noteRowFeatures) Download(ctx context.Context, id types.IdentityUUID, file string) (*types.RowAttachmentDownload, error) {
+func (r *noteRowFeatures) Download(ctx context.Context, id types.IdentityUUID, file string, variant *string) (*types.RowAttachmentDownload, error) {
 	row := rowrefs.RowRef{Table: "Note", Key: rowFeatureKey(id)}
 	ref, err := r.file(ctx, row, file)
 	if err != nil {
 		return rowFeatureResult[*types.RowAttachmentDownload](nil, err)
 	}
-	out, err := r.attachments().Download(ctx, ref, r.bucket, 0)
+	out, err := r.attachments().DownloadVariant(ctx, ref, r.bucket, rowFeatureVariant(variant), 0)
 	return rowFeatureResult[*types.RowAttachmentDownload](out, err)
 }
 
@@ -363,13 +376,13 @@ func (r *ticketRowFeatures) RemoveAttachment(ctx context.Context, id types.Ident
 }
 
 // Download serves GET /api/ticket/{id}/files/{file}: Ticket's download (#723).
-func (r *ticketRowFeatures) Download(ctx context.Context, id types.IdentityUUID, file string) (*types.RowAttachmentDownload, error) {
+func (r *ticketRowFeatures) Download(ctx context.Context, id types.IdentityUUID, file string, variant *string) (*types.RowAttachmentDownload, error) {
 	row := rowrefs.RowRef{Table: "Ticket", Key: rowFeatureKey(id)}
 	ref, err := r.file(ctx, row, file)
 	if err != nil {
 		return rowFeatureResult[*types.RowAttachmentDownload](nil, err)
 	}
-	out, err := r.attachments().Download(ctx, ref, r.bucket, 0)
+	out, err := r.attachments().DownloadVariant(ctx, ref, r.bucket, rowFeatureVariant(variant), 0)
 	return rowFeatureResult[*types.RowAttachmentDownload](out, err)
 }
 

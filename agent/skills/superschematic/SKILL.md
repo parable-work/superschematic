@@ -307,16 +307,20 @@ path for when the store is unavailable.
   read. A name another row holds is refused (`name_taken`) naming nothing
   of that row, and a merge moves the aliases.
 - **A link to a row of any table, or a file, is a declaration.** Put
-  `@references<T>({ tables?, cleared? })` or `@attachments<T>({ released })`
-  on the table and use `orm.references` (`add`, `of`, `referencedBy`) and
-  `orm.attachments` (`begin`, `complete`, `file`, `release`) (D154).
+  `@references<T>({ tables?, cleared? })` or `@attachments<T>({ released,
+  mediaTypes?, verifyMagicBytes?, sanitize?, derivatives? })` on the table
+  and use `orm.references` (`add`, `of`, `referencedBy`) and
+  `orm.attachments` (`begin`, `complete`, `file`, `release`) (D154, #933).
   Don't add a `targetTable`/`targetKey` column pair or a files table by
   hand: the build adds the sub-table, clears references to a deleted row,
-  keeps backlinks to what the reader may see, and releases an object once
-  no file names it. A browser uploads to the URL `begin` signs, never
-  through the API; give the bucket's environment settings `cors` for the
-  page's origin (D148). These are the TypeScript repositories' on
-  Postgres, and you write the routes over them.
+  keeps backlinks to what the reader may see, verifies magic bytes and
+  image pixel caps on `completeUpload` (`422 media_type_mismatch` / `422
+  image_too_large`), optionally strips EXIF and builds BlurHash/thumbnails
+  via a `FileProcessor` slot (`409 attachment_processing` while staged,
+  `?variant=<name>` on download), and releases an object and its
+  derivatives once no file names it. A browser uploads to the URL `begin`
+  signs, never through the API; give the bucket's environment settings
+  `cors` for the page's origin (D148).
 - **Files stored once by their bytes** are a Bucket service with
   `contentAddressed: true` (D142): its API's `Deps` gets a content bucket
   that names each object by its SHA-256 and writes it only when absent. A

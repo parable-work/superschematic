@@ -139,9 +139,36 @@
       ],
       "type": "object"
     },
+    "AttachmentThumbnailDef": {
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "type": "string"
+        },
+        "maxHeight": {
+          "type": "integer"
+        },
+        "maxWidth": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "maxWidth",
+        "maxHeight",
+        "format"
+      ],
+      "type": "object"
+    },
     "AttachmentsDef": {
       "additionalProperties": false,
       "properties": {
+        "derivatives": {
+          "$ref": "#/$defs/AttachmentsDerivativesDef"
+        },
         "maxFileBytes": {
           "default": 0,
           "type": "integer"
@@ -163,11 +190,59 @@
         },
         "released": {
           "type": "string"
+        },
+        "sanitize": {
+          "$ref": "#/$defs/AttachmentsSanitizeDef"
+        },
+        "verifyMagicBytes": {
+          "type": "boolean"
         }
       },
       "required": [
         "released"
       ],
+      "type": "object"
+    },
+    "AttachmentsDerivativesDef": {
+      "additionalProperties": false,
+      "properties": {
+        "blurhash": {
+          "default": false,
+          "type": "boolean"
+        },
+        "queue": {
+          "default": "",
+          "type": "string"
+        },
+        "thumbnails": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/AttachmentThumbnailDef"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "AttachmentsSanitizeDef": {
+      "additionalProperties": false,
+      "properties": {
+        "canonicalizeMp4": {
+          "default": false,
+          "type": "boolean"
+        },
+        "maxImagePixels": {
+          "default": 0,
+          "type": "integer"
+        },
+        "rejectSvgScripts": {
+          "type": "boolean"
+        },
+        "stripExif": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
       "type": "object"
     },
     "AudienceDef": {
