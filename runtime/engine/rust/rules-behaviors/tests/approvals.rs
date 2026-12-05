@@ -168,7 +168,7 @@ fn the_config_checks_are_the_config_schema() {
                 "gates": {
                     "additionalProperties": {
                         "additionalProperties": false,
-                        "if": {"required": ["requirementsFrom"]},
+                        "if": {"anyOf": [{"required": ["requirementsFrom"]}, {"required": ["floorFrom"]}]},
                         "else": {"required": ["count", "permission"]},
                         "properties": {
                             "callers": {"items": {"enum": ["person", "acting-for-person", "agent"], "type": "string"}, "minItems": 1, "type": "array", "uniqueItems": true},
@@ -176,12 +176,32 @@ fn the_config_checks_are_the_config_schema() {
                             "excludeCreator": {"type": "boolean"},
                             "excludeCreatorPerson": {"type": "boolean"},
                             "excludeSubjectsIn": {"items": text, "maxItems": 64, "type": "array", "uniqueItems": true},
+                            "floorFrom": {
+                                "additionalProperties": false,
+                                "properties": {
+                                    "in": text,
+                                    "link": text,
+                                    "schema": {"pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$", "type": "string"}
+                                },
+                                "required": ["schema", "link"],
+                                "type": "object"
+                            },
                             "from": {"items": text, "minItems": 1, "type": "array", "uniqueItems": true},
                             "permission": text,
                             "pinOn": {"items": text, "maxItems": 16, "minItems": 1, "type": "array", "uniqueItems": true},
                             "pinned": {"type": "boolean"},
                             "proof": {"enum": ["none", "recent-sign-in", "user-verification"], "type": "string"},
                             "proofWithinMs": {"minimum": 1, "type": "integer"},
+                            "receipts": {
+                                "additionalProperties": false,
+                                "properties": {
+                                    "recordRefusals": {"type": "boolean"},
+                                    "signingKeyEnv": text,
+                                    "table": {"pattern": "^[A-Za-z][A-Za-z0-9_-]{0,127}$", "type": "string"}
+                                },
+                                "required": ["table"],
+                                "type": "object"
+                            },
                             "recheckPermission": {"type": "boolean"},
                             "agentRole": {"type": "boolean"},
                             "requirementsFrom": {

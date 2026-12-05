@@ -1030,3 +1030,236 @@ fn requirement_rows_are_validated_at_write_time() {
     changed(host.update(&admin, "q1", json!({"count": 2})));
     changed(host.update(&admin, "q1", json!({"archivedAt": START})));
 }
+
+/// Additive governance floor (`floorFrom`) and signed decision receipts (#925):
+/// lower-scope `requirementsFrom` rules can never weaken a higher-scope
+/// `floorFrom` rule, and both refused and accepted transitions produce
+/// canonical DecisionReceipt payloads that verify offline with Ed25519.
+#[test]
+fn floor_from_cannot_be_weakened_and_emits_offline_verifiable_receipts() {
+    let mut floor_spec = TypeSpec::new("OrgPolicy").with_field(FieldSpec::relation(
+        "orgId",
+        "Identity.UUID",
+        "org",
+        "Org",
+    ));
+    for name in [
+        "name",
+        "count",
+        "permission",
+        "callers",
+        "proof",
+        "proofWithinMs",
+        "excludeCreator",
+        "excludeCreatorPerson",
+        "excludeSubjectsIn",
+        "resetOn",
+        "recheckPermission",
+        "when",
+        "archivedAt",
+    ] {
+        floor_spec = floor_spec.with_field(FieldSpec::new(name, "string"));
+    }
+
+    let gate = json!({
+        "resetOn": [],
+        "pinOn": ["head"],
+        "floorFrom": {"schema": "OrgPolicy", "link": "org", "in": "orgs"},
+        "requirementsFrom": {"schema": "Requirement", "link": "rule", "in": "rules"},
+        "receipts": {
+            "table": "DecisionReceipt",
+            "recordRefusals": true,
+            "signingKeyEnv": "AUDIT_SIGNING_KEY"
+        }
+    });
+    let spec = change(gate).with_field(FieldSpec::new("orgs", "Identity.UUID"));
+    let mut host = Host::new(core(), spec);
+    host.memory
+        .specs
+        .insert("Requirement".to_owned(), requirement_type());
+    host.memory.specs.insert("OrgPolicy".to_owned(), floor_spec);
+
+    // Org floor requires 2 user-verified approvals.
+    let mut floor_own = Map::new();
+    floor_own.insert("orgId".into(), json!("org_1"));
+    floor_own.insert("name".into(), json!("org-two-person-uv"));
+    floor_own.insert("count".into(), json!(2));
+    floor_own.insert("permission".into(), json!("change.approve"));
+    floor_own.insert("proof".into(), json!("user-verification"));
+    host.memory.others.insert(
+        ("OrgPolicy".into(), "floor_1".into()),
+        Row {
+            version: 1,
+            own: floor_own,
+            owned: Default::default(),
+        },
+    );
+
+    // Lower-scope project rule attempts to require only 1 approval with no proof.
+    let mut proj_own = Map::new();
+    proj_own.insert("ruleId".into(), json!("rule_1"));
+    proj_own.insert("name".into(), json!("project-single-review"));
+    proj_own.insert("count".into(), json!(1));
+    proj_own.insert("permission".into(), json!("change.approve"));
+    host.memory.others.insert(
+        ("Requirement".into(), "req_1".into()),
+        Row {
+            version: 1,
+            own: proj_own,
+            owned: Default::default(),
+        },
+    );
+
+    changed(host.create(
+        &caller("dana", &[]),
+        "c1",
+        json!({
+            "title": "Critical migration",
+            "head": "sha_abc",
+            "patch": "p1",
+            "createdBy": "dana",
+            "orgs": ["org_1"],
+            "rules": ["rule_1"]
+        }),
+    ));
+
+    // Signer 1 signs with user verification -> satisfies project rule (1/1)
+    // but NOT the org floor rule (1/2).
+    let mut ann = caller("ann", &["change.approve"]);
+    ann.assurance = Some(Assurance {
+        signed_in_at: Some(START),
+        user_verified: true,
+    });
+    changed(host.invoke(
+        &ann,
+        "c1",
+        "Approvals",
+        "signOff",
+        json!({"state": "ready", "read": {"head": "sha_abc"}}),
+    ));
+
+    // Signer 2 signs WITHOUT user verification -> still does NOT satisfy floor!
+    let ben_no_uv = caller("ben", &["change.approve"]);
+    changed(host.invoke(
+        &ben_no_uv,
+        "c1",
+        "Approvals",
+        "signOff",
+        json!({"state": "ready", "read": {"head": "sha_abc"}}),
+    ));
+
+    // Transition MUST be refused because org floor cannot be weakened.
+    let (code, details) = veto_of(host.invoke(
+        &caller("dana", &[]),
+        "c1",
+        "status",
+        "transition",
+        json!({"to": "ready"}),
+    ));
+    assert_eq!(code, "approvals_missing");
+    let missing = details["missing"].as_array().expect("missing array");
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0]["name"], "org-two-person-uv");
+    assert_eq!(missing[0]["source"], "floor");
+
+    // Refusal must carry a complete DecisionReceipt payload ready for signing.
+    let refused_rec: superschematic_rules::DecisionReceiptRecord =
+        serde_json::from_value(details["decisionReceipt"].clone())
+            .expect("decisionReceipt deserializes");
+    assert_eq!(refused_rec.table, "DecisionReceipt");
+    assert_eq!(refused_rec.outcome, "refused");
+    assert_eq!(refused_rec.target_type, "Change");
+    assert_eq!(refused_rec.target_id, "c1");
+    assert_eq!(refused_rec.operation, "status.transition:ready");
+    assert_eq!(
+        refused_rec.signing_key_env.as_deref(),
+        Some("AUDIT_SIGNING_KEY")
+    );
+    assert_eq!(
+        refused_rec.rule_snapshot["rules"].as_array().unwrap().len(),
+        2
+    );
+
+    // Sign and verify the refused receipt offline using superschematic-audit.
+    let signer = superschematic_audit::AuditSigner::from_seed(&[0x42u8; 32]).unwrap();
+    let refused_receipt = signer
+        .sign_receipt(superschematic_audit::DecisionReceiptBody {
+            id: "rcpt_refused_1".into(),
+            scope_id: "global".into(),
+            target_type: refused_rec.target_type.clone(),
+            target_id: refused_rec.target_id.clone(),
+            operation: refused_rec.operation.clone(),
+            outcome: refused_rec.outcome.clone(),
+            rule_snapshot: refused_rec.rule_snapshot.clone(),
+            evidence_snapshot: refused_rec.evidence_snapshot.clone(),
+            actor_id: refused_rec.actor_id.clone(),
+            acting_for_id: refused_rec.acting_for_id.clone(),
+            created_at_micros: refused_rec.created_at_ms * 1000,
+        })
+        .unwrap();
+    superschematic_audit::verify_receipt(&refused_receipt, Some(&signer.public_key_bytes()))
+        .expect("refused receipt verifies offline");
+
+    // Now a third reviewer signs WITH user verification -> org floor (2/2) passes!
+    let mut cara = caller("cara", &["change.approve"]);
+    cara.assurance = Some(Assurance {
+        signed_in_at: Some(START),
+        user_verified: true,
+    });
+    changed(host.invoke(
+        &cara,
+        "c1",
+        "Approvals",
+        "signOff",
+        json!({"state": "ready", "read": {"head": "sha_abc"}}),
+    ));
+
+    let accepted_cs = changed(host.invoke(
+        &caller("dana", &[]),
+        "c1",
+        "status",
+        "transition",
+        json!({"to": "ready"}),
+    ));
+    assert_eq!(accepted_cs.receipts.len(), 1);
+    let accepted_rec = &accepted_cs.receipts[0];
+    assert_eq!(accepted_rec.outcome, "accepted");
+    assert_eq!(accepted_rec.table, "DecisionReceipt");
+    assert_eq!(
+        accepted_rec.rule_snapshot["pinnedValues"]["head"],
+        json!("sha_abc")
+    );
+    assert_eq!(
+        accepted_rec.evidence_snapshot["signOffs"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+
+    let mut accepted_receipt = signer
+        .sign_receipt(superschematic_audit::DecisionReceiptBody {
+            id: "rcpt_accepted_1".into(),
+            scope_id: "global".into(),
+            target_type: accepted_rec.target_type.clone(),
+            target_id: accepted_rec.target_id.clone(),
+            operation: accepted_rec.operation.clone(),
+            outcome: accepted_rec.outcome.clone(),
+            rule_snapshot: accepted_rec.rule_snapshot.clone(),
+            evidence_snapshot: accepted_rec.evidence_snapshot.clone(),
+            actor_id: accepted_rec.actor_id.clone(),
+            acting_for_id: accepted_rec.acting_for_id.clone(),
+            created_at_micros: accepted_rec.created_at_ms * 1000,
+        })
+        .unwrap();
+    superschematic_audit::verify_receipt(&accepted_receipt, Some(&signer.public_key_bytes()))
+        .expect("accepted receipt verifies offline");
+
+    // Mutating the receipt fails offline verification.
+    accepted_receipt.body.outcome = "refused".into();
+    assert!(superschematic_audit::verify_receipt(
+        &accepted_receipt,
+        Some(&signer.public_key_bytes())
+    )
+    .is_err());
+}

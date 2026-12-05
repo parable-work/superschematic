@@ -471,6 +471,7 @@ fn change_set() -> ChangeSet {
         events: vec![outbox_event()],
         deadlines: vec![deadline_changes().remove(0)],
         signals: vec![signal()],
+        receipts: Vec::new(),
         result: json!({"ok": true}),
     }
 }

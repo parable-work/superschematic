@@ -150,6 +150,7 @@ const changeSet = {
   events: [outboxEvent],
   deadlines: [deadlineChanges[0]],
   signals: [signal],
+  receipts: [],
   result: { ok: true },
 } as const satisfies Full<CoreChangeSet>;
 

@@ -164,6 +164,9 @@ fn check(schema: &Value, value: &Value, at: &str, words: Words, found: &mut Issu
             found.push(at, "oneOf", "must match exactly one schema in oneOf");
         }
     }
+    if let Some(Value::Array(branches)) = keywords.get("anyOf") {
+        check_any_of(branches, value, at, words, found);
+    }
     if let Some(condition) = keywords.get("if") {
         let (branch, name) = if valid(condition, value) {
             (keywords.get("then"), "then")
@@ -179,6 +182,22 @@ fn check(schema: &Value, value: &Value, at: &str, words: Words, found: &mut Issu
             }
         }
     }
+}
+
+fn check_any_of(branches: &[Value], value: &Value, at: &str, words: Words, found: &mut Issues) {
+    let mut failures = Vec::new();
+    for branch in branches {
+        let mut branch_found = Issues::default();
+        check(branch, value, at, words, &mut branch_found);
+        if branch_found.is_empty() {
+            return;
+        }
+        failures.push(branch_found);
+    }
+    for failed in failures {
+        found.extend(failed);
+    }
+    found.push(at, "anyOf", "must match a schema in anyOf");
 }
 
 // type_matches says whether a value is of a type a schema names: integer
