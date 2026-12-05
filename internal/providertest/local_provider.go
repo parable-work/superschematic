@@ -6,9 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
-	"sort"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -190,15 +191,13 @@ func (p *LocalProvider) startInto(inst *localInstance, command []string, env, se
 	configureProcessGroup(cmd)
 
 	cmdEnv := []string{"PATH=" + os.Getenv("PATH")}
-	for k, v := range env {
-		cmdEnv = append(cmdEnv, k+"="+v)
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		cmdEnv = append(cmdEnv, k+"="+env[k])
 	}
-	secretNames := make([]string, 0, len(secrets))
-	for k, v := range secrets {
-		cmdEnv = append(cmdEnv, k+"="+v)
-		secretNames = append(secretNames, k)
+	secretNames := slices.Sorted(maps.Keys(secrets))
+	for _, k := range secretNames {
+		cmdEnv = append(cmdEnv, k+"="+secrets[k])
 	}
-	sort.Strings(secretNames)
 	cmd.Env = cmdEnv
 
 	stdout, err := cmd.StdoutPipe()
@@ -391,8 +390,8 @@ func (p *LocalProvider) Cost(_ context.Context, id string) (CostResponse, error)
 func (p *LocalProvider) Close() error {
 	p.mu.Lock()
 	list := make([]*localInstance, 0, len(p.instances))
-	for _, inst := range p.instances {
-		list = append(list, inst)
+	for _, k := range slices.Sorted(maps.Keys(p.instances)) {
+		list = append(list, p.instances[k])
 	}
 	p.mu.Unlock()
 	for _, inst := range list {
