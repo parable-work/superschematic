@@ -180,6 +180,9 @@ func typeScriptQueries(schema *ir.Schema, opts Options, types map[string]*TypeIn
 				if t == "" {
 					return nil, fmt.Errorf("tsgen: query %s: page key %s has no TypeScript type", q.Name, k.Name)
 				}
+				if k.Nullable {
+					t += " | null"
+				}
 				page.Key = append(page.Key, ORMQueryKey{
 					Member:   k.Name,
 					Type:     t,
