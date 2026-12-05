@@ -688,6 +688,9 @@ func (r *LineListEntryRepository) FindPage(ctx context.Context, filter *LineList
 		comparison, direction = "<", "DESC"
 	}
 	var key any
+	useNullsUnion := false
+	afterPlaceholder := ""
+	afterKeyClause := ""
 	if opts.After != nil {
 		var err error
 		if key, err = opts.After.arg(); err != nil {
@@ -699,13 +702,15 @@ func (r *LineListEntryRepository) FindPage(ctx context.Context, filter *LineList
 		if firstIsKey {
 			conditions = append(conditions, afterKey)
 		} else if len(terms) == 1 {
-			after := fmt.Sprintf(`(%s, line_list.id) %s ((SELECT %s FROM line_list AS page_key WHERE page_key.id = %s), %s)`,
-				terms[0].sql, comparison, terms[0].key, placeholder, placeholder)
 			if terms[0].nulls {
-				after = fmt.Sprintf(`CASE (SELECT %s IS NULL FROM line_list AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END`,
-					terms[0].key, placeholder, terms[0].sql, afterKey, terms[0].sql, after)
+				useNullsUnion = true
+				afterPlaceholder = placeholder
+				afterKeyClause = afterKey
+			} else {
+				after := fmt.Sprintf(`(%s, line_list.id) %s ((SELECT %s FROM line_list AS page_key WHERE page_key.id = %s), %s)`,
+					terms[0].sql, comparison, terms[0].key, placeholder, placeholder)
+				conditions = append(conditions, after)
 			}
-			conditions = append(conditions, after)
 		} else {
 			conditions = append(conditions, pageMultiAfter(`line_list`, `page_key.id`, placeholder, keysetTerms))
 		}
@@ -722,7 +727,16 @@ func (r *LineListEntryRepository) FindPage(ctx context.Context, filter *LineList
 	} else {
 		orderByClause = pageMultiOrder(terms, hasKey, `line_list.id`)
 	}
-	query := fmt.Sprintf(`SELECT %s FROM line_list%s%s LIMIT %d`, `"line_list"."id", "line_list"."date", "line_list"."name", "line_list"."account_id", "line_list"."account_name", "line_list"."category_id", "line_list"."category_name"`, lineListEntryWhere(conditions), orderByClause, limit+1)
+	var query string
+	if useNullsUnion {
+		baseAnd := ""
+		if len(conditions) > 0 {
+			baseAnd = " AND " + strings.Join(conditions, " AND ")
+		}
+		query = fillPageAfterNulls(`WITH _pk AS (SELECT %s AS _v FROM line_list AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, line_list.id AS _page_key FROM line_list WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, line_list.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, line_list.id AS _page_key FROM line_list WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, line_list.id AS _page_key FROM line_list WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS line_list`, terms[0].key, afterPlaceholder, "", `"line_list"."id", "line_list"."date", "line_list"."name", "line_list"."account_id", "line_list"."account_name", "line_list"."category_id", "line_list"."category_name"`, terms[0].sql, comparison, afterKeyClause, baseAnd, orderByClause, direction, limit+1)
+	} else {
+		query = fmt.Sprintf(`SELECT %s FROM line_list%s%s LIMIT %d`, `"line_list"."id", "line_list"."date", "line_list"."name", "line_list"."account_id", "line_list"."account_name", "line_list"."category_id", "line_list"."category_name"`, lineListEntryWhere(conditions), orderByClause, limit+1)
+	}
 	rows, err := r.read(ctx, query, args)
 	if err != nil {
 		return nil, err

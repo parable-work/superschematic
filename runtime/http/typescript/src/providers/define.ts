@@ -7,7 +7,7 @@ import { CALLER_KEY, contractOf, extensionSubject, RUNTIME_CONTRACTS, type Runti
 import type { CredentialProvider } from './credentials.js';
 import type { FileProcessor } from './files.js';
 import type { ModelProvider } from './model.js';
-import type { SandboxProvider } from './sandbox.js';
+import type { RemoteAgentLauncher, SandboxProvider } from './sandbox.js';
 import type { SearchProvider } from './search.js';
 
 /*
@@ -27,6 +27,7 @@ export interface ProviderInterfaces {
   model: ModelProvider;
   files: FileProcessor;
   search: SearchProvider;
+  'remote-launcher': RemoteAgentLauncher;
 }
 
 /** One setting a provider reads, from the config field named after its slot and the key. */

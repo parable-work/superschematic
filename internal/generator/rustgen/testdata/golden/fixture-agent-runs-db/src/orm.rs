@@ -341,8 +341,16 @@ pub struct AgentRow {
     pub model: Option<String>,
     /// The provider slot of the model provider (D159); the dispatcher's default when null.
     pub model_slot: Option<String>,
-    /// The provider slot of the sandbox provider (D159); the dispatcher's default when null.
+    /// The provider slot of the sandbox provider or remote launcher (D159, #930); the dispatcher's default when null.
     pub sandbox_slot: Option<String>,
+    /// Execution mode: turn-loop (default), acp-session, or remote-body (#930).
+    pub execution_mode: Option<String>,
+    /// Inactivity timeout in seconds before a remote-body or ACP session self-reaps (#930).
+    pub idle_shutdown_seconds: Option<GenericInt64>,
+    /// Hard substrate-level TTL backstop in seconds; mandatory for remote-body mode (#930).
+    pub max_lifetime_seconds: Option<GenericInt64>,
+    /// When true, concurrent remote-body launches for the same agentId converge to one live body (#930).
+    pub single_instance: Option<bool>,
     /// What the sandbox runs: an image for a container platform.
     pub image: Option<String>,
     /// What the sandbox runs: a program and its arguments for a local process.
@@ -373,7 +381,7 @@ impl Serialize for AgentRow {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct as _;
-        let mut state = serializer.serialize_struct("AgentRow", 23)?;
+        let mut state = serializer.serialize_struct("AgentRow", 27)?;
         state.serialize_field("id", &self.id)?;
         state.serialize_field("name", &self.name)?;
         state.serialize_field("purpose", &self.purpose)?;
@@ -385,6 +393,10 @@ impl Serialize for AgentRow {
         state.serialize_field("model", &self.model)?;
         state.serialize_field("modelSlot", &self.model_slot)?;
         state.serialize_field("sandboxSlot", &self.sandbox_slot)?;
+        state.serialize_field("executionMode", &self.execution_mode)?;
+        state.serialize_field("idleShutdownSeconds", &self.idle_shutdown_seconds)?;
+        state.serialize_field("maxLifetimeSeconds", &self.max_lifetime_seconds)?;
+        state.serialize_field("singleInstance", &self.single_instance)?;
         state.serialize_field("image", &self.image)?;
         state.serialize_field("command", &self.command)?;
         state.serialize_field("limits", &self.limits)?;
@@ -406,7 +418,7 @@ impl<'de> Deserialize<'de> for AgentRow {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "image", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "ifcMode", "ifcMaxClearance", "allowUntrustedInternetWithConfidentialReads", "inbound", "createdAt", "_version"];
+        const FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "executionMode", "idleShutdownSeconds", "maxLifetimeSeconds", "singleInstance", "image", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "ifcMode", "ifcMaxClearance", "allowUntrustedInternetWithConfidentialReads", "inbound", "createdAt", "_version"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -433,6 +445,10 @@ impl<'de> Deserialize<'de> for AgentRow {
             F20,
             F21,
             F22,
+            F23,
+            F24,
+            F25,
+            F26,
             Ignore,
         }
 
@@ -460,18 +476,22 @@ impl<'de> Deserialize<'de> for AgentRow {
                     "model" => Ok(Field::F8),
                     "modelSlot" => Ok(Field::F9),
                     "sandboxSlot" => Ok(Field::F10),
-                    "image" => Ok(Field::F11),
-                    "command" => Ok(Field::F12),
-                    "limits" => Ok(Field::F13),
-                    "canDelegateTo" => Ok(Field::F14),
-                    "maxSubagentDepth" => Ok(Field::F15),
-                    "maxSubagentsPerRun" => Ok(Field::F16),
-                    "ifcMode" => Ok(Field::F17),
-                    "ifcMaxClearance" => Ok(Field::F18),
-                    "allowUntrustedInternetWithConfidentialReads" => Ok(Field::F19),
-                    "inbound" => Ok(Field::F20),
-                    "createdAt" => Ok(Field::F21),
-                    "_version" => Ok(Field::F22),
+                    "executionMode" => Ok(Field::F11),
+                    "idleShutdownSeconds" => Ok(Field::F12),
+                    "maxLifetimeSeconds" => Ok(Field::F13),
+                    "singleInstance" => Ok(Field::F14),
+                    "image" => Ok(Field::F15),
+                    "command" => Ok(Field::F16),
+                    "limits" => Ok(Field::F17),
+                    "canDelegateTo" => Ok(Field::F18),
+                    "maxSubagentDepth" => Ok(Field::F19),
+                    "maxSubagentsPerRun" => Ok(Field::F20),
+                    "ifcMode" => Ok(Field::F21),
+                    "ifcMaxClearance" => Ok(Field::F22),
+                    "allowUntrustedInternetWithConfidentialReads" => Ok(Field::F23),
+                    "inbound" => Ok(Field::F24),
+                    "createdAt" => Ok(Field::F25),
+                    "_version" => Ok(Field::F26),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -511,17 +531,21 @@ impl<'de> Deserialize<'de> for AgentRow {
                 let mut f_9: Option<Option<String>> = None;
                 let mut f_10: Option<Option<String>> = None;
                 let mut f_11: Option<Option<String>> = None;
-                let mut f_12: Option<Option<GenericJSON>> = None;
-                let mut f_13: Option<Option<GenericJSON>> = None;
-                let mut f_14: Option<Option<GenericJSON>> = None;
-                let mut f_15: Option<GenericInt64> = None;
-                let mut f_16: Option<GenericInt64> = None;
-                let mut f_17: Option<Option<String>> = None;
+                let mut f_12: Option<Option<GenericInt64>> = None;
+                let mut f_13: Option<Option<GenericInt64>> = None;
+                let mut f_14: Option<Option<bool>> = None;
+                let mut f_15: Option<Option<String>> = None;
+                let mut f_16: Option<Option<GenericJSON>> = None;
+                let mut f_17: Option<Option<GenericJSON>> = None;
                 let mut f_18: Option<Option<GenericJSON>> = None;
-                let mut f_19: Option<bool> = None;
-                let mut f_20: Option<bool> = None;
-                let mut f_21: Option<TemporalDateTime> = None;
-                let mut f_22: Option<i64> = None;
+                let mut f_19: Option<GenericInt64> = None;
+                let mut f_20: Option<GenericInt64> = None;
+                let mut f_21: Option<Option<String>> = None;
+                let mut f_22: Option<Option<GenericJSON>> = None;
+                let mut f_23: Option<bool> = None;
+                let mut f_24: Option<bool> = None;
+                let mut f_25: Option<TemporalDateTime> = None;
+                let mut f_26: Option<i64> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -592,75 +616,99 @@ impl<'de> Deserialize<'de> for AgentRow {
                         }
                         Field::F11 => {
                             if f_11.is_some() {
-                                return Err(serde::de::Error::duplicate_field("image"));
+                                return Err(serde::de::Error::duplicate_field("executionMode"));
                             }
                             f_11 = Some(map.next_value()?);
                         }
                         Field::F12 => {
                             if f_12.is_some() {
-                                return Err(serde::de::Error::duplicate_field("command"));
+                                return Err(serde::de::Error::duplicate_field("idleShutdownSeconds"));
                             }
                             f_12 = Some(map.next_value()?);
                         }
                         Field::F13 => {
                             if f_13.is_some() {
-                                return Err(serde::de::Error::duplicate_field("limits"));
+                                return Err(serde::de::Error::duplicate_field("maxLifetimeSeconds"));
                             }
                             f_13 = Some(map.next_value()?);
                         }
                         Field::F14 => {
                             if f_14.is_some() {
-                                return Err(serde::de::Error::duplicate_field("canDelegateTo"));
+                                return Err(serde::de::Error::duplicate_field("singleInstance"));
                             }
                             f_14 = Some(map.next_value()?);
                         }
                         Field::F15 => {
                             if f_15.is_some() {
-                                return Err(serde::de::Error::duplicate_field("maxSubagentDepth"));
+                                return Err(serde::de::Error::duplicate_field("image"));
                             }
                             f_15 = Some(map.next_value()?);
                         }
                         Field::F16 => {
                             if f_16.is_some() {
-                                return Err(serde::de::Error::duplicate_field("maxSubagentsPerRun"));
+                                return Err(serde::de::Error::duplicate_field("command"));
                             }
                             f_16 = Some(map.next_value()?);
                         }
                         Field::F17 => {
                             if f_17.is_some() {
-                                return Err(serde::de::Error::duplicate_field("ifcMode"));
+                                return Err(serde::de::Error::duplicate_field("limits"));
                             }
                             f_17 = Some(map.next_value()?);
                         }
                         Field::F18 => {
                             if f_18.is_some() {
-                                return Err(serde::de::Error::duplicate_field("ifcMaxClearance"));
+                                return Err(serde::de::Error::duplicate_field("canDelegateTo"));
                             }
                             f_18 = Some(map.next_value()?);
                         }
                         Field::F19 => {
                             if f_19.is_some() {
-                                return Err(serde::de::Error::duplicate_field("allowUntrustedInternetWithConfidentialReads"));
+                                return Err(serde::de::Error::duplicate_field("maxSubagentDepth"));
                             }
                             f_19 = Some(map.next_value()?);
                         }
                         Field::F20 => {
                             if f_20.is_some() {
-                                return Err(serde::de::Error::duplicate_field("inbound"));
+                                return Err(serde::de::Error::duplicate_field("maxSubagentsPerRun"));
                             }
                             f_20 = Some(map.next_value()?);
                         }
                         Field::F21 => {
                             if f_21.is_some() {
-                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                                return Err(serde::de::Error::duplicate_field("ifcMode"));
                             }
                             f_21 = Some(map.next_value()?);
                         }
                         Field::F22 => {
                             if f_22.is_some() {
-                                return Err(serde::de::Error::duplicate_field("_version"));
+                                return Err(serde::de::Error::duplicate_field("ifcMaxClearance"));
                             }
                             f_22 = Some(map.next_value()?);
+                        }
+                        Field::F23 => {
+                            if f_23.is_some() {
+                                return Err(serde::de::Error::duplicate_field("allowUntrustedInternetWithConfidentialReads"));
+                            }
+                            f_23 = Some(map.next_value()?);
+                        }
+                        Field::F24 => {
+                            if f_24.is_some() {
+                                return Err(serde::de::Error::duplicate_field("inbound"));
+                            }
+                            f_24 = Some(map.next_value()?);
+                        }
+                        Field::F25 => {
+                            if f_25.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_25 = Some(map.next_value()?);
+                        }
+                        Field::F26 => {
+                            if f_26.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_26 = Some(map.next_value()?);
                         }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
@@ -682,14 +730,18 @@ impl<'de> Deserialize<'de> for AgentRow {
                 let f_12 = f_12.unwrap_or_default();
                 let f_13 = f_13.unwrap_or_default();
                 let f_14 = f_14.unwrap_or_default();
-                let f_15 = f_15.ok_or_else(|| serde::de::Error::missing_field("maxSubagentDepth"))?;
-                let f_16 = f_16.ok_or_else(|| serde::de::Error::missing_field("maxSubagentsPerRun"))?;
+                let f_15 = f_15.unwrap_or_default();
+                let f_16 = f_16.unwrap_or_default();
                 let f_17 = f_17.unwrap_or_default();
                 let f_18 = f_18.unwrap_or_default();
-                let f_19 = f_19.ok_or_else(|| serde::de::Error::missing_field("allowUntrustedInternetWithConfidentialReads"))?;
-                let f_20 = f_20.ok_or_else(|| serde::de::Error::missing_field("inbound"))?;
-                let f_21 = f_21.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_19 = f_19.ok_or_else(|| serde::de::Error::missing_field("maxSubagentDepth"))?;
+                let f_20 = f_20.ok_or_else(|| serde::de::Error::missing_field("maxSubagentsPerRun"))?;
+                let f_21 = f_21.unwrap_or_default();
                 let f_22 = f_22.unwrap_or_default();
+                let f_23 = f_23.ok_or_else(|| serde::de::Error::missing_field("allowUntrustedInternetWithConfidentialReads"))?;
+                let f_24 = f_24.ok_or_else(|| serde::de::Error::missing_field("inbound"))?;
+                let f_25 = f_25.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_26 = f_26.unwrap_or_default();
                 Ok(AgentRow {
                     id: f_0,
                     name: f_1,
@@ -702,18 +754,22 @@ impl<'de> Deserialize<'de> for AgentRow {
                     model: f_8,
                     model_slot: f_9,
                     sandbox_slot: f_10,
-                    image: f_11,
-                    command: f_12,
-                    limits: f_13,
-                    can_delegate_to: f_14,
-                    max_subagent_depth: f_15,
-                    max_subagents_per_run: f_16,
-                    ifc_mode: f_17,
-                    ifc_max_clearance: f_18,
-                    allow_untrusted_internet_with_confidential_reads: f_19,
-                    inbound: f_20,
-                    created_at: f_21,
-                    version: f_22,
+                    execution_mode: f_11,
+                    idle_shutdown_seconds: f_12,
+                    max_lifetime_seconds: f_13,
+                    single_instance: f_14,
+                    image: f_15,
+                    command: f_16,
+                    limits: f_17,
+                    can_delegate_to: f_18,
+                    max_subagent_depth: f_19,
+                    max_subagents_per_run: f_20,
+                    ifc_mode: f_21,
+                    ifc_max_clearance: f_22,
+                    allow_untrusted_internet_with_confidential_reads: f_23,
+                    inbound: f_24,
+                    created_at: f_25,
+                    version: f_26,
                 })
             }
         }
@@ -745,8 +801,16 @@ pub struct AgentCreate {
     pub model: Option<String>,
     /// The provider slot of the model provider (D159); the dispatcher's default when null.
     pub model_slot: Option<String>,
-    /// The provider slot of the sandbox provider (D159); the dispatcher's default when null.
+    /// The provider slot of the sandbox provider or remote launcher (D159, #930); the dispatcher's default when null.
     pub sandbox_slot: Option<String>,
+    /// Execution mode: turn-loop (default), acp-session, or remote-body (#930).
+    pub execution_mode: Option<String>,
+    /// Inactivity timeout in seconds before a remote-body or ACP session self-reaps (#930).
+    pub idle_shutdown_seconds: Option<GenericInt64>,
+    /// Hard substrate-level TTL backstop in seconds; mandatory for remote-body mode (#930).
+    pub max_lifetime_seconds: Option<GenericInt64>,
+    /// When true, concurrent remote-body launches for the same agentId converge to one live body (#930).
+    pub single_instance: Option<bool>,
     /// What the sandbox runs: an image for a container platform.
     pub image: Option<String>,
     /// What the sandbox runs: a program and its arguments for a local process.
@@ -801,6 +865,18 @@ impl Serialize for AgentCreate {
             len += 1;
         }
         if self.sandbox_slot.is_some() {
+            len += 1;
+        }
+        if self.execution_mode.is_some() {
+            len += 1;
+        }
+        if self.idle_shutdown_seconds.is_some() {
+            len += 1;
+        }
+        if self.max_lifetime_seconds.is_some() {
+            len += 1;
+        }
+        if self.single_instance.is_some() {
             len += 1;
         }
         if self.image.is_some() {
@@ -863,6 +939,18 @@ impl Serialize for AgentCreate {
         if let Some(ref value) = self.sandbox_slot {
             state.serialize_field("sandboxSlot", value)?;
         }
+        if let Some(ref value) = self.execution_mode {
+            state.serialize_field("executionMode", value)?;
+        }
+        if let Some(ref value) = self.idle_shutdown_seconds {
+            state.serialize_field("idleShutdownSeconds", value)?;
+        }
+        if let Some(ref value) = self.max_lifetime_seconds {
+            state.serialize_field("maxLifetimeSeconds", value)?;
+        }
+        if let Some(ref value) = self.single_instance {
+            state.serialize_field("singleInstance", value)?;
+        }
         if let Some(ref value) = self.image {
             state.serialize_field("image", value)?;
         }
@@ -918,8 +1006,16 @@ pub struct AgentUpdate {
     pub model: Option<Option<String>>,
     /// The provider slot of the model provider (D159); the dispatcher's default when null. `Some(None)` sets the column NULL.
     pub model_slot: Option<Option<String>>,
-    /// The provider slot of the sandbox provider (D159); the dispatcher's default when null. `Some(None)` sets the column NULL.
+    /// The provider slot of the sandbox provider or remote launcher (D159, #930); the dispatcher's default when null. `Some(None)` sets the column NULL.
     pub sandbox_slot: Option<Option<String>>,
+    /// Execution mode: turn-loop (default), acp-session, or remote-body (#930). `Some(None)` sets the column NULL.
+    pub execution_mode: Option<Option<String>>,
+    /// Inactivity timeout in seconds before a remote-body or ACP session self-reaps (#930). `Some(None)` sets the column NULL.
+    pub idle_shutdown_seconds: Option<Option<GenericInt64>>,
+    /// Hard substrate-level TTL backstop in seconds; mandatory for remote-body mode (#930). `Some(None)` sets the column NULL.
+    pub max_lifetime_seconds: Option<Option<GenericInt64>>,
+    /// When true, concurrent remote-body launches for the same agentId converge to one live body (#930). `Some(None)` sets the column NULL.
+    pub single_instance: Option<Option<bool>>,
     /// What the sandbox runs: an image for a container platform. `Some(None)` sets the column NULL.
     pub image: Option<Option<String>>,
     /// What the sandbox runs: a program and its arguments for a local process. `Some(None)` sets the column NULL.
@@ -977,6 +1073,18 @@ impl Serialize for AgentUpdate {
             len += 1;
         }
         if self.sandbox_slot.is_some() {
+            len += 1;
+        }
+        if self.execution_mode.is_some() {
+            len += 1;
+        }
+        if self.idle_shutdown_seconds.is_some() {
+            len += 1;
+        }
+        if self.max_lifetime_seconds.is_some() {
+            len += 1;
+        }
+        if self.single_instance.is_some() {
             len += 1;
         }
         if self.image.is_some() {
@@ -1040,6 +1148,18 @@ impl Serialize for AgentUpdate {
         if let Some(ref value) = self.sandbox_slot {
             state.serialize_field("sandboxSlot", value)?;
         }
+        if let Some(ref value) = self.execution_mode {
+            state.serialize_field("executionMode", value)?;
+        }
+        if let Some(ref value) = self.idle_shutdown_seconds {
+            state.serialize_field("idleShutdownSeconds", value)?;
+        }
+        if let Some(ref value) = self.max_lifetime_seconds {
+            state.serialize_field("maxLifetimeSeconds", value)?;
+        }
+        if let Some(ref value) = self.single_instance {
+            state.serialize_field("singleInstance", value)?;
+        }
         if let Some(ref value) = self.image {
             state.serialize_field("image", value)?;
         }
@@ -1089,6 +1209,10 @@ pub struct AgentFilter {
     pub model: Option<orm::Text<String>>,
     pub model_slot: Option<orm::Text<String>>,
     pub sandbox_slot: Option<orm::Text<String>>,
+    pub execution_mode: Option<orm::Text<String>>,
+    pub idle_shutdown_seconds: Option<orm::Ordered<GenericInt64>>,
+    pub max_lifetime_seconds: Option<orm::Ordered<GenericInt64>>,
+    pub single_instance: Option<orm::Equals<bool>>,
     pub image: Option<orm::Text<String>>,
     pub command: Option<orm::Equals<GenericJSON>>,
     pub limits: Option<orm::Equals<GenericJSON>>,
@@ -1147,6 +1271,18 @@ impl Serialize for AgentFilter {
             len += 1;
         }
         if self.sandbox_slot.is_some() {
+            len += 1;
+        }
+        if self.execution_mode.is_some() {
+            len += 1;
+        }
+        if self.idle_shutdown_seconds.is_some() {
+            len += 1;
+        }
+        if self.max_lifetime_seconds.is_some() {
+            len += 1;
+        }
+        if self.single_instance.is_some() {
             len += 1;
         }
         if self.image.is_some() {
@@ -1227,6 +1363,18 @@ impl Serialize for AgentFilter {
         }
         if let Some(ref value) = self.sandbox_slot {
             state.serialize_field("sandboxSlot", value)?;
+        }
+        if let Some(ref value) = self.execution_mode {
+            state.serialize_field("executionMode", value)?;
+        }
+        if let Some(ref value) = self.idle_shutdown_seconds {
+            state.serialize_field("idleShutdownSeconds", value)?;
+        }
+        if let Some(ref value) = self.max_lifetime_seconds {
+            state.serialize_field("maxLifetimeSeconds", value)?;
+        }
+        if let Some(ref value) = self.single_instance {
+            state.serialize_field("singleInstance", value)?;
         }
         if let Some(ref value) = self.image {
             state.serialize_field("image", value)?;
@@ -2929,12 +3077,20 @@ pub struct AgentRunRow {
     pub targets: GenericJSON,
     /// The grants the run's token is, by id (D156); revoked when the run ends.
     pub grants: Option<GenericJSON>,
-    /// The sandbox instance the run runs in.
+    /// The sandbox instance or remote attempt id the run runs in.
     pub instance: Option<String>,
-    /// The sandbox provider's slot.
+    /// The sandbox provider or remote launcher slot.
     pub sandbox_slot: Option<String>,
     /// The model provider's slot.
     pub model_slot: Option<String>,
+    /// Execution mode snapshot for this run: turn-loop, acp-session, or remote-body (#930).
+    pub execution_mode: Option<String>,
+    /// Inactivity timeout snapshot in seconds for remote-body or ACP session runs (#930).
+    pub idle_shutdown_seconds: Option<GenericInt64>,
+    /// Hard substrate-level TTL backstop snapshot in seconds; mandatory for remote-body runs (#930).
+    pub max_lifetime_seconds: Option<GenericInt64>,
+    /// Whether concurrent launches for the same agentId converged to a single live body (#930).
+    pub single_instance: Option<bool>,
     /// How it ended: done, failed, cancelled, paused, budget or refused.
     pub outcome: Option<String>,
     /// Why, for an outcome that is not done.
@@ -3003,7 +3159,7 @@ impl Serialize for AgentRunRow {
         S: serde::Serializer,
     {
         use serde::ser::SerializeStruct as _;
-        let mut state = serializer.serialize_struct("AgentRunRow", 69)?;
+        let mut state = serializer.serialize_struct("AgentRunRow", 73)?;
         state.serialize_field("id", &self.id)?;
         state.serialize_field("leaseHolder", &self.lease_holder)?;
         state.serialize_field("leaseToken", &self.lease_token)?;
@@ -3042,6 +3198,10 @@ impl Serialize for AgentRunRow {
         state.serialize_field("instance", &self.instance)?;
         state.serialize_field("sandboxSlot", &self.sandbox_slot)?;
         state.serialize_field("modelSlot", &self.model_slot)?;
+        state.serialize_field("executionMode", &self.execution_mode)?;
+        state.serialize_field("idleShutdownSeconds", &self.idle_shutdown_seconds)?;
+        state.serialize_field("maxLifetimeSeconds", &self.max_lifetime_seconds)?;
+        state.serialize_field("singleInstance", &self.single_instance)?;
         state.serialize_field("outcome", &self.outcome)?;
         state.serialize_field("detail", &self.detail)?;
         state.serialize_field("attempts", &self.attempts)?;
@@ -3082,7 +3242,7 @@ impl<'de> Deserialize<'de> for AgentRunRow {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "ifcFlowState", "ifcEgressBlocks", "ifcDeclassifications", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "usageIntegrity", "pricingIdentity", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "parentRunId", "rootRunId", "depth", "createdAt", "startedAt", "endedAt", "_version"];
+        const FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "executionMode", "idleShutdownSeconds", "maxLifetimeSeconds", "singleInstance", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "ifcFlowState", "ifcEgressBlocks", "ifcDeclassifications", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "usageIntegrity", "pricingIdentity", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "parentRunId", "rootRunId", "depth", "createdAt", "startedAt", "endedAt", "_version"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -3155,6 +3315,10 @@ impl<'de> Deserialize<'de> for AgentRunRow {
             F66,
             F67,
             F68,
+            F69,
+            F70,
+            F71,
+            F72,
             Ignore,
         }
 
@@ -3209,37 +3373,41 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                     "instance" => Ok(Field::F35),
                     "sandboxSlot" => Ok(Field::F36),
                     "modelSlot" => Ok(Field::F37),
-                    "outcome" => Ok(Field::F38),
-                    "detail" => Ok(Field::F39),
-                    "attempts" => Ok(Field::F40),
-                    "turns" => Ok(Field::F41),
-                    "reads" => Ok(Field::F42),
-                    "writes" => Ok(Field::F43),
-                    "messagesSent" => Ok(Field::F44),
-                    "approvals" => Ok(Field::F45),
-                    "untrusted" => Ok(Field::F46),
-                    "ifcFlowState" => Ok(Field::F47),
-                    "ifcEgressBlocks" => Ok(Field::F48),
-                    "ifcDeclassifications" => Ok(Field::F49),
-                    "inputTokens" => Ok(Field::F50),
-                    "outputTokens" => Ok(Field::F51),
-                    "cacheReadTokens" => Ok(Field::F52),
-                    "cacheWriteTokens" => Ok(Field::F53),
-                    "usageIntegrity" => Ok(Field::F54),
-                    "pricingIdentity" => Ok(Field::F55),
-                    "cost" => Ok(Field::F56),
-                    "credentialUses" => Ok(Field::F57),
-                    "untrustedCalls" => Ok(Field::F58),
-                    "transcript" => Ok(Field::F59),
-                    "transcriptObject" => Ok(Field::F60),
-                    "transcriptPrunedAt" => Ok(Field::F61),
-                    "parentRunId" => Ok(Field::F62),
-                    "rootRunId" => Ok(Field::F63),
-                    "depth" => Ok(Field::F64),
-                    "createdAt" => Ok(Field::F65),
-                    "startedAt" => Ok(Field::F66),
-                    "endedAt" => Ok(Field::F67),
-                    "_version" => Ok(Field::F68),
+                    "executionMode" => Ok(Field::F38),
+                    "idleShutdownSeconds" => Ok(Field::F39),
+                    "maxLifetimeSeconds" => Ok(Field::F40),
+                    "singleInstance" => Ok(Field::F41),
+                    "outcome" => Ok(Field::F42),
+                    "detail" => Ok(Field::F43),
+                    "attempts" => Ok(Field::F44),
+                    "turns" => Ok(Field::F45),
+                    "reads" => Ok(Field::F46),
+                    "writes" => Ok(Field::F47),
+                    "messagesSent" => Ok(Field::F48),
+                    "approvals" => Ok(Field::F49),
+                    "untrusted" => Ok(Field::F50),
+                    "ifcFlowState" => Ok(Field::F51),
+                    "ifcEgressBlocks" => Ok(Field::F52),
+                    "ifcDeclassifications" => Ok(Field::F53),
+                    "inputTokens" => Ok(Field::F54),
+                    "outputTokens" => Ok(Field::F55),
+                    "cacheReadTokens" => Ok(Field::F56),
+                    "cacheWriteTokens" => Ok(Field::F57),
+                    "usageIntegrity" => Ok(Field::F58),
+                    "pricingIdentity" => Ok(Field::F59),
+                    "cost" => Ok(Field::F60),
+                    "credentialUses" => Ok(Field::F61),
+                    "untrustedCalls" => Ok(Field::F62),
+                    "transcript" => Ok(Field::F63),
+                    "transcriptObject" => Ok(Field::F64),
+                    "transcriptPrunedAt" => Ok(Field::F65),
+                    "parentRunId" => Ok(Field::F66),
+                    "rootRunId" => Ok(Field::F67),
+                    "depth" => Ok(Field::F68),
+                    "createdAt" => Ok(Field::F69),
+                    "startedAt" => Ok(Field::F70),
+                    "endedAt" => Ok(Field::F71),
+                    "_version" => Ok(Field::F72),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -3306,36 +3474,40 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                 let mut f_36: Option<Option<String>> = None;
                 let mut f_37: Option<Option<String>> = None;
                 let mut f_38: Option<Option<String>> = None;
-                let mut f_39: Option<Option<String>> = None;
-                let mut f_40: Option<GenericInt64> = None;
-                let mut f_41: Option<GenericInt64> = None;
-                let mut f_42: Option<GenericInt64> = None;
-                let mut f_43: Option<GenericInt64> = None;
+                let mut f_39: Option<Option<GenericInt64>> = None;
+                let mut f_40: Option<Option<GenericInt64>> = None;
+                let mut f_41: Option<Option<bool>> = None;
+                let mut f_42: Option<Option<String>> = None;
+                let mut f_43: Option<Option<String>> = None;
                 let mut f_44: Option<GenericInt64> = None;
                 let mut f_45: Option<GenericInt64> = None;
                 let mut f_46: Option<GenericInt64> = None;
-                let mut f_47: Option<Option<GenericJSON>> = None;
+                let mut f_47: Option<GenericInt64> = None;
                 let mut f_48: Option<GenericInt64> = None;
                 let mut f_49: Option<GenericInt64> = None;
                 let mut f_50: Option<GenericInt64> = None;
-                let mut f_51: Option<GenericInt64> = None;
-                let mut f_52: Option<Option<GenericInt64>> = None;
-                let mut f_53: Option<Option<GenericInt64>> = None;
-                let mut f_54: Option<Option<String>> = None;
-                let mut f_55: Option<Option<GenericJSON>> = None;
-                let mut f_56: Option<GenericInt64> = None;
-                let mut f_57: Option<Option<GenericJSON>> = None;
-                let mut f_58: Option<Option<GenericJSON>> = None;
+                let mut f_51: Option<Option<GenericJSON>> = None;
+                let mut f_52: Option<GenericInt64> = None;
+                let mut f_53: Option<GenericInt64> = None;
+                let mut f_54: Option<GenericInt64> = None;
+                let mut f_55: Option<GenericInt64> = None;
+                let mut f_56: Option<Option<GenericInt64>> = None;
+                let mut f_57: Option<Option<GenericInt64>> = None;
+                let mut f_58: Option<Option<String>> = None;
                 let mut f_59: Option<Option<GenericJSON>> = None;
-                let mut f_60: Option<Option<String>> = None;
-                let mut f_61: Option<Option<TemporalDateTime>> = None;
-                let mut f_62: Option<Option<IdentityUUID>> = None;
-                let mut f_63: Option<Option<IdentityUUID>> = None;
-                let mut f_64: Option<GenericInt64> = None;
-                let mut f_65: Option<TemporalDateTime> = None;
-                let mut f_66: Option<Option<TemporalDateTime>> = None;
-                let mut f_67: Option<Option<TemporalDateTime>> = None;
-                let mut f_68: Option<i64> = None;
+                let mut f_60: Option<GenericInt64> = None;
+                let mut f_61: Option<Option<GenericJSON>> = None;
+                let mut f_62: Option<Option<GenericJSON>> = None;
+                let mut f_63: Option<Option<GenericJSON>> = None;
+                let mut f_64: Option<Option<String>> = None;
+                let mut f_65: Option<Option<TemporalDateTime>> = None;
+                let mut f_66: Option<Option<IdentityUUID>> = None;
+                let mut f_67: Option<Option<IdentityUUID>> = None;
+                let mut f_68: Option<GenericInt64> = None;
+                let mut f_69: Option<TemporalDateTime> = None;
+                let mut f_70: Option<Option<TemporalDateTime>> = None;
+                let mut f_71: Option<Option<TemporalDateTime>> = None;
+                let mut f_72: Option<i64> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -3568,189 +3740,213 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                         }
                         Field::F38 => {
                             if f_38.is_some() {
-                                return Err(serde::de::Error::duplicate_field("outcome"));
+                                return Err(serde::de::Error::duplicate_field("executionMode"));
                             }
                             f_38 = Some(map.next_value()?);
                         }
                         Field::F39 => {
                             if f_39.is_some() {
-                                return Err(serde::de::Error::duplicate_field("detail"));
+                                return Err(serde::de::Error::duplicate_field("idleShutdownSeconds"));
                             }
                             f_39 = Some(map.next_value()?);
                         }
                         Field::F40 => {
                             if f_40.is_some() {
-                                return Err(serde::de::Error::duplicate_field("attempts"));
+                                return Err(serde::de::Error::duplicate_field("maxLifetimeSeconds"));
                             }
                             f_40 = Some(map.next_value()?);
                         }
                         Field::F41 => {
                             if f_41.is_some() {
-                                return Err(serde::de::Error::duplicate_field("turns"));
+                                return Err(serde::de::Error::duplicate_field("singleInstance"));
                             }
                             f_41 = Some(map.next_value()?);
                         }
                         Field::F42 => {
                             if f_42.is_some() {
-                                return Err(serde::de::Error::duplicate_field("reads"));
+                                return Err(serde::de::Error::duplicate_field("outcome"));
                             }
                             f_42 = Some(map.next_value()?);
                         }
                         Field::F43 => {
                             if f_43.is_some() {
-                                return Err(serde::de::Error::duplicate_field("writes"));
+                                return Err(serde::de::Error::duplicate_field("detail"));
                             }
                             f_43 = Some(map.next_value()?);
                         }
                         Field::F44 => {
                             if f_44.is_some() {
-                                return Err(serde::de::Error::duplicate_field("messagesSent"));
+                                return Err(serde::de::Error::duplicate_field("attempts"));
                             }
                             f_44 = Some(map.next_value()?);
                         }
                         Field::F45 => {
                             if f_45.is_some() {
-                                return Err(serde::de::Error::duplicate_field("approvals"));
+                                return Err(serde::de::Error::duplicate_field("turns"));
                             }
                             f_45 = Some(map.next_value()?);
                         }
                         Field::F46 => {
                             if f_46.is_some() {
-                                return Err(serde::de::Error::duplicate_field("untrusted"));
+                                return Err(serde::de::Error::duplicate_field("reads"));
                             }
                             f_46 = Some(map.next_value()?);
                         }
                         Field::F47 => {
                             if f_47.is_some() {
-                                return Err(serde::de::Error::duplicate_field("ifcFlowState"));
+                                return Err(serde::de::Error::duplicate_field("writes"));
                             }
                             f_47 = Some(map.next_value()?);
                         }
                         Field::F48 => {
                             if f_48.is_some() {
-                                return Err(serde::de::Error::duplicate_field("ifcEgressBlocks"));
+                                return Err(serde::de::Error::duplicate_field("messagesSent"));
                             }
                             f_48 = Some(map.next_value()?);
                         }
                         Field::F49 => {
                             if f_49.is_some() {
-                                return Err(serde::de::Error::duplicate_field("ifcDeclassifications"));
+                                return Err(serde::de::Error::duplicate_field("approvals"));
                             }
                             f_49 = Some(map.next_value()?);
                         }
                         Field::F50 => {
                             if f_50.is_some() {
-                                return Err(serde::de::Error::duplicate_field("inputTokens"));
+                                return Err(serde::de::Error::duplicate_field("untrusted"));
                             }
                             f_50 = Some(map.next_value()?);
                         }
                         Field::F51 => {
                             if f_51.is_some() {
-                                return Err(serde::de::Error::duplicate_field("outputTokens"));
+                                return Err(serde::de::Error::duplicate_field("ifcFlowState"));
                             }
                             f_51 = Some(map.next_value()?);
                         }
                         Field::F52 => {
                             if f_52.is_some() {
-                                return Err(serde::de::Error::duplicate_field("cacheReadTokens"));
+                                return Err(serde::de::Error::duplicate_field("ifcEgressBlocks"));
                             }
                             f_52 = Some(map.next_value()?);
                         }
                         Field::F53 => {
                             if f_53.is_some() {
-                                return Err(serde::de::Error::duplicate_field("cacheWriteTokens"));
+                                return Err(serde::de::Error::duplicate_field("ifcDeclassifications"));
                             }
                             f_53 = Some(map.next_value()?);
                         }
                         Field::F54 => {
                             if f_54.is_some() {
-                                return Err(serde::de::Error::duplicate_field("usageIntegrity"));
+                                return Err(serde::de::Error::duplicate_field("inputTokens"));
                             }
                             f_54 = Some(map.next_value()?);
                         }
                         Field::F55 => {
                             if f_55.is_some() {
-                                return Err(serde::de::Error::duplicate_field("pricingIdentity"));
+                                return Err(serde::de::Error::duplicate_field("outputTokens"));
                             }
                             f_55 = Some(map.next_value()?);
                         }
                         Field::F56 => {
                             if f_56.is_some() {
-                                return Err(serde::de::Error::duplicate_field("cost"));
+                                return Err(serde::de::Error::duplicate_field("cacheReadTokens"));
                             }
                             f_56 = Some(map.next_value()?);
                         }
                         Field::F57 => {
                             if f_57.is_some() {
-                                return Err(serde::de::Error::duplicate_field("credentialUses"));
+                                return Err(serde::de::Error::duplicate_field("cacheWriteTokens"));
                             }
                             f_57 = Some(map.next_value()?);
                         }
                         Field::F58 => {
                             if f_58.is_some() {
-                                return Err(serde::de::Error::duplicate_field("untrustedCalls"));
+                                return Err(serde::de::Error::duplicate_field("usageIntegrity"));
                             }
                             f_58 = Some(map.next_value()?);
                         }
                         Field::F59 => {
                             if f_59.is_some() {
-                                return Err(serde::de::Error::duplicate_field("transcript"));
+                                return Err(serde::de::Error::duplicate_field("pricingIdentity"));
                             }
                             f_59 = Some(map.next_value()?);
                         }
                         Field::F60 => {
                             if f_60.is_some() {
-                                return Err(serde::de::Error::duplicate_field("transcriptObject"));
+                                return Err(serde::de::Error::duplicate_field("cost"));
                             }
                             f_60 = Some(map.next_value()?);
                         }
                         Field::F61 => {
                             if f_61.is_some() {
-                                return Err(serde::de::Error::duplicate_field("transcriptPrunedAt"));
+                                return Err(serde::de::Error::duplicate_field("credentialUses"));
                             }
                             f_61 = Some(map.next_value()?);
                         }
                         Field::F62 => {
                             if f_62.is_some() {
-                                return Err(serde::de::Error::duplicate_field("parentRunId"));
+                                return Err(serde::de::Error::duplicate_field("untrustedCalls"));
                             }
                             f_62 = Some(map.next_value()?);
                         }
                         Field::F63 => {
                             if f_63.is_some() {
-                                return Err(serde::de::Error::duplicate_field("rootRunId"));
+                                return Err(serde::de::Error::duplicate_field("transcript"));
                             }
                             f_63 = Some(map.next_value()?);
                         }
                         Field::F64 => {
                             if f_64.is_some() {
-                                return Err(serde::de::Error::duplicate_field("depth"));
+                                return Err(serde::de::Error::duplicate_field("transcriptObject"));
                             }
                             f_64 = Some(map.next_value()?);
                         }
                         Field::F65 => {
                             if f_65.is_some() {
-                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                                return Err(serde::de::Error::duplicate_field("transcriptPrunedAt"));
                             }
                             f_65 = Some(map.next_value()?);
                         }
                         Field::F66 => {
                             if f_66.is_some() {
-                                return Err(serde::de::Error::duplicate_field("startedAt"));
+                                return Err(serde::de::Error::duplicate_field("parentRunId"));
                             }
                             f_66 = Some(map.next_value()?);
                         }
                         Field::F67 => {
                             if f_67.is_some() {
-                                return Err(serde::de::Error::duplicate_field("endedAt"));
+                                return Err(serde::de::Error::duplicate_field("rootRunId"));
                             }
                             f_67 = Some(map.next_value()?);
                         }
                         Field::F68 => {
                             if f_68.is_some() {
-                                return Err(serde::de::Error::duplicate_field("_version"));
+                                return Err(serde::de::Error::duplicate_field("depth"));
                             }
                             f_68 = Some(map.next_value()?);
+                        }
+                        Field::F69 => {
+                            if f_69.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_69 = Some(map.next_value()?);
+                        }
+                        Field::F70 => {
+                            if f_70.is_some() {
+                                return Err(serde::de::Error::duplicate_field("startedAt"));
+                            }
+                            f_70 = Some(map.next_value()?);
+                        }
+                        Field::F71 => {
+                            if f_71.is_some() {
+                                return Err(serde::de::Error::duplicate_field("endedAt"));
+                            }
+                            f_71 = Some(map.next_value()?);
+                        }
+                        Field::F72 => {
+                            if f_72.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_72 = Some(map.next_value()?);
                         }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
@@ -3797,35 +3993,39 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                 let f_37 = f_37.unwrap_or_default();
                 let f_38 = f_38.unwrap_or_default();
                 let f_39 = f_39.unwrap_or_default();
-                let f_40 = f_40.ok_or_else(|| serde::de::Error::missing_field("attempts"))?;
-                let f_41 = f_41.ok_or_else(|| serde::de::Error::missing_field("turns"))?;
-                let f_42 = f_42.ok_or_else(|| serde::de::Error::missing_field("reads"))?;
-                let f_43 = f_43.ok_or_else(|| serde::de::Error::missing_field("writes"))?;
-                let f_44 = f_44.ok_or_else(|| serde::de::Error::missing_field("messagesSent"))?;
-                let f_45 = f_45.ok_or_else(|| serde::de::Error::missing_field("approvals"))?;
-                let f_46 = f_46.ok_or_else(|| serde::de::Error::missing_field("untrusted"))?;
-                let f_47 = f_47.unwrap_or_default();
-                let f_48 = f_48.ok_or_else(|| serde::de::Error::missing_field("ifcEgressBlocks"))?;
-                let f_49 = f_49.ok_or_else(|| serde::de::Error::missing_field("ifcDeclassifications"))?;
-                let f_50 = f_50.ok_or_else(|| serde::de::Error::missing_field("inputTokens"))?;
-                let f_51 = f_51.ok_or_else(|| serde::de::Error::missing_field("outputTokens"))?;
-                let f_52 = f_52.unwrap_or_default();
-                let f_53 = f_53.unwrap_or_default();
-                let f_54 = f_54.unwrap_or_default();
-                let f_55 = f_55.unwrap_or_default();
-                let f_56 = f_56.ok_or_else(|| serde::de::Error::missing_field("cost"))?;
+                let f_40 = f_40.unwrap_or_default();
+                let f_41 = f_41.unwrap_or_default();
+                let f_42 = f_42.unwrap_or_default();
+                let f_43 = f_43.unwrap_or_default();
+                let f_44 = f_44.ok_or_else(|| serde::de::Error::missing_field("attempts"))?;
+                let f_45 = f_45.ok_or_else(|| serde::de::Error::missing_field("turns"))?;
+                let f_46 = f_46.ok_or_else(|| serde::de::Error::missing_field("reads"))?;
+                let f_47 = f_47.ok_or_else(|| serde::de::Error::missing_field("writes"))?;
+                let f_48 = f_48.ok_or_else(|| serde::de::Error::missing_field("messagesSent"))?;
+                let f_49 = f_49.ok_or_else(|| serde::de::Error::missing_field("approvals"))?;
+                let f_50 = f_50.ok_or_else(|| serde::de::Error::missing_field("untrusted"))?;
+                let f_51 = f_51.unwrap_or_default();
+                let f_52 = f_52.ok_or_else(|| serde::de::Error::missing_field("ifcEgressBlocks"))?;
+                let f_53 = f_53.ok_or_else(|| serde::de::Error::missing_field("ifcDeclassifications"))?;
+                let f_54 = f_54.ok_or_else(|| serde::de::Error::missing_field("inputTokens"))?;
+                let f_55 = f_55.ok_or_else(|| serde::de::Error::missing_field("outputTokens"))?;
+                let f_56 = f_56.unwrap_or_default();
                 let f_57 = f_57.unwrap_or_default();
                 let f_58 = f_58.unwrap_or_default();
                 let f_59 = f_59.unwrap_or_default();
-                let f_60 = f_60.unwrap_or_default();
+                let f_60 = f_60.ok_or_else(|| serde::de::Error::missing_field("cost"))?;
                 let f_61 = f_61.unwrap_or_default();
                 let f_62 = f_62.unwrap_or_default();
                 let f_63 = f_63.unwrap_or_default();
-                let f_64 = f_64.ok_or_else(|| serde::de::Error::missing_field("depth"))?;
-                let f_65 = f_65.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_64 = f_64.unwrap_or_default();
+                let f_65 = f_65.unwrap_or_default();
                 let f_66 = f_66.unwrap_or_default();
                 let f_67 = f_67.unwrap_or_default();
-                let f_68 = f_68.unwrap_or_default();
+                let f_68 = f_68.ok_or_else(|| serde::de::Error::missing_field("depth"))?;
+                let f_69 = f_69.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_70 = f_70.unwrap_or_default();
+                let f_71 = f_71.unwrap_or_default();
+                let f_72 = f_72.unwrap_or_default();
                 Ok(AgentRunRow {
                     id: f_0,
                     lease_holder: f_1,
@@ -3865,37 +4065,41 @@ impl<'de> Deserialize<'de> for AgentRunRow {
                     instance: f_35,
                     sandbox_slot: f_36,
                     model_slot: f_37,
-                    outcome: f_38,
-                    detail: f_39,
-                    attempts: f_40,
-                    turns: f_41,
-                    reads: f_42,
-                    writes: f_43,
-                    messages_sent: f_44,
-                    approvals: f_45,
-                    untrusted: f_46,
-                    ifc_flow_state: f_47,
-                    ifc_egress_blocks: f_48,
-                    ifc_declassifications: f_49,
-                    input_tokens: f_50,
-                    output_tokens: f_51,
-                    cache_read_tokens: f_52,
-                    cache_write_tokens: f_53,
-                    usage_integrity: f_54,
-                    pricing_identity: f_55,
-                    cost: f_56,
-                    credential_uses: f_57,
-                    untrusted_calls: f_58,
-                    transcript: f_59,
-                    transcript_object: f_60,
-                    transcript_pruned_at: f_61,
-                    parent_run_id: f_62,
-                    root_run_id: f_63,
-                    depth: f_64,
-                    created_at: f_65,
-                    started_at: f_66,
-                    ended_at: f_67,
-                    version: f_68,
+                    execution_mode: f_38,
+                    idle_shutdown_seconds: f_39,
+                    max_lifetime_seconds: f_40,
+                    single_instance: f_41,
+                    outcome: f_42,
+                    detail: f_43,
+                    attempts: f_44,
+                    turns: f_45,
+                    reads: f_46,
+                    writes: f_47,
+                    messages_sent: f_48,
+                    approvals: f_49,
+                    untrusted: f_50,
+                    ifc_flow_state: f_51,
+                    ifc_egress_blocks: f_52,
+                    ifc_declassifications: f_53,
+                    input_tokens: f_54,
+                    output_tokens: f_55,
+                    cache_read_tokens: f_56,
+                    cache_write_tokens: f_57,
+                    usage_integrity: f_58,
+                    pricing_identity: f_59,
+                    cost: f_60,
+                    credential_uses: f_61,
+                    untrusted_calls: f_62,
+                    transcript: f_63,
+                    transcript_object: f_64,
+                    transcript_pruned_at: f_65,
+                    parent_run_id: f_66,
+                    root_run_id: f_67,
+                    depth: f_68,
+                    created_at: f_69,
+                    started_at: f_70,
+                    ended_at: f_71,
+                    version: f_72,
                 })
             }
         }
@@ -3941,12 +4145,20 @@ pub struct AgentRunCreate {
     pub targets: GenericJSON,
     /// The grants the run's token is, by id (D156); revoked when the run ends.
     pub grants: Option<GenericJSON>,
-    /// The sandbox instance the run runs in.
+    /// The sandbox instance or remote attempt id the run runs in.
     pub instance: Option<String>,
-    /// The sandbox provider's slot.
+    /// The sandbox provider or remote launcher slot.
     pub sandbox_slot: Option<String>,
     /// The model provider's slot.
     pub model_slot: Option<String>,
+    /// Execution mode snapshot for this run: turn-loop, acp-session, or remote-body (#930).
+    pub execution_mode: Option<String>,
+    /// Inactivity timeout snapshot in seconds for remote-body or ACP session runs (#930).
+    pub idle_shutdown_seconds: Option<GenericInt64>,
+    /// Hard substrate-level TTL backstop snapshot in seconds; mandatory for remote-body runs (#930).
+    pub max_lifetime_seconds: Option<GenericInt64>,
+    /// Whether concurrent launches for the same agentId converged to a single live body (#930).
+    pub single_instance: Option<bool>,
     /// How it ended: done, failed, cancelled, paused, budget or refused.
     pub outcome: Option<String>,
     /// Why, for an outcome that is not done.
@@ -4057,6 +4269,18 @@ impl Serialize for AgentRunCreate {
             len += 1;
         }
         if self.model_slot.is_some() {
+            len += 1;
+        }
+        if self.execution_mode.is_some() {
+            len += 1;
+        }
+        if self.idle_shutdown_seconds.is_some() {
+            len += 1;
+        }
+        if self.max_lifetime_seconds.is_some() {
+            len += 1;
+        }
+        if self.single_instance.is_some() {
             len += 1;
         }
         if self.outcome.is_some() {
@@ -4197,6 +4421,18 @@ impl Serialize for AgentRunCreate {
         if let Some(ref value) = self.model_slot {
             state.serialize_field("modelSlot", value)?;
         }
+        if let Some(ref value) = self.execution_mode {
+            state.serialize_field("executionMode", value)?;
+        }
+        if let Some(ref value) = self.idle_shutdown_seconds {
+            state.serialize_field("idleShutdownSeconds", value)?;
+        }
+        if let Some(ref value) = self.max_lifetime_seconds {
+            state.serialize_field("maxLifetimeSeconds", value)?;
+        }
+        if let Some(ref value) = self.single_instance {
+            state.serialize_field("singleInstance", value)?;
+        }
         if let Some(ref value) = self.outcome {
             state.serialize_field("outcome", value)?;
         }
@@ -4323,12 +4559,20 @@ pub struct AgentRunUpdate {
     pub targets: Option<GenericJSON>,
     /// The grants the run's token is, by id (D156); revoked when the run ends. `Some(None)` sets the column NULL.
     pub grants: Option<Option<GenericJSON>>,
-    /// The sandbox instance the run runs in. `Some(None)` sets the column NULL.
+    /// The sandbox instance or remote attempt id the run runs in. `Some(None)` sets the column NULL.
     pub instance: Option<Option<String>>,
-    /// The sandbox provider's slot. `Some(None)` sets the column NULL.
+    /// The sandbox provider or remote launcher slot. `Some(None)` sets the column NULL.
     pub sandbox_slot: Option<Option<String>>,
     /// The model provider's slot. `Some(None)` sets the column NULL.
     pub model_slot: Option<Option<String>>,
+    /// Execution mode snapshot for this run: turn-loop, acp-session, or remote-body (#930). `Some(None)` sets the column NULL.
+    pub execution_mode: Option<Option<String>>,
+    /// Inactivity timeout snapshot in seconds for remote-body or ACP session runs (#930). `Some(None)` sets the column NULL.
+    pub idle_shutdown_seconds: Option<Option<GenericInt64>>,
+    /// Hard substrate-level TTL backstop snapshot in seconds; mandatory for remote-body runs (#930). `Some(None)` sets the column NULL.
+    pub max_lifetime_seconds: Option<Option<GenericInt64>>,
+    /// Whether concurrent launches for the same agentId converged to a single live body (#930). `Some(None)` sets the column NULL.
+    pub single_instance: Option<Option<bool>>,
     /// How it ended: done, failed, cancelled, paused, budget or refused. `Some(None)` sets the column NULL.
     pub outcome: Option<Option<String>>,
     /// Why, for an outcome that is not done. `Some(None)` sets the column NULL.
@@ -4451,6 +4695,18 @@ impl Serialize for AgentRunUpdate {
             len += 1;
         }
         if self.model_slot.is_some() {
+            len += 1;
+        }
+        if self.execution_mode.is_some() {
+            len += 1;
+        }
+        if self.idle_shutdown_seconds.is_some() {
+            len += 1;
+        }
+        if self.max_lifetime_seconds.is_some() {
+            len += 1;
+        }
+        if self.single_instance.is_some() {
             len += 1;
         }
         if self.outcome.is_some() {
@@ -4598,6 +4854,18 @@ impl Serialize for AgentRunUpdate {
         if let Some(ref value) = self.model_slot {
             state.serialize_field("modelSlot", value)?;
         }
+        if let Some(ref value) = self.execution_mode {
+            state.serialize_field("executionMode", value)?;
+        }
+        if let Some(ref value) = self.idle_shutdown_seconds {
+            state.serialize_field("idleShutdownSeconds", value)?;
+        }
+        if let Some(ref value) = self.max_lifetime_seconds {
+            state.serialize_field("maxLifetimeSeconds", value)?;
+        }
+        if let Some(ref value) = self.single_instance {
+            state.serialize_field("singleInstance", value)?;
+        }
         if let Some(ref value) = self.outcome {
             state.serialize_field("outcome", value)?;
         }
@@ -4731,6 +4999,10 @@ pub struct AgentRunFilter {
     pub instance: Option<orm::Text<String>>,
     pub sandbox_slot: Option<orm::Text<String>>,
     pub model_slot: Option<orm::Text<String>>,
+    pub execution_mode: Option<orm::Text<String>>,
+    pub idle_shutdown_seconds: Option<orm::Ordered<GenericInt64>>,
+    pub max_lifetime_seconds: Option<orm::Ordered<GenericInt64>>,
+    pub single_instance: Option<orm::Equals<bool>>,
     pub outcome: Option<orm::Text<String>>,
     pub detail: Option<orm::Text<String>>,
     pub attempts: Option<orm::Ordered<GenericInt64>>,
@@ -4889,6 +5161,18 @@ impl Serialize for AgentRunFilter {
             len += 1;
         }
         if self.model_slot.is_some() {
+            len += 1;
+        }
+        if self.execution_mode.is_some() {
+            len += 1;
+        }
+        if self.idle_shutdown_seconds.is_some() {
+            len += 1;
+        }
+        if self.max_lifetime_seconds.is_some() {
+            len += 1;
+        }
+        if self.single_instance.is_some() {
             len += 1;
         }
         if self.outcome.is_some() {
@@ -5107,6 +5391,18 @@ impl Serialize for AgentRunFilter {
         }
         if let Some(ref value) = self.model_slot {
             state.serialize_field("modelSlot", value)?;
+        }
+        if let Some(ref value) = self.execution_mode {
+            state.serialize_field("executionMode", value)?;
+        }
+        if let Some(ref value) = self.idle_shutdown_seconds {
+            state.serialize_field("idleShutdownSeconds", value)?;
+        }
+        if let Some(ref value) = self.max_lifetime_seconds {
+            state.serialize_field("maxLifetimeSeconds", value)?;
+        }
+        if let Some(ref value) = self.single_instance {
+            state.serialize_field("singleInstance", value)?;
         }
         if let Some(ref value) = self.outcome {
             state.serialize_field("outcome", value)?;
@@ -32515,7 +32811,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM account%s%s LIMIT %d",
         "pageAfterKey": "account.id %s %s",
         "pageAfter": "(%s, account.id) %s ((SELECT %s FROM account AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM account AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM account AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, account.id AS _page_key FROM account WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, account.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, account.id AS _page_key FROM account WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, account.id AS _page_key FROM account WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS account",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", account.id %s",
@@ -32780,6 +33076,73 @@ pub const POSTGRES: &str = r#"{
           "sortable": true
         },
         {
+          "name": "executionMode",
+          "column": "execution_mode",
+          "field": "executionMode",
+          "qualified": "agent.execution_mode",
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "idleShutdownSeconds",
+          "column": "idle_shutdown_seconds",
+          "field": "idleShutdownSeconds",
+          "qualified": "agent.idle_shutdown_seconds",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "maxLifetimeSeconds",
+          "column": "max_lifetime_seconds",
+          "field": "maxLifetimeSeconds",
+          "qualified": "agent.max_lifetime_seconds",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "singleInstance",
+          "column": "single_instance",
+          "field": "singleInstance",
+          "qualified": "agent.single_instance",
+          "boolean": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
           "name": "image",
           "column": "image",
           "field": "image",
@@ -32985,9 +33348,9 @@ pub const POSTGRES: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\"",
-        "qualifiedColumns": "\"agent\".\"id\", \"agent\".\"name\", \"agent\".\"purpose\", \"agent\".\"instructions\", \"agent\".\"task\", \"agent\".\"role\", \"agent\".\"tools\", \"agent\".\"credentials\", \"agent\".\"model\", \"agent\".\"model_slot\", \"agent\".\"sandbox_slot\", \"agent\".\"image\", \"agent\".\"command\", \"agent\".\"limits\", \"agent\".\"can_delegate_to\", \"agent\".\"max_subagent_depth\", \"agent\".\"max_subagents_per_run\", \"agent\".\"ifc_mode\", \"agent\".\"ifc_max_clearance\", \"agent\".\"allow_untrusted_internet_with_confidential_reads\", \"agent\".\"inbound\", \"agent\".\"created_at\", \"agent\".\"_version\"",
-        "getOne": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE id = $1",
+        "columns": "\"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\"",
+        "qualifiedColumns": "\"agent\".\"id\", \"agent\".\"name\", \"agent\".\"purpose\", \"agent\".\"instructions\", \"agent\".\"task\", \"agent\".\"role\", \"agent\".\"tools\", \"agent\".\"credentials\", \"agent\".\"model\", \"agent\".\"model_slot\", \"agent\".\"sandbox_slot\", \"agent\".\"execution_mode\", \"agent\".\"idle_shutdown_seconds\", \"agent\".\"max_lifetime_seconds\", \"agent\".\"single_instance\", \"agent\".\"image\", \"agent\".\"command\", \"agent\".\"limits\", \"agent\".\"can_delegate_to\", \"agent\".\"max_subagent_depth\", \"agent\".\"max_subagents_per_run\", \"agent\".\"ifc_mode\", \"agent\".\"ifc_max_clearance\", \"agent\".\"allow_untrusted_internet_with_confidential_reads\", \"agent\".\"inbound\", \"agent\".\"created_at\", \"agent\".\"_version\"",
+        "getOne": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE id = $1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -32997,7 +33360,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM agent%s%s LIMIT %d",
         "pageAfterKey": "agent.id %s %s",
         "pageAfter": "(%s, agent.id) %s ((SELECT %s FROM agent AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM agent AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM agent AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, agent.id AS _page_key FROM agent WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, agent.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent.id AS _page_key FROM agent WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent.id AS _page_key FROM agent WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS agent",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", agent.id %s",
@@ -33006,11 +33369,11 @@ pub const POSTGRES: &str = r#"{
         "insertMany": "INSERT INTO agent (%s) VALUES %s RETURNING %s",
         "update": "UPDATE agent SET %s WHERE id = $%d",
         "versionFence": " AND _version = $%d",
-        "returning": " RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\"",
+        "returning": " RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\"",
         "updateMany": "UPDATE agent SET %s%s",
         "updatedAt": "updated_at = statement_timestamp()",
         "updatedBy": "updated_by = $%d",
-        "upsert": "INSERT INTO agent (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\", (xmax = 0) AS _inserted",
+        "upsert": "INSERT INTO agent (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\", (xmax = 0) AS _inserted",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM agent WHERE id = $1",
@@ -33021,12 +33384,12 @@ pub const POSTGRES: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = agent.id",
-          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (id) IN (%s)"
+          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (id) IN (%s)"
         },
         "name": {
           "conflict": "(\"name\")",
           "keep": "\"name\" = agent.\"name\"",
-          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (\"name\") IN (%s)"
+          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (\"name\") IN (%s)"
         }
       },
       "agents": "definitions"
@@ -33352,7 +33715,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM agent_approval%s%s LIMIT %d",
         "pageAfterKey": "agent_approval.id %s %s",
         "pageAfter": "(%s, agent_approval.id) %s ((SELECT %s FROM agent_approval AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM agent_approval AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM agent_approval AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, agent_approval.id AS _page_key FROM agent_approval WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, agent_approval.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent_approval.id AS _page_key FROM agent_approval WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent_approval.id AS _page_key FROM agent_approval WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS agent_approval",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", agent_approval.id %s",
@@ -33481,7 +33844,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM agent_budget%s%s LIMIT %d",
         "pageAfterKey": "agent_budget.id %s %s",
         "pageAfter": "(%s, agent_budget.id) %s ((SELECT %s FROM agent_budget AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM agent_budget AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM agent_budget AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, agent_budget.id AS _page_key FROM agent_budget WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, agent_budget.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent_budget.id AS _page_key FROM agent_budget WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent_budget.id AS _page_key FROM agent_budget WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS agent_budget",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", agent_budget.id %s",
@@ -33725,7 +34088,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM agent_control%s%s LIMIT %d",
         "pageAfterKey": "agent_control.id %s %s",
         "pageAfter": "(%s, agent_control.id) %s ((SELECT %s FROM agent_control AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM agent_control AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM agent_control AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, agent_control.id AS _page_key FROM agent_control WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, agent_control.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent_control.id AS _page_key FROM agent_control WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent_control.id AS _page_key FROM agent_control WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS agent_control",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", agent_control.id %s",
@@ -34412,6 +34775,73 @@ pub const POSTGRES: &str = r#"{
           "sortable": true
         },
         {
+          "name": "executionMode",
+          "column": "execution_mode",
+          "field": "executionMode",
+          "qualified": "agent_run.execution_mode",
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "idleShutdownSeconds",
+          "column": "idle_shutdown_seconds",
+          "field": "idleShutdownSeconds",
+          "qualified": "agent_run.idle_shutdown_seconds",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "maxLifetimeSeconds",
+          "column": "max_lifetime_seconds",
+          "field": "maxLifetimeSeconds",
+          "qualified": "agent_run.max_lifetime_seconds",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "singleInstance",
+          "column": "single_instance",
+          "field": "singleInstance",
+          "qualified": "agent_run.single_instance",
+          "boolean": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
           "name": "outcome",
           "column": "outcome",
           "field": "outcome",
@@ -34988,9 +35418,9 @@ pub const POSTGRES: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
-        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_ttl_ms\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"ifc_flow_state\", \"agent_run\".\"ifc_egress_blocks\", \"agent_run\".\"ifc_declassifications\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cache_read_tokens\", \"agent_run\".\"cache_write_tokens\", \"agent_run\".\"usage_integrity\", \"agent_run\".\"pricing_identity\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"parent_run_id\", \"agent_run\".\"root_run_id\", \"agent_run\".\"depth\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
-        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = $1",
+        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_ttl_ms\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"execution_mode\", \"agent_run\".\"idle_shutdown_seconds\", \"agent_run\".\"max_lifetime_seconds\", \"agent_run\".\"single_instance\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"ifc_flow_state\", \"agent_run\".\"ifc_egress_blocks\", \"agent_run\".\"ifc_declassifications\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cache_read_tokens\", \"agent_run\".\"cache_write_tokens\", \"agent_run\".\"usage_integrity\", \"agent_run\".\"pricing_identity\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"parent_run_id\", \"agent_run\".\"root_run_id\", \"agent_run\".\"depth\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
+        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = $1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -35000,7 +35430,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM agent_run%s%s LIMIT %d",
         "pageAfterKey": "agent_run.id %s %s",
         "pageAfter": "(%s, agent_run.id) %s ((SELECT %s FROM agent_run AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM agent_run AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM agent_run AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, agent_run.id AS _page_key FROM agent_run WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, agent_run.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent_run.id AS _page_key FROM agent_run WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent_run.id AS _page_key FROM agent_run WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS agent_run",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", agent_run.id %s",
@@ -35009,11 +35439,11 @@ pub const POSTGRES: &str = r#"{
         "insertMany": "INSERT INTO agent_run (%s) VALUES %s RETURNING %s",
         "update": "UPDATE agent_run SET %s WHERE id = $%d",
         "versionFence": " AND _version = $%d",
-        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
         "updateMany": "UPDATE agent_run SET %s%s",
         "updatedAt": "updated_at = statement_timestamp()",
         "updatedBy": "updated_by = $%d",
-        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\", (xmax = 0) AS _inserted",
+        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\", (xmax = 0) AS _inserted",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM agent_run WHERE id = $1",
@@ -35024,7 +35454,7 @@ pub const POSTGRES: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = agent_run.id",
-          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (%s)"
+          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (%s)"
         }
       },
       "behaviors": {
@@ -35202,7 +35632,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM autonomy_policy%s%s LIMIT %d",
         "pageAfterKey": "autonomy_policy.id %s %s",
         "pageAfter": "(%s, autonomy_policy.id) %s ((SELECT %s FROM autonomy_policy AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM autonomy_policy AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM autonomy_policy AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, autonomy_policy.id AS _page_key FROM autonomy_policy WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, autonomy_policy.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, autonomy_policy.id AS _page_key FROM autonomy_policy WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, autonomy_policy.id AS _page_key FROM autonomy_policy WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS autonomy_policy",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", autonomy_policy.id %s",
@@ -35535,7 +35965,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM channel_identity%s%s LIMIT %d",
         "pageAfterKey": "channel_identity.id %s %s",
         "pageAfter": "(%s, channel_identity.id) %s ((SELECT %s FROM channel_identity AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM channel_identity AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM channel_identity AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, channel_identity.id AS _page_key FROM channel_identity WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, channel_identity.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, channel_identity.id AS _page_key FROM channel_identity WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, channel_identity.id AS _page_key FROM channel_identity WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS channel_identity",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", channel_identity.id %s",
@@ -35646,7 +36076,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM channel_trust%s%s LIMIT %d",
         "pageAfterKey": "channel_trust.id %s %s",
         "pageAfter": "(%s, channel_trust.id) %s ((SELECT %s FROM channel_trust AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM channel_trust AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM channel_trust AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, channel_trust.id AS _page_key FROM channel_trust WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, channel_trust.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, channel_trust.id AS _page_key FROM channel_trust WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, channel_trust.id AS _page_key FROM channel_trust WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS channel_trust",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", channel_trust.id %s",
@@ -35837,7 +36267,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM conversation%s%s LIMIT %d",
         "pageAfterKey": "conversation.id %s %s",
         "pageAfter": "(%s, conversation.id) %s ((SELECT %s FROM conversation AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM conversation AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM conversation AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, conversation.id AS _page_key FROM conversation WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, conversation.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, conversation.id AS _page_key FROM conversation WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, conversation.id AS _page_key FROM conversation WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS conversation",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", conversation.id %s",
@@ -35919,7 +36349,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM customer%s%s LIMIT %d",
         "pageAfterKey": "customer.id %s %s",
         "pageAfter": "(%s, customer.id) %s ((SELECT %s FROM customer AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM customer AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM customer AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, customer.id AS _page_key FROM customer WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, customer.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, customer.id AS _page_key FROM customer WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, customer.id AS _page_key FROM customer WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS customer",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", customer.id %s",
@@ -36310,7 +36740,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM delivery%s%s LIMIT %d",
         "pageAfterKey": "delivery.id %s %s",
         "pageAfter": "(%s, delivery.id) %s ((SELECT %s FROM delivery AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM delivery AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM delivery AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, delivery.id AS _page_key FROM delivery WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, delivery.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, delivery.id AS _page_key FROM delivery WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, delivery.id AS _page_key FROM delivery WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS delivery",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", delivery.id %s",
@@ -36599,7 +37029,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM \"grant\"%s%s LIMIT %d",
         "pageAfterKey": "\"grant\".id %s %s",
         "pageAfter": "(%s, \"grant\".id) %s ((SELECT %s FROM \"grant\" AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM \"grant\" AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM \"grant\" AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, \"grant\".id AS _page_key FROM \"grant\" WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, \"grant\".id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, \"grant\".id AS _page_key FROM \"grant\" WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, \"grant\".id AS _page_key FROM \"grant\" WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS \"grant\"",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", \"grant\".id %s",
@@ -36726,7 +37156,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM invoice%s%s LIMIT %d",
         "pageAfterKey": "invoice.id %s %s",
         "pageAfter": "(%s, invoice.id) %s ((SELECT %s FROM invoice AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM invoice AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM invoice AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, invoice.id AS _page_key FROM invoice WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, invoice.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, invoice.id AS _page_key FROM invoice WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, invoice.id AS _page_key FROM invoice WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS invoice",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", invoice.id %s",
@@ -37255,7 +37685,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM message%s%s LIMIT %d",
         "pageAfterKey": "message.id %s %s",
         "pageAfter": "(%s, message.id) %s ((SELECT %s FROM message AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM message AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM message AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, message.id AS _page_key FROM message WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, message.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, message.id AS _page_key FROM message WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, message.id AS _page_key FROM message WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS message",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", message.id %s",
@@ -37648,7 +38078,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM notice%s%s LIMIT %d",
         "pageAfterKey": "notice.id %s %s",
         "pageAfter": "(%s, notice.id) %s ((SELECT %s FROM notice AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM notice AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM notice AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, notice.id AS _page_key FROM notice WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, notice.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, notice.id AS _page_key FROM notice WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, notice.id AS _page_key FROM notice WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS notice",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", notice.id %s",
@@ -37847,7 +38277,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM notice_preference%s%s LIMIT %d",
         "pageAfterKey": "notice_preference.id %s %s",
         "pageAfter": "(%s, notice_preference.id) %s ((SELECT %s FROM notice_preference AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM notice_preference AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM notice_preference AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, notice_preference.id AS _page_key FROM notice_preference WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, notice_preference.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, notice_preference.id AS _page_key FROM notice_preference WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, notice_preference.id AS _page_key FROM notice_preference WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS notice_preference",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", notice_preference.id %s",
@@ -38072,7 +38502,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM notice_route%s%s LIMIT %d",
         "pageAfterKey": "notice_route.id %s %s",
         "pageAfter": "(%s, notice_route.id) %s ((SELECT %s FROM notice_route AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM notice_route AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM notice_route AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, notice_route.id AS _page_key FROM notice_route WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, notice_route.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, notice_route.id AS _page_key FROM notice_route WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, notice_route.id AS _page_key FROM notice_route WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS notice_route",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", notice_route.id %s",
@@ -38297,7 +38727,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM oauth_client%s%s LIMIT %d",
         "pageAfterKey": "oauth_client.id %s %s",
         "pageAfter": "(%s, oauth_client.id) %s ((SELECT %s FROM oauth_client AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM oauth_client AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM oauth_client AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_client.id AS _page_key FROM oauth_client WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, oauth_client.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_client.id AS _page_key FROM oauth_client WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_client.id AS _page_key FROM oauth_client WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS oauth_client",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", oauth_client.id %s",
@@ -38607,7 +39037,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM oauth_code%s%s LIMIT %d",
         "pageAfterKey": "oauth_code.id %s %s",
         "pageAfter": "(%s, oauth_code.id) %s ((SELECT %s FROM oauth_code AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM oauth_code AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM oauth_code AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_code.id AS _page_key FROM oauth_code WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, oauth_code.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_code.id AS _page_key FROM oauth_code WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_code.id AS _page_key FROM oauth_code WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS oauth_code",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", oauth_code.id %s",
@@ -38838,7 +39268,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM oauth_grant%s%s LIMIT %d",
         "pageAfterKey": "oauth_grant.id %s %s",
         "pageAfter": "(%s, oauth_grant.id) %s ((SELECT %s FROM oauth_grant AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM oauth_grant AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM oauth_grant AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_grant.id AS _page_key FROM oauth_grant WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, oauth_grant.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_grant.id AS _page_key FROM oauth_grant WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_grant.id AS _page_key FROM oauth_grant WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS oauth_grant",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", oauth_grant.id %s",
@@ -39068,7 +39498,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM oauth_token%s%s LIMIT %d",
         "pageAfterKey": "oauth_token.id %s %s",
         "pageAfter": "(%s, oauth_token.id) %s ((SELECT %s FROM oauth_token AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM oauth_token AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM oauth_token AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_token.id AS _page_key FROM oauth_token WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, oauth_token.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_token.id AS _page_key FROM oauth_token WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_token.id AS _page_key FROM oauth_token WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS oauth_token",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", oauth_token.id %s",
@@ -39405,7 +39835,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM reply%s%s LIMIT %d",
         "pageAfterKey": "reply.id %s %s",
         "pageAfter": "(%s, reply.id) %s ((SELECT %s FROM reply AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM reply AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM reply AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, reply.id AS _page_key FROM reply WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, reply.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, reply.id AS _page_key FROM reply WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, reply.id AS _page_key FROM reply WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS reply",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", reply.id %s",
@@ -39514,7 +39944,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM role%s%s LIMIT %d",
         "pageAfterKey": "role.id %s %s",
         "pageAfter": "(%s, role.id) %s ((SELECT %s FROM role AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM role AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM role AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, role.id AS _page_key FROM role WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, role.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, role.id AS _page_key FROM role WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, role.id AS _page_key FROM role WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS role",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", role.id %s",
@@ -39713,7 +40143,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM \"session\"%s%s LIMIT %d",
         "pageAfterKey": "\"session\".id %s %s",
         "pageAfter": "(%s, \"session\".id) %s ((SELECT %s FROM \"session\" AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM \"session\" AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM \"session\" AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, \"session\".id AS _page_key FROM \"session\" WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, \"session\".id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, \"session\".id AS _page_key FROM \"session\" WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, \"session\".id AS _page_key FROM \"session\" WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS \"session\"",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", \"session\".id %s",
@@ -39895,7 +40325,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM task%s%s LIMIT %d",
         "pageAfterKey": "task.id %s %s",
         "pageAfter": "(%s, task.id) %s ((SELECT %s FROM task AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM task AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM task AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, task.id AS _page_key FROM task WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, task.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, task.id AS _page_key FROM task WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, task.id AS _page_key FROM task WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS task",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", task.id %s",
@@ -40043,7 +40473,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM task_note%s%s LIMIT %d",
         "pageAfterKey": "task_note.id %s %s",
         "pageAfter": "(%s, task_note.id) %s ((SELECT %s FROM task_note AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM task_note AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM task_note AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, task_note.id AS _page_key FROM task_note WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, task_note.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, task_note.id AS _page_key FROM task_note WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, task_note.id AS _page_key FROM task_note WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS task_note",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", task_note.id %s",
@@ -40310,7 +40740,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM user_api_key%s%s LIMIT %d",
         "pageAfterKey": "user_api_key.id %s %s",
         "pageAfter": "(%s, user_api_key.id) %s ((SELECT %s FROM user_api_key AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM user_api_key AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM user_api_key AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, user_api_key.id AS _page_key FROM user_api_key WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, user_api_key.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, user_api_key.id AS _page_key FROM user_api_key WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, user_api_key.id AS _page_key FROM user_api_key WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS user_api_key",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", user_api_key.id %s",
@@ -40479,7 +40909,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM user_credential%s%s LIMIT %d",
         "pageAfterKey": "user_credential.id %s %s",
         "pageAfter": "(%s, user_credential.id) %s ((SELECT %s FROM user_credential AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM user_credential AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM user_credential AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, user_credential.id AS _page_key FROM user_credential WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, user_credential.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, user_credential.id AS _page_key FROM user_credential WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, user_credential.id AS _page_key FROM user_credential WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS user_credential",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", user_credential.id %s",
@@ -40609,7 +41039,7 @@ pub const POSTGRES: &str = r#"{
         "page": "SELECT %s FROM user_role_grant%s%s LIMIT %d",
         "pageAfterKey": "user_role_grant.id %s %s",
         "pageAfter": "(%s, user_role_grant.id) %s ((SELECT %s FROM user_role_grant AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM user_role_grant AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM user_role_grant AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, user_role_grant.id AS _page_key FROM user_role_grant WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, user_role_grant.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, user_role_grant.id AS _page_key FROM user_role_grant WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, user_role_grant.id AS _page_key FROM user_role_grant WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS user_role_grant",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", user_role_grant.id %s",
@@ -42028,7 +42458,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM account%s%s LIMIT %d",
         "pageAfterKey": "account.id %s %s",
         "pageAfter": "(%s, account.id) %s ((SELECT %s FROM account AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM account AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM account AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, account.id AS _page_key FROM account WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, account.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, account.id AS _page_key FROM account WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, account.id AS _page_key FROM account WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS account",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", account.id %s",
@@ -42293,6 +42723,73 @@ pub const SQLITE: &str = r#"{
           "sortable": true
         },
         {
+          "name": "executionMode",
+          "column": "execution_mode",
+          "field": "executionMode",
+          "qualified": "agent.execution_mode",
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "idleShutdownSeconds",
+          "column": "idle_shutdown_seconds",
+          "field": "idleShutdownSeconds",
+          "qualified": "agent.idle_shutdown_seconds",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "maxLifetimeSeconds",
+          "column": "max_lifetime_seconds",
+          "field": "maxLifetimeSeconds",
+          "qualified": "agent.max_lifetime_seconds",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "singleInstance",
+          "column": "single_instance",
+          "field": "singleInstance",
+          "qualified": "agent.single_instance",
+          "boolean": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
           "name": "image",
           "column": "image",
           "field": "image",
@@ -42498,9 +42995,9 @@ pub const SQLITE: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\"",
-        "qualifiedColumns": "\"agent\".\"id\", \"agent\".\"name\", \"agent\".\"purpose\", \"agent\".\"instructions\", \"agent\".\"task\", \"agent\".\"role\", \"agent\".\"tools\", \"agent\".\"credentials\", \"agent\".\"model\", \"agent\".\"model_slot\", \"agent\".\"sandbox_slot\", \"agent\".\"image\", \"agent\".\"command\", \"agent\".\"limits\", \"agent\".\"can_delegate_to\", \"agent\".\"max_subagent_depth\", \"agent\".\"max_subagents_per_run\", \"agent\".\"ifc_mode\", \"agent\".\"ifc_max_clearance\", \"agent\".\"allow_untrusted_internet_with_confidential_reads\", \"agent\".\"inbound\", \"agent\".\"created_at\", \"agent\".\"_version\"",
-        "getOne": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE id = ?1",
+        "columns": "\"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\"",
+        "qualifiedColumns": "\"agent\".\"id\", \"agent\".\"name\", \"agent\".\"purpose\", \"agent\".\"instructions\", \"agent\".\"task\", \"agent\".\"role\", \"agent\".\"tools\", \"agent\".\"credentials\", \"agent\".\"model\", \"agent\".\"model_slot\", \"agent\".\"sandbox_slot\", \"agent\".\"execution_mode\", \"agent\".\"idle_shutdown_seconds\", \"agent\".\"max_lifetime_seconds\", \"agent\".\"single_instance\", \"agent\".\"image\", \"agent\".\"command\", \"agent\".\"limits\", \"agent\".\"can_delegate_to\", \"agent\".\"max_subagent_depth\", \"agent\".\"max_subagents_per_run\", \"agent\".\"ifc_mode\", \"agent\".\"ifc_max_clearance\", \"agent\".\"allow_untrusted_internet_with_confidential_reads\", \"agent\".\"inbound\", \"agent\".\"created_at\", \"agent\".\"_version\"",
+        "getOne": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE id = ?1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -42510,7 +43007,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM agent%s%s LIMIT %d",
         "pageAfterKey": "agent.id %s %s",
         "pageAfter": "(%s, agent.id) %s ((SELECT %s FROM agent AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM agent AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM agent AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, agent.id AS _page_key FROM agent WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, agent.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent.id AS _page_key FROM agent WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent.id AS _page_key FROM agent WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS agent",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", agent.id %s",
@@ -42519,11 +43016,11 @@ pub const SQLITE: &str = r#"{
         "insertMany": "INSERT INTO agent (%s) VALUES %s RETURNING %s",
         "update": "UPDATE agent SET %s, _version = _version + 1 WHERE id = ?%d",
         "versionFence": " AND _version = ?%d",
-        "returning": " RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\"",
+        "returning": " RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\"",
         "updateMany": "UPDATE agent SET %s%s",
         "updatedAt": "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
         "updatedBy": "updated_by = ?%d",
-        "upsert": "INSERT INTO agent (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\"",
+        "upsert": "INSERT INTO agent (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\"",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM agent WHERE id = ?1",
@@ -42534,12 +43031,12 @@ pub const SQLITE: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = agent.id",
-          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (id) IN (VALUES %s)"
+          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (id) IN (VALUES %s)"
         },
         "name": {
           "conflict": "(\"name\")",
           "keep": "\"name\" = agent.\"name\"",
-          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (\"name\") IN (VALUES %s)"
+          "rows": "SELECT \"id\", \"name\", \"purpose\", \"instructions\", \"task\", \"role\", \"tools\", \"credentials\", \"model\", \"model_slot\", \"sandbox_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"image\", \"command\", \"limits\", \"can_delegate_to\", \"max_subagent_depth\", \"max_subagents_per_run\", \"ifc_mode\", \"ifc_max_clearance\", \"allow_untrusted_internet_with_confidential_reads\", \"inbound\", \"created_at\", \"_version\" FROM agent WHERE (\"name\") IN (VALUES %s)"
         }
       },
       "agents": "definitions"
@@ -42865,7 +43362,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM agent_approval%s%s LIMIT %d",
         "pageAfterKey": "agent_approval.id %s %s",
         "pageAfter": "(%s, agent_approval.id) %s ((SELECT %s FROM agent_approval AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM agent_approval AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM agent_approval AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, agent_approval.id AS _page_key FROM agent_approval WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, agent_approval.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent_approval.id AS _page_key FROM agent_approval WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent_approval.id AS _page_key FROM agent_approval WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS agent_approval",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", agent_approval.id %s",
@@ -42994,7 +43491,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM agent_budget%s%s LIMIT %d",
         "pageAfterKey": "agent_budget.id %s %s",
         "pageAfter": "(%s, agent_budget.id) %s ((SELECT %s FROM agent_budget AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM agent_budget AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM agent_budget AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, agent_budget.id AS _page_key FROM agent_budget WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, agent_budget.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent_budget.id AS _page_key FROM agent_budget WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent_budget.id AS _page_key FROM agent_budget WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS agent_budget",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", agent_budget.id %s",
@@ -43238,7 +43735,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM agent_control%s%s LIMIT %d",
         "pageAfterKey": "agent_control.id %s %s",
         "pageAfter": "(%s, agent_control.id) %s ((SELECT %s FROM agent_control AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM agent_control AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM agent_control AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, agent_control.id AS _page_key FROM agent_control WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, agent_control.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent_control.id AS _page_key FROM agent_control WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent_control.id AS _page_key FROM agent_control WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS agent_control",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", agent_control.id %s",
@@ -43925,6 +44422,73 @@ pub const SQLITE: &str = r#"{
           "sortable": true
         },
         {
+          "name": "executionMode",
+          "column": "execution_mode",
+          "field": "executionMode",
+          "qualified": "agent_run.execution_mode",
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "ilike",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "idleShutdownSeconds",
+          "column": "idle_shutdown_seconds",
+          "field": "idleShutdownSeconds",
+          "qualified": "agent_run.idle_shutdown_seconds",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "maxLifetimeSeconds",
+          "column": "max_lifetime_seconds",
+          "field": "maxLifetimeSeconds",
+          "qualified": "agent_run.max_lifetime_seconds",
+          "filter": [
+            "eq",
+            "ne",
+            "gt",
+            "gte",
+            "lt",
+            "lte",
+            "between",
+            "in",
+            "notIn",
+            "isNull"
+          ],
+          "sortable": true
+        },
+        {
+          "name": "singleInstance",
+          "column": "single_instance",
+          "field": "singleInstance",
+          "qualified": "agent_run.single_instance",
+          "boolean": true,
+          "filter": [
+            "eq",
+            "ne",
+            "in",
+            "notIn",
+            "isNull"
+          ]
+        },
+        {
           "name": "outcome",
           "column": "outcome",
           "field": "outcome",
@@ -44501,9 +45065,9 @@ pub const SQLITE: &str = r#"{
         }
       ],
       "statements": {
-        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
-        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_ttl_ms\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"ifc_flow_state\", \"agent_run\".\"ifc_egress_blocks\", \"agent_run\".\"ifc_declassifications\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cache_read_tokens\", \"agent_run\".\"cache_write_tokens\", \"agent_run\".\"usage_integrity\", \"agent_run\".\"pricing_identity\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"parent_run_id\", \"agent_run\".\"root_run_id\", \"agent_run\".\"depth\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
-        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = ?1",
+        "columns": "\"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "qualifiedColumns": "\"agent_run\".\"id\", \"agent_run\".\"lease_holder\", \"agent_run\".\"lease_token\", \"agent_run\".\"lease_acquired_at\", \"agent_run\".\"lease_renewed_at\", \"agent_run\".\"lease_expires_at\", \"agent_run\".\"lease_ttl_ms\", \"agent_run\".\"lease_expiries\", \"agent_run\".\"lease_ended\", \"agent_run\".\"retries_total\", \"agent_run\".\"retries_class_attempts\", \"agent_run\".\"retries_best_score\", \"agent_run\".\"retries_exhausted\", \"agent_run\".\"retries_stuck\", \"agent_run\".\"retries_retry_at\", \"agent_run\".\"retries_failing_since\", \"agent_run\".\"retries_keyed_by\", \"agent_run\".\"status\", \"agent_run\".\"status_entered_at\", \"agent_run\".\"agent\", \"agent_run\".\"agent_name\", \"agent_run\".\"definition_version\", \"agent_run\".\"trigger\", \"agent_run\".\"trigger_table\", \"agent_run\".\"trigger_key\", \"agent_run\".\"event\", \"agent_run\".\"input\", \"agent_run\".\"requested_by\", \"agent_run\".\"requested_by_kind\", \"agent_run\".\"acting_for_kind\", \"agent_run\".\"acting_for\", \"agent_run\".\"acting_for_table\", \"agent_run\".\"trust\", \"agent_run\".\"targets\", \"agent_run\".\"grants\", \"agent_run\".\"instance\", \"agent_run\".\"sandbox_slot\", \"agent_run\".\"model_slot\", \"agent_run\".\"execution_mode\", \"agent_run\".\"idle_shutdown_seconds\", \"agent_run\".\"max_lifetime_seconds\", \"agent_run\".\"single_instance\", \"agent_run\".\"outcome\", \"agent_run\".\"detail\", \"agent_run\".\"attempts\", \"agent_run\".\"turns\", \"agent_run\".\"reads\", \"agent_run\".\"writes\", \"agent_run\".\"messages_sent\", \"agent_run\".\"approvals\", \"agent_run\".\"untrusted\", \"agent_run\".\"ifc_flow_state\", \"agent_run\".\"ifc_egress_blocks\", \"agent_run\".\"ifc_declassifications\", \"agent_run\".\"input_tokens\", \"agent_run\".\"output_tokens\", \"agent_run\".\"cache_read_tokens\", \"agent_run\".\"cache_write_tokens\", \"agent_run\".\"usage_integrity\", \"agent_run\".\"pricing_identity\", \"agent_run\".\"cost\", \"agent_run\".\"credential_uses\", \"agent_run\".\"untrusted_calls\", \"agent_run\".\"transcript\", \"agent_run\".\"transcript_object\", \"agent_run\".\"transcript_pruned_at\", \"agent_run\".\"parent_run_id\", \"agent_run\".\"root_run_id\", \"agent_run\".\"depth\", \"agent_run\".\"created_at\", \"agent_run\".\"started_at\", \"agent_run\".\"ended_at\", \"agent_run\".\"_version\"",
+        "getOne": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE id = ?1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
@@ -44513,7 +45077,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM agent_run%s%s LIMIT %d",
         "pageAfterKey": "agent_run.id %s %s",
         "pageAfter": "(%s, agent_run.id) %s ((SELECT %s FROM agent_run AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM agent_run AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM agent_run AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, agent_run.id AS _page_key FROM agent_run WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, agent_run.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent_run.id AS _page_key FROM agent_run WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, agent_run.id AS _page_key FROM agent_run WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS agent_run",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", agent_run.id %s",
@@ -44522,11 +45086,11 @@ pub const SQLITE: &str = r#"{
         "insertMany": "INSERT INTO agent_run (%s) VALUES %s RETURNING %s",
         "update": "UPDATE agent_run SET %s, _version = _version + 1 WHERE id = ?%d",
         "versionFence": " AND _version = ?%d",
-        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "returning": " RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
         "updateMany": "UPDATE agent_run SET %s%s",
         "updatedAt": "updated_at = strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now')",
         "updatedBy": "updated_by = ?%d",
-        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
+        "upsert": "INSERT INTO agent_run (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\"",
         "softDelete": "",
         "softDeleteIfVersion": "",
         "delete": "DELETE FROM agent_run WHERE id = ?1",
@@ -44537,7 +45101,7 @@ pub const SQLITE: &str = r#"{
         "id": {
           "conflict": "(id)",
           "keep": "id = agent_run.id",
-          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (VALUES %s)"
+          "rows": "SELECT \"id\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"agent\", \"agent_name\", \"definition_version\", \"trigger\", \"trigger_table\", \"trigger_key\", \"event\", \"input\", \"requested_by\", \"requested_by_kind\", \"acting_for_kind\", \"acting_for\", \"acting_for_table\", \"trust\", \"targets\", \"grants\", \"instance\", \"sandbox_slot\", \"model_slot\", \"execution_mode\", \"idle_shutdown_seconds\", \"max_lifetime_seconds\", \"single_instance\", \"outcome\", \"detail\", \"attempts\", \"turns\", \"reads\", \"writes\", \"messages_sent\", \"approvals\", \"untrusted\", \"ifc_flow_state\", \"ifc_egress_blocks\", \"ifc_declassifications\", \"input_tokens\", \"output_tokens\", \"cache_read_tokens\", \"cache_write_tokens\", \"usage_integrity\", \"pricing_identity\", \"cost\", \"credential_uses\", \"untrusted_calls\", \"transcript\", \"transcript_object\", \"transcript_pruned_at\", \"parent_run_id\", \"root_run_id\", \"depth\", \"created_at\", \"started_at\", \"ended_at\", \"_version\" FROM agent_run WHERE (id) IN (VALUES %s)"
         }
       },
       "behaviors": {
@@ -44715,7 +45279,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM autonomy_policy%s%s LIMIT %d",
         "pageAfterKey": "autonomy_policy.id %s %s",
         "pageAfter": "(%s, autonomy_policy.id) %s ((SELECT %s FROM autonomy_policy AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM autonomy_policy AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM autonomy_policy AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, autonomy_policy.id AS _page_key FROM autonomy_policy WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, autonomy_policy.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, autonomy_policy.id AS _page_key FROM autonomy_policy WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, autonomy_policy.id AS _page_key FROM autonomy_policy WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS autonomy_policy",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", autonomy_policy.id %s",
@@ -45048,7 +45612,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM channel_identity%s%s LIMIT %d",
         "pageAfterKey": "channel_identity.id %s %s",
         "pageAfter": "(%s, channel_identity.id) %s ((SELECT %s FROM channel_identity AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM channel_identity AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM channel_identity AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, channel_identity.id AS _page_key FROM channel_identity WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, channel_identity.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, channel_identity.id AS _page_key FROM channel_identity WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, channel_identity.id AS _page_key FROM channel_identity WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS channel_identity",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", channel_identity.id %s",
@@ -45159,7 +45723,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM channel_trust%s%s LIMIT %d",
         "pageAfterKey": "channel_trust.id %s %s",
         "pageAfter": "(%s, channel_trust.id) %s ((SELECT %s FROM channel_trust AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM channel_trust AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM channel_trust AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, channel_trust.id AS _page_key FROM channel_trust WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, channel_trust.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, channel_trust.id AS _page_key FROM channel_trust WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, channel_trust.id AS _page_key FROM channel_trust WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS channel_trust",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", channel_trust.id %s",
@@ -45350,7 +45914,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM conversation%s%s LIMIT %d",
         "pageAfterKey": "conversation.id %s %s",
         "pageAfter": "(%s, conversation.id) %s ((SELECT %s FROM conversation AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM conversation AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM conversation AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, conversation.id AS _page_key FROM conversation WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, conversation.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, conversation.id AS _page_key FROM conversation WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, conversation.id AS _page_key FROM conversation WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS conversation",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", conversation.id %s",
@@ -45432,7 +45996,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM customer%s%s LIMIT %d",
         "pageAfterKey": "customer.id %s %s",
         "pageAfter": "(%s, customer.id) %s ((SELECT %s FROM customer AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM customer AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM customer AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, customer.id AS _page_key FROM customer WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, customer.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, customer.id AS _page_key FROM customer WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, customer.id AS _page_key FROM customer WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS customer",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", customer.id %s",
@@ -45823,7 +46387,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM delivery%s%s LIMIT %d",
         "pageAfterKey": "delivery.id %s %s",
         "pageAfter": "(%s, delivery.id) %s ((SELECT %s FROM delivery AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM delivery AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM delivery AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, delivery.id AS _page_key FROM delivery WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, delivery.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, delivery.id AS _page_key FROM delivery WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, delivery.id AS _page_key FROM delivery WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS delivery",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", delivery.id %s",
@@ -46112,7 +46676,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM \"grant\"%s%s LIMIT %d",
         "pageAfterKey": "\"grant\".id %s %s",
         "pageAfter": "(%s, \"grant\".id) %s ((SELECT %s FROM \"grant\" AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM \"grant\" AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM \"grant\" AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, \"grant\".id AS _page_key FROM \"grant\" WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, \"grant\".id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, \"grant\".id AS _page_key FROM \"grant\" WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, \"grant\".id AS _page_key FROM \"grant\" WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS \"grant\"",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", \"grant\".id %s",
@@ -46239,7 +46803,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM invoice%s%s LIMIT %d",
         "pageAfterKey": "invoice.id %s %s",
         "pageAfter": "(%s, invoice.id) %s ((SELECT %s FROM invoice AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM invoice AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM invoice AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, invoice.id AS _page_key FROM invoice WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, invoice.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, invoice.id AS _page_key FROM invoice WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, invoice.id AS _page_key FROM invoice WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS invoice",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", invoice.id %s",
@@ -46768,7 +47332,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM message%s%s LIMIT %d",
         "pageAfterKey": "message.id %s %s",
         "pageAfter": "(%s, message.id) %s ((SELECT %s FROM message AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM message AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM message AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, message.id AS _page_key FROM message WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, message.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, message.id AS _page_key FROM message WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, message.id AS _page_key FROM message WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS message",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", message.id %s",
@@ -47161,7 +47725,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM notice%s%s LIMIT %d",
         "pageAfterKey": "notice.id %s %s",
         "pageAfter": "(%s, notice.id) %s ((SELECT %s FROM notice AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM notice AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM notice AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, notice.id AS _page_key FROM notice WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, notice.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, notice.id AS _page_key FROM notice WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, notice.id AS _page_key FROM notice WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS notice",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", notice.id %s",
@@ -47360,7 +47924,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM notice_preference%s%s LIMIT %d",
         "pageAfterKey": "notice_preference.id %s %s",
         "pageAfter": "(%s, notice_preference.id) %s ((SELECT %s FROM notice_preference AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM notice_preference AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM notice_preference AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, notice_preference.id AS _page_key FROM notice_preference WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, notice_preference.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, notice_preference.id AS _page_key FROM notice_preference WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, notice_preference.id AS _page_key FROM notice_preference WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS notice_preference",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", notice_preference.id %s",
@@ -47585,7 +48149,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM notice_route%s%s LIMIT %d",
         "pageAfterKey": "notice_route.id %s %s",
         "pageAfter": "(%s, notice_route.id) %s ((SELECT %s FROM notice_route AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM notice_route AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM notice_route AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, notice_route.id AS _page_key FROM notice_route WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, notice_route.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, notice_route.id AS _page_key FROM notice_route WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, notice_route.id AS _page_key FROM notice_route WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS notice_route",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", notice_route.id %s",
@@ -47810,7 +48374,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM oauth_client%s%s LIMIT %d",
         "pageAfterKey": "oauth_client.id %s %s",
         "pageAfter": "(%s, oauth_client.id) %s ((SELECT %s FROM oauth_client AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM oauth_client AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM oauth_client AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_client.id AS _page_key FROM oauth_client WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, oauth_client.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_client.id AS _page_key FROM oauth_client WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_client.id AS _page_key FROM oauth_client WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS oauth_client",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", oauth_client.id %s",
@@ -48120,7 +48684,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM oauth_code%s%s LIMIT %d",
         "pageAfterKey": "oauth_code.id %s %s",
         "pageAfter": "(%s, oauth_code.id) %s ((SELECT %s FROM oauth_code AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM oauth_code AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM oauth_code AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_code.id AS _page_key FROM oauth_code WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, oauth_code.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_code.id AS _page_key FROM oauth_code WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_code.id AS _page_key FROM oauth_code WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS oauth_code",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", oauth_code.id %s",
@@ -48351,7 +48915,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM oauth_grant%s%s LIMIT %d",
         "pageAfterKey": "oauth_grant.id %s %s",
         "pageAfter": "(%s, oauth_grant.id) %s ((SELECT %s FROM oauth_grant AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM oauth_grant AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM oauth_grant AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_grant.id AS _page_key FROM oauth_grant WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, oauth_grant.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_grant.id AS _page_key FROM oauth_grant WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_grant.id AS _page_key FROM oauth_grant WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS oauth_grant",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", oauth_grant.id %s",
@@ -48581,7 +49145,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM oauth_token%s%s LIMIT %d",
         "pageAfterKey": "oauth_token.id %s %s",
         "pageAfter": "(%s, oauth_token.id) %s ((SELECT %s FROM oauth_token AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM oauth_token AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM oauth_token AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_token.id AS _page_key FROM oauth_token WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, oauth_token.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_token.id AS _page_key FROM oauth_token WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_token.id AS _page_key FROM oauth_token WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS oauth_token",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", oauth_token.id %s",
@@ -48918,7 +49482,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM reply%s%s LIMIT %d",
         "pageAfterKey": "reply.id %s %s",
         "pageAfter": "(%s, reply.id) %s ((SELECT %s FROM reply AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM reply AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM reply AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, reply.id AS _page_key FROM reply WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, reply.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, reply.id AS _page_key FROM reply WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, reply.id AS _page_key FROM reply WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS reply",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", reply.id %s",
@@ -49027,7 +49591,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM role%s%s LIMIT %d",
         "pageAfterKey": "role.id %s %s",
         "pageAfter": "(%s, role.id) %s ((SELECT %s FROM role AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM role AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM role AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, role.id AS _page_key FROM role WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, role.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, role.id AS _page_key FROM role WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, role.id AS _page_key FROM role WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS role",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", role.id %s",
@@ -49226,7 +49790,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM \"session\"%s%s LIMIT %d",
         "pageAfterKey": "\"session\".id %s %s",
         "pageAfter": "(%s, \"session\".id) %s ((SELECT %s FROM \"session\" AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM \"session\" AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM \"session\" AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, \"session\".id AS _page_key FROM \"session\" WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, \"session\".id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, \"session\".id AS _page_key FROM \"session\" WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, \"session\".id AS _page_key FROM \"session\" WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS \"session\"",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", \"session\".id %s",
@@ -49408,7 +49972,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM task%s%s LIMIT %d",
         "pageAfterKey": "task.id %s %s",
         "pageAfter": "(%s, task.id) %s ((SELECT %s FROM task AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM task AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM task AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, task.id AS _page_key FROM task WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, task.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, task.id AS _page_key FROM task WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, task.id AS _page_key FROM task WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS task",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", task.id %s",
@@ -49557,7 +50121,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM task_note%s%s LIMIT %d",
         "pageAfterKey": "task_note.id %s %s",
         "pageAfter": "(%s, task_note.id) %s ((SELECT %s FROM task_note AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM task_note AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM task_note AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, task_note.id AS _page_key FROM task_note WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, task_note.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, task_note.id AS _page_key FROM task_note WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, task_note.id AS _page_key FROM task_note WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS task_note",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", task_note.id %s",
@@ -49825,7 +50389,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM user_api_key%s%s LIMIT %d",
         "pageAfterKey": "user_api_key.id %s %s",
         "pageAfter": "(%s, user_api_key.id) %s ((SELECT %s FROM user_api_key AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM user_api_key AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM user_api_key AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, user_api_key.id AS _page_key FROM user_api_key WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, user_api_key.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, user_api_key.id AS _page_key FROM user_api_key WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, user_api_key.id AS _page_key FROM user_api_key WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS user_api_key",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", user_api_key.id %s",
@@ -49994,7 +50558,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM user_credential%s%s LIMIT %d",
         "pageAfterKey": "user_credential.id %s %s",
         "pageAfter": "(%s, user_credential.id) %s ((SELECT %s FROM user_credential AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM user_credential AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM user_credential AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, user_credential.id AS _page_key FROM user_credential WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, user_credential.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, user_credential.id AS _page_key FROM user_credential WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, user_credential.id AS _page_key FROM user_credential WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS user_credential",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", user_credential.id %s",
@@ -50124,7 +50688,7 @@ pub const SQLITE: &str = r#"{
         "page": "SELECT %s FROM user_role_grant%s%s LIMIT %d",
         "pageAfterKey": "user_role_grant.id %s %s",
         "pageAfter": "(%s, user_role_grant.id) %s ((SELECT %s FROM user_role_grant AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "CASE (SELECT %s IS NULL FROM user_role_grant AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM user_role_grant AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, user_role_grant.id AS _page_key FROM user_role_grant WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, user_role_grant.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, user_role_grant.id AS _page_key FROM user_role_grant WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, user_role_grant.id AS _page_key FROM user_role_grant WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS user_role_grant",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
         "pageTiebreak": ", user_role_grant.id %s",

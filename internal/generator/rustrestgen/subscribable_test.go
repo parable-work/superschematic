@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/loader"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -60,6 +61,58 @@ func TestSubscribableRustRoutesGeneration(t *testing.T) {
 		"if accepts_event_stream(&headers)",
 		"serve_subscription(ServeSubscriptionParams",
 		"extract_subscription_payload(resp)",
+	} {
+		if !strings.Contains(routerSrc, want) {
+			t.Errorf("router.rs missing %q", want)
+		}
+	}
+}
+
+func TestSubscribableRustDeltaAndMultiplexGeneration(t *testing.T) {
+	dbSchema, err := loader.LoadService(filepath.Join(fixturesDir, "fixture-db"))
+	if err != nil {
+		t.Fatalf("load fixture-db: %v", err)
+	}
+	maxBackfill := 300
+	retention := 900
+	output := generateRustAPI(t, "fixture-api", true, "fixture-db", dbSchema, withoutEncryption, func(s *ir.Schema) {
+		withSubscribableGetTenant(s)
+		for _, set := range s.OperationSets {
+			for _, op := range set.Operations {
+				if op.Name == "getTenant" && op.Subscribable != nil {
+					op.Subscribable.Mode = ir.SubscribableModeDelta
+					op.Subscribable.CursorField = "updatedAt"
+					op.Subscribable.MaxBackfillRows = &maxBackfill
+					op.Subscribable.RetentionWindowSeconds = &retention
+					op.Subscribable.ResolvedWatches[0].AudienceScoped = true
+				}
+			}
+		}
+	})
+	output.Subscriptions = &apigen.SubscriptionsConfig{
+		SSE:                  true,
+		MultiplexWebSocket:   "/api/subscriptions",
+		MaxSubsPerConnection: 16,
+		DrainJitterMs:        4000,
+	}
+	outDir := t.TempDir()
+	output.RuntimeDepPath = "../runtime"
+	if err := WriteAPI(output, outDir); err != nil {
+		t.Fatalf("WriteAPI: %v", err)
+	}
+	routerBytes, err := os.ReadFile(filepath.Join(outDir, "src", "router.rs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	routerSrc := string(routerBytes)
+	for _, want := range []string{
+		"audience_scoped: true",
+		"mode: SubscribableMode::Delta",
+		`cursor_field: Some("updatedAt")`,
+		"max_backfill_rows: 300",
+		"retention_window_seconds: 900",
+		`pub const MULTIPLEX_WEBSOCKET_PATH: &str = "/api/subscriptions";`,
+		"pub const MULTIPLEX_MAX_SUBS_PER_CONNECTION: usize = 16;",
 	} {
 		if !strings.Contains(routerSrc, want) {
 			t.Errorf("router.rs missing %q", want)

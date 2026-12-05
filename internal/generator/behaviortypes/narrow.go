@@ -3,6 +3,7 @@ package behaviortypes
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -508,11 +509,11 @@ func commentsPostedBlocks(kinds []any) ([]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		for name, member := range commentsMoveMembers {
+		for _, name := range slices.Sorted(maps.Keys(commentsMoveMembers)) {
 			if _, ok := properties[name]; ok {
 				return nil, fmt.Errorf("a code block already declares %s", name)
 			}
-			properties[name] = cloneValue(member)
+			properties[name] = cloneValue(commentsMoveMembers[name])
 		}
 		return out, nil
 	}
@@ -1016,8 +1017,14 @@ func narrowReconcile(n *Narrowing, config map[string]any, target Target) error {
 	}
 	nullable := ref(state, "")
 	nullable["nullable"] = true
-	for name, replacement := range map[string]map[string]any{"observed": ref(state, ""), "status": nullable} {
-		if err := setOperationProperty(n.Results, "observe", nil, name, replacement); err != nil {
+	for _, entry := range []struct {
+		name        string
+		replacement map[string]any
+	}{
+		{"observed", ref(state, "")},
+		{"status", nullable},
+	} {
+		if err := setOperationProperty(n.Results, "observe", nil, entry.name, entry.replacement); err != nil {
 			return err
 		}
 	}

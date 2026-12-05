@@ -2068,6 +2068,29 @@ superschematic erasure abort <request-id> --url http://localhost:8080/api --root
 | `--digest` | required on `approve` | Frozen SHA-256 `inventoryDigest` from `erasure inventory` |
 | `--json` | false | Print the raw JSON response |
 
+## `provider`
+
+Validate runtime provider implementations against the core safety contracts (#930).
+
+### `provider test sandbox`
+
+Run the 7-invariant black-box conformance suite against a `SandboxProvider` or
+`RemoteAgentLauncher` executable (or the built-in local-process reference
+provider):
+
+```sh
+superschematic provider test sandbox --provider ./my-k8s-provider --timeout 120s
+superschematic provider test sandbox --provider builtin --json
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--provider` | `builtin` | provider executable path, or `builtin` for the built-in local-process provider |
+| `--timeout` | `120s` | maximum wall time for the conformance suite |
+| `--idle-seconds` | `3` | `idleShutdownSeconds` used in the idle self-reaping test |
+| `--ttl-seconds` | `2` | `maxLifetimeSeconds` used in the substrate TTL backstop test |
+| `--json` | false | emit the conformance report as JSON |
+
 ## Extension commands
 
 An extension that implements `cli.CommandProvider` adds its commands to

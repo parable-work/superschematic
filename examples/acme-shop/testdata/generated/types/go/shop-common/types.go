@@ -861,7 +861,7 @@ func (t *FeedItem) UnmarshalJSON(data []byte) error {
 		case "tags":
 		case "attributes":
 		default:
-			return fmt.Errorf("decode FeedItem: unknown field %q", key)
+			return fmt.Errorf("decode FeedItem: unknown field %q. Its fields are sku, name, price, tags, attributes", key)
 		}
 	}
 	if raw, ok := fields["sku"]; !ok || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {

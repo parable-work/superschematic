@@ -2,6 +2,9 @@ package providers
 
 import (
 	"context"
+	"fmt"
+	"regexp"
+	"strings"
 	"time"
 )
 
@@ -136,4 +139,127 @@ type SandboxProvider interface {
 	Cancel(ctx context.Context, id string) error
 	Status(ctx context.Context, id string) (SandboxStatus, error)
 	Cost(ctx context.Context, id string) (SandboxCost, error)
+}
+
+// RemoteAgentProtocolVersion is the current wire protocol version negotiated
+// by RemoteAgentLauncher implementations (#930).
+const RemoteAgentProtocolVersion = 1
+
+var digestPinnedImagePattern = regexp.MustCompile(`^[^\s@]+@sha256:[0-9a-f]{64}$`)
+
+// IsDigestPinnedImage reports whether image is a digest-pinned container
+// reference (<repo>@sha256:<64 hex chars>) (#930).
+func IsDigestPinnedImage(image string) bool {
+	return digestPinnedImagePattern.MatchString(image)
+}
+
+// RemoteAgentLaunchSpec is what a one-way remote agent handoff receives (#930).
+type RemoteAgentLaunchSpec struct {
+	// ProtocolVersion is negotiated before launch; unknown versions fail closed.
+	ProtocolVersion int `json:"protocolVersion"`
+	// AgentID is the logical agent identity used for single-instance convergence.
+	AgentID string `json:"agentId"`
+	// RunID is the agent run record id.
+	RunID string `json:"runId"`
+	// AttemptID is an optional caller-supplied attempt identifier.
+	AttemptID string `json:"attemptId,omitempty"`
+	// Image is a container image (digest-pinned for container substrates).
+	Image string `json:"image,omitempty"`
+	// Command is the command and arguments for process/container execution.
+	Command []string `json:"command,omitempty"`
+	// Env are non-secret bootstrap settings (e.g. AGENT_ENDPOINT, AGENT_RUN_ID).
+	Env map[string]string `json:"env,omitempty"`
+	// Secrets are bootstrap secrets (e.g. AGENT_RUN_TOKEN), delivered via
+	// immutable per-attempt secret mechanisms and never logged or persisted.
+	Secrets map[string]SecretValue `json:"secrets,omitempty"`
+	// IdleShutdownSeconds is the optional inactivity self-reap timeout.
+	IdleShutdownSeconds int `json:"idleShutdownSeconds,omitempty"`
+	// MaxLifetimeSeconds is the mandatory substrate-level hard TTL backstop.
+	MaxLifetimeSeconds int `json:"maxLifetimeSeconds"`
+	// SingleInstance requests convergence of concurrent launches for AgentID
+	// to a single live body.
+	SingleInstance bool `json:"singleInstance"`
+	// Limits are optional CPU/memory resource limits.
+	Limits *SandboxLimits `json:"limits,omitempty"`
+}
+
+// RemoteAgentLaunchResult is returned by a one-way RemoteAgentLauncher.Launch
+// call (#930).
+type RemoteAgentLaunchResult struct {
+	AttemptID string `json:"attemptId"`
+	// Converged is true when an existing live body for AgentID satisfied the
+	// launch without spawning a duplicate.
+	Converged bool `json:"converged"`
+}
+
+// RemoteAgentLauncher is an optional one-way remote substrate provider with
+// zero backchannel after launch (#930). Status flows via Presence heartbeats
+// and steering/stop via Lease directives.
+type RemoteAgentLauncher interface {
+	// ProtocolVersion returns the protocol version supported by this launcher.
+	ProtocolVersion() int
+	// Launch performs an idempotent one-way handoff to start or converge a
+	// remote body. Unknown protocol versions must fail closed without launching
+	// compute.
+	Launch(ctx context.Context, spec RemoteAgentLaunchSpec) (RemoteAgentLaunchResult, error)
+}
+
+// RemoteAgentLaunchErrorCode categorizes fail-closed RemoteAgentLaunchSpec errors.
+type RemoteAgentLaunchErrorCode string
+
+const (
+	RemoteLaunchErrUnsupportedProtocol RemoteAgentLaunchErrorCode = "unsupported_protocol"
+	RemoteLaunchErrInvalidSpec         RemoteAgentLaunchErrorCode = "invalid_spec"
+	RemoteLaunchErrUnpinnedImage       RemoteAgentLaunchErrorCode = "unpinned_image"
+)
+
+// RemoteAgentLaunchError is returned when a RemoteAgentLaunchSpec fails
+// fail-closed validation (#930).
+type RemoteAgentLaunchError struct {
+	Code    RemoteAgentLaunchErrorCode
+	Message string
+}
+
+func (e *RemoteAgentLaunchError) Error() string { return e.Message }
+
+// ValidateRemoteAgentLaunchSpec checks spec against supportedProtocolVersion
+// before any secret is created or compute launched (#930).
+func ValidateRemoteAgentLaunchSpec(spec RemoteAgentLaunchSpec, supportedProtocolVersion int, requireDigestPinnedImage bool) error {
+	if spec.ProtocolVersion != supportedProtocolVersion {
+		return &RemoteAgentLaunchError{
+			Code:    RemoteLaunchErrUnsupportedProtocol,
+			Message: fmt.Sprintf("unsupported remote agent protocolVersion %d; launcher supports %d", spec.ProtocolVersion, supportedProtocolVersion),
+		}
+	}
+	if strings.TrimSpace(spec.AgentID) == "" {
+		return &RemoteAgentLaunchError{
+			Code:    RemoteLaunchErrInvalidSpec,
+			Message: "remote agent launch requires a non-empty agentId",
+		}
+	}
+	if strings.TrimSpace(spec.RunID) == "" {
+		return &RemoteAgentLaunchError{
+			Code:    RemoteLaunchErrInvalidSpec,
+			Message: "remote agent launch requires a non-empty runId",
+		}
+	}
+	if spec.MaxLifetimeSeconds <= 0 {
+		return &RemoteAgentLaunchError{
+			Code:    RemoteLaunchErrInvalidSpec,
+			Message: "remote agent launch requires a positive maxLifetimeSeconds as a mandatory substrate TTL backstop",
+		}
+	}
+	if spec.IdleShutdownSeconds < 0 {
+		return &RemoteAgentLaunchError{
+			Code:    RemoteLaunchErrInvalidSpec,
+			Message: "idleShutdownSeconds must not be negative",
+		}
+	}
+	if requireDigestPinnedImage && !IsDigestPinnedImage(spec.Image) {
+		return &RemoteAgentLaunchError{
+			Code:    RemoteLaunchErrUnpinnedImage,
+			Message: fmt.Sprintf("remote container image must be digest-pinned (<repo>@sha256:<64-hex>), got %q", spec.Image),
+		}
+	}
+	return nil
 }

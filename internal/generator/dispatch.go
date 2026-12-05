@@ -797,6 +797,7 @@ func (r run) typeScriptAPI() (*tsrestgen.APIOutput, *envgen.ConfigOutput, error)
 		MCP:              r.Outputs.APIEnabled() && r.Outputs.API.MCP,
 		MCPInstructions:  r.Outputs.MCPInstructions(),
 		ConformanceTrace: r.Outputs.APIConformanceTrace(),
+		Subscriptions:    r.apiSubscriptionsConfig(),
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("generator: typescript api for %s: %w", r.Config.Name, err)
@@ -1132,6 +1133,21 @@ func (r run) resolveUpstreamAuth() (string, *ir.Schema, error) {
 	return name, upstream, nil
 }
 
+// apiSubscriptionsConfig translates outputs.api.subscriptions into
+// apigen.SubscriptionsConfig (#927), or nil when unset.
+func (r run) apiSubscriptionsConfig() *apigen.SubscriptionsConfig {
+	if r.Outputs == nil || r.Outputs.APISubscriptions() == nil {
+		return nil
+	}
+	return &apigen.SubscriptionsConfig{
+		SSE:                     r.Outputs.SubscriptionsSSEEnabled(),
+		MultiplexWebSocket:      r.Outputs.SubscriptionsMultiplexWebSocket(),
+		MaxSubsPerConnection:    r.Outputs.SubscriptionsMaxSubsPerConnection(),
+		DrainJitterMs:           r.Outputs.SubscriptionsDrainJitterMs(),
+		SingleflightAuthCacheMs: r.Outputs.SubscriptionsSingleflightAuthCacheMs(),
+	}
+}
+
 // buildAPIOutput assembles the apigen output consumed by both the API server
 // writer and the SDK generators. Returns (nil, nil) when the schema declares
 // no operations.
@@ -1183,6 +1199,7 @@ func (m *runMemo) buildAPIOutput() (*apigen.APIOutput, error) {
 		Naming:             r.Options.Naming,
 		Provider:           provider,
 		Clock:              r.Options.Clock,
+		Subscriptions:      r.apiSubscriptionsConfig(),
 		OpenAPIHooks:       r.Registry.OpenAPIHooks(),
 		ToolHooks:          r.Registry.ToolHooks(),
 		RateLimitKeys:      r.Registry.RateLimitKeys(),
@@ -1762,6 +1779,7 @@ func (r run) rustAPI() (*rustrestgen.APIOutput, *envgen.ConfigOutput, error) {
 		MCP:              r.Outputs.APIEnabled() && r.Outputs.API.MCP,
 		MCPInstructions:  r.Outputs.MCPInstructions(),
 		ConformanceTrace: r.Outputs.APIConformanceTrace(),
+		Subscriptions:    r.apiSubscriptionsConfig(),
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("generator: rust api for %s: %w", r.Config.Name, err)
@@ -1863,12 +1881,14 @@ func (r run) rustDeps(schemas map[string]*ir.Schema) (rustrestgen.DepsInfo, erro
 		if dbCfg == nil && r.Options.LoadDependencyConfig != nil {
 			dbCfg, _ = r.Options.LoadDependencyConfig(db)
 		}
+		dbRustTypes := false
 		if dbCfg != nil {
 			outputs, err := registry.ParseOutputs(dbCfg.Outputs, r.Registry)
 			if err != nil {
 				return deps, fmt.Errorf("generator: schema config for %s: %w", db, err)
 			}
 			deps.SQLite = outputs.SQLDialects()[0] == registry.SQLDialectSQLite
+			dbRustTypes = outputs.TypesEnabled(LangRust)
 		}
 		if err := r.rustQueueTypes(db, apiDir, &deps); err != nil {
 			return deps, err
@@ -1876,6 +1896,14 @@ func (r run) rustDeps(schemas map[string]*ir.Schema) (rustrestgen.DepsInfo, erro
 		deps.FileProcessing = r.rustFiles(db)
 		if err := r.rustFieldKeys(db, &deps); err != nil {
 			return deps, err
+		}
+		if deps.DatabaseTypesCrate == "" && dbRustTypes && r.schemaHasSourceFilter(db) {
+			path, err := naming.RelPath(apiDir, TypesDir(r.Options.OutputRoot, LangRust, db))
+			if err != nil {
+				return deps, fmt.Errorf("generator: the Rust types of %s from %s: %w", db, r.Config.Name, err)
+			}
+			deps.DatabaseTypesCrate = r.Options.Naming.RustTypesCrate(db)
+			deps.DatabaseTypesPath = path
 		}
 	} else if len(r.Schema.Workers) > 0 {
 		return deps, fmt.Errorf("generator: %s declares workers, and connects to no database, which holds their queues; set its authDb to the DB service that declares them (D53)", r.Config.Name)
@@ -1908,6 +1936,25 @@ func (r run) rustDeps(schemas map[string]*ir.Schema) (rustrestgen.DepsInfo, erro
 		})
 	}
 	return deps, nil
+}
+
+func (r run) schemaHasSourceFilter(db string) bool {
+	prefix := db + "."
+	for _, set := range r.Schema.OperationSets {
+		if set == nil {
+			continue
+		}
+		for _, op := range set.Operations {
+			if op == nil || op.Filter == nil || !op.TypeRef.IsArray {
+				continue
+			}
+			td := r.Schema.Types[op.TypeRef.Name]
+			if td != nil && td.Source != nil && strings.HasPrefix(td.Source.Target, prefix) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // rustQueueTypes sets the Rust types crate of db, the database of the Rust

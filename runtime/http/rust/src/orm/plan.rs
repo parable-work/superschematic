@@ -129,6 +129,22 @@ pub(crate) struct Plan<'a> {
 }
 
 /// What a page's statement was written with, which reading its rows needs.
+struct NullsPageArgs<'a> {
+    template: &'a str,
+    columns: &'a str,
+    and: &'a str,
+    conditions: &'a [String],
+    page_key_col: &'a str,
+    sort_col: &'a str,
+    after_placeholder: &'a str,
+    page_key_tenant: &'a str,
+    comparison: &'a str,
+    after_key_clause: &'a str,
+    order: &'a str,
+    direction: &'a str,
+    page_limit: u64,
+}
+
 pub(crate) struct PagePlan {
     pub(crate) statement: Statement,
     pub(crate) limit: usize,
@@ -469,6 +485,38 @@ impl<'a> Plan<'a> {
             value: value.clone(),
             marks: Marks::of(column),
         })
+    }
+
+    /// Plans a `@manyToMany` join-table pair read for `owner_keys`, appending
+    /// a `tenant_id` predicate when the join table is tenant-scoped (D107).
+    pub(crate) fn join_pairs(
+        &self,
+        join: &super::ManyJoin,
+        target: &Table,
+        owner_keys: &[Value],
+    ) -> Result<Statement, Error> {
+        let mut args = Vec::with_capacity(owner_keys.len() + 1);
+        let mut placeholders = Vec::with_capacity(owner_keys.len());
+        for key in owner_keys {
+            args.push(self.key(key)?);
+            placeholders.push(self.placeholder(args.len())?);
+        }
+        let mut extra = String::new();
+        if join.tenant_scoped {
+            let scoped_table = if self.table.tenant_scoped {
+                self.table
+            } else {
+                target
+            };
+            if let Some(tid) = self.require_tenant_id(scoped_table, false)? {
+                args.push(self.tenant_bound(scoped_table, tid));
+                let ph = self.placeholder(args.len())?;
+                extra = format!(" AND {}.\"tenant_id\" = {ph}", join.table);
+            }
+        }
+        let in_list = placeholders.join(", ");
+        let sql = fill(&join.pairs, &[&in_list, &extra])?;
+        Ok(Statement { sql, args })
     }
 
     /// One of a merge's statements with its arguments (D147): the key of
@@ -816,19 +864,23 @@ impl<'a> Plan<'a> {
                 continue;
             };
             let source = self.definition.table(&many.target)?;
-            let foreign = source.column(&many.column).ok_or_else(|| {
-                Error::Definition(format!(
-                    "{}'s relation {} reads {}, which {} has no column of",
-                    table.name, many.name, many.column, source.name
-                ))
-            })?;
             let where_ = inner_of(source, through, args)?;
-            conditions.push(format!(
-                "{} IN (SELECT {} FROM {}{where_})",
-                table.key_column().qualified,
-                foreign.qualified,
-                source.table,
-            ));
+            if let Some(join) = &many.join {
+                conditions.push(fill(&join.probe, &[&where_])?);
+            } else {
+                let foreign = source.column(&many.column).ok_or_else(|| {
+                    Error::Definition(format!(
+                        "{}'s relation {} reads {}, which {} has no column of",
+                        table.name, many.name, many.column, source.name
+                    ))
+                })?;
+                conditions.push(format!(
+                    "{} IN (SELECT {} FROM {}{where_})",
+                    table.key_column().qualified,
+                    foreign.qualified,
+                    source.table,
+                ));
+            }
         }
         Ok(conditions)
     }
@@ -1465,6 +1517,10 @@ impl<'a> Plan<'a> {
             (">", "ASC")
         };
         let mut key_exists = None;
+        let mut use_nulls_union = false;
+        let mut after_placeholder = String::new();
+        let mut after_key_clause = String::new();
+        let mut page_key_tenant = String::new();
         if let Some(after) = options.after.as_ref().filter(|after| !after.is_null()) {
             let key = table.key_column();
             let held = match after {
@@ -1486,42 +1542,43 @@ impl<'a> Plan<'a> {
             if first_is_key {
                 conditions.push(after_key);
             } else if resolved.len() == 1 {
-                // The key's row gives the sort field's value. After a null
-                // come the nulls past the key; after a value, every null
-                // and the values past it.
-                let mut after_value = fill(
-                    &s.page_after,
-                    &[
-                        &primary.column.qualified,
-                        &comparison,
-                        &primary.page_key,
-                        &placeholder,
-                        &placeholder,
-                    ],
-                )?;
-                if primary.nulls {
-                    after_value = fill(
-                        &s.page_after_nulls,
+                if primary.nulls && s.page_after_nulls.starts_with("WITH ") {
+                    use_nulls_union = true;
+                    after_placeholder = placeholder;
+                    after_key_clause = after_key;
+                    page_key_tenant = self.page_key_tenant_clause(table, &mut args)?;
+                } else {
+                    // The key's row gives the sort field's value. After a null
+                    // come the nulls past the key; after a value, every null
+                    // and the values past it.
+                    let mut after_value = fill(
+                        &s.page_after,
                         &[
+                            &primary.column.qualified,
+                            &comparison,
                             &primary.page_key,
                             &placeholder,
-                            &primary.column.qualified,
-                            &after_key,
-                            &primary.column.qualified,
-                            &after_value,
+                            &placeholder,
                         ],
                     )?;
+                    if primary.nulls {
+                        after_value = fill(
+                            &s.page_after_nulls,
+                            &[
+                                &primary.page_key,
+                                &placeholder,
+                                &primary.column.qualified,
+                                &after_key,
+                                &primary.column.qualified,
+                                &after_value,
+                            ],
+                        )?;
+                    }
+                    conditions.push(after_value);
                 }
-                conditions.push(after_value);
                 // A key whose row no longer exists places no row: only
                 // then is the page empty without being the last.
-                let mut ke_sql = s.page_key_exists.clone();
-                let mut ke_args = vec![bound];
-                self.append_tenant_to_exists(table, &mut ke_sql, &mut ke_args)?;
-                key_exists = Some(Statement {
-                    sql: ke_sql,
-                    args: ke_args,
-                });
+                key_exists = Some(self.page_key_exists_statement(table, bound)?);
             } else {
                 let pk_page_key = fill(&c.page_key, &[&key.column])?;
                 let last_desc = resolved.last().is_some_and(|term| term.desc);
@@ -1587,25 +1644,13 @@ impl<'a> Plan<'a> {
                         prefixes.push(eq_term);
                     }
                 }
-                let tenant_page_key = if let Some(tid) = self.require_tenant_id(table, false)? {
-                    args.push(self.tenant_bound(table, tid));
-                    let tph = self.placeholder(args.len())?;
-                    format!(" AND page_key.\"{}\" = {tph}", table.tenant_column_name())
-                } else {
-                    String::new()
-                };
+                let tenant_page_key = self.page_key_tenant_clause(table, &mut args)?;
                 conditions.push(format!(
                     "EXISTS (SELECT 1 FROM {} AS page_key WHERE {pk_page_key} = {placeholder}{tenant_page_key} AND ({}))",
                     table.table,
                     branches.join(" OR ")
                 ));
-                let mut ke_sql = s.page_key_exists.clone();
-                let mut ke_args = vec![bound];
-                self.append_tenant_to_exists(table, &mut ke_sql, &mut ke_args)?;
-                key_exists = Some(Statement {
-                    sql: ke_sql,
-                    args: ke_args,
-                });
+                key_exists = Some(self.page_key_exists_statement(table, bound)?);
             }
         }
         let order = if resolved.len() == 1 {
@@ -1641,20 +1686,104 @@ impl<'a> Plan<'a> {
             }
             format!(" ORDER BY {}", parts.join(", "))
         };
-        let sql = fill(
-            &s.page,
-            &[
-                &s.qualified_columns,
-                &self.where_of(&conditions),
-                &order,
-                &(u64::from(limit) + 1),
-            ],
-        )?;
+        let page_limit = u64::from(limit) + 1;
+        let sql = if use_nulls_union {
+            self.fill_page_after_nulls(&NullsPageArgs {
+                template: &s.page_after_nulls,
+                columns: &s.qualified_columns,
+                and: &c.and,
+                conditions: &conditions,
+                page_key_col: &primary.page_key,
+                sort_col: &primary.column.qualified,
+                after_placeholder: &after_placeholder,
+                page_key_tenant: &page_key_tenant,
+                comparison,
+                after_key_clause: &after_key_clause,
+                order: &order,
+                direction,
+                page_limit,
+            })?
+        } else {
+            fill(
+                &s.page,
+                &[
+                    &s.qualified_columns,
+                    &self.where_of(&conditions),
+                    &order,
+                    &page_limit,
+                ],
+            )?
+        };
         Ok(PagePlan {
             statement: Statement { sql, args },
             limit: limit as usize,
             key_exists,
         })
+    }
+
+    fn page_key_exists_statement(&self, table: &Table, bound: Bound) -> Result<Statement, Error> {
+        let mut sql = table.statements.page_key_exists.clone();
+        let mut args = vec![bound];
+        self.append_tenant_to_exists(table, &mut sql, &mut args)?;
+        Ok(Statement { sql, args })
+    }
+
+    fn page_key_tenant_clause(
+        &self,
+        table: &Table,
+        args: &mut Vec<Bound>,
+    ) -> Result<String, Error> {
+        let Some(tid) = self.require_tenant_id(table, false)? else {
+            return Ok(String::new());
+        };
+        args.push(self.tenant_bound(table, tid));
+        let tph = self.placeholder(args.len())?;
+        Ok(format!(
+            " AND page_key.\"{}\" = {tph}",
+            table.tenant_column_name()
+        ))
+    }
+
+    fn fill_page_after_nulls(&self, p: &NullsPageArgs<'_>) -> Result<String, Error> {
+        let base_and = if p.conditions.is_empty() {
+            String::new()
+        } else {
+            format!("{}{}", p.and, p.conditions.join(p.and))
+        };
+        fill(
+            p.template,
+            &[
+                &p.page_key_col,
+                &p.after_placeholder,
+                &p.page_key_tenant,
+                &p.columns,
+                &p.columns,
+                &p.sort_col,
+                &p.sort_col,
+                &p.sort_col,
+                &p.comparison,
+                &p.after_placeholder,
+                &base_and,
+                &p.order,
+                &p.page_limit,
+                &p.columns,
+                &p.sort_col,
+                &p.sort_col,
+                &base_and,
+                &p.order,
+                &p.page_limit,
+                &p.columns,
+                &p.sort_col,
+                &p.sort_col,
+                &p.after_key_clause,
+                &base_and,
+                &p.order,
+                &p.page_limit,
+                &p.direction,
+                &p.direction,
+                &p.page_limit,
+            ],
+        )
     }
 
     /// `input` with the members a create stamps: createdBy needs a user,

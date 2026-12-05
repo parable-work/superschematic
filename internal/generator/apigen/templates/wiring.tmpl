@@ -320,7 +320,11 @@ func ProcessPendingFiles(ctx context.Context, deps Deps, wiring Wiring) (filepro
 // The caller it establishes then gets its teams, read on every call
 // (#735), so an audience that names a team admits each of its members.
 func Authenticator(deps Deps, db {{ $w.DatabaseType }}, wiring Wiring, inner func(http.Handler) http.Handler) func(http.Handler) http.Handler {
+{{- if gt $.SubscriptionsSingleflightAuthCacheMs 0 }}
+	return session.TeamAuthenticatorWithTTL(db, authenticator(deps, db, wiring, inner), {{ $.SubscriptionsSingleflightAuthCacheMs }}*time.Millisecond)
+{{- else }}
 	return session.TeamAuthenticator(db, authenticator(deps, db, wiring, inner))
+{{- end }}
 }
 
 // authenticator is Authenticator but the caller's teams.

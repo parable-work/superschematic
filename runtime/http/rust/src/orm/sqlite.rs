@@ -504,6 +504,37 @@ where
         })
     }
 
+    /// Reads the live target rows of a one-to-many or `@manyToMany` relation
+    /// for each key in `keys`, grouped by canonical owner key text (D107).
+    pub fn read_many<Target: DeserializeOwned>(
+        &self,
+        relation: &str,
+        keys: &[Key],
+    ) -> Result<std::collections::BTreeMap<String, Vec<Target>>, Error> {
+        let wire_keys: Vec<Value> = keys.iter().map(wire).collect::<Result<_, _>>()?;
+        let grouped = self.repository.read_many(relation, &wire_keys)?;
+        let mut out = std::collections::BTreeMap::new();
+        for (k, rows) in grouped {
+            out.insert(k, rows.into_iter().map(row).collect::<Result<Vec<_>, _>>()?);
+        }
+        Ok(out)
+    }
+
+    /// Reads the live target rows of a one-to-many or `@manyToMany` relation
+    /// for a single owner `key` (D107).
+    pub fn read_many_of<Target: DeserializeOwned>(
+        &self,
+        relation: &str,
+        key: &Key,
+    ) -> Result<Vec<Target>, Error> {
+        let wire_key = wire(key)?;
+        let grouped = self
+            .repository
+            .read_many(relation, std::slice::from_ref(&wire_key))?;
+        let rows = grouped.into_values().next().unwrap_or_default();
+        rows.into_iter().map(row).collect()
+    }
+
     /// Inserts a row; a member left unset takes its column's default, or
     /// the schema's.
     pub fn create_one(&self, input: &Create) -> Result<Row, Error> {
@@ -728,6 +759,16 @@ impl Repository<'_> {
     /// encrypted field is opened (D156).
     pub fn count(&self, filter: Option<&Values>) -> Result<u64, Error> {
         finish(self.runner().count_of(filter))
+    }
+
+    /// Reads the live target rows of a one-to-many or `@manyToMany` relation
+    /// for each key in `keys`, grouped by canonical owner key text (D107).
+    pub fn read_many(
+        &self,
+        relation: &str,
+        keys: &[Value],
+    ) -> Result<std::collections::BTreeMap<String, Vec<Values>>, Error> {
+        finish(self.runner().read_many(relation, keys))
     }
 
     /// Inserts a row; a member left unset takes its column's default, or
@@ -2208,7 +2249,14 @@ mod tests {
             "(%s, note.id) %s ((SELECT %s FROM note AS page_key WHERE page_key.id = %s), %s)",
         );
         value["tables"][0]["statements"]["pageAfterNulls"] = Value::from(
-            "CASE (SELECT %s IS NULL FROM note AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+            "WITH _pk AS (SELECT %s AS _v FROM note AS page_key WHERE page_key.id = %s%s) \
+             SELECT %s FROM (\
+             SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, note.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v \
+             UNION ALL \
+             SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 \
+             UNION ALL \
+             SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 \
+             ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS note",
         );
         value["tables"][0]["statements"]["pageOrder"] = Value::from(" ORDER BY %s %s");
         value["tables"][0]["statements"]["pageOrderNulls"] =
@@ -2289,6 +2337,54 @@ mod tests {
                 vec!["Epsilon", "Zeta"],
             ]
         );
+        // Single-column nullable sort uses the UNION ALL keyset (ASC & DESC, nulls last)
+        // and rejects missing cursors.
+        assert_eq!(
+            walk(
+                vec![super::super::OrderBy {
+                    field: "due".to_owned(),
+                    desc: false,
+                }],
+                1,
+            ),
+            vec![
+                vec!["Alpha"],
+                vec!["Beta"],
+                vec!["Epsilon"],
+                vec!["Gamma"],
+                vec!["Delta"],
+                vec!["Zeta"],
+            ]
+        );
+        assert_eq!(
+            walk(
+                vec![super::super::OrderBy {
+                    field: "due".to_owned(),
+                    desc: true,
+                }],
+                1,
+            ),
+            vec![
+                vec!["Epsilon"],
+                vec!["Beta"],
+                vec!["Alpha"],
+                vec!["Zeta"],
+                vec!["Delta"],
+                vec!["Gamma"],
+            ]
+        );
+        let missing_null_err = repo
+            .find_page(
+                None,
+                &PageOptions {
+                    sort: Some("due".to_owned()),
+                    after: Some(Value::String("missing".to_owned())),
+                    limit: Some(2),
+                    ..Default::default()
+                },
+            )
+            .unwrap_err();
+        assert!(matches!(missing_null_err, super::super::Error::PageKey(_)));
 
         let single_pages = walk(
             vec![

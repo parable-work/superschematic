@@ -8078,6 +8078,14 @@
     "SubscribableConfig": {
       "additionalProperties": false,
       "properties": {
+        "cursorField": {
+          "default": "",
+          "type": "string"
+        },
+        "maxBackfillRows": {
+          "minimum": 1,
+          "type": "integer"
+        },
         "maxLifetimeSeconds": {
           "minimum": 1,
           "type": "integer"
@@ -8088,6 +8096,18 @@
         },
         "minIntervalMs": {
           "minimum": 0,
+          "type": "integer"
+        },
+        "mode": {
+          "default": "",
+          "enum": [
+            "snapshot",
+            "delta"
+          ],
+          "type": "string"
+        },
+        "retentionWindowSeconds": {
+          "minimum": 1,
           "type": "integer"
         },
         "watches": {

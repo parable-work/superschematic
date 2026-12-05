@@ -178,8 +178,8 @@ export type { ErasureApproval, ErasurePart, ErasureRetentionEntry, ErasureRootOp
 export { attachments, references } from "./rowrefs";
 export { channelIdentities, event, notifier } from "./notifications";
 export type { EventOptions, EventRaise, NotifierPart, Urgency } from "./notifications";
-export { agents } from "./agents";
-export type { AgentsPart } from "./agents";
+export { AGENT_EXECUTION_MODES, agents } from "./agents";
+export type { AgentExecutionMode, AgentsPart, RemoteBodyAgentConfig } from "./agents";
 export { conversations, party, runRequests } from "./parties";
 export type { ConversationsPart, PartyOptions } from "./parties";
 export type {

@@ -382,8 +382,16 @@ func searchableOf(schema *ir.Schema, td *ir.TypeDef, byType map[string]*sqlutil.
 				continue
 			}
 			c := &searchCommentsDef{Table: byType[name].Quoted}
-			for field, into := range map[string]*string{m.RowField: &c.Row, "body": &c.Body, "state": &c.State, "message": &c.Order} {
-				if *into, err = quoted(name, field); err != nil {
+			for _, col := range []struct {
+				field string
+				into  *string
+			}{
+				{m.RowField, &c.Row},
+				{"body", &c.Body},
+				{"state", &c.State},
+				{"message", &c.Order},
+			} {
+				if *col.into, err = quoted(name, col.field); err != nil {
 					return out, err
 				}
 			}
@@ -394,8 +402,15 @@ func searchableOf(schema *ir.Schema, td *ir.TypeDef, byType map[string]*sqlutil.
 		name := ir.AttachmentsTypeName(td.Name)
 		if sub := schema.Types[name]; sub != nil && sub.RowTable != nil && byType[name] != nil {
 			f := &searchFilesDef{Table: byType[name].Quoted}
-			for field, into := range map[string]*string{sub.RowTable.RowField: &f.Row, ir.AttExtractedField: &f.Text, ir.AttStateField: &f.State} {
-				if *into, err = quoted(name, field); err != nil {
+			for _, col := range []struct {
+				field string
+				into  *string
+			}{
+				{sub.RowTable.RowField, &f.Row},
+				{ir.AttExtractedField, &f.Text},
+				{ir.AttStateField, &f.State},
+			} {
+				if *col.into, err = quoted(name, col.field); err != nil {
 					return out, err
 				}
 			}

@@ -2,6 +2,8 @@ package sqlutil
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -533,6 +535,10 @@ type TableModel struct {
 	// HasMany are the table's one-to-many relations, which hold no column.
 	HasMany []RelationModel
 
+	// ManyToMany are the table's many-to-many relations, whose pairs live in
+	// a join table (<owner>_<target>) and hold no column on the table itself.
+	ManyToMany []RelationModel
+
 	// SoftDelete is a table with a deletedAt field, which a delete stamps
 	// rather than removes; DeletedBy one whose delete also stamps deletedBy.
 	SoftDelete bool
@@ -880,8 +886,8 @@ func importedSchema(pkg string) string {
 func TablesOf(schema *ir.Schema, dependencies map[string]*ir.Schema) ([]TableModel, error) {
 	tables, refused := tablesOf(schema, dependencies, true)
 	// It stops at the first table it cannot model, so refused holds one.
-	for _, err := range refused {
-		return nil, err
+	for _, name := range slices.Sorted(maps.Keys(refused)) {
+		return nil, refused[name]
 	}
 	return tables, nil
 }
@@ -1132,6 +1138,7 @@ func tableOf(td *ir.TypeDef, schema *ir.Schema, sqlTypes map[string]string, scal
 				return table, fmt.Errorf("field %s.%s is an array of arrays of table type %s, which cannot be a relation; store a list of lists of its keys or of a @jsonField type", td.Name, f.Name, ref.Name)
 			}
 			if ref.IsArray && f.ManyToMany {
+				table.ManyToMany = append(table.ManyToMany, RelationModel{Field: f.Name, Target: ref.Name})
 				continue
 			}
 			if ref.IsArray && !f.HasMany {

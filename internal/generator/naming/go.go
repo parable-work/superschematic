@@ -63,6 +63,17 @@ type GoConfig struct {
 	// value.
 	JSONListNullElements string `toml:"json_list_null_elements"`
 
+	// ListNullElements is "refuse" (default) or "zero": what UnmarshalJSON
+	// does with a null element of any list field. "refuse" is the core's
+	// rule (D12): a list element is never null, so the decode fails and
+	// names the element. "zero" leaves the element to encoding/json, which
+	// decodes it as the element type's zero value, as a project whose Go
+	// code another compiler's output shaped expects; an element type whose
+	// own UnmarshalJSON refuses null (a @strictJSON type, a union) still
+	// refuses it. A list whose null elements json_list_null_elements =
+	// "keep" keeps keeps them under either value.
+	ListNullElements string `toml:"list_null_elements"`
+
 	// OptionalJSONNull is "value" (default) or "absent": what a generated
 	// struct reads JSON null as in an optional single Generic.JSON field, a
 	// *GenericJSON. "value" reads it as a pointer to the JSON null token,
@@ -109,6 +120,17 @@ type GoConfig struct {
 	// match; with WithTotal it returns the first DefaultFindLimit rows and
 	// the total. A history list read with no Limit refuses the same way.
 	ORMFindTotal string `toml:"orm_find_total"`
+
+	// ORMUUIDIn is "placeholders" (default) or "array": how a Go ORM
+	// filter's In and NotIn on a UUID column, a UUID field's or a to-one
+	// relation's foreign key, bind their ids on Postgres. "placeholders"
+	// binds each id as a parameter of its own, col IN ($1, $2, ...), as the
+	// TypeScript and Rust repositories do. "array" binds them as one uuid[]
+	// parameter, col = ANY($1::uuid[]), and NotIn as (col =
+	// ANY($1::uuid[])) IS NOT TRUE, so a statement's parameters do not grow
+	// with the ids. Either keeps the same rows, and an empty or nil list
+	// adds no condition. SQLite binds each id under either value.
+	ORMUUIDIn string `toml:"orm_uuid_in"`
 
 	// EnumTextMethods is "off" (default) or "on" (D165). "on" gives a Go
 	// enum whose members' comments carry a `title:` or an `action:` line
@@ -275,6 +297,10 @@ const (
 	GoEnumJSONLenient        = "lenient"
 	GoJSONListNullRefuse     = "refuse"
 	GoJSONListNullKeep       = "keep"
+	GoListNullRefuse         = "refuse"
+	GoORMUUIDInPlaceholders  = "placeholders"
+	GoORMUUIDInArray         = "array"
+	GoListNullZero           = "zero"
 	GoOptionalJSONNullValue  = "value"
 	GoOptionalJSONNullAbsent = "absent"
 	GoTaggedUnionStructural  = "structural"
@@ -294,11 +320,13 @@ func defaultGoConfig() GoConfig {
 		ValidateJSONScalars:  GoOn,
 		DecodeStateFields:    GoOn,
 		JSONListNullElements: GoJSONListNullRefuse,
+		ListNullElements:     GoListNullRefuse,
 		OptionalJSONNull:     GoOptionalJSONNullValue,
 
 		EnvNumberScalars:     GoEnvParse,
 		ORMDefaultSelection:  GoSelectAll,
 		ORMFindTotal:         GoFindTotalUnlessSkipped,
+		ORMUUIDIn:            GoORMUUIDInPlaceholders,
 		EnumTextMethods:      GoOff,
 		EnumsPackage:         GoOff,
 		EnumJSON:             GoEnumJSONStrict,
@@ -316,10 +344,12 @@ func (c *GoConfig) fill(d GoConfig, fill func(dst *string, def string)) {
 	fill(&c.ValidateJSONScalars, d.ValidateJSONScalars)
 	fill(&c.DecodeStateFields, d.DecodeStateFields)
 	fill(&c.JSONListNullElements, d.JSONListNullElements)
+	fill(&c.ListNullElements, d.ListNullElements)
 	fill(&c.OptionalJSONNull, d.OptionalJSONNull)
 	fill(&c.EnvNumberScalars, d.EnvNumberScalars)
 	fill(&c.ORMDefaultSelection, d.ORMDefaultSelection)
 	fill(&c.ORMFindTotal, d.ORMFindTotal)
+	fill(&c.ORMUUIDIn, d.ORMUUIDIn)
 	fill(&c.EnumTextMethods, d.EnumTextMethods)
 	fill(&c.EnumsPackage, d.EnumsPackage)
 	fill(&c.EnumJSON, d.EnumJSON)
@@ -347,6 +377,9 @@ func (c GoConfig) check() error {
 	if c.JSONListNullElements != "" && c.JSONListNullElements != GoJSONListNullRefuse && c.JSONListNullElements != GoJSONListNullKeep {
 		return fmt.Errorf("go.json_list_null_elements is %q: use %q or %q", c.JSONListNullElements, GoJSONListNullRefuse, GoJSONListNullKeep)
 	}
+	if c.ListNullElements != "" && c.ListNullElements != GoListNullRefuse && c.ListNullElements != GoListNullZero {
+		return fmt.Errorf("go.list_null_elements is %q: use %q or %q", c.ListNullElements, GoListNullRefuse, GoListNullZero)
+	}
 	if c.OptionalJSONNull != "" && c.OptionalJSONNull != GoOptionalJSONNullValue && c.OptionalJSONNull != GoOptionalJSONNullAbsent {
 		return fmt.Errorf("go.optional_json_null is %q: use %q or %q", c.OptionalJSONNull, GoOptionalJSONNullValue, GoOptionalJSONNullAbsent)
 	}
@@ -355,6 +388,9 @@ func (c GoConfig) check() error {
 	}
 	if c.ORMDefaultSelection != "" && c.ORMDefaultSelection != GoSelectAll && c.ORMDefaultSelection != GoSelectOwn {
 		return fmt.Errorf("go.orm_default_selection is %q: use %q or %q", c.ORMDefaultSelection, GoSelectAll, GoSelectOwn)
+	}
+	if c.ORMUUIDIn != "" && c.ORMUUIDIn != GoORMUUIDInPlaceholders && c.ORMUUIDIn != GoORMUUIDInArray {
+		return fmt.Errorf("go.orm_uuid_in is %q: use %q or %q", c.ORMUUIDIn, GoORMUUIDInPlaceholders, GoORMUUIDInArray)
 	}
 	if c.ORMFindTotal != "" && c.ORMFindTotal != GoFindTotalUnlessSkipped && c.ORMFindTotal != GoFindTotalWithTotal {
 		return fmt.Errorf("go.orm_find_total is %q: use %q or %q", c.ORMFindTotal, GoFindTotalUnlessSkipped, GoFindTotalWithTotal)
@@ -409,6 +445,14 @@ func (c GoConfig) ValidatesJSONScalars() bool { return c.ValidateJSONScalars != 
 
 // WritesDecodeStateFields reports whether decode_state_fields is "on".
 func (c GoConfig) WritesDecodeStateFields() bool { return c.DecodeStateFields != GoOff }
+
+// BindsUUIDSetsAsArray reports whether orm_uuid_in is "array".
+func (c GoConfig) BindsUUIDSetsAsArray() bool { return c.ORMUUIDIn == GoORMUUIDInArray }
+
+// ZeroesNullListElements reports whether list_null_elements is "zero".
+func (c GoConfig) ZeroesNullListElements() bool {
+	return c.ListNullElements == GoListNullZero
+}
 
 // KeepsNullJSONListElements reports whether json_list_null_elements is
 // "keep".

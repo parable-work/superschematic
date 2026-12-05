@@ -38,6 +38,10 @@
       "types": "./dist/providers/pi-runner.d.ts",
       "import": "./dist/providers/pi-runner.js"
     },
+    "./acp": {
+      "types": "./dist/providers/acp.d.ts",
+      "import": "./dist/providers/acp.js"
+    },
     "./sandbox-tools": {
       "types": "./dist/providers/sandbox-tools.d.ts",
       "import": "./dist/providers/sandbox-tools.js"
@@ -49,6 +53,10 @@
     "./identity": {
       "types": "./dist/identity/index.d.ts",
       "import": "./dist/identity/index.js"
+    },
+    "./keysig": {
+      "types": "./dist/keysig.d.ts",
+      "import": "./dist/keysig.js"
     },
     "./gcs": {
       "types": "./dist/gcs.d.ts",

@@ -353,15 +353,21 @@ func (r *Registry) RegisterTaskSection(spec TaskSectionSpec) error {
 	if spec.File == nil && spec.Task == nil {
 		return fmt.Errorf("registry: task section %q has neither a File nor a Task schema, so it holds nothing", spec.Name)
 	}
-	for part, schema := range map[string]json.RawMessage{"file": spec.File, "task": spec.Task} {
-		if schema == nil {
+	for _, part := range []struct {
+		name   string
+		schema json.RawMessage
+	}{
+		{"file", spec.File},
+		{"task", spec.Task},
+	} {
+		if part.schema == nil {
 			continue
 		}
-		compiled, err := compileSchema(schema, "superschematic://tasks/sections/"+spec.Name+"/"+part+".json")
+		compiled, err := compileSchema(part.schema, "superschematic://tasks/sections/"+spec.Name+"/"+part.name+".json")
 		if err != nil {
-			return fmt.Errorf("registry: task section %q %s schema: %w", spec.Name, part, err)
+			return fmt.Errorf("registry: task section %q %s schema: %w", spec.Name, part.name, err)
 		}
-		if part == "file" {
+		if part.name == "file" {
 			spec.compiledFile = compiled
 		} else {
 			spec.compiledTask = compiled

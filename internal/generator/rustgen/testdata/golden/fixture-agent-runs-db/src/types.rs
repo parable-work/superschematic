@@ -294,8 +294,16 @@ pub struct Agent {
     pub model: Option<String>,
     /// The provider slot of the model provider (D159); the dispatcher's default when null.
     pub model_slot: Option<String>,
-    /// The provider slot of the sandbox provider (D159); the dispatcher's default when null.
+    /// The provider slot of the sandbox provider or remote launcher (D159, #930); the dispatcher's default when null.
     pub sandbox_slot: Option<String>,
+    /// Execution mode: turn-loop (default), acp-session, or remote-body (#930).
+    pub execution_mode: Option<String>,
+    /// Inactivity timeout in seconds before a remote-body or ACP session self-reaps (#930).
+    pub idle_shutdown_seconds: Option<GenericInt64>,
+    /// Hard substrate-level TTL backstop in seconds; mandatory for remote-body mode (#930).
+    pub max_lifetime_seconds: Option<GenericInt64>,
+    /// When true, concurrent remote-body launches for the same agentId converge to one live body (#930).
+    pub single_instance: Option<bool>,
     /// What the sandbox runs: an image for a container platform.
     pub image: Option<String>,
     /// What the sandbox runs: a program and its arguments for a local process.
@@ -354,6 +362,18 @@ impl Serialize for Agent {
         if self.sandbox_slot.is_some() {
             len += 1;
         }
+        if self.execution_mode.is_some() {
+            len += 1;
+        }
+        if self.idle_shutdown_seconds.is_some() {
+            len += 1;
+        }
+        if self.max_lifetime_seconds.is_some() {
+            len += 1;
+        }
+        if self.single_instance.is_some() {
+            len += 1;
+        }
         if self.image.is_some() {
             len += 1;
         }
@@ -402,6 +422,18 @@ impl Serialize for Agent {
         if let Some(ref value) = self.sandbox_slot {
             state.serialize_field("sandboxSlot", value)?;
         }
+        if let Some(ref value) = self.execution_mode {
+            state.serialize_field("executionMode", value)?;
+        }
+        if let Some(ref value) = self.idle_shutdown_seconds {
+            state.serialize_field("idleShutdownSeconds", value)?;
+        }
+        if let Some(ref value) = self.max_lifetime_seconds {
+            state.serialize_field("maxLifetimeSeconds", value)?;
+        }
+        if let Some(ref value) = self.single_instance {
+            state.serialize_field("singleInstance", value)?;
+        }
         if let Some(ref value) = self.image {
             state.serialize_field("image", value)?;
         }
@@ -435,7 +467,7 @@ impl<'de> Deserialize<'de> for Agent {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "image", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "ifcMode", "ifcMaxClearance", "allowUntrustedInternetWithConfidentialReads", "inbound", "createdAt", "_version"];
+        const FIELDS: &[&str] = &["id", "name", "purpose", "instructions", "task", "role", "tools", "credentials", "model", "modelSlot", "sandboxSlot", "executionMode", "idleShutdownSeconds", "maxLifetimeSeconds", "singleInstance", "image", "command", "limits", "canDelegateTo", "maxSubagentDepth", "maxSubagentsPerRun", "ifcMode", "ifcMaxClearance", "allowUntrustedInternetWithConfidentialReads", "inbound", "createdAt", "_version"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -462,6 +494,10 @@ impl<'de> Deserialize<'de> for Agent {
             F20,
             F21,
             F22,
+            F23,
+            F24,
+            F25,
+            F26,
             Ignore,
         }
 
@@ -489,18 +525,22 @@ impl<'de> Deserialize<'de> for Agent {
                     "model" => Ok(Field::F8),
                     "modelSlot" => Ok(Field::F9),
                     "sandboxSlot" => Ok(Field::F10),
-                    "image" => Ok(Field::F11),
-                    "command" => Ok(Field::F12),
-                    "limits" => Ok(Field::F13),
-                    "canDelegateTo" => Ok(Field::F14),
-                    "maxSubagentDepth" => Ok(Field::F15),
-                    "maxSubagentsPerRun" => Ok(Field::F16),
-                    "ifcMode" => Ok(Field::F17),
-                    "ifcMaxClearance" => Ok(Field::F18),
-                    "allowUntrustedInternetWithConfidentialReads" => Ok(Field::F19),
-                    "inbound" => Ok(Field::F20),
-                    "createdAt" => Ok(Field::F21),
-                    "_version" => Ok(Field::F22),
+                    "executionMode" => Ok(Field::F11),
+                    "idleShutdownSeconds" => Ok(Field::F12),
+                    "maxLifetimeSeconds" => Ok(Field::F13),
+                    "singleInstance" => Ok(Field::F14),
+                    "image" => Ok(Field::F15),
+                    "command" => Ok(Field::F16),
+                    "limits" => Ok(Field::F17),
+                    "canDelegateTo" => Ok(Field::F18),
+                    "maxSubagentDepth" => Ok(Field::F19),
+                    "maxSubagentsPerRun" => Ok(Field::F20),
+                    "ifcMode" => Ok(Field::F21),
+                    "ifcMaxClearance" => Ok(Field::F22),
+                    "allowUntrustedInternetWithConfidentialReads" => Ok(Field::F23),
+                    "inbound" => Ok(Field::F24),
+                    "createdAt" => Ok(Field::F25),
+                    "_version" => Ok(Field::F26),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -540,17 +580,21 @@ impl<'de> Deserialize<'de> for Agent {
                 let mut f_9: Option<Option<String>> = None;
                 let mut f_10: Option<Option<String>> = None;
                 let mut f_11: Option<Option<String>> = None;
-                let mut f_12: Option<Option<GenericJSON>> = None;
-                let mut f_13: Option<Option<GenericJSON>> = None;
-                let mut f_14: Option<Option<GenericJSON>> = None;
-                let mut f_15: Option<GenericInt64> = None;
-                let mut f_16: Option<GenericInt64> = None;
-                let mut f_17: Option<Option<String>> = None;
+                let mut f_12: Option<Option<GenericInt64>> = None;
+                let mut f_13: Option<Option<GenericInt64>> = None;
+                let mut f_14: Option<Option<bool>> = None;
+                let mut f_15: Option<Option<String>> = None;
+                let mut f_16: Option<Option<GenericJSON>> = None;
+                let mut f_17: Option<Option<GenericJSON>> = None;
                 let mut f_18: Option<Option<GenericJSON>> = None;
-                let mut f_19: Option<bool> = None;
-                let mut f_20: Option<bool> = None;
-                let mut f_21: Option<TemporalDateTime> = None;
-                let mut f_22: Option<i64> = None;
+                let mut f_19: Option<GenericInt64> = None;
+                let mut f_20: Option<GenericInt64> = None;
+                let mut f_21: Option<Option<String>> = None;
+                let mut f_22: Option<Option<GenericJSON>> = None;
+                let mut f_23: Option<bool> = None;
+                let mut f_24: Option<bool> = None;
+                let mut f_25: Option<TemporalDateTime> = None;
+                let mut f_26: Option<i64> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -641,79 +685,69 @@ impl<'de> Deserialize<'de> for Agent {
                         }
                         Field::F11 => {
                             if f_11.is_some() {
-                                return Err(serde::de::Error::duplicate_field("image"));
+                                return Err(serde::de::Error::duplicate_field("executionMode"));
                             }
                             f_11 = Some(map.next_value()?);
                         }
                         Field::F12 => {
                             if f_12.is_some() {
-                                return Err(serde::de::Error::duplicate_field("command"));
+                                return Err(serde::de::Error::duplicate_field("idleShutdownSeconds"));
                             }
-                            struct Seed12;
-                            impl<'de> serde::de::DeserializeSeed<'de> for Seed12 {
-                                type Value = Option<GenericJSON>;
-                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
-                                where
-                                    D2: serde::Deserializer<'de>,
-                                {
-                                    deserialize_optional_generic_json(deserializer)
-                                }
-                            }
-                            f_12 = Some(map.next_value_seed(Seed12)?);
+                            f_12 = Some(map.next_value()?);
                         }
                         Field::F13 => {
                             if f_13.is_some() {
-                                return Err(serde::de::Error::duplicate_field("limits"));
+                                return Err(serde::de::Error::duplicate_field("maxLifetimeSeconds"));
                             }
-                            struct Seed13;
-                            impl<'de> serde::de::DeserializeSeed<'de> for Seed13 {
-                                type Value = Option<GenericJSON>;
-                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
-                                where
-                                    D2: serde::Deserializer<'de>,
-                                {
-                                    deserialize_optional_generic_json(deserializer)
-                                }
-                            }
-                            f_13 = Some(map.next_value_seed(Seed13)?);
+                            f_13 = Some(map.next_value()?);
                         }
                         Field::F14 => {
                             if f_14.is_some() {
-                                return Err(serde::de::Error::duplicate_field("canDelegateTo"));
+                                return Err(serde::de::Error::duplicate_field("singleInstance"));
                             }
-                            struct Seed14;
-                            impl<'de> serde::de::DeserializeSeed<'de> for Seed14 {
-                                type Value = Option<GenericJSON>;
-                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
-                                where
-                                    D2: serde::Deserializer<'de>,
-                                {
-                                    deserialize_optional_generic_json(deserializer)
-                                }
-                            }
-                            f_14 = Some(map.next_value_seed(Seed14)?);
+                            f_14 = Some(map.next_value()?);
                         }
                         Field::F15 => {
                             if f_15.is_some() {
-                                return Err(serde::de::Error::duplicate_field("maxSubagentDepth"));
+                                return Err(serde::de::Error::duplicate_field("image"));
                             }
                             f_15 = Some(map.next_value()?);
                         }
                         Field::F16 => {
                             if f_16.is_some() {
-                                return Err(serde::de::Error::duplicate_field("maxSubagentsPerRun"));
+                                return Err(serde::de::Error::duplicate_field("command"));
                             }
-                            f_16 = Some(map.next_value()?);
+                            struct Seed16;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed16 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_16 = Some(map.next_value_seed(Seed16)?);
                         }
                         Field::F17 => {
                             if f_17.is_some() {
-                                return Err(serde::de::Error::duplicate_field("ifcMode"));
+                                return Err(serde::de::Error::duplicate_field("limits"));
                             }
-                            f_17 = Some(map.next_value()?);
+                            struct Seed17;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed17 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_17 = Some(map.next_value_seed(Seed17)?);
                         }
                         Field::F18 => {
                             if f_18.is_some() {
-                                return Err(serde::de::Error::duplicate_field("ifcMaxClearance"));
+                                return Err(serde::de::Error::duplicate_field("canDelegateTo"));
                             }
                             struct Seed18;
                             impl<'de> serde::de::DeserializeSeed<'de> for Seed18 {
@@ -729,27 +763,61 @@ impl<'de> Deserialize<'de> for Agent {
                         }
                         Field::F19 => {
                             if f_19.is_some() {
-                                return Err(serde::de::Error::duplicate_field("allowUntrustedInternetWithConfidentialReads"));
+                                return Err(serde::de::Error::duplicate_field("maxSubagentDepth"));
                             }
                             f_19 = Some(map.next_value()?);
                         }
                         Field::F20 => {
                             if f_20.is_some() {
-                                return Err(serde::de::Error::duplicate_field("inbound"));
+                                return Err(serde::de::Error::duplicate_field("maxSubagentsPerRun"));
                             }
                             f_20 = Some(map.next_value()?);
                         }
                         Field::F21 => {
                             if f_21.is_some() {
-                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                                return Err(serde::de::Error::duplicate_field("ifcMode"));
                             }
                             f_21 = Some(map.next_value()?);
                         }
                         Field::F22 => {
                             if f_22.is_some() {
+                                return Err(serde::de::Error::duplicate_field("ifcMaxClearance"));
+                            }
+                            struct Seed22;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed22 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_22 = Some(map.next_value_seed(Seed22)?);
+                        }
+                        Field::F23 => {
+                            if f_23.is_some() {
+                                return Err(serde::de::Error::duplicate_field("allowUntrustedInternetWithConfidentialReads"));
+                            }
+                            f_23 = Some(map.next_value()?);
+                        }
+                        Field::F24 => {
+                            if f_24.is_some() {
+                                return Err(serde::de::Error::duplicate_field("inbound"));
+                            }
+                            f_24 = Some(map.next_value()?);
+                        }
+                        Field::F25 => {
+                            if f_25.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_25 = Some(map.next_value()?);
+                        }
+                        Field::F26 => {
+                            if f_26.is_some() {
                                 return Err(serde::de::Error::duplicate_field("_version"));
                             }
-                            f_22 = Some(map.next_value()?);
+                            f_26 = Some(map.next_value()?);
                         }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
@@ -771,14 +839,18 @@ impl<'de> Deserialize<'de> for Agent {
                 let f_12 = f_12.unwrap_or_default();
                 let f_13 = f_13.unwrap_or_default();
                 let f_14 = f_14.unwrap_or_default();
-                let f_15 = f_15.unwrap_or_else(default_agent_max_subagent_depth);
-                let f_16 = f_16.unwrap_or_else(default_agent_max_subagents_per_run);
+                let f_15 = f_15.unwrap_or_default();
+                let f_16 = f_16.unwrap_or_default();
                 let f_17 = f_17.unwrap_or_default();
                 let f_18 = f_18.unwrap_or_default();
-                let f_19 = f_19.unwrap_or_else(default_agent_allow_untrusted_internet_with_confidential_reads);
-                let f_20 = f_20.unwrap_or_else(default_agent_inbound);
-                let f_21 = f_21.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_19 = f_19.unwrap_or_else(default_agent_max_subagent_depth);
+                let f_20 = f_20.unwrap_or_else(default_agent_max_subagents_per_run);
+                let f_21 = f_21.unwrap_or_default();
                 let f_22 = f_22.unwrap_or_default();
+                let f_23 = f_23.unwrap_or_else(default_agent_allow_untrusted_internet_with_confidential_reads);
+                let f_24 = f_24.unwrap_or_else(default_agent_inbound);
+                let f_25 = f_25.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_26 = f_26.unwrap_or_default();
                 Ok(Agent {
                     id: f_0,
                     name: f_1,
@@ -791,18 +863,22 @@ impl<'de> Deserialize<'de> for Agent {
                     model: f_8,
                     model_slot: f_9,
                     sandbox_slot: f_10,
-                    image: f_11,
-                    command: f_12,
-                    limits: f_13,
-                    can_delegate_to: f_14,
-                    max_subagent_depth: f_15,
-                    max_subagents_per_run: f_16,
-                    ifc_mode: f_17,
-                    ifc_max_clearance: f_18,
-                    allow_untrusted_internet_with_confidential_reads: f_19,
-                    inbound: f_20,
-                    created_at: f_21,
-                    version: f_22,
+                    execution_mode: f_11,
+                    idle_shutdown_seconds: f_12,
+                    max_lifetime_seconds: f_13,
+                    single_instance: f_14,
+                    image: f_15,
+                    command: f_16,
+                    limits: f_17,
+                    can_delegate_to: f_18,
+                    max_subagent_depth: f_19,
+                    max_subagents_per_run: f_20,
+                    ifc_mode: f_21,
+                    ifc_max_clearance: f_22,
+                    allow_untrusted_internet_with_confidential_reads: f_23,
+                    inbound: f_24,
+                    created_at: f_25,
+                    version: f_26,
                 })
             }
         }
@@ -3240,12 +3316,20 @@ pub struct AgentRun {
     pub targets: GenericJSON,
     /// The grants the run's token is, by id (D156); revoked when the run ends.
     pub grants: Option<GenericJSON>,
-    /// The sandbox instance the run runs in.
+    /// The sandbox instance or remote attempt id the run runs in.
     pub instance: Option<String>,
-    /// The sandbox provider's slot.
+    /// The sandbox provider or remote launcher slot.
     pub sandbox_slot: Option<String>,
     /// The model provider's slot.
     pub model_slot: Option<String>,
+    /// Execution mode snapshot for this run: turn-loop, acp-session, or remote-body (#930).
+    pub execution_mode: Option<String>,
+    /// Inactivity timeout snapshot in seconds for remote-body or ACP session runs (#930).
+    pub idle_shutdown_seconds: Option<GenericInt64>,
+    /// Hard substrate-level TTL backstop snapshot in seconds; mandatory for remote-body runs (#930).
+    pub max_lifetime_seconds: Option<GenericInt64>,
+    /// Whether concurrent launches for the same agentId converged to a single live body (#930).
+    pub single_instance: Option<bool>,
     /// How it ended: done, failed, cancelled, paused, budget or refused.
     pub outcome: Option<String>,
     /// Why, for an outcome that is not done.
@@ -3411,6 +3495,18 @@ impl Serialize for AgentRun {
         if self.model_slot.is_some() {
             len += 1;
         }
+        if self.execution_mode.is_some() {
+            len += 1;
+        }
+        if self.idle_shutdown_seconds.is_some() {
+            len += 1;
+        }
+        if self.max_lifetime_seconds.is_some() {
+            len += 1;
+        }
+        if self.single_instance.is_some() {
+            len += 1;
+        }
         if self.outcome.is_some() {
             len += 1;
         }
@@ -3562,6 +3658,18 @@ impl Serialize for AgentRun {
         if let Some(ref value) = self.model_slot {
             state.serialize_field("modelSlot", value)?;
         }
+        if let Some(ref value) = self.execution_mode {
+            state.serialize_field("executionMode", value)?;
+        }
+        if let Some(ref value) = self.idle_shutdown_seconds {
+            state.serialize_field("idleShutdownSeconds", value)?;
+        }
+        if let Some(ref value) = self.max_lifetime_seconds {
+            state.serialize_field("maxLifetimeSeconds", value)?;
+        }
+        if let Some(ref value) = self.single_instance {
+            state.serialize_field("singleInstance", value)?;
+        }
         if let Some(ref value) = self.outcome {
             state.serialize_field("outcome", value)?;
         }
@@ -3634,7 +3742,7 @@ impl<'de> Deserialize<'de> for AgentRun {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "ifcFlowState", "ifcEgressBlocks", "ifcDeclassifications", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "usageIntegrity", "pricingIdentity", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "parentRunId", "rootRunId", "depth", "createdAt", "startedAt", "endedAt", "_version"];
+        const FIELDS: &[&str] = &["id", "leaseHolder", "leaseToken", "leaseAcquiredAt", "leaseRenewedAt", "leaseExpiresAt", "leaseTtlMs", "leaseExpiries", "leaseEnded", "retriesTotal", "retriesClassAttempts", "retriesBestScore", "retriesExhausted", "retriesStuck", "retriesRetryAt", "retriesFailingSince", "retriesKeyedBy", "status", "statusEnteredAt", "agent", "agentName", "definitionVersion", "trigger", "triggerTable", "triggerKey", "event", "input", "requestedBy", "requestedByKind", "actingForKind", "actingFor", "actingForTable", "trust", "targets", "grants", "instance", "sandboxSlot", "modelSlot", "executionMode", "idleShutdownSeconds", "maxLifetimeSeconds", "singleInstance", "outcome", "detail", "attempts", "turns", "reads", "writes", "messagesSent", "approvals", "untrusted", "ifcFlowState", "ifcEgressBlocks", "ifcDeclassifications", "inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "usageIntegrity", "pricingIdentity", "cost", "credentialUses", "untrustedCalls", "transcript", "transcriptObject", "transcriptPrunedAt", "parentRunId", "rootRunId", "depth", "createdAt", "startedAt", "endedAt", "_version"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -3707,6 +3815,10 @@ impl<'de> Deserialize<'de> for AgentRun {
             F66,
             F67,
             F68,
+            F69,
+            F70,
+            F71,
+            F72,
             Ignore,
         }
 
@@ -3761,37 +3873,41 @@ impl<'de> Deserialize<'de> for AgentRun {
                     "instance" => Ok(Field::F35),
                     "sandboxSlot" => Ok(Field::F36),
                     "modelSlot" => Ok(Field::F37),
-                    "outcome" => Ok(Field::F38),
-                    "detail" => Ok(Field::F39),
-                    "attempts" => Ok(Field::F40),
-                    "turns" => Ok(Field::F41),
-                    "reads" => Ok(Field::F42),
-                    "writes" => Ok(Field::F43),
-                    "messagesSent" => Ok(Field::F44),
-                    "approvals" => Ok(Field::F45),
-                    "untrusted" => Ok(Field::F46),
-                    "ifcFlowState" => Ok(Field::F47),
-                    "ifcEgressBlocks" => Ok(Field::F48),
-                    "ifcDeclassifications" => Ok(Field::F49),
-                    "inputTokens" => Ok(Field::F50),
-                    "outputTokens" => Ok(Field::F51),
-                    "cacheReadTokens" => Ok(Field::F52),
-                    "cacheWriteTokens" => Ok(Field::F53),
-                    "usageIntegrity" => Ok(Field::F54),
-                    "pricingIdentity" => Ok(Field::F55),
-                    "cost" => Ok(Field::F56),
-                    "credentialUses" => Ok(Field::F57),
-                    "untrustedCalls" => Ok(Field::F58),
-                    "transcript" => Ok(Field::F59),
-                    "transcriptObject" => Ok(Field::F60),
-                    "transcriptPrunedAt" => Ok(Field::F61),
-                    "parentRunId" => Ok(Field::F62),
-                    "rootRunId" => Ok(Field::F63),
-                    "depth" => Ok(Field::F64),
-                    "createdAt" => Ok(Field::F65),
-                    "startedAt" => Ok(Field::F66),
-                    "endedAt" => Ok(Field::F67),
-                    "_version" => Ok(Field::F68),
+                    "executionMode" => Ok(Field::F38),
+                    "idleShutdownSeconds" => Ok(Field::F39),
+                    "maxLifetimeSeconds" => Ok(Field::F40),
+                    "singleInstance" => Ok(Field::F41),
+                    "outcome" => Ok(Field::F42),
+                    "detail" => Ok(Field::F43),
+                    "attempts" => Ok(Field::F44),
+                    "turns" => Ok(Field::F45),
+                    "reads" => Ok(Field::F46),
+                    "writes" => Ok(Field::F47),
+                    "messagesSent" => Ok(Field::F48),
+                    "approvals" => Ok(Field::F49),
+                    "untrusted" => Ok(Field::F50),
+                    "ifcFlowState" => Ok(Field::F51),
+                    "ifcEgressBlocks" => Ok(Field::F52),
+                    "ifcDeclassifications" => Ok(Field::F53),
+                    "inputTokens" => Ok(Field::F54),
+                    "outputTokens" => Ok(Field::F55),
+                    "cacheReadTokens" => Ok(Field::F56),
+                    "cacheWriteTokens" => Ok(Field::F57),
+                    "usageIntegrity" => Ok(Field::F58),
+                    "pricingIdentity" => Ok(Field::F59),
+                    "cost" => Ok(Field::F60),
+                    "credentialUses" => Ok(Field::F61),
+                    "untrustedCalls" => Ok(Field::F62),
+                    "transcript" => Ok(Field::F63),
+                    "transcriptObject" => Ok(Field::F64),
+                    "transcriptPrunedAt" => Ok(Field::F65),
+                    "parentRunId" => Ok(Field::F66),
+                    "rootRunId" => Ok(Field::F67),
+                    "depth" => Ok(Field::F68),
+                    "createdAt" => Ok(Field::F69),
+                    "startedAt" => Ok(Field::F70),
+                    "endedAt" => Ok(Field::F71),
+                    "_version" => Ok(Field::F72),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -3858,36 +3974,40 @@ impl<'de> Deserialize<'de> for AgentRun {
                 let mut f_36: Option<Option<String>> = None;
                 let mut f_37: Option<Option<String>> = None;
                 let mut f_38: Option<Option<String>> = None;
-                let mut f_39: Option<Option<String>> = None;
-                let mut f_40: Option<GenericInt64> = None;
-                let mut f_41: Option<GenericInt64> = None;
-                let mut f_42: Option<GenericInt64> = None;
-                let mut f_43: Option<GenericInt64> = None;
+                let mut f_39: Option<Option<GenericInt64>> = None;
+                let mut f_40: Option<Option<GenericInt64>> = None;
+                let mut f_41: Option<Option<bool>> = None;
+                let mut f_42: Option<Option<String>> = None;
+                let mut f_43: Option<Option<String>> = None;
                 let mut f_44: Option<GenericInt64> = None;
                 let mut f_45: Option<GenericInt64> = None;
                 let mut f_46: Option<GenericInt64> = None;
-                let mut f_47: Option<Option<GenericJSON>> = None;
+                let mut f_47: Option<GenericInt64> = None;
                 let mut f_48: Option<GenericInt64> = None;
                 let mut f_49: Option<GenericInt64> = None;
                 let mut f_50: Option<GenericInt64> = None;
-                let mut f_51: Option<GenericInt64> = None;
-                let mut f_52: Option<Option<GenericInt64>> = None;
-                let mut f_53: Option<Option<GenericInt64>> = None;
-                let mut f_54: Option<Option<String>> = None;
-                let mut f_55: Option<Option<GenericJSON>> = None;
-                let mut f_56: Option<GenericInt64> = None;
-                let mut f_57: Option<Option<GenericJSON>> = None;
-                let mut f_58: Option<Option<GenericJSON>> = None;
+                let mut f_51: Option<Option<GenericJSON>> = None;
+                let mut f_52: Option<GenericInt64> = None;
+                let mut f_53: Option<GenericInt64> = None;
+                let mut f_54: Option<GenericInt64> = None;
+                let mut f_55: Option<GenericInt64> = None;
+                let mut f_56: Option<Option<GenericInt64>> = None;
+                let mut f_57: Option<Option<GenericInt64>> = None;
+                let mut f_58: Option<Option<String>> = None;
                 let mut f_59: Option<Option<GenericJSON>> = None;
-                let mut f_60: Option<Option<String>> = None;
-                let mut f_61: Option<Option<TemporalDateTime>> = None;
-                let mut f_62: Option<Option<IdentityUUID>> = None;
-                let mut f_63: Option<Option<IdentityUUID>> = None;
-                let mut f_64: Option<GenericInt64> = None;
-                let mut f_65: Option<TemporalDateTime> = None;
-                let mut f_66: Option<Option<TemporalDateTime>> = None;
-                let mut f_67: Option<Option<TemporalDateTime>> = None;
-                let mut f_68: Option<i64> = None;
+                let mut f_60: Option<GenericInt64> = None;
+                let mut f_61: Option<Option<GenericJSON>> = None;
+                let mut f_62: Option<Option<GenericJSON>> = None;
+                let mut f_63: Option<Option<GenericJSON>> = None;
+                let mut f_64: Option<Option<String>> = None;
+                let mut f_65: Option<Option<TemporalDateTime>> = None;
+                let mut f_66: Option<Option<IdentityUUID>> = None;
+                let mut f_67: Option<Option<IdentityUUID>> = None;
+                let mut f_68: Option<GenericInt64> = None;
+                let mut f_69: Option<TemporalDateTime> = None;
+                let mut f_70: Option<Option<TemporalDateTime>> = None;
+                let mut f_71: Option<Option<TemporalDateTime>> = None;
+                let mut f_72: Option<i64> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -4180,173 +4300,143 @@ impl<'de> Deserialize<'de> for AgentRun {
                         }
                         Field::F38 => {
                             if f_38.is_some() {
-                                return Err(serde::de::Error::duplicate_field("outcome"));
+                                return Err(serde::de::Error::duplicate_field("executionMode"));
                             }
                             f_38 = Some(map.next_value()?);
                         }
                         Field::F39 => {
                             if f_39.is_some() {
-                                return Err(serde::de::Error::duplicate_field("detail"));
+                                return Err(serde::de::Error::duplicate_field("idleShutdownSeconds"));
                             }
                             f_39 = Some(map.next_value()?);
                         }
                         Field::F40 => {
                             if f_40.is_some() {
-                                return Err(serde::de::Error::duplicate_field("attempts"));
+                                return Err(serde::de::Error::duplicate_field("maxLifetimeSeconds"));
                             }
                             f_40 = Some(map.next_value()?);
                         }
                         Field::F41 => {
                             if f_41.is_some() {
-                                return Err(serde::de::Error::duplicate_field("turns"));
+                                return Err(serde::de::Error::duplicate_field("singleInstance"));
                             }
                             f_41 = Some(map.next_value()?);
                         }
                         Field::F42 => {
                             if f_42.is_some() {
-                                return Err(serde::de::Error::duplicate_field("reads"));
+                                return Err(serde::de::Error::duplicate_field("outcome"));
                             }
                             f_42 = Some(map.next_value()?);
                         }
                         Field::F43 => {
                             if f_43.is_some() {
-                                return Err(serde::de::Error::duplicate_field("writes"));
+                                return Err(serde::de::Error::duplicate_field("detail"));
                             }
                             f_43 = Some(map.next_value()?);
                         }
                         Field::F44 => {
                             if f_44.is_some() {
-                                return Err(serde::de::Error::duplicate_field("messagesSent"));
+                                return Err(serde::de::Error::duplicate_field("attempts"));
                             }
                             f_44 = Some(map.next_value()?);
                         }
                         Field::F45 => {
                             if f_45.is_some() {
-                                return Err(serde::de::Error::duplicate_field("approvals"));
+                                return Err(serde::de::Error::duplicate_field("turns"));
                             }
                             f_45 = Some(map.next_value()?);
                         }
                         Field::F46 => {
                             if f_46.is_some() {
-                                return Err(serde::de::Error::duplicate_field("untrusted"));
+                                return Err(serde::de::Error::duplicate_field("reads"));
                             }
                             f_46 = Some(map.next_value()?);
                         }
                         Field::F47 => {
                             if f_47.is_some() {
-                                return Err(serde::de::Error::duplicate_field("ifcFlowState"));
+                                return Err(serde::de::Error::duplicate_field("writes"));
                             }
-                            struct Seed47;
-                            impl<'de> serde::de::DeserializeSeed<'de> for Seed47 {
-                                type Value = Option<GenericJSON>;
-                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
-                                where
-                                    D2: serde::Deserializer<'de>,
-                                {
-                                    deserialize_optional_generic_json(deserializer)
-                                }
-                            }
-                            f_47 = Some(map.next_value_seed(Seed47)?);
+                            f_47 = Some(map.next_value()?);
                         }
                         Field::F48 => {
                             if f_48.is_some() {
-                                return Err(serde::de::Error::duplicate_field("ifcEgressBlocks"));
+                                return Err(serde::de::Error::duplicate_field("messagesSent"));
                             }
                             f_48 = Some(map.next_value()?);
                         }
                         Field::F49 => {
                             if f_49.is_some() {
-                                return Err(serde::de::Error::duplicate_field("ifcDeclassifications"));
+                                return Err(serde::de::Error::duplicate_field("approvals"));
                             }
                             f_49 = Some(map.next_value()?);
                         }
                         Field::F50 => {
                             if f_50.is_some() {
-                                return Err(serde::de::Error::duplicate_field("inputTokens"));
+                                return Err(serde::de::Error::duplicate_field("untrusted"));
                             }
                             f_50 = Some(map.next_value()?);
                         }
                         Field::F51 => {
                             if f_51.is_some() {
-                                return Err(serde::de::Error::duplicate_field("outputTokens"));
+                                return Err(serde::de::Error::duplicate_field("ifcFlowState"));
                             }
-                            f_51 = Some(map.next_value()?);
+                            struct Seed51;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed51 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_51 = Some(map.next_value_seed(Seed51)?);
                         }
                         Field::F52 => {
                             if f_52.is_some() {
-                                return Err(serde::de::Error::duplicate_field("cacheReadTokens"));
+                                return Err(serde::de::Error::duplicate_field("ifcEgressBlocks"));
                             }
                             f_52 = Some(map.next_value()?);
                         }
                         Field::F53 => {
                             if f_53.is_some() {
-                                return Err(serde::de::Error::duplicate_field("cacheWriteTokens"));
+                                return Err(serde::de::Error::duplicate_field("ifcDeclassifications"));
                             }
                             f_53 = Some(map.next_value()?);
                         }
                         Field::F54 => {
                             if f_54.is_some() {
-                                return Err(serde::de::Error::duplicate_field("usageIntegrity"));
+                                return Err(serde::de::Error::duplicate_field("inputTokens"));
                             }
                             f_54 = Some(map.next_value()?);
                         }
                         Field::F55 => {
                             if f_55.is_some() {
-                                return Err(serde::de::Error::duplicate_field("pricingIdentity"));
+                                return Err(serde::de::Error::duplicate_field("outputTokens"));
                             }
-                            struct Seed55;
-                            impl<'de> serde::de::DeserializeSeed<'de> for Seed55 {
-                                type Value = Option<GenericJSON>;
-                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
-                                where
-                                    D2: serde::Deserializer<'de>,
-                                {
-                                    deserialize_optional_generic_json(deserializer)
-                                }
-                            }
-                            f_55 = Some(map.next_value_seed(Seed55)?);
+                            f_55 = Some(map.next_value()?);
                         }
                         Field::F56 => {
                             if f_56.is_some() {
-                                return Err(serde::de::Error::duplicate_field("cost"));
+                                return Err(serde::de::Error::duplicate_field("cacheReadTokens"));
                             }
                             f_56 = Some(map.next_value()?);
                         }
                         Field::F57 => {
                             if f_57.is_some() {
-                                return Err(serde::de::Error::duplicate_field("credentialUses"));
+                                return Err(serde::de::Error::duplicate_field("cacheWriteTokens"));
                             }
-                            struct Seed57;
-                            impl<'de> serde::de::DeserializeSeed<'de> for Seed57 {
-                                type Value = Option<GenericJSON>;
-                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
-                                where
-                                    D2: serde::Deserializer<'de>,
-                                {
-                                    deserialize_optional_generic_json(deserializer)
-                                }
-                            }
-                            f_57 = Some(map.next_value_seed(Seed57)?);
+                            f_57 = Some(map.next_value()?);
                         }
                         Field::F58 => {
                             if f_58.is_some() {
-                                return Err(serde::de::Error::duplicate_field("untrustedCalls"));
+                                return Err(serde::de::Error::duplicate_field("usageIntegrity"));
                             }
-                            struct Seed58;
-                            impl<'de> serde::de::DeserializeSeed<'de> for Seed58 {
-                                type Value = Option<GenericJSON>;
-                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
-                                where
-                                    D2: serde::Deserializer<'de>,
-                                {
-                                    deserialize_optional_generic_json(deserializer)
-                                }
-                            }
-                            f_58 = Some(map.next_value_seed(Seed58)?);
+                            f_58 = Some(map.next_value()?);
                         }
                         Field::F59 => {
                             if f_59.is_some() {
-                                return Err(serde::de::Error::duplicate_field("transcript"));
+                                return Err(serde::de::Error::duplicate_field("pricingIdentity"));
                             }
                             struct Seed59;
                             impl<'de> serde::de::DeserializeSeed<'de> for Seed59 {
@@ -4362,57 +4452,111 @@ impl<'de> Deserialize<'de> for AgentRun {
                         }
                         Field::F60 => {
                             if f_60.is_some() {
-                                return Err(serde::de::Error::duplicate_field("transcriptObject"));
+                                return Err(serde::de::Error::duplicate_field("cost"));
                             }
                             f_60 = Some(map.next_value()?);
                         }
                         Field::F61 => {
                             if f_61.is_some() {
-                                return Err(serde::de::Error::duplicate_field("transcriptPrunedAt"));
+                                return Err(serde::de::Error::duplicate_field("credentialUses"));
                             }
-                            f_61 = Some(map.next_value()?);
+                            struct Seed61;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed61 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_61 = Some(map.next_value_seed(Seed61)?);
                         }
                         Field::F62 => {
                             if f_62.is_some() {
-                                return Err(serde::de::Error::duplicate_field("parentRunId"));
+                                return Err(serde::de::Error::duplicate_field("untrustedCalls"));
                             }
-                            f_62 = Some(map.next_value()?);
+                            struct Seed62;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed62 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_62 = Some(map.next_value_seed(Seed62)?);
                         }
                         Field::F63 => {
                             if f_63.is_some() {
-                                return Err(serde::de::Error::duplicate_field("rootRunId"));
+                                return Err(serde::de::Error::duplicate_field("transcript"));
                             }
-                            f_63 = Some(map.next_value()?);
+                            struct Seed63;
+                            impl<'de> serde::de::DeserializeSeed<'de> for Seed63 {
+                                type Value = Option<GenericJSON>;
+                                fn deserialize<D2>(self, deserializer: D2) -> Result<Self::Value, D2::Error>
+                                where
+                                    D2: serde::Deserializer<'de>,
+                                {
+                                    deserialize_optional_generic_json(deserializer)
+                                }
+                            }
+                            f_63 = Some(map.next_value_seed(Seed63)?);
                         }
                         Field::F64 => {
                             if f_64.is_some() {
-                                return Err(serde::de::Error::duplicate_field("depth"));
+                                return Err(serde::de::Error::duplicate_field("transcriptObject"));
                             }
                             f_64 = Some(map.next_value()?);
                         }
                         Field::F65 => {
                             if f_65.is_some() {
-                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                                return Err(serde::de::Error::duplicate_field("transcriptPrunedAt"));
                             }
                             f_65 = Some(map.next_value()?);
                         }
                         Field::F66 => {
                             if f_66.is_some() {
-                                return Err(serde::de::Error::duplicate_field("startedAt"));
+                                return Err(serde::de::Error::duplicate_field("parentRunId"));
                             }
                             f_66 = Some(map.next_value()?);
                         }
                         Field::F67 => {
                             if f_67.is_some() {
-                                return Err(serde::de::Error::duplicate_field("endedAt"));
+                                return Err(serde::de::Error::duplicate_field("rootRunId"));
                             }
                             f_67 = Some(map.next_value()?);
                         }
                         Field::F68 => {
                             if f_68.is_some() {
-                                return Err(serde::de::Error::duplicate_field("_version"));
+                                return Err(serde::de::Error::duplicate_field("depth"));
                             }
                             f_68 = Some(map.next_value()?);
+                        }
+                        Field::F69 => {
+                            if f_69.is_some() {
+                                return Err(serde::de::Error::duplicate_field("createdAt"));
+                            }
+                            f_69 = Some(map.next_value()?);
+                        }
+                        Field::F70 => {
+                            if f_70.is_some() {
+                                return Err(serde::de::Error::duplicate_field("startedAt"));
+                            }
+                            f_70 = Some(map.next_value()?);
+                        }
+                        Field::F71 => {
+                            if f_71.is_some() {
+                                return Err(serde::de::Error::duplicate_field("endedAt"));
+                            }
+                            f_71 = Some(map.next_value()?);
+                        }
+                        Field::F72 => {
+                            if f_72.is_some() {
+                                return Err(serde::de::Error::duplicate_field("_version"));
+                            }
+                            f_72 = Some(map.next_value()?);
                         }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
@@ -4459,35 +4603,39 @@ impl<'de> Deserialize<'de> for AgentRun {
                 let f_37 = f_37.unwrap_or_default();
                 let f_38 = f_38.unwrap_or_default();
                 let f_39 = f_39.unwrap_or_default();
-                let f_40 = f_40.unwrap_or_else(default_agent_run_attempts);
-                let f_41 = f_41.unwrap_or_else(default_agent_run_turns);
-                let f_42 = f_42.unwrap_or_else(default_agent_run_reads);
-                let f_43 = f_43.unwrap_or_else(default_agent_run_writes);
-                let f_44 = f_44.unwrap_or_else(default_agent_run_messages_sent);
-                let f_45 = f_45.unwrap_or_else(default_agent_run_approvals);
-                let f_46 = f_46.unwrap_or_else(default_agent_run_untrusted);
-                let f_47 = f_47.unwrap_or_default();
-                let f_48 = f_48.unwrap_or_else(default_agent_run_ifc_egress_blocks);
-                let f_49 = f_49.unwrap_or_else(default_agent_run_ifc_declassifications);
-                let f_50 = f_50.unwrap_or_else(default_agent_run_input_tokens);
-                let f_51 = f_51.unwrap_or_else(default_agent_run_output_tokens);
-                let f_52 = f_52.unwrap_or_default();
-                let f_53 = f_53.unwrap_or_default();
-                let f_54 = f_54.unwrap_or_default();
-                let f_55 = f_55.unwrap_or_default();
-                let f_56 = f_56.unwrap_or_else(default_agent_run_cost);
+                let f_40 = f_40.unwrap_or_default();
+                let f_41 = f_41.unwrap_or_default();
+                let f_42 = f_42.unwrap_or_default();
+                let f_43 = f_43.unwrap_or_default();
+                let f_44 = f_44.unwrap_or_else(default_agent_run_attempts);
+                let f_45 = f_45.unwrap_or_else(default_agent_run_turns);
+                let f_46 = f_46.unwrap_or_else(default_agent_run_reads);
+                let f_47 = f_47.unwrap_or_else(default_agent_run_writes);
+                let f_48 = f_48.unwrap_or_else(default_agent_run_messages_sent);
+                let f_49 = f_49.unwrap_or_else(default_agent_run_approvals);
+                let f_50 = f_50.unwrap_or_else(default_agent_run_untrusted);
+                let f_51 = f_51.unwrap_or_default();
+                let f_52 = f_52.unwrap_or_else(default_agent_run_ifc_egress_blocks);
+                let f_53 = f_53.unwrap_or_else(default_agent_run_ifc_declassifications);
+                let f_54 = f_54.unwrap_or_else(default_agent_run_input_tokens);
+                let f_55 = f_55.unwrap_or_else(default_agent_run_output_tokens);
+                let f_56 = f_56.unwrap_or_default();
                 let f_57 = f_57.unwrap_or_default();
                 let f_58 = f_58.unwrap_or_default();
                 let f_59 = f_59.unwrap_or_default();
-                let f_60 = f_60.unwrap_or_default();
+                let f_60 = f_60.unwrap_or_else(default_agent_run_cost);
                 let f_61 = f_61.unwrap_or_default();
                 let f_62 = f_62.unwrap_or_default();
                 let f_63 = f_63.unwrap_or_default();
-                let f_64 = f_64.unwrap_or_else(default_agent_run_depth);
-                let f_65 = f_65.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_64 = f_64.unwrap_or_default();
+                let f_65 = f_65.unwrap_or_default();
                 let f_66 = f_66.unwrap_or_default();
                 let f_67 = f_67.unwrap_or_default();
-                let f_68 = f_68.unwrap_or_default();
+                let f_68 = f_68.unwrap_or_else(default_agent_run_depth);
+                let f_69 = f_69.ok_or_else(|| serde::de::Error::missing_field("createdAt"))?;
+                let f_70 = f_70.unwrap_or_default();
+                let f_71 = f_71.unwrap_or_default();
+                let f_72 = f_72.unwrap_or_default();
                 Ok(AgentRun {
                     id: f_0,
                     lease_holder: f_1,
@@ -4527,37 +4675,41 @@ impl<'de> Deserialize<'de> for AgentRun {
                     instance: f_35,
                     sandbox_slot: f_36,
                     model_slot: f_37,
-                    outcome: f_38,
-                    detail: f_39,
-                    attempts: f_40,
-                    turns: f_41,
-                    reads: f_42,
-                    writes: f_43,
-                    messages_sent: f_44,
-                    approvals: f_45,
-                    untrusted: f_46,
-                    ifc_flow_state: f_47,
-                    ifc_egress_blocks: f_48,
-                    ifc_declassifications: f_49,
-                    input_tokens: f_50,
-                    output_tokens: f_51,
-                    cache_read_tokens: f_52,
-                    cache_write_tokens: f_53,
-                    usage_integrity: f_54,
-                    pricing_identity: f_55,
-                    cost: f_56,
-                    credential_uses: f_57,
-                    untrusted_calls: f_58,
-                    transcript: f_59,
-                    transcript_object: f_60,
-                    transcript_pruned_at: f_61,
-                    parent_run_id: f_62,
-                    root_run_id: f_63,
-                    depth: f_64,
-                    created_at: f_65,
-                    started_at: f_66,
-                    ended_at: f_67,
-                    version: f_68,
+                    execution_mode: f_38,
+                    idle_shutdown_seconds: f_39,
+                    max_lifetime_seconds: f_40,
+                    single_instance: f_41,
+                    outcome: f_42,
+                    detail: f_43,
+                    attempts: f_44,
+                    turns: f_45,
+                    reads: f_46,
+                    writes: f_47,
+                    messages_sent: f_48,
+                    approvals: f_49,
+                    untrusted: f_50,
+                    ifc_flow_state: f_51,
+                    ifc_egress_blocks: f_52,
+                    ifc_declassifications: f_53,
+                    input_tokens: f_54,
+                    output_tokens: f_55,
+                    cache_read_tokens: f_56,
+                    cache_write_tokens: f_57,
+                    usage_integrity: f_58,
+                    pricing_identity: f_59,
+                    cost: f_60,
+                    credential_uses: f_61,
+                    untrusted_calls: f_62,
+                    transcript: f_63,
+                    transcript_object: f_64,
+                    transcript_pruned_at: f_65,
+                    parent_run_id: f_66,
+                    root_run_id: f_67,
+                    depth: f_68,
+                    created_at: f_69,
+                    started_at: f_70,
+                    ended_at: f_71,
+                    version: f_72,
                 })
             }
         }

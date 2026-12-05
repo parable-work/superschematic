@@ -198,10 +198,26 @@ describe('WS5: payment_card block validation, Luhn/expiry/CVV checks, and multi-
       ]);
 
       // Verify ciphertext backend never stores raw PAN/CVV in plaintext.
+      // The random base64 `iv`/`ct` strings can contain a short value like the
+      // CVV by chance, so short secrets are only substring-checked against the
+      // deterministic metadata fields; every string value must still differ
+      // from every secret.
       if (store === stores[1]!.store) {
-        const dumped = [...backend.store.values()].join('\n');
-        expect(dumped).not.toContain('4111111111111111');
-        expect(dumped).not.toContain('424');
+        const records = [...backend.store.values()];
+        expect(records).toHaveLength(5);
+        expect(records.join('\n')).not.toContain('4111111111111111');
+        const secrets = ['4111111111111111', '08', '2029', '424', '10001'];
+        for (const record of records) {
+          const envelope = JSON.parse(record) as Record<string, unknown>;
+          expect(typeof envelope.ct).toBe('string');
+          for (const [prop, value] of Object.entries(envelope)) {
+            if (typeof value !== 'string') continue;
+            expect(secrets).not.toContain(value);
+            if (prop === 'iv' || prop === 'ct') continue;
+            expect(value).not.toContain('4111111111111111');
+            expect(value).not.toContain('424');
+          }
+        }
       }
 
       // Wrong site is rejected WITHOUT consuming the secret.

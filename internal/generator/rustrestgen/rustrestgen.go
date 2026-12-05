@@ -644,6 +644,9 @@ type APIOutput struct {
 	rustapigen.APIOutputBase
 	// Endpoints are the operations the router mounts.
 	Endpoints []EndpointInfo
+	// FilterCopies holds whole-filter copy impls for filtered list operations
+	// whose items source from a table in a dependency database (D112).
+	FilterCopies []FilterCopyInfo
 	// ManualEndpoints are the @manualRouteRegistration operations: a method
 	// each of the ManualRoutes trait, whose handlers
 	// build_router_with_manual_routes mounts, as a stack's server does with
@@ -715,6 +718,10 @@ type APIOutput struct {
 	// Deps.providers the Providers an environment configures. Nil for an
 	// API with neither.
 	Providers *ProvidersInfo
+	// AuthProviderFiles and AuthProviderMods are emitted when the selected
+	// AuthProvider implements apigen.RustAuthProvider.
+	AuthProviderFiles []apigen.RenderedFile
+	AuthProviderMods  []string
 	// Deps is what src/deps.rs's Deps holds beside the config and the span
 	// (D57), which the dispatch layer sets (SetDeps). Nil writes no
 	// src/deps.rs, and the crate is the one it was before.
@@ -738,6 +745,9 @@ type APIOutput struct {
 	// nil otherwise: src/router/mcp.rs declares its tools and the router
 	// serves them at POST /api/mcp.
 	MCP *MCPInfo
+
+	// Subscriptions carries outputs.api.subscriptions (#927), nil when unset.
+	Subscriptions *apigen.SubscriptionsConfig
 
 	// ScalarParse is how the router reads a filter's dates and decimals by
 	// the scalar core (D106): nil unless a filter has a field of either
@@ -1065,6 +1075,8 @@ type Options struct {
 	MCPInstructions string
 	// ConformanceTrace is outputs.api.conformanceTrace (#928).
 	ConformanceTrace bool
+	// Subscriptions carries outputs.api.subscriptions (#927), nil when unset.
+	Subscriptions *apigen.SubscriptionsConfig
 }
 
 // Generate produces Rust REST API metadata for a schema. Each mounted
@@ -1261,6 +1273,7 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 	webhookProviders := make(map[string]struct{})
 	// The @graphOperations sets the router serves (D138), by class.
 	graphSets := make(map[string]*GraphSetInfo)
+	filterTableCache := make(map[string]*rustDBTableCache)
 	var err error
 	for _, endpoint := range implemented {
 		// The Go router decrypts an encrypted operation's body with the
@@ -1347,6 +1360,9 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 			namespaceSet[info.Namespace] = struct{}{}
 		}
 		output.Endpoints = append(output.Endpoints, info)
+		if fc, ok := buildRustFilterCopy(schema, output.databases, opts.AuthDB, endpoint, info, filterTableCache); ok {
+			output.FilterCopies = append(output.FilterCopies, fc)
+		}
 	}
 	// The runtime's handlers decode their own arguments, so a user model's
 	// operation has no Args struct.
@@ -1358,8 +1374,18 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 		output.IdentityEndpoints = append(output.IdentityEndpoints, info)
 	}
 
-	if output.Identity, err = identityOf(schema, opts, output.HasAuth, api.Registration, api.RoleReview); err != nil {
-		return nil, err
+	if api.Auth.User == nil || api.Auth.Identity {
+		if output.Identity, err = identityOf(schema, opts, output.HasAuth, api.Registration, api.RoleReview); err != nil {
+			return nil, err
+		}
+	}
+	if rustProvider, ok := api.Provider.(apigen.RustAuthProvider); ok {
+		files, mods, perr := rustProvider.RustFiles(api)
+		if perr != nil {
+			return nil, fmt.Errorf("rustrestgen: auth provider %s: %w", api.Provider.Name(), perr)
+		}
+		output.AuthProviderFiles = files
+		output.AuthProviderMods = mods
 	}
 	if len(output.IdentityEndpoints) > 0 && output.Identity == nil {
 		return nil, fmt.Errorf("rustrestgen: %s serves the user model's routes, which need its authDb's User table; no authDb with one was given", opts.SchemaName)
@@ -1388,6 +1414,11 @@ func Generate(schema *ir.Schema, api *apigen.APIOutput, opts Options) (*APIOutpu
 	}
 	output.Apps = appsOf(schema)
 	output.ConformanceTrace = opts.ConformanceTrace
+	if opts.Subscriptions != nil {
+		output.Subscriptions = opts.Subscriptions
+	} else {
+		output.Subscriptions = api.Subscriptions
+	}
 	if opts.MCP {
 		if output.MCP, err = mcpInfo(output, api, opts.Clock); err != nil {
 			return nil, err
@@ -1574,6 +1605,7 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 		{"apps.tmpl", "apps.rs", output.HasApps()},
 		{output.BehaviorsTemplate(), "behaviors.rs", output.HasBehaviors()},
 		{"tables.tmpl", TablesFile, output.HasTableOperations()},
+		{"filters.tmpl", FiltersFile, output.HasFilterCopies()},
 		{"graphs.tmpl", GraphsFile, output.HasGraphOperations()},
 		{"rowfeatures.tmpl", RowFeaturesFile, output.HasRowFeatureOperations()},
 		{"accessgrants.tmpl", AccessGrantsFile, output.HasAccessGrantOperations()},
@@ -1597,6 +1629,15 @@ func WriteAPI(output *APIOutput, outputDir string) error {
 	for _, file := range files {
 		if err := generateFile(file.templateName, filepath.Join(outputDir, file.outputName), output); err != nil {
 			return fmt.Errorf("generate %s: %w", file.outputName, err)
+		}
+	}
+	for _, f := range output.AuthProviderFiles {
+		target := filepath.Join(outputDir, f.Path)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return fmt.Errorf("mkdir %s: %w", filepath.Dir(target), err)
+		}
+		if err := os.WriteFile(target, f.Content, 0o644); err != nil {
+			return fmt.Errorf("write %s: %w", f.Path, err)
 		}
 	}
 

@@ -111,6 +111,7 @@ kinds, decorators, documents, generators, auth providers and subcommands.`, name
 	root.AddCommand(newBuilderCmd(a))
 	root.AddCommand(newConformanceCmd(a))
 	root.AddCommand(newAuditCmd(a))
+	root.AddCommand(newProviderCmd(a))
 	for _, ext := range exts {
 		if provider, ok := ext.(CommandProvider); ok {
 			root.AddCommand(provider.Commands()...)

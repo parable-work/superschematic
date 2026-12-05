@@ -454,6 +454,11 @@ type APIOutput struct {
 	TableEndpoints []EndpointInfo
 	Tables         *TablesInfo
 
+	// FilterCopies is what filters.go is written from: a ToORMFilter method
+	// per filtered list endpoint whose item is a @source view of a table in
+	// Deps.Database (D112).
+	FilterCopies *FilterCopiesInfo
+
 	// GraphEndpoints are the operations of the API's @graphOperations sets
 	// (D138), which graphs.go serves through each graph's facade in the ORM
 	// of the API's database: ImplementedOutput moves them here from
@@ -503,6 +508,8 @@ type APIOutput struct {
 	// users otherwise than open registration with no roles does (D81), and
 	// nil otherwise: the identity wiring passes it to the runtime.
 	Registration *ir.UserSessionsConfig
+	// Subscriptions carries outputs.api.subscriptions (#927), nil when unset.
+	Subscriptions *SubscriptionsConfig
 	// RoleReview is the API's reviewed role-edits policy (#625), when
 	// enabled on @userAdministration or inherited from the authDb's
 	// UserRole trait; nil otherwise.
@@ -1051,6 +1058,9 @@ type Options struct {
 	// Clock stamps generated file headers.
 	Clock codegen.Clock
 
+	// Subscriptions carries outputs.api.subscriptions (#927), nil when unset.
+	Subscriptions *SubscriptionsConfig
+
 	// OpenAPIHooks edit the OpenAPI document before it is written, in
 	// order. The registry's OpenAPIHooks supplies them.
 	OpenAPIHooks []OpenAPIHook
@@ -1141,6 +1151,7 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 		SchemaName:          opts.SchemaName,
 		ModulePath:          opts.ModulePath,
 		TypesModule:         opts.TypesModule,
+		Subscriptions:       opts.Subscriptions,
 		ModuleDependencies:  append([]string{}, opts.ModuleDependencies...),
 		ORMModule:           ormModule,
 		IsPublic:            opts.IsPublic,
@@ -1212,10 +1223,16 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 	if db := behaviorDatabase(output.Endpoints); db != "" && output.Deps.Database == "" {
 		output.Deps = DepsInfo{Database: db, ORMModule: opts.Naming.GoORMModule(db), Rules: true}
 	}
+	// Keep the schema, its dependencies, and the type mapper whenever
+	// dependencies are present so both @tableOperation handlers (D106) and
+	// whole-filter copy helpers for hand-written lists (D112) can inspect
+	// @source views and their database tables.
+	if len(opts.Dependencies) > 0 {
+		output.tables = &tableSource{schema: schema, dependencies: opts.Dependencies, types: types}
+	}
 	// The table operations are served from the tables of the API's
 	// database through its ORM (D106), which Deps holds too.
 	if db := tableDatabase(output.Endpoints); db != "" {
-		output.tables = &tableSource{schema: schema, dependencies: opts.Dependencies, types: types}
 		if output.Deps.Database == "" {
 			output.Deps = DepsInfo{Database: db, ORMModule: opts.Naming.GoORMModule(db), Rules: DeclaresTableBehaviors(opts.Dependencies[db])}
 		}

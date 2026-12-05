@@ -2,6 +2,8 @@ package schemafile
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -19,7 +21,8 @@ func canonicalizeDocument(doc *Document) error {
 	if err := ir.CanonicalizeDocuments(doc.Documents); err != nil {
 		return err
 	}
-	for name, def := range doc.Types {
+	for _, name := range slices.Sorted(maps.Keys(doc.Types)) {
+		def := doc.Types[name]
 		if err := ir.CanonicalizeExtensions(def.Extensions); err != nil {
 			return fmt.Errorf("type %q: %w", name, err)
 		}

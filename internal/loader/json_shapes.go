@@ -1,6 +1,7 @@
 package loader
 
 import (
+	"maps"
 	"slices"
 
 	ir "github.com/parable-work/superschematic/ir"
@@ -42,7 +43,8 @@ func inferJSONShapes(schema *ir.Schema) []string {
 		field *ir.FieldDef
 	}
 	holders := map[string][]holder{}
-	for _, td := range schema.Types {
+	for _, name := range slices.Sorted(maps.Keys(schema.Types)) {
+		td := schema.Types[name]
 		if td == nil {
 			continue
 		}

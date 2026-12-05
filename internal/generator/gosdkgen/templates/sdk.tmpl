@@ -141,3 +141,11 @@ func (s *{{.SDKStructName}}) PullInboxSince(ctx context.Context, cursor string, 
 	return out, err
 }
 {{- end}}
+{{- if .MultiplexWebSocketPath}}
+
+// Subscriptions creates a shared single-socket multiplexed WebSocket client
+// connected to {{.MultiplexWebSocketPath}} (#927).
+func (s *{{.SDKStructName}}) Subscriptions(opts ...SubscriptionClientOption) *SubscriptionClient {
+	return NewSubscriptionClient(s.client, opts...)
+}
+{{- end}}

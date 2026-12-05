@@ -163,6 +163,12 @@ export interface {{.Type}}Filter {
   /** The rows whose {{.Field}} is among the{{if .TargetSoftDelete}} live{{end}} {{.Target}} rows the filter finds{{if .Nullable}}; a row whose {{.Field}} is null is not among them{{end}} (D90). */
   {{.Field}}?: {{.Target}}Filter;
 {{- end}}
+{{- range .Many}}
+{{- if .Join}}
+  /** The rows linked through {{.Join.Table}} to any live {{.Source}} row the filter finds (D107). */
+  {{.Name}}?: {{.Source}}Filter;
+{{- end}}
+{{- end}}
   /** The rows every one of the filters finds, beside the other members (D99), so two anyOf groups, each in a filter of its own, must both hold; a filter of no member adds no condition, and neither does an empty list. */
   allOf?: readonly {{.Type}}Filter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
@@ -448,7 +454,11 @@ export const {{.Const}}: TableDefinition = {
 {{- if .Many}}
   many: [
 {{- range .Many}}
+{{- if .Join}}
+    { name: {{jsonString .Name}}, target: {{jsonString .SourceMember}}, join: { table: {{jsonString .Join.Table}}, ownerColumn: {{jsonString .Join.OwnerColumn}}, targetColumn: {{jsonString .Join.TargetColumn}},{{if .Join.TenantScoped}} tenantScoped: true,{{end}} pairs: {{jsonString .Join.Pairs}}, probe: {{jsonString .Join.Probe}} } },
+{{- else}}
     { name: {{jsonString .Name}}, target: {{jsonString .SourceMember}}, column: {{jsonString .Column}} },
+{{- end}}
 {{- end}}
   ],
 {{- end}}

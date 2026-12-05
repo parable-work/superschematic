@@ -146,3 +146,144 @@ pub trait SandboxProvider: Send + Sync {
     async fn status(&self, id: &str) -> Result<SandboxStatus, BoxError>;
     async fn cost(&self, id: &str) -> Result<SandboxCost, BoxError>;
 }
+
+/// Current wire protocol version negotiated by [`RemoteAgentLauncher`] (#930).
+pub const REMOTE_AGENT_PROTOCOL_VERSION: u32 = 1;
+
+/// Reports whether `image` is a digest-pinned container image reference
+/// (`<repo>@sha256:<64 lowercase hex chars>`) (#930).
+pub fn is_digest_pinned_image(image: &str) -> bool {
+    let Some((repo, digest)) = image.split_once("@sha256:") else {
+        return false;
+    };
+    !repo.is_empty()
+        && !repo.chars().any(char::is_whitespace)
+        && !repo.contains('@')
+        && digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// What a one-way remote agent handoff receives (#930).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAgentLaunchSpec {
+    /// Protocol version negotiated before launch; unknown versions fail closed.
+    pub protocol_version: u32,
+    /// Logical agent identity used for single-instance convergence.
+    pub agent_id: String,
+    /// Run record id being launched.
+    pub run_id: String,
+    /// Optional caller-supplied attempt identifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+    /// Container image (digest-pinned for container substrates).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// Command and arguments for process/container execution.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<String>,
+    /// Non-secret bootstrap settings (e.g. `AGENT_ENDPOINT`, `AGENT_RUN_ID`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// Bootstrap secrets (e.g. `AGENT_RUN_TOKEN`), delivered via immutable
+    /// per-attempt secret mechanisms and never logged or persisted; prints masked.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub secrets: BTreeMap<String, SecretValue>,
+    /// Optional inactivity self-reap timeout in seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idle_shutdown_seconds: Option<u64>,
+    /// Mandatory substrate-level hard TTL backstop in seconds.
+    pub max_lifetime_seconds: u64,
+    /// When true, concurrent launches for `agent_id` converge to one live body.
+    pub single_instance: bool,
+    /// Optional CPU/memory limits.
+    pub limits: SandboxLimits,
+}
+
+/// Result of a one-way [`RemoteAgentLauncher::launch`] handoff (#930).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteAgentLaunchResult {
+    pub attempt_id: String,
+    /// True when an existing live body for `agent_id` satisfied the launch.
+    pub converged: bool,
+}
+
+/// Fail-closed validation error for [`RemoteAgentLaunchSpec`] (#930).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemoteAgentLaunchError {
+    UnsupportedProtocol(String),
+    InvalidSpec(String),
+    UnpinnedImage(String),
+}
+
+impl std::fmt::Display for RemoteAgentLaunchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RemoteAgentLaunchError::UnsupportedProtocol(msg)
+            | RemoteAgentLaunchError::InvalidSpec(msg)
+            | RemoteAgentLaunchError::UnpinnedImage(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for RemoteAgentLaunchError {}
+
+/// Fail-closed validation shared by [`RemoteAgentLauncher`] implementations (#930).
+/// Call before creating any secret or launching any compute.
+pub fn validate_remote_agent_launch_spec(
+    spec: &RemoteAgentLaunchSpec,
+    supported_protocol_version: u32,
+    require_digest_pinned_image: bool,
+) -> Result<(), RemoteAgentLaunchError> {
+    if spec.protocol_version != supported_protocol_version {
+        return Err(RemoteAgentLaunchError::UnsupportedProtocol(format!(
+            "unsupported remote agent protocolVersion {}; launcher supports {}",
+            spec.protocol_version, supported_protocol_version
+        )));
+    }
+    if spec.agent_id.trim().is_empty() {
+        return Err(RemoteAgentLaunchError::InvalidSpec(
+            "remote agent launch requires a non-empty agentId".into(),
+        ));
+    }
+    if spec.run_id.trim().is_empty() {
+        return Err(RemoteAgentLaunchError::InvalidSpec(
+            "remote agent launch requires a non-empty runId".into(),
+        ));
+    }
+    if spec.max_lifetime_seconds == 0 {
+        return Err(RemoteAgentLaunchError::InvalidSpec(
+            "remote agent launch requires a positive maxLifetimeSeconds as a mandatory substrate TTL backstop".into(),
+        ));
+    }
+    if let Some(0) = spec.idle_shutdown_seconds {
+        return Err(RemoteAgentLaunchError::InvalidSpec(
+            "idleShutdownSeconds must be positive when set".into(),
+        ));
+    }
+    if require_digest_pinned_image {
+        let image = spec.image.as_deref().unwrap_or("");
+        if !is_digest_pinned_image(image) {
+            return Err(RemoteAgentLaunchError::UnpinnedImage(format!(
+                "remote container image must be digest-pinned (<repo>@sha256:<64-hex>), got {image:?}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Optional one-way remote substrate provider (zero backchannel after launch, #930).
+/// Once launched, status flows via Presence heartbeats and steering/stop via Lease directives.
+#[async_trait]
+pub trait RemoteAgentLauncher: Send + Sync {
+    /// Protocol version negotiated before launch; unknown versions fail closed.
+    fn protocol_version(&self) -> u32;
+    /// One-way idempotent handoff to start or converge a remote body.
+    async fn launch(
+        &self,
+        spec: &RemoteAgentLaunchSpec,
+    ) -> Result<RemoteAgentLaunchResult, BoxError>;
+}

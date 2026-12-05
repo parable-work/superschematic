@@ -801,12 +801,85 @@ function likeText(text: string): string {
  */
 export function tableFilter(filter: RequestFilter | FieldFilters, paths: Readonly<Record<string, string>> = {}): Record<string, Record<string, unknown>> {
   const out: [string, Record<string, unknown>][] = [];
-  for (const [field, member] of Object.entries(filter) as [string, FieldFilter | readonly FieldFilters[]][]) {
-    if (Object.hasOwn(paths, field) || Array.isArray(member)) continue;
+  for (const [field, member] of Object.entries(filter) as [string, FieldFilter | readonly FieldFilters[] | undefined][]) {
+    if (member === undefined || Object.hasOwn(paths, field) || Array.isArray(member)) continue;
     const { contains, ...compared }: FieldFilter = member as FieldFilter;
     out.push([field, contains === undefined ? compared : { ...compared, ilike: likeText(contains) }]);
   }
   return Object.fromEntries(out);
+}
+
+/** Path target metadata for copyTableFilter: dotted relation path and whether its terminal column is NOT NULL. */
+export interface FilterPathTarget {
+  readonly path: string;
+  readonly required?: boolean;
+}
+
+function copyPathFilters(
+  filter: RequestFilter | FieldFilters,
+  paths: Readonly<Record<string, string | FilterPathTarget>>
+): Values[] {
+  const out: Values[] = [];
+  for (const [name, target] of Object.entries(paths)) {
+    const member = filter[name];
+    if (member === undefined) continue;
+    const rawPath = typeof target === 'string' ? target : target.path;
+    const required = typeof target === 'string' ? false : target.required === true;
+    const parts = rawPath.split('.');
+    const last = parts.pop();
+    if (last === undefined || last === '' || parts.length === 0) continue;
+    const through = (inner: Values): Values => {
+      let nested = inner;
+      for (const step of [...parts].reverse()) nested = { [step]: nested };
+      return nested;
+    };
+    const held = through(required ? {} : { [last]: { isNull: false } });
+    const { eq, ne, in: inValues, notIn, gt, gte, lt, lte, contains, isNull } = member;
+    const some: Values = {};
+    for (const [op, value] of Object.entries({ eq, gt, gte, lt, lte })) {
+      if (value !== undefined && value !== null) some[op] = value;
+    }
+    if (inValues !== undefined && inValues.length > 0) some.in = inValues;
+    if (contains !== undefined) some.ilike = likeText(contains);
+    if (Object.keys(some).length > 0) out.push(through({ [last]: some }));
+    if (ne !== undefined && ne !== null) out.push({ not: through({ [last]: { eq: ne } }) });
+    if (notIn !== undefined && notIn.length > 0) out.push({ not: through({ [last]: { in: notIn } }) });
+    if (isNull === false) out.push(held);
+    if (isNull === true) out.push({ not: held });
+  }
+  return out;
+}
+
+/**
+ * Copies a typed request filter (FilterBy, D106/D112) into a repository filter
+ * (orm.ts) whole: plain fields (with contains escaped as ilike), relation paths
+ * (#811), and OR groups (#816). Hand-written lists use this directly or via the
+ * generated helpers in filters.ts so they cannot miss a new operator.
+ */
+export function copyTableFilter<TFilter extends object = Record<string, unknown>>(
+  filter: object,
+  paths: Readonly<Record<string, string | FilterPathTarget>> = {}
+): TFilter {
+  const req = filter as RequestFilter;
+  const pathKeys: Record<string, string> = {};
+  for (const [name, target] of Object.entries(paths)) {
+    pathKeys[name] = typeof target === 'string' ? target : target.path;
+  }
+  const allOf: Values[] = copyPathFilters(req, paths);
+  const groups = req.or;
+  if (Array.isArray(groups) && groups.length > 0) {
+    allOf.push({
+      anyOf: groups.map((group: FieldFilters) => {
+        const groupPaths = copyPathFilters(group, paths);
+        return { ...tableFilter(group, pathKeys), ...(groupPaths.length > 0 ? { allOf: groupPaths } : {}) };
+      }),
+    });
+  }
+  const out: Values = {
+    ...tableFilter(req, pathKeys),
+    ...(allOf.length > 0 ? { allOf } : {}),
+  };
+  return out as TFilter;
 }
 
 /**

@@ -1,0 +1,254 @@
+{{/* keyauth AuthProvider Go snippets: one {{ define }} per hook point in
+     registry.AuthSnippets. Generated code imports only the provider-neutral
+     http-runtime session and keysig packages. */}}
+
+{{ define "contextImports" }}
+
+	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
+{{- end }}
+
+{{ define "contextAuth" }}
+
+// ===========================================================================
+// Auth Context (delegated to http-runtime/session)
+// ===========================================================================
+
+// ContextWithPrincipalID returns a new context with the authenticated principal's ID set.
+func ContextWithPrincipalID(ctx context.Context, principalID string) context.Context {
+	return runtimesession.ContextWithPrincipalID(ctx, principalID)
+}
+
+// GetPrincipalID extracts the authenticated principal's ID from context.
+func GetPrincipalID(ctx context.Context) string {
+	return runtimesession.GetPrincipalID(ctx)
+}
+
+// HasPrincipalID reports whether a principal ID is set on the context.
+func HasPrincipalID(ctx context.Context) bool {
+	return runtimesession.HasPrincipalID(ctx)
+}
+
+// GetRoles extracts the principal's roles from context.
+func GetRoles(ctx context.Context) []runtimesession.Role {
+	return runtimesession.GetRoles(ctx)
+}
+{{- end }}
+
+{{ define "middlewareStdImports" }}
+{{- if or .Auth.Extra.HasBindingTable (and .Auth.User .Auth.User.KeyIsUUID) }}
+	"errors"
+{{- end }}
+{{- if .Auth.Extra.HasBindingTable }}
+	"strings"
+{{- end }}
+{{- end }}
+
+{{ define "middlewareImports" }}
+	runtimekeysig "{{ $.Naming.HTTPRuntimeGoModule }}/keysig"
+	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
+{{- if and .Auth.User .Auth.User.KeyIsUUID }}
+	scalars "{{ $.Naming.ScalarGoModule }}"
+{{- end }}
+{{- end }}
+
+{{ define "middlewareAliases" }}
+
+// ===========================================================================
+// Type Aliases (delegated to http-runtime/session and http-runtime/keysig)
+// ===========================================================================
+
+// Role is the role projection (id + name + permissions) propagated through
+// request context.
+type Role = runtimesession.Role
+
+// Principal is the authenticated principal the PrincipalStore returns.
+type Principal = runtimesession.Principal
+
+// KeyAuthConfig returns the default runtimekeysig.Config derived from
+// [extension.keyauth] in superschematic.toml.
+func KeyAuthConfig() runtimekeysig.Config {
+	return runtimekeysig.Config{
+		Algorithms:                       {{ goStringSlice .Auth.Extra.Config.Algorithms }},
+		MaxClockSkew:                     {{ .Auth.Extra.Config.MaxClockSkewSeconds }} * time.Second,
+		ReplayFailClosed:                 {{ .Auth.Extra.Config.ReplayFailClosed }},
+		RequireOwnerAttestationForAgents: {{ .Auth.Extra.Config.RequireOwnerAttestationForAgents }},
+		FederatedIssuer: runtimekeysig.FederatedIssuerConfig{
+			Enabled:       {{ .Auth.Extra.Config.FederatedIssuer.Enabled }},
+			JWKSURL:       "{{ .Auth.Extra.Config.FederatedIssuer.JWKSURL }}",
+			Issuer:        "{{ .Auth.Extra.Config.FederatedIssuer.Issuer }}",
+			Audience:      "{{ .Auth.Extra.Config.FederatedIssuer.Audience }}",
+			MaxVoucherTTL: {{ .Auth.Extra.Config.FederatedIssuer.MaxVoucherTTLSeconds }} * time.Second,
+		},
+	}
+}
+{{- end }}
+
+{{ define "middlewareAuthz" }}
+
+// ===========================================================================
+// Authorization (delegated to http-runtime/session)
+// ===========================================================================
+
+var (
+	RequireAuth        = runtimesession.RequireAuth
+	RequirePermissions = runtimesession.RequirePermissions
+	HasAnyPermission   = runtimesession.HasAnyPermission
+)
+{{- end }}
+
+{{ define "middlewareStores" }}
+
+// ===========================================================================
+// ORM Store Adapters
+// ===========================================================================
+{{- if .Auth.Extra.HasBindingTable }}
+{{- $tbl := .Auth.Extra.BindingTable }}
+
+type ormPublicKeyBindingStore struct {
+	db orm.DatabaseInterface
+}
+
+func (s *ormPublicKeyBindingStore) FindByPubkey(ctx context.Context, pubkey string) (*runtimekeysig.Binding, error) {
+	lower := strings.ToLower(pubkey)
+	row, err := s.db.Get{{ $tbl }}Repository().FindOne(ctx, &orm.{{ $tbl }}Filter{
+		Pubkey: &orm.StringFilter{Eq: &lower},
+	}, nil)
+	if err != nil {
+		if errors.Is(err, orm.ErrNotFound) {
+			return nil, runtimekeysig.ErrBindingNotFound
+		}
+		return nil, err
+	}
+	binding := &runtimekeysig.Binding{
+		ID:                row.Id.String(),
+		Pubkey:            row.Pubkey,
+		Algorithm:         row.Algorithm,
+		PrincipalID:       row.PrincipalId,
+		PrincipalKind:     row.PrincipalKind,
+		PinnedOwnerPubkey: row.PinnedOwnerPubkey,
+	}
+	if row.RevokedAt != nil {
+		t := time.Time(*row.RevokedAt)
+		binding.RevokedAt = &t
+	}
+	return binding, nil
+}
+
+func (s *ormPublicKeyBindingStore) PinOwner(ctx context.Context, pubkey, ownerPubkey string) error {
+	lower := strings.ToLower(pubkey)
+	owner := strings.ToLower(ownerPubkey)
+	row, err := s.db.Get{{ $tbl }}Repository().FindOne(ctx, &orm.{{ $tbl }}Filter{
+		Pubkey: &orm.StringFilter{Eq: &lower},
+	}, nil)
+	if err != nil {
+		if errors.Is(err, orm.ErrNotFound) {
+			return runtimekeysig.ErrBindingNotFound
+		}
+		return err
+	}
+	if row.PinnedOwnerPubkey != "" && strings.ToLower(row.PinnedOwnerPubkey) != owner {
+		return runtimekeysig.ErrOwnerMismatch
+	}
+	_, err = s.db.Get{{ $tbl }}Repository().UpdateOne(ctx, *row.Id, &orm.{{ $tbl }}Update{
+		PinnedOwnerPubkey: &owner,
+	})
+	return err
+}
+
+// NewPublicKeyBindingStore creates a runtimekeysig.BindingStore backed by the
+// generated ORM's {{ $tbl }} repository.
+func NewPublicKeyBindingStore(db orm.DatabaseInterface) runtimekeysig.BindingStore {
+	return &ormPublicKeyBindingStore{db: db}
+}
+{{- end }}
+{{- if and .Auth.User .Auth.User.KeyIsUUID }}
+{{- $user := .Auth.User }}
+
+type ormPrincipalStore struct {
+	db orm.DatabaseInterface
+}
+
+func (s *ormPrincipalStore) GetByID(ctx context.Context, id string) (runtimesession.Principal, error) {
+	idUUID, err := scalars.ParseUUID(id)
+	if err != nil {
+		return runtimesession.Principal{}, runtimesession.ErrNotFound
+	}
+	user, err := s.db.Get{{ $user.Type }}Repository().FindOne(ctx, &orm.{{ $user.Type }}Filter{
+		{{ toGoName $user.Key }}: &orm.UUIDFilter{Eq: &idUUID},
+	}, nil)
+	if err != nil {
+		if errors.Is(err, orm.ErrNotFound) {
+			return runtimesession.Principal{}, runtimesession.ErrNotFound
+		}
+		return runtimesession.Principal{}, err
+	}
+	return runtimesession.Principal{
+		ID:   user.{{ toGoName $user.Key }}.String(),
+		Name: string(user.{{ toGoName $user.Name }}),
+	}, nil
+}
+
+// NewPrincipalStore creates a PrincipalStore backed by the generated ORM.
+func NewPrincipalStore(db orm.DatabaseInterface) runtimesession.PrincipalStore {
+	return &ormPrincipalStore{db: db}
+}
+{{- end }}
+{{- end }}
+
+{{ define "routesImports" }}
+{{- if .IsPublic }}
+	runtimekeysig "{{ $.Naming.HTTPRuntimeGoModule }}/keysig"
+{{- end }}
+{{- if .HasPermissionEndpoints }}
+	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
+{{- end }}
+{{- end }}
+
+{{ define "routesConfigStores" }}
+
+	// KeyAuthVerifier verifies Authorization: KeySig v1 requests, optional
+	// nonce replay claims, PublicKeyBinding rows, and X-Identity-Voucher JWS.
+	KeyAuthVerifier *runtimekeysig.Verifier
+{{- end }}
+
+{{ define "routesConfigMiddlewares" }}{{ end }}
+
+{{ define "routesConfigFields" }}{{ end }}
+
+{{ define "routesConfigValidate" }}{{ end }}
+
+{{ define "routesConfigExample" }}
+//		KeyAuthVerifier:             verifier,
+{{- end }}
+
+{{ define "routesConfigPrepare" }}
+{{- if .IsPublic }}
+	if cfg.AuthMiddleware == nil && cfg.KeyAuthVerifier != nil {
+		cfg.AuthMiddleware = cfg.KeyAuthVerifier.RequireMiddleware()
+	}
+{{- end }}
+{{- end }}
+{{ define "routeUploadBody" }}{{ end }}
+{{ define "routeQueryList" }}{{ end }}
+{{ define "routesSetupPre" }}{{ end }}
+
+{{ define "routesSetup" }}{{ end }}
+
+{{ define "routesProtectedMiddleware" }}{{ end }}
+
+{{ define "routeMiddlewaresFirst" }}{{ end }}
+
+{{ define "routePermissions" }}
+				runtimesession.RequirePermissions({{- range $i, $perm := .RequiredPerms }}{{ if $i }}, {{ end }}"{{ $perm }}"{{- end }}),
+{{- end }}
+
+{{ define "routeMiddlewaresAfterDecrypt" }}{{ end }}
+
+{{ define "routesDeclarations" }}{{ end }}
+
+{{ define "moduleRequires" }}{{ end }}
+{{ define "moduleReplaces" }}{{ end }}
+
+{{ define "callerImports" }}{{ end }}
+
+{{ define "callerPrincipal" }}runtimesession.GetCaller(ctx){{ end }}

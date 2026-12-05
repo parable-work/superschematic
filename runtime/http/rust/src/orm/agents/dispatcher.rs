@@ -1812,8 +1812,12 @@ impl Agents {
     }
 
     /// What a run's instance cost, in the budget's units; nothing for a run
-    /// with no instance, or one whose cost does not read.
+    /// with no instance, for a zero-backchannel remote-body run, or one whose
+    /// cost does not read.
     async fn instance_cost(&self, run: &Values) -> i64 {
+        if opt(run, "executionMode").as_deref() == Some(super::remote::EXECUTION_MODE_REMOTE_BODY) {
+            return 0;
+        }
         let (Some(instance), Some(slot)) = (opt(run, "instance"), opt(run, "sandboxSlot")) else {
             return 0;
         };
@@ -1991,7 +1995,28 @@ impl Agents {
         if ended(&string(&run, "status")) {
             return Ok(());
         }
-        if let (Some(instance), Some(slot)) = (opt(&run, "instance"), opt(&run, "sandboxSlot")) {
+        if opt(&run, "executionMode").as_deref() == Some(super::remote::EXECUTION_MODE_REMOTE_BODY)
+        {
+            // Zero-backchannel remote body (#930): deliver a Lease stop directive
+            // and let finish() immediately revoke grants instead of calling sandbox.cancel.
+            let runs = self.inner.parts.runs.clone();
+            let _ = self
+                .operation(
+                    &runs,
+                    "lease",
+                    "direct",
+                    run_id,
+                    json!({
+                        "name": "stop",
+                        "dedupeKey": format!("stop:{run_id}"),
+                        "data": { "outcome": outcome.unwrap_or("cancelled"), "detail": detail.unwrap_or("") }
+                    }),
+                    WriteOptions::default(),
+                )
+                .await;
+        } else if let (Some(instance), Some(slot)) =
+            (opt(&run, "instance"), opt(&run, "sandboxSlot"))
+        {
             let cancelled = match self.inner.providers.sandbox(&slot) {
                 Ok(provider) => provider.cancel(&instance).await,
                 Err(err) => Err(err),
@@ -2018,7 +2043,7 @@ impl Agents {
             input.insert("channel".to_owned(), Value::String(channel.to_owned()));
         }
         let party = request.party.as_ref();
-        obj(json!({
+        let mut out = obj(json!({
             "agent": definition.get("id").cloned().unwrap_or(Value::Null),
             "agentName": definition.get("name").cloned().unwrap_or(Value::Null),
             "definitionVersion": number(definition, "_version"),
@@ -2033,7 +2058,18 @@ impl Agents {
             "actingFor": request.acting_for.as_ref().map(|r| r.subject.clone()).or_else(|| party.map(|p| p.key.clone())),
             "actingForTable": request.acting_for.as_ref().and_then(|r| r.table.clone()).or_else(|| party.map(|p| p.table.clone())),
             "targets": targets,
-        }))
+        }));
+        for field in [
+            "executionMode",
+            "idleShutdownSeconds",
+            "maxLifetimeSeconds",
+            "singleInstance",
+        ] {
+            if let Some(val) = definition.get(field).filter(|v| !v.is_null()) {
+                out.insert(field.to_owned(), val.clone());
+            }
+        }
+        out
     }
 
     async fn refuse_run(
@@ -2448,6 +2484,22 @@ impl Agents {
                 .refuse_run(&request, None, "refused", "no such agent")
                 .await;
         };
+        let mode_opt = opt(&definition, "executionMode");
+        let max_life_opt = definition
+            .get("maxLifetimeSeconds")
+            .filter(|v| !v.is_null())
+            .map(|v| as_number(Some(v)));
+        let idle_opt = definition
+            .get("idleShutdownSeconds")
+            .filter(|v| !v.is_null())
+            .map(|v| as_number(Some(v)));
+        if let Err(reason) =
+            super::remote::validate_execution_config(mode_opt.as_deref(), max_life_opt, idle_opt)
+        {
+            return self
+                .refuse_run(&request, Some(&definition), "refused", &reason)
+                .await;
+        }
         let agent_id = string(&definition, "id");
         let stand = self.standing(&agent_id).await?;
         let fail = async |outcome: &str, detail: &str| -> Result<()> {
@@ -2532,18 +2584,15 @@ impl Agents {
             .await?;
         // The task is the transcript's first entry before the instance can
         // ask for its first turn.
-        let has_transcript = run
-            .get("transcript")
-            .and_then(Value::as_array)
-            .is_some_and(|t| !t.is_empty());
-        if !has_transcript {
-            let mut entry = json!({ "kind": "task", "role": "user", "content": Self::task_of(run, definition) });
-            if string(run, "trigger") == "inbound" {
-                entry["untrusted"] = json!(true);
-            }
-            self.append(&run_id, vec![entry]).await?;
-        }
+        self.ensure_task_entry(run, definition).await?;
         let attempts = number(run, "attempts") + 1;
+        if opt(definition, "executionMode").as_deref()
+            == Some(super::remote::EXECUTION_MODE_REMOTE_BODY)
+        {
+            return self
+                .dispatch_remote_body(run, definition, request, &grants, &token, attempts)
+                .await;
+        }
         match self
             .start_instance(run, definition, &limits, max_seconds, &token)
             .await
@@ -2588,6 +2637,153 @@ impl Agents {
         };
         self.enqueue(&watch, Duration::from_secs(self.inner.watch_seconds))
             .await
+    }
+
+    async fn ensure_task_entry(&self, run: &Values, definition: &Values) -> Result<()> {
+        let has_transcript = run
+            .get("transcript")
+            .and_then(Value::as_array)
+            .is_some_and(|t| !t.is_empty());
+        if !has_transcript {
+            let mut entry = json!({ "kind": "task", "role": "user", "content": Self::task_of(run, definition) });
+            if string(run, "trigger") == "inbound" {
+                entry["untrusted"] = json!(true);
+            }
+            self.append(&string(run, "id"), vec![entry]).await?;
+        }
+        Ok(())
+    }
+
+    async fn dispatch_remote_body(
+        &self,
+        run: &Values,
+        definition: &Values,
+        request: &AgentRunRequest,
+        grants: &[String],
+        token: &str,
+        attempts: i64,
+    ) -> Result<()> {
+        let runs = self.inner.parts.runs.clone();
+        let run_id = string(run, "id");
+        match self.launch_remote_body(run, definition, token).await {
+            Ok((slot, launched)) => {
+                // Zero backchannel: persist only non-secret attemptId and never enqueue watch.
+                self.update(
+                    &runs,
+                    &run_id,
+                    json!({
+                        "grants": grants,
+                        "instance": launched.attempt_id,
+                        "sandboxSlot": slot,
+                        "startedAt": at_text(self.now()),
+                        "attempts": attempts,
+                    }),
+                )
+                .await?;
+                Ok(())
+            }
+            Err(detail) => {
+                tracing::warn!(run = %run_id, detail = %detail, "a remote agent body did not launch");
+                let client = self.store().client().await?;
+                for id in grants {
+                    client
+                        .db()
+                        .revoke_grant(self.inner.definition, id, self.now())
+                        .await?;
+                }
+                drop(client);
+                self.update(
+                    &runs,
+                    &run_id,
+                    json!({ "grants": grants, "attempts": attempts }),
+                )
+                .await?;
+                self.retry(&run_id, request, &detail).await
+            }
+        }
+    }
+
+    async fn launch_remote_body(
+        &self,
+        run: &Values,
+        definition: &Values,
+        token: &str,
+    ) -> std::result::Result<(String, crate::providers::RemoteAgentLaunchResult), String> {
+        let slot = opt(definition, "sandboxSlot")
+            .or_else(|| {
+                self.inner
+                    .providers
+                    .configured(Some(crate::providers::RuntimeInterface::RemoteLauncher))
+                    .into_iter()
+                    .next()
+                    .map(|c| c.slot)
+            })
+            .ok_or_else(|| "no remote-launcher slot is configured (#930)".to_owned())?;
+        let launcher = self
+            .inner
+            .providers
+            .remote_launcher(&slot)
+            .map_err(|e| e.to_string())?;
+        let run_id = string(run, "id");
+        let max_life = definition
+            .get("maxLifetimeSeconds")
+            .and_then(|v| (!v.is_null()).then(|| as_number(Some(v))))
+            .filter(|&n| n > 0)
+            .ok_or_else(|| "remote-body requires a positive maxLifetimeSeconds (#930)".to_owned())?
+            as u64;
+        let idle_sec = definition
+            .get("idleShutdownSeconds")
+            .and_then(|v| (!v.is_null()).then(|| as_number(Some(v))))
+            .filter(|&n| n > 0)
+            .map(|n| n as u64);
+        let single_instance = definition
+            .get("singleInstance")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let mut env = BTreeMap::new();
+        env.insert("AGENT_RUN_ID".to_owned(), run_id.clone());
+        env.insert("AGENT_ENDPOINT".to_owned(), self.inner.endpoint.clone());
+        env.insert("AGENT_NAME".to_owned(), string(definition, "name"));
+        env.insert(
+            "AGENT_PLANE".to_owned(),
+            self.inner.plane.as_str().to_owned(),
+        );
+        env.insert(
+            "AGENT_EXECUTION_MODE".to_owned(),
+            super::remote::EXECUTION_MODE_REMOTE_BODY.to_owned(),
+        );
+        if let Some(idle) = idle_sec {
+            env.insert("AGENT_IDLE_SHUTDOWN_SECONDS".to_owned(), idle.to_string());
+        }
+        let mut secrets = BTreeMap::new();
+        secrets.insert("AGENT_RUN_TOKEN".to_owned(), SecretValue::new(token));
+        let spec = crate::providers::RemoteAgentLaunchSpec {
+            protocol_version: crate::providers::REMOTE_AGENT_PROTOCOL_VERSION,
+            agent_id: string(definition, "id"),
+            run_id,
+            image: opt(definition, "image"),
+            command: definition
+                .get("command")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|c| match c {
+                            Value::String(s) => s.clone(),
+                            other => other.to_string(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            env,
+            secrets,
+            idle_shutdown_seconds: idle_sec,
+            max_lifetime_seconds: max_life,
+            single_instance,
+            ..crate::providers::RemoteAgentLaunchSpec::default()
+        };
+        let launched = launcher.launch(&spec).await.map_err(|e| e.to_string())?;
+        Ok((slot, launched))
     }
 
     async fn start_instance(
@@ -2818,7 +3014,10 @@ impl Agents {
         let (Some(instance), Some(slot)) = (opt(&run, "instance"), opt(&run, "sandboxSlot")) else {
             return Ok(());
         };
-        if !live(&string(&run, "status")) {
+        if !live(&string(&run, "status"))
+            || opt(&run, "executionMode").as_deref()
+                == Some(super::remote::EXECUTION_MODE_REMOTE_BODY)
+        {
             return Ok(());
         }
         let provider = self.inner.providers.sandbox(&slot)?;

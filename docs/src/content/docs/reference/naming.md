@@ -1231,6 +1231,34 @@ element: it decodes to a nil list, which `Validate()` reports. A map's
 values are not checked under either value. Any other value fails the
 load.
 
+### `go.list_null_elements`
+
+Default: `refuse`
+
+What a generated Go type's `UnmarshalJSON` does with a null element of any
+list field, `T[]` or `T[][]`, of every element type.
+
+`refuse` is the core's rule: a list element is never null, so the decode
+fails and names the element (`refs[0]: null element`).
+
+`zero` leaves the element to `encoding/json`, which decodes it as the
+element type's zero value: `""` in a list of strings, `0` in a list of
+numbers, an empty struct in a list of objects. A project whose Go code
+another compiler's output shaped, and whose readers hold the decoder to
+that compiler's, sets it:
+
+```toml
+[go]
+list_null_elements = "zero"
+```
+
+An element type whose own `UnmarshalJSON` refuses null still refuses it
+under `zero`: a `@strictJSON` type (`decode <Type>: expected an object`)
+and a union's wrapper. A list whose null elements
+[`go.json_list_null_elements`](#gojson_list_null_elements) `= "keep"`
+keeps keeps them under either value. `Validate()` checks the zero value as
+it checks any other. Any other value fails the load.
+
 ### `go.optional_json_null`
 
 Default: `value`
@@ -1338,6 +1366,31 @@ The ORM package exports `DefaultFindLimit` and `ErrDefaultLimitExceeded`
 under `with_total` only. The reads the generated code makes itself set a
 `Limit` and do not read the total, so they behave the same under either
 value. Any other value fails the load.
+
+### `go.orm_uuid_in`
+
+Default: `placeholders`
+
+How a Go ORM filter's `In` and `NotIn` on a UUID column, a UUID field's
+`UUIDFilter` or a to-one relation's `<Field>ID`, bind their ids on
+Postgres. `placeholders` binds each id as a parameter of its own,
+`column IN ($1, $2, ...)` and `(column IN (...)) IS NOT TRUE`, the
+statements the TypeScript and Rust repositories send.
+
+`array` binds the ids as one `uuid[]` parameter, `column =
+ANY($1::uuid[])` and `(column = ANY($1::uuid[])) IS NOT TRUE`, so a
+statement's parameters do not grow with the ids it filters by, and 200 ids
+are one parameter:
+
+```toml
+[go]
+orm_uuid_in = "array"
+```
+
+Both keep the same rows, a row whose column is null among those `NotIn`
+keeps, and an empty or nil list adds no condition under either value.
+Every other filter, and a repository on SQLite, binds as before. Any other
+value fails the load.
 
 ### `go.enum_text_methods`
 

@@ -102,6 +102,22 @@ func isDurationTextField(field FieldInfo) bool {
 		field.ScalarInfo.Traits.IsDurationLike && field.ScalarInfo.Primitive == ir.LanguageString
 }
 
+// isNormalizableScalarField reports whether field holds a string-backed scalar
+// with a custom normalize step (HasCustomNormalize), excluding Temporal.Duration
+// whose Go type is time.Duration and whose text decodeDurationField handles.
+func isNormalizableScalarField(field FieldInfo) bool {
+	return field.IsScalar && !field.IsUnion && field.ScalarInfo != nil &&
+		field.ScalarInfo.HasCustomNormalize &&
+		field.ScalarInfo.Primitive == ir.LanguageString &&
+		!field.ScalarInfo.Traits.IsDurationLike &&
+		!field.ScalarInfo.Traits.IsDateTimeLike &&
+		!field.ScalarInfo.Traits.IsUUIDLike &&
+		!field.ScalarInfo.Traits.IsLocationLike &&
+		!field.ScalarInfo.Traits.IsJSONLike &&
+		!field.ScalarInfo.Traits.IsAnyJSON &&
+		field.ScalarInfo.Traits.StructuredJSON == ""
+}
+
 // jsonObjectFieldLiteral is the jsonObjectField literal a type's
 // UnmarshalJSON hands decodeJSONObjects for field.
 func jsonObjectFieldLiteral(field FieldInfo) string {

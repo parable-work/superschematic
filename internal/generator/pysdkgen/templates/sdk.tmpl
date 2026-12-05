@@ -7,7 +7,7 @@ from typing import Any, Mapping
 from urllib import parse
 {{- end}}
 
-from .client import ClientConfig, PublicEncryptionKey, SyncHTTPClient
+from .client import ClientConfig, PublicEncryptionKey,{{if .MultiplexWebSocketPath}} SubscriptionClient,{{end}} SyncHTTPClient
 from .namespaces import (
 {{- range .Namespaces}}
     {{.ClassName}},
@@ -75,6 +75,25 @@ class {{.SDKClassName}}:
             "/api/notifications/inbox/since",
             query_params=params or None,
             requires_auth=True,
+        )
+{{- end}}
+{{- if .MultiplexWebSocketPath}}
+
+    def subscriptions(
+        self,
+        *,
+        path: str = "{{.MultiplexWebSocketPath}}",
+        retry_delay_seconds: float = 0.25,
+        max_retry_delay_seconds: float = 10.0,
+        max_consecutive_failures: int = 0,
+    ) -> SubscriptionClient:
+        """Create a shared single-socket multiplexed WebSocket client (#927)."""
+        return SubscriptionClient(
+            self._client,
+            path=path,
+            retry_delay_seconds=retry_delay_seconds,
+            max_retry_delay_seconds=max_retry_delay_seconds,
+            max_consecutive_failures=max_consecutive_failures,
         )
 {{- end}}
 

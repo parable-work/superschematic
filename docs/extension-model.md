@@ -2029,21 +2029,26 @@ generated only when the upstream DB has an `ApiKey(id, secret, user)`
 table, so the generated module always compiles against the ORM it is
 given.
 
-### 8.4 The TypeScript server
+### 8.4 TypeScript and Rust server hooks
 
 An API schema with `outputs.api.language` set to `TYPESCRIPT` gets a Hono
-router package instead of the Go module. It reads the same `APIOutput`, so
-the provider's `Endpoint` hook and the registered OpenAPI and tool hooks
-have run, but it renders no auth snippet: its templates have no hook
-points. Each route's requirement goes into the generated operation table
-(`@publicRoute`, an authenticated caller, the `@requirePermission` list),
-and `@superschematic/http-runtime` applies it at request time with what the
-service passes to `buildRouter`: an `Authenticator` that establishes the
-caller, and optionally a `PermissionMatcher` that replaces the default
-dotted-path coverage rule. A deployment's identity model, token format and
-service-to-service verification live in its own TypeScript package next to
-its provider, which supplies those two functions. D15
-records the split.
+router package and one set to `RUST` gets an Axum router crate. Both read the
+same `APIOutput`, so the provider's `Analyze` and `Endpoint` hooks and the
+registered OpenAPI and tool hooks have run. Each route's requirement goes into
+the generated operation table (`@publicRoute`, an authenticated caller, the
+`@requirePermission` list), and the language's HTTP runtime enforces it at
+request time.
+
+An `AuthProvider` may optionally also implement `registry.TypeScriptAuthProvider`
+(`RenderTypeScriptFiles(output *APIOutput) ([]RenderedFile, error)`) and/or
+`registry.RustAuthProvider` (`RenderRustFiles(output *APIOutput) ([]RenderedFile, error)`)
+to emit provider-specific helper modules into the generated TypeScript package
+(re-exported from `index.ts`) and Rust crate (declared as `pub mod` in `lib.rs`).
+The official `keyauth` extension (`extensions/keyauth`) uses these hooks to emit
+`auth-provider.ts` and `src/auth_provider.rs` carrying decoded
+`[extension.keyauth]` defaults and authenticator constructors backed by the
+provider-neutral `keysig` runtime modules, while leaving `session`-provider
+projects untouched. D15 records the core/runtime split.
 
 ## 9. What the core registers
 

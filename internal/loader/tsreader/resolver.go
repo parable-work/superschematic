@@ -1,6 +1,7 @@
 package tsreader
 
 import (
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -560,11 +561,11 @@ func (w *walker) resolveWrapper(node *astNode, id symbolIdentity) (*typeInfo, *S
 		// The field keeps both sets: on a list field a value rule holds
 		// for each element and a list rule for the list. A key both set is
 		// refused, since one bound would be dropped without a word.
-		for key, value := range info.validate {
+		for _, key := range slices.Sorted(maps.Keys(info.validate)) {
 			if _, twice := cfg[key]; twice {
 				return nil, errorAtNode(node, "Validate config key %q is set twice, on the type and on its Validate<> wrapper; keep one", key)
 			}
-			cfg[key] = value
+			cfg[key] = info.validate[key]
 		}
 		info.validate = cfg
 

@@ -288,7 +288,7 @@ func (q *Queries) {{ .Method }}(ctx context.Context, params {{ .Params }}) ({{ .
 		if page != nil && page.After != nil {
 			after := page.After
 {{- range .Key }}
-{{- if .Optional }}
+{{- if .NeedsCheck }}
 			if after.{{ .GoName }} == nil {
 				return nil, fmt.Errorf("query {{ $q.Name }}: order %q requires page key field {{ .Name }}", order)
 			}
@@ -327,7 +327,7 @@ func (q *Queries) {{ .Method }}(ctx context.Context, params {{ .Params }}) ({{ .
 		switch order {
 {{- range .Page.Options }}
 		case {{ printf "%q" .Value }}:
-			out.Next = &{{ $q.Page.KeyType }}{ {{- range $i, $k := .Key }}{{ if $i }}, {{ end }}{{ $k.GoName }}: {{ if $k.Optional }}&{{ end }}last.{{ $k.GoName }}{{ end -}} }
+			out.Next = &{{ $q.Page.KeyType }}{ {{- range $i, $k := .Key }}{{ if $i }}, {{ end }}{{ $k.GoName }}: {{ if $k.TakeAddr }}&{{ end }}last.{{ $k.GoName }}{{ end -}} }
 {{- end }}
 		}
 	}
@@ -458,7 +458,7 @@ func (q *Queries) {{ lowerFirst .Method }}SQLite(ctx context.Context, params {{ 
 		if page != nil && page.After != nil {
 			after := page.After
 {{- range .Key }}
-{{- if .Optional }}
+{{- if .NeedsCheck }}
 			if after.{{ .GoName }} == nil {
 				return nil, fmt.Errorf("query {{ $q.Name }}: order %q requires page key field {{ .Name }}", order)
 			}
@@ -494,7 +494,7 @@ func (q *Queries) {{ lowerFirst .Method }}SQLite(ctx context.Context, params {{ 
 		switch order {
 {{- range .Page.Options }}
 		case {{ printf "%q" .Value }}:
-			out.Next = &{{ $q.Page.KeyType }}{ {{- range $i, $k := .Key }}{{ if $i }}, {{ end }}{{ $k.GoName }}: {{ if $k.Optional }}&{{ end }}last.{{ $k.GoName }}{{ end -}} }
+			out.Next = &{{ $q.Page.KeyType }}{ {{- range $i, $k := .Key }}{{ if $i }}, {{ end }}{{ $k.GoName }}: {{ if $k.TakeAddr }}&{{ end }}last.{{ $k.GoName }}{{ end -}} }
 {{- end }}
 		}
 	}

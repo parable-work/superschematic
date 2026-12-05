@@ -176,9 +176,14 @@ pub fn validate_address_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_address)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_address(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Address`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_address` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_address` decodes.
 pub fn prepare_address(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -325,9 +330,14 @@ pub fn validate_order_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_order)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_order(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Order`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_order` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_order` decodes.
 pub fn prepare_order(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -478,9 +488,14 @@ pub fn validate_order_changed_required(value: Option<&Value>) -> rt::ScalarResul
     rt::require_object(value, validate_order_changed)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_order_changed(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `OrderChanged`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_order_changed` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_order_changed` decodes.
 pub fn prepare_order_changed(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -669,9 +684,14 @@ pub fn validate_order_line_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_order_line)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_order_line(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `OrderLine`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_order_line` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_order_line` decodes.
 pub fn prepare_order_line(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -880,9 +900,14 @@ pub fn validate_order_placed_required(value: Option<&Value>) -> rt::ScalarResult
     rt::require_object(value, validate_order_placed)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_order_placed(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `OrderPlaced`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_order_placed` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_order_placed` decodes.
 pub fn prepare_order_placed(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1094,9 +1119,14 @@ pub fn validate_ping_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_ping)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_ping(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Ping`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_ping` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_ping` decodes.
 pub fn prepare_ping(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1238,9 +1268,14 @@ pub fn validate_product_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_product)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_product(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Product`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_product` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_product` decodes.
 pub fn prepare_product(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1388,9 +1423,14 @@ pub fn validate_stock_checked_required(value: Option<&Value>) -> rt::ScalarResul
     rt::require_object(value, validate_stock_checked)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_stock_checked(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `StockChecked`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_stock_checked` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_stock_checked` decodes.
 pub fn prepare_stock_checked(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1546,9 +1586,14 @@ pub fn validate_stock_moved_required(value: Option<&Value>) -> rt::ScalarResult 
     rt::require_object(value, validate_stock_moved)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_stock_moved(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `StockMoved`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_stock_moved` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_stock_moved` decodes.
 pub fn prepare_stock_moved(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -1702,9 +1747,14 @@ pub fn validate_sync_requested_required(value: Option<&Value>) -> rt::ScalarResu
     rt::require_object(value, validate_sync_requested)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_sync_requested(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `SyncRequested`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_sync_requested` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_sync_requested` decodes.
 pub fn prepare_sync_requested(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);

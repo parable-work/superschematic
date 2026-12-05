@@ -15,7 +15,9 @@ package sqlgen
 import (
 	"embed"
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -1192,7 +1194,8 @@ func collectCompositeDefaults(schema *ir.Schema, dependencies map[string]*ir.Sch
 		if source == nil {
 			return nil
 		}
-		for name, def := range source.CompositeDefaults {
+		for _, name := range slices.Sorted(maps.Keys(source.CompositeDefaults)) {
+			def := source.CompositeDefaults[name]
 			if existing, found := defaults[name]; found && existing != def {
 				return fmt.Errorf("platform default %q is declared by more than one schema, including %s", name, owner)
 			}

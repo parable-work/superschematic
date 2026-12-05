@@ -235,10 +235,10 @@ export interface TableStatements {
   readonly pageAfterKey: string;
   readonly pageAfter: string;
   /**
-   * The keyset of an order by a column that may be null (D112): the key's
-   * row's column %s and the key's placeholder %s, the column %s and a filled
-   * pageAfterKey %s, the column %s and a filled pageAfter %s. Absent in
-   * types written before it.
+   * The index-served UNION ALL keyset statement of an order by a column that
+   * may be null (D112), reading the cursor once in a CTE (_pk) and joining the
+   * non-null and null seek branches. Older generated definitions may carry the
+   * legacy CASE predicate form; findPage handles both.
    */
   readonly pageAfterNulls?: string;
   readonly pageOrder: string;
@@ -773,14 +773,32 @@ export interface RelationDefinition {
   readonly probe: string;
 }
 
-/** A one-to-many relation of a table (D90): the rows of another table whose foreign key holds a row's key. */
+/** Join-table metadata for a @manyToMany relation (D107). */
+export interface ManyJoinDefinition {
+  /** The join table, quoted where needed. */
+  readonly table: string;
+  /** The join table's owner key column, unquoted. */
+  readonly ownerColumn: string;
+  /** The join table's target key column, unquoted. */
+  readonly targetColumn: string;
+  /** Whether the join table carries a tenant_id column. */
+  readonly tenantScoped?: boolean;
+  /** Reads (owner_id, target_id) pairs for owner keys in IN (%s), with optional extra WHERE suffix %s, bounded by manyLimit. */
+  readonly pairs: string;
+  /** A filter through the @manyToMany relation: owner.key IN (SELECT join.owner_col FROM join INNER JOIN target ON ...%s). */
+  readonly probe: string;
+}
+
+/** A one-to-many or many-to-many relation of a table (D90, D107). */
 export interface ManyDefinition {
   /** The member a read includes the rows under. */
   readonly name: string;
   /** The member of the ORM that holds the other table's repository. */
   readonly target: string;
-  /** The other table's member that holds the foreign key, <field>Id. */
-  readonly column: string;
+  /** The other table's member that holds the foreign key, <field>Id; absent for a @manyToMany join relation. */
+  readonly column?: string;
+  /** Join-table metadata for a @manyToMany relation (D107). */
+  readonly join?: ManyJoinDefinition;
 }
 
 /** How nearest orders rows, on a database with a vector column (D84). */
@@ -2570,16 +2588,65 @@ class TableRepository implements PlainRepository<Values> {
       const groups = new Map<unknown, Values[]>();
       if (keys.length > 0) {
         const child = this.peer(many.target);
-        const read = await child.related({ [many.column]: { in: keys } }, specOf(include[many.name]), [many.column], this.orm.manyLimit ?? 1000000);
-        for (const row of read.rows) {
-          const group = groups.get(row[many.column]);
-          if (group) group.push(row);
-          else groups.set(row[many.column], [row]);
+        if (many.join) {
+          const pairs = await this.joinPairs(many.join, keys, child);
+          const targetIds = distinct(pairs.map(([, targetId]) => targetId));
+          const byId = new Map<unknown, Values>();
+          if (targetIds.length > 0) {
+            const childKey = child.def.key;
+            const read = await child.related({ [childKey]: { in: targetIds } }, specOf(include[many.name]), [childKey], targetIds.length);
+            for (const row of read.rows) byId.set(row[childKey], row);
+            child.strip(read.rows, read.selection);
+          }
+          for (const [ownerId, targetId] of pairs) {
+            const row = byId.get(targetId);
+            if (!row) continue;
+            const group = groups.get(ownerId);
+            if (group) group.push(row);
+            else groups.set(ownerId, [row]);
+          }
+        } else {
+          const column = many.column!;
+          const read = await child.related({ [column]: { in: keys } }, specOf(include[many.name]), [column], this.orm.manyLimit ?? 1000000);
+          for (const row of read.rows) {
+            const group = groups.get(row[column]);
+            if (group) group.push(row);
+            else groups.set(row[column], [row]);
+          }
+          child.strip(read.rows, read.selection);
         }
-        child.strip(read.rows, read.selection);
       }
       for (const row of rows) row[many.name] = groups.get(row[this.def.key]) ?? [];
     }
+  }
+
+  /**
+   * Reads (ownerId, targetId) pairs from a @manyToMany join table for owner
+   * keys, applying tenant scoping when the join table is tenant-scoped (D107).
+   */
+  private async joinPairs(join: ManyJoinDefinition, keys: readonly unknown[], child: TableRepository): Promise<readonly [unknown, unknown][]> {
+    const ownerKey = this.keyColumn();
+    const targetKey = child.keyColumn();
+    const args: unknown[] = [];
+    let n = 0;
+    const placeholders = keys.map(key => {
+      args.push(this.encode(key, ownerKey, 'in'));
+      return fill(this.clauses.placeholder, ++n);
+    });
+    let extra = '';
+    if (join.tenantScoped) {
+      const tenant = this.def.tenantScoped
+        ? this.resolveTenantForReadOrModify()
+        : child.def.tenantScoped
+          ? child.resolveTenantForReadOrModify()
+          : undefined;
+      if (tenant) {
+        args.push(tenant.tenantId);
+        extra = ` AND ${join.table}."tenant_id" = ${fill(this.clauses.placeholder, ++n)}`;
+      }
+    }
+    const { rows } = await run(this.runner, fill(join.pairs, placeholders.join(', '), extra), args);
+    return rows.map(row => [decodeValue(row[join.ownerColumn], ownerKey), decodeValue(row[join.targetColumn], targetKey)]);
   }
 
   private get clauses(): Clauses {
@@ -2892,8 +2959,6 @@ class TableRepository implements PlainRepository<Values> {
       const through = filter[many.name] as Values | null | undefined;
       if (through === undefined || through === null) continue;
       const source = this.peer(many.target);
-      const foreign = source.def.columns.find(column => column.name === many.column);
-      if (!foreign) throw new Error(`orm: ${this.def.name}'s relation ${many.name} reads ${many.column}, which ${source.def.name} has no column of`);
       const before = args.length;
       const inner = access ? source.conditions(through, args, n) : source.filterConditions(through, args, n, false);
       n += args.length - before;
@@ -2905,7 +2970,13 @@ class TableRepository implements PlainRepository<Values> {
         }
       }
       if (source.def.softDelete) inner.push(source.def.statements.liveCondition);
-      conditions.push(`${this.keyColumn().qualified} IN (SELECT ${foreign.qualified} FROM ${source.def.table}${source.whereOf(inner)})`);
+      if (many.join) {
+        conditions.push(fill(many.join.probe, source.whereOf(inner)));
+      } else {
+        const foreign = source.def.columns.find(column => column.name === many.column);
+        if (!foreign) throw new Error(`orm: ${this.def.name}'s relation ${many.name} reads ${many.column}, which ${source.def.name} has no column of`);
+        conditions.push(`${this.keyColumn().qualified} IN (SELECT ${foreign.qualified} FROM ${source.def.table}${source.whereOf(inner)})`);
+      }
     }
     for (const ref of this.def.referencedBy ?? []) {
       const probe = filter[ref.filter] as { exists?: boolean; includeDeleted?: boolean } | null | undefined;
@@ -3204,6 +3275,10 @@ class TableRepository implements PlainRepository<Values> {
     if (this.def.softDelete && !options.includeDeleted) conditions.push(s.liveCondition);
     const [comparison, direction] = primary.desc ? ['<', 'DESC'] : ['>', 'ASC'];
     let after: unknown;
+    let useNullsUnion = false;
+    let afterPlaceholder = '';
+    let afterKeyClause = '';
+    let pageKeyTenant = '';
     if (options.after) {
       const value = options.after[this.def.key];
       if (value === undefined || value === null || value === '' || (key.uuid && (typeof value !== 'string' || uuidValue(value) === undefined))) {
@@ -3216,12 +3291,22 @@ class TableRepository implements PlainRepository<Values> {
       if (firstIsKey) {
         conditions.push(afterKey);
       } else if (resolved.length === 1) {
-        // The key's row gives the sort field's value. After a null come the
-        // nulls past the key; after a value, every null and the values past
-        // it.
-        let afterValue = fill(s.pageAfter, primary.column.qualified, comparison, primary.pageKey, placeholder, placeholder);
-        if (primary.nulls) afterValue = fill(s.pageAfterNulls!, primary.pageKey, placeholder, primary.column.qualified, afterKey, primary.column.qualified, afterValue);
-        conditions.push(afterValue);
+        if (primary.nulls && s.pageAfterNulls!.startsWith('WITH ')) {
+          useNullsUnion = true;
+          afterPlaceholder = placeholder;
+          afterKeyClause = afterKey;
+          if (tenant) {
+            args.push(tenant.tenantId);
+            pageKeyTenant = ` AND page_key.${this.tenantColumnQuoted()} = ${fill(this.clauses.placeholder, args.length)}`;
+          }
+        } else {
+          // The key's row gives the sort field's value. After a null come the
+          // nulls past the key; after a value, every null and the values past
+          // it.
+          let afterValue = fill(s.pageAfter, primary.column.qualified, comparison, primary.pageKey, placeholder, placeholder);
+          if (primary.nulls) afterValue = fill(s.pageAfterNulls!, primary.pageKey, placeholder, primary.column.qualified, afterKey, primary.column.qualified, afterValue);
+          conditions.push(afterValue);
+        }
       } else {
         const pkPageKey = fill(this.clauses.pageKey, key.column);
         const keysetTerms = hasKey
@@ -3263,7 +3348,18 @@ class TableRepository implements PlainRepository<Values> {
     const selection = TableRepository.selects(options) ? this.selection(options, [], true) : undefined;
     const columns = selection ? this.selectText(selection) : s.qualifiedColumns;
     return this.withTenantTransaction(async repo => {
-      const { rows } = await run(repo.runner, fill(s.page, columns, repo.whereOf(conditions), order, limit + 1), args);
+      const pageSql = useNullsUnion
+        ? fill(
+            s.pageAfterNulls!,
+            primary.pageKey, afterPlaceholder, pageKeyTenant,
+            columns,
+            columns, primary.column.qualified, primary.column.qualified, primary.column.qualified, comparison, afterPlaceholder, conditions.length > 0 ? this.clauses.and + conditions.join(this.clauses.and) : '', order, limit + 1,
+            columns, primary.column.qualified, primary.column.qualified, conditions.length > 0 ? this.clauses.and + conditions.join(this.clauses.and) : '', order, limit + 1,
+            columns, primary.column.qualified, primary.column.qualified, afterKeyClause, conditions.length > 0 ? this.clauses.and + conditions.join(this.clauses.and) : '', order, limit + 1,
+            direction, direction, limit + 1,
+          )
+        : fill(s.page, columns, repo.whereOf(conditions), order, limit + 1);
+      const { rows } = await run(repo.runner, pageSql, args);
       if (rows.length === 0 && options.after && !firstIsKey) {
         // A key whose row no longer exists places no row: only then is the
         // page empty without being the last.

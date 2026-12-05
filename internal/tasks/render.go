@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 
 	ir "github.com/parable-work/superschematic/ir"
@@ -101,8 +103,8 @@ func Render(schema *ir.Schema) (*tasks.File, error) {
 			}
 			if len(f.UnitSections) > 0 {
 				fam.UnitSections = make(map[string]map[string]json.RawMessage, len(f.UnitSections))
-				for unit, secs := range f.UnitSections {
-					rendered, err := canonicalSections(secs)
+				for _, unit := range slices.Sorted(maps.Keys(f.UnitSections)) {
+					rendered, err := canonicalSections(f.UnitSections[unit])
 					if err != nil {
 						return nil, fmt.Errorf("task family %s unitSections[%q]: %w", f.Name, unit, err)
 					}
@@ -262,8 +264,8 @@ func canonicalSections(sections map[string]map[string]any) (map[string]json.RawM
 		return nil, nil
 	}
 	out := make(map[string]json.RawMessage, len(sections))
-	for name, part := range sections {
-		value, err := tasks.Canonical(map[string]any(part))
+	for _, name := range slices.Sorted(maps.Keys(sections)) {
+		value, err := tasks.Canonical(map[string]any(sections[name]))
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", name, err)
 		}

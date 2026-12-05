@@ -376,6 +376,19 @@ func pageMultiAfter(quotedRelation, pkPageKey, placeholder string, terms []pageS
 		quotedRelation, pkPageKey, placeholder, strings.Join(branches, " OR "))
 }
 
+// fillPageAfterNulls fills TableStatements.PageAfterNulls, the index-served
+// UNION ALL keyset statement for paging over a single nullable column (D112).
+func fillPageAfterNulls(stmt, pageKey, placeholder, pageKeyTenant, columns, col, comparison, afterKey, baseAnd, order, direction string, limit int) string {
+	return fmt.Sprintf(stmt,
+		pageKey, placeholder, pageKeyTenant,
+		columns,
+		columns, col, col, col, comparison, placeholder, baseAnd, order, limit,
+		columns, col, col, baseAnd, order, limit,
+		columns, col, col, afterKey, baseAnd, order, limit,
+		direction, direction, limit,
+	)
+}
+
 // ========================================
 // Type-Safe Field Selectors and Options
 // ========================================
@@ -584,6 +597,8 @@ type AddressPage struct {
 type BoardFields struct {
 	Id    bool
 	Title bool
+	// LabelsNested selects fields for related Label records
+	LabelsNested *LabelFields
 }
 
 // ToStringSlice converts BoardFields to []string for internal use.
@@ -602,6 +617,9 @@ func (f BoardFields) ToStringSlice() []string {
 // IsZero returns true if no fields are selected
 func (f BoardFields) IsZero() bool {
 	if len(f.ToStringSlice()) != 0 {
+		return false
+	}
+	if f.LabelsNested != nil {
 		return false
 	}
 	return true
@@ -3388,6 +3406,8 @@ func (f *AddressFilter) conditions(args *[]interface{}, paramOffset int) []strin
 type BoardFilter struct {
 	Id    *UUIDFilter
 	Title *StringFilter
+	// Labels keeps the rows linked through board_label to some live Label row the filter finds.
+	Labels *LabelFilter
 	// AllOf keeps the rows every one of its filters finds, beside the
 	// filter's other conditions (D99): each filter's conditions are ANDed
 	// with them, so two AnyOf groups, each in a filter of its own, must
@@ -3541,6 +3561,17 @@ func (f *BoardFilter) conditions(args *[]interface{}, paramOffset int) []string 
 				conditions = append(conditions, `board.title IS NOT NULL`)
 			}
 		}
+	}
+	if f.Labels != nil {
+		before := len(*args)
+		through := f.Labels.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		through = append(through, `label.deleted_at IS NULL`)
+		where := ""
+		if len(through) > 0 {
+			where = " WHERE " + strings.Join(through, " AND ")
+		}
+		conditions = append(conditions, fmt.Sprintf(`board.id IN (SELECT board_label.board_id FROM board_label INNER JOIN label ON label.id = board_label.label_id%s)`, where))
 	}
 
 	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,

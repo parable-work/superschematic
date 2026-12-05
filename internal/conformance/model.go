@@ -1,6 +1,8 @@
 package conformance
 
 import (
+	"maps"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -267,7 +269,8 @@ func (m *Model) LookupOperation(route, operation string) *OperationModel {
 	if om, found := m.Operations[method+" "+path]; found {
 		return om
 	}
-	for _, om := range m.Operations {
+	for _, key := range slices.Sorted(maps.Keys(m.Operations)) {
+		om := m.Operations[key]
 		if om.Method != method || om.Path == "" {
 			continue
 		}

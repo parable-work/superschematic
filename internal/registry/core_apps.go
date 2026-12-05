@@ -2,6 +2,8 @@ package registry
 
 import (
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	ir "github.com/parable-work/superschematic/ir"
@@ -50,7 +52,8 @@ func appOf(td *ir.TypeDef, args []any) (*ir.App, error) {
 	if !ok {
 		return nil, ArgErrorf(0, "@app takes an options object: { extensions }")
 	}
-	for key, value := range obj {
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
+		value := obj[key]
 		switch key {
 		case "extensions":
 			list, ok := value.([]any)

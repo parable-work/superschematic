@@ -3,6 +3,8 @@ package ir
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 )
 
@@ -194,8 +196,8 @@ func DecodeValue(v any) (any, error) {
 			}
 		}
 		out := make(map[string]any, len(v))
-		for key, inner := range v {
-			decoded, err := DecodeValue(inner)
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			decoded, err := DecodeValue(v[key])
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", key, err)
 			}

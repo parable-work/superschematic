@@ -422,7 +422,7 @@ var noteSQLite = &sqliteTable{
 		page:                `SELECT %s FROM note%s%s LIMIT %d`,
 		pageAfterKey:        `note.id %s %s`,
 		pageAfter:           `(%s, note.id) %s ((SELECT %s FROM note AS page_key WHERE page_key.id = %s), %s)`,
-		pageAfterNulls:      `CASE (SELECT %s IS NULL FROM note AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END`,
+		pageAfterNulls:      `WITH _pk AS (SELECT %s AS _v FROM note AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, note.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, note.id AS _page_key FROM note WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS note`,
 		pageOrder:           ` ORDER BY %s %s`,
 		pageOrderNulls:      ` ORDER BY %s %s NULLS LAST`,
 		pageTiebreak:        `, note.id %s`,
@@ -772,10 +772,11 @@ func (r *NoteSQLiteRepository) FindPage(ctx context.Context, filter *NoteFilter,
 	}
 	var args []any
 	conditions := r.accessConditions(ctx, filter, &args, false)
+	pageKeyTenant := ""
 	var records []sqliteRecord
 	var err error
 	if len(terms) == 1 {
-		records, err = noteSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted)
+		records, err = noteSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
 	} else {
 		if noteSQLite.softDelete && !opts.IncludeDeleted {
 			conditions = append(conditions, noteSQLite.st.liveCondition)

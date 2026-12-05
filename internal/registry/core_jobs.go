@@ -3,6 +3,8 @@ package registry
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -65,7 +67,7 @@ func jobOf(td *ir.TypeDef, args []any) (*ir.Job, error) {
 	if !ok {
 		return nil, ArgErrorf(0, "@job takes an options object: { schedule, timeZone, timeout, retries }")
 	}
-	for key := range obj {
+	for _, key := range slices.Sorted(maps.Keys(obj)) {
 		switch key {
 		case "schedule", "timeZone", "timeout", "retries":
 		default:

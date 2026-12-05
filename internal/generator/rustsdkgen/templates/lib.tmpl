@@ -15,8 +15,9 @@ pub mod tool_dispatch;
 {{- end}}
 
 pub use client::{
-    ClientConfig, ClientIdentity, RefreshTokenCallback, RefreshTokenFuture, ServiceCredential, ServiceTokenFuture,
-    ServiceTokenSource, TokenProvider, TokenProviderFuture,
+    ClientConfig, ClientIdentity, RefreshTokenCallback, RefreshTokenFuture, RequestSigner,
+    RequestSignerFuture, ServiceCredential, ServiceTokenFuture, ServiceTokenSource,
+    SignRequestInput, TokenProvider, TokenProviderFuture,
 };
 pub use errors::{ApiProblem, ClientTooOld, SDKError};
 pub use runtime::{
@@ -35,7 +36,13 @@ pub use runtime::{Page, Pager};
 pub use runtime::FileDownload;
 {{- end}}
 {{- if .HasSubscribableEndpoints}}
-pub use subscribe::{SubscribeOptions, SubscriptionStream};
+pub use subscribe::{
+    SubscribeOptions, SubscriptionClosedEvent, SubscriptionEoseEvent, SubscriptionEvent,
+    SubscriptionGoneEvent, SubscriptionResetEvent, SubscriptionStream,
+{{- if .MultiplexWebSocketPath}}
+    MultiplexSubscription, SubscriptionClient, SubscriptionClientOptions,
+{{- end}}
+};
 {{- end}}
 {{- if .HasPushDevices}}
 pub use sdk::{PullInboxSinceResult, PushDeviceRegistration, RegisterPushDeviceInput, {{.SDKStructName}}};

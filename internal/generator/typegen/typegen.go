@@ -175,6 +175,11 @@ type FieldInfo struct {
 	// UnmarshalJSON decodes a null element as the JSON null token.
 	KeepsNullJSONElements bool
 
+	// ZeroesNullElements is set on a list under go.list_null_elements =
+	// "zero" (applyGoKeys): UnmarshalJSON leaves a null element to
+	// encoding/json, which decodes it as the element type's zero value.
+	ZeroesNullElements bool
+
 	// ReadsJSONNullAsAbsent is set on an optional single Generic.JSON
 	// pointer under go.optional_json_null = "absent" (applyGoKeys):
 	// UnmarshalJSON leaves it nil for JSON null.

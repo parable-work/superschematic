@@ -633,7 +633,8 @@ func readFiles(dir string) (map[string]storedFile, error) {
 
 // writeFiles writes files under dest.
 func writeFiles(dest string, files map[string]storedFile) error {
-	for name, f := range files {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		f := files[name]
 		path := filepath.Join(dest, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return err

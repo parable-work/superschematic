@@ -266,8 +266,8 @@ func (c *DisplayCurrency) UnmarshalYAML(unmarshal func(any) error) error {
 		return fmt.Errorf("display currency is a code or {field}: %w", err)
 	}
 	*c = DisplayCurrency{}
-	for key, value := range field {
-		name, ok := value.(string)
+	for _, key := range slices.Sorted(maps.Keys(field)) {
+		name, ok := field[key].(string)
 		if key != "field" || !ok {
 			return fmt.Errorf("display currency is a code or {field}, got the key %q", key)
 		}

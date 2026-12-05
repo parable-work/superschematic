@@ -143,6 +143,8 @@ func PartFields(part string) ([]*ir.FieldDef, []ir.IndexDef) {
 func definitionFields() ([]*ir.FieldDef, []ir.IndexDef) {
 	off := "false"
 	zero := "0"
+	executionMode := fielddef.Optional("executionMode", "string", "Execution mode: turn-loop (default), acp-session, or remote-body (#930).")
+	executionMode.ValidatePattern = `^(turn-loop|acp-session|remote-body)$`
 	return []*ir.FieldDef{
 		fielddef.Key(),
 		fielddef.Required("name", "string", "The agent's name, which a route, an assignment and a request name it by."),
@@ -154,7 +156,11 @@ func definitionFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("credentials", jsonScalar, "The credential references a run may use, each { ref, site, header? or selector? }: references alone, which the sandbox resolves (D159)."),
 		fielddef.Optional("model", "string", "The model, by the provider's name for it; the provider's default when null."),
 		fielddef.Optional("modelSlot", "string", "The provider slot of the model provider (D159); the dispatcher's default when null."),
-		fielddef.Optional("sandboxSlot", "string", "The provider slot of the sandbox provider (D159); the dispatcher's default when null."),
+		fielddef.Optional("sandboxSlot", "string", "The provider slot of the sandbox provider or remote launcher (D159, #930); the dispatcher's default when null."),
+		executionMode,
+		fielddef.Optional("idleShutdownSeconds", int64Scalar, "Inactivity timeout in seconds before a remote-body or ACP session self-reaps (#930)."),
+		fielddef.Optional("maxLifetimeSeconds", int64Scalar, "Hard substrate-level TTL backstop in seconds; mandatory for remote-body mode (#930)."),
+		fielddef.Optional("singleInstance", "boolean", "When true, concurrent remote-body launches for the same agentId converge to one live body (#930)."),
 		fielddef.Optional("image", "string", "What the sandbox runs: an image for a container platform."),
 		fielddef.Optional("command", jsonScalar, "What the sandbox runs: a program and its arguments for a local process."),
 		fielddef.Optional("limits", jsonScalar, "Per-run limits: { maxSeconds, maxTurns, wallSeconds, cpuSeconds, memoryMb }."),
@@ -176,6 +182,8 @@ func definitionFields() ([]*ir.FieldDef, []ir.IndexDef) {
 func runFields() ([]*ir.FieldDef, []ir.IndexDef) {
 	queued := "queued"
 	zero := "0"
+	executionMode := fielddef.Optional("executionMode", "string", "Execution mode snapshot for this run: turn-loop, acp-session, or remote-body (#930).")
+	executionMode.ValidatePattern = `^(turn-loop|acp-session|remote-body)$`
 	return []*ir.FieldDef{
 		fielddef.Key(),
 		fielddef.Required("agent", uuidScalar, "The agent definition's key."),
@@ -194,9 +202,13 @@ func runFields() ([]*ir.FieldDef, []ir.IndexDef) {
 		fielddef.Optional("trust", "string", "The trust of the inbound message the run answers (D157, D183): verified, or entered for a sender whose identity was entered by hand or whose message the dispatcher could not read, whose every operation but a read asks; null for a run no message started."),
 		fielddef.Required("targets", jsonScalar, "The run's scope: the rows its token names, each { table, key }."),
 		fielddef.Optional("grants", jsonScalar, "The grants the run's token is, by id (D156); revoked when the run ends."),
-		fielddef.Optional("instance", "string", "The sandbox instance the run runs in."),
-		fielddef.Optional("sandboxSlot", "string", "The sandbox provider's slot."),
+		fielddef.Optional("instance", "string", "The sandbox instance or remote attempt id the run runs in."),
+		fielddef.Optional("sandboxSlot", "string", "The sandbox provider or remote launcher slot."),
 		fielddef.Optional("modelSlot", "string", "The model provider's slot."),
+		executionMode,
+		fielddef.Optional("idleShutdownSeconds", int64Scalar, "Inactivity timeout snapshot in seconds for remote-body or ACP session runs (#930)."),
+		fielddef.Optional("maxLifetimeSeconds", int64Scalar, "Hard substrate-level TTL backstop snapshot in seconds; mandatory for remote-body runs (#930)."),
+		fielddef.Optional("singleInstance", "boolean", "Whether concurrent launches for the same agentId converged to a single live body (#930)."),
 		fielddef.WithDefault(fielddef.Required("status", "string", "queued, running, waiting, done, failed or cancelled."), &queued),
 		fielddef.Optional("outcome", "string", "How it ended: done, failed, cancelled, paused, budget or refused."),
 		fielddef.Optional("detail", "string", "Why, for an outcome that is not done."),

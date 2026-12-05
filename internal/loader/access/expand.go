@@ -12,6 +12,7 @@
 package access
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -350,7 +351,8 @@ func externalTeamTable(key string, types map[string]*ir.TypeDef, databases []*ir
 	if service != "" {
 		prefix = service + "."
 	}
-	for otherKey, other := range types {
+	for _, otherKey := range slices.Sorted(maps.Keys(types)) {
+		other := types[otherKey]
 		if other == nil || other.Team == nil {
 			continue
 		}

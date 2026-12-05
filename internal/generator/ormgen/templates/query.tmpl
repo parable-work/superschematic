@@ -494,6 +494,19 @@ func pageMultiAfter(quotedRelation, pkPageKey, placeholder string, terms []pageS
 	return fmt.Sprintf("EXISTS (SELECT 1 FROM %s AS page_key WHERE %s = %s AND (%s))",
 		quotedRelation, pkPageKey, placeholder, strings.Join(branches, " OR "))
 }
+
+// fillPageAfterNulls fills TableStatements.PageAfterNulls, the index-served
+// UNION ALL keyset statement for paging over a single nullable column (D112).
+func fillPageAfterNulls(stmt, pageKey, placeholder, pageKeyTenant, columns, col, comparison, afterKey, baseAnd, order, direction string, limit int) string {
+	return fmt.Sprintf(stmt,
+		pageKey, placeholder, pageKeyTenant,
+		columns,
+		columns, col, col, col, comparison, placeholder, baseAnd, order, limit,
+		columns, col, col, baseAnd, order, limit,
+		columns, col, col, afterKey, baseAnd, order, limit,
+		direction, direction, limit,
+	)
+}
 {{- if .HasVersionedRepositories }}
 
 // VersionKey names one stored version of a versioned row: its primary key
@@ -898,6 +911,9 @@ type {{ .TypeName }}Filter struct {
 	{{- range .ManyRelations }}
 	{{- if .Internal }}
 	// {{ .GoField }} keeps the rows whose Seats occupants sub-table seats a subject (D104, D108).
+	{{ .GoField }} *{{ .Source }}Filter
+	{{- else if .ManyToMany }}
+	// {{ .GoField }} keeps the rows linked through {{ .Join.Table }} to some{{ if .SourceLive }} live{{ end }} {{ .Source }} row the filter finds.
 	{{ .GoField }} *{{ .Source }}Filter
 	{{- else }}
 	// {{ .GoField }} keeps the rows that some{{ if .SourceLive }} live{{ end }} {{ .Source }} row the filter
@@ -1348,6 +1364,12 @@ func (f *{{ .TypeName }}Filter) conditions(args *[]interface{}, paramOffset int)
 				*args = append(*args, {{ .Value }})
 			}
 			conditions = append(conditions, fmt.Sprintf({{ goRawString .SQL }}, strings.Join(placeholders, ", ")))
+		}
+{{- else if eq .Op "uuidArray" }}
+		if len({{ .Field }}.{{ .Member }}) > 0 {
+			paramNum++
+			conditions = append(conditions, fmt.Sprintf({{ goRawString .SQL }}, paramNum))
+			*args = append(*args, {{ .Value }})
 		}
 {{- else if eq .Op "between" }}
 		if {{ .Field }}.Between != nil {

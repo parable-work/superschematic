@@ -20,7 +20,7 @@ import { validateTemporalDateTimeRequired, validateTemporalDateTime } from '../s
 
 import { parseTemporalDateTime as parseTemporalDateTimeFromLib } from 'superscalar/scalars';
 
-import { parseOAuthGrantFromJSON, validateOAuthGrant } from './oauthgrant';
+import { parseOAuthGrantFromJSON, validateOAuthGrant, normalizeOAuthGrantScalars } from './oauthgrant';
 
 /**
  * Validates a OAuthToken object
@@ -164,6 +164,10 @@ function parseOAuthTokenInput(
   // Apply @default values from the schema for keys absent from the payload,
   // in the document and in every object nested in it.
 
+  if (candidate["grant"] !== null && candidate["grant"] !== undefined) {
+    candidate["grant"] = normalizeOAuthGrantScalars(candidate["grant"]);
+  }
+
   if (strict) {
     const unknownFields = Object.keys(candidate).filter(
       (fieldName) => !OAuthTokenKnownFields.has(fieldName)
@@ -218,6 +222,24 @@ export function parseOAuthTokenYamlNonStrict(input: string | unknown): OAuthToke
  */
 export function applyOAuthTokenDefaults(input: unknown): unknown {
   return input;
+}
+
+/**
+ * Returns a copy of a OAuthToken with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeOAuthTokenScalars(input: unknown): unknown {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    return input;
+  }
+  const candidate: Record<string, unknown> = { ...(input as Record<string, unknown>) };
+
+  if (candidate["grant"] !== null && candidate["grant"] !== undefined) {
+    candidate["grant"] = normalizeOAuthGrantScalars(candidate["grant"]);
+  }
+
+  return candidate;
 }
 
 /**

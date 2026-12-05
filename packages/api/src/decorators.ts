@@ -355,9 +355,18 @@ export function paginated(_cfg?: PaginatedConfig): MethodDecorator {
 }
 
 /**
- * Options for `@subscribable` (#696): marks a GET read operation as
+ * Delivery mode for `@subscribable` (#696, #927):
+ * - `"snapshot"` (default): emits the full view payload when changed.
+ * - `"delta"`: cursor-based row/item diffs with overlap-safe `eose` and `gone`
+ *   redaction frames.
+ */
+export type SubscribableMode = "snapshot" | "delta";
+
+/**
+ * Options for `@subscribable` (#696, #927): marks a GET read operation as
  * subscribable over Server-Sent Events when a caller sends
- * `Accept: text/event-stream`.
+ * `Accept: text/event-stream` (and over the optional multiplexed WebSocket
+ * endpoint when `outputs.api.subscriptions.multiplexWebSocket` is set).
  */
 export type SubscribableOptions = {
   /**
@@ -367,6 +376,16 @@ export type SubscribableOptions = {
    * result has no `@source`.
    */
   readonly watches?: readonly (abstract new (...args: never[]) => unknown)[];
+  /** Delivery mode: `"snapshot"` (default) or `"delta"` (cursor-based row/item diffs). */
+  readonly mode?: SubscribableMode;
+  /** Monotonic catch-up cursor field (e.g. `"updatedAt"`), required when `mode: "delta"`. */
+  readonly cursorField?: string;
+  /** Maximum backfill rows emitted before `eose` on open/resume. Defaults to 500. */
+  readonly maxBackfillRows?: number;
+  /** Change-log retention window in seconds; cursors older than this emit `reset("cursor_expired")`. */
+  readonly retentionWindowSeconds?: number;
+  /** Optional shorthand for retention window (duration string such as `"1h"` or seconds). */
+  readonly retentionWindow?: string | number;
   /** Maximum concurrent open subscription streams per caller. Defaults to 8. */
   readonly maxStreamsPerCaller?: number;
   /** Minimum interval in milliseconds between re-executions of a stream. Defaults to 250. */

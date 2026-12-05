@@ -132,6 +132,10 @@ pub struct Definition {
     pub json_clauses: Option<JsonClauses>,
     /// The rows `find_many` and `find_page` read unless told.
     pub default_limit: u32,
+    /// The rows a one-to-many or `@manyToMany` relation read loads at most
+    /// (sqlutil.ManyLimit, D90, D107).
+    #[serde(default, rename = "manyLimit")]
+    pub many_limit: Option<u64>,
     /// The most parameters one statement binds in the dialect, by which
     /// `upsert_many` batches its rows (D89): 65535 on Postgres, 32766 on
     /// SQLite. Zero in a definition a compiler before it wrote.
@@ -672,16 +676,42 @@ pub struct MergeResult {
     pub deleted: BTreeMap<String, u64>,
 }
 
-/// A one-to-many relation of a table (D90, D156): the rows of another
-/// table whose to-one relation points back at the row.
+/// Join-table metadata for a `@manyToMany` relation (D107).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ManyJoin {
+    /// The join table, quoted where needed.
+    pub table: String,
+    /// The join table's owner key column, unquoted.
+    pub owner_column: String,
+    /// The join table's target key column, unquoted.
+    pub target_column: String,
+    /// Whether the join table carries a `tenant_id` column.
+    #[serde(default)]
+    pub tenant_scoped: bool,
+    /// Reads `(owner_id, target_id)` pairs for owner keys in `IN (%s)`, with
+    /// an optional extra WHERE suffix `%s`, bounded by `many_limit`.
+    pub pairs: String,
+    /// Filter probe: `owner.key IN (SELECT join.owner_col FROM join INNER JOIN target ON ...%s)`.
+    pub probe: String,
+}
+
+/// A one-to-many or many-to-many relation of a table (D90, D107, D156):
+/// the rows of another table whose to-one relation points back at the row,
+/// or whose keys are linked through a `@manyToMany` join table.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Many {
-    /// The relation's member, which a filter reaches through.
+    /// The relation's member, which a filter reaches through or a relation read loads.
     pub name: String,
     /// The other table's type.
     pub target: String,
-    /// The other table's member that holds the foreign key, `<field>Id`.
+    /// The other table's member that holds the foreign key, `<field>Id`; empty
+    /// for a `@manyToMany` join relation.
+    #[serde(default)]
     pub column: String,
+    /// Join-table metadata for a `@manyToMany` relation.
+    #[serde(default)]
+    pub join: Option<ManyJoin>,
 }
 
 /// What a read of an `@audience` table compares its caller with (D156):
@@ -1541,6 +1571,36 @@ impl<T> From<crate::filter::Equals<T>> for Equals<T> {
     }
 }
 
+impl<T> From<crate::filter::Equals<T>> for Ordered<T> {
+    fn from(filter: crate::filter::Equals<T>) -> Self {
+        Self {
+            eq: filter.eq,
+            ne: filter.ne,
+            gt: None,
+            gte: None,
+            lt: None,
+            lte: None,
+            between: None,
+            in_: filter.in_,
+            not_in: filter.not_in,
+            is_null: filter.is_null,
+        }
+    }
+}
+
+impl<T> From<crate::filter::Equals<T>> for Text<T> {
+    fn from(filter: crate::filter::Equals<T>) -> Self {
+        Self {
+            eq: filter.eq,
+            ne: filter.ne,
+            in_: filter.in_,
+            not_in: filter.not_in,
+            ilike: None,
+            is_null: filter.is_null,
+        }
+    }
+}
+
 impl<T> From<crate::filter::Ordered<T>> for Ordered<T> {
     fn from(filter: crate::filter::Ordered<T>) -> Self {
         Self {
@@ -1568,6 +1628,56 @@ impl<T> From<crate::filter::Text<T>> for Text<T> {
             ilike: filter.contains.as_deref().map(escape_like),
             is_null: filter.is_null,
         }
+    }
+}
+
+/// Parts of a repository filter split for relation-path lowering (#811, D112):
+/// positive operators (evaluated on the related row), `ne`, `not_in`, and
+/// `is_null` (evaluated via `not` on the outer filter).
+pub type PathFilterParts<F, T> = (Option<F>, Option<T>, Option<Vec<T>>, Option<bool>);
+
+impl<T> Equals<T> {
+    /// Splits this filter into positive operators, `ne`, `not_in`, and `is_null`.
+    #[must_use]
+    pub fn into_path_parts(mut self) -> PathFilterParts<Self, T> {
+        let ne = self.ne.take();
+        let not_in = std::mem::take(&mut self.not_in);
+        let is_null = self.is_null.take();
+        let has_positive = self.eq.is_some() || !self.in_.is_empty();
+        let not_in = (!not_in.is_empty()).then_some(not_in);
+        (has_positive.then_some(self), ne, not_in, is_null)
+    }
+}
+
+impl<T> Ordered<T> {
+    /// Splits this filter into positive operators, `ne`, `not_in`, and `is_null`.
+    #[must_use]
+    pub fn into_path_parts(mut self) -> PathFilterParts<Self, T> {
+        let ne = self.ne.take();
+        let not_in = std::mem::take(&mut self.not_in);
+        let is_null = self.is_null.take();
+        let has_positive = self.eq.is_some()
+            || self.gt.is_some()
+            || self.gte.is_some()
+            || self.lt.is_some()
+            || self.lte.is_some()
+            || self.between.is_some()
+            || !self.in_.is_empty();
+        let not_in = (!not_in.is_empty()).then_some(not_in);
+        (has_positive.then_some(self), ne, not_in, is_null)
+    }
+}
+
+impl<T> Text<T> {
+    /// Splits this filter into positive operators, `ne`, `not_in`, and `is_null`.
+    #[must_use]
+    pub fn into_path_parts(mut self) -> PathFilterParts<Self, T> {
+        let ne = self.ne.take();
+        let not_in = std::mem::take(&mut self.not_in);
+        let is_null = self.is_null.take();
+        let has_positive = self.eq.is_some() || self.ilike.is_some() || !self.in_.is_empty();
+        let not_in = (!not_in.is_empty()).then_some(not_in);
+        (has_positive.then_some(self), ne, not_in, is_null)
     }
 }
 
@@ -2495,5 +2605,36 @@ mod tests {
         }
         .into();
         assert_eq!(text.ilike.as_deref(), Some(r"a\_b"));
+    }
+
+    #[test]
+    fn equals_filter_converts_to_text_and_ordered_and_splits_path_parts() {
+        let eq_text: Text<String> = crate::filter::Equals {
+            eq: Some("open".to_owned()),
+            ne: Some("closed".to_owned()),
+            not_in: vec!["archived".to_owned()],
+            is_null: Some(false),
+            ..Default::default()
+        }
+        .into();
+        let (pos, ne, not_in, is_null) = eq_text.into_path_parts();
+        assert_eq!(
+            pos,
+            Some(Text {
+                eq: Some("open".to_owned()),
+                ..Default::default()
+            })
+        );
+        assert_eq!(ne.as_deref(), Some("closed"));
+        assert_eq!(not_in, Some(vec!["archived".to_owned()]));
+        assert_eq!(is_null, Some(false));
+
+        let eq_ord: Ordered<i64> = crate::filter::Equals {
+            eq: Some(7),
+            ..Default::default()
+        }
+        .into();
+        assert_eq!(eq_ord.eq, Some(7));
+        assert_eq!(eq_ord.gt, None);
     }
 }

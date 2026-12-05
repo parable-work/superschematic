@@ -9,6 +9,10 @@ import (
 
 type TokenProvider func(ctx context.Context) (string, error)
 
+// RequestSigner signs an outgoing HTTP request and returns headers (such as
+// Authorization: KeySig and optional X-Identity-Voucher) to attach (#929).
+type RequestSigner func(ctx context.Context, method, rawURL string, body []byte) (http.Header, error)
+
 type TokenStorage interface {
 	GetToken(ctx context.Context) string
 	SetToken(ctx context.Context, token string)
@@ -83,6 +87,10 @@ type AuthConfig struct {
 
 	Storage    TokenStorage
 	HeaderName string
+
+	// SignRequest is an optional provider-neutral request signer called on every
+	// outgoing request with its method, full URL, and raw body bytes (#929).
+	SignRequest RequestSigner
 }
 
 // ServiceCredentialConfig configures the calling service's own credential,

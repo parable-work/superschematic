@@ -465,3 +465,51 @@ given `orm::store::TxRepositories`, the repositories of the transaction on
 either dialect, whose statements answer at once on SQLite. A generated
 Rust server over a database that lists `sqlite` first builds the
 dispatcher over the file, and its requests' worker claims there (#725).
+
+## Execution modes: ACP and zero-backchannel remote bodies (#930)
+
+`@agents("definitions")` and `@agents("runs")` carry optional execution mode
+and lifecycle fields:
+
+| Field | Type | Purpose |
+| --- | --- | --- |
+| `executionMode` | `"turn-loop" \| "acp-session" \| "remote-body"` | Selects the execution topology; defaults to `"turn-loop"` (D158). |
+| `idleShutdownSeconds` | `Generic.Int64` | Inactivity timeout in seconds before an ACP session or remote body self-reaps cleanly. |
+| `maxLifetimeSeconds` | `Generic.Int64` | Hard substrate-level TTL backstop (e.g. Kubernetes `activeDeadlineSeconds`). Mandatory for `"remote-body"` mode and refused when unset or non-positive. |
+| `singleInstance` | `boolean` | When true, concurrent launches for the same `agentId` converge to a single live remote body. |
+
+### ACP stdio bridge (`acp-session`)
+
+To run off-the-shelf ACP-compliant coding or work agents (`claude-code-acp`,
+`goose acp`, custom Rust/TS agents) against the API's generated `POST /api/mcp`
+endpoint with `@autonomy` gates intact, use the ACP stdio bridge runner:
+
+- TypeScript: `@superschematic/http-runtime/acp` (`runAcpSession`)
+- Go: `runtime/http/go/providers` (`RunACPSession`)
+- Rust: `superschematic_http_runtime::providers` (`run_acp_session`)
+
+The bridge performs explicit `initialize` protocol negotiation (fail-closed),
+opens `session/new` wired to `POST /api/mcp` with the run's scoped grant bearer
+token, streams `session/update` tool calls and results into redacted transcript
+entries, forwards `session/cancel` with synthetic cancelled `toolResult` frames
+for any in-flight tool calls (preserving resumable session history), enforces
+strict process-group containment (`detached` / `Setpgid` / `setsid` + `killpg`
+SIGKILL on every exit path), and caps captured stdout/stderr to `maxOutputBytes`.
+
+### Zero-backchannel remote bodies (`remote-body`)
+
+For long-lived conversational or branch-scoped agents running on Kubernetes,
+VMs, or remote hosts without maintaining an inbound substrate control plane:
+
+- Configure a `remote-launcher` provider (`RemoteAgentLauncher`) via `@providers`.
+- Dispatch performs a single idempotent one-way `launch(spec)` handoff: the
+  dispatcher never polls `status()`, never calls a substrate `cancel()` RPC,
+  and never persists raw bootstrap secrets in DB rows or provider state.
+- Availability flows through `Presence` heartbeats (an abrupt kill clears
+  availability within `ttlMs`), graceful shutdown flows through `Lease`
+  directives (`stop`) plus immediate server-side grant revocation, and an
+  independent inactivity timer self-reaps after `idleShutdownSeconds` backed by
+  the mandatory substrate `maxLifetimeSeconds` TTL.
+- Use `runRemoteBodyTether` (TS), `RunRemoteBodyTether` (Go), or
+  `run_remote_body_tether` (Rust) inside the remote body process to run the
+  Presence + Lease + idle self-reap loop.

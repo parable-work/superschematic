@@ -170,7 +170,10 @@ func main() {
 `TypeFromJSON`, `TypeFromYAML` and `TypeFromMapStrict` are strict: they
 refuse a key the type does not declare at any depth, in a nested type, a
 list item, a map value or a union member, and name its path, as in
-`json: unknown field "items[0].colour"`. An `@allowUnknownFields` type
+`json: unknown field "items[0].colour"`. A `@strictJSON` type's own
+decoder lists the keys it declares after the one it refuses, as in
+`decode FeedItem: unknown field "colour". Its fields are sku, name, price,
+tags, attributes`. An `@allowUnknownFields` type
 drops its undeclared keys instead, while a type nested in it still refuses
 its own. A key that differs from a declared one in case alone is read, as
 `encoding/json` reads it, and a `Generic.JSON` value keeps every key.
@@ -183,6 +186,9 @@ Decoding refuses a null list element, since a list element is never null:
 `decode <Type>: <field>[1]: null element` instead of putting the element
 type's zero value in its place. A null list itself still decodes, to a nil
 list or a null `InputField`.
+[`go.list_null_elements`](/superschematic/reference/naming/#golist_null_elements)
+`= "zero"` decodes a null element as the element type's zero value
+instead.
 
 An optional `Generic.JSON` field keeps null apart from absent. In an input
 type it is an `InputField[GenericJSON]`, which already does. In any other

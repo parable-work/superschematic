@@ -139,6 +139,7 @@ var goKeyDefaults = []struct{ key, def, other string }{
 	{"validate_json_scalars", "on", "off"},
 	{"decode_state_fields", "on", "off"},
 	{"json_list_null_elements", "refuse", "keep"},
+	{"list_null_elements", "refuse", "zero"},
 	{"optional_json_null", "value", "absent"},
 }
 
@@ -211,6 +212,10 @@ func TestGoKeysChangeTypesGo(t *testing.T) {
 		{
 			key: "json_list_null_elements", value: "keep",
 			present: []string{`{name: "items", depth: 1},`, `{name: "grid", depth: 2},`},
+		},
+		{
+			key: "list_null_elements", value: "zero",
+			present: []string{`{name: "items", depth: 1},`, `{name: "grid", depth: 2},`, `{name: "names", depth: 1},`, "func rejectNullListElements("},
 		},
 		{
 			key: "optional_json_null", value: "absent",
@@ -436,6 +441,9 @@ func TestDecodeStateFields(t *testing.T) {
 
 func TestJSONListNullElements(t *testing.T) {
 	keep := key == "json_list_null_elements"
+	if key == "list_null_elements" {
+		return // TestListNullElements
+	}
 	for _, tc := range []struct{ payload, list string }{
 		{"{" + base + ", 'items': [1, null, 'x']}", "[1,null,\"x\"]"},
 		{"{" + base + ", 'grid': [[1, null], []]}", "[[1,null],[]]"},
@@ -468,6 +476,29 @@ func TestJSONListNullElements(t *testing.T) {
 	var names Doc
 	if err := json.Unmarshal(q("{"+base+", 'names': ['a', null]}"), &names); err == nil {
 		t.Error("a null element of a list of strings was decoded")
+	}
+}
+
+// TestListNullElements: under list_null_elements = "zero" a null element of
+// any list decodes as the element type's zero value; under every other
+// configuration a list of strings refuses one and names it.
+func TestListNullElements(t *testing.T) {
+	var doc Doc
+	err := json.Unmarshal(q("{"+base+", 'names': ['a', null], 'items': [null], 'grid': [['x', null]]}"), &doc)
+	if key != "list_null_elements" {
+		if err == nil || !strings.Contains(err.Error(), "null element") {
+			t.Errorf("decode error %v, want a null element refused", err)
+		}
+		return
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Names) != 2 || doc.Names[0] != "a" || doc.Names[1] != "" {
+		t.Errorf("names = %q, want [a, \"\"]", doc.Names)
+	}
+	if len(doc.Items) != 1 || len(doc.Grid) != 1 || len(doc.Grid[0]) != 2 {
+		t.Errorf("items = %q, grid = %q, want one element and a row of two", doc.Items, doc.Grid)
 	}
 }
 

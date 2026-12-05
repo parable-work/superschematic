@@ -152,9 +152,14 @@ pub fn validate_drawing_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_drawing)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_drawing(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Drawing`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_drawing` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_drawing` decodes.
 pub fn prepare_drawing(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -213,9 +218,14 @@ pub fn validate_point_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_point)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_point(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Point`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_point` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_point` decodes.
 pub fn prepare_point(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);

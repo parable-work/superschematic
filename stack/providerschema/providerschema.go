@@ -17,6 +17,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -234,8 +236,8 @@ func (s *Schema) JSONSchema() ([]byte, error) {
 	}
 	if len(s.Types) > 0 {
 		defs := map[string]any{}
-		for token, t := range s.Types {
-			def, err := s.objectType(t)
+		for _, token := range slices.Sorted(maps.Keys(s.Types)) {
+			def, err := s.objectType(s.Types[token])
 			if err != nil {
 				return nil, fmt.Errorf("%s: type %s: %w", s.Token, token, err)
 			}

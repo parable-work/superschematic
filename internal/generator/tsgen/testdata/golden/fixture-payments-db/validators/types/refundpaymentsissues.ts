@@ -230,6 +230,15 @@ export function applyRefundPaymentsIssuesDefaults(input: unknown): unknown {
 }
 
 /**
+ * Returns a copy of a RefundPaymentsIssues with string-backed normalizable scalars
+ * rewritten to their canonical form, in the object and in every object nested
+ * in it, leaving unnormalizable values unchanged for validation to report.
+ */
+export function normalizeRefundPaymentsIssuesScalars(input: unknown): unknown {
+  return input;
+}
+
+/**
  * Parses a RefundPaymentsIssues from JSON wire format into runtime types
  */
 

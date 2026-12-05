@@ -893,7 +893,7 @@ func TestGenerateFindPage(t *testing.T) {
 		"var tenantSortColumns = map[TenantSortField]struct {\n\tsql, key string\n\tnulls    bool\n}{",
 		"TenantSortByName:      {`tenant.\"name\"`, `page_key.\"name\"`, false},",
 		"TenantSortByUpdatedAt: {`tenant.updated_at`, `page_key.updated_at`, true},",
-		"after = fmt.Sprintf(`CASE (SELECT %s IS NULL FROM tenant AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END`,",
+		"query = fillPageAfterNulls(",
 		`orderByClause = fmt.Sprintf(" ORDER BY %s %s NULLS LAST", terms[0].sql, direction)`,
 		"orderByClause = pageMultiOrder(terms, hasKey, `tenant.id`)",
 		"conditions = append(conditions, pageMultiAfter(`tenant`, `page_key.id`, placeholder, keysetTerms))",
@@ -902,7 +902,7 @@ func TestGenerateFindPage(t *testing.T) {
 		"afterKey := fmt.Sprintf(`tenant.id %s %s`, comparison, placeholder)",
 		"after := fmt.Sprintf(`(%s, tenant.id) %s ((SELECT %s FROM tenant AS page_key WHERE page_key.id = %s), %s)`,",
 		"query := `SELECT EXISTS (SELECT 1 FROM tenant WHERE tenant.id = $1)`",
-		"query := fmt.Sprintf(`SELECT %s FROM tenant%s%s LIMIT %d`, selectFields, whereClause, orderByClause, limit+1)",
+		"query = fmt.Sprintf(`SELECT %s FROM tenant%s%s LIMIT %d`, selectFields, whereClause, orderByClause, limit+1)",
 		`rows, err := r.findRows(ctx, "FindPage", query, args, fieldStrings, opts.Fields)`,
 		`results, err := r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)`,
 	} {
@@ -1524,8 +1524,8 @@ func TestGenerateSyntheticAuditAndSoftDelete(t *testing.T) {
 	if !document.HasSoftDelete || !document.HasDeletedBy {
 		t.Errorf("Document soft delete flags wrong: softDelete=%v deletedBy=%v", document.HasSoftDelete, document.HasDeletedBy)
 	}
-	if len(document.Relationships) != 0 {
-		t.Errorf("manyToMany must be skipped; got relationships %+v", document.Relationships)
+	if len(document.Relationships) != 1 || !document.Relationships[0].IsManyToMany || document.Relationships[0].FieldName != "labels" || document.Relationships[0].Join == nil {
+		t.Errorf("expected Document.labels @manyToMany join relationship; got %+v", document.Relationships)
 	}
 	if !document.NeedsTime {
 		t.Error("soft-deleted table needs the time import")

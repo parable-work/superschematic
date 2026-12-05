@@ -10,6 +10,9 @@ pub mod behaviors;
 {{ if .HasTableOperations -}}
 pub mod tables;
 {{ end -}}
+{{ if .HasFilterCopies -}}
+mod filters;
+{{ end -}}
 {{ if .HasGraphOperations -}}
 pub mod graphs;
 {{ end -}}
@@ -46,6 +49,9 @@ pub mod operations;
 pub mod router;
 {{- if .HasWiring }}
 pub mod wiring;
+{{- end }}
+{{- range .AuthProviderMods }}
+pub mod {{ . }};
 {{- end }}
 
 /// The schema's generated types crate, which every argument, input and

@@ -34,6 +34,12 @@
       "import": "./apps.ts"
     },
 {{- end }}
+{{- if .HasFilterCopies }}
+    "./filters": {
+      "types": "./filters.ts",
+      "import": "./filters.ts"
+    },
+{{- end }}
     "./openapi.json": "./openapi.json"
 {{- if .PermissionCatalogJSON }},
     "./permissions.json": "./permissions.json"

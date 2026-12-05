@@ -270,4 +270,60 @@ describe('declared queries', () => {
       },
     ]);
   });
+
+  test('paged queries allow nullable leading key fields (binding null) while rejecting missing required tiebreakers', async () => {
+    const nullPageDefs: Record<string, QueryDefinition> = {
+      byDue: {
+        text: 'SELECT id, due FROM task',
+        params: [],
+        row: [
+          { name: 'id', column: 'id', int64: true, required: true },
+          { name: 'due', column: 'due' },
+        ],
+        page: {
+          first: 'SELECT * FROM (SELECT id, due FROM task\n) AS q ORDER BY q.due ASC NULLS LAST, q.id ASC LIMIT %d',
+          after:
+            'SELECT * FROM (SELECT id, due FROM task\n) AS q WHERE (((q.due > $1) OR (q.due IS NULL AND $1 IS NOT NULL)) OR (((q.due = $1) OR (q.due IS NULL AND $1 IS NULL)) AND q.id > $2)) ORDER BY q.due ASC NULLS LAST, q.id ASC LIMIT %d',
+          key: ['due', 'id'],
+        },
+      },
+    };
+    const sent: { text: string; values: unknown[] }[] = [];
+    let call = 0;
+    const queries = queriesOf(
+      nullPageDefs,
+      async (text, values) => {
+        sent.push({ text, values });
+        call++;
+        if (call === 1) {
+          return {
+            rows: [
+              { id: '1', due: '2026-05-01' },
+              { id: '2', due: null },
+              { id: '3', due: null },
+            ],
+          };
+        }
+        return { rows: [{ id: '3', due: null }] };
+      },
+      2
+    );
+
+    const first = (await queries.byDue!({}, { limit: 2 })) as {
+      rows: { id: number; due: string | null }[];
+      next: { due: string | null; id: number } | null;
+    };
+    expect(first.next).toEqual({ due: null, id: 2 });
+
+    const second = (await queries.byDue!({}, { after: first.next, limit: 2 })) as {
+      rows: { id: number; due: string | null }[];
+      next: { due: string | null; id: number } | null;
+    };
+    expect(sent[1]!.values).toEqual([null, 2]);
+    expect(second.rows).toEqual([{ id: 3, due: null }]);
+    expect(second.next).toBeNull();
+
+    // Missing required tiebreaker is still refused with PageKeyError.
+    await expect(queries.byDue!({}, { after: { due: null } })).rejects.toBeInstanceOf(PageKeyError);
+  });
 });

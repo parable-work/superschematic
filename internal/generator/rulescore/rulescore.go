@@ -38,8 +38,10 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -348,7 +350,9 @@ func (c *Crate) Write(dir string) error {
 	if err := os.RemoveAll(filepath.Join(dir, DeclarationsDir)); err != nil {
 		return fmt.Errorf("rulescore: %w", err)
 	}
-	for name, data := range c.Files() {
+	files := c.Files()
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		data := files[name]
 		path := filepath.Join(dir, filepath.FromSlash(name))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			return fmt.Errorf("rulescore: %w", err)

@@ -1,23 +1,31 @@
 ---
 title: Live subscriptions
-description: Stream live updates from any GET read operation over Server-Sent Events using @notifyChanges and @subscribable, backed by PostgreSQL LISTEN/NOTIFY and typed TypeScript SDK async iterators.
+description: Stream live updates from any GET read operation over Server-Sent Events or multiplexed WebSockets using @notifyChanges and @subscribable across TypeScript, Go, and Rust servers and all four generated SDKs.
 sidebar:
   order: 5.2
 ---
 
 A read operation declared `@subscribable` turns any `GET` route into a live
-Server-Sent Events (`text/event-stream`) feed while keeping its regular
-`application/json` response intact for standard HTTP callers.
+Server-Sent Events (`text/event-stream`) feed -- and optionally a multiplexed
+WebSocket operation -- while keeping its regular `application/json` response
+intact for standard HTTP callers.
 
-Live subscriptions run end to end on TypeScript servers backed by PostgreSQL:
+Live subscriptions run end to end across TypeScript, Go, and Rust servers and
+all four generated SDKs (TypeScript, Go, Python, and Rust):
 
 1. Declare `@notifyChanges` on the database tables whose writes should wake
    subscribers.
-2. Declare `@subscribable` on the `GET` operations in your API schema.
-3. Build the database, API, SDK, and stack. The database build emits
-   PostgreSQL `pg_notify` triggers and migrations; the TypeScript server opens
-   a dedicated `LISTEN` connection; and the generated TypeScript SDK exposes a
-   typed async iterator with automatic `Last-Event-ID` reconnect.
+2. Declare `@subscribable` on the `GET` operations in your API schema (using
+   `mode: "snapshot"` by default, or `mode: "delta"` with `cursorField` for
+   overlap-safe cursor catch-up and `gone` redaction events).
+3. Optionally configure `outputs.api.subscriptions` in `schema.config.ts` for
+   a multiplexed WebSocket endpoint, `SIGTERM` drain close jitter, and
+   singleflight auth coalescing.
+4. Build the database, API, SDK, and stack. The database build emits
+   PostgreSQL `pg_notify` triggers and migrations; the server opens a shared
+   `SubscriptionRegistry` / `SubscriptionHub`; and the generated SDKs expose
+   typed iterators (plus a shared `SubscriptionClient` when
+   `multiplexWebSocket` is enabled) with cursor resume and full-jitter backoff.
 
 ## 1. Opt in on database tables (`@notifyChanges`)
 
@@ -137,96 +145,168 @@ operations, or operations with neither derived nor explicit watched tables.
 | Option | Default | Constraint | Purpose |
 | --- | --- | --- | --- |
 | `watches` | derived | DB tables with `@notifyChanges` | Explicit list of tables whose writes trigger re-evaluation |
+| `mode` | `"snapshot"` | `"snapshot"` or `"delta"` | `"snapshot"` emits full canonical views (`#696`); `"delta"` emits cursor-ordered `item`/`eose`/`gone`/`reset`/`closed` frames (`#927`) |
+| `cursorField` | unset | monotonic non-secret column (required for `mode: "delta"`) | Catch-up cursor field on the primary watched table |
+| `maxBackfillRows` | `500` | `>= 1` | Bounds initial backfill rows per open/resume |
+| `retentionWindowSeconds` / `retentionWindow` | `0` (unbounded) | `>= 0` (seconds or duration string) | Cursors older than this window emit `reset("cursor_expired")` instead of partial deltas |
 | `maxStreamsPerCaller` | `8` | `>= 1` | Caps concurrent SSE streams per caller (`429 Too Many Requests` when full) |
 | `minIntervalMs` | `250` | `>= 0` | Coalesces bursts into at most one re-run per interval (`0` disables throttling) |
-| `maxLifetimeSeconds` | `300` | `>= 1` | Closes stream cleanly with `event: reconnect` so clients refresh connections |
+| `maxLifetimeSeconds` | `300` | `>= 1` | Closes stream cleanly with `event: reconnect` / `closed("max_lifetime")` so clients refresh connections |
 
-## 3. Server and wire protocol
+### Server subscription config (`outputs.api.subscriptions`)
 
-When a client requests a `@subscribable` route without `Accept: text/event-stream`,
-the generated Hono router returns the standard JSON `{ data, meta }` envelope
-unchanged.
+In the API's `schema.config.ts`, configure fleet-scale transport and drain
+settings under `outputs.api.subscriptions`:
 
-When `Accept` includes `text/event-stream`:
+```ts
+outputs: {
+  api: {
+    enabled: true,
+    subscriptions: {
+      sse: true,                                // per-route SSE negotiation (default: true)
+      multiplexWebSocket: "/api/subscriptions", // optional single-socket multiplexed endpoint
+      maxSubsPerConnection: 64,                 // cap active SUBs per WebSocket (default: 64)
+      drainJitterMs: 5000,                      // spread closed("server_draining") uniformly on SIGTERM
+      singleflightAuthCacheMs: 0,               // opt-in short-TTL singleflight cache for teamAuthenticator (0 = off)
+    },
+  },
+}
+```
 
-- Opening the stream runs the full route pipeline (`@rateLimit`, service auth,
-  bearer/session auth, `@requirePermission`, and parameter validation). Opening
-  a stream counts as one request against `@rateLimit`.
-- The router acquires a per-caller stream slot (`maxStreamsPerCaller`), returning
-  `429 Too Many Requests` (`application/problem+json`) if the caller is at the
-  limit. Slots are released immediately when the client disconnects or the
-  stream ends.
-- The server runs the handler as the authenticated caller (`withCaller`,
-  enforcing permissions, row rules, and `@audience`) initially and on every
-  matching database change notice.
-- **Re-authentication on every re-run**: before each re-execution, the runtime
-  re-checks authentication, permissions, and grant validity. If a session or
-  grant expired or permissions were revoked, the server emits a terminal
-  `event: error` frame (`{"status":401|403,"code":"...","message":"..."}`) and
-  closes the stream.
-- **Canonical change deduplication**: results are serialized with canonical key
-  ordering and hashed. An `id: <seq>:<hash>\nevent: data\ndata: <json>\n\n`
-  frame is emitted **only** when the output actually changed.
-- **`Last-Event-ID` resume**: reconnecting with the last received `id` skips
-  resending the initial payload if the current result hash still matches, and
-  emits immediately if it changed while disconnected.
-- **Graceful reconnect and shutdown**: when `maxLifetimeSeconds` elapses or the
-  server receives `SIGTERM`/`SIGINT`, active streams emit `event: reconnect`
-  and close cleanly so clients reconnect to a healthy instance.
+## 3. Overlap-safe protocol, `gone` redaction, and wire framing
+
+Every `@subscribable` open follows a 4-step overlap-safe sequence so writes
+landing between initial backfill and live streaming are never silently dropped:
+
+1. **Authenticate caller**: runs the full route pipeline (`@rateLimit`, service
+   auth, bearer/session auth, `@requirePermission`, parameter validation).
+2. **Register in `Buffering` state**: subscribes to the table/scope-indexed
+   `SubscriptionRegistry` *before* executing the backfill DB read, buffering
+   any concurrent change notices.
+3. **Execute backfill and emit `eose`**: runs the read as the caller (enforcing
+   `@audience`, grants, and row rules). In `mode: "delta"`, checks cursor
+   retention (`reset("cursor_expired")` if expired), emits `item` frames capped
+   at `maxBackfillRows`, and emits `eose` with the backfill watermark cursor.
+4. **Drain buffered notices and transition to `Live`**: replays notices queued
+   during step 3 as the caller, emitting `item` updates or `gone` redaction
+   markers for any previously tracked visible ID that left the caller's
+   `@audience`, grant reach, filter predicate, or was deleted, then transitions
+   to `Live`.
+
+### Wire frames (SSE `event:` types and multiplexed WebSocket JSON frames)
+
+- **`item` / `snapshot`**: `{ subId, cursor, data }` (in `mode: "snapshot"` on
+  SSE, backward-compatible `event: data` frames carry the raw view payload).
+- **`gone`**: `{ subId, cursor, id }` -- carries **zero row fields** so
+  revoked or deleted rows are removed from client caches without leaking
+  private attributes.
+- **`eose`**: `{ subId, cursor }` -- End Of Stored Events watermark.
+- **`reset`**: `{ subId, reason: "cursor_expired" }` -- instructs the SDK to
+  clear its cursor and perform a bounded resync.
+- **`closed`**: `{ subId, code, status?, message? }` -- terminal or drain
+  closure (`unauthorized`, `forbidden`, `max_lifetime`, `server_draining`,
+  `slow_consumer`).
+
+### Backpressure, drain jitter, and singleflight coalescing
+
+- **Slow consumer backpressure**: each connection uses a strictly bounded
+  outbound queue (frame count and byte cap); stalled consumers receive
+  `closed("slow_consumer")` and are closed instead of growing server memory.
+- **Graceful drain close jitter**: on `SIGTERM`/`SIGINT`, servers with
+  `drainJitterMs > 0` spread `closed("server_draining")` uniformly over
+  `[0, drainJitterMs]` so reconnecting clients do not stampede.
+- **Local-echo deduplication**: cross-replica `MemoryStore` pub/sub notices
+  carry the originating `replicaId` and `eventId` so the committing replica
+  ignores its own echo.
+- **Singleflight auth coalescing**: when `singleflightAuthCacheMs > 0`,
+  `teamAuthenticator` coalesces concurrent misses for the same caller via
+  `SingleflightCache`, dates entry expiry from DB connection checkout time,
+  falls back to a direct read on leader timeout/error, and supports explicit
+  revocation invalidation.
+- **Audience safety**: build-time verification refuses unauthenticated
+  subscriptions or caller-only `By` narrowing on `@audience` tables so
+  revocation notices are never skipped before per-subscriber re-evaluation.
+
+### Multiplexed WebSocket protocol
+
+When `outputs.api.subscriptions.multiplexWebSocket` is configured (for example
+`"/api/subscriptions"`), clients can pool many subscriptions over one WebSocket:
+
+- Client -> Server: `["SUB", subId, op, params?, cursor?]`, `["UNSUB", subId]`,
+  `["PING"]`.
+- Server -> Client: JSON frames (`item`, `snapshot`, `gone`, `eose`, `reset`,
+  `closed`, `pong`).
+- Shares the same route authentication, `@requirePermission`, `@rateLimit`,
+  `maxSubsPerConnection`, and auth-expiry teardown (revoked auth closes every
+  active subscription on the socket).
 
 The generated OpenAPI document declares `text/event-stream` alongside
 `application/json` on the `200` response, an optional `Last-Event-ID` header
-parameter, and `x-superschematic-subscribable` limit metadata.
+parameter, and `x-superschematic-subscribable` metadata (`mode`, `cursorField`,
+`maxBackfillRows`, `retentionWindowSeconds`, limits).
 
-## 4. Consuming streams with the TypeScript SDK
+## 4. Consuming streams with the generated SDKs
 
-For every `@subscribable` operation, `sdkgen` generates a typed async iterator
-method named `subscribe<Operation>` (for example `subscribeGetOrder` and
-`subscribeListOrders`):
+For every `@subscribable` operation, all four SDK generators (`sdkgen`,
+`gosdkgen`, `pysdkgen`, and `rustsdkgen`) generate typed subscription iterators
+(`subscribe<Operation>` / `Subscribe<Operation>` / `subscribe_<operation>`):
 
 ```ts
 const controller = new AbortController();
 
-for await (const order of sdk.order.subscribeGetOrder(teamId, orderId, {
+for await (const order of sdk.order.subscribeListOrders({
   signal: controller.signal,
+  cursor: savedCursor,
+  maxConsecutiveFailures: 5,
+  onEose: ({ cursor }) => saveCursor(cursor),
+  onGone: ({ id }) => removeFromCache(id),
+  onReset: () => clearCache(),
 })) {
-  console.log("Order status:", order.status);
-  if (order.status === "delivered") {
-    controller.abort();
-  }
+  upsertCache(order);
 }
 ```
 
-The generated SDK iterator:
+When `outputs.api.subscriptions.multiplexWebSocket` is configured, each SDK
+also exposes `sdk.subscriptions()` (`SubscriptionClient`), pooling multiple
+typed operations over a single WebSocket with independent cursors and per-sub
+`UNSUB`:
 
-- Sends `Accept: text/event-stream, application/problem+json` along with
-  configured bearer/cookie/service credentials and interceptors.
-- Parses SSE frames incrementally from the streaming response body and validates
-  each `data` event through the generated response parser.
-- Automatically reconnects with `Last-Event-ID` (immediately on `event: reconnect`,
-  and with exponential backoff on transient network drops or `5xx` responses).
-- Refreshes expired tokens once when `auth.refreshToken` is configured, and
-  throws typed `AuthenticationError`, `AuthorizationError`, `RateLimitError`, or
-  `ApiError` on terminal refusals.
-- Stops cleanly without throwing when `signal` aborts or the consumer breaks out
-  of the `for await` loop.
+```ts
+const client = sdk.subscriptions();
+for await (const ev of client.subscribe("listOrders", {}, { cursor })) {
+  if (ev.type === "item") upsertCache(ev.data);
+  if (ev.type === "gone") removeFromCache(ev.id);
+}
+```
+
+Every generated SDK subscription iterator:
+
+- Sends `Accept: text/event-stream, application/problem+json`, `Last-Event-ID`,
+  and `cursor` query parameters alongside configured credentials.
+- Tracks `cursor` / `Last-Event-ID` across `item`, `snapshot`, `gone`, and
+  `eose` frames, clears its cursor on `reset`, and reconnects with full-jitter
+  exponential backoff on `closed("server_draining")` and transient network/5xx
+  errors.
+- Refreshes expired tokens at most once when a refresher is configured, and
+  enters a terminal error state on persistent `401`/`403` (or after
+  `maxConsecutiveFailures`) so broken credentials never spin infinitely.
 
 ## 5. Deployment targets and local development
 
-- **`stack dev` (local)**: the generated Bun server connects a dedicated
-  `LISTEN` client to local PostgreSQL, and the local site origin proxy flushes
-  SSE frames immediately without buffering.
+- **`stack dev` (local)**: generated Bun, Go, and Rust servers connect a
+  dedicated Postgres `LISTEN` client (or SQLite commit bridge), and the local
+  site origin proxy flushes SSE frames immediately without buffering.
 - **GCP Cloud Run**: servers serving `@subscribable` APIs automatically receive
   an extended revision timeout (`max(3600, maxLifetimeSeconds + 60)` seconds)
   and a higher default concurrency (`250`, unless overridden in environment
-  settings) so open SSE streams do not exhaust instance slots.
+  settings) so open streams do not exhaust instance slots.
 - **Cloudflare Workers**: deploying a server with `@subscribable` operations to
   Cloudflare Workers is refused at stack resolution time because Workers does
   not yet have a persistent subscription carrier (tracked in issue #652).
-- **Go and Rust servers**: `@subscribable` is currently implemented for
-  TypeScript servers (`outputs.api.language: "TYPESCRIPT"`). Go and Rust
-  server builds refuse schemas containing `@subscribable` with a clear
-  diagnostic.
+- **Go, TypeScript, and Rust servers**: `@subscribable` (both `mode: "snapshot"`
+  and `mode: "delta"`, plus optional `multiplexWebSocket` and `drainJitterMs`)
+  is supported across TypeScript, Go, and Rust servers and all four generated
+  SDKs.
 
 See [API routes](/superschematic/guides/api-routes/),
 [Client SDKs](/superschematic/guides/client-sdks/), and

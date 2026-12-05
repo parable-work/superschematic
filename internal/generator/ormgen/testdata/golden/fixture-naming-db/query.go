@@ -366,6 +366,19 @@ func pageMultiAfter(quotedRelation, pkPageKey, placeholder string, terms []pageS
 		quotedRelation, pkPageKey, placeholder, strings.Join(branches, " OR "))
 }
 
+// fillPageAfterNulls fills TableStatements.PageAfterNulls, the index-served
+// UNION ALL keyset statement for paging over a single nullable column (D112).
+func fillPageAfterNulls(stmt, pageKey, placeholder, pageKeyTenant, columns, col, comparison, afterKey, baseAnd, order, direction string, limit int) string {
+	return fmt.Sprintf(stmt,
+		pageKey, placeholder, pageKeyTenant,
+		columns,
+		columns, col, col, col, comparison, placeholder, baseAnd, order, limit,
+		columns, col, col, baseAnd, order, limit,
+		columns, col, col, afterKey, baseAnd, order, limit,
+		direction, direction, limit,
+	)
+}
+
 // VersionKey names one stored version of a versioned row: its primary key
 // and its _version. GetVersions reads many of them in one query (D166).
 type VersionKey[K comparable] struct {

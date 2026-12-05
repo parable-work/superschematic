@@ -223,6 +223,14 @@ path for when the store is unavailable.
   serves MCP makes the API its own OAuth 2.1 authorization server (#695):
   discovery, a consent page and grants narrowed as a key is. Do not put an
   identity provider in front of it.
+  For keypair-signed requests (`Authorization: KeySig v1, ...` with Ed25519
+  or BIP-340 Schnorr) and stateless federated `X-Identity-Voucher` JWS
+  instead of bearer sessions, set `auth_provider = "keyauth"` with
+  `[extension.keyauth]` in `superschematic.toml` and mark the binding table
+  with `@publicKeyBindings()` from `@superschematic/keyauth` (docs:
+  `guides/keyauth/`). All four generated SDKs accept a provider-neutral
+  request-signer hook (`SignRequest` / `signRequest` / `request_signer`)
+  paired with each runtime's `withKeypairSigner` helper.
 - **Row-level multi-tenancy is declared.** Mark one DB table
   `@tenant({ hostField })` (single UUID key), an empty membership class
   `@tenantMembers()`, scoped tables `@tenantScoped()`, and global tables
@@ -299,6 +307,20 @@ path for when the store is unavailable.
   `@accessLog` records each reveal (D156). These hold on TypeScript
   servers and Postgres only, for now (docs:
   `guides/api-routes/#per-record-access`).
+- **Live feeds are declared on the `GET` route and its DB tables.** Add
+  `@notifyChanges` on watched DB tables and `@subscribable({ mode?,
+  cursorField?, maxBackfillRows?, retentionWindowSeconds? })` on any `GET`
+  operation (#696, #927). Default `mode: "snapshot"` streams deduplicated
+  views; `mode: "delta"` requires a monotonic `cursorField` and runs an
+  overlap-safe 4-step Buffering -> Backfill + `eose` -> Drain (`item`/`gone`
+  with zero row fields on `@audience`/grant revocation) -> Live sequence. Set
+  `outputs.api.subscriptions` in `schema.config.ts` (`sse`,
+  `multiplexWebSocket`, `maxSubsPerConnection`, `drainJitterMs`,
+  `singleflightAuthCacheMs`) to enable single-socket WebSocket multiplexing,
+  jittered `SIGTERM` drain closes, and singleflight auth coalescing. All four
+  SDKs generate cursor-resuming `subscribe*` iterators with full-jitter
+  backoff and a `SubscriptionClient` when `multiplexWebSocket` is configured
+  (docs: `guides/subscriptions/`).
 - **Retries, per-caller budgets and old clients are declared.** A write a
   client may send twice takes `@idempotent({ ttl? })` and a table
   `IdempotencyKey implements IdempotencyKeys` in its database (D140; Go,
@@ -434,17 +456,23 @@ path for when the store is unavailable.
   - Agents that act on rows: the `@agents(...)` tables, and
     `@autonomy(class, mode?)` on each operation an agent may call; a
     money movement is always `ask`, and `externalEgress` defaults to `ask`
-    (D158; `guides/agent-runs/`).
+    (D158; `guides/agent-runs/`). Agent definitions and runs also support
+    `executionMode` (`"turn-loop"`, `"acp-session"`, `"remote-body"`),
+    `idleShutdownSeconds`, `maxLifetimeSeconds` (mandatory for
+    `"remote-body"`), and `singleInstance` (#930).
   - Information-flow control (IFC) for agent runs: `@classificationPolicy`
     and `@classification` on tables declare ordered sensitivity lattices;
     agent runs track observed `@audience` reader sets and clearances
     monotonically in `ifcFlowState` and enforce egress or route
     parameter-bound declassification approvals strictly to authorized
     principals (`guides/agent-ifc/`).
-  - The SMS relay, sandbox, model, credential broker or file processor
-    they use, chosen per environment: the API config's `providers` and
-    `@providers({ SMS: "channel" })` on its `@envVars` class (D159;
-    `guides/runtime-providers/`).
+  - The SMS relay, sandbox, model, credential broker, file processor,
+    search provider, or `remote-launcher` (`RemoteAgentLauncher`) they
+    use, chosen per environment: the API config's `providers` and
+    `@providers({ SMS: "channel", REMOTE: "remote-launcher" })` on its
+    `@envVars` class (D159, #930; `guides/runtime-providers/`). Validate
+    custom sandbox or remote-launcher providers with
+    `superschematic provider test sandbox --provider <path>`.
 - **Payloads you don't control gain keys.** A `@webhook`'s input drops the
   keys its type does not declare; mark any other such type
   `@allowUnknownFields`, rather than a manual route to read the body. A

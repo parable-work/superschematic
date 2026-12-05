@@ -246,9 +246,14 @@ pub fn validate_auditable_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_auditable)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_auditable(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Auditable`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_auditable` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_auditable` decodes.
 pub fn prepare_auditable(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -464,9 +469,14 @@ pub fn validate_tenant_required(value: Option<&Value>) -> rt::ScalarResult {
     rt::require_object(value, validate_tenant)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_tenant(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `Tenant`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_tenant` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_tenant` decodes.
 pub fn prepare_tenant(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(mut object) = value else {
         return Err(rt::ParseError::NotAnObject);
@@ -559,9 +569,14 @@ pub fn validate_tenant_user_required(value: Option<&Value>) -> rt::ScalarResult 
     rt::require_object(value, validate_tenant_user)
 }
 
+/// Normalizes string-backed scalars with a custom normalize step in place.
+pub fn normalize_tenant_user(value: &mut Value) {
+    let _ = value;
+}
+
 /// Prepares a JSON value as `TenantUser`: fills its `@default` values,
-/// refuses undeclared keys when asked and validates it, returning the value
-/// `parse_tenant_user` decodes.
+/// refuses undeclared keys when asked, normalizes string-backed scalars, and
+/// validates it, returning the value `parse_tenant_user` decodes.
 pub fn prepare_tenant_user(value: Value, unknown_fields: rt::UnknownFields) -> Result<Value, rt::ParseError> {
     let Value::Object(object) = value else {
         return Err(rt::ParseError::NotAnObject);

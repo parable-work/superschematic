@@ -1883,6 +1883,7 @@ dependencies = [
  "http-body",
  "http-body-util",
  "jiff",
+ "libc",
  "native-tls",
  "opentelemetry",
  "opentelemetry-appender-tracing",

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,7 +57,7 @@ var repositoryMembers = []string{
 	"deleteOne", "deleteMany", "hardDeleteOne", "mergeInto", "nearest", "reencrypt",
 
 	"constructor", "encrypted", "behaviors", "createParams", "peers", "orm", "def", "runner", "acting", "keys", "rules", "behaviorCaller", "user",
-	"peer", "selects", "selection", "selectText", "strip", "related", "hydrate", "clauses", "column",
+	"peer", "selects", "selection", "selectText", "strip", "related", "hydrate", "joinPairs", "clauses", "column",
 	"keyColumn", "audit", "decode", "read", "atomically", "cell", "ring", "open", "seal", "sealed",
 	"sealedUpdate", "setsEncrypted", "encode", "requireUser", "conditions", "group", "whereOf", "liveWhere",
 	"orderBy", "loaded", "nearestSettings", "stamped", "insertValue", "insertable", "insertOne",
@@ -181,7 +182,8 @@ func typeScriptRules(schema *ir.Schema, reg *registry.Registry) (*ormRules, erro
 		return nil, err
 	}
 	out := &ormRules{layout: layout, uses: map[string][]ORMUse{}, types: map[string]map[string]string{}, preconditions: map[string][]ORMPrecondition{}, createBehaviors: map[string][]ORMCreateBehavior{}}
-	for name, table := range layout.Types {
+	for _, name := range slices.Sorted(maps.Keys(layout.Types)) {
+		table := layout.Types[name]
 		td := schema.Types[name]
 		out.types[name] = map[string]string{}
 		for _, use := range table.Uses {
