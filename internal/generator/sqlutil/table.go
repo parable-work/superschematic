@@ -618,6 +618,10 @@ type TableModel struct {
 	// Materialized is true on a materialized projection view (#664), whose
 	// repository exposes Refresh / refresh.
 	Materialized bool
+
+	// Moderation names what the table is to the composable moderation
+	// runtime (#931): reports, restrictions, audit or escalations.
+	Moderation string
 }
 
 // AuditChainModel describes a hash-chained audit table for repository
@@ -990,6 +994,9 @@ func tablesOf(schema *ir.Schema, dependencies map[string]*ir.Schema, first bool)
 					RetentionDays: cfg.RetentionDays,
 					IsAccessLog:   td.AccessLog != nil && td.AccessLog.Chained,
 				}
+			}
+			if td.Moderation != nil {
+				tables[i].Moderation = td.Moderation.Part
 			}
 		}
 	}

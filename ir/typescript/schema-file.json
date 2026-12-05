@@ -65,6 +65,10 @@
         },
         "name": {
           "type": "string"
+        },
+        "readiness": {
+          "default": "",
+          "type": "string"
         }
       },
       "required": [
@@ -2016,6 +2020,69 @@
                 "type": "object"
               }
             }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "name": {
+                "const": "Moderation"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "config": {
+                "additionalProperties": false,
+                "properties": {
+                  "authorField": {
+                    "description": "The field of the table that holds the author principal subject to timeout or ban actions.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "escalatePermission": {
+                    "description": "The permission a caller needs to escalate an item to platform safety; moderatorPermission when absent.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "moderatorPermission": {
+                    "description": "The permission a caller needs to remove or restore content and act on moderation reports.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "ownerPermission": {
+                    "description": "The permission whose holder may restrict a peer moderator or owner; absent, no moderator may restrict another moderator or owner.",
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "reasons": {
+                    "description": "The abuse-report reasons callers may submit, at least one and unique.",
+                    "items": {
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    "minItems": 1,
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "tombstoneField": {
+                    "description": "The own field of the table masked with a sanitized tombstone on removal for non-moderators.",
+                    "minLength": 1,
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "reasons",
+                  "moderatorPermission",
+                  "tombstoneField",
+                  "authorField"
+                ],
+                "type": "object"
+              }
+            },
+            "required": [
+              "config"
+            ]
           }
         },
         {
@@ -4221,6 +4288,7 @@
             "Derived",
             "Holds",
             "Lease",
+            "Moderation",
             "Numbering",
             "Payments",
             "Pool",
@@ -6359,6 +6427,34 @@
       },
       "type": "object"
     },
+    "ModerationDef": {
+      "additionalProperties": false,
+      "properties": {
+        "part": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "part"
+      ],
+      "type": "object"
+    },
+    "ModerationOperationsConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "ownerPermission": {
+          "default": "",
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "table"
+      ],
+      "type": "object"
+    },
     "NetworkDecl": {
       "additionalProperties": false,
       "properties": {
@@ -6769,6 +6865,9 @@
         "middleware": {
           "$ref": "#/$defs/MiddlewareConfig"
         },
+        "moderationOperations": {
+          "$ref": "#/$defs/ModerationOperationsConfig"
+        },
         "name": {
           "type": "string"
         },
@@ -6859,6 +6958,9 @@
         },
         "middleware": {
           "$ref": "#/$defs/MiddlewareConfig"
+        },
+        "moderationOperations": {
+          "$ref": "#/$defs/ModerationOperationsConfig"
         },
         "name": {
           "type": "string"
@@ -8789,6 +8891,9 @@
         "mergeable": {
           "default": false,
           "type": "boolean"
+        },
+        "moderation": {
+          "$ref": "#/$defs/ModerationDef"
         },
         "name": {
           "type": "string"

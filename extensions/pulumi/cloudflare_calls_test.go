@@ -43,17 +43,20 @@ func callsEnvironment(t *testing.T) *ir.ResolvedEnvironment {
 }
 
 // TestRenderCloudflareCalls renders the calls fixture's Preview with the
-// cloudflare and tls providers pinned as the binary pins them, and
-// compares it with its golden copy: the edge's key, the storefront's
+// cloudflare, tls and time providers pinned as the binary pins them, and
+// compares it with its golden copy: the edge's two rotating key slots, the storefront's
 // Worker after the pricing Worker its service binding names, the service
 // and r2_bucket bindings, the bucket token's resources interpolating the
 // bucket's name, and each member's names under the parameter. The program
 // exports the token's id, which a plain binding reads, and neither the
-// token's value nor the key's private key, which secret bindings read.
+// token's value nor the keys' private keys, which secret bindings read.
 func TestRenderCloudflareCalls(t *testing.T) {
 	p := pulumi.Extension{ProviderVersions: map[string]string{
-		cloudflare.Package:      cloudflare.ProviderVersion,
-		stack.GenericKeyPackage: stack.GenericKeyProviderVersion,
+		cloudflare.Package:           cloudflare.ProviderVersion,
+		stack.GenericKeyPackage:      stack.GenericKeyProviderVersion,
+		stack.GenericRotationPackage: stack.GenericRotationProviderVersion,
+	}, PluginDownloadURLs: map[string]string{
+		stack.GenericRotationPackage: stack.GenericRotationPluginDownloadURL,
 	}}.Provisioner()
 	env := callsEnvironment(t)
 	dir := t.TempDir()
@@ -75,10 +78,13 @@ func TestRenderCloudflareCalls(t *testing.T) {
 		keys[exp.Key] = true
 	}
 	for key, want := range map[string]bool{
-		"shop-storefront.r2.shop-media.token.id":                    true,
-		"shop-storefront.r2.shop-media.token.value":                 false,
-		"shop-storefront.calls.shop-pricing.key.publicKeyPem":       true,
-		"shop-storefront.calls.shop-pricing.key.privateKeyPemPkcs8": false,
+		"shop-storefront.r2.shop-media.token.id":                            true,
+		"shop-storefront.r2.shop-media.token.value":                         false,
+		"shop-storefront.calls.shop-pricing.key.a.publicKeyPem":             true,
+		"shop-storefront.calls.shop-pricing.key.a.privateKeyPemPkcs8":       false,
+		"shop-storefront.calls.shop-pricing.key.b.publicKeyPem":             true,
+		"shop-storefront.calls.shop-pricing.key.b.privateKeyPemPkcs8":       false,
+		"shop-storefront.calls.shop-pricing.key.b.rotation.rotationRfc3339": true,
 	} {
 		if keys[key] != want {
 			t.Errorf("the program exports %s: %v, want %v", key, keys[key], want)

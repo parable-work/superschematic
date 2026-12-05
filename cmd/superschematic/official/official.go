@@ -43,6 +43,11 @@ func Extensions() []registry.Extension {
 			// The generic connector's key node (D63), which the core
 			// emits for an http edge between two providers.
 			stack.GenericKeyPackage: stack.GenericKeyProviderVersion,
+			// The Rotating nodes that replace its key slots (section 9.2
+			// of docs/stack-model.md), from pulumiverse.
+			stack.GenericRotationPackage: stack.GenericRotationProviderVersion,
+		}, PluginDownloadURLs: map[string]string{
+			stack.GenericRotationPackage: stack.GenericRotationPluginDownloadURL,
 		}},
 	}
 }

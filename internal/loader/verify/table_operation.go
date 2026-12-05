@@ -589,6 +589,14 @@ func checkTableOperation(schema *ir.Schema, db *tableDatabase, in Input, reg *re
 	if keyArg != nil {
 		filled.Key = key
 	}
+	if (kind == ir.TableOperationRead || kind == ir.TableOperationList) && result.source != nil {
+		if modCfg, ok := result.source.ModerationConfig(); ok {
+			filled.Tombstone = &ir.ModerationTombstone{
+				Field:               modCfg.TombstoneField,
+				ModeratorPermission: modCfg.ModeratorPermission,
+			}
+		}
+	}
 	if written := op.TableOperation; len(r.Errors) == failed && !tableOperationUnsaid(written) && !tableOperationsEqual(written, filled) {
 		r.errorf("", "%s: its tableOperation says %s, and its declaration makes it %s; leave the members out, the loader fills them", owner, describeTableOperation(written), describeTableOperation(filled))
 	}

@@ -262,11 +262,21 @@ const WorkerDrainSecondsVariable = "WORKER_DRAIN_SECONDS"
 const WorkerTickSecondsVariable = "WORKER_TICK_SECONDS"
 
 // WorkerSelfWakeVariable is the variable, a binding on Workers, the
-// cloudflare target sets on a drainer Worker with a lengthened tick to the
-// name of the service binding pointing to its own wake relay, so a firing
-// can schedule a QueueWake Workflow for backlogs, retries, or upcoming
-// deadlines without waiting for the next fallback cron.
+// cloudflare target sets on a drainer Worker with a lengthened tick, or of
+// more than one instance (#670), to the name of the service binding
+// pointing to its own wake relay, so a firing can schedule a QueueWake
+// Workflow for backlogs, retries, or upcoming deadlines without waiting for
+// the next fallback cron, and start its other instances' claim loops.
 const WorkerSelfWakeVariable = "WORKER_SELF_WAKE"
+
+// WorkerInstancesVariable is the variable, a binding on Workers, the
+// cloudflare target sets on a drainer Worker its environment runs on more
+// than one instance to that count (#670): each firing of its Cron Trigger
+// starts a run of the worker's Workflow, through the relay
+// WorkerSelfWakeVariable names, for each instance past its own, so the
+// firing runs that many claim loops (the TypeScript runtime's ./worker
+// workerInstances and ./workers fanOutFiring).
+const WorkerInstancesVariable = "WORKER_INSTANCES"
 
 // The states of a queue's message, in its table's state column.
 const (

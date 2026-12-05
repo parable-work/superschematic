@@ -41,6 +41,9 @@ func (e *emitter) emitTableFeatureDecorators(def *ir.TypeDef) {
 	if def.Notifier != nil {
 		e.decorator("notifier", "", quote(def.Notifier.Part))
 	}
+	if def.Moderation != nil {
+		e.decorator("moderation", "", quote(def.Moderation.Part))
+	}
 	if def.ChannelIdentities != nil {
 		e.decorator("channelIdentities", "", "")
 	}

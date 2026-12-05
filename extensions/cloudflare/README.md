@@ -140,7 +140,7 @@ whose queue's database is on D1 is refused (`NoQueueClaims`).
 | `names.go` | every name in the account, `<stack>-<env>-<name>` (`AccountName`), suffixed per member and shortened past 63 characters to a prefix and a hash (D97), and the refusal of a Worker name whose parameters leave no room |
 | `workers.go` | the `cloudflare.workers` platform: a TypeScript server as a Worker, its version and its deployment, its config as bindings, its custom domain |
 | `bundles.go` | the bundle store: each bundle's files in the state bucket under their digest, and back |
-| `calls.go` | `cloudflare.workers-workers`, the connector of a call between Workers: a service binding and a signed token with the edge's key |
+| `calls.go` | `cloudflare.workers-workers`, the connector of a call between Workers: a service binding and a signed token with the younger of the edge's two rotating keys |
 | `r2.go` | the `cloudflare.r2` platform, `cloudflare.workers-r2`, the connector of a bucket edge, `buckets-never-public`, and `PreDestroy`, which empties a member's buckets |
 | `hyperdrive.go` | the `cloudflare.hyperdrive` platform: a database of a Postgres outside Cloudflare, no node of its own, its Hyperdrive config's id from its settings; and `cloudflare.workers-hyperdrive`, `cloudflare.cron-hyperdrive` and `cloudflare.drainer-hyperdrive`, the connectors of a sql edge, a hyperdrive binding |
 | `d1.go` | the `cloudflare.d1` platform: a `d1Database` per hosted DB schema, `<stack>-<env>-<db>` with a suffix per parameter, in `sqlite`, with `locationHint` or `jurisdiction`; and `cloudflare.workers-d1`, the connector of a sql edge, a d1 binding |
@@ -214,10 +214,11 @@ back, checked, for a plan, a `--bundle` rollback or a `--no-build` deploy.
 ## Calls between Workers
 
 `cloudflare.workers-workers` realizes an http edge from a Worker to a
-Worker (section 18.10). It returns the edge's key, the generic
-connector's `tls:index/privateKey:PrivateKey` node
-`<caller>.calls.<callee>.key` (D63), whose type the core registers, and
-derives:
+Worker (section 18.10). It returns the edge's two rotating key slots,
+the generic connector's (`stack.GenericSignedTokenEdge`, section 9.2):
+per slot a `tls:index/privateKey:PrivateKey` node
+`<caller>.calls.<callee>.key.<slot>` (D63) and a `time:index/rotating:Rotating`
+node that replaces it, whose types the core registers, and derives:
 
 ```json
 {
@@ -225,14 +226,21 @@ derives:
   "binding": { "name": "SHOP_PRICING_SERVICE", "worker": { "$output": { "resource": "shop-pricing.worker", "name": "name" } } },
   "credential": {
     "source": "signed-token", "issuer": "shop-storefront", "audience": "shop-pricing",
-    "key": { "$output": { "resource": "shop-storefront.calls.shop-pricing.key", "name": "privateKeyPemPkcs8" } }
+    "slots": {
+      "a": {
+        "key": { "$output": { "resource": "shop-storefront.calls.shop-pricing.key.a", "name": "privateKeyPemPkcs8" } },
+        "rotates": { "$output": { "resource": "shop-storefront.calls.shop-pricing.key.a.rotation", "name": "rotationRfc3339" } }
+      },
+      "b": { "key": "...", "rotates": "..." }
+    }
   }
 }
 ```
 
-The platform writes the `service` binding the value names, and the key as
-a `secret_text` binding. The callee's callers field gets the caller as an
-issuer with the key's `publicKeyPem`. The caller's `worker` node depends
+The platform writes the `service` binding the value names, each slot's key
+as a `secret_text` binding and the time it rotates as plain text; the
+Worker signs with the slot that rotates later. The callee's callers field
+gets the caller as an issuer with both keys' `publicKeyPem`. The caller's `worker` node depends
 on the callee's, so a destroy removes the caller first, and the waves
 roll the callee out first. A call between two APIs one server serves
 derives `{"url": "https://<server>"}` alone and stays in process; when the
@@ -483,8 +491,12 @@ cli.New(cli.Config{Name: "superschematic"},
 	pulumi.Extension{ProviderVersions: map[string]string{
 		"gcp":              gcp.ProviderVersion,
 		cloudflare.Package: cloudflare.ProviderVersion,
-		// The generic connector's key node (D63), each call's key.
-		stack.GenericKeyPackage: stack.GenericKeyProviderVersion,
+		// The generic connector's key nodes (D63), each call's keys,
+		// and the Rotating nodes that replace them.
+		stack.GenericKeyPackage:      stack.GenericKeyProviderVersion,
+		stack.GenericRotationPackage: stack.GenericRotationProviderVersion,
+	}, PluginDownloadURLs: map[string]string{
+		stack.GenericRotationPackage: stack.GenericRotationPluginDownloadURL,
 	}},
 )
 ```
@@ -498,8 +510,8 @@ of a bucket edge, a Worker's `worker`, `workerVersion`,
 `workersDeployment`, `workersCustomDomain` and `workersCronTrigger`, a
 job's `workflow`, a bucket's `r2Bucket`, `r2BucketLifecycle` and
 `r2BucketCors`, and the
-D1 database, `d1Database`. A call's key node is the core's `tls` type, which the
-generic connector pins.
+D1 database, `d1Database`. A call's key nodes and their rotation nodes are
+the core's `tls` and `time` types, which the generic connector pins.
 `schemas/` holds one file per type, with its Terraform name and renames
 (section 6.4), and the DNS platform and the target register each as the
 JSON Schema of its type's properties, so resolution checks every node

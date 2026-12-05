@@ -266,8 +266,7 @@ func runProcessTreeContainmentTest(ctx context.Context, target Target, opts Suit
 		_ = target.Cancel(ctx, inst.ID)
 		return fmt.Errorf("instance did not terminate at wallSeconds: %w", err)
 	}
-	time.Sleep(150 * time.Millisecond)
-	if processAlive(grandPID) {
+	if !waitProcessGone(grandPID, processGoneTimeout) {
 		return fmt.Errorf("grandchild pid %d survived wallSeconds timeout (missing process-group kill)", grandPID)
 	}
 
@@ -292,8 +291,7 @@ func runProcessTreeContainmentTest(ctx context.Context, target Target, opts Suit
 	if err := target.Cancel(ctx, inst2.ID); err != nil {
 		return fmt.Errorf("Cancel failed: %w", err)
 	}
-	time.Sleep(150 * time.Millisecond)
-	if processAlive(cancelGrandPID) {
+	if !waitProcessGone(cancelGrandPID, processGoneTimeout) {
 		return fmt.Errorf("grandchild pid %d survived Cancel (missing process-group kill)", cancelGrandPID)
 	}
 	return nil
@@ -603,4 +601,22 @@ func buildPostHelper(baseURL string) string {
 		return fmt.Sprintf(`f() { python3 -c 'import sys,urllib.request; urllib.request.urlopen(urllib.request.Request(sys.argv[1], method="POST"))' %q"$1"; }; f`, baseURL)
 	}
 	return fmt.Sprintf("f() { wget -qO- --post-data='' %q\"$1\" >/dev/null; }; f", baseURL)
+}
+
+// processGoneTimeout bounds how long a check waits for a killed process to
+// leave the process table.
+const processGoneTimeout = 3 * time.Second
+
+// waitProcessGone reports whether pid is gone within timeout. A process-group
+// SIGKILL takes effect asynchronously (the signal is delivered, then the
+// orphan is reaped), which a loaded machine can delay past any fixed sleep.
+func waitProcessGone(pid int, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for processAlive(pid) {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	return true
 }

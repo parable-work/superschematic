@@ -36,6 +36,11 @@ type Pin struct {
 	// Version is the provider's release, without its `v`.
 	Version string `json:"version"`
 
+	// Repository is the GitHub repository, `owner/name`, the provider is
+	// released from, when it is not pulumi/pulumi-<package>: the `time`
+	// provider's is pulumiverse/pulumi-time.
+	Repository string `json:"repository,omitempty"`
+
 	// Sources are the upstream files the schemas are extracted from, with
 	// the digest of each at Version.
 	Sources []Source `json:"sources"`

@@ -79,6 +79,10 @@ use crate::runtime::access::Logged;
 {{ if $w.Teams -}}
 use crate::runtime::access::TeamAuthenticator;
 {{ end -}}
+{{ if $w.ModerationRestrictionsTable -}}
+use crate::runtime::moderation::sqlite::SqliteTableRestrictions;
+use crate::runtime::moderation::{AuthenticatorOptions as ModerationAuthenticatorOptions, ModerationAuthenticator};
+{{ end -}}
 {{ else -}}
 {{ if and $w.Grants (not $w.Agents) $w.AccessLog -}}
 use crate::runtime::access::{access_log_of, GrantAuthenticator, Logged};
@@ -89,6 +93,10 @@ use crate::runtime::access::{access_log_of, Logged};
 {{ end -}}
 {{ if $w.Teams -}}
 use crate::runtime::access::{PostgresTeams, TeamAuthenticator};
+{{ end -}}
+{{ if $w.ModerationRestrictionsTable -}}
+use crate::runtime::moderation::postgres::PostgresRestrictions;
+use crate::runtime::moderation::{AuthenticatorOptions as ModerationAuthenticatorOptions, ModerationAuthenticator};
 {{ end -}}
 {{ end -}}
 {{ end -}}
@@ -491,6 +499,14 @@ impl Wired {
             wired,
         ));
 {{- end }}
+{{- end }}
+{{- if $w.ModerationRestrictionsTable }}
+        // Active bans and timeouts are enforced at the identity seam (#931).
+        let wired: Arc<dyn Authenticator> = Arc::new(ModerationAuthenticator::new(
+            Arc::new({{ if $w.SQLite }}SqliteTableRestrictions::new(self.tables.clone(), {{ rustString $w.ModerationRestrictionsTable }}){{ else }}PostgresRestrictions::from_tables(&self.tables, {{ rustString $w.ModerationRestrictionsTable }}){{ end }}),
+            wired,
+            ModerationAuthenticatorOptions::default(),
+        ));
 {{- end }}
 {{- if $w.AccessLog }}
         let wired: Arc<dyn Authenticator> = match access_log_of(&self.tables)? {

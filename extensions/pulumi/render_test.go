@@ -47,9 +47,10 @@ func checkGolden(t *testing.T, path string, got []byte) {
 func TestRenderGoldens(t *testing.T) {
 	gcpVersions := map[string]string{"gcp": gcp.ProviderVersion}
 	cases := []struct {
-		name     string
-		env      func(t *testing.T) *ir.ResolvedEnvironment
-		versions map[string]string
+		name      string
+		env       func(t *testing.T) *ir.ResolvedEnvironment
+		versions  map[string]string
+		downloads map[string]string
 	}{
 		{name: "shop-staging", env: func(t *testing.T) *ir.ResolvedEnvironment { return shopEnvironment(t, "Staging") }},
 		{name: "shop-production", env: func(t *testing.T) *ir.ResolvedEnvironment { return shopEnvironment(t, "Production") }},
@@ -60,11 +61,18 @@ func TestRenderGoldens(t *testing.T) {
 			versions: gcpVersions},
 		{name: "gcp-shop-preview", env: func(t *testing.T) *ir.ResolvedEnvironment { return gcpEnvironment(t, "Preview") },
 			versions: gcpVersions},
-		// The generic connector's key node, the secret version that holds
-		// its private key and the secretKeyRef that mounts it (D63), with
-		// the tls provider pinned as the binary pins it.
+		// The generic connector's key slots, the secret versions that hold
+		// their private keys and the secretKeyRefs that mount them (D63),
+		// each key replaced with its slot's Rotating node, whose rotation
+		// time b's keeps (section 9.2), with the tls and time providers
+		// pinned, and time's plugin downloaded, as the binary pins them.
 		{name: "gcp-mixedshop-staging", env: func(t *testing.T) *ir.ResolvedEnvironment { return gcpGolden(t, "MixedShop", "Staging") },
-			versions: map[string]string{"gcp": gcp.ProviderVersion, stack.GenericKeyPackage: stack.GenericKeyProviderVersion}},
+			versions: map[string]string{
+				"gcp":                        gcp.ProviderVersion,
+				stack.GenericKeyPackage:      stack.GenericKeyProviderVersion,
+				stack.GenericRotationPackage: stack.GenericRotationProviderVersion,
+			},
+			downloads: map[string]string{stack.GenericRotationPackage: stack.GenericRotationPluginDownloadURL}},
 		// shop-web serving shop-api on its origin (D91): the site's load
 		// balancer's endpoint group and backend for shop-api's service, and
 		// the URL map's rules for its path.
@@ -94,7 +102,7 @@ func TestRenderGoldens(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p := pulumi.Extension{ProviderVersions: tc.versions}.Provisioner()
+			p := pulumi.Extension{ProviderVersions: tc.versions, PluginDownloadURLs: tc.downloads}.Provisioner()
 			dir := t.TempDir()
 			env := tc.env(t)
 			if err := p.Render(env, dir); err != nil {
@@ -130,9 +138,10 @@ func TestRenderGoldens(t *testing.T) {
 }
 
 // TestExportsLeaveSecretMembersOut: the mixed shop's program exports each
-// generic key node's public key, which a callee's callers field reads, but
-// not its private key, which a secret member references and only the
-// secret's version reads (D63).
+// generic key node's public key, which a callee's callers field reads, and
+// each Rotating node's rotation time, which a caller's slot reads, but not
+// a key's private key, which a secret member references and only the
+// secret's version reads (D63, section 9.2).
 func TestExportsLeaveSecretMembersOut(t *testing.T) {
 	exports, err := pulumi.Exports(gcpGolden(t, "MixedShop", "Staging"))
 	if err != nil {
@@ -144,13 +153,12 @@ func TestExportsLeaveSecretMembersOut(t *testing.T) {
 			keys = append(keys, exp.Key)
 		}
 	}
-	want := []string{
-		"Orders.calls.shop-pricing.key.id",
-		"Orders.calls.shop-pricing.key.publicKeyPem",
-		"shop-orders-ship-orders.calls.shop-pricing.key.id",
-		"shop-orders-ship-orders.calls.shop-pricing.key.publicKeyPem",
-		"shop-storefront.calls.shop-api.key.id",
-		"shop-storefront.calls.shop-api.key.publicKeyPem",
+	var want []string
+	for _, edge := range []string{"Orders.calls.shop-pricing", "shop-orders-ship-orders.calls.shop-pricing", "shop-storefront.calls.shop-api"} {
+		for _, slot := range []string{"a", "b"} {
+			key := edge + ".key." + slot
+			want = append(want, key+".id", key+".publicKeyPem", key+".rotation.id", key+".rotation.rotationRfc3339")
+		}
 	}
 	if strings.Join(keys, "\n") != strings.Join(want, "\n") {
 		t.Errorf("key exports:\n%s\nwant:\n%s", strings.Join(keys, "\n"), strings.Join(want, "\n"))

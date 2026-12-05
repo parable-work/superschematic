@@ -237,6 +237,10 @@ type EndpointInfo struct {
 	// Erasure is the cross-store erasure operation the endpoint runs (#926),
 	// nil for every other.
 	Erasure *ErasureRoute
+	// Moderation is the moderation operation the endpoint runs (#931), nil
+	// for every other: the router mounts it with moderationOperation over
+	// RouterOptions.moderation, and the implementation has no method for it.
+	Moderation *ModerationRoute
 }
 
 // TableRoute is a table operation (D106) as the router mounts it: the
@@ -308,6 +312,9 @@ type TableRoute struct {
 	// Max caps the length of Member's list on an add operation (#814);
 	// positive on add (EffectiveMax), zero on all other kinds.
 	Max int
+	// Tombstone masks the configured content field for non-moderators when
+	// reading a @source table that implements Moderation (#931).
+	Tombstone *ir.ModerationTombstone
 }
 
 // Handler is the runtime's handler of the operation's kind: tableRead,
@@ -418,6 +425,9 @@ func (r *TableRoute) Literal() string {
 	}
 	if r.Kind == ir.TableOperationAdd && r.Max > 0 {
 		fields = append(fields, fmt.Sprintf("max: %d", r.Max))
+	}
+	if r.Tombstone != nil {
+		fields = append(fields, "tombstone: { field: "+tsString(r.Tombstone.Field)+", moderatorPermission: "+tsString(r.Tombstone.ModeratorPermission)+" }")
 	}
 	return "{ " + strings.Join(fields, ", ") + " }"
 }
@@ -1318,6 +1328,9 @@ func (o *APIOutput) RuntimeImport() string {
 	if o.HasErasure() {
 		values = append(values, "dispatchErasureOperation")
 	}
+	if o.HasModeration() {
+		values = append(values, "moderationOperation")
+	}
 	var types []string
 	if o.HasAccessGrants() {
 		types = append(types, "AccessGrantsOperation")
@@ -1359,6 +1372,9 @@ func (o *APIOutput) RuntimeImport() string {
 	}
 	if o.HasTriage() {
 		types = append(types, "TriageInbound", "TriageOperation")
+	}
+	if o.HasModeration() {
+		types = append(types, "ModerationOperation", "ModerationService")
 	}
 	if len(values) == 0 {
 		return "import type { " + strings.Join(types, ", ") + " } from " + tsString(o.RuntimePackage) + ";"
@@ -1572,6 +1588,15 @@ func Generate(schema *ir.Schema, apiOutput *apigen.APIOutput, opts Options) (*AP
 		}
 		if ep.Operation != nil && ep.Operation.ErasureOperation != nil {
 			endpoint, err := b.erasureEndpoint(ep, ep.Operation.ErasureOperation)
+			if err != nil {
+				return nil, err
+			}
+			endpoint.Key = keyOf(ep)
+			output.Endpoints = append(output.Endpoints, endpoint)
+			continue
+		}
+		if ep.Operation != nil && ep.Operation.ModerationOperation != nil {
+			endpoint, err := b.moderationEndpoint(ep, ep.Operation.ModerationOperation)
 			if err != nil {
 				return nil, err
 			}
@@ -2202,6 +2227,7 @@ func (b *builder) tableEndpoint(ep apigen.EndpointInfo, op *ir.TableOperation) (
 	} else if endpoint.Page != nil || endpoint.Filter != nil || len(endpoint.QueryParams) > 0 {
 		return refuse("whose %s takes a page, a filter or a query parameter", op.Kind)
 	}
+	route.Tombstone = op.Tombstone
 	endpoint.Table = route
 
 	// The handler reads the request the route decoded, with no cast: the
