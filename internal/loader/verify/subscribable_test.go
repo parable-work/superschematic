@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 func intPtr(v int) *int { return &v }

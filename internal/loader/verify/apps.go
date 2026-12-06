@@ -1,8 +1,8 @@
 package verify
 
 import (
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // checkApps checks an API service's apps (D78) in every form: only an API

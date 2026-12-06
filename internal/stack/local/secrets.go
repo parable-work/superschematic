@@ -13,7 +13,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // StateRoot is the directory, under the schemas root, where the CLI keeps

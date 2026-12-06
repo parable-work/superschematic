@@ -7,11 +7,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	ir "github.com/parable-work/superschematic/ir"
-	publicregistry "github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/loader"
+	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack/stacktest"
 )
 
@@ -35,7 +36,7 @@ var rustRowFeaturesOrder = []string{rustRowFeaturesDB, rustRowFeaturesBucket, ru
 // stacktest's fake target, the database on Postgres with its Rust types.
 func loadRustRowFeaturesFixture(t *testing.T) fixture {
 	t.Helper()
-	reg, err := publicregistry.Assemble(publicregistry.DefaultNaming(), &stacktest.Extension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), &stacktest.Extension{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
 	ir "github.com/parable-work/superschematic/ir"
-	"github.com/parable-work/superschematic/registry"
 )
 
 // TestRecordsLeaveOutWhatThePageMustNotHold builds the records of a schema
@@ -36,16 +36,16 @@ func TestRecordsLeaveOutWhatThePageMustNotHold(t *testing.T) {
 	// newCrate hands addResults the operations with an in-process call, and
 	// login, which the identity runtime serves, has none.
 	account, login := schema.OperationSets[0].Operations[0], schema.OperationSets[1].Operations[0]
-	if reason := noCall(registry.RustEndpoint{IdentityOperation: login.IdentityOperation}, login); reason == "" {
+	if reason := noCall(generator.RustEndpoint{IdentityOperation: login.IdentityOperation}, login); reason == "" {
 		t.Fatal("login has an in-process call")
 	}
-	if reason := noCall(registry.RustEndpoint{}, account); reason != "" {
+	if reason := noCall(generator.RustEndpoint{}, account); reason != "" {
 		t.Fatalf("getAccount has no in-process call: %s", reason)
 	}
 	// A behavior operation's handler runs it through the behaviors' core,
 	// and no namespace trait has a method a call could reach (D103).
 	transition := &ir.FieldDef{Name: "statusTransition", TypeRef: ir.TypeRef{Name: "OrderStatusTransitionResult"}}
-	if reason := noCall(registry.RustEndpoint{Behavior: &rustrestgen.BehaviorInfo{}}, transition); !strings.Contains(reason, "behaviors' core") {
+	if reason := noCall(generator.RustEndpoint{Behavior: &rustrestgen.BehaviorInfo{}}, transition); !strings.Contains(reason, "behaviors' core") {
 		t.Fatalf("statusTransition's reason for no in-process call: %q, want the behaviors' core's", reason)
 	}
 	b := newRecordBuilder(schemaSet{schema})

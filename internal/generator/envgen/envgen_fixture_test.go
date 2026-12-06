@@ -10,7 +10,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/envgen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // These tests load fixtures through the loader, which imports the registry,

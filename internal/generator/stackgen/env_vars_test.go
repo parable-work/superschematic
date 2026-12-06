@@ -13,12 +13,12 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/envgen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/stackgen"
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/sentinel"
 	"github.com/parable-work/superschematic/internal/stack"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // financesRoot holds finances-db, whose Encrypted<T> field takes its keys

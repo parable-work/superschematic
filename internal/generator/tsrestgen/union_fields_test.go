@@ -4,9 +4,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // addAnnotateOperation adds drawing.annotate to object-lists-api: a PUT

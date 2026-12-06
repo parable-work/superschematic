@@ -14,9 +14,9 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/pgtest"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestConvergenceOnPostgres applies plans to a real Postgres and checks

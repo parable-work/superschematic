@@ -22,8 +22,8 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // MigrateEnv names the environment variable that locates the migration

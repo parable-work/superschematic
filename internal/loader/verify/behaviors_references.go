@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // configReferencesHold holds the config of a use td implements to the

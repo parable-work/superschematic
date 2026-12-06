@@ -13,8 +13,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v3"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	inttasks "github.com/parable-work/superschematic/internal/tasks"
+	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/tasks"
 )
 

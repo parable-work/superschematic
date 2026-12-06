@@ -5,9 +5,9 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestRustAPIOfIsTheCrateTheAPIGeneratorWrites builds fixture-nested-arrays-api's

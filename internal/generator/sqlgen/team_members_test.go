@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/loader/access"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestTeamMemberTriggersOfTheFixture: fixture-access-db gives team_member a

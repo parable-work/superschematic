@@ -48,7 +48,7 @@ SHARDS="$NAMED modules rest"
 patterns() {
   case "$1" in
     sqlmigrate) echo "./internal/sqlmigrate/..." ;;
-    loader) echo "./internal/loader/... ./internal/registry/..." ;;
+    loader) echo "./loader/... ./registry/... ./internal/loader/... ./internal/registry/..." ;;
     generators) echo "./internal/generator/... ./cli/..." ;;
     *) return 1 ;;
   esac

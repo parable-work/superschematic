@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -362,7 +363,7 @@ func TestPreDestroyEmptiesAMembersBuckets(t *testing.T) {
 
 	// A bucket that is gone is empty.
 	gone := goneBucketCloud{fakeCloud: f.cloud, gone: map[string]bool{"calls-stack-preview-shop-media-pr125": true}}
-	reg, err := registry.Assemble(registry.DefaultNaming(), &stacktest.Extension{}, cloudflare.Extension{Cloud: gone, Getenv: f.shell.getenv}, pulumiStub{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), &stacktest.Extension{}, cloudflare.Extension{Cloud: gone, Getenv: f.shell.getenv}, pulumiStub{})
 	if err != nil {
 		t.Fatal(err)
 	}

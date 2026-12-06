@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestTableCreateBehaviorsRoundTrip verifies that a create @tableOperation's

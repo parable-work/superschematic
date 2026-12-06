@@ -11,8 +11,8 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/testpaths"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestEnvConfigModuleCompilesInTree builds a General service with Go types

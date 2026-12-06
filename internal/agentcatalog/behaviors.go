@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // behaviorConfigs is the interface of @superschematic/schema that maps

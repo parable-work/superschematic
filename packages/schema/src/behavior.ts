@@ -1,6 +1,6 @@
 /**
  * The config each behavior takes, keyed by the behavior's registered name.
- * It lists the behaviors the core declares (internal/registry/behaviors in
+ * It lists the behaviors the core declares (registry/behaviors in
  * the superschematic repository) that a General schema composes with
  * @behavior, the work-queue and the commerce behaviors (D70) among them,
  * which development mode runs on the behaviors' core (D103, D117). Links,

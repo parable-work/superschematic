@@ -190,7 +190,7 @@ the file with `unknown kind "Catalog"`.
 `KindSpec.Verify` runs after load. `KindSpec.NoSentinel` skips the
 `service.generated.ts` file when the kind is not something other services
 import. The core's Stack kind registers through the same `KindSpec` and
-sets both (`internal/registry/core_stack.go`): its `Verify` checks that
+sets both (`registry/core_stack.go`): its `Verify` checks that
 every class declares exactly one of `@stack`, `@server`, `@database` and
 `@environment`, and no service imports a stack, so it gets no sentinel.
 
@@ -1060,7 +1060,7 @@ language (D103). The build derives from the class the declaration the
 behaviors' core reads, the same JSON document as above. The class
 declares and never implements: a method body would run in one language.
 The core's own behaviors are classes of this form, in
-`internal/registry/behaviors/<name>.behavior.ts`, and `make behaviors`
+`registry/behaviors/<name>.behavior.ts`, and `make behaviors`
 writes each one's `<name>.behavior.json` from it.
 
 ### The class

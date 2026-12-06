@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/cli"
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -237,7 +238,7 @@ INSERT INTO embed_line_item_queue (id, line_item_id, attempts, last_error, due_a
 	}
 
 	// The deploy's manifest, which stack queue reads before it runs.
-	reg, err := registry.Assemble(registry.DefaultNaming(), ext, pulumiStub{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), ext, pulumiStub{})
 	if err != nil {
 		t.Fatal(err)
 	}

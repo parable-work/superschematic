@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/parable-work/superschematic/internal/console"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // `superschematic stack dev --console-port <port>` serves the console's API

@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestUpsertConflictTargetsInferTheirIndexes holds the conflict target of

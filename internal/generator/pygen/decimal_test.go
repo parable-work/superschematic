@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/testpaths"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestGeneratedDecimalIsADecimal pins the Generic.Decimal binding (D84): a

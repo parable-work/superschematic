@@ -7,9 +7,9 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // variantCheck is the file tsc checks fixture-variant-field-db's package

@@ -2,7 +2,7 @@
 // (docs/stack-model.md, sections 7.3, 11.1 and 11.2): bootstrap, secrets
 // set, plan, deploy, destroy and outputs. It is target-neutral. It maps a
 // resolved environment's deploy order onto the seams its target and
-// provisioner register (internal/registry): the provisioner applies each
+// provisioner register (registry): the provisioner applies each
 // step's resources, the target's migration runner runs each database's
 // migration between them, its secret store holds secret values and its
 // state store the deploy manifest.
@@ -21,8 +21,8 @@ import (
 	"io"
 	"maps"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // Options is what every operation reads.

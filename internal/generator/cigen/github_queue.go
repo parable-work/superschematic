@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/stack/local"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // The queue workflow (#673, D96 left): a stack whose DB services declare a

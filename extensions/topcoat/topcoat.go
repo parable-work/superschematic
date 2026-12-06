@@ -28,8 +28,8 @@
 // and its item's label in a component, from the operation that lists them
 // (D61); and a search argument is a form's search box (D62).
 //
-// The package uses only the public registry and ir packages, as an
-// out-of-tree extension would.
+// The package uses only the public registry, generator and ir packages, as
+// an out-of-tree extension would.
 package topcoat
 
 import (
@@ -39,6 +39,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/parable-work/superschematic/generator"
 
 	"github.com/parable-work/superschematic/registry"
 )
@@ -522,7 +524,7 @@ func generate(c registry.GenerateContext, table Table) error {
 	if err != nil {
 		return err
 	}
-	api, err := registry.RustAPIOf(c)
+	api, err := generator.RustAPIOf(c)
 	if err != nil {
 		return err
 	}

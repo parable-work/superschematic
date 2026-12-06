@@ -6,8 +6,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // Type is one type of a schema that composes behaviors, as the types

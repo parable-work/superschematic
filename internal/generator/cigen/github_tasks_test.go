@@ -15,8 +15,8 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/cigen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/tasks"
 )
 

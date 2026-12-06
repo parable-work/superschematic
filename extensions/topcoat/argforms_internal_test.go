@@ -3,8 +3,8 @@ package topcoat
 import (
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
-	"github.com/parable-work/superschematic/registry"
 )
 
 // TestArgumentControls gives each argument the control its type and place
@@ -53,13 +53,13 @@ func TestArgumentControls(t *testing.T) {
 		if tc.name == "note" || tc.name == "codes" {
 			arg.ValidateMaxLength = &maxLength
 		}
-		param := registry.RustParam{Name: tc.name, Field: tc.name, RustType: tc.rustType}
+		param := generator.RustParam{Name: tc.name, Field: tc.name, RustType: tc.rustType}
 		f := schemas.argField(arg, param, tc.location, tc.filter)
 		if f.Kind != tc.kind || f.Control != tc.control || f.Read != tc.read || f.Attrs != tc.attrs {
 			t.Errorf("%s: kind %q control %q read %q attrs %q; want %q %q %q %q", tc.name, f.Kind, f.Control, f.Read, f.Attrs, tc.kind, tc.control, tc.read, tc.attrs)
 		}
 	}
-	at := schemas.argField(&ir.ArgumentDef{Name: "holdUntil", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}}, registry.RustParam{Name: "holdUntil", Field: "hold_until", RustType: "Option<DateTime>"}, "body", false)
+	at := schemas.argField(&ir.ArgumentDef{Name: "holdUntil", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}}, generator.RustParam{Name: "holdUntil", Field: "hold_until", RustType: "Option<DateTime>"}, "body", false)
 	if at.Label != "Hold until (UTC)" {
 		t.Errorf("a date-time argument's label says it is read as UTC: %q", at.Label)
 	}
@@ -78,7 +78,7 @@ func TestBooleanArguments(t *testing.T) {
 		if filter {
 			location = "query"
 		}
-		return schemas.argField(arg, registry.RustParam{Name: name, Field: name, RustType: "Option<bool>"}, location, filter)
+		return schemas.argField(arg, generator.RustParam{Name: name, Field: name, RustType: "Option<bool>"}, location, filter)
 	}
 	for _, tc := range []struct {
 		field         *argField
@@ -116,13 +116,13 @@ func TestArgumentsTheFormKeeps(t *testing.T) {
 		{"_action", "action", "argument _action and the name of its input's row buttons share a form field's name"},
 		{"overflow", "overflow", "argument overflow is the form's overflow"},
 	} {
-		e := registry.RustEndpoint{
+		e := generator.RustEndpoint{
 			Namespace: "notes",
 			Name:      "add",
 			Method:    "POST",
 			ArgsName:  "NotesAddArgs",
-			BodyArgs:  []registry.RustParam{{Name: tc.name, Field: tc.field, RustType: "Option<String>"}},
-			Input:     &registry.RustInput{RustType: "types::NoteInput", Required: true},
+			BodyArgs:  []generator.RustParam{{Name: tc.name, Field: tc.field, RustType: "Option<String>"}},
+			Input:     &generator.RustInput{RustType: "types::NoteInput", Required: true},
 		}
 		op := &ir.FieldDef{Name: "add", Arguments: []*ir.ArgumentDef{{Name: tc.name, TypeRef: ir.TypeRef{Name: "string"}}}}
 		_, reason, err := schemas.argForm(e, op, inputs)

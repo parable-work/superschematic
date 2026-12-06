@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/extensions/topcoat"
+	"github.com/parable-work/superschematic/generator"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
@@ -112,7 +113,7 @@ type buildSpec struct {
 func buildIn(t *testing.T, spec buildSpec) (*registry.Result, error) {
 	t.Helper()
 	service := spec.dir
-	reg, err := registry.Assemble(spec.names, topcoat.Extension{})
+	reg, err := generator.Assemble(spec.names, topcoat.Extension{})
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
@@ -143,7 +144,7 @@ func buildIn(t *testing.T, spec buildSpec) (*registry.Result, error) {
 		}
 	}
 	cfg.Outputs = spec.outputs
-	return registry.Generate(schema, cfg, registry.Options{
+	return generator.Run(schema, cfg, registry.Options{
 		OutputRoot:           spec.root,
 		ServicePath:          service,
 		Paths:                testpaths.Local(t),
@@ -241,7 +242,7 @@ func TestTheNamingFileListsServices(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseNaming: %v", err)
 		}
-		if _, err := registry.Assemble(names, topcoat.Extension{}); err == nil {
+		if _, err := generator.Assemble(names, topcoat.Extension{}); err == nil {
 			t.Errorf("[extension.topcoat] %s: assembled, want it refused", table)
 		}
 	}
@@ -307,7 +308,7 @@ func TestAPIPrefixConfiguresDefaultMount(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseNaming %s: %v", table, err)
 		}
-		if _, err := registry.Assemble(n, topcoat.Extension{}); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := generator.Assemble(n, topcoat.Extension{}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("[extension.topcoat] %s: %v, want %q", table, err, want)
 		}
 	}
@@ -455,7 +456,7 @@ func TestTheConsolePagesConfig(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseNaming: %v", err)
 		}
-		if _, err := registry.Assemble(names, topcoat.Extension{}); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := generator.Assemble(names, topcoat.Extension{}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("[extension.topcoat] %s: %v, want %q", table, err, want)
 		}
 	}

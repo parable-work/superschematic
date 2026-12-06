@@ -9,11 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/loader/tsreader"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	"github.com/parable-work/superschematic/internal/writer"
 	"github.com/parable-work/superschematic/internal/writer/jsonwriter"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // corpus is the loader's fixture services the writer round-trip covers, in
@@ -37,12 +37,12 @@ var corpus = []string{
 	// empty operations list.
 	"internal/loader/tsreader/testdata/services/fixture-user-routes-api",
 	"internal/loader/tsreader/testdata/services/fixture-display",
-	"internal/loader/testdata/services/fixture-display-json",
-	"internal/loader/testdata/services/fixture-db-json",
-	"internal/loader/testdata/services/fixture-db-yaml",
-	"internal/loader/testdata/services/fixture-general-json",
-	"internal/loader/testdata/services/fixture-general-yaml",
-	"internal/loader/testdata/services/fixture-comments-yaml",
+	"loader/testdata/services/fixture-display-json",
+	"loader/testdata/services/fixture-db-json",
+	"loader/testdata/services/fixture-db-yaml",
+	"loader/testdata/services/fixture-general-json",
+	"loader/testdata/services/fixture-general-yaml",
+	"loader/testdata/services/fixture-comments-yaml",
 }
 
 // openParts are documents the types accept because a registry, not the

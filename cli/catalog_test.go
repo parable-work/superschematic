@@ -6,8 +6,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/registry/registrytest"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // TestCatalogCommand prints each catalog from the binary's registry: a

@@ -15,9 +15,9 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/generator/typegen"
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	"github.com/parable-work/superschematic/internal/testpaths"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestQueueDefaultNowOnSQLite tests Default<T, "now"> on a @queue message

@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // pagedService is the core fixture whose lists page (D60): catalog.listItems

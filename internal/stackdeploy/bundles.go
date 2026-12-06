@@ -14,8 +14,8 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/servergen"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // A deploy builds the bundle of each server, job or worker whose

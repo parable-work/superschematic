@@ -10,11 +10,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/naming"
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/stackinit"
 	ir "github.com/parable-work/superschematic/ir"
-	publicregistry "github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack/stacktest"
 )
 
@@ -128,7 +128,7 @@ func TestClassName(t *testing.T) {
 // assemble is the core registry with stacktest's fake target.
 func assemble(t *testing.T) *registry.Registry {
 	t.Helper()
-	reg, err := publicregistry.Assemble(publicregistry.DefaultNaming(), &stacktest.Extension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), &stacktest.Extension{})
 	require.NoError(t, err)
 	return reg
 }
@@ -202,7 +202,7 @@ func TestRenderWithoutAPackage(t *testing.T) {
 // TestRenderRefusesAnUnlinkedTarget: an environment on a target the
 // binary does not link has no types to write.
 func TestRenderRefusesAnUnlinkedTarget(t *testing.T) {
-	reg, err := publicregistry.Assemble(publicregistry.DefaultNaming())
+	reg, err := generator.Assemble(registry.DefaultNaming())
 	require.NoError(t, err)
 	_, err = stackinit.Render(goldenPlan(), stackinit.Sibling{TSConfig: []byte("{}")}, naming.Default(), reg)
 	require.EqualError(t, err, "environment Staging names target fake, which this binary does not link")

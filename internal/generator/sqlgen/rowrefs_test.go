@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // referencesFixture is fixture-references-db (D154): tickets and notes

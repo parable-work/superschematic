@@ -20,8 +20,8 @@ import (
 
 	"github.com/parable-work/superschematic/internal/childenv"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // A deploy publishes each site's files (docs/stack-model.md, section 8.10,

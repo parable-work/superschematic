@@ -14,8 +14,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // Document is the multi-definition schema file form: a slice of an

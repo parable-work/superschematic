@@ -12,8 +12,8 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/servergen"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // A deploy builds the image of each server it is given no --image for,

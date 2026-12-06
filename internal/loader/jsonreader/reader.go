@@ -11,7 +11,7 @@ import (
 	"os"
 
 	"github.com/parable-work/superschematic/internal/loader/schemafile"
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // Read validates and decodes a JSON schema payload against the core

@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // The platform features of D152 to D159 the Rust outputs do not serve yet

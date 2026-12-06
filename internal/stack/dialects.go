@@ -4,8 +4,8 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // checkDatabaseDialects refuses a server, job or worker whose generated

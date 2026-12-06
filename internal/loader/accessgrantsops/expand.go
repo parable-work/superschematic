@@ -30,8 +30,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // The scalars the added type and the arguments name beside the primitives.

@@ -11,6 +11,7 @@ import (
 	"github.com/parable-work/superschematic/extensions/cloudflare"
 	"github.com/parable-work/superschematic/extensions/gcp"
 	"github.com/parable-work/superschematic/extensions/pulumi"
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -352,7 +353,7 @@ func TestNames(t *testing.T) {
 
 // TestRegister registers the provisioner under the name a target names.
 func TestRegister(t *testing.T) {
-	reg, err := registry.Assemble(registry.DefaultNaming(), pulumi.Extension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), pulumi.Extension{})
 	if err != nil {
 		t.Fatal(err)
 	}

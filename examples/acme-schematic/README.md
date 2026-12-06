@@ -892,7 +892,7 @@ func (Extension) Commands() []*cobra.Command {
 ```
 
 `describe [<schemas-root>]` assembles the registry the way `build` does
-(`registry.LoadNaming` on the root, then `registry.Assemble(names,
+(`registry.LoadNaming` on the root, then `generator.Assemble(names,
 Extension{})`) and prints every kind with its pipeline, every document,
 every output key, every auth provider, every check, the tool invocation
 policy and every behavior. It is the first thing to run when a schema is

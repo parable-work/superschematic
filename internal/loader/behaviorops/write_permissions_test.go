@@ -6,9 +6,9 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/loader/behaviorops"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // The fixtures of D104's second step: Task implements Constants, whose

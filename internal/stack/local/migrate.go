@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // noAppliedModel is what `superschematic-migrate status --model` says of a

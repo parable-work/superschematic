@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -56,7 +57,7 @@ func (f *fakeHostTransport) Run(_ context.Context, target HostTarget, script str
 }
 
 func TestTailscaleHostPlatformResolutionACLAndValidation(t *testing.T) {
-	reg, err := registry.Assemble(registry.DefaultNaming(), Extension{}, sidecarTargetExtension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), Extension{}, sidecarTargetExtension{})
 	if err != nil {
 		t.Fatalf("assemble: %v", err)
 	}
@@ -361,7 +362,7 @@ func TestHostUnitRenderingAndShellEnvRoundTrip(t *testing.T) {
 
 func TestHostDeployerLifecycleAndAutomaticRollback(t *testing.T) {
 	tr := &fakeHostTransport{}
-	reg, err := registry.Assemble(registry.DefaultNaming(), Extension{HostTransport: tr})
+	reg, err := generator.Assemble(registry.DefaultNaming(), Extension{HostTransport: tr})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -525,7 +526,7 @@ func TestHostDeployerLifecycleAndAutomaticRollback(t *testing.T) {
 
 	// 5. JoinPeer appends --ssh when peer.SSH is true.
 	client := &fakeClient{}
-	peerReg, err := registry.Assemble(registry.DefaultNaming(), Extension{Client: client})
+	peerReg, err := generator.Assemble(registry.DefaultNaming(), Extension{Client: client})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -621,7 +622,7 @@ func TestHostArtifactAutoBuildGoTypeScriptRust(t *testing.T) {
 
 		var calls []localCall
 		tr := &fakeHostTransport{}
-		reg, err := registry.Assemble(registry.DefaultNaming(), Extension{
+		reg, err := generator.Assemble(registry.DefaultNaming(), Extension{
 			HostTransport: tr,
 			LocalExec: func(_ context.Context, dir string, env []string, name string, args ...string) ([]byte, error) {
 				c := localCall{dir: dir, env: append([]string(nil), env...), name: name, args: append([]string(nil), args...)}
@@ -808,7 +809,7 @@ func (wifTargetExtension) Register(r *registry.Registry) error {
 }
 
 func TestGCPWIFFederatedIdentityLowering(t *testing.T) {
-	reg, err := registry.Assemble(registry.DefaultNaming(), Extension{}, wifTargetExtension{}, sidecarTargetExtension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), Extension{}, wifTargetExtension{}, sidecarTargetExtension{})
 	if err != nil {
 		t.Fatalf("assemble: %v", err)
 	}

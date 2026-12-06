@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // releasedCheck is a file of fixture-version-graph-db's package that tsc

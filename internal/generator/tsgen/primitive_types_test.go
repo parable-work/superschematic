@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 const primitiveTypesService = "primitive-types"

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestRequiredNullAndRuntimeRoundTrip: a RequiredNull field (D130) and a

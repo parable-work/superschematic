@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // roundtripFixture is one service of the round-trip corpus.
@@ -31,7 +31,7 @@ type roundtripFixture struct {
 
 const (
 	tsFixtures   = "../loader/tsreader/testdata/services"
-	dataFixtures = "../loader/testdata/services"
+	dataFixtures = "../../loader/testdata/services"
 )
 
 var corpus = []roundtripFixture{

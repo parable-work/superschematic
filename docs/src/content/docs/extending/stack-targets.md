@@ -623,7 +623,7 @@ returns the facts of services shaped like the acme shop's, so you need no
 schema tree:
 
 ```go
-reg, err := registry.Assemble(registry.DefaultNaming(), gcp.Extension{}, pulumiStub{})
+reg, err := generator.Assemble(registry.DefaultNaming(), gcp.Extension{}, pulumiStub{})
 if err != nil {
 	t.Fatal(err)
 }

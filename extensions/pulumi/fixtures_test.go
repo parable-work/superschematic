@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -18,7 +19,7 @@ import (
 // are made.
 func shopEnvironment(t *testing.T, name string) *ir.ResolvedEnvironment {
 	t.Helper()
-	reg, err := registry.Assemble(registry.DefaultNaming(), &stacktest.Extension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), &stacktest.Extension{})
 	if err != nil {
 		t.Fatal(err)
 	}

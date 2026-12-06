@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -16,7 +17,7 @@ import (
 
 func assemble(t *testing.T) *registry.Registry {
 	t.Helper()
-	reg, err := registry.Assemble(registry.DefaultNaming(), embedded.Extension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), embedded.Extension{})
 	if err != nil {
 		t.Fatalf("assemble: %v", err)
 	}
@@ -325,7 +326,7 @@ func TestResolutionRefusesWhatTheBinaryCannotHold(t *testing.T) {
 		mustFail(t, errs, stack.CodePolicy, embedded.PolicyOneInstance, "runs 3 instances", "one process")
 	})
 	t.Run("a deployable placed outside the binary", func(t *testing.T) {
-		reg, err := registry.Assemble(registry.DefaultNaming(), embedded.Extension{}, &stacktest.Extension{})
+		reg, err := generator.Assemble(registry.DefaultNaming(), embedded.Extension{}, &stacktest.Extension{})
 		if err != nil {
 			t.Fatal(err)
 		}

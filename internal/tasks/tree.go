@@ -16,7 +16,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // ManifestLimit is the largest tracked file a resolver reads, in bytes.

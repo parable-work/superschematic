@@ -17,11 +17,11 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader/schemafile"
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/writer/jsonwriter"
 	"github.com/parable-work/superschematic/internal/writer/tswriter"
 	"github.com/parable-work/superschematic/internal/writer/yamlwriter"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // Format identifies one of the three on-disk schema formats.

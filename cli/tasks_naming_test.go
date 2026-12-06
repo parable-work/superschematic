@@ -16,9 +16,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
-	"github.com/parable-work/superschematic/internal/registry"
 	inttasks "github.com/parable-work/superschematic/internal/tasks"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // TestATasksBuildReadsOnlyTheNamingKeysItDeclares holds the Tasks kind's

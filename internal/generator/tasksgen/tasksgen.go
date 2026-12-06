@@ -17,9 +17,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	inttasks "github.com/parable-work/superschematic/internal/tasks"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/tasks"
 )
 

@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
+
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
 
@@ -23,7 +25,7 @@ import (
 // the release the Cloudflare DNS platform checks its records against, so
 // that what resolution validated is what applies.
 func TestEveryTargetApplies(t *testing.T) {
-	reg, err := registry.Assemble(registry.DefaultNaming(), extensions()...)
+	reg, err := generator.Assemble(registry.DefaultNaming(), extensions()...)
 	if err != nil {
 		t.Fatal(err)
 	}

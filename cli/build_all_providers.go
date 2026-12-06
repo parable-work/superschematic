@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"github.com/parable-work/superschematic/internal/buildplan"
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/schemadeps"
 )
 

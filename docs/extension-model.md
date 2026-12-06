@@ -116,56 +116,62 @@ package-level registry.
 
 ### 3.1 Package placement
 
-The registry types live in `internal/registry`. Both the loader and the
-generators consult it, so it sits below both in the import graph. It
-imports the IR, the superscalar Go package, `internal/loader/schemaconfig`,
-`internal/profile` and the generator leaf packages `apigen` (with
-`apigen/sessionauth`), `envgen`, `codegen` and `naming`. It must never
-import the loader root, the generator root, `tsreader`, `schemafile` or
-`buildplan`, because those import it.
+The registry is the public `registry` package at the module root. Both the
+loader and the generators consult it, so it sits below both in the import
+graph. It imports the IR, the superscalar Go package,
+`internal/loader/schemaconfig`, `internal/profile` and the generator leaf
+packages `apigen` (with `apigen/sessionauth`), `envgen`, `codegen` and
+`naming`. It must never import the loader root, the generator root,
+`tsreader`, `schemafile` or `buildplan`, because those import it.
 
-Two consequences:
+Three consequences:
 
 - `AuthProvider` and `AuthModel` are declared in `apigen`, which consumes
-  them, and aliased in `internal/registry`. `apigen` cannot import the
+  them, and aliased in `registry`. `apigen` cannot import the
   registry, because the registry imports `apigen` for `APIOutput`.
   `OpenAPIHook` and `ToolHook` are declared there for the same reason:
   the `api` generator runs them.
-- Core registration is split by owner. `internal/registry` registers the
+- Core registration is split by owner. `registry` registers the
   core kinds, the core decorators and the `session` auth provider in `New`.
   The core generators are registered by `generator.RegisterCore` in
   `internal/generator/core.go`, because their closures call generator
   internals.
+- The entry points that run the core generators (`Assemble`,
+  `RegisterCore`, `Run`, `RustAPIOf`) cannot live in `registry`:
+  `internal/generator` imports `registry`, so `registry` importing it back
+  would be a cycle. The public `generator` package holds them instead, as
+  one-line forwards over `internal/generator`, whose tree stays internal.
 
 An extension in another module cannot import `internal/`. It imports the
 public packages at the module root:
 
 | Package | What it is |
 | --- | --- |
-| `registry` | Aliases and forwarding functions over `internal/registry`, plus the helpers an extension calls: `Assemble`, `DecodeArgs`, `ArgErrorf`, `ParseOutputs`, `DecodeOutput`, `Generate`, `EnvConfigOf`, `RustAPIOf` and `APIDir` (the Rust API crate the `api` generator writes, as `RustAPI` with its `RustEndpoint`, `RustParam`, `RustInput` and `RustPage` records, and where), `HasTable`, `AnalyzeSessionStores`, `AuthSnippetFunc`, `CoreScalars`, `ScalarCatalogOf`, `ScalarCatalogWithUploads`, `ScalarCatalogWithRawBodyChecks`, `ScalarCatalogWithNpmPackages`, `DefaultNaming`, `LoadNaming`, `ParseNaming`, `GoPublicIdentifier`. The hook types (`BuildAllService`, `CheckSpec`, `VerifyReporter`, `OpenAPIHook`, `ToolHook`, `ToolSet`, `Tool`, `ToolKeys`, `ToolKeyValue`, `ToolEntry`, `ToolEntryKeys`), the behavior types (`BehaviorSpec`, `BehaviorRust`, `BehaviorDeclaration`, `BehaviorField`, `BehaviorOperation`, `Behavior`), the default vendor keys (`OpenAPIDocsKey`, `OpenAPIReferenceKey`, `OpenAPISearchKey`, `OpenAPISortKey`, `DefaultToolScalarKey`, `DefaultToolReferenceKey`, `DefaultToolSearchKey`, `DefaultToolSortKey`, `DefaultToolGuidanceKey`) and the stack model's specs (`PlatformSpec`, `ConnectorSpec`, `TargetSpec`, `DNSPlatformSpec`, `ProvisionerSpec`, the `Provisioner` interface and their contexts) are aliased here too |
-| `loader` | `LoadService` and `LoadServiceWithConfig` with `WithRegistry`, `WithNaming` and `WithSchemaCatalog`, for extension tests against real fixtures; `NewDeclarationProgram`, a type-checked TypeScript program over in-memory files with the loader's compiler, lib files and module resolution, for an extension that checks declarations the schema frontend does not walk; `SchemaError` and `SchemaErrorList`, its located diagnostics |
+| `registry` | The registry itself (`Registry`, `Extension`, the specs, contexts and hook types, the stack model's specs and seams), plus the helpers an extension calls: `New`, `DecodeArgs`, `DecodeClassRef`, `ArgErrorf`, `ParseOutputs`, `DecodeOutput`, `EnvConfigOf`, `HasTable`, `AnalyzeSessionStores`, `AuthSnippetFunc`, `CoreScalars`, `ScalarCatalogOf`, `ScalarCatalogWithUploads`, `ScalarCatalogWithRawBodyChecks`, `ScalarCatalogWithNpmPackages`, `DefaultNaming`, `LoadNaming`, `ParseNaming`, `GoPublicIdentifier`, `RustIdentifier`. The names an extension needs from the generator's leaf packages (`EnvConfig`, `ToolSet`, `Tool`, `ToolKeys`, `ToolKeyValue`, `ToolEntry`, `ToolEntryKeys`, `EndpointInfo`, `APIOutput`, `RenderedFile`, the default vendor keys `OpenAPIDocsKey`, `OpenAPIReferenceKey`, `OpenAPISearchKey`, `OpenAPISortKey`, `DefaultToolScalarKey`, `DefaultToolReferenceKey`, `DefaultToolSearchKey`, `DefaultToolSortKey`, `DefaultToolGuidanceKey`) are aliased here, in `registry/exports.go` |
+| `generator` | `Assemble` (the assembly sequence, section 3.2), `RegisterCore`, `Run` (a kind's generator pipeline, section 7.1), `RustAPIOf`, `RustAPIOfService`, `APIDir` and `TypesDir` (the Rust API crate the `api` generator writes, as `RustAPI` with its `RustEndpoint`, `RustParam`, `RustInput` and `RustPage` records, and where), forwarded from `internal/generator` |
+| `loader` | The frontend itself: `LoadService` and `LoadServiceWithConfig` with `WithRegistry`, `WithNaming` and `WithSchemaCatalog`, for extension tests against real fixtures; `NewDeclarationProgram`, a type-checked TypeScript program over in-memory files with the loader's compiler, lib files and module resolution, for an extension that checks declarations the schema frontend does not walk; `SchemaError` and `SchemaErrorList`, its located diagnostics. The per-format frontends and checks stay in `internal/loader`'s subpackages |
 | `cli` | `cli.New`, `cli.Config`, `cli.CommandProvider` |
 | `ir` | The IR, its own Go module, with the extension codecs (section 4.2) |
 | `stack` | The stack model's resolver (`docs/stack-model.md`, section 6.10): `Resolve` over a stack, the facts of its services (`Service`, `Config`, `ConfigField`) and one environment, its failures (`Errors`, with a `Code` per check), and `Marshal`, `Unmarshal`, `Write` and `EnvironmentPath` for `environment.json`. An extension's tests resolve a stack over its platforms with it |
 | `schemadeps` | The dependency graph of the generated packages, which `build-all` writes to `<dist>/.deps.json` and, with `[deps] copy`, to a path a repository commits. Every package names the service that produced it. `Read`, `Closure`, `WriteFileAtomic` and `SyncCopy` (check or refresh the committed copy) are what an extension's command over the graph needs (section 3.8) |
 | `uimodel` | The one reading of a schema a generated UI applies (#699): a field's label (`FieldLabel`, `Humanize`, `EnumOptions`, `SharedLabels`), the control a form gives it and the rules that bound it (`ValueControlOf`, `HTMLPattern`), how a form holds an object type's fields (`Forms`, `Struct`, `Field`: nested objects, rows, groups, JSON text, defaults, money), and the `@display` rules a record's components follow (`Noun`, `TitleField`, `SummaryFields`, `CurrencyOf`, `Shown`). It writes no code: Topcoat renders it as Rust, and a Site's build is to render it as TypeScript |
 
-`registry` and `loader` are alias packages rather than the implementation;
-D2 records why. Every identifier in them is an alias
-or a one-line forward, so the two layers cannot drift.
+`registry` and `loader` are the implementation, not alias packages over
+`internal/` (D2, #629). `generator` is the one forwarding layer left, for
+the import cycle above.
 
 ### 3.2 Assembly
 
 A registry is assembled in four steps:
 
 ```go
-reg := registry.New(naming)       // core kinds and decorators, session
-err := registry.RegisterCore(reg) // core generators
-err = reg.Use(exts...)            // each extension's Register, in order
-err = reg.Finalize()              // cross-reference checks; now fixed
+reg := registry.New(naming)        // core kinds and decorators, session
+err := generator.RegisterCore(reg) // core generators
+err = reg.Use(exts...)             // each extension's Register, in order
+err = reg.Finalize()               // cross-reference checks; now fixed
 ```
 
-`registry.Assemble(naming, exts...)` runs all four; `build`, `build-all`,
+`generator.Assemble(naming, exts...)` runs all four; `build`, `build-all`,
 `json-schema`, `format` and `behaviors` call it once per invocation.
 `generator.CoreRegistry(naming)` runs them with no extension and panics on
 error. `generator.Run` falls back to a core-only registry when
@@ -344,7 +350,7 @@ cross-service target. `versionGraph`, which names no class, and
 `graphMember` are read before the type's fields resolve, as `versioned` is,
 so their errors are reported when a field fails; `graphMember` also reports
 each bad property at that property's value.
-`internal/registry/core_decorators.go` gives the reasons beside each
+`registry/core_decorators.go` gives the reasons beside each
 registration.
 
 A decorator has a TypeScript half: a function the extension's npm package
@@ -370,7 +376,7 @@ an extension's only registration.
 | `Dirs` | the directories `Generate` writes under the output root |
 | `Generate` | emits the document's outputs; nil for a document that only a build-all hook reads |
 
-Loading (`internal/loader/documents.go`), for every registered spec with a
+Loading (`loader/documents.go`), for every registered spec with a
 `Loader`:
 
 - A spec with a `File` runs only when that file exists. Absence is not an
@@ -497,7 +503,7 @@ type CommandProvider interface {
 `build`, `build-all`, `json-schema`, `format` and `behaviors` each resolve
 their naming file first (`--naming`, or `superschematic.toml` at the schemas
 root; the defaults for `json-schema` and `behaviors`) and then assemble a
-fresh registry with `registry.Assemble(naming, exts...)`. The registry
+fresh registry with `generator.Assemble(naming, exts...)`. The registry
 therefore cannot exist when `cli.New` runs, which is why subcommands hang
 off the extension value rather than the registry. An extension command that needs a
 registry assembles one the same way; acme's `describe` does.
@@ -569,8 +575,8 @@ multipart file part in the generated APIs and SDKs. The loader checks
 single scalar whose hydrated def carries `FileUpload`. The frontends'
 own validation (`ir.Schema.Validate`) runs before hydration and leaves the
 bound alone. acme registers a catalog with one upload scalar, `Acme.Photo`
-(section 10); `internal/registry/scalars_test.go` and
-`internal/loader/upload_max_bytes_test.go` cover the seam.
+(section 10); `registry/scalars_test.go` and
+`loader/upload_max_bytes_test.go` cover the seam.
 
 A catalog that implements `RawBodyCheckCatalog` names a raw-body check for
 some of its scalars: `RawBodyCheck(canonical)` returns a
@@ -641,7 +647,7 @@ any order.
   takes `scalar_npm_package` to export the core table's namespaces only.
 
 acme names `@acme/schema` for `Acme` (section 10). D4 has the decision;
-`internal/registry/scalars_test.go` covers the wrapper, and
+`registry/scalars_test.go` covers the wrapper, and
 `TestFormatCommand_JSONToTSImportsAnExtensionScalarFromItsPackage` in `cli`
 and acme's `TestAcmePhotoRoundTripsThroughTypeScript` write a schema with an
 extension's scalar to TypeScript and load it back.
@@ -708,7 +714,7 @@ reports fails the load.
 
 The core registers none. acme registers four (section 10): the `@icon` set,
 the `@docs` audiences, `@mcp` on every `shop-api` operation, and a first
-row rule on every projection view. `internal/registry/checks_test.go`
+row rule on every projection view. `registry/checks_test.go`
 covers registration and ordering.
 
 ### 3.13 OpenAPIHook
@@ -1171,7 +1177,7 @@ config's key that names a member, a deadline's or a gate's, follows the
 same rule.
 
 The core declares its behaviors (D16), one file each in
-`internal/registry/behaviors/`, which `New` registers with no extension:
+`registry/behaviors/`, which `New` registers with no extension:
 `Workflow`, `Comments`, `Revisions`, `Dependencies`, `Rollups`,
 `Reactions`, `Constants`, `Variants`, `Timers`, `StateRules`, `Numbering`
 and `Approvals`; the work-queue behaviors, `Lease`, `Assignment`,
@@ -1517,7 +1523,7 @@ register.
 
 A forge with no extension registers its section as data: the naming
 file's `[tasks.sections.<name>]` names the two JSON Schema files,
-relative to the schemas root, and `registry.Assemble` registers it with
+relative to the schemas root, and `generator.Assemble` registers it with
 no `Verify`. The schemas' bytes are part of the naming value, so the
 build cache keys on them. The rules a JSON Schema cannot say are then
 the forge's to check when it reads the file.
@@ -1828,7 +1834,7 @@ reading only each config's `name` and `kind`.
    document with no registered spec is left alone.
 7. Sort `Result.Skipped` and return.
 
-`registry.Generate` is the public entry to `Run`, for extension tests.
+The public `generator.Run` forwards to `Run`, for extension tests.
 
 ### 7.2 Outputs
 
@@ -2056,7 +2062,7 @@ projects untouched. D15 records the core/runtime split.
 | Surface | Core registration |
 | --- | --- |
 | Kinds | `DB`, `API`, `General`, `Stack`, and `Tasks` (sections 3.3 and 3.17) |
-| Decorators | 55 specs over the four targets in `internal/registry/core_decorators.go`, `core_projection.go`, `core_stack.go`, `core_display.go`, `docs_decorators.go` and `behaviors.go`, declared in `@superschematic/{schema,db,api,schema-config,stack}`. Types (19): `trait`, `source`, `envVars`, `jsonField`, `denyUnknownFields`, `strictJSON`, `versioned`, `optimistic`, `versionGraph`, `graphMember`, `index`, `projection`, `join`, `behavior`, `display`, `stack`, `server`, `database`, `environment`. Fields (14): `key`, `unique`, `searchField`, `jsonField`, `uiHidden`, `internalMetadata`, `temporalFormat`, `conflictUnit`, `virtual`, `sourceMustProject`, `docs`, `purpose`, `icon`, `column`. Operation sets (5): `rateLimit`, `bodyLimit`, `timeout`, `requireService`, `allowService`. Operations (17): `rest`, `requirePermission`, `requireOwnership`, `auth`, `encrypted`, `publicRoute`, `webhook`, `hmacVerified`, `manualRouteRegistration`, `rateLimit`, `bodyLimit`, `timeout`, `requireService`, `allowService`, `docs`, `mcp`, `icon` |
+| Decorators | 55 specs over the four targets in `registry/core_decorators.go`, `core_projection.go`, `core_stack.go`, `core_display.go`, `docs_decorators.go` and `behaviors.go`, declared in `@superschematic/{schema,db,api,schema-config,stack}`. Types (19): `trait`, `source`, `envVars`, `jsonField`, `denyUnknownFields`, `strictJSON`, `versioned`, `optimistic`, `versionGraph`, `graphMember`, `index`, `projection`, `join`, `behavior`, `display`, `stack`, `server`, `database`, `environment`. Fields (14): `key`, `unique`, `searchField`, `jsonField`, `uiHidden`, `internalMetadata`, `temporalFormat`, `conflictUnit`, `virtual`, `sourceMustProject`, `docs`, `purpose`, `icon`, `column`. Operation sets (5): `rateLimit`, `bodyLimit`, `timeout`, `requireService`, `allowService`. Operations (17): `rest`, `requirePermission`, `requireOwnership`, `auth`, `encrypted`, `publicRoute`, `webhook`, `hmacVerified`, `manualRouteRegistration`, `rateLimit`, `bodyLimit`, `timeout`, `requireService`, `allowService`, `docs`, `mcp`, `icon` |
 | Generators | `types`, `sql`, `orm`, `api`, `sdks`, `envConfig`, and the Stack kind's `stack` and `server` (section 3.6; `docs/stack-model.md`, sections 5.1 and 8.1). For a schema that declares a version graph, `orm` also writes the graph's shell and `types` its descriptor (D17) |
 | Auth providers | `session` (section 8.2) |
 | Scalar catalog | the superscalar Go package (section 3.10) |
@@ -2224,26 +2230,27 @@ a candidate for a change with its own test.
 
 | Path | What it holds |
 | --- | --- |
-| `registry/registry.go`, `registry/generate.go` | the public registry package |
-| `internal/registry/registry.go` | `Registry`, `Use`, `Finalize`, the `Register*` methods |
-| `internal/registry/spec.go` | `KindSpec`, `DecoratorSpec`, `DocumentSpec`, `GeneratorSpec`, the contexts, `BuildAllHook` |
-| `internal/registry/core.go`, `core_decorators.go`, `core_projection.go`, `docs_decorators.go` | the core kinds and decorators |
-| `internal/registry/scalars.go`, `outputs.go` | the scalar catalog seam, `ParseOutputs` |
-| `internal/registry/behaviors.go`, `internal/loader/verify/behaviors.go`, `ir/behaviors.go` | behavior declarations, the loader's checks, `ir.BehaviorRef` |
+| `registry/registry.go` | `Registry`, `Use`, `Finalize`, the `Register*` methods |
+| `registry/exports.go` | the generator leaf packages' names the registry re-exports |
+| `generator/generator.go` | the public generator package: `Assemble`, `RegisterCore`, `Run`, `RustAPIOf` |
+| `registry/spec.go` | `KindSpec`, `DecoratorSpec`, `DocumentSpec`, `GeneratorSpec`, the contexts, `BuildAllHook` |
+| `registry/core.go`, `core_decorators.go`, `core_projection.go`, `docs_decorators.go` | the core kinds and decorators |
+| `registry/scalars.go`, `outputs.go` | the scalar catalog seam, `ParseOutputs` |
+| `registry/behaviors.go`, `internal/loader/verify/behaviors.go`, `ir/behaviors.go` | behavior declarations, the loader's checks, `ir.BehaviorRef` |
 | `internal/generator/core.go`, `generator.go` | the core generators, `Run` |
 | `internal/generator/apigen/auth.go`, `apigen/sessionauth` | the provider interface, the snippet hooks, the core provider |
 | `internal/generator/apigen/openapi_hooks.go`, `apigen/tools.go` | `OpenAPIHook`, `ToolHook` and where the `api` generator runs them |
-| `internal/loader/documents.go` | document loading |
+| `loader/documents.go` | document loading |
 | `internal/loader/tsreader/walker.go`, `evaluate.go` | decorator origin, dispatch, static evaluation |
 | `internal/loader/schemafile/schema.go`, `slots.go` | the data-form JSON Schema composition and slot checks |
 | `internal/loader/verify/` | import rules, class references and `KindSpec.Verify` |
 | `ir/extensions.go` | the codecs |
-| `ir/class_ref.go`, `internal/registry/class_ref.go` | the class reference shape, `ClassRefSchema`, `DecodeClassRef` |
+| `ir/class_ref.go`, `registry/class_ref.go` | the class reference shape, `ClassRefSchema`, `DecodeClassRef` |
 | `ir/mcp_invocation.go`, `internal/generator/apigen/tool_invocation.go` | the IR's invocation policy and its encoding, `ToolInvocationPolicy` |
 | `cli/cli.go` | `cli.New`, `CommandProvider` |
-| `loader/loader.go` | the public loader package |
+| `loader/loader.go` | the loader package: `LoadService` and its options |
 | `examples/acme-schematic/` | the worked example and its acceptance scripts |
-| `ir/runtime_providers.go`, `internal/registry/core_providers.go`, `internal/loader/providers.go`, `internal/stack/providers.go` | the runtime interfaces' contracts, `@providers` and `RegisterRuntimeFeature`, the provider packages' manifests and slots, the stack's provider and coverage checks (section 13) |
+| `ir/runtime_providers.go`, `registry/core_providers.go`, `loader/providers.go`, `internal/stack/providers.go` | the runtime interfaces' contracts, `@providers` and `RegisterRuntimeFeature`, the provider packages' manifests and slots, the stack's provider and coverage checks (section 13) |
 | `runtime/http/typescript/src/providers/` | the runtime interfaces in TypeScript, `defineProvider`, `providersFrom`, credential injections (section 13) |
 | `examples/runtime-providers/` | six provider packages and an app whose environments choose them (section 13) |
 | [the decisions at commit e8e685a51](https://github.com/parable-work/superschematic/blob/e8e685a5149a8897001153fb6cca1100ac90d0c0/docs/DECISIONS.md) | the decisions this design rests on (D1, D2, D3, D4, D6, D10, D11, D13, D15, D16); later decisions are GitHub issues labeled `decision` |

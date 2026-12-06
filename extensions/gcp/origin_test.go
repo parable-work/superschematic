@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -187,7 +188,7 @@ func (o otherRun) Register(r *registry.Registry) error {
 // other.run (using pub for its PublicAddressOf) in environment envName.
 func resolveOriginOnOtherProvider(t *testing.T, pub func(registry.PlatformContext) any, envName string, edit func(*ir.Stack, []stack.Service) []stack.Service) (*ir.ResolvedEnvironment, error) {
 	t.Helper()
-	reg, err := registry.Assemble(registry.DefaultNaming(), gcp.Extension{}, pulumiStub{}, otherRun{publicAddress: pub})
+	reg, err := generator.Assemble(registry.DefaultNaming(), gcp.Extension{}, pulumiStub{}, otherRun{publicAddress: pub})
 	if err != nil {
 		t.Fatal(err)
 	}

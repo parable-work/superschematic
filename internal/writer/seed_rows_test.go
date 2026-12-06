@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestSeedRowsRoundTrip: a table's @seedRows (#625) is written to each

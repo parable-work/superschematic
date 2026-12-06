@@ -36,10 +36,10 @@ import (
 	"errors"
 	"maps"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/stack/generic/schemas"
 	"github.com/parable-work/superschematic/internal/stack/generic/timeschemas"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // The names the core registers.

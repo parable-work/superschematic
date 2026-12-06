@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // A relative recurrence's target trigger (#626): fixture-recurrence-db's

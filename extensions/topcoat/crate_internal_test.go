@@ -5,16 +5,18 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
+
 	"github.com/parable-work/superschematic/registry"
 )
 
 // TestADependencyWithoutARustAPIIsWordedByWhy gives the reason a hosted
-// reference is left out when registry.RustAPIOfService gives its API
+// reference is left out when generator.RustAPIOfService gives its API
 // dependency no crate (D61, amended), by the dependency's outputs: no API
 // server, a server that is not Rust, or, for a Rust server, a schema with
 // no operations.
 func TestADependencyWithoutARustAPIIsWordedByWhy(t *testing.T) {
-	reg, err := registry.Assemble(registry.DefaultNaming(), Extension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), Extension{})
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}

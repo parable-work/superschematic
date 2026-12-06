@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestGraphOperationRoutesCompileUnderTheRouterOptions builds and vets the

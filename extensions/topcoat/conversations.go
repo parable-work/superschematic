@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
-	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/uimodel"
 )
 
@@ -250,7 +250,7 @@ type commentsOp struct {
 	Snake        string
 	Const        string
 	RequiresAuth bool
-	Endpoint     registry.RustEndpoint
+	Endpoint     generator.RustEndpoint
 }
 
 // convField describes a record field read by a conversation component.
@@ -353,7 +353,7 @@ type d157Timeline struct {
 // hasCommentsEndpoints reports whether api exposes any Comments @behaviorOperations
 // listMessages or post endpoint, so pagesOf still emits the console layout even on
 // a standalone behavior-only API like fixture-comments-api.
-func hasCommentsEndpoints(api *registry.RustAPI) bool {
+func hasCommentsEndpoints(api *generator.RustAPI) bool {
 	if api == nil {
 		return false
 	}
@@ -368,7 +368,7 @@ func hasCommentsEndpoints(api *registry.RustAPI) bool {
 
 // conversationsOf inspects the API's Comments behavior operations, triage resources,
 // and D157 message collections and wires them into out.Pages.
-func conversationsOf(api *registry.RustAPI, schemas schemaSet, out *crate) (*conversationsModel, error) {
+func conversationsOf(api *generator.RustAPI, schemas schemaSet, out *crate) (*conversationsModel, error) {
 	if out.Pages == nil {
 		return nil, nil
 	}
@@ -480,7 +480,7 @@ func conversationsOf(api *registry.RustAPI, schemas schemaSet, out *crate) (*con
 // collectCommentsThreads groups Comments @behaviorOperations endpoints by (Type, Use),
 // matches each thread to its parent pageResource when present (without colliding with
 // existing sub-resource routes), and computes its console routes and metadata.
-func collectCommentsThreads(api *registry.RustAPI, schemas schemaSet, pages *pagesModel) []*commentsThread {
+func collectCommentsThreads(api *generator.RustAPI, schemas schemaSet, pages *pagesModel) []*commentsThread {
 	if api == nil {
 		return nil
 	}

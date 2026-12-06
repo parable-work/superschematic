@@ -135,7 +135,7 @@ func TestBuildCommand_NoSentinelWithoutTSConfig(t *testing.T) {
 	buf := new(bytes.Buffer)
 	root := New(Config{})
 	root.SetOut(buf)
-	dataService := "../internal/loader/testdata/services/fixture-db-json"
+	dataService := "../loader/testdata/services/fixture-db-json"
 	root.SetArgs([]string{"build", dataService, "--out", t.TempDir()})
 
 	err := root.Execute()

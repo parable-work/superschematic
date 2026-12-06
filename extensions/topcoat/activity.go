@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
-	"github.com/parable-work/superschematic/registry"
 )
 
 // activityModel holds the semantic Activity Feed UI generated in activity.rs
@@ -47,7 +47,7 @@ type activityOpMeta struct {
 // activityOf inspects out.Pages.Resources for detail pages over @agents("runs")
 // records (marked @agents("runs"), sourced from one, or carrying transcript + status
 // + agent/agentName) and wires an Activity Feed component into activity.rs (#943).
-func activityOf(api *registry.RustAPI, schemas schemaSet, out *crate) *activityModel {
+func activityOf(api *generator.RustAPI, schemas schemaSet, out *crate) *activityModel {
 	if out.Pages == nil {
 		return nil
 	}
@@ -136,7 +136,7 @@ func collectActivityTableLabels(schemas schemaSet) []activityTableLabel {
 	return out
 }
 
-func collectActivityOpMeta(api *registry.RustAPI, schemas schemaSet) []activityOpMeta {
+func collectActivityOpMeta(api *generator.RustAPI, schemas schemaSet) []activityOpMeta {
 	if api == nil {
 		return nil
 	}

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
+
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
 	"github.com/parable-work/superschematic/stack/stacktest"
@@ -51,7 +53,7 @@ func TestDeployTheLedgerOnWorkers(t *testing.T) {
 		return nil
 	}}
 	prov := &fakeProvisioner{}
-	reg, err := registry.Assemble(registry.DefaultNaming(), &stacktest.Extension{}, ext, pulumiStub{prov: prov})
+	reg, err := generator.Assemble(registry.DefaultNaming(), &stacktest.Extension{}, ext, pulumiStub{prov: prov})
 	if err != nil {
 		t.Fatal(err)
 	}

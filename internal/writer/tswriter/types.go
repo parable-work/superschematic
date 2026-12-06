@@ -11,8 +11,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // emitEnum renders an exported string enum, a member's title as a JSDoc

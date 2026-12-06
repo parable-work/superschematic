@@ -3,7 +3,7 @@ package tasks
 import (
 	"fmt"
 
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // A schema input resolves to a static set that is wider than what one

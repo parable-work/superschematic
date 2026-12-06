@@ -19,8 +19,8 @@ import (
 	"time"
 
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // The local target's sites (D55; docs/stack-model.md, section 8.3). A

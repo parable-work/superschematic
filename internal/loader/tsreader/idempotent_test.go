@@ -63,7 +63,7 @@ func TestIdempotentLoads(t *testing.T) {
 // TestIdempotentConfigIsChecked: a ttl the type checker lets through, a
 // string, is read as a duration of at most 90 days; the checker refuses a
 // config of another shape before the decorator reads it
-// (internal/registry, TestIdempotentConfig, holds the decorator's own
+// (registry, TestIdempotentConfig, holds the decorator's own
 // refusals).
 func TestIdempotentConfigIsChecked(t *testing.T) {
 	for decorator, want := range map[string]string{

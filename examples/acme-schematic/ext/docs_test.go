@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
@@ -27,7 +28,7 @@ func TestShopAPIDocsLandUnderTheAcmeKey(t *testing.T) {
 		t.Fatalf("LoadServiceWithConfig: %v", err)
 	}
 	out := t.TempDir()
-	if _, err := registry.Generate(schema, cfg, registry.Options{
+	if _, err := generator.Run(schema, cfg, registry.Options{
 		OutputRoot:     out,
 		ServicePath:    servicePath,
 		Naming:         names,
@@ -111,7 +112,7 @@ func TestDocsAudienceOutsideTheAcmeSetFailsTheLoad(t *testing.T) {
 		t.Fatalf("an acme audience failed to load: %v", err)
 	}
 
-	core, err := registry.Assemble(registry.DefaultNaming())
+	core, err := generator.Assemble(registry.DefaultNaming())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +160,7 @@ func TestIconOutsideTheAcmeSetFailsTheLoad(t *testing.T) {
 	if _, err := loader.LoadService(writeIconService(t, "globe"), loader.WithRegistry(reg), loader.WithNaming(names)); err != nil {
 		t.Fatalf("an acme icon failed to load: %v", err)
 	}
-	core, err := registry.Assemble(registry.DefaultNaming())
+	core, err := generator.Assemble(registry.DefaultNaming())
 	if err != nil {
 		t.Fatal(err)
 	}

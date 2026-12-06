@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestWorkflowPrincipalsRoundTrip (D104): a table's Workflow that names who

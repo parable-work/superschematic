@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -34,7 +35,7 @@ const zoneID = "0123456789abcdef0123456789abcdef"
 
 func assemble(t *testing.T) *registry.Registry {
 	t.Helper()
-	reg, err := registry.Assemble(registry.DefaultNaming(), &stacktest.Extension{}, cloudflare.Extension{}, pulumiStub{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), &stacktest.Extension{}, cloudflare.Extension{}, pulumiStub{})
 	if err != nil {
 		t.Fatalf("assemble: %v", err)
 	}

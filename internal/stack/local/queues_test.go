@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/stack/local"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // TestQueue runs a queue document with the migration runner on the

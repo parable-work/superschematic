@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/uimodel"
@@ -454,7 +455,7 @@ func argFormsOf(schemas schemaSet, inProcess []declared, inputs map[string]*form
 
 // argForm builds the argument form of the operation e serves, or the
 // reason it has none.
-func (s schemaSet) argForm(e registry.RustEndpoint, op *ir.FieldDef, inputs map[string]*formStruct) (argForm, string, error) {
+func (s schemaSet) argForm(e generator.RustEndpoint, op *ir.FieldDef, inputs map[string]*formStruct) (argForm, string, error) {
 	method := "post"
 	if strings.EqualFold(e.Method, "GET") {
 		method = "get"
@@ -510,7 +511,7 @@ func (s schemaSet) argForm(e registry.RustEndpoint, op *ir.FieldDef, inputs map[
 	}
 	for _, place := range []struct {
 		location string
-		params   []registry.RustParam
+		params   []generator.RustParam
 	}{{"path", e.PathArgs}, {"query", e.QueryArgs}, {"body", e.BodyArgs}} {
 		for _, param := range place.params {
 			arg := args[param.Name]
@@ -542,7 +543,7 @@ func (s schemaSet) argForm(e registry.RustEndpoint, op *ir.FieldDef, inputs map[
 // its form (D106), or says why the form cannot hold them: an argument, or
 // an input's field, is named filter, the query parameter every filter
 // travels under, or one of the form's members is named as a filter's.
-func (s schemaSet) filterControls(f *argForm, e registry.RustEndpoint, op *ir.FieldDef, names map[string]string) (string, error) {
+func (s schemaSet) filterControls(f *argForm, e generator.RustEndpoint, op *ir.FieldDef, names map[string]string) (string, error) {
 	if other, taken := names[ir.FilterParam]; taken {
 		return fmt.Sprintf("its filter and %s share a form field's name", other), nil
 	}
@@ -601,7 +602,7 @@ func (s schemaSet) filterControl(field *ir.FilterField, member, shape, rustType 
 		c.Operator, ref.IsArray = filterIn, true
 	}
 	arg := &ir.ArgumentDef{Name: field.Name, TypeRef: ref}
-	param := registry.RustParam{Name: field.Name, Field: "filter_" + strings.TrimPrefix(member, "r#"), RustType: "Option<" + rustType + ">"}
+	param := generator.RustParam{Name: field.Name, Field: "filter_" + strings.TrimPrefix(member, "r#"), RustType: "Option<" + rustType + ">"}
 	c.formField = s.argField(arg, param, "query", true).formField
 	c.JSONName, c.Hint, c.Choosable = ir.FilterParam+"["+field.Name+"]", "", false
 	plain := func() {
@@ -644,7 +645,7 @@ func (f *argForm) render(picks map[string]pickRender) {
 // a list of booleans, a union, any JSON value) is its JSON text. A
 // boolean is a checkbox, as an input's is, but in a filter, whose
 // boolean is a select of true and false (booleanSelect).
-func (s schemaSet) argField(arg *ir.ArgumentDef, param registry.RustParam, location string, filter bool) *argField {
+func (s schemaSet) argField(arg *ir.ArgumentDef, param generator.RustParam, location string, filter bool) *argField {
 	ref := arg.TypeRef
 	optional := strings.HasPrefix(param.RustType, "Option<")
 	f := &formField{

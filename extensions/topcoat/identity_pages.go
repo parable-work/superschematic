@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/parable-work/superschematic/generator"
 	"github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -67,7 +68,7 @@ var identityPageWords = []string{"sign-in", "sign-out", "sign-up", "account", "u
 // its pages are off, its API does not authenticate with the identity
 // runtime (D50), pages.identity is false, or a resource's pages take one
 // of their paths, which the build log says.
-func identityPagesOf(c registry.GenerateContext, api *registry.RustAPI, cfg Config, out *crate) (*identityPagesModel, error) {
+func identityPagesOf(c registry.GenerateContext, api *generator.RustAPI, cfg Config, out *crate) (*identityPagesModel, error) {
 	if out.Pages == nil || !out.Identity || !cfg.PagesIdentity() {
 		return nil, nil
 	}
@@ -100,7 +101,7 @@ func identityPagesOf(c registry.GenerateContext, api *registry.RustAPI, cfg Conf
 // limitOf is the rate limit of the page at path that does what the user
 // model's operation does: the API's route's when it serves the operation
 // with a rate limit, else the page's own at rate.
-func limitOf(api *registry.RustAPI, operation, name, path string, rate int) identityLimit {
+func limitOf(api *generator.RustAPI, operation, name, path string, rate int) identityLimit {
 	for _, e := range api.IdentityEndpoints {
 		if e.IdentityOperation == operation && e.RateLimit > 0 {
 			return identityLimit{Operation: e.ConstName()}
@@ -110,7 +111,7 @@ func limitOf(api *registry.RustAPI, operation, name, path string, rate int) iden
 }
 
 // hasIdentityOp reports whether the API serves the user model's operation.
-func hasIdentityOp(api *registry.RustAPI, operation string) bool {
+func hasIdentityOp(api *generator.RustAPI, operation string) bool {
 	for _, e := range api.IdentityEndpoints {
 		if e.IdentityOperation == operation {
 			return true

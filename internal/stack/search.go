@@ -4,8 +4,8 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // resolveSearch reads @stack's search (#740): the search database, which

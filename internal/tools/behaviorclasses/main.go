@@ -1,8 +1,8 @@
 // Command behaviorclasses derives the declarations of the core's behaviors
 // that a class declares (D103) from their classes:
 //
-//	internal/registry/behaviors/<name>.behavior.ts   the class, the source
-//	internal/registry/behaviors/<name>.behavior.json the declaration the
+//	registry/behaviors/<name>.behavior.ts   the class, the source
+//	registry/behaviors/<name>.behavior.json the declaration the
 //	                                                 registry embeds and
 //	                                                 `make behaviors` copies
 //	                                                 into each crate
@@ -36,10 +36,10 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/loader/tsreader"
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
-const behaviorsDir = "internal/registry/behaviors"
+const behaviorsDir = "registry/behaviors"
 
 func main() {
 	check := flag.Bool("check", false, "exit 1 when a class derives a declaration its file does not hold")

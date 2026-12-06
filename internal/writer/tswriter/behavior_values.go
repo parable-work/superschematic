@@ -4,7 +4,7 @@ import (
 	"sync"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // coreBehaviors is the core registry's behaviors, which the writer looks a

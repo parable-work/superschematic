@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -541,7 +542,7 @@ func TestBootstrapPassphraseRace(t *testing.T) {
 			f := newFixture(t)
 			f.givePassphrases(tc.given, "mine-too")
 			cloud := racingCloud{fakeCloud: f.cloud, t: t, other: tc.other}
-			reg, err := registry.Assemble(registry.DefaultNaming(), cloudflare.Extension{Cloud: cloud, GitHub: f.gh, Getenv: f.shell.getenv, Rand: f.random}, pulumiStub{prov: f.prov})
+			reg, err := generator.Assemble(registry.DefaultNaming(), cloudflare.Extension{Cloud: cloud, GitHub: f.gh, Getenv: f.shell.getenv, Rand: f.random}, pulumiStub{prov: f.prov})
 			if err != nil {
 				t.Fatal(err)
 			}

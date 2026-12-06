@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // Prompter asks a person for a value. The CLI's reads the terminal with

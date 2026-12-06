@@ -1,672 +1,997 @@
-// Package registry is the public face of the extension seam. A downstream
-// module implements Extension against these names;
-// the engine keeps its implementation in internal/registry, which Go's
-// internal rule hides from other modules. Every identifier here is an alias
-// or a forwarding function, so the two packages cannot drift.
+// Package registry is the extension seam of superschematic: the kinds, decorators,
+// documents, generators and build-all hooks a superschematic binary knows about are
+// registered here rather than enumerated in switches. Core registers today's
+// behaviour; a downstream Extension, in this module or another, adds its own
+// without editing engine code.
 //
-// Design: docs/extension-model.md sections 3 and 10.
+// The package sits below both the loader and internal/generator so each can
+// consult it: it imports schema-ir, schemaconfig, codegen, apigen, naming
+// and profile, none of which import the loader root, the generator root,
+// tsreader, schemafile or buildplan. It must never import any of those five;
+// they import it (design: docs/extension-model.md sections 3.1 and 10). The
+// entry points that run the core generators, Assemble, RegisterCore and Run,
+// are in the generator package for that reason.
 package registry
 
 import (
 	"fmt"
-	"maps"
+	"path"
+	"regexp"
 	"slices"
+	"sort"
+	"strings"
+	"sync"
 
-	ir "github.com/parable-work/superschematic/ir"
+	validator "github.com/santhosh-tekuri/jsonschema/v6"
 
-	scalars "github.com/parable-work/superscalar/go"
-	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/apigen"
-	"github.com/parable-work/superschematic/internal/generator/codegen"
-	"github.com/parable-work/superschematic/internal/generator/envgen"
-	"github.com/parable-work/superschematic/internal/generator/goutil"
+	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/naming"
-	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
-	"github.com/parable-work/superschematic/internal/generator/rustutil"
-	"github.com/parable-work/superschematic/internal/loader/projectbehaviors"
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/internal/jsonschemas"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
-type (
-	Extension       = registry.Extension
-	NamingReader    = registry.NamingReader
-	Registry        = registry.Registry
-	KindSpec        = registry.KindSpec
-	DecoratorSpec   = registry.DecoratorSpec
-	DecoratorTarget = registry.DecoratorTarget
-	DocumentSpec    = registry.DocumentSpec
-	GeneratorSpec   = registry.GeneratorSpec
-	Node            = registry.Node
-	Site            = registry.Site
-	ArgError        = registry.ArgError
-	// ClassRef is a class named as a value in a decorator argument:
-	// {"class": "Accessory"} in every form; see ir.ClassRef.
-	ClassRef        = registry.ClassRef
-	LoadContext     = registry.LoadContext
-	GenerateContext = registry.GenerateContext
-	BuildAllHook    = registry.BuildAllHook
-	BuildAllContext = registry.BuildAllContext
-	BuildAllService = registry.BuildAllService
-	// CheckSpec is a verification rule over schemas of any kind, reporting
-	// through VerifyReporter.
-	CheckSpec = registry.CheckSpec
-	// OpenAPIHook edits the OpenAPI document the api generator builds.
-	OpenAPIHook = registry.OpenAPIHook
-	// ToolHook edits the vendor keys of an API's SDK tool documents and the
-	// resolved @mcp records of its operations, and adds keys to each tool's
-	// entries. Its Edit edits a ToolSet: the ToolKeys (with ToolKeyValue
-	// entries) and one Tool per operation. Its Entry reads a ToolEntry and
-	// returns ToolEntryKeys.
-	ToolHook = registry.ToolHook
-	// RateLimitKey is a principal @rateLimit key an extension names (D131).
-	RateLimitKey = apigen.RateLimitKey
-	// InputDecodeAnswer is an extension's answer to a request body its
-	// input type's decoder refuses; RegisterInputDecodeAnswer registers it.
-	InputDecodeAnswer = apigen.InputDecodeAnswer
-	// PackageDir is an extension generator's output directory that holds
-	// one package per service, which build-all's dependency graph reads.
-	PackageDir = registry.PackageDir
-	// RuntimeFeature is a feature that needs a runtime provider (D159):
-	// RegisterRuntimeFeature registers it with the interface it needs, and
-	// the stack refuses an environment that runs an API using it with no
-	// provider of that interface. RuntimeFeatureInput is what its Uses
-	// reads.
-	RuntimeFeature      = registry.RuntimeFeature
-	RuntimeFeatureInput = registry.RuntimeFeatureInput
-	ToolSet             = apigen.ToolSet
-	Tool                = apigen.Tool
-	ToolKeys            = apigen.ToolKeys
-	ToolKeyValue        = apigen.ToolKeyValue
-	ToolEntry           = apigen.ToolEntry
-	ToolEntryKeys       = apigen.ToolEntryKeys
-	// ToolInvocationPolicy is the key, values and default of a visible
-	// MCP tool's invocation policy; RegisterToolInvocationPolicy replaces
-	// the core's.
-	ToolInvocationPolicy = registry.ToolInvocationPolicy
-	ScalarCatalog        = registry.ScalarCatalog
-	// UploadCatalog is a ScalarCatalog that declares its file-upload
-	// scalars; ScalarUpload is the metadata it declares for one.
-	UploadCatalog = registry.UploadCatalog
-	ScalarUpload  = registry.ScalarUpload
-	// RawBodyCheckCatalog is a ScalarCatalog that declares raw-body checks
-	// for some of its scalars; ScalarRawBodyCheck is the check it declares
-	// for one: the Go function a generated route calls on the raw JSON of
-	// its request body before decoding it.
-	RawBodyCheckCatalog = registry.RawBodyCheckCatalog
-	ScalarRawBodyCheck  = registry.ScalarRawBodyCheck
-	// NpmPackageCatalog is a ScalarCatalog that names the npm package a
-	// TypeScript schema imports each of some of its namespaces from.
-	NpmPackageCatalog = registry.NpmPackageCatalog
-	// SchemaCatalogEntry is one discovered service's identity facts, the
-	// value type of LoadContext.Catalog.
-	SchemaCatalogEntry = registry.SchemaCatalogEntry
-
-	// BehaviorSpec registers a behavior from its JSON declaration, whose
-	// shape is BehaviorDeclaration with its BehaviorField,
-	// BehaviorOperation and BehaviorVeto entries, and BehaviorRust names
-	// the Rust crate that implements an extension's (D58). Behavior is a
-	// registered one, as Registry.Behavior returns it.
-	BehaviorSpec        = registry.BehaviorSpec
-	BehaviorRust        = registry.BehaviorRust
-	BehaviorDeclaration = registry.BehaviorDeclaration
-	BehaviorField       = registry.BehaviorField
-	BehaviorOperation   = registry.BehaviorOperation
-	BehaviorVeto        = registry.BehaviorVeto
-	Behavior            = registry.Behavior
-
-	// EnvConfig is a schema's resolved @envVars contract: the fields an
-	// environment-driven configuration exposes, with their types, defaults
-	// and @secret marks. GenerateContext.EnvConfig returns one; EnvConfigOf
-	// builds one outside a run.
-	EnvConfig      = envgen.ConfigOutput
-	EnvConfigField = envgen.ConfigField
-
-	// RustAPI is the Rust REST API crate the api generator writes for a
-	// service whose API language is Rust (D39): its crate names, and each
-	// operation, mounted (Endpoints), manual (ManualEndpoints) or the user
-	// model's, which the identity runtime serves (IdentityEndpoints, D50),
-	// as a RustEndpoint with its Args struct, its arguments (RustParam),
-	// its input (RustInput), its page when it is @paginated (RustPage,
-	// D60), its result type and its auth rules. Identity is set when the
-	// crate authenticates with the identity runtime. A mounted endpoint
-	// whose Behavior is set is a table's behavior operation (D103), which
-	// the crate's handler runs through the behaviors' core: no namespace
-	// trait has a method for it, so nothing calls it in-process.
-	// RustAPIOf returns it.
-	RustAPI      = rustrestgen.APIOutput
-	RustEndpoint = rustrestgen.EndpointInfo
-	RustParam    = rustrestgen.ParamInfo
-	RustInput    = rustrestgen.InputInfo
-	RustPage     = rustrestgen.PageInfo
-
-	// The auth provider seam (docs/extension-model.md section 8). An
-	// extension registers one with Registry.RegisterAuthProvider; the api
-	// generator renders with the one Naming.AuthProvider names.
-	AuthProvider = registry.AuthProvider
-	AuthModel    = registry.AuthModel
-	// UserModel is AuthModel.User: the user model (D50) the upstream
-	// schema declares by its User trait, found whatever its table is
-	// named.
-	UserModel = registry.UserModel
-
-	// What an AuthProvider's methods receive and return: the per-endpoint
-	// record Endpoint fills, the module-level output Files and
-	// OpenAPIParameters read, the parameter record inside EndpointInfo, and
-	// the whole-file entry Files returns.
-	EndpointInfo           = apigen.EndpointInfo
-	APIOutput              = apigen.APIOutput
-	EndpointParam          = apigen.Param
-	ConditionalFile        = codegen.ConditionalFile
-	RenderedFile           = apigen.RenderedFile
-	TypeScriptAuthProvider = apigen.TypeScriptAuthProvider
-	RustAuthProvider       = apigen.RustAuthProvider
-
-	// The stack model's registrations (docs/stack-model.md, section 6): a
-	// platform places a deployable kind on a runtime and lowers it to
-	// resources, a connector realizes an edge between two platforms, a
-	// target bundles a platform per deployable kind with its values
-	// schema, resource type schemas and policy rules, a DNS platform holds
-	// a domain's records, and a provisioner applies the resource graph.
-	PlatformSpec            = registry.PlatformSpec
-	PlatformContext         = registry.PlatformContext
-	Lowered                 = registry.Lowered
-	ConnectorSpec           = registry.ConnectorSpec
-	ConnectorContext        = registry.ConnectorContext
-	Connected               = registry.Connected
-	TargetSpec              = registry.TargetSpec
-	PolicyRule              = registry.PolicyRule
-	DNSPlatformSpec         = registry.DNSPlatformSpec
-	DNSContext              = registry.DNSContext
-	NetworkMode             = registry.NetworkMode
-	NetworkPlatformSpec     = registry.NetworkPlatformSpec
-	NetworkContext          = registry.NetworkContext
-	NetworkLowered          = registry.NetworkLowered
-	NetworkBootstrapRequest = registry.NetworkBootstrapRequest
-	NetworkBootstrapper     = registry.NetworkBootstrapper
-	PeerJoinRequest         = registry.PeerJoinRequest
-	PeerJoinResult          = registry.PeerJoinResult
-	PeerStatus              = registry.PeerStatus
-	PeerManager             = registry.PeerManager
-	HostDeployRequest       = registry.HostDeployRequest
-	HostDeployResult        = registry.HostDeployResult
-	HostServiceStatus       = registry.HostServiceStatus
-	HostDeployer            = registry.HostDeployer
-	OIDCIdentity            = registry.OIDCIdentity
-	ProvisionerSpec         = registry.ProvisionerSpec
-	Provisioner             = registry.Provisioner
-	ProvisionRequest        = registry.ProvisionRequest
-	StateBackend            = registry.StateBackend
-	PlannedChange           = registry.PlannedChange
-	StackEnvironment        = registry.StackEnvironment
-
-	// A Provisioner that is a SecretOutputReader reads a secret output of
-	// an applied node, which a bootstrap hands on: the cloudflare target's
-	// CI tokens (D64).
-	SecretOutputReader = registry.SecretOutputReader
-
-	// The seams the cloud half of the `stack` commands drives
-	// (docs/stack-model.md, sections 7.3 and 11): a target's StateStore
-	// keeps its provisioner's state backend and each Run's deploy
-	// manifest, its SecretStore the values of secrets and platform
-	// Credentials, its Bootstrapper prepares a cloud project
-	// (BootstrapRequest) and returns the BootstrapValues the core records
-	// in the schema (BootstrapResult), its MigrationRunner runs
-	// MigrationPlans (MigrationRequest) between the deploy's steps, its
-	// ImageBuilder builds a server's or a job's image (BuildRequest)
-	// before them, and its JobRunner runs a deployed job once on demand
-	// (JobRunRequest, D52).
-	Run              = registry.Run
-	StateStore       = registry.StateStore
-	SecretStore      = registry.SecretStore
-	Bootstrapper     = registry.Bootstrapper
-	BootstrapRequest = registry.BootstrapRequest
-	BootstrapResult  = registry.BootstrapResult
-	BootstrapValue   = registry.BootstrapValue
-	MigrationRunner  = registry.MigrationRunner
-	MigrationRequest = registry.MigrationRequest
-	MigrationPlan    = registry.MigrationPlan
-	ImageBuilder     = registry.ImageBuilder
-	BuildRequest     = registry.BuildRequest
-	JobRunner        = registry.JobRunner
-	JobRunRequest    = registry.JobRunRequest
-	Credential       = registry.Credential
-
-	// A target's MigrationRunner that is a MigrationPreparer readies what
-	// its phases need, the runner's image on gcp, before a deploy's first
-	// step (D46).
-	MigrationPreparer = registry.MigrationPreparer
-
-	// A target's MigrationRunner that is a DeployingMachineMigrations runs
-	// superschematic-migrate on the deploying machine, so a generated CI
-	// job that deploys a database installs the runner (D64).
-	DeployingMachineMigrations = registry.DeployingMachineMigrations
-
-	// A target's MigrationRunner that is a PrivilegelessMigrations grants
-	// no roles, so a deploy prepares it only for steps to migrate (D64).
-	PrivilegelessMigrations = registry.PrivilegelessMigrations
-
-	// A target's StateStore that is a StateLocker keeps each run's
-	// DeployLock beside its manifest, which a deploy and a destroy hold
-	// while they run; a lock another holds is refused with a
-	// LockHeldError, which wraps ErrLockHeld (D46, amended).
-	StateLocker   = registry.StateLocker
-	DeployLock    = registry.DeployLock
-	LockHeldError = registry.LockHeldError
-
-	// A target's QueueRunner runs an operator's operation on a queue's
-	// dead messages in a deployed run (QueueRequest, D68, amended).
-	QueueRunner  = registry.QueueRunner
-	QueueRequest = registry.QueueRequest
-
-	// A target's SitePublisher puts a site's files and its config for a
-	// run where the site's platform serves them (SitePublishRequest, D55).
-	SitePublisher      = registry.SitePublisher
-	SitePublishRequest = registry.SitePublishRequest
-
-	// A target's BundlePublisher keeps the files of each bundle a deploy
-	// builds under their digest, and, as an ArtifactFetcher, writes them
-	// back for a deploy that did not build them; a SitePublisher that is an
-	// ArtifactFetcher has each site's files placed beside the program too.
-	// Its DestroyPreparer readies a run's resources for the destroy (D64).
-	BundlePublisher = registry.BundlePublisher
-	ArtifactFetcher = registry.ArtifactFetcher
-	DestroyPreparer = registry.DestroyPreparer
-
-	// UnrealizableError is a platform's refusal of a deployable it cannot
-	// realize, which Unrealizable makes: resolution reports it as
-	// unrealizable rather than as a failed lowering (D64).
-	UnrealizableError = registry.UnrealizableError
-
-	// BucketCORSRule is one rule of a bucket's `cors` setting, which
-	// BucketCORS reads from the settings a bucket platform's schema held
-	// to BucketCORSSchema (D148).
-	BucketCORSRule = registry.BucketCORSRule
-
-	// The generated CI (docs/stack-model.md, section 11.3, D47): a CI
-	// renderer (CIRendererSpec) renders a CIRequest, a stack (CIStack, with
-	// its CISites) and its CIEnvironments with the renderer's CIOptions, to
-	// CIFiles. A
-	// target's CI seam (CIIdentities) gives each environment a CIIdentity
-	// per CIRole, a provisioner's spec lists the CLITools a CI job
-	// installs, and the request names the release's CIArchive for each
-	// platform, which a job that compiles a Go server links, and the
-	// CIApps of the services root's other stacks, whose extensions the
-	// workflow's binary links (D78).
-	CIRendererSpec = registry.CIRendererSpec
-	CIRequest      = registry.CIRequest
-	CITasksRequest = registry.CITasksRequest
-	CIArchive      = registry.CIArchive
-	CIApp          = registry.CIApp
-	CIStack        = registry.CIStack
-	CIQueryService = registry.CIQueryService
-	CISite         = registry.CISite
-	CIEnvironment  = registry.CIEnvironment
-	CIOptions      = registry.CIOptions
-	CIFile         = registry.CIFile
-	CIIdentities   = registry.CIIdentities
-	CIIdentity     = registry.CIIdentity
-	CIRole         = registry.CIRole
-	CLITool        = registry.CLITool
-
-	Naming             = registry.Naming
-	Options            = registry.Options
-	Result             = registry.Result
-	Outputs            = registry.Outputs
-	TargetOutputConfig = registry.TargetOutputConfig
-	APIOutputConfig    = registry.APIOutputConfig
-)
-
-// The Tasks kind's seams (D203, amended). An input resolver (TaskResolverSpec)
-// turns one kind of input into tracked files of a commit, which it reads
-// through a TaskTree: it gets a TaskResolveRequest and returns a
-// TaskResolution, whose TaskGeneratedPaths are the paths a manifest names and
-// the commit does not hold. A resolver that supports task families also
-// provides Units, taking a TaskUnitsRequest and returning TaskUnits. A task
-// section (TaskSectionSpec) is a part of the task file that one forge owns:
-// the core checks it against the section's schemas, hands its Verify a
-// TaskSectionRequest, and copies it.
-type (
-	TaskResolverSpec   = registry.TaskResolverSpec
-	TaskResolveRequest = registry.TaskResolveRequest
-	TaskResolution     = registry.TaskResolution
-	TaskUnitsRequest   = registry.TaskUnitsRequest
-	TaskUnit           = registry.TaskUnit
-	TaskValue          = registry.TaskValue
-	TaskGeneratedPath  = registry.TaskGeneratedPath
-	TaskTree           = registry.TaskTree
-	TaskTreeEntry      = registry.TaskTreeEntry
-	TaskSectionSpec    = registry.TaskSectionSpec
-	TaskSectionRequest = registry.TaskSectionRequest
-	TaskPathSpec       = registry.TaskPathSpec
-)
-
-// TaskEntriesUnder returns the entries of a tree's sorted list that are
-// dir or sit under it, and MatchTaskPaths the paths of a tree's entries a
-// pattern covers; see internal/registry. A resolver reads a commit with
-// them.
-func TaskEntriesUnder(entries []TaskTreeEntry, dir string) []TaskTreeEntry {
-	return registry.TaskEntriesUnder(entries, dir)
+// Extension is the one interface a downstream project implements. Name is
+// the registry key for everything the extension owns; Register adds its
+// specs to r.
+type Extension interface {
+	Name() string
+	Register(r *Registry) error
 }
 
-// MatchTaskPaths returns the paths of the tree's entries that pattern
-// covers.
-func MatchTaskPaths(tree TaskTree, pattern string) []string {
-	return registry.MatchTaskPaths(tree, pattern)
+// Registry is built once per CLI process (or per test) and threaded through
+// Options.Registry. It is not a package-level global. Generators keep
+// registration order; kinds and documents are reported sorted.
+type Registry struct {
+	naming naming.Naming
+
+	kinds          map[string]KindSpec
+	decorators     map[decoratorKey]DecoratorSpec
+	documents      map[string]DocumentSpec
+	generators     map[string]GeneratorSpec
+	generatorOrder []string
+	hooks          []BuildAllHook
+	authProviders  map[string]AuthProvider
+	checks         []CheckSpec
+	openAPIHooks   []OpenAPIHook
+	toolHooks      []ToolHook
+	// packageDirs are the output directories of extension generators that
+	// hold one package per service, for the dependency graph.
+	packageDirs []PackageDir
+	// rateLimitKeys are the principal @rateLimit keys extensions name
+	// (D131), in registration order.
+	rateLimitKeys []RateLimitKey
+	// inputDecodeAnswers are the extensions' answers to a body an input
+	// type's decoder refuses, by input type name.
+	inputDecodeAnswers map[string]apigen.InputDecodeAnswer
+	// runtimeFeatures are the features that need a runtime provider
+	// (D159), in registration order.
+	runtimeFeatures []RuntimeFeature
+	// toolInvocation is the policy RegisterToolInvocationPolicy installed;
+	// nil means ToolInvocationPolicy returns the core's.
+	toolInvocation *ToolInvocationPolicy
+	// behaviors holds every RegisterBehavior declaration by name.
+	behaviors map[string]Behavior
+	// bundles holds the core's bundle declarations by name (D103, step 5).
+	bundles map[string]Bundle
+	// stack holds the stack model's platforms, connectors, targets, DNS
+	// platforms and provisioners (stack.go).
+	stack stackSpecs
+	// tasks holds the Tasks kind's input resolvers and task sections
+	// (tasks.go, D203).
+	tasks taskSpecs
+
+	// authoring is Naming.AuthoringPackages plus every registered
+	// decorator's Packages: the set IsAuthoringPackage answers from.
+	authoring map[string]bool
+	// extensions is every extension name seen in Use or on a spec, for the
+	// closed `extensions` object of the data-form JSON Schema.
+	extensions map[string]bool
+	// namingReads are the naming file's keys each extension says its code
+	// reads (NamingReader), by extension name; an extension absent here
+	// may read any key (naming_reads.go).
+	namingReads map[string][]string
+
+	// scalars is the catalog RegisterScalars installed; nil means Scalars
+	// falls back to CoreScalars (scalars.go).
+	scalars      ScalarCatalog
+	scalarsOwner string
+
+	// registering is the name of the extension whose Register Use is
+	// running, so RegisterBehavior can hold a behavior's name to it.
+	registering string
+
+	failed    error
+	finalized bool
 }
 
-const (
-	TargetType         = registry.TargetType
-	TargetField        = registry.TargetField
-	TargetOperationSet = registry.TargetOperationSet
-	TargetOperation    = registry.TargetOperation
-
-	LangGo         = registry.LangGo
-	LangTypeScript = registry.LangTypeScript
-	LangPython     = registry.LangPython
-	LangRust       = registry.LangRust
-
-	APILanguageGo         = registry.APILanguageGo
-	APILanguageRust       = registry.APILanguageRust
-	APILanguageTypeScript = registry.APILanguageTypeScript
-	APIProtocolREST       = registry.APIProtocolREST
-
-	// BucketCORSSchema is the JSON Schema of a bucket's `cors` setting,
-	// which a bucket platform's settings schema holds under `cors`, and
-	// BucketCORSMaxAgeSeconds the longest a rule's maxAge may be (D148).
-	BucketCORSSchema        = registry.BucketCORSSchema
-	BucketCORSMaxAgeSeconds = registry.BucketCORSMaxAgeSeconds
-
-	// ImageBaseArg is the build argument a Dockerfile that extends a
-	// generated image takes, which names that image (D144): an
-	// ImageBuilder passes it when a BuildRequest names one in Extend.
-	ImageBaseArg = registry.ImageBaseArg
-
-	// SQLDialectPostgres and SQLDialectSQLite are the SQL dialects a
-	// database platform declares.
-	SQLDialectPostgres = registry.SQLDialectPostgres
-	SQLDialectSQLite   = registry.SQLDialectSQLite
-
-	// NetworkModeSidecar, NetworkModeInContainer, NetworkModeLocal and
-	// NetworkModeHost are the private overlay network attachment modes a
-	// compute platform or network platform may declare.
-	NetworkModeSidecar     = registry.NetworkModeSidecar
-	NetworkModeInContainer = registry.NetworkModeInContainer
-	NetworkModeLocal       = registry.NetworkModeLocal
-	NetworkModeHost        = registry.NetworkModeHost
-
-	// CIPlanner and CIDeployer are the roles a CI job signs in as;
-	// PackageManagerBun and PackageManagerNPM the package managers a
-	// CIStack names; DefaultCIBranch the branch CIOptions default to;
-	// CIRustCodegenLLVM and CIRustCodegenCranelift the values of
-	// CIOptions.RustCodegen.
-	CIPlanner              = registry.CIPlanner
-	CIDeployer             = registry.CIDeployer
-	PackageManagerBun      = registry.PackageManagerBun
-	PackageManagerNPM      = registry.PackageManagerNPM
-	DefaultCIBranch        = registry.DefaultCIBranch
-	CIRustCodegenLLVM      = registry.CIRustCodegenLLVM
-	CIRustCodegenCranelift = registry.CIRustCodegenCranelift
-
-	// OpenAPIDocsKey is the vendor-extension key an operation's @docs record
-	// is written under in the OpenAPI document; an OpenAPIHook renames it.
-	OpenAPIDocsKey = apigen.OpenAPIDocsKey
-
-	// OpenAPIReferenceKey, OpenAPISearchKey and OpenAPISortKey are the
-	// vendor-extension keys a value's reference (D61), a search argument's
-	// mark (D62) and a sort argument's mark (D60, amended) are written
-	// under in the OpenAPI document; an OpenAPIHook renames them.
-	OpenAPIReferenceKey = apigen.OpenAPIReferenceKey
-	OpenAPISearchKey    = apigen.OpenAPISearchKey
-	OpenAPISortKey      = apigen.OpenAPISortKey
-
-	// DefaultToolScalarKey, DefaultToolReferenceKey, DefaultToolSearchKey,
-	// DefaultToolSortKey and DefaultToolGuidanceKey are the vendor keys the
-	// SDK tool documents carry unless a ToolHook renames them.
-	DefaultToolScalarKey    = apigen.DefaultToolScalarKey
-	DefaultToolReferenceKey = apigen.DefaultToolReferenceKey
-	DefaultToolSearchKey    = apigen.DefaultToolSearchKey
-	DefaultToolSortKey      = apigen.DefaultToolSortKey
-	DefaultToolGuidanceKey  = apigen.DefaultToolGuidanceKey
-
-	// DefaultToolInvocationKey, ToolInvocationAuto and ToolInvocationAsk
-	// are the core's invocation policy: the key, its values, and (auto)
-	// the default.
-	DefaultToolInvocationKey = apigen.DefaultToolInvocationKey
-	ToolInvocationAuto       = apigen.ToolInvocationAuto
-	ToolInvocationAsk        = apigen.ToolInvocationAsk
-)
-
-// ErrNoManifest is what a StateStore's ReadManifest wraps for a run that
-// was never deployed; ErrSecretNotCreated is what a SecretStore's Set
-// wraps when the secret's storage does not exist yet; ErrLockHeld is what
-// a LockHeldError wraps.
-var (
-	ErrNoManifest       = registry.ErrNoManifest
-	ErrSecretNotCreated = registry.ErrSecretNotCreated
-	ErrLockHeld         = registry.ErrLockHeld
-)
-
-// Unrealizable returns the error a platform's Lower returns for a
-// deployable it cannot realize, such as a name its provider refuses, whose
-// reason is the format applied to args (D64).
-func Unrealizable(format string, args ...any) error { return registry.Unrealizable(format, args...) }
-
-// BucketCORS reads the `cors` rules of a bucket's settings, and refuses a
-// rule that admits PUT from any origin (D148).
-func BucketCORS(bucket string, settings map[string]any) ([]BucketCORSRule, error) {
-	return registry.BucketCORS(bucket, settings)
+type decoratorKey struct {
+	name   string
+	target DecoratorTarget
 }
 
-// CheckWorkerTick checks a worker's fallback tick duration in every form.
-func CheckWorkerTick(tick string) error { return registry.CheckWorkerTick(tick) }
-
-// WorkerTick parses a worker's fallback tick duration into its length in
-// seconds and the evenly spaced five-field UTC cron schedule that runs it.
-func WorkerTick(tick string) (int, string, error) { return registry.WorkerTick(tick) }
-
-// WorkerTickCron converts a worker's fallback tick in seconds to its short
-// duration label ("1m", "15m", "1h") and five-field UTC cron expression.
-func WorkerTickCron(seconds int) (string, string, error) { return registry.WorkerTickCron(seconds) }
-
-// DefaultToolInvocationPolicy returns the core's invocation policy:
-// invocationPolicy, auto or ask, auto by default.
-func DefaultToolInvocationPolicy() ToolInvocationPolicy { return apigen.DefaultToolInvocationPolicy() }
-
-// New returns a registry with the core kinds and decorators registered; see
-// internal/registry.New. Core generators are not included: call RegisterCore
-// before Use and Finalize (the assembly sequence in docs/extension-model.md
-// section 3.2).
-func New(n Naming) *Registry { return registry.New(n) }
-
-// RegisterCore adds the core generators and build-all hooks whose closures
-// live in internal/generator; see internal/generator.RegisterCore.
-func RegisterCore(reg *Registry) error { return generator.RegisterCore(reg) }
-
-// Assemble runs the whole sequence: New, RegisterCore, Use(exts...), the
-// project's own behaviors, Finalize. It is what a superschematic binary
-// calls once per process. The project's behaviors are those the directory
-// its naming file names declares (behaviors, D103's step 5): each class
-// of its *.behavior.ts files and each declaration its *.behavior.json and
-// *.behavior.yaml files hold, registered under its name's prefix
-// (internal/loader/projectbehaviors).
-func Assemble(n Naming, exts ...Extension) (*Registry, error) {
-	reg := registry.New(n)
-	if err := generator.RegisterCore(reg); err != nil {
-		return nil, err
+// New returns a registry with the core kinds, core decorators and core
+// behaviors registered: everything the loader consults. It never errors. Core
+// generators and the build-all hook are added by generator.RegisterCore,
+// whose closures live in that package; generator.CoreRegistry runs the whole
+// sequence for callers that want the core in one call.
+func New(n naming.Naming) *Registry {
+	r := &Registry{
+		naming:        n.OrDefault(),
+		kinds:         map[string]KindSpec{},
+		decorators:    map[decoratorKey]DecoratorSpec{},
+		documents:     map[string]DocumentSpec{},
+		generators:    map[string]GeneratorSpec{},
+		authProviders: map[string]AuthProvider{},
+		behaviors:     map[string]Behavior{},
+		bundles:       map[string]Bundle{},
+		stack:         newStackSpecs(),
+		tasks:         newTaskSpecs(),
+		authoring:     map[string]bool{},
+		extensions:    map[string]bool{},
+		namingReads:   map[string][]string{},
 	}
-	if err := reg.Use(exts...); err != nil {
-		return nil, err
+	for _, pkg := range r.naming.AuthoringPackages {
+		r.authoring[pkg] = true
 	}
-	if dir := n.BehaviorsDir(); dir != "" {
-		specs, err := projectbehaviors.Specs(dir, reg)
-		if err != nil {
-			return nil, err
+	for specifier := range r.naming.PackageAliases {
+		r.authoring[specifier] = true
+	}
+	for _, spec := range coreKinds(r) {
+		if err := r.RegisterKind(spec); err != nil {
+			panic("registry: core kinds: " + err.Error())
 		}
-		for _, spec := range specs {
-			if err := reg.RegisterBehavior(spec); err != nil {
-				return nil, err
+	}
+	for _, spec := range coreDecorators(r) {
+		if err := r.RegisterDecorator(spec); err != nil {
+			panic("registry: core decorators: " + err.Error())
+		}
+	}
+	// The core declares its behaviors (core_behaviors.go), which the
+	// behaviors' core runs (D103), so a binary with no extension linked
+	// accepts a schema that composes them.
+	for _, spec := range coreBehaviorSpecs() {
+		if err := r.RegisterBehavior(spec); err != nil {
+			panic("registry: core behaviors: " + err.Error())
+		}
+	}
+	// The core's bundles (bundles.go, D103's step 5), whose parts are the
+	// core's behaviors above.
+	for _, data := range coreBundleDeclarations() {
+		if err := r.registerBundle(data); err != nil {
+			panic("registry: core bundles: " + err.Error())
+		}
+	}
+	// The core session provider is the only one the core registers; every
+	// other provider arrives through an extension. Finalize rejects a Naming whose
+	// AuthProvider names one that never arrived. See
+	// docs/extension-model.md section 8.
+	if err := r.RegisterAuthProvider(sessionauth.Provider{}); err != nil {
+		panic("registry: core auth provider: " + err.Error())
+	}
+	// The core's runtime features (D159): notifications need a channel
+	// adapter (D153).
+	if err := r.RegisterRuntimeFeature(notificationsFeature()); err != nil {
+		panic("registry: core runtime features: " + err.Error())
+	}
+	// Email confirmation sends its code through a channel adapter (#815).
+	if err := r.RegisterRuntimeFeature(emailConfirmationFeature()); err != nil {
+		panic("registry: core runtime features: " + err.Error())
+	}
+	// Agent runs need a sandbox provider and a model provider (D158),
+	// search over attachments' text needs a file processor (D154, #702),
+	// and @attachments media sanitization / derivatives need one too (#933).
+	for _, feature := range append(agentFeatures(), filesFeature(), mediaProcessingFeature()) {
+		if err := r.RegisterRuntimeFeature(feature); err != nil {
+			panic("registry: core runtime features: " + err.Error())
+		}
+	}
+	return r
+}
+
+// Use calls ext.Register for each extension in order and returns the first
+// error. Registration is fail-closed: after a failed Use, Finalize returns
+// that error and the registry must not be used. An extension name may not
+// contain a dot: an extension's behaviors are named <extension>.<Name>, so
+// the dot separates the two.
+func (r *Registry) Use(exts ...Extension) error {
+	for _, ext := range exts {
+		name := ext.Name()
+		if name == "" {
+			r.failed = fmt.Errorf("registry: extension has no name")
+			return r.failed
+		}
+		if strings.Contains(name, ".") {
+			r.failed = fmt.Errorf("registry: extension name %q contains a dot, which separates an extension's name from the names of its behaviors", name)
+			return r.failed
+		}
+		r.extensions[name] = true
+		r.noteNamingReads(ext)
+		r.registering = name
+		err := ext.Register(r)
+		r.registering = ""
+		if err != nil {
+			r.failed = fmt.Errorf("registry: extension %s: %w", name, err)
+			return r.failed
+		}
+	}
+	return nil
+}
+
+func (r *Registry) noteExtension(name string) {
+	if name != "" {
+		r.extensions[name] = true
+	}
+}
+
+// Finalize checks cross-references once everything is registered: every
+// KindSpec.Pipeline entry names a registered generator that accepts the kind,
+// every Kinds list of a generator, decorator, document or check names
+// registered kinds, every OutputKey is unique, Naming.AuthProvider names
+// a registered auth provider, and every behavior's requires and conflicts
+// name registered behaviors and its operations' invocation policies are
+// values of the policy in force, and the stack specs name registered
+// platforms, DNS platforms and provisioners of the right kinds
+// (checkStackReferences). Registration after Finalize is an error.
+func (r *Registry) Finalize() error {
+	if r.failed != nil {
+		return r.failed
+	}
+	if _, ok := r.authProviders[r.naming.AuthProvider]; !ok {
+		return fmt.Errorf("registry: auth_provider %q names no registered auth provider (registered: %v)", r.naming.AuthProvider, r.AuthProviders())
+	}
+	for _, kindName := range r.Kinds() {
+		for _, genName := range r.kinds[kindName].Pipeline {
+			gen, ok := r.generators[genName]
+			if !ok {
+				return fmt.Errorf("registry: kind %s pipeline names unregistered generator %q", kindName, genName)
+			}
+			if len(gen.Kinds) > 0 && !containsString(gen.Kinds, kindName) {
+				return fmt.Errorf("registry: kind %s pipeline includes generator %q, which is restricted to kinds %v", kindName, genName, gen.Kinds)
 			}
 		}
 	}
-	// The task sections the naming file registers as data (D203): a forge
-	// with no extension names the JSON Schemas of its section's two parts.
-	for _, name := range slices.Sorted(maps.Keys(n.Tasks.Sections)) {
-		file, task, loaded := n.Tasks.Sections[name].Schemas()
-		if !loaded {
-			return nil, fmt.Errorf("registry: [tasks.sections.%s] names schema files, and this naming was read from no file to find them beside", name)
+	if err := r.checkKindLists(); err != nil {
+		return err
+	}
+	owners := map[string]string{}
+	for _, name := range r.generatorOrder {
+		key := r.generators[name].OutputKey
+		if key == "" {
+			continue
 		}
-		if err := reg.RegisterTaskSection(TaskSectionSpec{Name: name, File: file, Task: task}); err != nil {
-			return nil, err
+		if prev, dup := owners[key]; dup {
+			return fmt.Errorf("registry: generators %s and %s both claim output key %q", prev, name, key)
+		}
+		owners[key] = name
+	}
+	if err := r.checkBehaviorReferences(); err != nil {
+		return err
+	}
+	if err := r.checkBehaviorFieldTypes(); err != nil {
+		return err
+	}
+	if err := r.checkStackReferences(); err != nil {
+		return err
+	}
+	r.finalized = true
+	return nil
+}
+
+// checkKindLists rejects a spec whose Kinds names a kind no one registered.
+// Such a spec would be inert for that name instead of failing assembly, and
+// a misspelt kind would switch a decorator or check off without a word.
+func (r *Registry) checkKindLists() error {
+	unknown := func(what string, kinds []string) error {
+		for _, kind := range kinds {
+			if _, ok := r.kinds[kind]; !ok {
+				return fmt.Errorf("registry: %s lists kind %q, which is not registered (registered kinds: %v)", what, kind, r.Kinds())
+			}
+		}
+		return nil
+	}
+	for _, name := range r.generatorOrder {
+		if err := unknown(fmt.Sprintf("generator %q", name), r.generators[name].Kinds); err != nil {
+			return err
 		}
 	}
-	if err := reg.Finalize(); err != nil {
-		return nil, err
+	for _, spec := range r.Decorators() {
+		if err := unknown("decorator @"+spec.Name, spec.Kinds); err != nil {
+			return err
+		}
 	}
-	return reg, nil
+	for _, spec := range r.Documents() {
+		if err := unknown(fmt.Sprintf("document %q", spec.Name), spec.Kinds); err != nil {
+			return err
+		}
+	}
+	for _, spec := range r.checks {
+		if err := unknown(fmt.Sprintf("check %q", spec.Name), spec.Kinds); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// DefaultNaming is the core's naming, the value used when no
-// superschematic.toml is found; see internal/generator/naming.Default.
-func DefaultNaming() Naming { return naming.Default() }
-
-// LoadNaming reads <schemasRoot>/superschematic.toml, falling back to
-// DefaultNaming when the file is absent; see internal/generator/naming.Load.
-func LoadNaming(schemasRoot string) (Naming, error) { return naming.Load(schemasRoot) }
-
-// ParseNaming decodes superschematic.toml bytes; name labels errors.
-func ParseNaming(data []byte, name string) (Naming, error) { return naming.Parse(data, name) }
-
-// DecodeArgs decodes a decorator's single argument into v; see
-// internal/registry.DecodeArgs.
-func DecodeArgs(args []any, v any) error { return registry.DecodeArgs(args, v) }
-
-// DecodeClassRef decodes a class reference, a whole decorator argument or a
-// value inside one, into the class's declared name; see
-// internal/registry.DecodeClassRef.
-func DecodeClassRef(v any) (string, error) { return registry.DecodeClassRef(v) }
-
-// ClassRefSchema is the JSON Schema of a class reference, for a
-// DecoratorSpec's Args to use wherever its argument takes a class; see
-// internal/registry.ClassRefSchema.
-var ClassRefSchema = registry.ClassRefSchema
-
-// ArgErrorf reports a bad decorator argument by index; see
-// internal/registry.ArgErrorf.
-func ArgErrorf(index int, format string, a ...any) error {
-	return registry.ArgErrorf(index, format, a...)
+func (r *Registry) registrable(what string) error {
+	if r.finalized {
+		return fmt.Errorf("registry: cannot register %s after Finalize", what)
+	}
+	return nil
 }
 
-// ParseOutputs parses a schema config's outputs block against reg; see
-// internal/registry.ParseOutputs.
-func ParseOutputs(raw map[string]any, reg *Registry) (*Outputs, error) {
-	return registry.ParseOutputs(raw, reg)
+// RegisterKind adds a schema kind. Duplicate names are an error.
+func (r *Registry) RegisterKind(spec KindSpec) error {
+	if err := r.registrable("kind " + spec.Name); err != nil {
+		return err
+	}
+	if spec.Name == "" {
+		return fmt.Errorf("registry: kind spec has no name")
+	}
+	if _, dup := r.kinds[spec.Name]; dup {
+		return fmt.Errorf("registry: kind %q is already registered", spec.Name)
+	}
+	r.kinds[spec.Name] = spec
+	r.noteExtension(spec.Extension)
+	return nil
 }
 
-// DecodeOutput decodes one outputs section into v; see
-// internal/registry.DecodeOutput.
-func DecodeOutput(o *Outputs, key string, v any) error { return registry.DecodeOutput(o, key, v) }
-
-// CoreScalars is the catalog of the scalar package the engine links, the one
-// Registry.Scalars returns when no extension called RegisterScalars; see
-// internal/registry.CoreScalars.
-func CoreScalars() ScalarCatalog { return registry.CoreScalars() }
-
-// ScalarCatalogOf wraps a scalar metadata map as a ScalarCatalog; see
-// internal/registry.ScalarCatalogOf.
-func ScalarCatalogOf(rows map[string]*scalars.ScalarMetadata) ScalarCatalog {
-	return registry.ScalarCatalogOf(rows)
+// RegisterDecorator adds a decorator keyed by (Name, Target). Its Packages
+// join the authoring set and its Args schema, when set, is compiled here so
+// a malformed schema fails at registration rather than on first use.
+func (r *Registry) RegisterDecorator(spec DecoratorSpec) error {
+	if err := r.registrable("decorator " + spec.Name); err != nil {
+		return err
+	}
+	if spec.Name == "" || spec.Target == 0 {
+		return fmt.Errorf("registry: decorator spec needs a name and a target")
+	}
+	if len(spec.Packages) == 0 {
+		return fmt.Errorf("registry: decorator @%s names no authoring package", spec.Name)
+	}
+	if spec.Apply == nil && spec.Extension != "" {
+		return fmt.Errorf("registry: decorator @%s has no Apply function", spec.Name)
+	}
+	key := decoratorKey{name: spec.Name, target: spec.Target}
+	if _, dup := r.decorators[key]; dup {
+		return fmt.Errorf("registry: decorator @%s is already registered for that target", spec.Name)
+	}
+	if len(spec.Args) > 0 {
+		compiled, err := compileArgs(spec)
+		if err != nil {
+			return err
+		}
+		spec.compiledArgs = compiled
+	}
+	r.decorators[key] = spec
+	for _, pkg := range spec.Packages {
+		r.authoring[pkg] = true
+	}
+	r.noteExtension(spec.Extension)
+	return nil
 }
 
-// ScalarCatalogWithUploads declares file-upload metadata on scalars of
-// catalog; see internal/registry.ScalarCatalogWithUploads.
-func ScalarCatalogWithUploads(catalog ScalarCatalog, uploads map[string]ScalarUpload) (UploadCatalog, error) {
-	return registry.ScalarCatalogWithUploads(catalog, uploads)
+func compileArgs(spec DecoratorSpec) (*validator.Schema, error) {
+	compiled, err := compileSchema(spec.Args, fmt.Sprintf("superschematic://decorators/%s/%d.json", spec.Name, spec.Target))
+	if err != nil {
+		return nil, fmt.Errorf("registry: decorator @%s Args: %w", spec.Name, err)
+	}
+	return compiled, nil
 }
 
-// ScalarCatalogWithRawBodyChecks declares raw-body checks on scalars of
-// catalog; see internal/registry.ScalarCatalogWithRawBodyChecks.
-func ScalarCatalogWithRawBodyChecks(catalog ScalarCatalog, checks map[string]ScalarRawBodyCheck) (RawBodyCheckCatalog, error) {
-	return registry.ScalarCatalogWithRawBodyChecks(catalog, checks)
+// compiledSchemas holds what compileSchema returned for each document it
+// has compiled, by the document's url and bytes. A compile reads nothing
+// else, and each one loads and checks the draft's meta-schema again, which
+// is most of its cost: a registry compiles some hundred documents, the
+// core behaviors' among them, and a process that builds a registry a load
+// (the tests do, thousands of times) spent most of its time compiling the
+// same documents. A compiled schema is never written to, so every registry
+// in the process can hold the one copy.
+var compiledSchemas sync.Map // compiledSchemaKey -> compiledSchemaResult
+
+type compiledSchemaKey struct{ url, schema string }
+
+type compiledSchemaResult struct {
+	schema *validator.Schema
+	err    error
 }
 
-// ScalarCatalogWithNpmPackages names the npm package that exports each
-// namespace of packages, keyed by namespace ({"Acme": "@acme/schema"}); see
-// internal/registry.ScalarCatalogWithNpmPackages.
-func ScalarCatalogWithNpmPackages(catalog ScalarCatalog, packages map[string]string) (NpmPackageCatalog, error) {
-	return registry.ScalarCatalogWithNpmPackages(catalog, packages)
+// compileSchema compiles one JSON Schema document registered under url.
+func compileSchema(schema []byte, url string) (*validator.Schema, error) {
+	key := compiledSchemaKey{url: url, schema: string(schema)}
+	if cached, ok := compiledSchemas.Load(key); ok {
+		result := cached.(compiledSchemaResult)
+		return result.schema, result.err
+	}
+	compiled, err := jsonschemas.Compile(url, schema)
+	compiledSchemas.Store(key, compiledSchemaResult{schema: compiled, err: err})
+	return compiled, err
 }
 
-// EnvConfigOf resolves schema's @envVars contract under the default naming
-// with no dependency schemas, for extensions and tests that hold an IR but
-// no run; see internal/generator/envgen.Generate. (nil, nil) when the schema
-// declares no @envVars type.
-func EnvConfigOf(schema *ir.Schema, schemaName string) (*EnvConfig, error) {
-	return envgen.Generate(schema, schemaName)
+// RegisterDocument adds a sidecar document. Duplicate names are an error.
+func (r *Registry) RegisterDocument(spec DocumentSpec) error {
+	if err := r.registrable("document " + spec.Name); err != nil {
+		return err
+	}
+	if spec.Name == "" {
+		return fmt.Errorf("registry: document spec has no name")
+	}
+	if _, dup := r.documents[spec.Name]; dup {
+		return fmt.Errorf("registry: document %q is already registered", spec.Name)
+	}
+	r.documents[spec.Name] = spec
+	r.noteExtension(spec.Extension)
+	return nil
 }
 
-// RustAPIOf is the Rust REST API crate the api generator writes for the
-// service c generates, as the generator builds it; (nil, nil) for a schema
-// without operations. It does not read the outputs block: an extension
-// that writes Rust beside the crate checks that the service's API language
-// is Rust. See internal/generator.RustAPIOf.
-func RustAPIOf(c GenerateContext) (*RustAPI, error) { return generator.RustAPIOf(c) }
-
-// RustAPIOfService is the Rust REST API crate the api generator writes for
-// service, a dependency of the service c generates, as that service's own
-// build makes it; (nil, nil) when its config generates no API server, its
-// server is not Rust, or it has no operations. An extension that calls the
-// dependency's crate in-process reads its operations here. See
-// internal/generator.RustAPIOfService.
-func RustAPIOfService(c GenerateContext, service string) (*RustAPI, error) {
-	return generator.RustAPIOfService(c, service)
+// RegisterGenerator adds a generator. Duplicate names are an error; output
+// key collisions are reported by Finalize, once every generator is known.
+func (r *Registry) RegisterGenerator(spec GeneratorSpec) error {
+	if err := r.registrable("generator " + spec.Name); err != nil {
+		return err
+	}
+	if spec.Name == "" {
+		return fmt.Errorf("registry: generator spec has no name")
+	}
+	if spec.Generate == nil {
+		return fmt.Errorf("registry: generator %q has no Generate function", spec.Name)
+	}
+	if _, dup := r.generators[spec.Name]; dup {
+		return fmt.Errorf("registry: generator %q is already registered", spec.Name)
+	}
+	if len(spec.OutputSchema) > 0 {
+		if spec.OutputKey == "" {
+			return fmt.Errorf("registry: generator %q has an OutputSchema but no OutputKey", spec.Name)
+		}
+		compiled, err := compileSchema(spec.OutputSchema, "superschematic://outputs/"+spec.OutputKey+".json")
+		if err != nil {
+			return fmt.Errorf("registry: generator %q OutputSchema: %w", spec.Name, err)
+		}
+		spec.compiledOutput = compiled
+	}
+	r.generators[spec.Name] = spec
+	r.generatorOrder = append(r.generatorOrder, spec.Name)
+	r.noteExtension(spec.Extension)
+	return nil
 }
 
-// APIDir is the directory the api generator writes service's server to
-// under outputRoot, the Rust crate's directory for a Rust API; see
-// internal/generator.APIDir.
-func APIDir(outputRoot, service string) string { return generator.APIDir(outputRoot, service) }
-
-// TypesDir is the directory the types generator writes service's types in
-// lang ("go", "typescript", "rust", ...) to under outputRoot; see
-// internal/generator.TypesDir.
-func TypesDir(outputRoot, lang, service string) string {
-	return generator.TypesDir(outputRoot, lang, service)
+// RegisterAuthProvider adds an auth provider for the api generator to render
+// with. Duplicate names are an error.
+func (r *Registry) RegisterAuthProvider(p AuthProvider) error {
+	if p == nil {
+		return fmt.Errorf("registry: auth provider is nil")
+	}
+	if err := r.registrable("auth provider " + p.Name()); err != nil {
+		return err
+	}
+	if p.Name() == "" {
+		return fmt.Errorf("registry: auth provider has no name")
+	}
+	if _, dup := r.authProviders[p.Name()]; dup {
+		return fmt.Errorf("registry: auth provider %q is already registered", p.Name())
+	}
+	r.authProviders[p.Name()] = p
+	return nil
 }
 
-// RustIdentifier is name as a snake_case Rust identifier, a keyword
-// escaped, or fallback when nothing is left: how the Rust server and SDK
-// name an argument's field; see internal/generator/rustutil.Identifier.
-func RustIdentifier(name, fallback string) string { return rustutil.Identifier(name, fallback) }
-
-// GoPublicIdentifier converts an arbitrary handle into an exported Go
-// identifier, the way the core generators name generated constants; see
-// internal/generator/goutil.GoPublicIdentifier.
-func GoPublicIdentifier(value string) string { return goutil.GoPublicIdentifier(value) }
-
-// AuthSnippets names the hook points an AuthProvider's templates must
-// define; see internal/generator/apigen.AuthSnippets.
-var AuthSnippets = apigen.AuthSnippets
-
-// HasTable reports whether upstream declares a DB table named name carrying
-// every field in fields, for a store of the provider's own; see
-// internal/generator/apigen.HasTable. The user model's tables are found by
-// their traits instead (AnalyzeSessionStores).
-func HasTable(upstream *ir.Schema, name string, fields ...string) bool {
-	return apigen.HasTable(upstream, name, fields...)
+// AuthProvider returns the registered provider named name.
+func (r *Registry) AuthProvider(name string) (AuthProvider, bool) {
+	p, ok := r.authProviders[name]
+	return p, ok
 }
 
-// AnalyzeSessionStores is the core half of AuthProvider.Analyze: the user
-// model the upstream schema declares by its User and UserRole traits (D50),
-// which the identity runtime authenticates with; see
-// internal/generator/apigen.AnalyzeSessionStores.
-func AnalyzeSessionStores(upstream *ir.Schema) AuthModel {
-	return apigen.AnalyzeSessionStores(upstream)
+// AuthProviders returns the registered provider names, sorted.
+func (r *Registry) AuthProviders() []string {
+	names := make([]string, 0, len(r.authProviders))
+	for name := range r.authProviders {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
 }
 
-// AuthSnippetFunc parses provider's templates and returns the renderer the
-// core templates call through authSnippet, or an error naming the first
-// missing snippet. Providers test themselves with it; see
-// internal/generator/apigen.AuthSnippetFunc.
-func AuthSnippetFunc(provider AuthProvider) (func(name string, data any) (string, error), error) {
-	return apigen.AuthSnippetFunc(provider)
+// SelectedAuthProvider returns the provider Naming.AuthProvider names: the
+// one the api generator renders with. Finalize has checked it exists.
+func (r *Registry) SelectedAuthProvider() (AuthProvider, error) {
+	p, ok := r.authProviders[r.naming.AuthProvider]
+	if !ok {
+		return nil, fmt.Errorf("registry: auth_provider %q names no registered auth provider (registered: %v)", r.naming.AuthProvider, r.AuthProviders())
+	}
+	return p, nil
+}
+
+// RegisterBuildAllHook adds a hook `superschematic build-all` runs once every
+// service's output is in place, whether built, restored from the cache or
+// up to date. Hooks run in registration order. Like every other
+// Register*, it refuses registrations after Finalize: a hook added later
+// would run in some builds and not others depending on when the registering
+// code ran, and Finalize is the point after which the registry's contents
+// are fixed. Hooks need a Name so build-all can attribute their errors and
+// a Run so the registration does something.
+func (r *Registry) RegisterBuildAllHook(h BuildAllHook) error {
+	if err := r.registrable("build-all hook " + h.Name); err != nil {
+		return err
+	}
+	if h.Name == "" {
+		return fmt.Errorf("registry: build-all hook has no name")
+	}
+	if h.Run == nil {
+		return fmt.Errorf("registry: build-all hook %q has no Run function", h.Name)
+	}
+	for _, existing := range r.hooks {
+		if existing.Name == h.Name {
+			return fmt.Errorf("registry: build-all hook %q is already registered", h.Name)
+		}
+	}
+	r.hooks = append(r.hooks, h)
+	r.noteExtension(h.Extension)
+	return nil
+}
+
+// RegisterCheck adds a verification rule that runs on every loaded schema
+// of the kinds it lists (all kinds when it lists none), after the core
+// checks and the kind's own Verify. It needs a Name, unique among checks,
+// and a Verify.
+func (r *Registry) RegisterCheck(spec CheckSpec) error {
+	if err := r.registrable("check " + spec.Name); err != nil {
+		return err
+	}
+	if spec.Name == "" {
+		return fmt.Errorf("registry: check has no name")
+	}
+	if spec.Verify == nil {
+		return fmt.Errorf("registry: check %q has no Verify function", spec.Name)
+	}
+	for _, existing := range r.checks {
+		if existing.Name == spec.Name {
+			return fmt.Errorf("registry: check %q is already registered", spec.Name)
+		}
+	}
+	r.checks = append(r.checks, spec)
+	r.noteExtension(spec.Extension)
+	return nil
+}
+
+// Checks returns the checks that run on a schema of kind, in registration
+// order.
+func (r *Registry) Checks(kind string) []CheckSpec {
+	var out []CheckSpec
+	for _, spec := range r.checks {
+		if spec.AllowsKind(kind) {
+			out = append(out, spec)
+		}
+	}
+	return out
+}
+
+// RegisterOpenAPIHook adds a hook that edits the OpenAPI document the api
+// generator builds, before it is written. Hooks run in registration order.
+// It needs a Name, unique among OpenAPI hooks, and an Edit.
+func (r *Registry) RegisterOpenAPIHook(h OpenAPIHook) error {
+	if err := r.registrable("OpenAPI hook " + h.Name); err != nil {
+		return err
+	}
+	if h.Name == "" {
+		return fmt.Errorf("registry: OpenAPI hook has no name")
+	}
+	if h.Edit == nil {
+		return fmt.Errorf("registry: OpenAPI hook %q has no Edit function", h.Name)
+	}
+	for _, existing := range r.openAPIHooks {
+		if existing.Name == h.Name {
+			return fmt.Errorf("registry: OpenAPI hook %q is already registered", h.Name)
+		}
+	}
+	r.openAPIHooks = append(r.openAPIHooks, h)
+	r.noteExtension(h.Extension)
+	return nil
+}
+
+// OpenAPIHooks returns the registered OpenAPI hooks in registration order.
+func (r *Registry) OpenAPIHooks() []OpenAPIHook {
+	return append([]OpenAPIHook(nil), r.openAPIHooks...)
+}
+
+// RegisterToolHook adds a hook that edits what the SDK generators publish
+// about an API's MCP tools: the vendor keys of the tool documents, each
+// operation's resolved @mcp record, and keys of its own in each tool's
+// entries. Hooks run in registration order. It needs a Name, unique among
+// tool hooks, and an Edit, an Entry or both.
+func (r *Registry) RegisterToolHook(h ToolHook) error {
+	if err := r.registrable("tool hook " + h.Name); err != nil {
+		return err
+	}
+	if h.Name == "" {
+		return fmt.Errorf("registry: tool hook has no name")
+	}
+	if h.Edit == nil && h.Entry == nil {
+		return fmt.Errorf("registry: tool hook %q has no Edit or Entry function", h.Name)
+	}
+	for _, existing := range r.toolHooks {
+		if existing.Name == h.Name {
+			return fmt.Errorf("registry: tool hook %q is already registered", h.Name)
+		}
+	}
+	r.toolHooks = append(r.toolHooks, h)
+	r.noteExtension(h.Extension)
+	return nil
+}
+
+// ToolHooks returns the registered tool hooks in registration order.
+func (r *Registry) ToolHooks() []ToolHook {
+	return append([]ToolHook(nil), r.toolHooks...)
+}
+
+// PackageDir is an output directory, relative to the output root, under
+// which an extension's generator writes one package per service, each in
+// a directory named after the service: "memstore/go" holds
+// memstore/go/<service>/go.mod. build-all's dependency graph (dist/.deps.json)
+// reads each package's manifest there as it reads the core's packages, and
+// gives it the ID <service>-<Kind>.
+type PackageDir struct {
+	// Extension is the registering extension's Name().
+	Extension string
+	// Language is the manifest's language: LangGo (go.mod), LangRust
+	// (Cargo.toml), LangPython (pyproject.toml) or LangTypeScript
+	// (package.json).
+	Language string
+	// Dir is the directory, in slash form.
+	Dir string
+	// Kind is the package kind the graph records, a lower-case word that
+	// is none of the core's: types, sdk, api, orm and provider (D159).
+	Kind string
+}
+
+// packageKind is a package kind of PackageDir.
+var packageKind = regexp.MustCompile(`^[a-z][a-z0-9]*$`)
+
+// RegisterPackageDir adds an extension's package directory to the
+// dependency graph build-all writes. A directory is registered once.
+func (r *Registry) RegisterPackageDir(d PackageDir) error {
+	if err := r.registrable("package directory " + d.Dir); err != nil {
+		return err
+	}
+	switch d.Language {
+	case LangGo, LangRust, LangPython, LangTypeScript:
+	default:
+		return fmt.Errorf("registry: package directory %q: language %q is none of go, rust, python and typescript", d.Dir, d.Language)
+	}
+	if !packageKind.MatchString(d.Kind) || slices.Contains([]string{"types", "sdk", "api", "orm", "provider"}, d.Kind) {
+		return fmt.Errorf("registry: package directory %q: kind %q must be a lower-case word other than types, sdk, api, orm and provider", d.Dir, d.Kind)
+	}
+	if d.Dir == "" || path.IsAbs(d.Dir) || path.Clean(d.Dir) != d.Dir || strings.HasPrefix(d.Dir, "..") {
+		return fmt.Errorf("registry: package directory %q must be a clean relative path in slash form", d.Dir)
+	}
+	for _, existing := range r.packageDirs {
+		if existing.Dir == d.Dir {
+			return fmt.Errorf("registry: package directory %q is already registered by %s", d.Dir, existing.Extension)
+		}
+	}
+	r.packageDirs = append(r.packageDirs, d)
+	r.noteExtension(d.Extension)
+	return nil
+}
+
+// PackageDirs returns the registered package directories in registration
+// order.
+func (r *Registry) PackageDirs() []PackageDir {
+	return append([]PackageDir(nil), r.packageDirs...)
+}
+
+// RegisterRateLimitKey adds a principal @rateLimit key under an
+// extension's own word for the principal its Go routers count per (D131):
+// a schema writes @rateLimit({ requestsPerMinute, key: k.Name }), and the
+// route counts per the principal k.GoPrincipal reads, as a route with the
+// core's "principal" key counts per the session's. It needs a name that is
+// neither "ip" nor "principal" nor another extension's, and a GoPrincipal.
+func (r *Registry) RegisterRateLimitKey(k RateLimitKey) error {
+	if err := r.registrable("rate limit key " + k.Name); err != nil {
+		return err
+	}
+	if err := k.Validate(); err != nil {
+		return fmt.Errorf("registry: %w", err)
+	}
+	for _, existing := range r.rateLimitKeys {
+		if existing.Name == k.Name {
+			return fmt.Errorf("registry: rate limit key %q is already registered", k.Name)
+		}
+	}
+	r.rateLimitKeys = append(r.rateLimitKeys, k)
+	r.noteExtension(k.Extension)
+	return nil
+}
+
+// RegisterInputDecodeAnswer adds an extension's answer to a request body
+// its input type's decoder refuses (apigen.InputDecodeAnswer): every Go
+// route that decodes that input type answers 400 with the message the
+// answer's function returns for the decoder's error, in place of the
+// refusal every generated server sends. It needs the registering Extension
+// and an answer that passes Validate. One input type takes one answer: a
+// second registration for it is an error that names both extensions.
+func (r *Registry) RegisterInputDecodeAnswer(a apigen.InputDecodeAnswer) error {
+	if err := r.registrable("input decode answer for " + a.InputType); err != nil {
+		return err
+	}
+	if a.Extension == "" {
+		return fmt.Errorf("registry: input decode answer for %q names no extension", a.InputType)
+	}
+	if err := a.Validate(); err != nil {
+		return fmt.Errorf("registry: extension %s: %w", a.Extension, err)
+	}
+	if existing, ok := r.inputDecodeAnswers[a.InputType]; ok {
+		return fmt.Errorf("registry: extension %s registered the input decode answer for %s; extension %s cannot register another",
+			existing.Extension, a.InputType, a.Extension)
+	}
+	if r.inputDecodeAnswers == nil {
+		r.inputDecodeAnswers = map[string]apigen.InputDecodeAnswer{}
+	}
+	r.inputDecodeAnswers[a.InputType] = a
+	r.noteExtension(a.Extension)
+	return nil
+}
+
+// InputDecodeAnswers returns the registered input decode answers by input
+// type name; the api generator reads them as
+// apigen.Options.InputDecodeAnswers.
+func (r *Registry) InputDecodeAnswers() map[string]apigen.InputDecodeAnswer {
+	answers := make(map[string]apigen.InputDecodeAnswer, len(r.inputDecodeAnswers))
+	for name, answer := range r.inputDecodeAnswers {
+		answers[name] = answer
+	}
+	return answers
+}
+
+// RateLimitKeys returns the extensions' principal @rateLimit keys in
+// registration order.
+func (r *Registry) RateLimitKeys() []RateLimitKey {
+	return append([]RateLimitKey(nil), r.rateLimitKeys...)
+}
+
+// isRateLimitKey reports whether a @rateLimit may name key: the core's
+// "ip" and "principal", or a key an extension registered.
+func (r *Registry) isRateLimitKey(key string) bool {
+	if key == ir.RateLimitKeyIP || key == ir.RateLimitKeyPrincipal {
+		return true
+	}
+	for _, k := range r.rateLimitKeys {
+		if k.Name == key {
+			return true
+		}
+	}
+	return false
+}
+
+// RegisterToolInvocationPolicy replaces the core's invocation policy
+// (apigen.DefaultToolInvocationPolicy) with an extension's: the key @mcp
+// reads a visible tool's policy from and every output writes it under, the
+// values it allows, the default a tool that omits it gets, and the values
+// whose tools an API's MCP endpoint confirms before it runs them (D93),
+// every value but the default unless it lists them. It needs the
+// registering Extension and a policy that passes Validate. One registry
+// holds one policy: a second registration is an error that names both
+// extensions, so two extensions that disagree fail at assembly.
+func (r *Registry) RegisterToolInvocationPolicy(p ToolInvocationPolicy) error {
+	if err := r.registrable("tool invocation policy " + p.Key); err != nil {
+		return err
+	}
+	if p.Extension == "" {
+		return fmt.Errorf("registry: tool invocation policy %q names no extension", p.Key)
+	}
+	if r.toolInvocation != nil {
+		return fmt.Errorf("registry: extension %s registered the tool invocation policy %q; extension %s cannot register %q as well",
+			r.toolInvocation.Extension, r.toolInvocation.Key, p.Extension, p.Key)
+	}
+	if err := p.Validate(); err != nil {
+		return fmt.Errorf("registry: tool invocation policy of extension %s: %w", p.Extension, err)
+	}
+	p.Values = append([]string(nil), p.Values...)
+	p.Confirm = append([]string(nil), p.Confirm...)
+	r.toolInvocation = &p
+	r.noteExtension(p.Extension)
+	return nil
+}
+
+// ToolInvocationPolicy returns the registered invocation policy, or the
+// core's when no extension registered one.
+func (r *Registry) ToolInvocationPolicy() ToolInvocationPolicy {
+	if r.toolInvocation == nil {
+		return apigen.DefaultToolInvocationPolicy()
+	}
+	p := *r.toolInvocation
+	p.Values = append([]string(nil), p.Values...)
+	p.Confirm = append([]string(nil), p.Confirm...)
+	return p
+}
+
+// Kind returns the spec registered under name.
+func (r *Registry) Kind(name string) (KindSpec, bool) {
+	spec, ok := r.kinds[name]
+	return spec, ok
+}
+
+// KnowsKind reports whether kind is registered. The schemaconfig readers
+// take it as their kind predicate: the registry's kind set is the only set
+// of schema kinds, core or extension.
+func (r *Registry) KnowsKind(kind ir.SchemaKind) bool {
+	_, ok := r.kinds[string(kind)]
+	return ok
+}
+
+// Kinds returns the registered kind names, sorted.
+func (r *Registry) Kinds() []string {
+	names := make([]string, 0, len(r.kinds))
+	for name := range r.kinds {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// Decorator returns the spec registered for (name, target).
+func (r *Registry) Decorator(name string, target DecoratorTarget) (DecoratorSpec, bool) {
+	spec, ok := r.decorators[decoratorKey{name: name, target: target}]
+	return spec, ok
+}
+
+// Decorators returns every registered decorator sorted by extension, name
+// and target, the order the JSON Schema composition emits them in.
+func (r *Registry) Decorators() []DecoratorSpec {
+	specs := make([]DecoratorSpec, 0, len(r.decorators))
+	for _, spec := range r.decorators {
+		specs = append(specs, spec)
+	}
+	sort.Slice(specs, func(i, j int) bool {
+		a, b := specs[i], specs[j]
+		if a.Extension != b.Extension {
+			return a.Extension < b.Extension
+		}
+		if a.Name != b.Name {
+			return a.Name < b.Name
+		}
+		return a.Target < b.Target
+	})
+	return specs
+}
+
+// IsAuthoringPackage reports whether pkg is a schema authoring package: one
+// of Naming.AuthoringPackages or the declaring package of a registered
+// decorator. The TS frontend accepts decorators and type wrappers only from
+// these, and verify applies the per-kind import rules to them.
+// IsAuthoringPackage reports whether pkg is an authoring package: one of
+// Naming.AuthoringPackages, a specifier the [package_aliases] table maps onto
+// one, or a package some registered decorator declares.
+func (r *Registry) IsAuthoringPackage(pkg string) bool {
+	return r.authoring[pkg]
+}
+
+// PackageAllowsKind reports whether a schema of kind may import authoring
+// package pkg as far as the registered decorators go: true when no decorator
+// is declared in pkg (type wrappers, enums, config helpers), or when at least
+// one decorator declared in pkg allows kind. A package whose every decorator
+// is restricted to other kinds offers a schema of this kind nothing it may
+// use, so verify rejects the import the way it rejects
+// KindSpec.ForbiddenPackages. This is how a grouping kind's authoring
+// package stays out of DB, API and General schemas without those kinds
+// naming it.
+func (r *Registry) PackageAllowsKind(pkg string, kind string) bool {
+	declared := false
+	for _, spec := range r.decorators {
+		if !spec.DeclaredIn(pkg) {
+			continue
+		}
+		declared = true
+		if spec.AllowsKind(kind) {
+			return true
+		}
+	}
+	return !declared
+}
+
+// Extensions returns the names of every extension that registered
+// something or was passed to Use, sorted.
+func (r *Registry) Extensions() []string {
+	names := make([]string, 0, len(r.extensions))
+	for name := range r.extensions {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// Document returns the document spec registered under name.
+func (r *Registry) Document(name string) (DocumentSpec, bool) {
+	spec, ok := r.documents[name]
+	return spec, ok
+}
+
+// Documents returns every registered document, sorted by Name.
+func (r *Registry) Documents() []DocumentSpec {
+	specs := make([]DocumentSpec, 0, len(r.documents))
+	for _, spec := range r.documents {
+		specs = append(specs, spec)
+	}
+	sort.Slice(specs, func(i, j int) bool { return specs[i].Name < specs[j].Name })
+	return specs
+}
+
+// Generator returns the generator spec registered under name.
+func (r *Registry) Generator(name string) (GeneratorSpec, bool) {
+	spec, ok := r.generators[name]
+	return spec, ok
+}
+
+// Pipeline returns the generators Run executes for kind: the kind's own
+// Pipeline in order, then every other generator whose Kinds names this kind,
+// in registration order. Unknown kinds yield nil.
+func (r *Registry) Pipeline(kind string) []GeneratorSpec {
+	spec, ok := r.kinds[kind]
+	if !ok {
+		return nil
+	}
+	seen := make(map[string]bool, len(spec.Pipeline))
+	pipeline := make([]GeneratorSpec, 0, len(spec.Pipeline))
+	for _, name := range spec.Pipeline {
+		gen, ok := r.generators[name]
+		if !ok || seen[name] {
+			continue
+		}
+		seen[name] = true
+		pipeline = append(pipeline, gen)
+	}
+	for _, name := range r.generatorOrder {
+		gen := r.generators[name]
+		if seen[name] || !containsString(gen.Kinds, kind) {
+			continue
+		}
+		seen[name] = true
+		pipeline = append(pipeline, gen)
+	}
+	return pipeline
+}
+
+// OutputKeys returns the schema.config outputs keys some generator claims.
+// Core keys come first in registration order, extension keys after them
+// sorted: the ParseOutputs error message lists them and its text must not
+// change for core-only registries.
+func (r *Registry) OutputKeys() []string {
+	var core, ext []string
+	for _, name := range r.generatorOrder {
+		gen := r.generators[name]
+		if gen.OutputKey == "" {
+			continue
+		}
+		if gen.Extension == "" {
+			core = append(core, gen.OutputKey)
+		} else {
+			ext = append(ext, gen.OutputKey)
+		}
+	}
+	sort.Strings(ext)
+	return append(core, ext...)
+}
+
+// BuildAllHooks returns the registered hooks in registration order.
+func (r *Registry) BuildAllHooks() []BuildAllHook {
+	return append([]BuildAllHook(nil), r.hooks...)
+}
+
+// Naming returns the naming configuration the registry was built with.
+func (r *Registry) Naming() Naming {
+	return r.naming
+}
+
+// ExtensionConfig returns the [extension.<ext>] table from superschematic.toml,
+// nil when the file declares none.
+func (r *Registry) ExtensionConfig(ext string) map[string]any {
+	cfg, _ := r.naming.ExtensionConfig(ext)
+	return cfg
+}
+
+func containsString(list []string, want string) bool {
+	for _, s := range list {
+		if s == want {
+			return true
+		}
+	}
+	return false
 }

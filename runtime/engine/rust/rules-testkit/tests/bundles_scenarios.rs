@@ -1,7 +1,7 @@
 //! The hand-written scenarios of D103's step 5's bundles
 //! (`core-bundles.json`) replayed on the core: Reservation, Barrier,
 //! Mailbox and Assignment, each a table whose uses are the parts the loader
-//! expands the bundle into, which `internal/loader`'s
+//! expands the bundle into, which `loader`'s
 //! TestBundleScenariosAreTheLoadersParts holds the file's defines to. A
 //! bundle defines no rules, so the core runs its parts as it runs any
 //! table's uses: a booking's hold of its room's time, its payment, its

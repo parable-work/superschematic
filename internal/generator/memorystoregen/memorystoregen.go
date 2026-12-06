@@ -27,8 +27,8 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/typegen"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // Name is the generator's name in the MemoryStore kind's pipeline.

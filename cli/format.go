@@ -15,8 +15,8 @@ import (
 	"github.com/parable-work/superschematic/internal/loader/schemafile"
 	"github.com/parable-work/superschematic/internal/loader/tsreader"
 	"github.com/parable-work/superschematic/internal/loader/yamlreader"
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/writer"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // formatFlags holds one format command's flag values.

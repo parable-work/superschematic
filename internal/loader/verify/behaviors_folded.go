@@ -3,8 +3,8 @@ package verify
 import (
 	"slices"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // FoldedBehaviors are the behaviors D103 folds into schema features, by

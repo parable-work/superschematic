@@ -2,8 +2,8 @@ package verify
 
 import (
 	"github.com/parable-work/superschematic/internal/generator/goutil"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // checkJobs checks an API service's jobs (D52) in every form: only an API

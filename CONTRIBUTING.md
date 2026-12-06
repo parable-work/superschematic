@@ -70,9 +70,9 @@ By making a contribution to this project, I certify that:
 | [`cmd/superschematic/`](cmd/superschematic/) | The installed binary, a Go module of its own: the core with the official extensions (gcp, cloudflare, embedded, resolvers, pulumi, tailscale, keyauth) linked |
 | [`internal/cmd/superschematic-core/`](internal/cmd/superschematic-core/) | The core with no extension linked, which `make cli-smoke` and the examples' scripts run; never shipped |
 | [`cli/`](cli/) | `cli.New(Config, ...Extension)` and the commands: `init`, `check`, `build`, `build-all`, `migrate`, `queries`, `json-schema`, `format`, `behaviors`, `env`, `catalog`, `new`, `stack`, `identity`, `tasks` |
-| [`registry/`](registry/), [`loader/`](loader/), [`schemadeps/`](schemadeps/) | The public packages an extension imports |
+| [`registry/`](registry/), [`generator/`](generator/), [`loader/`](loader/), [`schemadeps/`](schemadeps/) | The public packages an extension imports: the registry, the generators' entry points and the loader |
 | [`uimodel/`](uimodel/) | The labels, controls and display rules a generated UI applies to a schema, which Topcoat's Rust forms and records read, and a Site's TypeScript ones are to (#699); public, as an extension imports it |
-| [`internal/`](internal/) | The loader, the generators, the writers, the build plan and the cache |
+| [`internal/`](internal/) | The loader's frontends, the generators, the writers, the build plan and the cache |
 | [`ir/`](ir/) | The schema IR, its own Go module; [`ir/typescript/`](ir/typescript/) is `@superschematic/schema-ir`, its types and the data form's JSON Schema |
 | [`packages/`](packages/) | The authoring packages schemas import: `@superschematic/{schema,db,api,schema-config,stack,memory-store,tasks}` |
 | [`runtime/schema/`](runtime/schema/) | The schema runtime generated types link, in Go, TypeScript and Python, and the helpers the generated Rust validators call |
@@ -469,8 +469,8 @@ output.
 The core registers the `session` auth provider and the generic scalar set.
 A kind, decorator, generator, provider or scalar that only one deployment
 needs belongs in an extension (see `extensions/`), not in `internal/`.
-Public packages an extension imports (`registry`, `loader`, `cli`,
-`schemadeps`) are the extension seam; changing their exported API is a
+Public packages an extension imports (`registry`, `generator`, `loader`,
+`cli`, `schemadeps`) are the extension seam; changing their exported API is a
 breaking change.
 
 ### Prose

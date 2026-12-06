@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/stackdeploy"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -558,7 +559,7 @@ func TestRunJob(t *testing.T) {
 	}
 
 	none := &stacktest.Extension{NoJobRunner: true}
-	reg, err := registry.Assemble(registry.DefaultNaming(), none)
+	reg, err := generator.Assemble(registry.DefaultNaming(), none)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -618,7 +619,7 @@ func TestRunQueue(t *testing.T) {
 	}
 
 	none := &stacktest.Extension{NoQueueRunner: true}
-	reg, err := registry.Assemble(registry.DefaultNaming(), none)
+	reg, err := generator.Assemble(registry.DefaultNaming(), none)
 	if err != nil {
 		t.Fatal(err)
 	}

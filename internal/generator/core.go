@@ -9,11 +9,11 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/sitegen"
 	"github.com/parable-work/superschematic/internal/generator/stackgen"
 	"github.com/parable-work/superschematic/internal/generator/tasksgen"
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/stack/generic"
 	"github.com/parable-work/superschematic/internal/stack/local"
 	inttasks "github.com/parable-work/superschematic/internal/tasks"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // sqlOutputSchema is the JSON Schema of outputs.sql. registry.ParseOutputs

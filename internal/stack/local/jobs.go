@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // The jobs of a local environment (docs/stack-model.md, section 8.7, D52).

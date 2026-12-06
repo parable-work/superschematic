@@ -5,7 +5,7 @@
 //	packages/schema/src/behavior-config-schemas.ts
 //
 // Each <Name>ConfigSchema is the behavior's configSchema
-// (internal/registry/behaviors/<name>.behavior.json) as
+// (registry/behaviors/<name>.behavior.json) as
 // behaviortypes.TSRenderer writes it, readonly as the authoring types are,
 // and BehaviorConfigSchemas keys them by name. They are the table's form:
 // every member the schema accepts, a table's alone among them. The types a
@@ -37,7 +37,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader/verify"
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 const outputPath = "packages/schema/src/behavior-config-schemas.ts"
@@ -103,7 +103,7 @@ func render() ([]byte, error) {
 	var b strings.Builder
 	b.WriteString(`// @generated; do not edit
 // The config schema of each behavior an engine runs, as TypeScript: the
-// configSchema of its declaration (internal/registry/behaviors in the
+// configSchema of its declaration (registry/behaviors in the
 // superschematic repository), every member it accepts, a table's alone
 // among them. behavior.ts holds the types an engine type's author writes
 // against, and behavior-config.typecheck.ts holds them to these.

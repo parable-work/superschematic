@@ -8,9 +8,9 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	. "github.com/parable-work/superschematic/internal/generator/sqlutil"
-	"github.com/parable-work/superschematic/internal/loader"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // mergePlan loads fixture and writes the merge of its table of type name,

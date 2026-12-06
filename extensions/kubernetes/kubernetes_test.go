@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"github.com/parable-work/superschematic/generator"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,7 +41,7 @@ func (pulumiStub) Register(r *registry.Registry) error {
 
 func assemble(t *testing.T, extra ...registry.Extension) *registry.Registry {
 	t.Helper()
-	reg, err := registry.Assemble(registry.DefaultNaming(), append([]registry.Extension{kubernetes.Extension{}, pulumiStub{}}, extra...)...)
+	reg, err := generator.Assemble(registry.DefaultNaming(), append([]registry.Extension{kubernetes.Extension{}, pulumiStub{}}, extra...)...)
 	if err != nil {
 		t.Fatalf("assemble: %v", err)
 	}

@@ -18,12 +18,11 @@ import (
 	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/cigen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/release"
 	ir "github.com/parable-work/superschematic/ir"
-	publicregistry "github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/loader"
+	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack/stacktest"
 )
 
@@ -44,7 +43,7 @@ const (
 
 // pulumi is the tool the fake provisioner declares in these tests, as the
 // pulumi provisioner declares its CLI.
-var pulumi = publicregistry.CLITool{Name: "pulumi", Version: "3.259.0"}
+var pulumi = registry.CLITool{Name: "pulumi", Version: "3.259.0"}
 
 // testRelease is the release the tests render as, with a made-up digest
 // of its archives for each platform.
@@ -125,7 +124,7 @@ func newRepo(t *testing.T, opts ...repoOption) *repo {
 	for _, opt := range opts {
 		opt(t, root)
 	}
-	reg, err := publicregistry.Assemble(publicregistry.DefaultNaming(), &stacktest.Extension{Tools: []publicregistry.CLITool{pulumi}})
+	reg, err := generator.Assemble(registry.DefaultNaming(), &stacktest.Extension{Tools: []registry.CLITool{pulumi}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -610,12 +609,12 @@ func TestRendererNamesEnvironmentsWithNoJob(t *testing.T) {
 	env := func(name string, params ...string) *ir.ResolvedEnvironment {
 		return &ir.ResolvedEnvironment{Stack: "shop-stack", Environment: name, Target: stacktest.Target, Parameters: params}
 	}
-	identity := &publicregistry.CIIdentity{Kind: stacktest.WorkloadIdentity, Fields: map[string]string{"provider": "projects/1/p", "account": "a@b"}}
-	req := publicregistry.CIRequest{
-		Stack:   publicregistry.CIStack{Name: "shop-stack", Dir: "schemas/services/shop-stack", ServicesRoot: "schemas/services", SchemasRoot: "schemas", OutputRoot: "schemas/dist"},
-		Options: publicregistry.CIOptions{Branch: "main"},
+	identity := &registry.CIIdentity{Kind: stacktest.WorkloadIdentity, Fields: map[string]string{"provider": "projects/1/p", "account": "a@b"}}
+	req := registry.CIRequest{
+		Stack:   registry.CIStack{Name: "shop-stack", Dir: "schemas/services/shop-stack", ServicesRoot: "schemas/services", SchemasRoot: "schemas", OutputRoot: "schemas/dist"},
+		Options: registry.CIOptions{Branch: "main"},
 		Version: version,
-		Environments: []publicregistry.CIEnvironment{
+		Environments: []registry.CIEnvironment{
 			{Environment: env("Staging"), HasSeam: true, Planner: identity, Deployer: identity},
 			{Environment: env("Matrix", "pr", "region"), HasSeam: true, Planner: identity, Deployer: identity},
 			{Environment: env("Production"), HasSeam: true},
@@ -654,14 +653,14 @@ func TestRendererNamesEnvironmentsWithNoJob(t *testing.T) {
 	}
 
 	unknown := req
-	unknown.Environments = []publicregistry.CIEnvironment{{Environment: env("Staging"), HasSeam: true,
-		Planner: &publicregistry.CIIdentity{Kind: "aws-oidc"}, Deployer: identity}}
+	unknown.Environments = []registry.CIEnvironment{{Environment: env("Staging"), HasSeam: true,
+		Planner: &registry.CIIdentity{Kind: "aws-oidc"}, Deployer: identity}}
 	if _, err := cigen.GitHub().Render(unknown); err == nil || !strings.Contains(err.Error(), `cannot sign in with a CI identity of kind "aws-oidc"`) {
 		t.Errorf("an unknown identity kind: %v", err)
 	}
 	tool := req
-	tool.Environments = []publicregistry.CIEnvironment{{Environment: env("Staging"), HasSeam: true, Planner: identity, Deployer: identity,
-		Tools: []publicregistry.CLITool{{Name: "terraform", Version: "1.9.0"}}}}
+	tool.Environments = []registry.CIEnvironment{{Environment: env("Staging"), HasSeam: true, Planner: identity, Deployer: identity,
+		Tools: []registry.CLITool{{Name: "terraform", Version: "1.9.0"}}}}
 	if _, err := cigen.GitHub().Render(tool); err == nil || !strings.Contains(err.Error(), "has no step that installs tool terraform") {
 		t.Errorf("an unknown tool: %v", err)
 	}
@@ -674,8 +673,8 @@ func TestGoJobsAndWorkersInCheck(t *testing.T) {
 	req := storefrontRequest()
 	env := *req.Environments[0].Environment
 	env.Deployables = []*ir.ResolvedDeployable{
-		{Name: "shop-orders-fulfil-orders", Kind: ir.DeployableWorker, Language: publicregistry.APILanguageGo, Services: []ir.ServiceRef{{Name: "shop-orders", Kind: ir.SchemaKindAPI}}},
-		{Name: "shop-orders-ship-orders", Kind: ir.DeployableJob, Language: publicregistry.APILanguageGo, Services: []ir.ServiceRef{{Name: "shop-orders", Kind: ir.SchemaKindAPI}}},
+		{Name: "shop-orders-fulfil-orders", Kind: ir.DeployableWorker, Language: registry.APILanguageGo, Services: []ir.ServiceRef{{Name: "shop-orders", Kind: ir.SchemaKindAPI}}},
+		{Name: "shop-orders-ship-orders", Kind: ir.DeployableJob, Language: registry.APILanguageGo, Services: []ir.ServiceRef{{Name: "shop-orders", Kind: ir.SchemaKindAPI}}},
 	}
 	req.Environments[0].Environment = &env
 	req.Stack.TypeScriptImplementations = nil
@@ -711,7 +710,7 @@ const tsGolden = "testdata/golden/storefront-stack.yml"
 // TypeScript job of shop-pricing and a TypeScript worker of
 // shop-storefront (D52, D53), whose schemas root has no lockfile, in one
 // cloud environment.
-func storefrontRequest() publicregistry.CIRequest {
+func storefrontRequest() registry.CIRequest {
 	deployable := func(kind ir.DeployableKind, name, language string, services ...string) *ir.ResolvedDeployable {
 		d := &ir.ResolvedDeployable{Name: name, Kind: kind, Language: language}
 		for _, s := range services {
@@ -722,30 +721,30 @@ func storefrontRequest() publicregistry.CIRequest {
 	server := func(name, language string, services ...string) *ir.ResolvedDeployable {
 		return deployable(ir.DeployableServer, name, language, services...)
 	}
-	identity := func(role string) *publicregistry.CIIdentity {
-		return &publicregistry.CIIdentity{Kind: stacktest.WorkloadIdentity, Fields: map[string]string{
+	identity := func(role string) *registry.CIIdentity {
+		return &registry.CIIdentity{Kind: stacktest.WorkloadIdentity, Fields: map[string]string{
 			"provider": "projects/123456789012/locations/global/workloadIdentityPools/storefront-stack-ci/providers/ci",
 			"account":  "storefront-stack-" + role + "@acme-staging.fake.test",
 		}}
 	}
-	return publicregistry.CIRequest{
-		Stack: publicregistry.CIStack{
+	return registry.CIRequest{
+		Stack: registry.CIStack{
 			Name: "storefront-stack", Dir: "schemas/services/storefront-stack", ServicesRoot: "schemas/services", SchemasRoot: "schemas", OutputRoot: "schemas/dist",
 			TypeScriptImplementations: map[string]string{"shop-storefront": "typescript/shop-storefront", "shop-pricing": "typescript/shop-pricing"},
 		},
-		Options: publicregistry.CIOptions{Branch: "main"},
+		Options: registry.CIOptions{Branch: "main"},
 		Version: version,
-		Archives: map[string]publicregistry.CIArchive{"linux-x64": {
+		Archives: map[string]registry.CIArchive{"linux-x64": {
 			URL:    "https://github.com/parable-work/superschematic/releases/download/v1.2.3/superschematic-archives_1.2.3_linux-x64.tar.gz",
 			SHA256: testRelease.Archives["linux-x64"],
 		}},
-		Environments: []publicregistry.CIEnvironment{{
+		Environments: []registry.CIEnvironment{{
 			Environment: &ir.ResolvedEnvironment{Stack: "storefront-stack", Environment: "Staging", Target: stacktest.Target, Deployables: []*ir.ResolvedDeployable{
-				server("Orders", publicregistry.APILanguageGo, "shop-orders"),
-				server("pricing", publicregistry.APILanguageTypeScript, "shop-pricing"),
-				server("storefront", publicregistry.APILanguageTypeScript, "shop-storefront"),
-				deployable(ir.DeployableWorker, "shop-storefront-remind-shoppers", publicregistry.APILanguageTypeScript, "shop-storefront"),
-				deployable(ir.DeployableJob, "shop-pricing-refresh-quotes", publicregistry.APILanguageTypeScript, "shop-pricing"),
+				server("Orders", registry.APILanguageGo, "shop-orders"),
+				server("pricing", registry.APILanguageTypeScript, "shop-pricing"),
+				server("storefront", registry.APILanguageTypeScript, "shop-storefront"),
+				deployable(ir.DeployableWorker, "shop-storefront-remind-shoppers", registry.APILanguageTypeScript, "shop-storefront"),
+				deployable(ir.DeployableJob, "shop-pricing-refresh-quotes", registry.APILanguageTypeScript, "shop-pricing"),
 			}},
 			HasSeam: true, Planner: identity("planner"), Deployer: identity("deployer"),
 		}},
@@ -912,9 +911,9 @@ func TestCheckFindsTheTypeScriptImplementations(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(stackDir, "src", "stack.schema.yaml"), readFile(t, filepath.Join(tsServices, "ts-cloud-stack", "src", "stack.schema.yaml")), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			names := publicregistry.DefaultNaming()
+			names := registry.DefaultNaming()
 			names.ImplementationPaths.TypeScript = tc.template
-			reg, err := publicregistry.Assemble(names, &stacktest.Extension{})
+			reg, err := generator.Assemble(names, &stacktest.Extension{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -965,21 +964,21 @@ func TestCheckFindsTheTypeScriptImplementations(t *testing.T) {
 // npm ci. A stack whose environment deploys a site it does not locate is
 // refused.
 func TestSitesInTheWorkflow(t *testing.T) {
-	identity := &publicregistry.CIIdentity{Kind: stacktest.WorkloadIdentity, Fields: map[string]string{"provider": "projects/1/p", "account": "a@b"}}
+	identity := &registry.CIIdentity{Kind: stacktest.WorkloadIdentity, Fields: map[string]string{"provider": "projects/1/p", "account": "a@b"}}
 	env := func(name string, params ...string) *ir.ResolvedEnvironment {
 		return &ir.ResolvedEnvironment{Stack: "web-stack", Environment: name, Target: stacktest.Target, Parameters: params, Deployables: []*ir.ResolvedDeployable{
 			{Name: "shop-web", Kind: ir.DeployableSite, Site: &ir.ResolvedSite{Dir: "web/shop-web", Build: "bundle", Output: "dist"}},
 		}}
 	}
-	req := publicregistry.CIRequest{
-		Stack: publicregistry.CIStack{
+	req := registry.CIRequest{
+		Stack: registry.CIStack{
 			Name: "web-stack", Dir: "schemas/services/web-stack", ServicesRoot: "schemas/services", SchemasRoot: "schemas", OutputRoot: "schemas/dist",
-			PackageManager: publicregistry.PackageManagerNPM,
-			Sites:          map[string]publicregistry.CISite{"shop-web": {Dir: "apps/web/shop-web", Build: "bundle"}},
+			PackageManager: registry.PackageManagerNPM,
+			Sites:          map[string]registry.CISite{"shop-web": {Dir: "apps/web/shop-web", Build: "bundle"}},
 		},
-		Options: publicregistry.CIOptions{Branch: "main"},
+		Options: registry.CIOptions{Branch: "main"},
 		Version: version,
-		Environments: []publicregistry.CIEnvironment{
+		Environments: []registry.CIEnvironment{
 			{Environment: env("Staging"), HasSeam: true, Planner: identity, Deployer: identity},
 			{Environment: env("Preview", "pr"), HasSeam: true, Planner: identity, Deployer: identity},
 		},
@@ -1060,21 +1059,21 @@ func TestSitesInTheWorkflow(t *testing.T) {
 // workspace, since it runs bundle.ts, and no cloud job does (D64; D47,
 // amended).
 func TestBundlesInTheWorkflow(t *testing.T) {
-	identity := &publicregistry.CIIdentity{Kind: stacktest.WorkloadIdentity, Fields: map[string]string{"provider": "projects/1/p", "account": "a@b"}}
+	identity := &registry.CIIdentity{Kind: stacktest.WorkloadIdentity, Fields: map[string]string{"provider": "projects/1/p", "account": "a@b"}}
 	env := func(name string, artifact ir.Artifact, params ...string) *ir.ResolvedEnvironment {
 		return &ir.ResolvedEnvironment{Stack: "edge-stack", Environment: name, Target: stacktest.Target, Parameters: params, Deployables: []*ir.ResolvedDeployable{
-			{Name: "shop-storefront", Kind: ir.DeployableServer, Language: publicregistry.APILanguageTypeScript, Artifact: artifact},
-			{Name: "shop-pricing", Kind: ir.DeployableServer, Language: publicregistry.APILanguageTypeScript, Artifact: ir.ArtifactImage},
+			{Name: "shop-storefront", Kind: ir.DeployableServer, Language: registry.APILanguageTypeScript, Artifact: artifact},
+			{Name: "shop-pricing", Kind: ir.DeployableServer, Language: registry.APILanguageTypeScript, Artifact: ir.ArtifactImage},
 		}}
 	}
-	req := publicregistry.CIRequest{
-		Stack: publicregistry.CIStack{
+	req := registry.CIRequest{
+		Stack: registry.CIStack{
 			Name: "edge-stack", Dir: "schemas/services/edge-stack", ServicesRoot: "schemas/services", SchemasRoot: "schemas", OutputRoot: "schemas/dist",
-			PackageManager: publicregistry.PackageManagerNPM,
+			PackageManager: registry.PackageManagerNPM,
 		},
-		Options: publicregistry.CIOptions{Branch: "main"},
+		Options: registry.CIOptions{Branch: "main"},
 		Version: version,
-		Environments: []publicregistry.CIEnvironment{
+		Environments: []registry.CIEnvironment{
 			{Environment: env("Dev", ir.ArtifactImage), HasSeam: true, Planner: identity, Deployer: identity},
 			{Environment: env("Staging", ir.ArtifactBundle), HasSeam: true, Planner: identity, Deployer: identity},
 			{Environment: env("Preview", ir.ArtifactBundle, "pr"), HasSeam: true, Planner: identity, Deployer: identity},
@@ -1360,31 +1359,31 @@ func parseWorkflow(t *testing.T, data []byte) parsed {
 // a plan's and a preview's from the repository's. A field that is no
 // secret's name is refused.
 func TestAPITokenIdentity(t *testing.T) {
-	identity := func(token, passphrase string) *publicregistry.CIIdentity {
-		return &publicregistry.CIIdentity{Kind: "cloudflare-api-token", Fields: map[string]string{"token": token, "passphrase": passphrase}}
+	identity := func(token, passphrase string) *registry.CIIdentity {
+		return &registry.CIIdentity{Kind: "cloudflare-api-token", Fields: map[string]string{"token": token, "passphrase": passphrase}}
 	}
 	env := func(name string, params ...string) *ir.ResolvedEnvironment {
 		return &ir.ResolvedEnvironment{Stack: "edge-stack", Environment: name, Target: "edge", Provisioner: "pulumi", Parameters: params}
 	}
-	tools := []publicregistry.CLITool{pulumi}
-	request := func(envs ...publicregistry.CIEnvironment) publicregistry.CIRequest {
-		return publicregistry.CIRequest{
-			Stack: publicregistry.CIStack{
+	tools := []registry.CLITool{pulumi}
+	request := func(envs ...registry.CIEnvironment) registry.CIRequest {
+		return registry.CIRequest{
+			Stack: registry.CIStack{
 				Name: "edge-stack", Dir: "schemas/services/edge-stack", ServicesRoot: "schemas/services",
 				SchemasRoot: "schemas", OutputRoot: "schemas/dist",
 			},
 			Environments: envs,
-			Options:      publicregistry.CIOptions{Branch: "main"},
+			Options:      registry.CIOptions{Branch: "main"},
 			Version:      version,
 		}
 	}
 	files, err := cigen.GitHub().Render(request(
-		publicregistry.CIEnvironment{
+		registry.CIEnvironment{
 			Environment: env("Staging"), HasSeam: true, Tools: tools,
 			Planner:  identity("CLOUDFLARE_PLANNER_TOKEN_STAGING", "PULUMI_CONFIG_PASSPHRASE_STAGING"),
 			Deployer: identity("CLOUDFLARE_API_TOKEN", "PULUMI_CONFIG_PASSPHRASE"),
 		},
-		publicregistry.CIEnvironment{
+		registry.CIEnvironment{
 			Environment: env("Preview", "pr"), HasSeam: true, Tools: tools,
 			Deployer: identity("CLOUDFLARE_PREVIEW_TOKEN_PREVIEW", "PULUMI_CONFIG_PASSPHRASE_PREVIEW"),
 		},
@@ -1440,7 +1439,7 @@ func TestAPITokenIdentity(t *testing.T) {
 		t.Errorf("check has env %v", w.jobs["check"].Env)
 	}
 
-	_, err = cigen.GitHub().Render(request(publicregistry.CIEnvironment{
+	_, err = cigen.GitHub().Render(request(registry.CIEnvironment{
 		Environment: env("Staging"), HasSeam: true, Tools: tools,
 		Planner:  identity("CLOUDFLARE_PLANNER_TOKEN_STAGING", "PASS }} ${{ github.token"),
 		Deployer: identity("CLOUDFLARE_API_TOKEN", "PULUMI_CONFIG_PASSPHRASE"),
@@ -1645,7 +1644,7 @@ func TestTheWorkflowStepRefusesAMissingOrStaleWorkflow(t *testing.T) {
 func TestQueryVerifyInCheck(t *testing.T) {
 	t.Run("postgres queries", func(t *testing.T) {
 		req := storefrontRequest()
-		req.Stack.QueryServices = []publicregistry.CIQueryService{
+		req.Stack.QueryServices = []registry.CIQueryService{
 			{Name: "ledger-db", Dir: "schemas/services/ledger-db", Postgres: true},
 		}
 		files, err := cigen.GitHub().Render(req)
@@ -1681,7 +1680,7 @@ func TestQueryVerifyInCheck(t *testing.T) {
 
 	t.Run("pgvector queries", func(t *testing.T) {
 		req := storefrontRequest()
-		req.Stack.QueryServices = []publicregistry.CIQueryService{
+		req.Stack.QueryServices = []registry.CIQueryService{
 			{Name: "search-db", Dir: "schemas/services/search-db", Postgres: true, NeedsVectors: true},
 		}
 		files, err := cigen.GitHub().Render(req)
@@ -1696,7 +1695,7 @@ func TestQueryVerifyInCheck(t *testing.T) {
 
 	t.Run("sqlite-only queries", func(t *testing.T) {
 		req := storefrontRequest()
-		req.Stack.QueryServices = []publicregistry.CIQueryService{
+		req.Stack.QueryServices = []registry.CIQueryService{
 			{Name: "local-db", Dir: "schemas/services/local-db", SQLite: true},
 		}
 		files, err := cigen.GitHub().Render(req)

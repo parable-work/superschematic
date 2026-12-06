@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestTheFilePassNeedsAttachmentsAndAFilesSlot holds WithFiles to its

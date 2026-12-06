@@ -32,8 +32,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // Expand adds to each type of schema the uses its bundles add, after the

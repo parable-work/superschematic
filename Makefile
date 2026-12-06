@@ -143,7 +143,7 @@ schema-file-types-check:
 
 # packages/schema/src/behavior-config-schemas.ts, each engine behavior's
 # configSchema as a TypeScript type, is written from the core's behavior
-# declarations (internal/registry/behaviors), and behavior-config.typecheck.ts
+# declarations (registry/behaviors), and behavior-config.typecheck.ts
 # holds behavior.ts's config types to it. CI fails when the committed file
 # differs.
 behavior-config-types:
@@ -207,13 +207,13 @@ generic-schemas-check:
 	go run ./internal/tools/providerschemas -check
 
 # The core's behaviors a class declares (D103) derive their declarations
-# from it (internal/registry/behaviors/<name>.behavior.ts, read by the
+# from it (registry/behaviors/<name>.behavior.ts, read by the
 # TypeScript reader, behaviorclasses), which needs superscalar's checkout
 # in third_party, and so does acme.Rating, the acme example's declarative
 # behavior (examples/acme-schematic/ext/rating.behavior.ts, D103's step
 # 5), whose rating.behavior.json the extension embeds. Then the behaviors'
 # core (rules-behaviors) implements the core's behaviors over a copy of each
-# declaration (internal/registry/behaviors), which the core with no
+# declaration (registry/behaviors), which the core with no
 # extension linked writes into the crate, every core behavior's at once
 # (D103, #587): each behavior embeds its copy with include_str!. The
 # engine's crates, which carried their own packages' copies, are gone. CI
@@ -496,30 +496,30 @@ cli-smoke: $(CORE_BIN)
 	@for s in fixture-db fixture-api fixture-general; do \
 		$(CORE_BIN) build internal/loader/tsreader/testdata/services/$$s --out /tmp/superschematic-cli-smoke || exit 1; done
 	@for s in fixture-db-json fixture-general-yaml fixture-behaviors-json; do \
-		$(CORE_BIN) build internal/loader/testdata/services/$$s --out /tmp/superschematic-cli-smoke || exit 1; done
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-behaviors-json --emit-ir --out /tmp/superschematic-cli-smoke \
+		$(CORE_BIN) build loader/testdata/services/$$s --out /tmp/superschematic-cli-smoke || exit 1; done
+	@$(CORE_BIN) build loader/testdata/services/fixture-behaviors-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-cross-instance-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-cross-instance-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-rollups-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-rollups-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-reactions-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-reactions-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-variants-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-variants-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-staterules-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-staterules-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-approvals-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-approvals-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-numbering-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-numbering-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-timers-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-timers-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-workqueue-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-workqueue-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-commerce-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-commerce-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-derived-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-derived-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
 	@$(CORE_BIN) build internal/loader/tsreader/testdata/services/fixture-seats-db --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
@@ -527,7 +527,7 @@ cli-smoke: $(CORE_BIN)
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
 	@$(CORE_BIN) build internal/loader/tsreader/testdata/services/fixture-pool-db --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-commerce-currency-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-commerce-currency-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>/tmp/superschematic-cli-smoke/commerce-currency-ir.json
 	@grep -q '"name": "Finance.Currency"' /tmp/superschematic-cli-smoke/commerce-currency-ir.json \
 		|| { echo "cli-smoke: the commerce currency fixture's IR names no Finance.Currency"; exit 1; }

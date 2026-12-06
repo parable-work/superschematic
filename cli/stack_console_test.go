@@ -11,9 +11,9 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/console"
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/stack/local"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // statusProvisioner is a provisioner that reads a DB service's migration

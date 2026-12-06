@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
+
 	"github.com/parable-work/superschematic/registry"
 
 	"github.com/parable-work/superschematic/extensions/resolvers"
@@ -53,7 +55,7 @@ func (c *commit) Read(name string) ([]byte, error) {
 // held to the resolver's schema first, as the plan holds it.
 func resolve(t *testing.T, files map[string]string, kind, spec string) (registry.TaskResolution, error) {
 	t.Helper()
-	reg, err := registry.Assemble(registry.DefaultNaming(), resolvers.Extension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), resolvers.Extension{})
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
@@ -104,7 +106,7 @@ func wantError(t *testing.T, err error, want string) {
 }
 
 func TestTheExtensionRegistersItsFourKinds(t *testing.T) {
-	reg, err := registry.Assemble(registry.DefaultNaming(), resolvers.Extension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), resolvers.Extension{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -928,7 +930,7 @@ func TestJSPackageInAWorkspaceABuildWrites(t *testing.T) {
 // TestAResolverReadsManifestsAndNothingElse: a resolution reads the
 // manifests it parses, by name, and no source file.
 func TestAResolverReadsManifestsAndNothingElse(t *testing.T) {
-	reg, err := registry.Assemble(registry.DefaultNaming(), resolvers.Extension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), resolvers.Extension{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -985,7 +987,7 @@ func generatedPaths(res registry.TaskResolution) []string {
 // validating over.spec against UnitsSpec first.
 func discoverUnits(t *testing.T, files map[string]string, kind, spec string) ([]registry.TaskUnit, error) {
 	t.Helper()
-	reg, err := registry.Assemble(registry.DefaultNaming(), resolvers.Extension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), resolvers.Extension{})
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
@@ -1003,7 +1005,7 @@ func discoverUnits(t *testing.T, files map[string]string, kind, spec string) ([]
 // Spec passes CheckTaskInput and resolves cleanly through Resolve.
 func mustDiscoverUnits(t *testing.T, files map[string]string, kind, spec string) []registry.TaskUnit {
 	t.Helper()
-	reg, err := registry.Assemble(registry.DefaultNaming(), resolvers.Extension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), resolvers.Extension{})
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
@@ -1304,7 +1306,7 @@ func TestUnitsImage(t *testing.T) {
 // TestUnitsReadsManifestsAndIsDeterministic: unit discovery reads only
 // manifests (never source files) and returns the same units on every run.
 func TestUnitsReadsManifestsAndIsDeterministic(t *testing.T) {
-	reg, err := registry.Assemble(registry.DefaultNaming(), resolvers.Extension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), resolvers.Extension{})
 	if err != nil {
 		t.Fatal(err)
 	}

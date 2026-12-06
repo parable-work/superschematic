@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
-	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/uimodel"
 )
 
@@ -480,10 +480,10 @@ func TestReservedNames(t *testing.T) {
 			"Input": {Name: "Input", Fields: tc.fields},
 			"Inner": {Name: "Inner", Fields: []*ir.FieldDef{str("_action")}},
 		}}
-		endpoint := registry.RustEndpoint{
+		endpoint := generator.RustEndpoint{
 			Namespace: "things",
 			Name:      "make",
-			Input:     &registry.RustInput{RustType: "types::Input", Parse: "types::validators::parse_input", Required: true},
+			Input:     &generator.RustInput{RustType: "types::Input", Parse: "types::validators::parse_input", Required: true},
 		}
 		_, _, err := formsOf(schemaSet{schema}, []declared{{endpoint: endpoint}}, func(string, ...any) {})
 		got := ""

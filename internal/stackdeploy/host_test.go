@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/stack"
 	"github.com/parable-work/superschematic/internal/stackdeploy"
 	ir "github.com/parable-work/superschematic/ir"
@@ -281,7 +282,7 @@ func TestStackDeployMixedHostRolloutAndOperations(t *testing.T) {
 		logsOut: "imessage bridge ready\n",
 	}
 
-	reg, err := registry.Assemble(registry.DefaultNaming(), &hostTestExt{
+	reg, err := generator.Assemble(registry.DefaultNaming(), &hostTestExt{
 		prov:     prov,
 		state:    state,
 		secrets:  secrets,

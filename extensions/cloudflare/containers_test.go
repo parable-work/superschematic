@@ -16,6 +16,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -92,7 +93,7 @@ func newContainerFixture(t *testing.T, execFn func(*exec.Cmd) error) (*fixture, 
 		Rand:   f.random,
 		Exec:   execFn,
 	}
-	reg, err := registry.Assemble(registry.DefaultNaming(), &stacktest.Extension{}, ext, pulumiStub{prov: f.prov}, fakeTailscaleNet{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), &stacktest.Extension{}, ext, pulumiStub{prov: f.prov}, fakeTailscaleNet{})
 	if err != nil {
 		t.Fatalf("assemble: %v", err)
 	}

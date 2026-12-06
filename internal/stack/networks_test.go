@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/stack"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -209,7 +210,7 @@ func (e *networkTestExtension) Register(reg *registry.Registry) error {
 
 func networkTestRegistry(t *testing.T, observedRuntimes map[string][]*ir.NetworkRuntimeSpec) *registry.Registry {
 	t.Helper()
-	reg, err := registry.Assemble(registry.DefaultNaming(), &networkTestExtension{observedRuntimes: observedRuntimes})
+	reg, err := generator.Assemble(registry.DefaultNaming(), &networkTestExtension{observedRuntimes: observedRuntimes})
 	if err != nil {
 		t.Fatal(err)
 	}

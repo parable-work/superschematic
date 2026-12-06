@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	"github.com/parable-work/superschematic/internal/stack/local"
 	ir "github.com/parable-work/superschematic/ir"
@@ -55,7 +56,7 @@ func TestLocalSQLiteDatabaseRuns(t *testing.T) {
 			Settings: []*ir.DeployableSettings{{Of: ir.DeployableRef{Service: &web}, Values: map[string]any{"port": float64(port)}}},
 		}},
 	}
-	reg, err := registry.Assemble(registry.DefaultNaming())
+	reg, err := generator.Assemble(registry.DefaultNaming())
 	if err != nil {
 		t.Fatal(err)
 	}

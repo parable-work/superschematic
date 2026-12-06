@@ -4,8 +4,8 @@ import (
 	"fmt"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // RuntimeOf is the layout document a runtime environment's handler serves

@@ -9,16 +9,16 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/cigen"
 	ir "github.com/parable-work/superschematic/ir"
-	publicregistry "github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // appRequest is stockRequest's stack with shop-stock's app Backoffice
 // (D78), which names the extensions exts.
-func appRequest(exts ...string) publicregistry.CIRequest {
+func appRequest(exts ...string) registry.CIRequest {
 	req := stockRequest()
 	env := *req.Environments[0].Environment
 	env.Deployables = append(slices.Clone(env.Deployables), &ir.ResolvedDeployable{
-		Name: "shop-stock-backoffice", Kind: ir.DeployableApp, Language: publicregistry.APILanguageRust,
+		Name: "shop-stock-backoffice", Kind: ir.DeployableApp, Language: registry.APILanguageRust,
 		Services: []ir.ServiceRef{{Name: "shop-stock", Kind: ir.SchemaKindAPI}},
 		App:      &ir.ResolvedApp{API: "shop-stock", Name: "Backoffice", Extensions: exts, Enabled: true},
 	})
@@ -156,7 +156,7 @@ func TestAnAppsExtensionInstallsTheBinaryThatLinksIt(t *testing.T) {
 // that needs topcoat, and the header names that app and its stack.
 func TestTheRootsAppsChooseTheBinary(t *testing.T) {
 	req := stockRequest()
-	req.RootApps = []publicregistry.CIApp{{Stack: "shop-stack", App: ir.ResolvedApp{API: "shop-stock", Name: "Backoffice", Extensions: []string{"topcoat"}}}}
+	req.RootApps = []registry.CIApp{{Stack: "shop-stack", App: ir.ResolvedApp{API: "shop-stock", Name: "Backoffice", Extensions: []string{"topcoat"}}}}
 	files, err := cigen.GitHub().Render(req)
 	if err != nil {
 		t.Fatal(err)
@@ -177,7 +177,7 @@ func TestTheRootsAppsChooseTheBinary(t *testing.T) {
 	// The stack's own app and another stack's that need two extensions
 	// between them are refused.
 	two := appRequest("topcoat")
-	two.RootApps = []publicregistry.CIApp{{Stack: "shop-stack", App: ir.ResolvedApp{API: "shop-orders", Name: "Desk", Extensions: []string{"other"}}}}
+	two.RootApps = []registry.CIApp{{Stack: "shop-stack", App: ir.ResolvedApp{API: "shop-orders", Name: "Desk", Extensions: []string{"other"}}}}
 	if _, err := cigen.GitHub().Render(two); err == nil || !strings.Contains(err.Error(), "app Desk of shop-orders in stack shop-stack needs other, app Backoffice of shop-stock needs topcoat") {
 		t.Errorf("two extensions between the root's apps: %v", err)
 	}

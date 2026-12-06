@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // The schema-file JSON Schema holds a type's display, and a field's (D48,

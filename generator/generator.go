@@ -1,0 +1,89 @@
+// Package generator is the public face of superschematic's generators: the
+// entry points that assemble a registry with the core generators and run a
+// kind's generator pipeline, which an extension module calls from its tests
+// and generators.
+//
+// The core generators live in internal/generator, whose closures call the
+// generator tree's internals, and internal/generator imports the registry
+// package. The registry therefore cannot hold these entry points without an
+// import cycle, and the generator tree is not public, so every identifier
+// here is a one-line forward to, or an alias of, internal/generator and
+// internal/generator/rustrestgen (docs/extension-model.md section 3.1).
+//
+// Design: docs/extension-model.md sections 3.2, 7.1 and 10.
+package generator
+
+import (
+	"github.com/parable-work/superschematic/internal/generator"
+	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
+	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
+)
+
+// RustAPI is the Rust REST API crate the api generator writes for a
+// service whose API language is Rust (D39): its crate names, and each
+// operation, mounted (Endpoints), manual (ManualEndpoints) or the user
+// model's, which the identity runtime serves (IdentityEndpoints, D50), as a
+// RustEndpoint with its Args struct, its arguments (RustParam), its input
+// (RustInput), its page when it is @paginated (RustPage, D60), its result
+// type and its auth rules. Identity is set when the crate authenticates
+// with the identity runtime. A mounted endpoint whose Behavior is set is a
+// table's behavior operation (D103), which the crate's handler runs through
+// the behaviors' core: no namespace trait has a method for it, so nothing
+// calls it in-process. RustAPIOf returns it.
+type (
+	RustAPI      = rustrestgen.APIOutput
+	RustEndpoint = rustrestgen.EndpointInfo
+	RustParam    = rustrestgen.ParamInfo
+	RustInput    = rustrestgen.InputInfo
+	RustPage     = rustrestgen.PageInfo
+)
+
+// Assemble runs the whole sequence: registry.New, RegisterCore,
+// Use(exts...), the project's own behaviors, Finalize. It is what a
+// superschematic binary calls once per process; see
+// internal/generator.Assemble.
+func Assemble(n registry.Naming, exts ...registry.Extension) (*registry.Registry, error) {
+	return generator.Assemble(n, exts...)
+}
+
+// RegisterCore adds the core generators and build-all hooks to reg; see
+// internal/generator.RegisterCore. Call it between registry.New and Use
+// (the assembly sequence in docs/extension-model.md section 3.2).
+func RegisterCore(reg *registry.Registry) error { return generator.RegisterCore(reg) }
+
+// Run resolves schema's kind in opts.Registry and runs the kind's generator
+// pipeline; see internal/generator.Run. Extension tests use it to exercise
+// their generators against a loaded fixture.
+func Run(schema *ir.Schema, cfg *registry.SchemaConfig, opts registry.Options) (*registry.Result, error) {
+	return generator.Run(schema, cfg, opts)
+}
+
+// RustAPIOf is the Rust REST API crate the api generator writes for the
+// service c generates, as the generator builds it; (nil, nil) for a schema
+// without operations. It does not read the outputs block: an extension
+// that writes Rust beside the crate checks that the service's API language
+// is Rust. See internal/generator.RustAPIOf.
+func RustAPIOf(c registry.GenerateContext) (*RustAPI, error) { return generator.RustAPIOf(c) }
+
+// RustAPIOfService is the Rust REST API crate the api generator writes for
+// service, a dependency of the service c generates, as that service's own
+// build makes it; (nil, nil) when its config generates no API server, its
+// server is not Rust, or it has no operations. An extension that calls the
+// dependency's crate in-process reads its operations here. See
+// internal/generator.RustAPIOfService.
+func RustAPIOfService(c registry.GenerateContext, service string) (*RustAPI, error) {
+	return generator.RustAPIOfService(c, service)
+}
+
+// APIDir is the directory the api generator writes service's server to
+// under outputRoot, the Rust crate's directory for a Rust API; see
+// internal/generator.APIDir.
+func APIDir(outputRoot, service string) string { return generator.APIDir(outputRoot, service) }
+
+// TypesDir is the directory the types generator writes service's types in
+// lang ("go", "typescript", "rust", ...) to under outputRoot; see
+// internal/generator.TypesDir.
+func TypesDir(outputRoot, lang, service string) string {
+	return generator.TypesDir(outputRoot, lang, service)
+}

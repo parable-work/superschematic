@@ -10,8 +10,8 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/memorystoregen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/testpaths"
+	"github.com/parable-work/superschematic/registry"
 )
 
 func tenantInput(t *testing.T, paths naming.LocalPaths) (memorystoregen.Input, string, fixture) {

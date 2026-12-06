@@ -3,8 +3,8 @@ package writer
 import (
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestDDLRoundTrips: fixture-ddl-db's @index options, its @rawSql pieces,

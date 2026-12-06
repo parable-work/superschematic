@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/extensions/topcoat"
+	"github.com/parable-work/superschematic/generator"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -258,7 +259,7 @@ pages_prefix = { "fixture-pages-api" = "/admin/projects" }
 		if err != nil {
 			t.Fatalf("ParseNaming: %v", err)
 		}
-		if _, err := registry.Assemble(names, topcoat.Extension{}); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := generator.Assemble(names, topcoat.Extension{}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("[extension.topcoat] %s: %v, want it refused with %q", table, err, want)
 		}
 	}
@@ -267,7 +268,7 @@ pages_prefix = { "fixture-pages-api" = "/admin/projects" }
 	if err != nil {
 		t.Fatalf("ParseNaming: %v", err)
 	}
-	if _, err := registry.Assemble(names, topcoat.Extension{}); err != nil {
+	if _, err := generator.Assemble(names, topcoat.Extension{}); err != nil {
 		t.Errorf("two services' prefixes side by side: %v", err)
 	}
 }
@@ -320,7 +321,7 @@ func TestLiveListsAreOptIn(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseNaming: %v", err)
 		}
-		if _, err := registry.Assemble(names, topcoat.Extension{}); err == nil || !strings.Contains(err.Error(), want) {
+		if _, err := generator.Assemble(names, topcoat.Extension{}); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("[extension.topcoat] %s: %v, want it refused with %q", table, err, want)
 		}
 	}

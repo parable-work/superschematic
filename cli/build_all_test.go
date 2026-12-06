@@ -573,7 +573,7 @@ func prepareJSONServicesRoot(t *testing.T) string {
 	t.Helper()
 	root := filepath.Join(t.TempDir(), "schemas")
 	servicesRoot := filepath.Join(root, "services")
-	copyDir(t, "../internal/loader/testdata/services/fixture-db-json", filepath.Join(servicesRoot, "fixture-db-json"))
+	copyDir(t, "../loader/testdata/services/fixture-db-json", filepath.Join(servicesRoot, "fixture-db-json"))
 	return servicesRoot
 }
 

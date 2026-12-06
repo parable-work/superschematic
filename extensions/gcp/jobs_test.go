@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -47,7 +48,7 @@ func newJobFixture(t *testing.T, ext gcp.Extension) *deployFixture {
 		f.cloud.images[repo+":dev"] = digest
 	}
 	ext.Cloud = f.cloud
-	reg, err := registry.Assemble(registry.DefaultNaming(), ext, provisionerStub{prov: f.prov})
+	reg, err := generator.Assemble(registry.DefaultNaming(), ext, provisionerStub{prov: f.prov})
 	if err != nil {
 		t.Fatal(err)
 	}

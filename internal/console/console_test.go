@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"flag"
+	"github.com/parable-work/superschematic/internal/generator"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,7 +26,7 @@ var update = flag.Bool("update", false, "rewrite the golden files")
 // the local target, and reads it back as environment.json holds it.
 func shopEnvironment(t *testing.T) *ir.ResolvedEnvironment {
 	t.Helper()
-	reg, err := registry.Assemble(registry.DefaultNaming())
+	reg, err := generator.Assemble(registry.DefaultNaming())
 	if err != nil {
 		t.Fatal(err)
 	}

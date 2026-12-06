@@ -10,19 +10,19 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/cigen"
 	ir "github.com/parable-work/superschematic/ir"
-	publicregistry "github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // notesRequest is a stack with one environment that builds as one binary
 // (D116): a Rust server inside it, on a target that gives CI no way to
 // sign in, since it rolls nothing out.
-func notesRequest() publicregistry.CIRequest {
+func notesRequest() registry.CIRequest {
 	req := storefrontRequest()
 	req.Stack.Name, req.Stack.Dir = "notes-stack", "schemas/services/notes-stack"
 	req.Stack.TypeScriptImplementations = nil
-	req.Environments = []publicregistry.CIEnvironment{{
+	req.Environments = []registry.CIEnvironment{{
 		Environment: &ir.ResolvedEnvironment{Stack: "notes-stack", Environment: "Desktop", Target: "embedded", Deployables: []*ir.ResolvedDeployable{
-			{Name: "notes-api", Kind: ir.DeployableServer, Language: publicregistry.APILanguageRust, Artifact: ir.ArtifactBinary, Services: []ir.ServiceRef{{Name: "notes-api", Kind: ir.SchemaKindAPI}}},
+			{Name: "notes-api", Kind: ir.DeployableServer, Language: registry.APILanguageRust, Artifact: ir.ArtifactBinary, Services: []ir.ServiceRef{{Name: "notes-api", Kind: ir.SchemaKindAPI}}},
 			{Name: "notes-db", Kind: ir.DeployableDatabase, Dialect: "sqlite", Services: []ir.ServiceRef{{Name: "notes-db", Kind: ir.SchemaKindDB}}},
 		}},
 	}}
