@@ -112,6 +112,7 @@ var goldenSDKs = map[string]func(t *testing.T) goldenSDK{
 		return goldenSDK{apiOutput: apiOutput, parseable: parseable, clock: nestedArraysClock, types: apiTypes(subscribableService, schema)}
 	},
 	workflowAPI:    workflowAPIGolden,
+	namedStatesAPI: namedStatesAPIGolden,
 	timersAPI:      timersAPIGolden,
 	commentsAPI:    commentsAPIGolden,
 	approvalsAPI:   approvalsAPIGolden,

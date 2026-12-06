@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "api": "fixture-workflow-named-api",
+  "permissions": [
+    {
+      "name": "issues.start",
+      "identity": false,
+      "operations": [
+        "IssueStatusTransitionHandler"
+      ]
+    }
+  ]
+}

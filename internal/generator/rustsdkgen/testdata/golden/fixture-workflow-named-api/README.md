@@ -1,0 +1,194 @@
+# Generated Rust SDK: fixture-workflow-named-api
+
+This crate contains an auto-generated Rust SDK for the `fixture-workflow-named-api` API schema.
+
+**Do not edit manually.** Re-generate with `superschematic build` for the target schema.
+
+## Installation
+
+Add this crate and its generated types crate to your workspace dependencies.
+
+```toml
+[dependencies]
+schemas-fixture-workflow-named-api-sdk = { path = "./dist/sdk/rust/fixture-workflow-named-api" }
+schemas-fixture-workflow-named-api-types = { path = "./dist/types/rust/fixture-workflow-named-api" }
+```
+
+## Quick Start
+
+```rust
+use your_sdk_crate::{ClientConfig, FixtureWorkflowNamedApiSdk};
+
+let sdk = FixtureWorkflowNamedApiSdk::new(ClientConfig {
+    base_url: "https://api.example.com".to_string(),
+    timeout_ms: Some(30_000),
+    auth_token: None,
+    auth_token_provider: None,
+    refresh_auth_token: None,
+    ..ClientConfig::default()
+})?;
+```
+## Authentication
+
+The client supports static tokens, dynamic token providers, and one-time refresh on `401`.
+
+### Static Token
+
+```rust
+let sdk = FixtureWorkflowNamedApiSdk::new(ClientConfig {
+    base_url: "https://api.example.com".to_string(),
+    timeout_ms: Some(30_000),
+    auth_token: Some("jwt-token".to_string()),
+    auth_token_provider: None,
+    refresh_auth_token: None,
+    ..ClientConfig::default()
+})?;
+```
+
+### Dynamic Provider + Refresh Callback
+
+```rust
+use std::sync::Arc;
+
+let sdk = FixtureWorkflowNamedApiSdk::new(ClientConfig {
+    base_url: "https://api.example.com".to_string(),
+    timeout_ms: Some(30_000),
+    auth_token: None,
+    auth_token_provider: Some(Arc::new(|| {
+        Box::pin(async { Ok(Some("jwt-from-provider".to_string())) })
+    })),
+    refresh_auth_token: Some(Arc::new(|| {
+        Box::pin(async { Ok("fresh-jwt-token".to_string()) })
+    })),
+    ..ClientConfig::default()
+})?;
+```
+
+### Runtime Token Management
+
+```rust
+sdk.set_token("updated-jwt-token");
+sdk.clear_token();
+```
+
+## Request Options
+
+Use `RequestOptions` for per-request timeout overrides or to attach a request hook.
+
+```rust
+use std::sync::Arc;
+use your_sdk_crate::RequestOptions;
+
+let request_options = RequestOptions {
+    timeout_ms: Some(5_000),
+    request_hook: Some(Arc::new(|request| request.header("x-trace-id", "trace-123"))),
+    ..Default::default()
+};
+```
+
+## Multipart Uploads
+
+Generated upload methods include a typed helper and a `_raw` variant for advanced multipart use cases.
+
+```rust
+use std::collections::BTreeMap;
+use your_sdk_crate::{MultipartBody, UploadFile};
+
+let mut files = BTreeMap::new();
+files.insert(
+    "file".to_string(),
+    UploadFile {
+        filename: "report.csv".to_string(),
+        bytes: std::fs::read("./report.csv")?,
+        content_type: Some("text/csv".to_string()),
+    },
+);
+
+let body = MultipartBody {
+    json_data: None,
+    files,
+};
+
+// Use an endpoint-specific `*_raw` method with this body.
+```
+
+## Tool-Calling Artifacts
+
+When tool metadata generation is enabled, these files are emitted:
+
+- `tools/openai.json` - OpenAI-compatible function metadata
+- `tools/anthropic.json` - Anthropic tool definitions
+- `tools/schema.json` - provider-neutral schema + SDK invocation metadata
+
+## Error Handling
+
+All request failures return `SDKError`, including:
+
+- configuration/auth failures
+- network/request failures
+- non-2xx API responses
+- serialization/validation failures
+
+## Rate Limits
+
+A call that gets a `429` is sent again, up to 3 times
+(`DEFAULT_RATE_LIMIT_RETRIES`), as the Go SDK sends it. Before each send the
+client waits for the response's `Retry-After`, a number of seconds or an HTTP
+date, and without one for 1 second, then 2, then 4. No wait is longer than 300
+seconds (`MAX_RATE_LIMIT_WAIT`). After the last send the `429` is the call's
+error, and `retry_after()` holds the seconds its `Retry-After` names.
+
+```rust
+// Up to five sends after a 429, in place of three.
+let sdk = FixtureWorkflowNamedApiSdk::new(ClientConfig {
+    base_url: "https://api.example.com".to_string(),
+    max_rate_limit_retries: Some(5),
+    ..ClientConfig::default()
+})?;
+
+// An SDK over the same connections that returns the first 429.
+let no_retries = sdk.with_max_rate_limit_retries(0);
+```
+
+## Idle Connections
+
+A server closes a connection that was idle for its idle timeout, and a request
+the client writes to the connection at that moment fails with "error sending
+request". So the client keeps an idle connection for 30 seconds
+(`client::POOL_IDLE_TIMEOUT`), where reqwest keeps one for 90. A server that
+states its idle timeout in the `Keep-Alive: timeout=N` header of an HTTP/1
+response, as a generated TypeScript server does and a Go server whose
+`http.Server` has one, is followed: the client then keeps an idle connection
+for half of N, and never longer than 30 seconds. The time only goes down, and
+every SDK made from one with a `with_` method shares it.
+`sdk.client().pool_idle_timeout()` is the time now.
+
+## Redirects and Response Data
+
+`FixtureWorkflowNamedApiSdk::new_without_redirects(config)` builds an SDK that follows
+no redirect, so a `3xx` is the call's error.
+`sdk.with_json_response_observer(observer)` gives an SDK whose `observer` sees
+the data of each successful JSON response before it is decoded.
+`sdk.with_response_observer(observer)` gives one whose `observer` sees the
+status and the headers of every response before its body is read.
+
+## Route Constants
+
+Each namespace module holds two constants for each operation, named for it in
+upper snake case: `<OPERATION>_HTTP_METHOD` and `<OPERATION>_PATH_TEMPLATE`,
+the path as the schema declares it with a `{name}` placeholder for each path
+parameter. A caller that sends an operation's request itself, through
+`sdk.client().request_json(...)`, reads the route from them and writes each
+path value with `runtime::path_segment`.
+
+## Generated Files
+
+- `Cargo.toml` - crate manifest
+- `README.md` - usage documentation
+- `src/lib.rs` - module exports
+- `src/client.rs` - HTTP client implementation
+- `src/errors.rs` - typed SDK errors
+- `src/runtime.rs` - multipart + validation helpers
+- `src/sdk.rs` - main SDK entrypoint
+- `src/namespaces/*.rs` - namespace endpoint clients
+- `tools/*.json` - tool-calling metadata (when enabled)

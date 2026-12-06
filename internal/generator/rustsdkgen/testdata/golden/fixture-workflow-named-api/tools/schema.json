@@ -1,0 +1,229 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FixtureWorkflowNamedApiSdk Tool Definitions",
+  "description": "LLM tool calling bindings for fixture-workflow-named-api API",
+  "tools": [
+    {
+      "name": "issue.status.transition",
+      "operationId": "IssueStatusTransitionHandler",
+      "title": "Issue status: transition",
+      "mcp": {
+        "hidden": false,
+        "name": "Issue status: transition",
+        "handle": "issue_status_transition",
+        "description": "Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it.",
+        "invocationPolicy": "auto",
+        "annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false},
+        "_meta": {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+      },
+      "capability": "issue.status.transition",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it.",
+      "namespace": "issue",
+      "methodName": "status.transition",
+      "httpMethod": "POST",
+      "httpPath": "/api/issue/{id}/status/transition",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:107c25c1e5b5f8e39b052e225a7c848c118bba9532128408ca320fc16af2f41d",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "from": {"description":"The state the caller read the instance in. An instance in another state refuses the move as the veto stale, before anything else is checked, so a retry that finds its move made is stale with the state it moved to. A table's alone: an engine type refuses it.","enum":["backlog","todo","in_progress","done","canceled",null],"type":["string","null"]},
+          "id": {"description":"The key of the Issue row the operation runs on.","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "state": {"description":"The key of a named state to move to (#817): the row moves to its category and takes it. Only a config with named takes it. A table's alone: an engine type refuses it.","minLength":1,"type":["string","null"]},
+          "to": {"description":"The state to move to. Needed unless state is named; beside state, it is the named state's category. With a config's named and no state, the row takes the first named state of to's category, or none.","enum":["backlog","todo","in_progress","done","canceled",null],"type":["string","null"]}
+        },
+        "required": ["id"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "IssueStatusTransitionResult object"
+      }
+    },
+    {
+      "name": "issues.createIssue",
+      "operationId": "IssuesCreateIssueHandler",
+      "title": "Create issue",
+      "mcp": {
+        "hidden": false,
+        "name": "Create issue",
+        "handle": "create_issue",
+        "description": "A new issue of the team the path names. A body that names a state reaches the behaviors' core as it is: the issue starts in a named state of the initial state's category, and any other is refused (#817).",
+        "invocationPolicy": "auto",
+        "annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false},
+        "_meta": {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+      },
+      "capability": "issues.create-issue",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "A new issue of the team the path names. A body that names a state reaches the behaviors' core as it is: the issue starts in a named state of the initial state's category, and any other is refused (#817).",
+      "namespace": "issues",
+      "methodName": "create_issue",
+      "httpMethod": "POST",
+      "httpPath": "/api/teams/{teamId}/issues",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:102f89f7256e1b914146fd987a7822ef6f9585c8fd9c1b72a61d7e5cb01fe364",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "stateId": {"description":"UUID v4 with automatic base62 encoding for client-facing APIs","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":["string","null"],"x-superschematic-scalar":"Identity.UUID"},
+          "teamId": {"description":"teamId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"},
+          "title": {"description":"A string value","type":"string"}
+        },
+        "required": ["teamId", "title"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "IssueView object"
+      }
+    },
+    {
+      "name": "issues.getIssue",
+      "operationId": "IssuesGetIssueHandler",
+      "title": "Get issue",
+      "mcp": {
+        "hidden": false,
+        "name": "Get issue",
+        "handle": "get_issue",
+        "description": "One issue.",
+        "invocationPolicy": "auto",
+        "annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":false},
+        "_meta": {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+      },
+      "capability": "issues.get-issue",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": {
+        "mode": "read_only",
+        "idempotencyKeyPointers": [],
+        "expectedRevisionPointers": []
+      },
+      "description": "One issue.",
+      "namespace": "issues",
+      "methodName": "get_issue",
+      "httpMethod": "GET",
+      "httpPath": "/api/issues/{id}",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:a0006e9d6977d9d3746873979fea0e630f9bbfb10d8c6728ccaa1c3e226f9ad0",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"id parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+        },
+        "required": ["id"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "IssueView object"
+      }
+    },
+    {
+      "name": "teams.createTeam",
+      "operationId": "TeamsCreateTeamHandler",
+      "title": "Create team",
+      "mcp": {
+        "hidden": false,
+        "name": "Create team",
+        "handle": "create_team",
+        "description": "A new team.",
+        "invocationPolicy": "auto",
+        "annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false},
+        "_meta": {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+      },
+      "capability": "teams.create-team",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "A new team.",
+      "namespace": "teams",
+      "methodName": "create_team",
+      "httpMethod": "POST",
+      "httpPath": "/api/teams",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:81c5719635769da4c4351e1e549cc9c626323e8ceeea22ad83bf8de5de7cbb7f",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {"description":"A string value","type":"string"}
+        },
+        "required": ["name"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "TeamView object"
+      }
+    },
+    {
+      "name": "teams.createTeamState",
+      "operationId": "TeamsCreateTeamStateHandler",
+      "title": "Create team state",
+      "mcp": {
+        "hidden": false,
+        "name": "Create team state",
+        "handle": "create_team_state",
+        "description": "A new named state of the team the path names.",
+        "invocationPolicy": "auto",
+        "annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false},
+        "_meta": {"superschematic/operation-guidance":{"useWhen":"","doNotUseWhen":"","success":"","errors":[]}}
+      },
+      "capability": "teams.create-team-state",
+      "lifecycle": "active",
+      "visibility": "public",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "A new named state of the team the path names.",
+      "namespace": "teams",
+      "methodName": "create_team_state",
+      "httpMethod": "POST",
+      "httpPath": "/api/teams/{teamId}/states",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:f10f1e704f5f2d97c8cceb53b1da3bbcb85b4e0b9ef44c2eebee183300d12053",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "category": {"description":"A TeamStateCategory value","enum":["backlog","todo","in_progress","done","canceled"],"type":"string"},
+          "name": {"description":"A string value","type":"string"},
+          "position": {"description":"Signed 64-bit integer; range bounded by JavaScript's safe-integer ceiling.","maximum":9007199254740991,"minimum":-9007199254740991,"type":"integer","x-superschematic-scalar":"Generic.Int64"},
+          "teamId": {"description":"teamId parameter","pattern":"^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$","type":"string","x-superschematic-scalar":"Identity.UUID"}
+        },
+        "required": ["category", "name", "position", "teamId"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "TeamStateView object"
+      }
+    }
+  ]
+}

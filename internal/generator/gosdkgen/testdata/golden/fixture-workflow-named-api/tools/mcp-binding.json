@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "schemaVersion": "1.0",
+  "generatedAt": "2026-01-02T03:04:05Z",
+  "apiId": "fixture-workflow-named-api",
+  "sdkClassName": "FixtureWorkflowNamedApiSDK",
+  "tools": [
+    {
+      "toolName": "issue.status.transition",
+      "apiId": "fixture-workflow-named-api",
+      "namespace": "issue",
+      "methodName": "transition",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        },
+        {
+          "toolParameter": "from",
+          "required": false,
+          "kind": "input",
+          "target": "input.from"
+        },
+        {
+          "toolParameter": "state",
+          "required": false,
+          "kind": "input",
+          "target": "input.state"
+        },
+        {
+          "toolParameter": "to",
+          "required": false,
+          "kind": "input",
+          "target": "input.to"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["from", "state", "to"]
+        }
+      ]
+    },
+    {
+      "toolName": "issues.getIssue",
+      "apiId": "fixture-workflow-named-api",
+      "namespace": "issues",
+      "methodName": "getIssue",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "id",
+          "required": true,
+          "kind": "path",
+          "target": "path.id"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["id"]
+        }
+      ]
+    },
+    {
+      "toolName": "issues.createIssue",
+      "apiId": "fixture-workflow-named-api",
+      "namespace": "issues",
+      "methodName": "createIssue",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "teamId",
+          "required": true,
+          "kind": "path",
+          "target": "path.teamId"
+        },
+        {
+          "toolParameter": "title",
+          "required": true,
+          "kind": "input",
+          "target": "input.title"
+        },
+        {
+          "toolParameter": "stateId",
+          "required": false,
+          "kind": "input",
+          "target": "input.stateId"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["teamId"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["title", "stateId"]
+        }
+      ]
+    },
+    {
+      "toolName": "teams.createTeam",
+      "apiId": "fixture-workflow-named-api",
+      "namespace": "teams",
+      "methodName": "createTeam",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "name",
+          "required": true,
+          "kind": "input",
+          "target": "input.name"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "input",
+          "target": "input",
+          "sources": ["name"]
+        }
+      ]
+    },
+    {
+      "toolName": "teams.createTeamState",
+      "apiId": "fixture-workflow-named-api",
+      "namespace": "teams",
+      "methodName": "createTeamState",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "teamId",
+          "required": true,
+          "kind": "path",
+          "target": "path.teamId"
+        },
+        {
+          "toolParameter": "name",
+          "required": true,
+          "kind": "input",
+          "target": "input.name"
+        },
+        {
+          "toolParameter": "category",
+          "required": true,
+          "kind": "input",
+          "target": "input.category"
+        },
+        {
+          "toolParameter": "position",
+          "required": true,
+          "kind": "input",
+          "target": "input.position"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "path",
+          "target": "path",
+          "sources": ["teamId"]
+        },
+        {
+          "position": 1,
+          "kind": "input",
+          "target": "input",
+          "sources": ["name", "category", "position"]
+        }
+      ]
+    }
+  ]
+}
