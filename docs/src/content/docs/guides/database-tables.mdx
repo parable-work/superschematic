@@ -3464,6 +3464,19 @@ no transition leads to its own state or is listed twice, `outcomes`
 names states no transition leaves, and `finished` names states a
 transition does leave.
 
+A repository's row types a Workflow field by its states, and a filter on
+it takes the same type (D104):
+
+| | The row's `status` | A filter on it |
+| --- | --- | --- |
+| TypeScript | a union of the states' literals, `'draft' \| 'paid' \| 'shipped'` | `StringFilter` of that union |
+| Go | `types.OrderStatusState`, with a constant per state (`OrderStatusStatePaid`) | `StateFilter[OrderStatusState]` |
+| Rust | the enum `OrderStatusState` (`OrderStatusState::Paid`) | `Text<OrderStatusState>` |
+
+So Go code that reads `order.Status` as a string converts it,
+`string(order.Status)`, and Rust code matches on the enum, which
+serializes as the state's name.
+
 A state no transition leaves is terminal, and a terminal state has an
 outcome, `success` unless `outcomes` names it `failure` or `neutral`.
 Other tables' Reactions read it: a project closes when every task is in a
@@ -3585,6 +3598,9 @@ export abstract class Question {
   (`owner`, #588), and `createdBy`, `updatedBy` and `deletedBy`, which
   the repositories stamp with the caller of the operation that created,
   last updated or deleted the row ([Who wrote a row](#who-wrote-a-row)).
+  The move reads `updatedBy` as the row holds it before the move, and a
+  live row holds no `deletedBy`. An audit field that is a relation or a
+  list, and an audit time, is refused.
   Only a caller whose subject one of them holds makes the move, and it
   needs the transition's `permission` too when it names one; any other is
   vetoed, `not_principal`, details `{ from, to, by }`. A field with no
@@ -4362,10 +4378,12 @@ platform. The field's own column, `observed`, holds the observed state,
 NULL before the first observation; the build adds `observed_observed_at`,
 `observed_drift` and `observed_reconciled_at`, the repositories read them
 as `observedObservedAt` and the rest, and the deadline `stale` on
-`sandbox_deadline_queue`. A repository's row types `observed` as
-`string | null`, as it types the status `string`; `observe`'s input and
-result, in the API and the SDKs, type it by the Workflow's states
-(`SandboxObservedState`). No create or update sets them: its operation
+`sandbox_deadline_queue`. A TypeScript repository's row types `observed`
+by the Workflow's states, or null, as it types the status; a Go and a
+Rust row type the status by its states and `observed` as a string, or
+none. `observe`'s input and result, in the API and the SDKs, type it by
+the Workflow's states (`SandboxObservedState`). No create or update sets
+them: its operation
 `observed.observe({ state, at })` and its deadline do.
 
 - **An observation.** `at` is when the provider was seen in `state`, in
@@ -4952,7 +4970,10 @@ change queue. A new member is open.
   value, and a key in `exclude`, may be given hyphenated or in base62.
   `match` and `prefer` also compare a field-anchored Workflow's state by
   its field (`{ status: "active" }`) and a behavior's owned field by its
-  use, as `Lease.holder` or `Pool.availability` (#588). A
+  use, as `Lease.holder` or `Pool.availability` (#588). To say null, a
+  TypeScript repository's member takes `null`, a Go one's is a
+  `rules.Optional` (`rules.Some(v)`, `rules.Null[T]()`) and a Rust
+  one's an `Option<Option<T>>`. A
   field the table lacks in `match` or `prefer` is 400 `invalid_argument`
   (`/match/owner: Account has no own field owner (its own fields: name,
   vendor, kind, rank)`). A pick reads at most 2,000 members `match` keeps

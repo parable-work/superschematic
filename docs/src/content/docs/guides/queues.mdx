@@ -606,7 +606,11 @@ The method's return completes the event; an error, or a panic, fails it:
 it is due again after the queue's backoff and dead after its retries,
 for `stack queue dead|retry|drop`. One row's events reach the method in
 the order they were written, so a failing one holds that row's later
-ones until it runs or is dead. Delivery is at least once, so make the
+ones until it runs or is dead. The claim takes a row's line by when each
+message was written and then, on Postgres, by its id, each insert having
+a clock reading of its own; on SQLite and D1, where one command's events
+share a millisecond, by the rowid, the order of the inserts. A table's
+change queue keeps its lines so too. Delivery is at least once, so make the
 method safe to run twice, by the row's key and what the payload says (a
 schedule's `name`, `setAt`, `run` and `attempt`, a pool member's
 `dueAt`, which no two fires share). A row deleted after its event

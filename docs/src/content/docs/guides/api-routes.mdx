@@ -3934,10 +3934,15 @@ export abstract class AccountRechecks {}
 `pick`'s `match` and `prefer` are `AccountPoolMatch`, a member per own
 field of the table but the key, each typed by the JSON value its field
 holds (`owner`, a UUID, and `kind`, an enum, are strings; `rank` is an
-integer). A null member is absent, as every optional value's null is, on
-every server and in every SDK, so a pick matches a field's value, never
-its absence: `{ "match": { "owner": "...", "rank": null } }` keeps the
-owner's accounts whatever their rank. `pick`'s `key` is the
+integer) or null, and a member per Workflow field of the table, typed by
+its states or null. The core tells a null member from an absent one: it
+names the members whose field holds no value, so
+`{ "match": { "owner": "...", "rank": null } }` keeps the owner's
+accounts that have no rank, and leaving `rank` out keeps them whatever
+their rank. A Go and a TypeScript server hand the core a body's null; a
+Rust server's input types hold an optional member as an `Option`, which
+reads a null as absent, so it answers as if the member were left out.
+`pick`'s `key` is the
 member's key as its routes take it, a UUID in base62. The SDK methods
 and MCP tools follow the use: `sdk.account.pool.pick({ match: { owner }
 })`, with no id, and `sdk.account.pool.markOut(id, { reason })`;
@@ -3945,7 +3950,7 @@ and MCP tools follow the use: `sdk.account.pool.pick({ match: { owner }
 The core checks the config's `permission` at `markOut` and `reportRoom`
 against the caller's, so an `@auth` set admits any signed-in caller to
 `pick` and the config decides the rest; the permission catalog lists it
-under each of the three operations.
+under `markOut` and `reportRoom`, which check it, and not under `pick`.
 
 | Call | Answer |
 | --- | --- |
