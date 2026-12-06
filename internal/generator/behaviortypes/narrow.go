@@ -909,7 +909,9 @@ func narrowPresence(n *Narrowing, _ map[string]any, _ Target) error {
 // failure classes are the alias <Base>Class, which recordAttempt's failure
 // names, and the row keeps when it may run again, since when it has failed
 // and the keyField value its counts were made under, each absent until set
-// (D104).
+// (D104). recordAttempt takes a result only when the config names the
+// resultField a kept one is written to: without one the core refuses it
+// (D104, #588).
 func narrowRetries(n *Narrowing, config map[string]any, target Target) error {
 	classes, _ := config["classes"].(map[string]any)
 	names := SortedKeys(classes)
@@ -933,6 +935,11 @@ func narrowRetries(n *Narrowing, config map[string]any, target Target) error {
 	n.Aliases = append(n.Aliases, Alias{Name: class, Doc: fmt.Sprintf("A failure class of %s's Retries.", An(target.Base)), Schema: EnumOf(names)})
 	if err := setOperationProperty(n.Params, "recordAttempt", nil, "failure", ref(class, "")); err != nil {
 		return err
+	}
+	if field, _ := config["resultField"].(string); field == "" {
+		if err := deleteProperty(n.Params["recordAttempt"], "result"); err != nil {
+			return fmt.Errorf("operation recordAttempt: %w", err)
+		}
 	}
 	return setFields(n,
 		typedField{"retryAt", integer(), false},

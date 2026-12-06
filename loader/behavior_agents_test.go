@@ -207,7 +207,7 @@ func TestAgentsFixturesLoad(t *testing.T) {
 		"JobLeaseExpireHolderInput":    {"holder:string:required", "notRenewedAfter:Generic.Int64:optional"},
 		"JobLeaseHeartbeatInput":       {"acknowledge:Generic.Int64:optional", "preconditions:JobPreconditions:optional"},
 		"JobStatusTransitionInput":     {"from:JobStatusState:optional", "preconditions:JobPreconditions:optional", "to:JobStatusState:required"},
-		"JobRetriesRecordAttemptInput": {"detail:Generic.JSON:optional", "failure:JobRetriesClass:optional", "preconditions:JobPreconditions:optional", "predicates:boolean:optional", "result:Generic.JSON:optional", "score:number:optional", "signature:string:optional"},
+		"JobRetriesRecordAttemptInput": {"detail:Generic.JSON:optional", "failure:JobRetriesClass:optional", "preconditions:JobPreconditions:optional", "predicates:boolean:optional", "score:number:optional", "signature:string:optional"},
 		"AccountBudgetObserveInput":    {"limit:Generic.Int64:optional", "meter:AccountBudgetMeter:required", "resetsAt:Generic.Int64:optional", "used:Generic.Int64:required"},
 		"SessionStatusTransitionInput": {"from:SessionStatusState:optional", "to:SessionStatusState:required"},
 	} {

@@ -947,7 +947,7 @@
   },
   {
     "name": "job.retriesRecordAttempt",
-    "inputSchemaDigest": "sha256:670b8dbb1e6c22962fbddaf12178e9db5fb673738d4efcf5a96b027e3d6108e9",
+    "inputSchemaDigest": "sha256:783f65d0e24d50c7f0e8a85b028eebbbc72bffea61647eaabbaa520e4a0014e4",
     "parameters": {
       "additionalProperties": false,
       "type": "object",
@@ -1021,18 +1021,6 @@
           "description": "Named checks the attempt passed or failed, for keepBest's neverRegress; a predicate absent here counts as failed.",
           "type": [
             "object",
-            "null"
-          ]
-        },
-        "result": {
-          "x-superschematic-scalar": "Generic.JSON",
-          "description": "The attempt's result, written to resultField when it is kept; needs resultField.",
-          "type": [
-            "object",
-            "array",
-            "string",
-            "number",
-            "boolean",
             "null"
           ]
         },

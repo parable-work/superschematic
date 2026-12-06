@@ -1192,6 +1192,22 @@ fn result_field_writes_kept_results_through_update() {
     let r2 = result(attempt(&mut host, START + 1000, json!({})));
     assert_eq!(r2["kept"], true);
     assert_eq!(host.row("j1").own["report"], json!({"summary": "v1"}));
+    // The write is an update's merge patch, as the engine's was: an
+    // object's members merge into the object the field holds, a list
+    // replaces it, and a null clears it.
+    result(attempt(
+        &mut host,
+        START + 2000,
+        json!({"result": {"v": 2}}),
+    ));
+    assert_eq!(
+        host.row("j1").own["report"],
+        json!({"summary": "v1", "v": 2})
+    );
+    result(attempt(&mut host, START + 3000, json!({"result": [1, 2]})));
+    assert_eq!(host.row("j1").own["report"], json!([1, 2]));
+    result(attempt(&mut host, START + 4000, json!({"result": null})));
+    assert_eq!(host.row("j1").own.get("report"), None);
 
     // With keepBest + minDelta + neverRegress: only kept failed attempts write.
     let mut best = hosting(

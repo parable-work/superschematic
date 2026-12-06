@@ -83,12 +83,15 @@
 //! class counted, neither exhausted nor stuck), so a row that predates its
 //! use starts with no attempts.
 //!
-//! `resultField`, which the engine wrote a kept result to through an
-//! update, is refused on a table, last of the rules: the core runs no update
-//! an operation makes until Revisions (D103, step 4). A write around the
-//! core (raw SQL) of keyField is read through the key rule at the next
-//! decision, and the columns reset at the next attempt: Retries hears no
-//! change.
+//! `resultField` names the row's own field a kept result is written to, as
+//! the engine wrote it (D104, #588): recordAttempt writes it through the
+//! core's update (`Cx::update`), in the attempt's command, so the write is
+//! validated and every use's guard holds it as it holds an update, and a
+//! refusal of it refuses the attempt whole. An attempt that is not kept
+//! leaves the field alone, and a `result` is refused when the config names
+//! no resultField. A write around the core (raw SQL) of keyField is read
+//! through the key rule at the next decision, and the columns reset at the
+//! next attempt: Retries hears no change.
 //!
 //! Which Workflow exhaustedState, from, retryInto and then name states of
 //! is the config's `status` (D104), as StateRules' is: the named Workflow
@@ -275,7 +278,7 @@ impl RetriesConfig {
     /// Parses and checks a config as a type gives it: as the declaration's
     /// configSchema holds it, each issue at its path in the schema loader's
     /// words, then the engine's rules in its order and words, then the
-    /// waits' (D104), then what a table's Retries refuses.
+    /// waits' (D104).
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<RetriesConfig, ConfigError> {
         let issues = config_issues(raw);
         if !issues.is_empty() {

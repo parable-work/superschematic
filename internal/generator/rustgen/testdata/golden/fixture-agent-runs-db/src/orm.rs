@@ -25498,8 +25498,6 @@ pub struct AgentRunRetriesRecordAttemptParams {
     pub failure: Option<AgentRunRetriesClass>,
     /// Named checks the attempt passed or failed, for keepBest's neverRegress; a predicate absent here counts as failed.
     pub predicates: Option<std::collections::HashMap<String, bool>>,
-    /// The attempt's result, written to resultField when it is kept; needs resultField.
-    pub result: Option<orm::Value>,
     /// The attempt's score; higher is better.
     pub score: Option<f64>,
     /// What identifies the failure, for stuckAfter: the same signature in a row is the same failure.
@@ -25522,9 +25520,6 @@ impl Serialize for AgentRunRetriesRecordAttemptParams {
         if self.predicates.is_some() {
             len += 1;
         }
-        if self.result.is_some() {
-            len += 1;
-        }
         if self.score.is_some() {
             len += 1;
         }
@@ -25541,9 +25536,6 @@ impl Serialize for AgentRunRetriesRecordAttemptParams {
         if let Some(ref value) = self.predicates {
             state.serialize_field("predicates", value)?;
         }
-        if let Some(ref value) = self.result {
-            state.serialize_field("result", value)?;
-        }
         if let Some(ref value) = self.score {
             state.serialize_field("score", value)?;
         }
@@ -25559,7 +25551,7 @@ impl<'de> Deserialize<'de> for AgentRunRetriesRecordAttemptParams {
     where
         D: serde::Deserializer<'de>,
     {
-        const FIELDS: &[&str] = &["detail", "failure", "predicates", "result", "score", "signature"];
+        const FIELDS: &[&str] = &["detail", "failure", "predicates", "score", "signature"];
 
         #[allow(clippy::enum_variant_names)]
         enum Field {
@@ -25568,7 +25560,6 @@ impl<'de> Deserialize<'de> for AgentRunRetriesRecordAttemptParams {
             F2,
             F3,
             F4,
-            F5,
             Ignore,
         }
 
@@ -25588,9 +25579,8 @@ impl<'de> Deserialize<'de> for AgentRunRetriesRecordAttemptParams {
                     "detail" => Ok(Field::F0),
                     "failure" => Ok(Field::F1),
                     "predicates" => Ok(Field::F2),
-                    "result" => Ok(Field::F3),
-                    "score" => Ok(Field::F4),
-                    "signature" => Ok(Field::F5),
+                    "score" => Ok(Field::F3),
+                    "signature" => Ok(Field::F4),
                     _ => Ok(Field::Ignore),
                 }
             }
@@ -25621,9 +25611,8 @@ impl<'de> Deserialize<'de> for AgentRunRetriesRecordAttemptParams {
                 let mut f_0: Option<Option<orm::Value>> = None;
                 let mut f_1: Option<Option<AgentRunRetriesClass>> = None;
                 let mut f_2: Option<Option<std::collections::HashMap<String, bool>>> = None;
-                let mut f_3: Option<Option<orm::Value>> = None;
-                let mut f_4: Option<Option<f64>> = None;
-                let mut f_5: Option<Option<String>> = None;
+                let mut f_3: Option<Option<f64>> = None;
+                let mut f_4: Option<Option<String>> = None;
                 while let Some(key) = map.next_key::<Field>()? {
                     match key {
                         Field::F0 => {
@@ -25646,21 +25635,15 @@ impl<'de> Deserialize<'de> for AgentRunRetriesRecordAttemptParams {
                         }
                         Field::F3 => {
                             if f_3.is_some() {
-                                return Err(serde::de::Error::duplicate_field("result"));
+                                return Err(serde::de::Error::duplicate_field("score"));
                             }
                             f_3 = Some(map.next_value()?);
                         }
                         Field::F4 => {
                             if f_4.is_some() {
-                                return Err(serde::de::Error::duplicate_field("score"));
-                            }
-                            f_4 = Some(map.next_value()?);
-                        }
-                        Field::F5 => {
-                            if f_5.is_some() {
                                 return Err(serde::de::Error::duplicate_field("signature"));
                             }
-                            f_5 = Some(map.next_value()?);
+                            f_4 = Some(map.next_value()?);
                         }
                         Field::Ignore => {
                             let _ = map.next_value::<serde::de::IgnoredAny>()?;
@@ -25672,14 +25655,12 @@ impl<'de> Deserialize<'de> for AgentRunRetriesRecordAttemptParams {
                 let f_2 = f_2.unwrap_or_default();
                 let f_3 = f_3.unwrap_or_default();
                 let f_4 = f_4.unwrap_or_default();
-                let f_5 = f_5.unwrap_or_default();
                 Ok(AgentRunRetriesRecordAttemptParams {
                     detail: f_0,
                     failure: f_1,
                     predicates: f_2,
-                    result: f_3,
-                    score: f_4,
-                    signature: f_5,
+                    score: f_3,
+                    signature: f_4,
                 })
             }
         }

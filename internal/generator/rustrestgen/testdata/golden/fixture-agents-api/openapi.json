@@ -1235,10 +1235,6 @@
             "nullable": true,
             "type": "object"
           },
-          "result": {
-            "description": "The attempt's result, written to resultField when it is kept; needs resultField.",
-            "nullable": true
-          },
           "score": {
             "description": "The attempt's score; higher is better.",
             "format": "double",

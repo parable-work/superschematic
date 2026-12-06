@@ -22,11 +22,12 @@
 // - A job's Dependencies gates running, so a job a batch stamped does not
 //   start before the steps it comes after, and a claim skips one the read
 //   shows dependenciesBlocked.
-// - A job keeps no result field. A table's Retries takes no resultField,
-//   and a worker writes a job only through the work's operations, since
-//   the policy as data cannot tell an update from a create and so grants a
-//   worker no update: the result is the successful attempt's detail, in
-//   Retries' attempts.
+// - A job keeps no result field: the result is the successful attempt's
+//   detail, in Retries' attempts. A worker writes a job only through the
+//   work's operations, since the policy as data cannot tell an update from
+//   a create and so grants a worker no update. Retries' resultField would
+//   keep the result on the job instead: recordAttempt writes a kept result
+//   to the field it names, in the attempt's command (D104).
 // - The types are Job, Worker and Batch. A row is its own fields beside its
 //   behaviors' fields: Workflow's is the field status, as a table's
 //   status: Workflow<> is (D117), and the rest are each named after their

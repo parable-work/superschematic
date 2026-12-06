@@ -1439,14 +1439,6 @@
           "origin": "behavior"
         },
         {
-          "name": "result",
-          "comment": "The attempt's result, written to resultField when it is kept; needs resultField.",
-          "typeRef": {
-            "name": "Generic.JSON"
-          },
-          "origin": "behavior"
-        },
-        {
           "name": "score",
           "comment": "The attempt's score; higher is better.",
           "typeRef": {

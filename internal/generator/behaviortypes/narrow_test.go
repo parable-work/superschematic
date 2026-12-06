@@ -409,6 +409,19 @@ func TestNarrowRetriesOfATable(t *testing.T) {
 	if !slices.Contains(n.Vetoes, "backing_off") || !slices.Contains(n.Vetoes, "throttled") {
 		t.Errorf("vetoes = %v, want backing_off and throttled", n.Vetoes)
 	}
+	// The config names no resultField, so recordAttempt takes no result,
+	// which the core would refuse (#588).
+	if params, _ := at(n.Params["recordAttempt"], "properties"); params["result"] != nil || params["detail"] == nil {
+		t.Errorf("recordAttempt's params = %v, want no result and its detail", params)
+	}
+	kept := json.RawMessage(`{"classes": {"timeout": {"attempts": 3}}, "totalAttempts": 4, "exhaustedState": "failed", "resultField": "report"}`)
+	n, err = Narrow(declaration, kept, Target{Schema: "jobs", Base: "JobRetries", Document: ir.NewSchema("jobs", ir.SchemaKindDB), Instance: table})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if params, _ := at(n.Params["recordAttempt"], "properties"); params["result"] == nil {
+		t.Errorf("recordAttempt's params with a resultField = %v, want result", params)
+	}
 }
 
 // TestNarrowBudgetOfATable: a table's Budget names its meters by the alias

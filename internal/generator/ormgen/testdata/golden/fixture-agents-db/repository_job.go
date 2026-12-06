@@ -435,9 +435,6 @@ type JobRetriesRecordAttemptParams struct {
 	// Predicates is named checks the attempt passed or failed, for keepBest's
 	// neverRegress; a predicate absent here counts as failed.
 	Predicates json.RawMessage `json:"predicates,omitempty"`
-	// Result is the attempt's result, written to resultField when it is kept;
-	// needs resultField.
-	Result json.RawMessage `json:"result,omitempty"`
 	// Score is the attempt's score; higher is better.
 	Score *float64 `json:"score,omitempty"`
 	// Signature is what identifies the failure, for stuckAfter: the same

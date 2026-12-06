@@ -914,7 +914,7 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
           // The repository's parameters: the wire values of JobRetriesRecordAttemptInput,
           // each optional member that is null left out and its preconditions
           // apart (D104).
-          behaviorParams(request.input, ['detail', 'failure', 'predicates', 'result', 'score', 'signature'], ['preconditions']) as never,
+          behaviorParams(request.input, ['detail', 'failure', 'predicates', 'score', 'signature'], ['preconditions']) as never,
           // The caller's preconditions, by use id, which the core checks
           // before it reads the row (D16, D104).
           { caller: behaviorCaller(ctx), preconditions: behaviorPreconditions(request.input) as never }

@@ -829,12 +829,6 @@
           "target": "input.predicates"
         },
         {
-          "toolParameter": "result",
-          "required": false,
-          "kind": "input",
-          "target": "input.result"
-        },
-        {
           "toolParameter": "score",
           "required": false,
           "kind": "input",
@@ -858,7 +852,7 @@
           "position": 1,
           "kind": "input",
           "target": "input",
-          "sources": ["detail", "failure", "preconditions", "predicates", "result", "score", "signature"]
+          "sources": ["detail", "failure", "preconditions", "predicates", "score", "signature"]
         }
       ]
     },
