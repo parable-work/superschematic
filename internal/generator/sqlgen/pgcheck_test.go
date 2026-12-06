@@ -1,6 +1,7 @@
 package sqlgen
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -213,4 +214,81 @@ func TestChangeTriggerCreateSQLOnPostgres(t *testing.T) {
 		"PGCHECK_DATABASE_URL="+dsn,
 		"PGCHECK_SQL_DIR="+sqlDir,
 	)
+}
+
+// TestQueueTriggerRightsCreateSQLOnPostgres applies the create.sql
+// generated for fixture-recurrence-db, whose filing table has a change
+// trigger and whose contract table the trigger of a relative recurrence,
+// and for fixture-naming-db, whose lineItem table @enqueueOnChange gives
+// one under a camel-case name, each to a real Postgres in a schema named
+// when it is applied; testdata/pgcheck's TestQueueTriggerRightsOnPostgres
+// holds the checks (D103): a role with no right on the queue and a session
+// whose search_path does not reach it each write the table, a temporary
+// table named as the queue takes nothing, and the function is no other
+// table's trigger. Set SUPERSCHEMATIC_SQLGEN_TEST_DATABASE_URL as for
+// TestProjectionMigrationsOnPostgres.
+func TestQueueTriggerRightsCreateSQLOnPostgres(t *testing.T) {
+	dsn := os.Getenv("SUPERSCHEMATIC_SQLGEN_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("set SUPERSCHEMATIC_SQLGEN_TEST_DATABASE_URL to apply the queue-writing triggers' create.sql against Postgres")
+	}
+	type rightsCase struct {
+		Function string   `json:"function"`
+		Table    string   `json:"table"`
+		Queue    string   `json:"queue"`
+		Setup    []string `json:"setup,omitempty"`
+		Write    string   `json:"write"`
+		Reads    []string `json:"reads,omitempty"`
+	}
+	for _, fixture := range []struct {
+		name  string
+		cases []rightsCase
+	}{
+		{"fixture-recurrence-db", []rightsCase{
+			{
+				Function: "filing_changes", Table: "filing", Queue: "filing_change_queue",
+				Write: `INSERT INTO app.filing (title) VALUES ('Annual report')`,
+			},
+			{
+				Function: "contract_filing_dates", Table: "contract", Queue: "filing_change_queue",
+				Setup: []string{
+					`INSERT INTO contract (id, title, ends_on) VALUES ('00000000-0000-4000-8000-0000000000c1', 'Lease', DATE '2027-01-31')`,
+					`INSERT INTO filing (title, contract_id) VALUES ('Renewal notice', '00000000-0000-4000-8000-0000000000c1')`,
+				},
+				Write: `UPDATE app.contract SET ends_on = ends_on + 1`,
+			},
+		}},
+		{"fixture-naming-db", []rightsCase{
+			{
+				Function: "lineItem_enqueue_linePosted", Table: `"lineItem"`, Queue: `"linePosted"`,
+				Setup: []string{`INSERT INTO "budgetCategory" ("displayName", kind) VALUES ('Food', 'personal')`},
+				Write: `INSERT INTO app."lineItem" ("amountCents", "categoryId", "externalId") SELECT 100, id, 'x1' FROM app."budgetCategory"`,
+				Reads: []string{`"budgetCategory"`},
+			},
+		}},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			schema, err := loader.LoadService(filepath.Join(fixturesDir, fixture.name))
+			if err != nil {
+				t.Fatalf("load %s: %v", fixture.name, err)
+			}
+			output, err := Generate(schema, Options{SchemaName: fixture.name})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sqlDir := t.TempDir()
+			if err := WriteDDL(output, sqlDir); err != nil {
+				t.Fatal(err)
+			}
+			cases, err := json.Marshal(fixture.cases)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runPGCheck(t, "TestQueueTriggerRightsOnPostgres",
+				"PGCHECK_DATABASE_URL="+dsn,
+				"PGCHECK_SQL_DIR="+sqlDir,
+				"PGCHECK_RIGHTS="+string(cases),
+			)
+		})
+	}
 }

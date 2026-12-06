@@ -63,8 +63,63 @@ func TestChangeTriggers(t *testing.T) {
 	if pg := task.FunctionSQL(); !strings.Contains(pg, "DECLARE\n  written timestamptz := clock_timestamp();\n") ||
 		!strings.Contains(pg, `"before", "after", "due_at", "created_at")`) || !strings.Contains(pg, "floor(extract(epoch FROM written) * 1000)::bigint") ||
 		!strings.Contains(pg, "-- Writes a message of TaskChange for each write of a row of task\n") ||
-		!strings.HasSuffix(pg, "$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT") {
-		t.Errorf("Postgres's function does not create its message at one read of the clock with SECURITY DEFINER search_path:\n%s", pg)
+		!strings.HasSuffix(pg, pgDefinerTail) || !strings.Contains(pg, pgDefinerPath) {
+		t.Errorf("Postgres's function does not create its message at one read of the clock, with its owner's rights on a search_path that ends at pg_temp:\n%s", pg)
+	}
+}
+
+// pgDefinerTail is how the statement of a queue-writing trigger function
+// ends, and pgDefinerPath how it leaves the applying session's temporary
+// schema out of the schemas it pins (D103).
+const (
+	pgDefinerTail = "$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';\nEND\n$pin$"
+	pgDefinerPath = "WHERE pg_catalog.left(s.name, 7) <> 'pg_temp';"
+)
+
+// A queue-writing trigger function runs with its owner's rights (D103):
+// the change trigger's, a relative recurrence's and @enqueueOnChange's are
+// each created by one DO statement that pins the schemas it is applied
+// with and pg_temp last, never by SET search_path FROM CURRENT, which
+// leaves pg_temp first; and each opens by refusing any table but its own.
+func TestQueueTriggerFunctionsPinTheirSearchPath(t *testing.T) {
+	functions := map[string]string{}
+	for _, fixture := range []string{"fixture-recurrence-db", "fixture-naming-db"} {
+		schema, err := loader.LoadService(filepath.Join(fixturesDir, fixture))
+		if err != nil {
+			t.Fatal(err)
+		}
+		output, err := Generate(schema, Options{SchemaName: fixture})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range output.ChangeTriggers {
+			functions[c.FunctionName] = c.FunctionSQL()
+		}
+		for _, c := range output.TargetChangeTriggers {
+			functions[c.FunctionName] = c.FunctionSQL()
+		}
+		for _, e := range output.EnqueueTriggers {
+			functions[e.FunctionName] = e.FunctionSQL()
+		}
+	}
+	for name, guard := range map[string]string{
+		"filing_changes":              `IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('"filing"') THEN`,
+		"contract_filing_dates":       `IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('"contract"') THEN`,
+		"lineItem_enqueue_linePosted": `IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('"lineItem"') THEN`,
+	} {
+		sql := functions[name]
+		if !strings.HasPrefix(sql, "DO $pin$\nDECLARE\n  path text;\nBEGIN\n") || !strings.Contains(sql, pgDefinerPath) || !strings.HasSuffix(sql, pgDefinerTail) ||
+			!strings.Contains(sql, "  EXECUTE $fn$CREATE OR REPLACE FUNCTION ") || strings.Contains(sql, "FROM CURRENT") {
+			t.Errorf("%s is not created with its owner's rights on a pinned search_path:\n%s", name, sql)
+		}
+		if !strings.Contains(sql, guard+"\n    RAISE EXCEPTION '"+name+" is the trigger function of ") {
+			t.Errorf("%s does not refuse another table with %q:\n%s", name, guard, sql)
+		}
+	}
+	// A body that holds a tag takes another, so a literal of the schema
+	// never closes the statement's quotes.
+	if sql := pgDefiner("CREATE OR REPLACE FUNCTION f() RETURNS trigger AS $$ BEGIN PERFORM '$fn$ $pin$'; END $$ LANGUAGE plpgsql"); !strings.HasPrefix(sql, "DO $pin_$\n") || !strings.Contains(sql, "EXECUTE $fn_$CREATE") || !strings.HasSuffix(sql, "= $fn_$ || path || ', pg_temp';\nEND\n$pin_$") {
+		t.Errorf("a body holding the tags is quoted by them:\n%s", sql)
 	}
 }
 

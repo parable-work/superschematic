@@ -204,12 +204,29 @@ CREATE TRIGGER trg_filing_bump_version
 -- Create the functions and triggers that write a table's change queue: a
 -- message for each write of a row its behaviors hear, whoever writes it
 
-CREATE OR REPLACE FUNCTION "filing_changes"() RETURNS trigger AS $$
+DO $pin$
+DECLARE
+  path text;
+BEGIN
+  -- The function runs with its owner's rights, on the schemas this
+  -- statement is applied with and pg_temp last, never on its caller's
+  -- search_path (D103).
+  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path
+  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)
+  WHERE pg_catalog.left(s.name, 7) <> 'pg_temp';
+  IF path IS NULL THEN
+    RAISE EXCEPTION 'the search_path names no schema to create the function in';
+  END IF;
+  EXECUTE $fn$CREATE OR REPLACE FUNCTION "filing_changes"() RETURNS trigger AS $$
 DECLARE
   written timestamptz := clock_timestamp();
 BEGIN
   -- Writes a message of FilingChange for each write of a row of filing
   -- its behaviors hear, whoever makes it (D103).
+  IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('"filing"') THEN
+    RAISE EXCEPTION 'filing_changes is the trigger function of filing alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
   IF TG_OP = 'UPDATE' AND NOT (OLD."title" IS DISTINCT FROM NEW."title" OR OLD."holiday_calendar" IS DISTINCT FROM NEW."holiday_calendar" OR OLD."contract_id" IS DISTINCT FROM NEW."contract_id" OR OLD."recurrence_recurrence" IS DISTINCT FROM NEW."recurrence_recurrence" OR OLD."recurrence_next_due_at" IS DISTINCT FROM NEW."recurrence_next_due_at" OR OLD."recurrence_last_done_at" IS DISTINCT FROM NEW."recurrence_last_done_at") THEN
     RETURN NULL;
   END IF;
@@ -225,7 +242,9 @@ BEGIN
   END IF;
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';
+END
+$pin$;
 
 CREATE TRIGGER trg_filing_changes
   AFTER INSERT OR UPDATE OR DELETE ON filing
@@ -235,13 +254,30 @@ CREATE TRIGGER trg_filing_changes
 -- queue when the date its relative recurrence reads, on another table's
 -- row, moves (#626)
 
-CREATE OR REPLACE FUNCTION "contract_filing_dates"() RETURNS trigger AS $$
+DO $pin$
+DECLARE
+  path text;
+BEGIN
+  -- The function runs with its owner's rights, on the schemas this
+  -- statement is applied with and pg_temp last, never on its caller's
+  -- search_path (D103).
+  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path
+  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)
+  WHERE pg_catalog.left(s.name, 7) <> 'pg_temp';
+  IF path IS NULL THEN
+    RAISE EXCEPTION 'the search_path names no schema to create the function in';
+  END IF;
+  EXECUTE $fn$CREATE OR REPLACE FUNCTION "contract_filing_dates"() RETURNS trigger AS $$
 DECLARE
   written timestamptz := clock_timestamp();
 BEGIN
   -- Writes a message of FilingChange for each row of filing whose relation
   -- names the row of contract whose date its relative recurrence reads,
   -- when that date moves, whoever writes it (#626).
+  IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('"contract"') THEN
+    RAISE EXCEPTION 'contract_filing_dates is the trigger function of contract alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
   IF NOT (OLD."ends_on" IS DISTINCT FROM NEW."ends_on") THEN
     RETURN NULL;
   END IF;
@@ -251,7 +287,9 @@ BEGIN
   WHERE h."contract_id" = NEW."id";
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';
+END
+$pin$;
 
 CREATE TRIGGER trg_contract_filing_dates
   AFTER UPDATE ON contract

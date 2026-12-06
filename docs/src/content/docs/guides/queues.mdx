@@ -240,6 +240,21 @@ drops the trigger with the declaration; the rows a table holds when the
 trigger is added enqueue nothing until they change, unless the
 declaration backfills.
 
+On Postgres the function runs with its owner's rights (`SECURITY
+DEFINER`), not the writer's (D103): a role that may write the table needs
+no right on the queue, and a session whose `search_path` does not reach
+the queue's schema still enqueues. The DDL names no schema, so the
+statement that creates the function reads the schemas it is applied with
+and sets them as the function's `search_path`, with `pg_temp` last: a
+writer's temporary table named as the queue is never the one the insert
+finds. The function refuses to run as the trigger of any table but its
+own, so no role can make it write messages for rows of a table it owns.
+Apply the DDL with a `search_path` of schemas only trusted roles may
+create in, since the function resolves every name it holds there, with
+its owner's rights. A table's change trigger
+([The change queue](/superschematic/guides/api-routes/#the-change-queue))
+is made the same way.
+
 ### Backfill
 
 After an import, the rows already there need the work the trigger does

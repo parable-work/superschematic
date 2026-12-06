@@ -234,7 +234,7 @@ func TestEnqueueBackfillOnWhenChangeEdgeCases(t *testing.T) {
 		if step.Statements[0] != `LOCK TABLE "order" IN SHARE ROW EXCLUSIVE MODE` {
 			t.Errorf("stmt[0] = %q, want LOCK TABLE", step.Statements[0])
 		}
-		if !strings.HasPrefix(step.Statements[1], `CREATE OR REPLACE FUNCTION`) {
+		if !strings.Contains(step.Statements[1], `EXECUTE $fn$CREATE OR REPLACE FUNCTION`) {
 			t.Errorf("stmt[1] = %q, want CREATE OR REPLACE FUNCTION", step.Statements[1])
 		}
 		if !isOrderShippedBackfill(step.Statements[2]) {

@@ -43,7 +43,7 @@ func TestTargetChangeTriggers(t *testing.T) {
 		`SELECT h."id", 'update', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object(`,
 		`FROM "filing" h`,
 		`WHERE h."contract_id" = NEW."id";`,
-		`$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT`,
+		pgDefinerTail,
 	} {
 		if !strings.Contains(pg, want) {
 			t.Errorf("Postgres's function lacks %q:\n%s", want, pg)

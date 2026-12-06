@@ -612,6 +612,7 @@ func (t EnqueueTrigger) FunctionSQL() string {
 	} else {
 		fmt.Fprintf(&b, "  -- Enqueues a message of %s after a write to %s (D80).\n", t.Queue, t.Table)
 	}
+	b.WriteString(pgOwnTable(t.FunctionName, t.Table, t.QuotedTable))
 	if len(t.Fields) > 0 {
 		fmt.Fprintf(&b, "  IF TG_OP = 'UPDATE' AND NOT (%s) THEN\n    RETURN NULL;\n  END IF;\n", t.changed("IS DISTINCT FROM"))
 	}
@@ -619,16 +620,16 @@ func (t EnqueueTrigger) FunctionSQL() string {
 	if slices.Contains(t.On, ir.EnqueueOnDelete) {
 		if !written {
 			b.WriteString(t.pgInsert("OLD", "  "))
-			b.WriteString("  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT")
-			return b.String()
+			b.WriteString("  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql")
+			return pgDefiner(b.String())
 		}
 		b.WriteString("  IF TG_OP = 'DELETE' THEN\n")
 		b.WriteString(t.pgInsert("OLD", "    "))
 		b.WriteString("    RETURN NULL;\n  END IF;\n")
 	}
 	b.WriteString(t.pgInsert("NEW", "  "))
-	b.WriteString("  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT")
-	return b.String()
+	b.WriteString("  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql")
+	return pgDefiner(b.String())
 }
 
 // pgInsert is the function's insert from row, NEW or OLD, under its

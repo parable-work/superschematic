@@ -170,12 +170,29 @@ CREATE TRIGGER trg_problem_bump_version
 -- Create the functions and triggers that write a table's change queue: a
 -- message for each write of a row its behaviors hear, whoever writes it
 
-CREATE OR REPLACE FUNCTION "problem_changes"() RETURNS trigger AS $$
+DO $pin$
+DECLARE
+  path text;
+BEGIN
+  -- The function runs with its owner's rights, on the schemas this
+  -- statement is applied with and pg_temp last, never on its caller's
+  -- search_path (D103).
+  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path
+  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)
+  WHERE pg_catalog.left(s.name, 7) <> 'pg_temp';
+  IF path IS NULL THEN
+    RAISE EXCEPTION 'the search_path names no schema to create the function in';
+  END IF;
+  EXECUTE $fn$CREATE OR REPLACE FUNCTION "problem_changes"() RETURNS trigger AS $$
 DECLARE
   written timestamptz := clock_timestamp();
 BEGIN
   -- Writes a message of ProblemChange for each write of a row of problem
   -- its behaviors hear, whoever makes it (D103).
+  IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('"problem"') THEN
+    RAISE EXCEPTION 'problem_changes is the trigger function of problem alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
   IF TG_OP = 'UPDATE' AND NOT (OLD."title" IS DISTINCT FROM NEW."title" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at") THEN
     RETURN NULL;
   END IF;
@@ -191,7 +208,9 @@ BEGIN
   END IF;
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';
+END
+$pin$;
 
 CREATE TRIGGER trg_problem_changes
   AFTER INSERT OR UPDATE OR DELETE ON problem

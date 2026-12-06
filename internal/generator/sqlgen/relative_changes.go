@@ -255,6 +255,7 @@ func (t TargetChangeTrigger) FunctionSQL() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "CREATE OR REPLACE FUNCTION %s() RETURNS trigger AS $$\nDECLARE\n  %s timestamptz := clock_timestamp();\nBEGIN\n", pgQuote(t.FunctionName), pgWritten)
 	fmt.Fprintf(&b, "  -- Writes a message of %s for each row of %s whose relation\n  -- names the row of %s whose date its relative recurrence reads,\n  -- when that date moves, whoever writes it (#626).\n", t.Queue, t.Hearer, t.Table)
+	b.WriteString(pgOwnTable(t.FunctionName, t.Table, pgQuote(t.Table)))
 	fmt.Fprintf(&b, "  IF NOT (%s) THEN\n    RETURN NULL;\n  END IF;\n", t.moved("IS DISTINCT FROM", pgQuote))
 	image := t.image.pgImage(hearerRow)
 	tenantSel := ""
@@ -262,8 +263,8 @@ func (t TargetChangeTrigger) FunctionSQL() string {
 		tenantSel = hearerRow + "." + pgQuote(ir.TenantIDColumn) + ", "
 	}
 	fmt.Fprintf(&b, "  INSERT INTO %s (%s)\n  SELECT %s%s.%s, '%s', %s, %s, %s, %s, %s\n  FROM %s %s\n  WHERE %s;\n", pgQuote(t.QueueTable), changeColumns(pgQuote, true, t.TenantScoped), tenantSel, hearerRow, pgQuote(t.HearerKey), ir.EnqueueOnUpdate, pgAt, image, image, pgWritten, pgWritten, pgQuote(t.Hearer), hearerRow, t.where(pgQuote))
-	b.WriteString("  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT")
-	return b.String()
+	b.WriteString("  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql")
+	return pgDefiner(b.String())
 }
 
 // SQLiteTrigger renders the trigger on SQLite: one update trigger whose

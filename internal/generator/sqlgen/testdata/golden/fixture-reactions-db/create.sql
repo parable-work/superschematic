@@ -140,12 +140,29 @@ CREATE TRIGGER trg_task_bump_version
 -- Create the functions and triggers that write a table's change queue: a
 -- message for each write of a row its behaviors hear, whoever writes it
 
-CREATE OR REPLACE FUNCTION "project_changes"() RETURNS trigger AS $$
+DO $pin$
+DECLARE
+  path text;
+BEGIN
+  -- The function runs with its owner's rights, on the schemas this
+  -- statement is applied with and pg_temp last, never on its caller's
+  -- search_path (D103).
+  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path
+  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)
+  WHERE pg_catalog.left(s.name, 7) <> 'pg_temp';
+  IF path IS NULL THEN
+    RAISE EXCEPTION 'the search_path names no schema to create the function in';
+  END IF;
+  EXECUTE $fn$CREATE OR REPLACE FUNCTION "project_changes"() RETURNS trigger AS $$
 DECLARE
   written timestamptz := clock_timestamp();
 BEGIN
   -- Writes a message of ProjectChange for each write of a row of project
   -- its behaviors hear, whoever makes it (D103).
+  IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('"project"') THEN
+    RAISE EXCEPTION 'project_changes is the trigger function of project alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
   IF TG_OP = 'UPDATE' AND NOT (OLD."name" IS DISTINCT FROM NEW."name" OR OLD."headline" IS DISTINCT FROM NEW."headline" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at") THEN
     RETURN NULL;
   END IF;
@@ -161,18 +178,37 @@ BEGIN
   END IF;
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';
+END
+$pin$;
 
 CREATE TRIGGER trg_project_changes
   AFTER INSERT OR UPDATE OR DELETE ON project
   FOR EACH ROW EXECUTE FUNCTION project_changes();
 
-CREATE OR REPLACE FUNCTION "task_changes"() RETURNS trigger AS $$
+DO $pin$
+DECLARE
+  path text;
+BEGIN
+  -- The function runs with its owner's rights, on the schemas this
+  -- statement is applied with and pg_temp last, never on its caller's
+  -- search_path (D103).
+  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path
+  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)
+  WHERE pg_catalog.left(s.name, 7) <> 'pg_temp';
+  IF path IS NULL THEN
+    RAISE EXCEPTION 'the search_path names no schema to create the function in';
+  END IF;
+  EXECUTE $fn$CREATE OR REPLACE FUNCTION "task_changes"() RETURNS trigger AS $$
 DECLARE
   written timestamptz := clock_timestamp();
 BEGIN
   -- Writes a message of TaskChange for each write of a row of task
   -- its behaviors hear, whoever makes it (D103).
+  IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('"task"') THEN
+    RAISE EXCEPTION 'task_changes is the trigger function of task alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
   IF TG_OP = 'UPDATE' AND NOT (OLD."title" IS DISTINCT FROM NEW."title" OR OLD."priority" IS DISTINCT FROM NEW."priority" OR OLD."project_id" IS DISTINCT FROM NEW."project_id" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at") THEN
     RETURN NULL;
   END IF;
@@ -188,7 +224,9 @@ BEGIN
   END IF;
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';
+END
+$pin$;
 
 CREATE TRIGGER trg_task_changes
   AFTER INSERT OR UPDATE OR DELETE ON task

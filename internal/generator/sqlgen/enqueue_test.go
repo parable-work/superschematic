@@ -57,7 +57,7 @@ func TestEnqueueTriggerOfADelete(t *testing.T) {
 	for _, want := range []string{
 		"CREATE OR REPLACE FUNCTION task_enqueue_task_gone() RETURNS trigger AS $$",
 		"  IF OLD.done = TRUE AND OLD.urgent IS NULL AND OLD.rank = 2.5 AND OLD.title = 'it''s' AND OLD.status = 'open' THEN\n" +
-			"    INSERT INTO task_gone_queue (task_id, title) VALUES (OLD.id, OLD.title);\n  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT",
+			"    INSERT INTO task_gone_queue (task_id, title) VALUES (OLD.id, OLD.title);\n  END IF;\n  RETURN NULL;\nEND;\n" + pgDefinerTail,
 	} {
 		if !strings.Contains(pg, want) {
 			t.Errorf("the function lacks\n%s\nin\n%s", want, pg)
@@ -215,8 +215,8 @@ func TestEnqueueTriggerReadsAFieldThroughARelation(t *testing.T) {
 	if want := "INSERT INTO task_seen_queue (task_id, code) VALUES (NEW.id, (SELECT code FROM project WHERE id = NEW.project_id));"; !strings.Contains(pg, want) {
 		t.Errorf("the function lacks\n%s\nin\n%s", want, pg)
 	}
-	if !strings.HasSuffix(pg, "$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT") {
-		t.Errorf("the function lacks SECURITY DEFINER SET search_path FROM CURRENT:\n%s", pg)
+	if !strings.HasSuffix(pg, pgDefinerTail) || !strings.Contains(pg, pgDefinerPath) {
+		t.Errorf("the function is not created with its owner's rights on a search_path that ends at pg_temp:\n%s", pg)
 	}
 	quote := func(s string) string { return `"` + s + `"` }
 	sqlite := e.SQLiteTriggers(quote)

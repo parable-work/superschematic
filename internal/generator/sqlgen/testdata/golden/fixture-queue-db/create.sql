@@ -225,9 +225,26 @@ CREATE UNIQUE INDEX uq_sync_requested_queue_claimed_key ON sync_requested_queue 
 -- Create the functions and triggers that enqueue a queue's message after a
 -- write to a table's rows, whatever writes it
 
-CREATE OR REPLACE FUNCTION order_line_enqueue_order_changed() RETURNS trigger AS $$
+DO $pin$
+DECLARE
+  path text;
+BEGIN
+  -- The function runs with its owner's rights, on the schemas this
+  -- statement is applied with and pg_temp last, never on its caller's
+  -- search_path (D103).
+  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path
+  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)
+  WHERE pg_catalog.left(s.name, 7) <> 'pg_temp';
+  IF path IS NULL THEN
+    RAISE EXCEPTION 'the search_path names no schema to create the function in';
+  END IF;
+  EXECUTE $fn$CREATE OR REPLACE FUNCTION order_line_enqueue_order_changed() RETURNS trigger AS $$
 BEGIN
   -- Enqueues a message of OrderChanged after a write to order_line (D80).
+  IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('order_line') THEN
+    RAISE EXCEPTION 'order_line_enqueue_order_changed is the trigger function of order_line alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
   IF TG_OP = 'UPDATE' AND NOT (OLD.product_id IS DISTINCT FROM NEW.product_id OR OLD.quantity IS DISTINCT FROM NEW.quantity) THEN
     RETURN NULL;
   END IF;
@@ -244,7 +261,9 @@ BEGIN
   END IF;
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';
+END
+$pin$;
 
 CREATE TRIGGER trg_order_line_enqueue_order_changed
   AFTER INSERT OR UPDATE OR DELETE ON order_line

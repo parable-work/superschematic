@@ -3565,7 +3565,13 @@ table's Reactions names in `allTerminal` or `anyTerminal` (`Task`, which
 | A change queue | `task_change_queue` (`TaskChange`), keyed by the row's key and claimed one message of a row at a time, in the order they were written: `row_key`, `write` (`insert`, `update` or `delete`), `at` (epoch milliseconds, the database's clock), and the row's columns `before` and `after` the write, as JSON |
 | A trigger | on `task`, after each insert, update and delete of a row, whoever makes it: the repositories, a raw SQL write, a script, psql. An update that changes none of the columns the behaviors read (`updated_at` alone, say) writes no message; a soft delete or a restore, which changes `deleted_at` alone, writes one |
 
-The trigger never refuses a write. The table's `@behaviorWorker` runs the
+The trigger never refuses a write. On Postgres its function runs with its
+owner's rights on a `search_path` set when the DDL is applied, `pg_temp`
+last, as `@enqueueOnChange`'s does
+([Enqueue on change](/superschematic/guides/queues/#enqueue-on-a-change)):
+a role that may write `task` needs no right on `task_change_queue`, and a
+session whose `search_path` does not reach the queue's schema is heard
+too. The table's `@behaviorWorker` runs the
 queue beside its deadline queue, with no other decorator: a change of a
 `Task` runs `Task`'s own rules, then `Project`'s `allTerminal` and
 `anyTerminal` on the project the task points at, now, after the write and

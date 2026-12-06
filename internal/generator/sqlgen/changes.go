@@ -235,6 +235,54 @@ func (t ChangeTrigger) sqliteImage(row string, quote func(string) string) string
 	}, "'{}'")
 }
 
+// pgDefiner is the one statement that creates a queue-writing trigger
+// function, whose CREATE OR REPLACE FUNCTION statement create ends at its
+// language, with its owner's rights and a search_path it does not take from
+// its caller (D103). A role that may write the table needs no right on the
+// queue, and a session whose search_path does not reach the queue's schema
+// still finds it.
+//
+// The schema is the one the DDL is applied in, which the build does not
+// know, so a DO block reads it then: the function's search_path is the
+// applying session's schemas in order, its temporary schema left out, then
+// pg_temp. Named last, pg_temp is searched last; left unnamed, as SET
+// search_path FROM CURRENT leaves it, Postgres searches it first for a
+// table or a type, and a writer's temporary table named as the queue
+// would take the insert and run its defaults and triggers with the
+// owner's rights. So the DDL is applied with a search_path of schemas only
+// trusted roles may create in.
+func pgDefiner(create string) string {
+	block, fn := dollarTag("pin", create), dollarTag("fn", create)
+	var b strings.Builder
+	fmt.Fprintf(&b, "DO %s\nDECLARE\n  path text;\nBEGIN\n", block)
+	b.WriteString("  -- The function runs with its owner's rights, on the schemas this\n  -- statement is applied with and pg_temp last, never on its caller's\n  -- search_path (D103).\n")
+	b.WriteString("  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path\n")
+	b.WriteString("  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)\n")
+	b.WriteString("  WHERE pg_catalog.left(s.name, 7) <> 'pg_temp';\n")
+	b.WriteString("  IF path IS NULL THEN\n    RAISE EXCEPTION 'the search_path names no schema to create the function in';\n  END IF;\n")
+	fmt.Fprintf(&b, "  EXECUTE %s%s SECURITY DEFINER SET search_path = %s || path || ', pg_temp';\nEND\n%s", fn, create, fn, block)
+	return b.String()
+}
+
+// dollarTag is a dollar-quote tag of name that body does not hold.
+func dollarTag(name, body string) string {
+	for strings.Contains(body, "$"+name+"$") {
+		name += "_"
+	}
+	return "$" + name + "$"
+}
+
+// pgOwnTable is the guard a queue-writing trigger function opens with: it
+// refuses to run for any table but its own, table, quoted as quotedTable.
+// The function runs with its owner's rights, and a role may make a trigger
+// of any function it may execute on a table of its own, a temporary one
+// too, whose rows the function would then write to the queue as messages.
+func pgOwnTable(function, table, quotedTable string) string {
+	plain := func(s string) string { return strings.ReplaceAll(strings.ReplaceAll(s, "'", "''"), "%", "%%") }
+	return fmt.Sprintf("  IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass(%s) THEN\n    RAISE EXCEPTION '%s is the trigger function of %s alone, not of %%.%%', TG_TABLE_SCHEMA, TG_TABLE_NAME\n      USING ERRCODE = 'insufficient_privilege';\n  END IF;\n",
+		sqlutil.QuoteLiteral(quotedTable), plain(function), plain(table))
+}
+
 // pgWritten is the trigger function's variable holding the database's
 // clock when the write was made, read once per message.
 const pgWritten = "written"
@@ -269,6 +317,7 @@ func (t ChangeTrigger) FunctionSQL() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "CREATE OR REPLACE FUNCTION %s() RETURNS trigger AS $$\nDECLARE\n  %s timestamptz := clock_timestamp();\nBEGIN\n", pgQuote(t.FunctionName), pgWritten)
 	fmt.Fprintf(&b, "  -- Writes a message of %s for each write of a row of %s\n  -- its behaviors hear, whoever makes it (D103).\n", t.Queue, t.Table)
+	b.WriteString(pgOwnTable(t.FunctionName, t.Table, pgQuote(t.Table)))
 	if len(t.guarded()) == 0 {
 		b.WriteString("  IF TG_OP = 'UPDATE' THEN\n    RETURN NULL;\n  END IF;\n")
 	} else {
@@ -289,8 +338,8 @@ func (t ChangeTrigger) FunctionSQL() string {
 	b.WriteString(insert("NEW", ir.EnqueueOnUpdate, t.pgImage("OLD"), t.pgImage("NEW")))
 	b.WriteString("  ELSE\n")
 	b.WriteString(insert("OLD", ir.EnqueueOnDelete, t.pgImage("OLD"), "NULL"))
-	b.WriteString("  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT")
-	return b.String()
+	b.WriteString("  END IF;\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql")
+	return pgDefiner(b.String())
 }
 
 // SQLiteTriggers renders the change trigger on SQLite, one trigger per

@@ -239,12 +239,29 @@ CREATE TRIGGER trg_ticket_bump_version
 -- Create the functions and triggers that write a table's change queue: a
 -- message for each write of a row its behaviors hear, whoever writes it
 
-CREATE OR REPLACE FUNCTION "invoice_changes"() RETURNS trigger AS $$
+DO $pin$
+DECLARE
+  path text;
+BEGIN
+  -- The function runs with its owner's rights, on the schemas this
+  -- statement is applied with and pg_temp last, never on its caller's
+  -- search_path (D103).
+  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path
+  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)
+  WHERE pg_catalog.left(s.name, 7) <> 'pg_temp';
+  IF path IS NULL THEN
+    RAISE EXCEPTION 'the search_path names no schema to create the function in';
+  END IF;
+  EXECUTE $fn$CREATE OR REPLACE FUNCTION "invoice_changes"() RETURNS trigger AS $$
 DECLARE
   written timestamptz := clock_timestamp();
 BEGIN
   -- Writes a message of InvoiceChange for each write of a row of invoice
   -- its behaviors hear, whoever makes it (D103).
+  IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('"invoice"') THEN
+    RAISE EXCEPTION 'invoice_changes is the trigger function of invoice alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
   IF TG_OP = 'UPDATE' AND NOT (OLD."number" IS DISTINCT FROM NEW."number" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at" OR OLD."payment" IS DISTINCT FROM NEW."payment" OR OLD."payment_entered_at" IS DISTINCT FROM NEW."payment_entered_at") THEN
     RETURN NULL;
   END IF;
@@ -260,18 +277,37 @@ BEGIN
   END IF;
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';
+END
+$pin$;
 
 CREATE TRIGGER trg_invoice_changes
   AFTER INSERT OR UPDATE OR DELETE ON invoice
   FOR EACH ROW EXECUTE FUNCTION invoice_changes();
 
-CREATE OR REPLACE FUNCTION "ticket_changes"() RETURNS trigger AS $$
+DO $pin$
+DECLARE
+  path text;
+BEGIN
+  -- The function runs with its owner's rights, on the schemas this
+  -- statement is applied with and pg_temp last, never on its caller's
+  -- search_path (D103).
+  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path
+  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)
+  WHERE pg_catalog.left(s.name, 7) <> 'pg_temp';
+  IF path IS NULL THEN
+    RAISE EXCEPTION 'the search_path names no schema to create the function in';
+  END IF;
+  EXECUTE $fn$CREATE OR REPLACE FUNCTION "ticket_changes"() RETURNS trigger AS $$
 DECLARE
   written timestamptz := clock_timestamp();
 BEGIN
   -- Writes a message of TicketChange for each write of a row of ticket
   -- its behaviors hear, whoever makes it (D103).
+  IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('"ticket"') THEN
+    RAISE EXCEPTION 'ticket_changes is the trigger function of ticket alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
   IF TG_OP = 'UPDATE' AND NOT (OLD."title" IS DISTINCT FROM NEW."title" OR OLD."visit_at" IS DISTINCT FROM NEW."visit_at" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at") THEN
     RETURN NULL;
   END IF;
@@ -287,7 +323,9 @@ BEGIN
   END IF;
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';
+END
+$pin$;
 
 CREATE TRIGGER trg_ticket_changes
   AFTER INSERT OR UPDATE OR DELETE ON ticket

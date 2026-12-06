@@ -1,7 +1,7 @@
 {
   "dialect": "postgres",
-  "from": "933e8354ae2708a1d13cc3d4b2e0661650cd867a6310c676a715e1e8be9c82a1",
-  "hash": "7508966aadb8b607a928712c9b54cd2d5530e3c81a5ecb8582e6c3ae9bcfcc89",
+  "from": "e928781460af2c244206a82709eebe88bfe533356010ff1abf11cc25ebb5ab23",
+  "hash": "a1206fc4f2157f63c62383766b366a52baf67e5494c8514bc75b4a310cf13a53",
   "service": "shop-db",
   "steps": [
     {
@@ -9,13 +9,13 @@
       "op": "replaceFunction",
       "phase": "expand",
       "statements": [
-        "CREATE OR REPLACE FUNCTION order_raise_order_changed() RETURNS trigger AS $$\nBEGIN\n  -- Raises order.changed after a write to order: a raise step of NoticeWork (#824).\n  IF TG_OP = 'UPDATE' AND NOT (OLD.note IS DISTINCT FROM NEW.note OR OLD.total IS DISTINCT FROM NEW.total) THEN\n    RETURN NULL;\n  END IF;\n  INSERT INTO notice_work_queue (step, event) VALUES ('raise', jsonb_build_object('id', gen_random_uuid()::text, 'table', 'Order', 'key', NEW.id::text, 'kind', 'order.changed'));\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT"
+        "DO $pin$\nDECLARE\n  path text;\nBEGIN\n  -- The function runs with its owner's rights, on the schemas this\n  -- statement is applied with and pg_temp last, never on its caller's\n  -- search_path (D103).\n  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path\n  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)\n  WHERE pg_catalog.left(s.name, 7) \u003c\u003e 'pg_temp';\n  IF path IS NULL THEN\n    RAISE EXCEPTION 'the search_path names no schema to create the function in';\n  END IF;\n  EXECUTE $fn$CREATE OR REPLACE FUNCTION order_raise_order_changed() RETURNS trigger AS $$\nBEGIN\n  -- Raises order.changed after a write to order: a raise step of NoticeWork (#824).\n  IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('\"order\"') THEN\n    RAISE EXCEPTION 'order_raise_order_changed is the trigger function of order alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME\n      USING ERRCODE = 'insufficient_privilege';\n  END IF;\n  IF TG_OP = 'UPDATE' AND NOT (OLD.note IS DISTINCT FROM NEW.note OR OLD.total IS DISTINCT FROM NEW.total) THEN\n    RETURN NULL;\n  END IF;\n  INSERT INTO notice_work_queue (step, event) VALUES ('raise', jsonb_build_object('id', gen_random_uuid()::text, 'table', 'Order', 'key', NEW.id::text, 'kind', 'order.changed'));\n  RETURN NULL;\nEND;\n$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';\nEND\n$pin$"
       ],
       "subject": "function/order_raise_order_changed",
       "transactional": true
     }
   ],
-  "to": "8ab7ba96bbffd098483a993dc4029b76ea1f60b41c40baef6c687b72575a2460",
+  "to": "192299ba375658bae189bf6bb63ccdb67ca5c3642d6bfc07e3f4baa1b1c63632",
   "toModel": null,
   "version": 1
 }
