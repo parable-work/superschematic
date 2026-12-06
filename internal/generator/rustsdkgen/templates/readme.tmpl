@@ -245,6 +245,10 @@ as the tool's `parameters` describe them, and answers the method's result as
 JSON (`ToolAnswer::Json`) or the stream of an operation that streams
 (`ToolAnswer::Binary`). `DISPATCHED_TOOLS` lists the tools it calls. A request
 body holds the fields the caller sent and no default the Rust type added.
+{{- if .HasFilteredEndpoints}}
+A list's filter argument is read into the method's typed filter, its groups
+included, and sent and checked as a filter a caller builds is.
+{{- end}}
 {{- end}}
 
 ## Route Constants

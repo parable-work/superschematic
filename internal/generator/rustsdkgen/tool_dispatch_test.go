@@ -162,7 +162,8 @@ func TestToolDispatchCallsEachToolByItsName(t *testing.T) {
 // fixture's SDK: its arms are the tools of tools/schema.json, and each
 // arm's arguments are the tool's parameters there, which buildToolDispatch
 // checks. A paged list's cursor and limit and a filter are fields of the
-// query struct, a filter refused when a call sends it; an @idempotent
+// query struct, a filter read into the method's typed one, a member per
+// field by its shape (#1009); an @idempotent
 // operation's key is an option of the call; and an operation of a scoped
 // namespace, a file upload and an encrypted body are tools the dispatch
 // names and does not call.
@@ -202,8 +203,22 @@ func TestToolDispatchBindsEveryToolOfEachFixture(t *testing.T) {
 	}
 
 	parts := arms["fixture-paged-api catalog.listParts"]
-	if parts.FilterKey != "filter" || strings.Join(parts.Keys, " ") != "cursor filter limit sort" {
-		t.Errorf("catalog.listParts: filter %q, arguments %v", parts.FilterKey, parts.Keys)
+	if strings.Join(parts.Keys, " ") != "cursor filter limit sort" {
+		t.Errorf("catalog.listParts: arguments %v", parts.Keys)
+	}
+	if filter := parts.Filter; filter == nil {
+		t.Errorf("catalog.listParts: the dispatch reads no filter")
+	} else {
+		var members []string
+		for _, field := range filter.Fields {
+			members = append(members, field.Name+" "+field.RustName+" "+field.Reader)
+		}
+		want := "id id filter_equals; name name filter_text; kind kind filter_equals; quantity quantity filter_ordered; " +
+			"weight weight filter_ordered; price price filter_ordered; discontinued discontinued filter_equals; " +
+			"madeAt made_at filter_ordered; retiredOn retired_on filter_ordered; supplierId supplier_id filter_equals"
+		if filter.Key != "filter" || filter.Struct != "crate::namespaces::catalog::ListPartsFilter" || !filter.Groups || strings.Join(members, "; ") != want {
+			t.Errorf("catalog.listParts: filter %s into %s, groups %t, members\n%s\nwant\n%s", filter.Key, filter.Struct, filter.Groups, strings.Join(members, "; "), want)
+		}
 	}
 	var unsupported, keyed []string
 	for name, arm := range arms {

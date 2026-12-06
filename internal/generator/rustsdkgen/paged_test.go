@@ -371,6 +371,52 @@ func TestWriteSDKGoldenPaged(t *testing.T) {
 	compareGoldenTree(t, sdkDir, filepath.Join("testdata", "golden", pagedService))
 }
 
+// TestPagedToolDispatchReadsAFilter pins src/tool_dispatch.rs of
+// fixture-paged-api (outputs.sdk.rust.mcpDispatch): a list's tool reads
+// its filter argument into the method's typed filter (#1009), a member per
+// field by the shape its operators give and the groups of a filter that
+// takes them, and sends it in the query struct, where the dispatch once
+// refused the call. Regenerate with:
+// go test ./internal/generator/rustsdkgen -run TestPagedToolDispatchReadsAFilter -update
+func TestPagedToolDispatchReadsAFilter(t *testing.T) {
+	_, apiOutput := loadPagedAPI(t)
+	root := t.TempDir()
+	sdkDir := filepath.Join(root, "sdk", "rust", pagedService)
+	writeDispatchSDK(t, pagedService, apiOutput, sdkDir, filepath.Join(root, "types", "rust", pagedService), true)
+	compareToolsGolden(t, sdkDir, pagedService+"-dispatch", "src/tool_dispatch.rs")
+
+	source, err := os.ReadFile(filepath.Join(sdkDir, "src", "tool_dispatch.rs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"impl ToolFilter for crate::namespaces::catalog::ListPartsFilter {",
+		`"id" => filter.id = Some(filter_equals(member, &at)?),`,
+		`"name" => filter.name = Some(filter_text(member, &at)?),`,
+		`"quantity" => filter.quantity = Some(filter_ordered(member, &at)?),`,
+		`"madeAt" => filter.made_at = Some(filter_ordered(member, &at)?),`,
+		`"or" => filter.or = filter_groups(member, &at)?,`,
+		`_ => return Err(filter_error(&at, "is not a field this operation filters by")),`,
+		`filter: filter_argument(args, "filter")?,`,
+	} {
+		if !strings.Contains(string(source), want) {
+			t.Errorf("src/tool_dispatch.rs lacks %q", want)
+		}
+	}
+	for _, old := range []string{`reason: "a filter argument"`, "filter: None,"} {
+		if strings.Contains(string(source), old) {
+			t.Errorf("src/tool_dispatch.rs still holds %q", old)
+		}
+	}
+	readme, err := os.ReadFile(filepath.Join(sdkDir, "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "A list's filter argument is read into the method's typed filter, its groups\nincluded"; !strings.Contains(string(readme), want) {
+		t.Errorf("README.md lacks %q", want)
+	}
+}
+
 // TestPagedSDKCrateBuildsAndRuns generates the Rust types crate and the
 // Rust SDK crate of fixture-paged-api, with listShelfTags
 // (addShelfTagsOperation) and listBins (addBinsOperation), into a temp
@@ -383,7 +429,11 @@ func TestWriteSDKGoldenPaged(t *testing.T) {
 // beside a sort and with every page
 // either _all asks for, refused before the request for what the route
 // would refuse, and its writer sending the pairs of filter_parity.json's
-// queries. CARGO_TARGET_DIR is honored when set.
+// queries. The crate is written with its tool dispatch
+// (outputs.sdk.rust.mcpDispatch), whose call of a list's tool sends the
+// tool's filter argument, groups included, as the typed method sends the
+// same filter, and answers the method's own refusal of one the route would
+// refuse (#1009). CARGO_TARGET_DIR is honored when set.
 func TestPagedSDKCrateBuildsAndRuns(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping cargo build in -short mode")
@@ -405,7 +455,7 @@ func TestPagedSDKCrateBuildsAndRuns(t *testing.T) {
 	if err := rustgen.WriteTypes(typesOutput, typesDir); err != nil {
 		t.Fatalf("rustgen.WriteTypes: %v", err)
 	}
-	sdkOutput := writePagedSDK(t, apiOutput, sdkDir, typesDir)
+	sdkOutput := writeDispatchSDK(t, pagedService, apiOutput, sdkDir, typesDir, true)
 	if sdkOutput.TypesCrate != typesOutput.CrateName {
 		t.Fatalf("SDK types crate %q, types crate %q", sdkOutput.TypesCrate, typesOutput.CrateName)
 	}
@@ -458,6 +508,7 @@ use SDK_CRATE::namespaces::catalog::{
     ListItemsQueryParams, ListItemsSort, ListItemsSortTerm, ListPartsFilter, ListPartsQueryParams,
     ListPartsSortTerm, ListShelfTagsQueryParams, ListTagsQueryParams,
 };
+use SDK_CRATE::tool_dispatch::{dispatch_tool, ToolAnswer, ToolDispatchError};
 use SDK_CRATE::types;
 use SDK_CRATE::{ClientConfig, Equals, FixturePagedApiSdk, Ordered, Page, Pager, Text};
 
@@ -1414,6 +1465,303 @@ async fn a_filter_the_route_refuses_fails_before_the_request() {
         Err(SDKError::Config(got)) => assert_eq!(got, "filter must hold at most 50 filters"),
         other => panic!("expected 51 filters to be refused, got {:?}", other),
     }
+}
+
+/// Calls a tool by its name through the dispatch, with its arguments as
+/// the tool's parameters describe them.
+async fn call(sdk: &FixturePagedApiSdk, tool: &str, arguments: Value) -> Result<Value, ToolDispatchError> {
+    let Value::Object(arguments) = arguments else {
+        panic!("{arguments} is no object of arguments");
+    };
+    match dispatch_tool(sdk, tool, &arguments, None).await? {
+        ToolAnswer::Json(answer) => Ok(answer),
+        ToolAnswer::Binary(_) => panic!("{tool} answered a stream"),
+    }
+}
+
+/// every_kind as a tool's filter argument holds it: a member per field,
+/// an object of its operators, in and notIn each a list.
+fn every_kind_argument() -> Value {
+    json!({
+        "id": {"in": [part(0)["id"], part(1)["id"]]},
+        "name": {
+            "eq": "Part 1",
+            "ne": "Part 3, spare",
+            "in": ["Part 1", "Part 2"],
+            "notIn": ["Part 4", "Part 5"],
+            "contains": "art 1"
+        },
+        "kind": {"eq": "bolt", "ne": "nut", "notIn": ["nut", "washer"]},
+        "quantity": {"eq": 2, "ne": 7, "in": [1, 2, 3], "notIn": [5, 6], "gt": 0, "gte": 1, "lt": 9, "lte": 8},
+        "weight": {"gte": 0.5, "lt": 2.5},
+        "price": {"notIn": ["1.25", "1.75"], "gt": "0.25", "lte": "2.25"},
+        "discontinued": {"eq": false, "ne": true, "in": [true, false]},
+        "madeAt": {"gte": "2026-01-01T00:00:00Z", "lt": "2026-02-01T00:00:00Z"},
+        "retiredOn": {"eq": "2026-06-30", "ne": "2026-09-30", "isNull": false},
+        "supplierId": {"eq": supplier_id(1), "notIn": [supplier_id(2)], "isNull": true}
+    })
+}
+
+#[tokio::test]
+async fn a_tool_call_sends_its_filter_as_the_typed_method_does() {
+    let (base_url, stub) = serve();
+    let sdk = sdk(base_url);
+
+    // A filter on a field of every kind, with every operator, is the
+    // request the typed method sends for the same filter (#1009).
+    let query = ListPartsQueryParams {
+        sort: Some(ListPartsSortTerm::QuantityAsc.into()),
+        filter: Some(every_kind()),
+        limit: Some(5),
+        ..Default::default()
+    };
+    sdk.catalog.list_parts(Some(&query), None).await.unwrap();
+    let typed_request = stub.take();
+    assert_eq!(typed_request[0].1.len(), 35, "{:?}", typed_request);
+    let page = call(
+        &sdk,
+        "catalog.listParts",
+        json!({"sort": "quantity", "filter": every_kind_argument(), "limit": 5}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(stub.take(), typed_request);
+    let named: Vec<&str> = page["items"].as_array().unwrap().iter().map(|part| part["name"].as_str().unwrap()).collect();
+    assert_eq!(named, PART_NAMES);
+    assert_eq!(page["next"], Value::Null);
+
+    // A member that holds a value is equality, and an in of one value may
+    // be the value alone, as the API's own MCP endpoint reads them.
+    call(
+        &sdk,
+        "catalog.listParts",
+        json!({"filter": {"kind": "bolt", "quantity": 2, "discontinued": false, "name": {"in": "Part 1"}}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        stub.take(),
+        vec![(
+            "/api/parts".to_string(),
+            pairs(&[
+                ("filter[name][in]", "Part 1"),
+                ("filter[kind]", "bolt"),
+                ("filter[quantity]", "2"),
+                ("filter[discontinued]", "false"),
+            ])
+        )]
+    );
+
+    // No filter, a null one, one of no member and a member of no operator
+    // send nothing, as the typed method's do.
+    for arguments in [
+        json!({}),
+        json!({"filter": null}),
+        json!({"filter": {}}),
+        json!({"filter": {"name": {}, "or": []}}),
+    ] {
+        call(&sdk, "catalog.listParts", arguments).await.unwrap();
+        assert_eq!(stub.take(), vec![("/api/parts".to_string(), vec![])]);
+    }
+
+    // A list by limit and offset sends its filter beside them.
+    let bins = call(
+        &sdk,
+        "catalog.listBins",
+        json!({"limit": 2, "offset": 1, "filter": {"label": {"contains": "bin"}}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(bins, json!(["bin-1", "bin-2"]));
+    assert_eq!(
+        stub.take(),
+        vec![(
+            "/api/bins".to_string(),
+            pairs(&[("limit", "2"), ("offset", "1"), ("filter[label][contains]", "bin")])
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_tool_call_sends_its_filters_groups() {
+    let (base_url, stub) = serve();
+    let sdk = sdk(base_url);
+
+    // The groups (#816) are sent after the members outside them, each
+    // under filter[or][n], as the typed method sends them.
+    let filter = json!({
+        "discontinued": false,
+        "or": [
+            {"name": {"in": ["Part 0"], "contains": "art"}},
+            {"quantity": {"gte": 2}, "supplierId": {"isNull": true}}
+        ]
+    });
+    call(&sdk, "catalog.listParts", json!({"filter": filter})).await.unwrap();
+    assert_eq!(
+        stub.take(),
+        vec![(
+            "/api/parts".to_string(),
+            pairs(&[
+                ("filter[discontinued]", "false"),
+                ("filter[or][0][name][in]", "Part 0"),
+                ("filter[or][0][name][contains]", "art"),
+                ("filter[or][1][quantity][gte]", "2"),
+                ("filter[or][1][supplierId][isNull]", "true"),
+            ])
+        )]
+    );
+
+    // Five groups are sent, each at its place.
+    let five: Vec<Value> = (1..=5).map(|n| json!({"quantity": n})).collect();
+    call(&sdk, "catalog.listParts", json!({"filter": {"or": five}})).await.unwrap();
+    let asked = stub.take();
+    let keys: Vec<&str> = asked[0].1.iter().map(|(key, _)| key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "filter[or][0][quantity]",
+            "filter[or][1][quantity]",
+            "filter[or][2][quantity]",
+            "filter[or][3][quantity]",
+            "filter[or][4][quantity]"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_tool_call_with_a_filter_the_route_refuses_fails_as_the_typed_method_does() {
+    let (base_url, stub) = serve();
+    let sdk = sdk(base_url);
+    let hundred_and_one: Vec<i64> = (0..101).collect();
+    let group = json!({"name": {"in": ["a"]}});
+    // Each is the typed method's own refusal, before the request: the
+    // dispatch reads the argument into the typed filter and the method
+    // checks it (#1009).
+    for (filter, message) in [
+        (json!({"id": {"isNull": true}}), "filter[id] takes no operator isNull"),
+        (
+            json!({"quantity": {"in": hundred_and_one}}),
+            "filter[quantity][in] must hold at most 100 values",
+        ),
+        (
+            json!({"name": {"in": ["a", "b,c"]}}),
+            "filter[name][in][1] must not contain a comma or surrounding space",
+        ),
+        (
+            json!({"name": {"in": " a"}}),
+            "filter[name][in][0] must not contain a comma or surrounding space",
+        ),
+        (json!({"name": {"in": [""]}}), "filter[name][in][0] is required"),
+        (
+            json!({"quantity": {"notIn": hundred_and_one}}),
+            "filter[quantity][notIn] must hold at most 100 values",
+        ),
+        (
+            json!({"name": {"notIn": ["a", "b", "c "]}}),
+            "filter[name][notIn][2] must not contain a comma or surrounding space",
+        ),
+        (json!({"name": {"notIn": ["  "]}}), "filter[name][notIn][0] is required"),
+        (json!({"name": {"contains": ""}}), "filter[name][contains] needs text"),
+        // Groups (#816).
+        (
+            json!({"or": [group, group, group, group, group, group]}),
+            "filter[or] must hold at most 5 groups",
+        ),
+        (json!({"or": [group, {}]}), "filter[or][1] must hold at least one filter"),
+        (
+            json!({"or": [group, {"name": {}}]}),
+            "filter[or][1] must hold at least one filter",
+        ),
+        (
+            json!({"or": [{"name": {"in": ["b"]}, "or": [group]}]}),
+            "filter[or][0] must hold no groups of its own",
+        ),
+        (
+            json!({"or": [{"name": {"notIn": ["a", "b,c"]}}]}),
+            "filter[or][0][name][notIn][1] must not contain a comma or surrounding space",
+        ),
+    ] {
+        let err = call(&sdk, "catalog.listParts", json!({"filter": filter})).await.unwrap_err();
+        match &err {
+            ToolDispatchError::Sdk(SDKError::Config(got)) => assert_eq!(got, message, "{filter}"),
+            other => panic!("{filter}: expected {message:?}, got {other:?}"),
+        }
+        assert_eq!(err.to_string(), SDKError::config(message).to_string());
+    }
+    assert_eq!(stub.count(), 0, "a refused filter must send no request");
+}
+
+#[tokio::test]
+async fn a_tool_call_with_a_filter_no_typed_filter_holds_is_an_argument_error() {
+    let (base_url, stub) = serve();
+    let sdk = sdk(base_url);
+    // What the argument holds that is no filter of the tool's parameters
+    // is refused by its place in the argument, before any request. An
+    // empty message stands for the one the value's type gives.
+    for (filter, parameter, message) in [
+        (json!("open"), "filter", "is an object with a member per field"),
+        (json!(["open"]), "filter", "is an object with a member per field"),
+        (json!({"color": "red"}), "filter.color", "is not a field this operation filters by"),
+        (
+            json!({"name": null}),
+            "filter.name",
+            "is a value, for equality, or an object of operators",
+        ),
+        (
+            json!({"name": ["Part 0"]}),
+            "filter.name",
+            "is a value, for equality, or an object of operators",
+        ),
+        (json!({"name": {"gt": "Part 0"}}), "filter.name", "takes no operator gt"),
+        (json!({"quantity": {"contains": "1"}}), "filter.quantity", "takes no operator contains"),
+        (json!({"kind": {"lte": "nut"}}), "filter.kind", "takes no operator lte"),
+        (json!({"kind": {"between": "nut"}}), "filter.kind", "takes no operator between"),
+        (json!({"name": {"in": []}}), "filter.name.in", "names no value"),
+        (json!({"name": {"notIn": {"a": 1}}}), "filter.name.notIn", "is a list of values"),
+        (json!({"name": {"in": null}}), "filter.name.in", "is a list of values"),
+        (json!({"quantity": "many"}), "filter.quantity", ""),
+        (json!({"quantity": {"gt": {"than": 1}}}), "filter.quantity.gt", ""),
+        (json!({"quantity": {"eq": null}}), "filter.quantity.eq", ""),
+        (json!({"kind": "gear"}), "filter.kind", ""),
+        (json!({"id": {"ne": "no uuid"}}), "filter.id.ne", ""),
+        (json!({"name": {"in": ["Part 0", 5]}}), "filter.name.in[1]", ""),
+        (json!({"name": {"contains": 5}}), "filter.name.contains", ""),
+        (json!({"retiredOn": {"isNull": "yes"}}), "filter.retiredOn.isNull", ""),
+        // Groups (#816).
+        (json!({"or": {"name": "Part 0"}}), "filter.or", "is a list of groups"),
+        (json!({"or": null}), "filter.or", "is a list of groups"),
+        (json!({"or": ["Part 0"]}), "filter.or[0]", "is an object with a member per field"),
+        (
+            json!({"or": [{"name": "Part 0"}, {"color": "red"}]}),
+            "filter.or[1].color",
+            "is not a field this operation filters by",
+        ),
+        (
+            json!({"or": [{"name": {"gt": "Part 0"}}]}),
+            "filter.or[0].name",
+            "takes no operator gt",
+        ),
+        (json!({"or": [{"quantity": {"in": [1, "two"]}}]}), "filter.or[0].quantity.in[1]", ""),
+    ] {
+        let err = call(&sdk, "catalog.listParts", json!({"filter": filter})).await.unwrap_err();
+        let ToolDispatchError::Argument { parameter: named, message: got } = &err else {
+            panic!("{filter}: expected an argument error at {parameter}, got {err:?}");
+        };
+        assert_eq!(named, parameter, "{filter}: {got}");
+        if message.is_empty() {
+            assert!(!got.is_empty(), "{filter}");
+        } else {
+            assert_eq!(got, message, "{filter}");
+        }
+    }
+    // A filter that takes no groups has no member or.
+    let err = call(&sdk, "catalog.listBins", json!({"filter": {"or": [{"label": "bin-0"}]}})).await.unwrap_err();
+    assert!(
+        matches!(&err, ToolDispatchError::Argument { parameter, .. } if parameter == "filter.or"),
+        "{err:?}"
+    );
+    assert_eq!(err.to_string(), "filter.or: is not a field this operation filters by");
+    assert_eq!(stub.count(), 0, "a refused argument must send no request");
 }
 
 /// The pairs the SDK's writer sends for a vector's filters: the ones

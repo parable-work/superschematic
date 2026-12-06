@@ -32,6 +32,23 @@ func (d toolDispatch) AnyInput() bool {
 	return slices.ContainsFunc(d.Tools, func(tool dispatchTool) bool { return tool.Dispatches() && tool.HasInput() })
 }
 
+// Filters are the typed filters (D106) dispatch_tool reads a tool's filter
+// argument into, in the tools' order.
+func (d toolDispatch) Filters() []dispatchFilter {
+	var filters []dispatchFilter
+	for _, tool := range d.Tools {
+		if tool.Dispatches() && tool.Filter != nil {
+			filters = append(filters, *tool.Filter)
+		}
+	}
+	return filters
+}
+
+// AnyFilterGroups reports whether one of Filters takes groups (#816).
+func (d toolDispatch) AnyFilterGroups() bool {
+	return slices.ContainsFunc(d.Filters(), func(filter dispatchFilter) bool { return filter.Groups })
+}
+
 // dispatchTool is one tool's arm of dispatch_tool. Its arguments are the
 // properties of the tool's parameters in tools/schema.json, each bound to
 // the place its method takes it: buildToolDispatch refuses a tool whose
@@ -64,9 +81,9 @@ type dispatchTool struct {
 	// are its fields.
 	QueryStruct string
 	QueryFields []dispatchField
-	// FilterKey is the tool's filter argument (D106), which the dispatch
-	// refuses when a call sends it; empty without one.
-	FilterKey string
+	// Filter is the tool's filter argument (D106), which the dispatch reads
+	// into the method's typed filter (#1009); nil without one.
+	Filter *dispatchFilter
 	// IdempotencyKey is the tool argument that carries the call's
 	// Idempotency-Key in the method's options (D140); empty without one.
 	IdempotencyKey string
@@ -93,8 +110,33 @@ type dispatchField struct {
 	// RustType is the path argument's type.
 	RustType string
 	// Filter marks the query struct's filter field, which the dispatch
-	// leaves None.
+	// reads from the argument as the method's typed filter.
 	Filter bool
+}
+
+// dispatchFilter is a tool's filter argument (D106) and the typed filter
+// of its method that the dispatch reads it into.
+type dispatchFilter struct {
+	// Key is the argument's name in the tool's parameters.
+	Key string
+	// Struct is the method's filter struct (<Operation>Filter), by its
+	// path.
+	Struct string
+	// Fields are its members, in FilterBy's order.
+	Fields []dispatchFilterField
+	// Groups is set when the filter takes groups (#816), the struct's or.
+	Groups bool
+}
+
+// dispatchFilterField is one member of a dispatchFilter.
+type dispatchFilterField struct {
+	// Name is the item's field, as the argument names it; RustName is the
+	// filter struct's member.
+	Name     string
+	RustName string
+	// Reader is the dispatch's function that reads the member's shape:
+	// filter_equals, filter_ordered or filter_text.
+	Reader string
 }
 
 // dispatchTarget is where a tool's method lives in the SDK.
@@ -181,7 +223,7 @@ func dispatchToolOf(tool ToolDefinition, target dispatchTarget, inputTypeFields 
 		for _, param := range endpoint.QueryParams {
 			field := dispatchField{Key: bind(toolKey(param.Name)), RustName: param.RustName, Filter: param.FilterFields != nil}
 			if field.Filter {
-				arm.FilterKey = field.Key
+				arm.Filter = dispatchFilterOf(field.Key, module, param, endpoint.Filter)
 			}
 			arm.QueryFields = append(arm.QueryFields, field)
 		}
@@ -211,4 +253,20 @@ func dispatchToolOf(tool ToolDefinition, target dispatchTarget, inputTypeFields 
 			strings.Join(properties, ", "), endpoint.MethodName, strings.Join(arm.Keys, ", "))
 	}
 	return arm, nil
+}
+
+// dispatchFilterOf is the filter argument key of a tool, read into the
+// filter struct of its method's query field param, which module holds: a
+// member per field of filter, the operation's FilterBy, read by the shape
+// its operators give, as convertFilterFields types it.
+func dispatchFilterOf(key, module string, param QueryParam, filter *apigen.FilterInfo) *dispatchFilter {
+	out := &dispatchFilter{Key: key, Struct: module + param.RustType, Groups: param.FilterGroups}
+	for i, field := range param.FilterFields {
+		out.Fields = append(out.Fields, dispatchFilterField{
+			Name:     field.Name,
+			RustName: field.RustName,
+			Reader:   "filter_" + strings.ToLower(filter.Fields[i].Shape()),
+		})
+	}
+	return out
 }

@@ -30,11 +30,11 @@ pub enum ToolDispatchError {
     /// No tool of this SDK has the name.
     UnknownTool(String),
     /// The tool exists and the dispatch cannot call it: its operation
-    /// uploads a file, seals its body or lives in a scoped namespace, or
-    /// the call sends a filter.
+    /// uploads a file, seals its body or lives in a scoped namespace.
     Unsupported { tool: String, reason: &'static str },
     /// The tool takes no such argument, or the argument does not decode
-    /// into its Rust type.
+    /// into its Rust type. For a filter, `parameter` is the place in it,
+    /// such as `filter.name.in`.
     Argument { parameter: String, message: String },
     /// The SDK call failed.
     Sdk(SDKError),
