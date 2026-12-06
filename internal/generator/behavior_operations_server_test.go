@@ -363,7 +363,7 @@ func TestBehaviorOperations(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return got.Status, got.Version
+		return string(got.Status), got.Version
 	}
 
 	t.Run("a transition moves the field and returns the result", func(t *testing.T) {

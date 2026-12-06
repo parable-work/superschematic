@@ -379,7 +379,7 @@ func (o orderViewsImpl) GetOrderView(ctx context.Context, id types.IdentityUUID)
 	}
 	view := &types.OrderView{
 		Title:           row.Title,
-		Status:          row.Status,
+		Status:          string(row.Status),
 		StatusEnteredAt: row.StatusEnteredAt,
 	}
 	if row.Id != nil {
