@@ -19,6 +19,7 @@ type ReadOnlyCheckoutRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CheckoutFilter, opts *CheckoutFindOptions) (*types.Checkout, error)
 	FindMany(ctx context.Context, filter *CheckoutFilter, opts *CheckoutFindOptions) ([]*types.Checkout, int, error)
 	FindPage(ctx context.Context, filter *CheckoutFilter, opts *CheckoutPageOptions) (*CheckoutPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Checkout, error)
 }
 
 // CheckoutRepositoryInterface defines the contract for Checkout data access.
@@ -28,11 +29,14 @@ type CheckoutRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CheckoutFilter, opts *CheckoutFindOptions) (*types.Checkout, error)
 	FindMany(ctx context.Context, filter *CheckoutFilter, opts *CheckoutFindOptions) ([]*types.Checkout, int, error)
 	FindPage(ctx context.Context, filter *CheckoutFilter, opts *CheckoutPageOptions) (*CheckoutPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Checkout, error)
 	CreateOne(ctx context.Context, input *CheckoutCreate) (*types.Checkout, error)
 	CreateMany(ctx context.Context, inputs []*CheckoutCreate) ([]*types.Checkout, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *CheckoutUpdate) (*types.Checkout, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *CheckoutUpdate) (*types.Checkout, error)
 	UpdateMany(ctx context.Context, filter *CheckoutFilter, update *CheckoutUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *CheckoutFilter) (int, error)
 	Holds() CheckoutHoldsOperations
 	Timers() CheckoutTimersOperations
@@ -50,6 +54,7 @@ type ReadOnlyCollectionPointRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CollectionPointFilter, opts *CollectionPointFindOptions) (*types.CollectionPoint, error)
 	FindMany(ctx context.Context, filter *CollectionPointFilter, opts *CollectionPointFindOptions) ([]*types.CollectionPoint, int, error)
 	FindPage(ctx context.Context, filter *CollectionPointFilter, opts *CollectionPointPageOptions) (*CollectionPointPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.CollectionPoint, error)
 }
 
 // CollectionPointRepositoryInterface defines the contract for CollectionPoint data access.
@@ -59,11 +64,14 @@ type CollectionPointRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *CollectionPointFilter, opts *CollectionPointFindOptions) (*types.CollectionPoint, error)
 	FindMany(ctx context.Context, filter *CollectionPointFilter, opts *CollectionPointFindOptions) ([]*types.CollectionPoint, int, error)
 	FindPage(ctx context.Context, filter *CollectionPointFilter, opts *CollectionPointPageOptions) (*CollectionPointPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.CollectionPoint, error)
 	CreateOne(ctx context.Context, input *CollectionPointCreate) (*types.CollectionPoint, error)
 	CreateMany(ctx context.Context, inputs []*CollectionPointCreate) ([]*types.CollectionPoint, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *CollectionPointUpdate) (*types.CollectionPoint, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *CollectionPointUpdate) (*types.CollectionPoint, error)
 	UpdateMany(ctx context.Context, filter *CollectionPointFilter, update *CollectionPointUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *CollectionPointFilter) (int, error)
 	Calendar() CollectionPointCalendarOperations
 }
@@ -75,6 +83,7 @@ type ReadOnlyInventoryRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *InventoryFilter, opts *InventoryFindOptions) (*types.Inventory, error)
 	FindMany(ctx context.Context, filter *InventoryFilter, opts *InventoryFindOptions) ([]*types.Inventory, int, error)
 	FindPage(ctx context.Context, filter *InventoryFilter, opts *InventoryPageOptions) (*InventoryPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Inventory, error)
 }
 
 // InventoryRepositoryInterface defines the contract for Inventory data access.
@@ -84,11 +93,14 @@ type InventoryRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *InventoryFilter, opts *InventoryFindOptions) (*types.Inventory, error)
 	FindMany(ctx context.Context, filter *InventoryFilter, opts *InventoryFindOptions) ([]*types.Inventory, int, error)
 	FindPage(ctx context.Context, filter *InventoryFilter, opts *InventoryPageOptions) (*InventoryPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Inventory, error)
 	CreateOne(ctx context.Context, input *InventoryCreate) (*types.Inventory, error)
 	CreateMany(ctx context.Context, inputs []*InventoryCreate) ([]*types.Inventory, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *InventoryUpdate) (*types.Inventory, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *InventoryUpdate) (*types.Inventory, error)
 	UpdateMany(ctx context.Context, filter *InventoryFilter, update *InventoryUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *InventoryFilter) (int, error)
 	Stock() InventoryStockOperations
 }
@@ -100,6 +112,7 @@ type ReadOnlyOAuthClientRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OAuthClientFilter, opts *OAuthClientFindOptions) (*types.OAuthClient, error)
 	FindMany(ctx context.Context, filter *OAuthClientFilter, opts *OAuthClientFindOptions) ([]*types.OAuthClient, int, error)
 	FindPage(ctx context.Context, filter *OAuthClientFilter, opts *OAuthClientPageOptions) (*OAuthClientPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.OAuthClient, error)
 }
 
 // OAuthClientRepositoryInterface defines the contract for OAuthClient data access.
@@ -109,6 +122,7 @@ type OAuthClientRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OAuthClientFilter, opts *OAuthClientFindOptions) (*types.OAuthClient, error)
 	FindMany(ctx context.Context, filter *OAuthClientFilter, opts *OAuthClientFindOptions) ([]*types.OAuthClient, int, error)
 	FindPage(ctx context.Context, filter *OAuthClientFilter, opts *OAuthClientPageOptions) (*OAuthClientPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.OAuthClient, error)
 	CreateOne(ctx context.Context, input *types.OAuthClient) (*types.OAuthClient, error)
 	CreateMany(ctx context.Context, inputs []*types.OAuthClient) ([]*types.OAuthClient, error)
 	UpsertOne(ctx context.Context, input *types.OAuthClient, on OAuthClientUniqueKey, update *OAuthClientUpdate) (*types.OAuthClient, error)
@@ -127,6 +141,7 @@ type ReadOnlyOAuthCodeRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OAuthCodeFilter, opts *OAuthCodeFindOptions) (*types.OAuthCode, error)
 	FindMany(ctx context.Context, filter *OAuthCodeFilter, opts *OAuthCodeFindOptions) ([]*types.OAuthCode, int, error)
 	FindPage(ctx context.Context, filter *OAuthCodeFilter, opts *OAuthCodePageOptions) (*OAuthCodePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.OAuthCode, error)
 }
 
 // OAuthCodeRepositoryInterface defines the contract for OAuthCode data access.
@@ -136,6 +151,7 @@ type OAuthCodeRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OAuthCodeFilter, opts *OAuthCodeFindOptions) (*types.OAuthCode, error)
 	FindMany(ctx context.Context, filter *OAuthCodeFilter, opts *OAuthCodeFindOptions) ([]*types.OAuthCode, int, error)
 	FindPage(ctx context.Context, filter *OAuthCodeFilter, opts *OAuthCodePageOptions) (*OAuthCodePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.OAuthCode, error)
 	CreateOne(ctx context.Context, input *types.OAuthCode) (*types.OAuthCode, error)
 	CreateMany(ctx context.Context, inputs []*types.OAuthCode) ([]*types.OAuthCode, error)
 	UpsertOne(ctx context.Context, input *types.OAuthCode, on OAuthCodeUniqueKey, update *OAuthCodeUpdate) (*types.OAuthCode, error)
@@ -154,6 +170,7 @@ type ReadOnlyOAuthGrantRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OAuthGrantFilter, opts *OAuthGrantFindOptions) (*types.OAuthGrant, error)
 	FindMany(ctx context.Context, filter *OAuthGrantFilter, opts *OAuthGrantFindOptions) ([]*types.OAuthGrant, int, error)
 	FindPage(ctx context.Context, filter *OAuthGrantFilter, opts *OAuthGrantPageOptions) (*OAuthGrantPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.OAuthGrant, error)
 }
 
 // OAuthGrantRepositoryInterface defines the contract for OAuthGrant data access.
@@ -163,6 +180,7 @@ type OAuthGrantRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OAuthGrantFilter, opts *OAuthGrantFindOptions) (*types.OAuthGrant, error)
 	FindMany(ctx context.Context, filter *OAuthGrantFilter, opts *OAuthGrantFindOptions) ([]*types.OAuthGrant, int, error)
 	FindPage(ctx context.Context, filter *OAuthGrantFilter, opts *OAuthGrantPageOptions) (*OAuthGrantPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.OAuthGrant, error)
 	CreateOne(ctx context.Context, input *types.OAuthGrant) (*types.OAuthGrant, error)
 	CreateMany(ctx context.Context, inputs []*types.OAuthGrant) ([]*types.OAuthGrant, error)
 	UpsertOne(ctx context.Context, input *types.OAuthGrant, on OAuthGrantUniqueKey, update *OAuthGrantUpdate) (*types.OAuthGrant, error)
@@ -181,6 +199,7 @@ type ReadOnlyOAuthTokenRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OAuthTokenFilter, opts *OAuthTokenFindOptions) (*types.OAuthToken, error)
 	FindMany(ctx context.Context, filter *OAuthTokenFilter, opts *OAuthTokenFindOptions) ([]*types.OAuthToken, int, error)
 	FindPage(ctx context.Context, filter *OAuthTokenFilter, opts *OAuthTokenPageOptions) (*OAuthTokenPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.OAuthToken, error)
 }
 
 // OAuthTokenRepositoryInterface defines the contract for OAuthToken data access.
@@ -190,6 +209,7 @@ type OAuthTokenRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OAuthTokenFilter, opts *OAuthTokenFindOptions) (*types.OAuthToken, error)
 	FindMany(ctx context.Context, filter *OAuthTokenFilter, opts *OAuthTokenFindOptions) ([]*types.OAuthToken, int, error)
 	FindPage(ctx context.Context, filter *OAuthTokenFilter, opts *OAuthTokenPageOptions) (*OAuthTokenPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.OAuthToken, error)
 	CreateOne(ctx context.Context, input *types.OAuthToken) (*types.OAuthToken, error)
 	CreateMany(ctx context.Context, inputs []*types.OAuthToken) ([]*types.OAuthToken, error)
 	UpsertOne(ctx context.Context, input *types.OAuthToken, on OAuthTokenUniqueKey, update *OAuthTokenUpdate) (*types.OAuthToken, error)
@@ -208,6 +228,7 @@ type ReadOnlyOrderRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OrderFilter, opts *OrderFindOptions) (*types.Order, error)
 	FindMany(ctx context.Context, filter *OrderFilter, opts *OrderFindOptions) ([]*types.Order, int, error)
 	FindPage(ctx context.Context, filter *OrderFilter, opts *OrderPageOptions) (*OrderPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Order, error)
 }
 
 // OrderRepositoryInterface defines the contract for Order data access.
@@ -217,6 +238,7 @@ type OrderRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OrderFilter, opts *OrderFindOptions) (*types.Order, error)
 	FindMany(ctx context.Context, filter *OrderFilter, opts *OrderFindOptions) ([]*types.Order, int, error)
 	FindPage(ctx context.Context, filter *OrderFilter, opts *OrderPageOptions) (*OrderPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Order, error)
 	CreateOne(ctx context.Context, input *types.Order) (*types.Order, error)
 	CreateMany(ctx context.Context, inputs []*types.Order) ([]*types.Order, error)
 	UpsertOne(ctx context.Context, input *types.Order, on OrderUniqueKey, update *OrderUpdate) (*types.Order, error)
@@ -235,6 +257,7 @@ type ReadOnlyOrderLineRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OrderLineFilter, opts *OrderLineFindOptions) (*types.OrderLine, error)
 	FindMany(ctx context.Context, filter *OrderLineFilter, opts *OrderLineFindOptions) ([]*types.OrderLine, int, error)
 	FindPage(ctx context.Context, filter *OrderLineFilter, opts *OrderLinePageOptions) (*OrderLinePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.OrderLine, error)
 }
 
 // OrderLineRepositoryInterface defines the contract for OrderLine data access.
@@ -244,6 +267,7 @@ type OrderLineRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *OrderLineFilter, opts *OrderLineFindOptions) (*types.OrderLine, error)
 	FindMany(ctx context.Context, filter *OrderLineFilter, opts *OrderLineFindOptions) ([]*types.OrderLine, int, error)
 	FindPage(ctx context.Context, filter *OrderLineFilter, opts *OrderLinePageOptions) (*OrderLinePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.OrderLine, error)
 	CreateOne(ctx context.Context, input *types.OrderLine) (*types.OrderLine, error)
 	CreateMany(ctx context.Context, inputs []*types.OrderLine) ([]*types.OrderLine, error)
 	UpsertOne(ctx context.Context, input *types.OrderLine, on OrderLineUniqueKey, update *OrderLineUpdate) (*types.OrderLine, error)
@@ -262,6 +286,7 @@ type ReadOnlyProductRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ProductFilter, opts *ProductFindOptions) (*types.Product, error)
 	FindMany(ctx context.Context, filter *ProductFilter, opts *ProductFindOptions) ([]*types.Product, int, error)
 	FindPage(ctx context.Context, filter *ProductFilter, opts *ProductPageOptions) (*ProductPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Product, error)
 }
 
 // ProductRepositoryInterface defines the contract for Product data access.
@@ -271,6 +296,7 @@ type ProductRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ProductFilter, opts *ProductFindOptions) (*types.Product, error)
 	FindMany(ctx context.Context, filter *ProductFilter, opts *ProductFindOptions) ([]*types.Product, int, error)
 	FindPage(ctx context.Context, filter *ProductFilter, opts *ProductPageOptions) (*ProductPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Product, error)
 	CreateOne(ctx context.Context, input *types.Product) (*types.Product, error)
 	CreateMany(ctx context.Context, inputs []*types.Product) ([]*types.Product, error)
 	UpsertOne(ctx context.Context, input *types.Product, on ProductUniqueKey, update *ProductUpdate) (*types.Product, error)
@@ -289,6 +315,7 @@ type ReadOnlyRefundRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RefundFilter, opts *RefundFindOptions) (*types.Refund, error)
 	FindMany(ctx context.Context, filter *RefundFilter, opts *RefundFindOptions) ([]*types.Refund, int, error)
 	FindPage(ctx context.Context, filter *RefundFilter, opts *RefundPageOptions) (*RefundPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Refund, error)
 }
 
 // RefundRepositoryInterface defines the contract for Refund data access.
@@ -298,11 +325,14 @@ type RefundRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RefundFilter, opts *RefundFindOptions) (*types.Refund, error)
 	FindMany(ctx context.Context, filter *RefundFilter, opts *RefundFindOptions) ([]*types.Refund, int, error)
 	FindPage(ctx context.Context, filter *RefundFilter, opts *RefundPageOptions) (*RefundPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Refund, error)
 	CreateOne(ctx context.Context, input *RefundCreate) (*types.Refund, error)
 	CreateMany(ctx context.Context, inputs []*RefundCreate) ([]*types.Refund, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *RefundUpdate) (*types.Refund, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *RefundUpdate) (*types.Refund, error)
 	UpdateMany(ctx context.Context, filter *RefundFilter, update *RefundUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *RefundFilter) (int, error)
 	Approvals() RefundApprovalsOperations
 	Payments() RefundPaymentsOperations
@@ -317,6 +347,7 @@ type ReadOnlyRestockRequestRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RestockRequestFilter, opts *RestockRequestFindOptions) (*types.RestockRequest, error)
 	FindMany(ctx context.Context, filter *RestockRequestFilter, opts *RestockRequestFindOptions) ([]*types.RestockRequest, int, error)
 	FindPage(ctx context.Context, filter *RestockRequestFilter, opts *RestockRequestPageOptions) (*RestockRequestPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.RestockRequest, error)
 }
 
 // RestockRequestRepositoryInterface defines the contract for RestockRequest data access.
@@ -326,6 +357,7 @@ type RestockRequestRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RestockRequestFilter, opts *RestockRequestFindOptions) (*types.RestockRequest, error)
 	FindMany(ctx context.Context, filter *RestockRequestFilter, opts *RestockRequestFindOptions) ([]*types.RestockRequest, int, error)
 	FindPage(ctx context.Context, filter *RestockRequestFilter, opts *RestockRequestPageOptions) (*RestockRequestPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.RestockRequest, error)
 	CreateOne(ctx context.Context, input *types.RestockRequest) (*types.RestockRequest, error)
 	CreateMany(ctx context.Context, inputs []*types.RestockRequest) ([]*types.RestockRequest, error)
 	UpsertOne(ctx context.Context, input *types.RestockRequest, on RestockRequestUniqueKey, update *RestockRequestUpdate) (*types.RestockRequest, error)
@@ -344,6 +376,7 @@ type ReadOnlyReviewRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ReviewFilter, opts *ReviewFindOptions) (*types.Review, error)
 	FindMany(ctx context.Context, filter *ReviewFilter, opts *ReviewFindOptions) ([]*types.Review, int, error)
 	FindPage(ctx context.Context, filter *ReviewFilter, opts *ReviewPageOptions) (*ReviewPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Review, error)
 }
 
 // ReviewRepositoryInterface defines the contract for Review data access.
@@ -353,6 +386,7 @@ type ReviewRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *ReviewFilter, opts *ReviewFindOptions) (*types.Review, error)
 	FindMany(ctx context.Context, filter *ReviewFilter, opts *ReviewFindOptions) ([]*types.Review, int, error)
 	FindPage(ctx context.Context, filter *ReviewFilter, opts *ReviewPageOptions) (*ReviewPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Review, error)
 	CreateOne(ctx context.Context, input *types.Review) (*types.Review, error)
 	CreateMany(ctx context.Context, inputs []*types.Review) ([]*types.Review, error)
 	UpsertOne(ctx context.Context, input *types.Review, on ReviewUniqueKey, update *ReviewUpdate) (*types.Review, error)
@@ -372,6 +406,7 @@ type ReadOnlyRoleRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RoleFilter, opts *RoleFindOptions) (*types.Role, error)
 	FindMany(ctx context.Context, filter *RoleFilter, opts *RoleFindOptions) ([]*types.Role, int, error)
 	FindPage(ctx context.Context, filter *RoleFilter, opts *RolePageOptions) (*RolePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Role, error)
 }
 
 // RoleRepositoryInterface defines the contract for Role data access.
@@ -381,6 +416,7 @@ type RoleRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *RoleFilter, opts *RoleFindOptions) (*types.Role, error)
 	FindMany(ctx context.Context, filter *RoleFilter, opts *RoleFindOptions) ([]*types.Role, int, error)
 	FindPage(ctx context.Context, filter *RoleFilter, opts *RolePageOptions) (*RolePage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Role, error)
 	CreateOne(ctx context.Context, input *types.Role) (*types.Role, error)
 	CreateMany(ctx context.Context, inputs []*types.Role) ([]*types.Role, error)
 	UpsertOne(ctx context.Context, input *types.Role, on RoleUniqueKey, update *RoleUpdate) (*types.Role, error)
@@ -399,6 +435,7 @@ type ReadOnlySessionRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *SessionFilter, opts *SessionFindOptions) (*types.Session, error)
 	FindMany(ctx context.Context, filter *SessionFilter, opts *SessionFindOptions) ([]*types.Session, int, error)
 	FindPage(ctx context.Context, filter *SessionFilter, opts *SessionPageOptions) (*SessionPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Session, error)
 }
 
 // SessionRepositoryInterface defines the contract for Session data access.
@@ -408,6 +445,7 @@ type SessionRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *SessionFilter, opts *SessionFindOptions) (*types.Session, error)
 	FindMany(ctx context.Context, filter *SessionFilter, opts *SessionFindOptions) ([]*types.Session, int, error)
 	FindPage(ctx context.Context, filter *SessionFilter, opts *SessionPageOptions) (*SessionPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Session, error)
 	CreateOne(ctx context.Context, input *types.Session) (*types.Session, error)
 	CreateMany(ctx context.Context, inputs []*types.Session) ([]*types.Session, error)
 	UpsertOne(ctx context.Context, input *types.Session, on SessionUniqueKey, update *SessionUpdate) (*types.Session, error)
@@ -426,6 +464,7 @@ type ReadOnlyTicketRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TicketFilter, opts *TicketFindOptions) (*types.Ticket, error)
 	FindMany(ctx context.Context, filter *TicketFilter, opts *TicketFindOptions) ([]*types.Ticket, int, error)
 	FindPage(ctx context.Context, filter *TicketFilter, opts *TicketPageOptions) (*TicketPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Ticket, error)
 }
 
 // TicketRepositoryInterface defines the contract for Ticket data access.
@@ -435,11 +474,14 @@ type TicketRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *TicketFilter, opts *TicketFindOptions) (*types.Ticket, error)
 	FindMany(ctx context.Context, filter *TicketFilter, opts *TicketFindOptions) ([]*types.Ticket, int, error)
 	FindPage(ctx context.Context, filter *TicketFilter, opts *TicketPageOptions) (*TicketPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Ticket, error)
 	CreateOne(ctx context.Context, input *TicketCreate) (*types.Ticket, error)
 	CreateMany(ctx context.Context, inputs []*TicketCreate) ([]*types.Ticket, error)
 	UpdateOne(ctx context.Context, id types.IdentityUUID, update *TicketUpdate) (*types.Ticket, error)
+	UpdateOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64, update *TicketUpdate) (*types.Ticket, error)
 	UpdateMany(ctx context.Context, filter *TicketFilter, update *TicketUpdate) (int, error)
 	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error
 	DeleteMany(ctx context.Context, filter *TicketFilter) (int, error)
 	Derived() TicketDerivedOperations
 	Provenance() TicketProvenanceOperations
@@ -454,6 +496,7 @@ type ReadOnlyUserRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *UserFilter, opts *UserFindOptions) (*types.User, error)
 	FindMany(ctx context.Context, filter *UserFilter, opts *UserFindOptions) ([]*types.User, int, error)
 	FindPage(ctx context.Context, filter *UserFilter, opts *UserPageOptions) (*UserPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.User, error)
 }
 
 // UserRepositoryInterface defines the contract for User data access.
@@ -463,6 +506,7 @@ type UserRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *UserFilter, opts *UserFindOptions) (*types.User, error)
 	FindMany(ctx context.Context, filter *UserFilter, opts *UserFindOptions) ([]*types.User, int, error)
 	FindPage(ctx context.Context, filter *UserFilter, opts *UserPageOptions) (*UserPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.User, error)
 	CreateOne(ctx context.Context, input *types.User) (*types.User, error)
 	CreateMany(ctx context.Context, inputs []*types.User) ([]*types.User, error)
 	UpsertOne(ctx context.Context, input *types.User, on UserUniqueKey, update *UserUpdate) (*types.User, error)
@@ -481,6 +525,7 @@ type ReadOnlyUserApiKeyRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *UserApiKeyFilter, opts *UserApiKeyFindOptions) (*types.UserApiKey, error)
 	FindMany(ctx context.Context, filter *UserApiKeyFilter, opts *UserApiKeyFindOptions) ([]*types.UserApiKey, int, error)
 	FindPage(ctx context.Context, filter *UserApiKeyFilter, opts *UserApiKeyPageOptions) (*UserApiKeyPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.UserApiKey, error)
 }
 
 // UserApiKeyRepositoryInterface defines the contract for UserApiKey data access.
@@ -490,6 +535,7 @@ type UserApiKeyRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *UserApiKeyFilter, opts *UserApiKeyFindOptions) (*types.UserApiKey, error)
 	FindMany(ctx context.Context, filter *UserApiKeyFilter, opts *UserApiKeyFindOptions) ([]*types.UserApiKey, int, error)
 	FindPage(ctx context.Context, filter *UserApiKeyFilter, opts *UserApiKeyPageOptions) (*UserApiKeyPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.UserApiKey, error)
 	CreateOne(ctx context.Context, input *types.UserApiKey) (*types.UserApiKey, error)
 	CreateMany(ctx context.Context, inputs []*types.UserApiKey) ([]*types.UserApiKey, error)
 	UpsertOne(ctx context.Context, input *types.UserApiKey, on UserApiKeyUniqueKey, update *UserApiKeyUpdate) (*types.UserApiKey, error)
@@ -508,6 +554,7 @@ type ReadOnlyUserCredentialRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *UserCredentialFilter, opts *UserCredentialFindOptions) (*types.UserCredential, error)
 	FindMany(ctx context.Context, filter *UserCredentialFilter, opts *UserCredentialFindOptions) ([]*types.UserCredential, int, error)
 	FindPage(ctx context.Context, filter *UserCredentialFilter, opts *UserCredentialPageOptions) (*UserCredentialPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.UserCredential, error)
 }
 
 // UserCredentialRepositoryInterface defines the contract for UserCredential data access.
@@ -517,6 +564,7 @@ type UserCredentialRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *UserCredentialFilter, opts *UserCredentialFindOptions) (*types.UserCredential, error)
 	FindMany(ctx context.Context, filter *UserCredentialFilter, opts *UserCredentialFindOptions) ([]*types.UserCredential, int, error)
 	FindPage(ctx context.Context, filter *UserCredentialFilter, opts *UserCredentialPageOptions) (*UserCredentialPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.UserCredential, error)
 	CreateOne(ctx context.Context, input *types.UserCredential) (*types.UserCredential, error)
 	CreateMany(ctx context.Context, inputs []*types.UserCredential) ([]*types.UserCredential, error)
 	UpsertOne(ctx context.Context, input *types.UserCredential, on UserCredentialUniqueKey, update *UserCredentialUpdate) (*types.UserCredential, error)
@@ -535,6 +583,7 @@ type ReadOnlyUserRoleGrantRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *UserRoleGrantFilter, opts *UserRoleGrantFindOptions) (*types.UserRoleGrant, error)
 	FindMany(ctx context.Context, filter *UserRoleGrantFilter, opts *UserRoleGrantFindOptions) ([]*types.UserRoleGrant, int, error)
 	FindPage(ctx context.Context, filter *UserRoleGrantFilter, opts *UserRoleGrantPageOptions) (*UserRoleGrantPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.UserRoleGrant, error)
 }
 
 // UserRoleGrantRepositoryInterface defines the contract for UserRoleGrant data access.
@@ -544,6 +593,7 @@ type UserRoleGrantRepositoryInterface interface {
 	FindOne(ctx context.Context, filter *UserRoleGrantFilter, opts *UserRoleGrantFindOptions) (*types.UserRoleGrant, error)
 	FindMany(ctx context.Context, filter *UserRoleGrantFilter, opts *UserRoleGrantFindOptions) ([]*types.UserRoleGrant, int, error)
 	FindPage(ctx context.Context, filter *UserRoleGrantFilter, opts *UserRoleGrantPageOptions) (*UserRoleGrantPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.UserRoleGrant, error)
 	CreateOne(ctx context.Context, input *types.UserRoleGrant) (*types.UserRoleGrant, error)
 	CreateMany(ctx context.Context, inputs []*types.UserRoleGrant) ([]*types.UserRoleGrant, error)
 	UpsertOne(ctx context.Context, input *types.UserRoleGrant, on UserRoleGrantUniqueKey, update *UserRoleGrantUpdate) (*types.UserRoleGrant, error)
@@ -925,6 +975,10 @@ func (r *NoOpCheckoutRepository) FindPage(_ context.Context, _ *CheckoutFilter, 
 	return &CheckoutPage{Rows: []*types.Checkout{}}, nil
 }
 
+func (r *NoOpCheckoutRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Checkout, error) {
+	return []*types.Checkout{}, nil
+}
+
 func (r *NoOpCheckoutRepository) CreateOne(_ context.Context, input *CheckoutCreate) (*types.Checkout, error) {
 	return input.row(), nil
 }
@@ -952,11 +1006,19 @@ func (r *NoOpCheckoutRepository) UpdateOne(_ context.Context, _ types.IdentityUU
 	return nil, ErrNotFound
 }
 
+func (r *NoOpCheckoutRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *CheckoutUpdate) (*types.Checkout, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpCheckoutRepository) UpdateMany(_ context.Context, _ *CheckoutFilter, _ *CheckoutUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpCheckoutRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpCheckoutRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 
@@ -1123,6 +1185,10 @@ func (r *NoOpCollectionPointRepository) FindPage(_ context.Context, _ *Collectio
 	return &CollectionPointPage{Rows: []*types.CollectionPoint{}}, nil
 }
 
+func (r *NoOpCollectionPointRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.CollectionPoint, error) {
+	return []*types.CollectionPoint{}, nil
+}
+
 func (r *NoOpCollectionPointRepository) CreateOne(_ context.Context, input *CollectionPointCreate) (*types.CollectionPoint, error) {
 	return input.row(), nil
 }
@@ -1139,11 +1205,19 @@ func (r *NoOpCollectionPointRepository) UpdateOne(_ context.Context, _ types.Ide
 	return nil, ErrNotFound
 }
 
+func (r *NoOpCollectionPointRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *CollectionPointUpdate) (*types.CollectionPoint, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpCollectionPointRepository) UpdateMany(_ context.Context, _ *CollectionPointFilter, _ *CollectionPointUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpCollectionPointRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpCollectionPointRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 
@@ -1244,6 +1318,10 @@ func (r *NoOpInventoryRepository) FindPage(_ context.Context, _ *InventoryFilter
 	return &InventoryPage{Rows: []*types.Inventory{}}, nil
 }
 
+func (r *NoOpInventoryRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Inventory, error) {
+	return []*types.Inventory{}, nil
+}
+
 func (r *NoOpInventoryRepository) CreateOne(_ context.Context, input *InventoryCreate) (*types.Inventory, error) {
 	return input.row(), nil
 }
@@ -1260,11 +1338,19 @@ func (r *NoOpInventoryRepository) UpdateOne(_ context.Context, _ types.IdentityU
 	return nil, ErrNotFound
 }
 
+func (r *NoOpInventoryRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *InventoryUpdate) (*types.Inventory, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpInventoryRepository) UpdateMany(_ context.Context, _ *InventoryFilter, _ *InventoryUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpInventoryRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpInventoryRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 
@@ -1365,6 +1451,10 @@ func (r *NoOpOAuthClientRepository) FindPage(_ context.Context, _ *OAuthClientFi
 	return &OAuthClientPage{Rows: []*types.OAuthClient{}}, nil
 }
 
+func (r *NoOpOAuthClientRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.OAuthClient, error) {
+	return []*types.OAuthClient{}, nil
+}
+
 func (r *NoOpOAuthClientRepository) CreateOne(_ context.Context, input *types.OAuthClient) (*types.OAuthClient, error) {
 	return input, nil
 }
@@ -1445,6 +1535,10 @@ func (r *NoOpOAuthCodeRepository) FindMany(_ context.Context, _ *OAuthCodeFilter
 
 func (r *NoOpOAuthCodeRepository) FindPage(_ context.Context, _ *OAuthCodeFilter, _ *OAuthCodePageOptions) (*OAuthCodePage, error) {
 	return &OAuthCodePage{Rows: []*types.OAuthCode{}}, nil
+}
+
+func (r *NoOpOAuthCodeRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.OAuthCode, error) {
+	return []*types.OAuthCode{}, nil
 }
 
 func (r *NoOpOAuthCodeRepository) CreateOne(_ context.Context, input *types.OAuthCode) (*types.OAuthCode, error) {
@@ -1529,6 +1623,10 @@ func (r *NoOpOAuthGrantRepository) FindPage(_ context.Context, _ *OAuthGrantFilt
 	return &OAuthGrantPage{Rows: []*types.OAuthGrant{}}, nil
 }
 
+func (r *NoOpOAuthGrantRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.OAuthGrant, error) {
+	return []*types.OAuthGrant{}, nil
+}
+
 func (r *NoOpOAuthGrantRepository) CreateOne(_ context.Context, input *types.OAuthGrant) (*types.OAuthGrant, error) {
 	return input, nil
 }
@@ -1609,6 +1707,10 @@ func (r *NoOpOAuthTokenRepository) FindMany(_ context.Context, _ *OAuthTokenFilt
 
 func (r *NoOpOAuthTokenRepository) FindPage(_ context.Context, _ *OAuthTokenFilter, _ *OAuthTokenPageOptions) (*OAuthTokenPage, error) {
 	return &OAuthTokenPage{Rows: []*types.OAuthToken{}}, nil
+}
+
+func (r *NoOpOAuthTokenRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.OAuthToken, error) {
+	return []*types.OAuthToken{}, nil
 }
 
 func (r *NoOpOAuthTokenRepository) CreateOne(_ context.Context, input *types.OAuthToken) (*types.OAuthToken, error) {
@@ -1693,6 +1795,10 @@ func (r *NoOpOrderRepository) FindPage(_ context.Context, _ *OrderFilter, _ *Ord
 	return &OrderPage{Rows: []*types.Order{}}, nil
 }
 
+func (r *NoOpOrderRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Order, error) {
+	return []*types.Order{}, nil
+}
+
 func (r *NoOpOrderRepository) CreateOne(_ context.Context, input *types.Order) (*types.Order, error) {
 	return input, nil
 }
@@ -1773,6 +1879,10 @@ func (r *NoOpOrderLineRepository) FindMany(_ context.Context, _ *OrderLineFilter
 
 func (r *NoOpOrderLineRepository) FindPage(_ context.Context, _ *OrderLineFilter, _ *OrderLinePageOptions) (*OrderLinePage, error) {
 	return &OrderLinePage{Rows: []*types.OrderLine{}}, nil
+}
+
+func (r *NoOpOrderLineRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.OrderLine, error) {
+	return []*types.OrderLine{}, nil
 }
 
 func (r *NoOpOrderLineRepository) CreateOne(_ context.Context, input *types.OrderLine) (*types.OrderLine, error) {
@@ -1857,6 +1967,10 @@ func (r *NoOpProductRepository) FindPage(_ context.Context, _ *ProductFilter, _ 
 	return &ProductPage{Rows: []*types.Product{}}, nil
 }
 
+func (r *NoOpProductRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Product, error) {
+	return []*types.Product{}, nil
+}
+
 func (r *NoOpProductRepository) CreateOne(_ context.Context, input *types.Product) (*types.Product, error) {
 	return input, nil
 }
@@ -1939,6 +2053,10 @@ func (r *NoOpRefundRepository) FindPage(_ context.Context, _ *RefundFilter, _ *R
 	return &RefundPage{Rows: []*types.Refund{}}, nil
 }
 
+func (r *NoOpRefundRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Refund, error) {
+	return []*types.Refund{}, nil
+}
+
 func (r *NoOpRefundRepository) CreateOne(_ context.Context, input *RefundCreate) (*types.Refund, error) {
 	return input.row(), nil
 }
@@ -1955,11 +2073,19 @@ func (r *NoOpRefundRepository) UpdateOne(_ context.Context, _ types.IdentityUUID
 	return nil, ErrNotFound
 }
 
+func (r *NoOpRefundRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *RefundUpdate) (*types.Refund, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpRefundRepository) UpdateMany(_ context.Context, _ *RefundFilter, _ *RefundUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpRefundRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpRefundRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 
@@ -2107,6 +2233,10 @@ func (r *NoOpRestockRequestRepository) FindPage(_ context.Context, _ *RestockReq
 	return &RestockRequestPage{Rows: []*types.RestockRequest{}}, nil
 }
 
+func (r *NoOpRestockRequestRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.RestockRequest, error) {
+	return []*types.RestockRequest{}, nil
+}
+
 func (r *NoOpRestockRequestRepository) CreateOne(_ context.Context, input *types.RestockRequest) (*types.RestockRequest, error) {
 	return input, nil
 }
@@ -2187,6 +2317,10 @@ func (r *NoOpReviewRepository) FindMany(_ context.Context, _ *ReviewFilter, _ *R
 
 func (r *NoOpReviewRepository) FindPage(_ context.Context, _ *ReviewFilter, _ *ReviewPageOptions) (*ReviewPage, error) {
 	return &ReviewPage{Rows: []*types.Review{}}, nil
+}
+
+func (r *NoOpReviewRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Review, error) {
+	return []*types.Review{}, nil
 }
 
 func (r *NoOpReviewRepository) CreateOne(_ context.Context, input *types.Review) (*types.Review, error) {
@@ -2275,6 +2409,10 @@ func (r *NoOpRoleRepository) FindPage(_ context.Context, _ *RoleFilter, _ *RoleP
 	return &RolePage{Rows: []*types.Role{}}, nil
 }
 
+func (r *NoOpRoleRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Role, error) {
+	return []*types.Role{}, nil
+}
+
 func (r *NoOpRoleRepository) CreateOne(_ context.Context, input *types.Role) (*types.Role, error) {
 	return input, nil
 }
@@ -2355,6 +2493,10 @@ func (r *NoOpSessionRepository) FindMany(_ context.Context, _ *SessionFilter, _ 
 
 func (r *NoOpSessionRepository) FindPage(_ context.Context, _ *SessionFilter, _ *SessionPageOptions) (*SessionPage, error) {
 	return &SessionPage{Rows: []*types.Session{}}, nil
+}
+
+func (r *NoOpSessionRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Session, error) {
+	return []*types.Session{}, nil
 }
 
 func (r *NoOpSessionRepository) CreateOne(_ context.Context, input *types.Session) (*types.Session, error) {
@@ -2439,6 +2581,10 @@ func (r *NoOpTicketRepository) FindPage(_ context.Context, _ *TicketFilter, _ *T
 	return &TicketPage{Rows: []*types.Ticket{}}, nil
 }
 
+func (r *NoOpTicketRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Ticket, error) {
+	return []*types.Ticket{}, nil
+}
+
 func (r *NoOpTicketRepository) CreateOne(_ context.Context, input *TicketCreate) (*types.Ticket, error) {
 	return input.row(), nil
 }
@@ -2461,11 +2607,19 @@ func (r *NoOpTicketRepository) UpdateOne(_ context.Context, _ types.IdentityUUID
 	return nil, ErrNotFound
 }
 
+func (r *NoOpTicketRepository) UpdateOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64, _ *TicketUpdate) (*types.Ticket, error) {
+	return nil, ErrNotFound
+}
+
 func (r *NoOpTicketRepository) UpdateMany(_ context.Context, _ *TicketFilter, _ *TicketUpdate) (int, error) {
 	return 0, nil
 }
 
 func (r *NoOpTicketRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpTicketRepository) DeleteOneIfVersion(_ context.Context, _ types.IdentityUUID, _ int64) error {
 	return nil
 }
 
@@ -2579,6 +2733,10 @@ func (r *NoOpUserRepository) FindPage(_ context.Context, _ *UserFilter, _ *UserP
 	return &UserPage{Rows: []*types.User{}}, nil
 }
 
+func (r *NoOpUserRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.User, error) {
+	return []*types.User{}, nil
+}
+
 func (r *NoOpUserRepository) CreateOne(_ context.Context, input *types.User) (*types.User, error) {
 	return input, nil
 }
@@ -2659,6 +2817,10 @@ func (r *NoOpUserApiKeyRepository) FindMany(_ context.Context, _ *UserApiKeyFilt
 
 func (r *NoOpUserApiKeyRepository) FindPage(_ context.Context, _ *UserApiKeyFilter, _ *UserApiKeyPageOptions) (*UserApiKeyPage, error) {
 	return &UserApiKeyPage{Rows: []*types.UserApiKey{}}, nil
+}
+
+func (r *NoOpUserApiKeyRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.UserApiKey, error) {
+	return []*types.UserApiKey{}, nil
 }
 
 func (r *NoOpUserApiKeyRepository) CreateOne(_ context.Context, input *types.UserApiKey) (*types.UserApiKey, error) {
@@ -2743,6 +2905,10 @@ func (r *NoOpUserCredentialRepository) FindPage(_ context.Context, _ *UserCreden
 	return &UserCredentialPage{Rows: []*types.UserCredential{}}, nil
 }
 
+func (r *NoOpUserCredentialRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.UserCredential, error) {
+	return []*types.UserCredential{}, nil
+}
+
 func (r *NoOpUserCredentialRepository) CreateOne(_ context.Context, input *types.UserCredential) (*types.UserCredential, error) {
 	return input, nil
 }
@@ -2823,6 +2989,10 @@ func (r *NoOpUserRoleGrantRepository) FindMany(_ context.Context, _ *UserRoleGra
 
 func (r *NoOpUserRoleGrantRepository) FindPage(_ context.Context, _ *UserRoleGrantFilter, _ *UserRoleGrantPageOptions) (*UserRoleGrantPage, error) {
 	return &UserRoleGrantPage{Rows: []*types.UserRoleGrant{}}, nil
+}
+
+func (r *NoOpUserRoleGrantRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.UserRoleGrant, error) {
+	return []*types.UserRoleGrant{}, nil
 }
 
 func (r *NoOpUserRoleGrantRepository) CreateOne(_ context.Context, input *types.UserRoleGrant) (*types.UserRoleGrant, error) {

@@ -43,14 +43,15 @@ generator, auth provider or command that only one deployment needs lives in
 an extension: a Go package you pass to `cli.New`. The `superschematic`
 binary you install (`cmd/superschematic`) is the core with the official
 extensions linked: the gcp target, the Cloudflare DNS platform and
-target, the embedded target, the resolvers of a task's common inputs, and
-the Pulumi provisioner. The core with none, `internal/cmd/superschematic-core`,
+target, the kubernetes target, the Tailscale private network platform,
+the embedded target, the resolvers of a task's common inputs, keypair
+request signing (`keyauth`), and the Pulumi provisioner. The core with none, `internal/cmd/superschematic-core`,
 is what the repository's checks build to prove the core works alone.
 
 `examples/acme-schematic` is a complete downstream example. The
 [write an extension](/superschematic/extending/write-an-extension/) guide walks
 the same surfaces. The official extensions, `extensions/gcp`,
-`extensions/cloudflare`, `extensions/embedded` and `extensions/pulumi`,
+`extensions/cloudflare`, `extensions/kubernetes`, `extensions/embedded` and `extensions/pulumi`,
 are the worked examples of a deploy target, a DNS platform and a
 provisioner; see [stack targets](/superschematic/extending/stack-targets/).
 `extensions/resolvers` is the worked example of a task's input
@@ -71,7 +72,9 @@ versions of its schema
 
 A Stack service declares which services run where, in which
 environments. `superschematic stack dev` runs an environment on your
-machine, `stack deploy` applies one to Google Cloud or Cloudflare, and
+machine, `stack deploy` applies one to Google Cloud or Cloudflare, or
+to a mix of providers, the kubernetes target renders a cluster's servers
+for you to apply, and
 `stack build` makes an environment on the embedded target one binary
 ([stacks and deploys](/superschematic/guides/stacks/)).
 
@@ -104,11 +107,17 @@ composed behaviors on development mode.
    [behaviors](/superschematic/guides/database-tables/#beyond-plain-tables) and
    [work queues](/superschematic/guides/work-queues/), and
    [pages with Topcoat](/superschematic/guides/topcoat/), which call a Rust
-   API in-process. [Events and notifications](/superschematic/guides/notifications/),
+   API in-process. [Live subscriptions](/superschematic/guides/subscriptions/),
+   [multi-tenancy](/superschematic/guides/multi-tenancy/),
+   [tamper-evident audit logs](/superschematic/guides/audit-chain/) and
+   [cross-store erasure](/superschematic/guides/cross-store-erasure/) are
+   declared on tables and routes too.
+   [Events and notifications](/superschematic/guides/notifications/),
    [outside parties](/superschematic/guides/parties/),
    [agent runs](/superschematic/guides/agent-runs/) and
    [runtime providers](/superschematic/guides/runtime-providers/) cover
-   the TypeScript runtime's platform features, and the
+   the platform features the generated Go, TypeScript and Rust servers
+   wire, and the
    [capability map](/superschematic/start/capabilities/) links every guide
    from what you need.
 

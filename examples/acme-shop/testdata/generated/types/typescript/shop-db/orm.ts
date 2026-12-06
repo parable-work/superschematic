@@ -61,7 +61,7 @@ takes no preconditions.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { BehaviorChanges, BehaviorDeadlines, BoolFilter, DateTimeFilter, JsonFilter, ListFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, SoftDeleteRepository, StringFilter, TableDefinition, TableOperations, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { BehaviorChanges, BehaviorDeadlines, BoolFilter, DateTimeFilter, JsonFilter, ListFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, SoftDeleteRepository, StringFilter, TableDefinition, TableOperations, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -150,6 +150,8 @@ export interface CheckoutFilter {
   allOf?: readonly CheckoutFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly CheckoutFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: CheckoutFilter;
 }
 
 /** The members findOne and findMany order rows of Checkout by. */
@@ -367,7 +369,7 @@ export type CheckoutRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   CheckoutPageKey,
   CheckoutRelations
->> & CheckoutUses & BehaviorDeadlines<T.IdentityUUID> & BehaviorChanges<T.IdentityUUID>;
+>> & OptimisticRepository<CheckoutRow, CheckoutUpdate, T.IdentityUUID> & CheckoutUses & BehaviorDeadlines<T.IdentityUUID> & BehaviorChanges<T.IdentityUUID>;
 
 /** The checkout table, as the runtime reads and writes it. */
 export const checkoutTable: TableDefinition = {
@@ -413,7 +415,7 @@ export const checkoutTable: TableDefinition = {
     page: "SELECT %s FROM checkout%s%s LIMIT %d",
     pageAfterKey: "checkout.id %s %s",
     pageAfter: "(%s, checkout.id) %s ((SELECT %s FROM checkout AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM checkout AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM checkout AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, checkout.id AS _page_key FROM checkout WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, checkout.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, checkout.id AS _page_key FROM checkout WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, checkout.id AS _page_key FROM checkout WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS checkout",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", checkout.id %s",
@@ -430,7 +432,11 @@ export const checkoutTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM checkout WHERE id = $1",
     deleteMany: "DELETE FROM checkout%s",
+    version: "SELECT _version FROM checkout WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM checkout WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = checkout.id", rows: "SELECT \"id\", \"customer_id\", \"lines\", \"counter_id\", \"pickup_at\", \"address\", \"holds_state\", \"holds_total\", \"payments_due\", \"payments_authorized\", \"payments_captured\", \"payments_refunded\", \"payments_outstanding\", \"payments_overpaid\", \"payments_currency\", \"payments_state\", \"status\", \"status_entered_at\", \"number_seq\", \"number\", \"_version\" FROM checkout WHERE (id) IN (%s)" },
   },
@@ -479,6 +485,8 @@ export interface CollectionPointFilter {
   allOf?: readonly CollectionPointFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly CollectionPointFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: CollectionPointFilter;
 }
 
 /** The members findOne and findMany order rows of CollectionPoint by. */
@@ -626,7 +634,7 @@ export type CollectionPointRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   CollectionPointPageKey,
   CollectionPointRelations
->> & CollectionPointUses;
+>> & OptimisticRepository<CollectionPointRow, CollectionPointUpdate, T.IdentityUUID> & CollectionPointUses;
 
 /** The collection_point table, as the runtime reads and writes it. */
 export const collectionPointTable: TableDefinition = {
@@ -654,7 +662,7 @@ export const collectionPointTable: TableDefinition = {
     page: "SELECT %s FROM collection_point%s%s LIMIT %d",
     pageAfterKey: "collection_point.id %s %s",
     pageAfter: "(%s, collection_point.id) %s ((SELECT %s FROM collection_point AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM collection_point AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM collection_point AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, collection_point.id AS _page_key FROM collection_point WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, collection_point.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, collection_point.id AS _page_key FROM collection_point WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, collection_point.id AS _page_key FROM collection_point WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS collection_point",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", collection_point.id %s",
@@ -671,7 +679,11 @@ export const collectionPointTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM collection_point WHERE id = $1",
     deleteMany: "DELETE FROM collection_point%s",
+    version: "SELECT _version FROM collection_point WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM collection_point WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = collection_point.id", rows: "SELECT \"id\", \"name\", \"_version\" FROM collection_point WHERE (id) IN (%s)" },
   },
@@ -697,6 +709,7 @@ export interface InventoryRow {
   reorderAt: T.GenericInt64 | null;
   stockOnHand: T.GenericInt64 | null;
   stockHeld: T.GenericInt64 | null;
+  stockLow: boolean | null;
   _version: number;
 }
 
@@ -723,15 +736,18 @@ export interface InventoryFilter {
   reorderAt?: NumberFilter<T.GenericInt64> & NullFilter;
   stockOnHand?: NumberFilter<T.GenericInt64> & NullFilter;
   stockHeld?: NumberFilter<T.GenericInt64> & NullFilter;
+  stockLow?: BoolFilter & NullFilter;
   _version?: NumberFilter<number>;
   /** The rows every one of the filters finds, beside the other members (D99), so two anyOf groups, each in a filter of its own, must both hold; a filter of no member adds no condition, and neither does an empty list. */
   allOf?: readonly InventoryFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly InventoryFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: InventoryFilter;
 }
 
 /** The members findOne and findMany order rows of Inventory by. */
-export type InventoryOrderField = "id" | "sku" | "priceCents" | "reorderAt" | "stockOnHand" | "stockHeld" | "_version";
+export type InventoryOrderField = "id" | "sku" | "priceCents" | "reorderAt" | "stockOnHand" | "stockHeld" | "stockLow" | "_version";
 
 /** The members findPage orders rows of Inventory by (D60, amended); ties break by id. */
 export type InventorySortField = "id" | "sku" | "priceCents" | "reorderAt" | "stockOnHand" | "stockHeld";
@@ -888,7 +904,7 @@ export type InventoryRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   InventoryPageKey,
   InventoryRelations
->> & InventoryUses;
+>> & OptimisticRepository<InventoryRow, InventoryUpdate, T.IdentityUUID> & InventoryUses;
 
 /** The inventory table, as the runtime reads and writes it. */
 export const inventoryTable: TableDefinition = {
@@ -902,15 +918,16 @@ export const inventoryTable: TableDefinition = {
     { name: "reorderAt", column: "reorder_at", field: "reorderAt", qualified: "inventory.reorder_at", int64: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "stockOnHand", column: "stock_on_hand", field: "stockOnHand", qualified: "inventory.stock_on_hand", int64: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "stockHeld", column: "stock_held", field: "stockHeld", qualified: "inventory.stock_held", int64: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
+    { name: "stockLow", column: "stock_low", field: "stockLow", qualified: "inventory.stock_low", boolean: true, filter: ["eq", "ne", "in", "notIn", "isNull"] },
     { name: "_version", column: "_version", field: "_version", qualified: "inventory._version", int64: true, auto: true, required: true, internal: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
   ],
   statements: {
-    columns: "\"id\", \"sku\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"_version\"",
-    qualifiedColumns: "\"inventory\".\"id\", \"inventory\".\"sku\", \"inventory\".\"price_cents\", \"inventory\".\"reorder_at\", \"inventory\".\"stock_on_hand\", \"inventory\".\"stock_held\", \"inventory\".\"_version\"",
+    columns: "\"id\", \"sku\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"stock_low\", \"_version\"",
+    qualifiedColumns: "\"inventory\".\"id\", \"inventory\".\"sku\", \"inventory\".\"price_cents\", \"inventory\".\"reorder_at\", \"inventory\".\"stock_on_hand\", \"inventory\".\"stock_held\", \"inventory\".\"stock_low\", \"inventory\".\"_version\"",
     selectColumn: "\"inventory\".\"%s\"",
-    getOne: "SELECT \"id\", \"sku\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"_version\" FROM inventory WHERE id = $1",
+    getOne: "SELECT \"id\", \"sku\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"stock_low\", \"_version\" FROM inventory WHERE id = $1",
     getOneFields: "SELECT %s FROM inventory WHERE id = $1",
-    getMany: "SELECT \"id\", \"sku\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"_version\" FROM inventory WHERE id IN (%s)",
+    getMany: "SELECT \"id\", \"sku\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"stock_low\", \"_version\" FROM inventory WHERE id IN (%s)",
     live: "",
     liveWhere: "",
     liveCondition: "",
@@ -920,7 +937,7 @@ export const inventoryTable: TableDefinition = {
     page: "SELECT %s FROM inventory%s%s LIMIT %d",
     pageAfterKey: "inventory.id %s %s",
     pageAfter: "(%s, inventory.id) %s ((SELECT %s FROM inventory AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM inventory AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM inventory AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, inventory.id AS _page_key FROM inventory WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, inventory.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, inventory.id AS _page_key FROM inventory WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, inventory.id AS _page_key FROM inventory WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS inventory",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", inventory.id %s",
@@ -928,18 +945,22 @@ export const inventoryTable: TableDefinition = {
     insert: "INSERT INTO inventory (%s) VALUES (%s) RETURNING %s",
     insertMany: "INSERT INTO inventory (%s) VALUES %s RETURNING %s",
     update: "UPDATE inventory SET %s WHERE id = $%d",
-    returning: " RETURNING \"id\", \"sku\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"_version\"",
+    returning: " RETURNING \"id\", \"sku\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"stock_low\", \"_version\"",
     updateMany: "UPDATE inventory SET %s%s",
     updatedAt: "updated_at = statement_timestamp()",
     updatedBy: "updated_by = $%d",
-    upsert: "INSERT INTO inventory (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"sku\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"_version\", (xmax = 0) AS _inserted",
+    upsert: "INSERT INTO inventory (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"sku\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"stock_low\", \"_version\", (xmax = 0) AS _inserted",
     softDelete: "",
     softDeleteMany: "",
     delete: "DELETE FROM inventory WHERE id = $1",
     deleteMany: "DELETE FROM inventory%s",
+    version: "SELECT _version FROM inventory WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM inventory WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
-    "id": { conflict: "(id)", keep: "id = inventory.id", rows: "SELECT \"id\", \"sku\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"_version\" FROM inventory WHERE (id) IN (%s)" },
+    "id": { conflict: "(id)", keep: "id = inventory.id", rows: "SELECT \"id\", \"sku\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"stock_low\", \"_version\" FROM inventory WHERE (id) IN (%s)" },
   },
 };
 
@@ -1004,6 +1025,8 @@ export interface OAuthClientFilter {
   allOf?: readonly OAuthClientFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly OAuthClientFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: OAuthClientFilter;
 }
 
 /** The members findOne and findMany order rows of OAuthClient by. */
@@ -1073,7 +1096,7 @@ export const oAuthClientTable: TableDefinition = {
     page: "SELECT %s FROM oauth_client%s%s LIMIT %d",
     pageAfterKey: "oauth_client.id %s %s",
     pageAfter: "(%s, oauth_client.id) %s ((SELECT %s FROM oauth_client AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM oauth_client AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM oauth_client AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_client.id AS _page_key FROM oauth_client WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, oauth_client.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_client.id AS _page_key FROM oauth_client WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_client.id AS _page_key FROM oauth_client WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS oauth_client",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", oauth_client.id %s",
@@ -1184,6 +1207,8 @@ export interface OAuthCodeFilter {
   allOf?: readonly OAuthCodeFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly OAuthCodeFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: OAuthCodeFilter;
 }
 
 /** The members findOne and findMany order rows of OAuthCode by. */
@@ -1258,7 +1283,7 @@ export const oAuthCodeTable: TableDefinition = {
     page: "SELECT %s FROM oauth_code%s%s LIMIT %d",
     pageAfterKey: "oauth_code.id %s %s",
     pageAfter: "(%s, oauth_code.id) %s ((SELECT %s FROM oauth_code AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM oauth_code AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM oauth_code AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_code.id AS _page_key FROM oauth_code WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, oauth_code.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_code.id AS _page_key FROM oauth_code WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_code.id AS _page_key FROM oauth_code WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS oauth_code",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", oauth_code.id %s",
@@ -1348,6 +1373,8 @@ export interface OAuthGrantFilter {
   allOf?: readonly OAuthGrantFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly OAuthGrantFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: OAuthGrantFilter;
 }
 
 /** The members findOne and findMany order rows of OAuthGrant by. */
@@ -1418,7 +1445,7 @@ export const oAuthGrantTable: TableDefinition = {
     page: "SELECT %s FROM oauth_grant%s%s LIMIT %d",
     pageAfterKey: "oauth_grant.id %s %s",
     pageAfter: "(%s, oauth_grant.id) %s ((SELECT %s FROM oauth_grant AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM oauth_grant AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM oauth_grant AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_grant.id AS _page_key FROM oauth_grant WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, oauth_grant.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_grant.id AS _page_key FROM oauth_grant WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_grant.id AS _page_key FROM oauth_grant WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS oauth_grant",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", oauth_grant.id %s",
@@ -1504,6 +1531,8 @@ export interface OAuthTokenFilter {
   allOf?: readonly OAuthTokenFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly OAuthTokenFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: OAuthTokenFilter;
 }
 
 /** The members findOne and findMany order rows of OAuthToken by. */
@@ -1570,7 +1599,7 @@ export const oAuthTokenTable: TableDefinition = {
     page: "SELECT %s FROM oauth_token%s%s LIMIT %d",
     pageAfterKey: "oauth_token.id %s %s",
     pageAfter: "(%s, oauth_token.id) %s ((SELECT %s FROM oauth_token AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM oauth_token AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM oauth_token AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_token.id AS _page_key FROM oauth_token WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, oauth_token.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_token.id AS _page_key FROM oauth_token WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, oauth_token.id AS _page_key FROM oauth_token WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS oauth_token",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", oauth_token.id %s",
@@ -1658,6 +1687,8 @@ export interface OrderFilter {
   allOf?: readonly OrderFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly OrderFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: OrderFilter;
 }
 
 /** The members findOne and findMany order rows of Order by. */
@@ -1727,7 +1758,7 @@ export const orderTable: TableDefinition = {
     page: "SELECT %s FROM \"order\"%s%s LIMIT %d",
     pageAfterKey: "\"order\".id %s %s",
     pageAfter: "(%s, \"order\".id) %s ((SELECT %s FROM \"order\" AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM \"order\" AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM \"order\" AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, \"order\".id AS _page_key FROM \"order\" WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, \"order\".id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, \"order\".id AS _page_key FROM \"order\" WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, \"order\".id AS _page_key FROM \"order\" WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS \"order\"",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", \"order\".id %s",
@@ -1803,6 +1834,8 @@ export interface OrderLineFilter {
   allOf?: readonly OrderLineFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly OrderLineFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: OrderLineFilter;
 }
 
 /** The members findOne and findMany order rows of OrderLine by. */
@@ -1867,7 +1900,7 @@ export const orderLineTable: TableDefinition = {
     page: "SELECT %s FROM order_line%s%s LIMIT %d",
     pageAfterKey: "order_line.id %s %s",
     pageAfter: "(%s, order_line.id) %s ((SELECT %s FROM order_line AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM order_line AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM order_line AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, order_line.id AS _page_key FROM order_line WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, order_line.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, order_line.id AS _page_key FROM order_line WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, order_line.id AS _page_key FROM order_line WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS order_line",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", order_line.id %s",
@@ -1949,6 +1982,8 @@ export interface ProductFilter {
   allOf?: readonly ProductFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly ProductFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: ProductFilter;
 }
 
 /** The members findOne and findMany order rows of Product by. */
@@ -2017,7 +2052,7 @@ export const productTable: TableDefinition = {
     page: "SELECT %s FROM product%s%s LIMIT %d",
     pageAfterKey: "product.id %s %s",
     pageAfter: "(%s, product.id) %s ((SELECT %s FROM product AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM product AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM product AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, product.id AS _page_key FROM product WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, product.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, product.id AS _page_key FROM product WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, product.id AS _page_key FROM product WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS product",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", product.id %s",
@@ -2121,6 +2156,8 @@ export interface RefundFilter {
   allOf?: readonly RefundFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly RefundFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: RefundFilter;
 }
 
 /** The members findOne and findMany order rows of Refund by. */
@@ -2331,7 +2368,7 @@ export type RefundRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   RefundPageKey,
   RefundRelations
->> & RefundUses;
+>> & OptimisticRepository<RefundRow, RefundUpdate, T.IdentityUUID> & RefundUses;
 
 /** The refund table, as the runtime reads and writes it. */
 export const refundTable: TableDefinition = {
@@ -2374,7 +2411,7 @@ export const refundTable: TableDefinition = {
     page: "SELECT %s FROM refund%s%s LIMIT %d",
     pageAfterKey: "refund.id %s %s",
     pageAfter: "(%s, refund.id) %s ((SELECT %s FROM refund AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM refund AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM refund AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, refund.id AS _page_key FROM refund WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, refund.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, refund.id AS _page_key FROM refund WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, refund.id AS _page_key FROM refund WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS refund",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", refund.id %s",
@@ -2391,7 +2428,11 @@ export const refundTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM refund WHERE id = $1",
     deleteMany: "DELETE FROM refund%s",
+    version: "SELECT _version FROM refund WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM refund WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = refund.id", rows: "SELECT \"id\", \"checkout_id\", \"amount_cents\", \"reason\", \"created_by\", \"payments_due\", \"payments_authorized\", \"payments_captured\", \"payments_refunded\", \"payments_outstanding\", \"payments_overpaid\", \"payments_currency\", \"payments_state\", \"status\", \"status_entered_at\", \"number_seq\", \"number\", \"_version\" FROM refund WHERE (id) IN (%s)" },
   },
@@ -2454,6 +2495,8 @@ export interface RestockRequestFilter {
   allOf?: readonly RestockRequestFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly RestockRequestFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: RestockRequestFilter;
 }
 
 /** The members findOne and findMany order rows of RestockRequest by. */
@@ -2520,7 +2563,7 @@ export const restockRequestTable: TableDefinition = {
     page: "SELECT %s FROM restock_request%s%s LIMIT %d",
     pageAfterKey: "restock_request.id %s %s",
     pageAfter: "(%s, restock_request.id) %s ((SELECT %s FROM restock_request AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM restock_request AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM restock_request AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, restock_request.id AS _page_key FROM restock_request WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, restock_request.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, restock_request.id AS _page_key FROM restock_request WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, restock_request.id AS _page_key FROM restock_request WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS restock_request",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", restock_request.id %s",
@@ -2604,6 +2647,8 @@ export interface ReviewFilter {
   allOf?: readonly ReviewFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly ReviewFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: ReviewFilter;
 }
 
 /** The members findOne and findMany order rows of Review by. */
@@ -2673,7 +2718,7 @@ export const reviewTable: TableDefinition = {
     page: "SELECT %s FROM review%s%s LIMIT %d",
     pageAfterKey: "review.id %s %s",
     pageAfter: "(%s, review.id) %s ((SELECT %s FROM review AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM review AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM review AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, review.id AS _page_key FROM review WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, review.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, review.id AS _page_key FROM review WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, review.id AS _page_key FROM review WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS review",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", review.id %s",
@@ -2745,6 +2790,8 @@ export interface RoleFilter {
   allOf?: readonly RoleFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly RoleFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: RoleFilter;
 }
 
 /** The members findOne and findMany order rows of Role by. */
@@ -2808,7 +2855,7 @@ export const roleTable: TableDefinition = {
     page: "SELECT %s FROM role%s%s LIMIT %d",
     pageAfterKey: "role.id %s %s",
     pageAfter: "(%s, role.id) %s ((SELECT %s FROM role AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM role AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM role AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, role.id AS _page_key FROM role WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, role.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, role.id AS _page_key FROM role WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, role.id AS _page_key FROM role WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS role",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", role.id %s",
@@ -2885,6 +2932,8 @@ export interface SessionFilter {
   allOf?: readonly SessionFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly SessionFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: SessionFilter;
 }
 
 /** The members findOne and findMany order rows of Session by. */
@@ -2950,7 +2999,7 @@ export const sessionTable: TableDefinition = {
     page: "SELECT %s FROM \"session\"%s%s LIMIT %d",
     pageAfterKey: "\"session\".id %s %s",
     pageAfter: "(%s, \"session\".id) %s ((SELECT %s FROM \"session\" AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM \"session\" AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM \"session\" AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, \"session\".id AS _page_key FROM \"session\" WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, \"session\".id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, \"session\".id AS _page_key FROM \"session\" WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, \"session\".id AS _page_key FROM \"session\" WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS \"session\"",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", \"session\".id %s",
@@ -3052,6 +3101,8 @@ export interface TicketFilter {
   allOf?: readonly TicketFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly TicketFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: TicketFilter;
 }
 
 /** The members findOne and findMany order rows of Ticket by. */
@@ -3187,7 +3238,7 @@ export type TicketRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   TicketPageKey,
   TicketRelations
->> & TicketUses & BehaviorChanges<T.IdentityUUID>;
+>> & OptimisticRepository<TicketRow, TicketUpdate, T.IdentityUUID> & TicketUses & BehaviorChanges<T.IdentityUUID>;
 
 /** The ticket table, as the runtime reads and writes it. */
 export const ticketTable: TableDefinition = {
@@ -3226,7 +3277,7 @@ export const ticketTable: TableDefinition = {
     page: "SELECT %s FROM ticket%s%s LIMIT %d",
     pageAfterKey: "ticket.id %s %s",
     pageAfter: "(%s, ticket.id) %s ((SELECT %s FROM ticket AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM ticket AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM ticket AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, ticket.id AS _page_key FROM ticket WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, ticket.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, ticket.id AS _page_key FROM ticket WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, ticket.id AS _page_key FROM ticket WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS ticket",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", ticket.id %s",
@@ -3243,7 +3294,11 @@ export const ticketTable: TableDefinition = {
     softDeleteMany: "",
     delete: "DELETE FROM ticket WHERE id = $1",
     deleteMany: "DELETE FROM ticket%s",
+    version: "SELECT _version FROM ticket WHERE id = $1",
+    versionFence: " AND _version = $%d",
+    deleteIfVersion: "DELETE FROM ticket WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = ticket.id", rows: "SELECT \"id\", \"customer_id\", \"subject\", \"body\", \"order_id\", \"category\", \"priority\", \"summary\", \"derived_has_stale\", \"derived_has_failed\", \"provenance_in_review\", \"status\", \"status_entered_at\", \"_version\" FROM ticket WHERE (id) IN (%s)" },
   },
@@ -3311,6 +3366,8 @@ export interface UserFilter {
   allOf?: readonly UserFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly UserFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: UserFilter;
 }
 
 /** The members findOne and findMany order rows of User by. */
@@ -3383,7 +3440,7 @@ export const userTable: TableDefinition = {
     page: "SELECT %s FROM \"user\"%s%s LIMIT %d",
     pageAfterKey: "\"user\".id %s %s",
     pageAfter: "(%s, \"user\".id) %s ((SELECT %s FROM \"user\" AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM \"user\" AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM \"user\" AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, \"user\".id AS _page_key FROM \"user\" WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, \"user\".id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, \"user\".id AS _page_key FROM \"user\" WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, \"user\".id AS _page_key FROM \"user\" WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS \"user\"",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", \"user\".id %s",
@@ -3498,6 +3555,8 @@ export interface UserApiKeyFilter {
   allOf?: readonly UserApiKeyFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly UserApiKeyFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: UserApiKeyFilter;
 }
 
 /** The members findOne and findMany order rows of UserApiKey by. */
@@ -3568,7 +3627,7 @@ export const userApiKeyTable: TableDefinition = {
     page: "SELECT %s FROM user_api_key%s%s LIMIT %d",
     pageAfterKey: "user_api_key.id %s %s",
     pageAfter: "(%s, user_api_key.id) %s ((SELECT %s FROM user_api_key AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM user_api_key AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM user_api_key AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, user_api_key.id AS _page_key FROM user_api_key WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, user_api_key.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, user_api_key.id AS _page_key FROM user_api_key WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, user_api_key.id AS _page_key FROM user_api_key WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS user_api_key",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", user_api_key.id %s",
@@ -3640,6 +3699,8 @@ export interface UserCredentialFilter {
   allOf?: readonly UserCredentialFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly UserCredentialFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: UserCredentialFilter;
 }
 
 /** The members findOne and findMany order rows of UserCredential by. */
@@ -3704,7 +3765,7 @@ export const userCredentialTable: TableDefinition = {
     page: "SELECT %s FROM user_credential%s%s LIMIT %d",
     pageAfterKey: "user_credential.id %s %s",
     pageAfter: "(%s, user_credential.id) %s ((SELECT %s FROM user_credential AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM user_credential AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM user_credential AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, user_credential.id AS _page_key FROM user_credential WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, user_credential.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, user_credential.id AS _page_key FROM user_credential WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, user_credential.id AS _page_key FROM user_credential WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS user_credential",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", user_credential.id %s",
@@ -3770,6 +3831,8 @@ export interface UserRoleGrantFilter {
   allOf?: readonly UserRoleGrantFilter[];
   /** The rows any of the filters finds, beside the other members (D90); a filter of no member keeps every row, and so does an empty list. */
   anyOf?: readonly UserRoleGrantFilter[];
+  /** The rows the filter does not find, beside the other members (#811), a row on which it compares a null among them; a filter of no member keeps no row. */
+  not?: UserRoleGrantFilter;
 }
 
 /** The members findOne and findMany order rows of UserRoleGrant by. */
@@ -3833,7 +3896,7 @@ export const userRoleGrantTable: TableDefinition = {
     page: "SELECT %s FROM user_role_grant%s%s LIMIT %d",
     pageAfterKey: "user_role_grant.id %s %s",
     pageAfter: "(%s, user_role_grant.id) %s ((SELECT %s FROM user_role_grant AS page_key WHERE page_key.id = %s), %s)",
-    pageAfterNulls: "CASE (SELECT %s IS NULL FROM user_role_grant AS page_key WHERE page_key.id = %s) WHEN TRUE THEN %s IS NULL AND %s WHEN FALSE THEN (%s IS NULL OR %s) END",
+    pageAfterNulls: "WITH _pk AS (SELECT %s AS _v FROM user_role_grant AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, user_role_grant.id AS _page_key FROM user_role_grant WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, user_role_grant.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, user_role_grant.id AS _page_key FROM user_role_grant WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, user_role_grant.id AS _page_key FROM user_role_grant WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS user_role_grant",
     pageOrder: " ORDER BY %s %s",
     pageOrderNulls: " ORDER BY %s %s NULLS LAST",
     pageTiebreak: ", user_role_grant.id %s",
@@ -5275,6 +5338,12 @@ export const shopDbRules: RulesLayout = {
               "field": "stockHeld",
               "column": "stock_held",
               "type": "Generic.Int64"
+            },
+            {
+              "name": "low",
+              "field": "stockLow",
+              "column": "stock_low",
+              "type": "boolean"
             }
           ],
           "operations": [
@@ -6987,6 +7056,13 @@ export const shopDbOrm: OrmDefinition = {
     never: "FALSE",
     null: "NULL",
     notIn: "%s NOT IN (%s)",
+    listAddSet: "%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)",
+    listAddChanged: "EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))",
+    listAddWithinMax: "(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d",
+    listRemoveSet: "%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])",
+    listRemoveChanged: "COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]",
+    listPatchSet: "%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)",
+    listPatchWithinMax: "(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d",
   },
   defaultLimit: 100,
   manyLimit: 1000000,

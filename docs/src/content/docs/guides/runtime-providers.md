@@ -5,9 +5,10 @@ sidebar:
   order: 5.68
 ---
 
-A running app calls five kinds of outside service: something that sends
-a message, something that holds credentials, something that runs a
-sandboxed job, a model, and something that reads files. The core defines
+A running app calls several kinds of outside service: something that
+sends a message, something that holds credentials, something that runs a
+sandboxed job, a model, something that reads files, a search service, and
+something that launches a remote agent. The core defines
 an interface for each and calls it. Each service it talks to is a
 provider: a package of its own that implements one interface. The core
 depends on none of them.
@@ -24,10 +25,10 @@ depends on none of them.
 
 | Built | Not built yet |
 | --- | --- |
-| the five interfaces in the TypeScript HTTP runtime, `defineProvider`, and `providersFrom`, which reads the providers an environment configures | |
+| the interfaces in the TypeScript HTTP runtime, `defineProvider`, and `providersFrom`, which reads the providers an environment configures | |
 | the same in the Rust HTTP runtime, and a provider crate whose `Cargo.toml` declares it ([In Rust](#in-rust)) | |
 | the same in the Go HTTP runtime's `providers` package, and a Go module in the provider's directory or listed by its module path from the module cache ([In Go](#in-go)) | |
-| a provider package's manifest in its `package.json`, which the build checks against its interface's contract; a package listed by its directory or by its npm name, in build-all's dependency graph and its cache key | a TypeScript server that imports an npm-named provider by its name; it imports the directory the name resolved to |
+| a provider package's manifest in its `package.json`, which the build checks against its interface's contract; a package listed by its directory or by its npm name, in build-all's dependency graph and its cache key; a TypeScript server that imports an npm-named provider by its name and depends on it (#781) | |
 | `@providers` on an API's `@envVars` class, and the API config's `providers`; a generated TypeScript, Go and Rust server that links the packages and builds `Providers` in its `Deps` | |
 | the stack's checks: each slot names a provider the API lists, of its interface, with its settings bound; a feature that needs an interface (or a specific `channelKind`, such as `"email"` for `emailConfirmation`) no slot fills is refused, notifications among them ([events and notifications](/superschematic/guides/notifications/)), agents, which need a sandbox and a model ([agent runs](/superschematic/guides/agent-runs/)), search over attachments' text, and `@attachments` media processing (`stripExif`, `canonicalizeMp4`, `blurhash`, or `thumbnails`, #933), which need a file processor | a check for `credentials`: an agent's credentials are rows of its definition, which the build does not read |
 | the file processor's pass over attachments' `pending` (`processFiles`, a generated API's `processPendingFiles`), whose text search indexes ([References and files on any row](/superschematic/guides/database-tables/)), in TypeScript, in Go (`fileprocessing.Process`, a generated API's `ProcessPendingFiles`) and in Rust (`orm::file_processing::process_files`, a generated API's `files::process_pending_files`) | |
@@ -251,7 +252,10 @@ await sms.send({ to: "+15550100", body: "Review moved to Thursday", reference: "
 
 The generated TypeScript server does this itself. The API package of an
 API with slots holds `providers.ts`, which imports each listed package's
-default export by its directory, and whose `providersOf(config, log)`
+default export, a directory-listed one by its directory and an npm-named
+one by its name, which the API package's `package.json` then depends on
+at the version the enclosing `package.json` names (#781), and whose
+`providersOf(config, log)`
 calls `providersFrom` over the API's slots and those definitions; every
 entrypoint puts its answer in `deps.providers`, and the notifier sends on
 its channel slots, the agent dispatcher runs on its sandbox and model
@@ -262,7 +266,9 @@ the directory in, and its last stage copies it beside the workspace. After
 installed HTTP runtime into each directory-listed provider's
 `node_modules` when its `package.json` does not declare it, so a provider
 outside the project resolves the same runtime copy the server runs. A
-listed provider
+Workers bundle leaves out each provider no environment it deploys to
+binds (#781), so a provider that needs Node.js, such as `local-sandbox`,
+stays out of it; asking for one at run time is refused. A listed provider
 of a Rust crate alone is no package the server links: a slot that names
 it is refused at start.
 
@@ -323,7 +329,10 @@ set` of the field and a deploy.
 | Go | `providers.ExtensionKeysOf`; the API package's `ExtensionKeysOf(cfg)` | `providers.go`'s `CallerAuthenticator(cfg, inner)`, around the API package's `Authenticator` or the implementation's `AuthMiddleware` in `main.go` |
 | Rust | `Providers::extension_keys` | the API crate's `providers::caller_authenticator(&providers, inner)`, around what `Wire::authenticator` answers, in `main.rs` |
 
-An API whose identity service establishes its callers takes no key yet.
+An API whose identity service (`@userSessions`) establishes its callers
+takes the keys too, in TypeScript, Go and Rust (#780): the extension
+authenticator wraps the identity's, and the identity's own routes
+(`/api/auth/me` and the rest) still answer 401 to anyone but a user.
 
 `examples/runtime-providers`'s `chat-bridge` lists `CALLER_KEY`: its loop
 relays what a messaging network received to the slot's inbound route with
@@ -357,7 +366,7 @@ the runner sees it.
 
 ## In Rust
 
-The Rust HTTP runtime's `providers` module has the same five interfaces,
+The Rust HTTP runtime's `providers` module has the same interfaces,
 as traits, and the same `providers_from`, `use_credential` and
 `ExtensionAuthenticator`. A provider is a crate. Its `Cargo.toml` declares
 the provider under `[package.metadata.superschematic.provider]`, with the
@@ -465,7 +474,8 @@ func Definition() providers.Definition {
 
 The provider implements the Go interface of its contract
 (`CredentialProvider`, `ChannelAdapter`, `SandboxProvider`,
-`ModelProvider` or `FileProcessor`), an optional operation an interface
+`ModelProvider`, `FileProcessor`, `SearchProvider` or
+`RemoteAgentLauncher`), an optional operation an interface
 of its own (`ChannelStatusReader`, `ChannelInboundReader`, a model's
 `ModelEmbedder`, and a file processor's `MediaSanitizer` and
 `MediaInspector`, #933). In the package's own test, `providers.ReadManifest(".")`
@@ -546,9 +556,10 @@ its manifest to its code. Start from the stub of your interface, under
 | --- | --- | --- |
 | `sandbox` | `providers/local-sandbox` | `rust/local-sandbox` |
 | `model` | `providers/stub-model` | `rust/stub-model` |
-| `channel` | `providers/sms-relay-a` (statuses and replies by callback), `providers/sms-relay-b` (send only); in TypeScript alone, `providers/mail-relay` (email) and `providers/chat-bridge` (a bridge that connects outward) | `rust/sms-relay-a`, `rust/sms-relay-b` |
+| `channel` | `providers/sms-relay-a` (statuses and replies by callback), `providers/sms-relay-b` (send only), `providers/chat-bridge` (a bridge that connects outward), `providers/push-wake-stub` and `providers/blind-push-gateway` (push wakes); in TypeScript alone, `providers/mail-relay` (email) | `rust/sms-relay-a`, `rust/sms-relay-b`, `rust/chat-bridge`, `rust/push-wake-stub`, `rust/blind-push-gateway` |
 | `credentials` | `providers/vault-broker` | `rust/vault-broker` |
-| `files` | `providers/text-preview` | `rust/text-preview` |
+| `files` | `providers/text-preview`, `providers/image-media` (media sanitizing, #933) | `rust/text-preview`, `rust/image-media` |
+| `remote-launcher` | `providers/k8s-remote-launcher` | |
 
 ### The steps
 

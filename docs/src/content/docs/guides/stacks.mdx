@@ -22,8 +22,10 @@ Postgres, a storage emulator and Valkey in Docker and each server as a process. 
 bootstrap, plan and deploy the cloud environments: the gcp target
 lowers them to Cloud Run, Cloud Scheduler, Cloud SQL, Secret Manager, load
 balancer and DNS resources, and the cloudflare target to Workers, D1, R2
-and Hyperdrive ones, which the Pulumi provisioner applies. An environment
-on the embedded target builds as one binary.
+and Hyperdrive ones, which the Pulumi provisioner applies. The kubernetes
+target lowers servers to Deployments and Services, which resolve and
+render offline. An environment on the embedded target builds as one
+binary.
 
 ## What is built
 
@@ -33,22 +35,24 @@ on the embedded target builds as one binary.
 | [`stack init`](#start-a-stack): a Stack service over the tree's APIs and sites, `Dev` and a gcp or cloudflare environment, the target's types, `outputs.ci` and the ignore rules | a stack written in YAML or JSON |
 | `calls` in an API's config, and a build ordered by output | |
 | Go, TypeScript and Rust: derived config fields in `EnvConfig`, a typed `Deps`, the implementation scaffold, and each server's entrypoint and Dockerfile, which reaches Cloud SQL with IAM database authentication where an environment places its database there | |
-| [traces](/superschematic/guides/traces/): each server, job and worker exports its spans over OTLP when OpenTelemetry's variables name a collector, under `stack dev` from your shell, on gcp to Cloud Trace or a collector, and on cloudflare to a collector, when the environment's `telemetry` turns it on | metrics and logs |
-| the core's `local` target and `stack dev` | restarting a server that exits; key rotation |
+| [traces](/superschematic/guides/traces/): each server, job and worker exports its spans over OTLP when OpenTelemetry's variables name a collector, under `stack dev` from your shell, on gcp to Cloud Trace or a collector, and on cloudflare to a collector, when the environment's `telemetry` turns it on; metrics and trace-correlated logs over OTLP from every Go, TypeScript and Rust server, job and worker but a Worker's | metrics and logs from a Worker |
+| the core's `local` target and `stack dev`, with [the console's read-only API](#the-consoles-api) over the running environment | restarting a server that exits; the console's pages |
 | the gcp target, with `stack bootstrap`, `secrets set`, `prepare`, `build`, `plan`, `deploy`, `destroy`, `outputs`, `unlock` and `queue`; image builds on Cloud Build; each migration phase as a Cloud Run job that also grants the servers their privileges; a deploy lock per run in the state bucket | |
 | the Pulumi provisioner and the typed bindings generator | |
 | the Cloudflare DNS platform, linked in the installed binary; bootstrap stores its API token and deploys read it | |
-| [the cloudflare target](#deploy-to-cloudflare): its values, its state in R2 with a deploy lock per run, its secrets in the Secrets Store, `stack bootstrap` with the CI's account tokens and `--github`, the generated CI's sign-in, [TypeScript servers on Workers](#servers-on-workers), with their bundles in R2 and the CI's bundle check, [calls between Workers](#calls-between-workers) through service bindings, [buckets on R2](#buckets-on-r2), [databases on D1](#databases-on-d1), migrated from the deploying machine, with sqlite-first databases as SQLite files under `stack dev`, [Postgres databases through Hyperdrive](#databases-on-hyperdrive), pgvector included, migrated from the deploying machine on their origin, APIs over the user model on them, [TypeScript jobs on Cron Triggers](#jobs-on-cron-triggers), run once through a Workflow for `stack run` and on every deploy, [TypeScript queue workers and behavior workers](#queue-workers-on-cron-triggers) that drain their Postgres queues at each firing of a Cron Trigger or over D1 and are woken through a Workflow for a message due sooner, trace export when the environment's `telemetry` names a collector, and [sites on Workers](#sites-on-workers) static assets | a deploy that has reached Cloudflare; a Hyperdrive config the deploy makes itself |
-| [the embedded target](#build-one-binary): an environment that is one binary, with every Rust server and worker of it in one process, each database a SQLite file under one data directory and the site compiled in; `stack build` with the plans a release records (`--release`), which the binary migrates its files with as it starts; calls between its APIs in the process, with the loopback credential; an API over the user model, its identity store on the database's file; `stack dev` | jobs, buckets, memory stores and derivers in the binary; installing, signing and updating it |
-| `@requireService` and `@allowService`, the stack's check that every `calls` edge reaches an operation, and each server's check of its callers' credentials against its API's callers field ([service callers](#service-callers)) | |
-| [runtime providers](/superschematic/guides/runtime-providers/): a provider slot per environment in the deployable's `env`, checked against the providers its API lists, each deployable's `providers` in `environment.json`, and the refusal of an environment that runs a feature with no provider of the interface it needs, [notifications](/superschematic/guides/notifications/) and [agent runs](/superschematic/guides/agent-runs/) among them ([Environments](#environments)) | a generated server that builds the providers into `Deps` |
-| [generated CI](#generated-ci): `outputs.ci` writes a GitHub Actions workflow that checks, plans, previews and deploys the stack, signing in to gcp through Workload Identity Federation, and, for a stack with a queue, a workflow you dispatch that runs [`stack queue`](#queue-operations-from-ci) once the environment's reviewers approve it | other CI systems; a check that the committed workflow is current |
+| [the cloudflare target](#deploy-to-cloudflare): its values, its state in R2 with a deploy lock per run, its secrets in the Secrets Store, `stack bootstrap` with the CI's account tokens and `--github`, the generated CI's sign-in, [TypeScript servers on Workers](#servers-on-workers), with their bundles in R2 and the CI's bundle check, [calls between Workers](#calls-between-workers) through service bindings, [buckets on R2](#buckets-on-r2), [databases on D1](#databases-on-d1), migrated from the deploying machine, with sqlite-first databases as SQLite files under `stack dev`, [Postgres databases through Hyperdrive](#databases-on-hyperdrive), pgvector included, migrated from the deploying machine on their origin, APIs over the user model on them and on D1, [TypeScript jobs on Cron Triggers](#jobs-on-cron-triggers), run once through a Workflow for `stack run` and on every deploy, [TypeScript queue workers and behavior workers](#queue-workers-on-cron-triggers) that drain their Postgres queues at each firing of a Cron Trigger or over D1, on up to 25 claim loops a firing, and are woken through a Workflow for a message due sooner, [memory stores on Durable Objects](/superschematic/guides/memory-stores/#on-cloudflare), trace export when the environment's `telemetry` names a collector, and [sites on Workers](#sites-on-workers) static assets | a deploy that has reached Cloudflare; a Hyperdrive config the deploy makes itself |
+| [the embedded target](#build-one-binary): an environment that is one binary, with every Rust server and worker of it in one process, each database a SQLite file under one data directory and the site compiled in; `stack build` with the plans a release records (`--release`), which the binary migrates its files with as it starts; calls between its APIs in the process, with the loopback credential; an API over the user model, its identity store on the database's file; memory stores in the process; `stack dev` | jobs, buckets and derivers in the binary; installing, signing and updating it |
+| [the kubernetes target](#deploy-to-kubernetes): its values, Go, TypeScript and Rust servers as Deployments behind Services with a NetworkPolicy each, calls between them over projected service account tokens, resolution, checks and the rendered Pulumi program | `stack plan` and `stack deploy` on it; databases, jobs, workers, buckets, memory stores, sites and apps on it; Ingress and DNS |
+| [an environment that mixes providers](#mix-providers-in-one-environment): a deployable a setting's `platform` puts on another target's provider, deployed in one program with each provider's credentials, builder, bundle store, secret store, migration runner and job runner | a guest provider's own values, bootstrap, site, `stack queue` and CI identity |
+| `@requireService` and `@allowService`, the stack's check that every `calls` edge reaches an operation, and each server's check of its callers' credentials against its API's callers field ([service callers](#service-callers)); two signing keys per edge that the deploy rotates ([Key rotation](#key-rotation)) | a platform credential kind, such as a mesh's mTLS identity |
+| [runtime providers](/superschematic/guides/runtime-providers/): a provider slot per environment in the deployable's `env`, checked against the providers its API lists, each deployable's `providers` in `environment.json`, and the refusal of an environment that runs a feature with no provider of the interface it needs, [notifications](/superschematic/guides/notifications/) and [agent runs](/superschematic/guides/agent-runs/) among them ([Environments](#environments)); a generated TypeScript, Go and Rust server that links the providers and builds them into `Deps` | |
+| [generated CI](#generated-ci): `outputs.ci` writes a GitHub Actions workflow that checks, plans, previews and deploys the stack, signing in to gcp through Workload Identity Federation, and, for a stack with a queue, a workflow you dispatch that runs [`stack queue`](#queue-operations-from-ci) once the environment's reviewers approve it; a `check` step that fails a pull request whose committed workflow is not the one the build writes | other CI systems |
 | [buckets](/superschematic/guides/buckets/): the `Bucket` kind, `buckets` in an API's config, the `bucket` deployable and edge, a provider-neutral bucket in `Deps` with signed URLs, over GCS in Go, TypeScript and Rust and over R2 in TypeScript, fake-gcs-server under `stack dev`, on gcp a private Cloud Storage bucket, and on cloudflare a private R2 bucket from TypeScript | |
 | [packages and a Dockerfile of your own in a deployable's image](#add-to-an-image): `images` in `@stack`, the three generated Dockerfiles, the image's identity, `stack dev`'s notice and the refusal on a platform that builds no image | a build of the extended image by `docker build` alone: the deploy runs the second build |
-| [memory stores](/superschematic/guides/memory-stores/): the `MemoryStore` kind with its `@channel` and `@key` declarations, `memoryStores` and `rateLimitStore` in an API's config, the `memoryStore` deployable and edge, `enabled: false`, typed definitions and a store in `Deps` in Go, TypeScript and Rust, a rate limit the replicas share, Valkey under `stack dev`, and on gcp a Memorystore for Valkey instance | a memory store on cloudflare; a run on gcp |
+| [memory stores](/superschematic/guides/memory-stores/): the `MemoryStore` kind with its `@channel` and `@key` declarations, `memoryStores` and `rateLimitStore` in an API's config, the `memoryStore` deployable and edge, `enabled: false`, typed definitions and a store in `Deps` in Go, TypeScript and Rust, a rate limit the replicas share, Valkey under `stack dev`, on gcp a Memorystore for Valkey instance, on cloudflare a SQLite-backed Durable Object, and in the embedded binary a store in the process | a run on gcp |
 | [jobs](#jobs): `@job`, the `job` deployable with its API's edges, its schedule per environment, Go's `Jobs` and `NewJobs`, TypeScript's `Jobs` and `createJobs`, Rust's `Jobs` and `create_jobs`, each job's entrypoint and image, `stack dev`'s schedules and `stack run`, and a job that runs on every deploy; on gcp a Cloud Run job, its schedule a Cloud Scheduler job, and `stack run` and a deploy's run an execution; on cloudflare a TypeScript job's Worker under a Cron Trigger, which `stack run` and a deploy run through its Workflow | |
 | [static sites](/superschematic/guides/static-sites/): the `Site` kind, the `site` deployable and edge, each API's CORS for the sites that call it, `stack dev`'s file server, the deploy's publish through a target's `Sites` seam, the typed browser config that hands out each API's TypeScript SDK, on gcp a bucket per site behind a load balancer with Cloud CDN, and on cloudflare a Worker serving the site as static assets | |
-| [queues and workers](#queues-and-workers): `@queue` on a DB service's message class, its table in every dialect, the Go ORM's `Enqueue` in your transaction and its claims; `@worker`, the `worker` deployable with its API's edges and its instances and concurrency per environment, Go's `Workers` and `NewWorkers`, TypeScript's `Workers` and `createWorkers` over the HTTP runtime's queue client, Rust's `Workers` and `create_workers` over the Rust HTTP runtime's, each worker's entrypoint and image, and `stack dev`'s worker processes; on gcp a Cloud Run worker pool, or, in [drain mode](#drain-mode), a Cloud Run job that an enqueue or a behavior's command wakes, for a worker of any language and a behavior worker; on cloudflare a TypeScript worker's Worker that drains its queue at each firing of a Cron Trigger, on Postgres through Hyperdrive or on D1 | a drain worker over a SQLite file, and a wake from a raw SQL write |
+| [queues and workers](#queues-and-workers): `@queue` on a DB service's message class, its table in every dialect, the Go ORM's `Enqueue` in your transaction and its claims; `@worker`, the `worker` deployable with its API's edges and its instances and concurrency per environment, Go's `Workers` and `NewWorkers`, TypeScript's `Workers` and `createWorkers` over the HTTP runtime's queue client, Rust's `Workers` and `create_workers` over the Rust HTTP runtime's, each worker's entrypoint and image, and `stack dev`'s worker processes; on gcp a Cloud Run worker pool, scaled with its queue's depth when `maxInstances` gives it a range, or, in [drain mode](#drain-mode), a Cloud Run job that an enqueue or a behavior's command wakes, for a worker of any language and a behavior worker; on cloudflare a TypeScript worker's Worker that drains its queue at each firing of a Cron Trigger, on Postgres through Hyperdrive or on D1 | a drain worker over a SQLite file, and a wake from a raw SQL write |
 | [private networks](/superschematic/guides/private-networks/), Cloudflare Containers, and managed BYO hosts: `@network` for managed members and external peers (`ssh: true`), multi-provider environment `networks` (`local` and platform-managed `tailscale`), `{ peer }` loopback bindings, private cross-provider `calls` (`network.http` with Ed25519 auth), offline hosting-model validation refusing `cloudflare.workers`, GCP Cloud Run `tsnet` sidecars, `cloudflare.container` and `cloudflare.container-worker` Linux OCI platforms with `in-container` wrapping, `tailscale.host` and `tailscale.host-worker` managed BYO host deploys over Tailscale SSH (`launchd` / `systemd`, atomic symlinks, automatic `/healthz` rollback), `stack network join|status|revoke`, and `stack host status|logs|restart|uninstall` | |
 
 The design is
@@ -573,11 +577,11 @@ TypeScript twin.
 
 | Key | What it sets |
 | --- | --- |
-| `target` | the target that places every deployable no setting places elsewhere: `local`, or `gcp`, `cloudflare` or `embedded` in the installed binary |
-| `<target>` | the target's values, under the target's name: `gcp: { project, projectNumber, region, production, telemetry }`, `cloudflare: { accountId, workersSubdomain, secretsStoreId, telemetry }`, `embedded: { port }`, or `local: { postgresImage, postgresPort, storageImage, storagePort, storageCorsHeaders, memoryStoreImage, memoryStorePort }` |
+| `target` | the target that places every deployable no setting places elsewhere: `local`, or `gcp`, `cloudflare`, `kubernetes` or `embedded` in the installed binary |
+| `<target>` | the target's values, under the target's name: `gcp: { project, projectNumber, region, production, telemetry }`, `cloudflare: { accountId, workersSubdomain, secretsStoreId, telemetry, drainerTick }`, `kubernetes: { namespace, imageRepository, serviceAccountIssuer, jwksUrl, clusterDomain }`, `embedded: { port }`, or `local: { postgresImage, postgresPort, storageImage, storagePort, storageCorsHeaders, memoryStoreImage, memoryStorePort }` |
 | `domain` | where exposed servers are reached; each gets the host `<server>.<domain>` |
 | `dns` | the DNS platform that holds the domain's records and its values, as its one key: `{ "gcp.clouddns": {...} }` or `{ cloudflare: {...} }`. Without it, the target's default |
-| `settings` | per deployable: `of` a handle, a Bucket's or a MemoryStore's among them, or an `@server` or `@database` class, platform settings as the other keys, `env`, and optionally `platform` to place it on another platform than the target's. A job's element names the job beside its API's handle, `{ of: ShopOrders, job: "ShipOrders" }`, and takes `schedule`, `timeZone` and `enabled` too ([Jobs](#jobs)); a worker's names the worker, `{ of: ShopOrders, worker: "FulfilOrders" }`, and takes `instances`, `concurrency`, `enabled`, `mode` and `idle` ([Queues and workers](#queues-and-workers)); a deriver's names it beside its API's handle, `{ of: ShopCart, deriver: "TriageTickets" }`, and takes `enabled`, `instances`, `concurrency`, `models` and `dailyCostCapMicros` ([Derivers](#derivers)); an app's names it beside its API's handle, `{ of: ShopStock, app: "Backoffice" }`, and takes `enabled` ([Apps](#apps)); a memory store's takes `enabled`, and `enabled: false` runs the environment without it ([Memory stores](/superschematic/guides/memory-stores/#run-it-locally)). `runner: true` beside a DB's handle, which named an engine's runner, is refused: a table's deadlines and changes are its API's `@behaviorWorker`'s, which an element names as it names a worker (D103) |
+| `settings` | per deployable: `of` a handle, a Bucket's or a MemoryStore's among them, or an `@server` or `@database` class, platform settings as the other keys, `env`, and optionally `platform` to place it on another platform than the target's, another provider's among them ([Mix providers in one environment](#mix-providers-in-one-environment)). A job's element names the job beside its API's handle, `{ of: ShopOrders, job: "ShipOrders" }`, and takes `schedule`, `timeZone` and `enabled` too ([Jobs](#jobs)); a worker's names the worker, `{ of: ShopOrders, worker: "FulfilOrders" }`, and takes `instances`, `concurrency`, `enabled`, `mode` and `idle` ([Queues and workers](#queues-and-workers)); a deriver's names it beside its API's handle, `{ of: ShopCart, deriver: "TriageTickets" }`, and takes `enabled`, `instances`, `concurrency`, `models` and `dailyCostCapMicros` ([Derivers](#derivers)); an app's names it beside its API's handle, `{ of: ShopStock, app: "Backoffice" }`, and takes `enabled` ([Apps](#apps)); a memory store's takes `enabled`, and `enabled: false` runs the environment without it ([Memory stores](/superschematic/guides/memory-stores/#run-it-locally)). `runner: true` beside a DB's handle, which named an engine's runner, is refused: a table's deadlines and changes are its API's `@behaviorWorker`'s, which an element names as it names a worker (D103) |
 | `parameters` | makes the environment a family, one member per value |
 
 `env` binds the server's `@envVars` fields, each to a literal or to
@@ -834,10 +838,11 @@ settings: [{ of: ShopOrders, worker: "FulfilOrders", instances: 2, concurrency: 
 ```
 
 `instances` is one unless set, and `enabled: false` runs none. The
-queue must be a queue of the database the API connects to, which the
-environment runs on Postgres. On gcp a worker is a Cloud Run worker
-pool, scaled by hand to its instances ([Deploy to Google
-Cloud](#deploy-to-google-cloud)).
+queue must be a queue of the database the API connects to, on Postgres
+or on a SQLite file. On gcp a worker is a Cloud Run worker pool, which
+runs its `instances`, or, when `maxInstances` is over them, as many as
+its queue's depth asks for within that range
+([Scale a worker with its queue](#scale-a-worker-with-its-queue)).
 
 A `@behaviorWorker(Ticket)` of an API is a worker too, named and settled
 the same way (`support-api-ticket-timers`), whose handlers the build
@@ -860,7 +865,7 @@ refuses the environment, naming the database, the table and the queue
 (D116): its process drains the table's queues, deadlines first, on
 connections of its own, and prunes each as any worker does. A TypeScript
 one claims on the SQLite file too, and on D1 on Workers, through its D1
-binding (#702). No Go one claims on SQLite yet.
+binding (#702). A Go one claims on the SQLite file too (#717).
 
 ### Drain mode
 
@@ -1078,7 +1083,7 @@ one, `TriageTickets`, whose keyword rules stand in for a model.
 
 ## Apps
 
-An app is your own HTTP program over a Rust API: its routes are yours,
+An app is your own HTTP program over an API: its routes are yours,
 and it runs beside the API's servers as a deployable of its own, with the
 API's connections, implementations and identity. A
 [Topcoat](/superschematic/guides/topcoat/#run-the-app-in-a-stack) app's
@@ -1093,8 +1098,8 @@ import { app } from "@superschematic/api";
 export abstract class Backoffice {}
 ```
 
-The API must be Rust: a Go or TypeScript API's app is refused until they
-follow. The program is a library crate at the naming file's
+The API may be in Go, TypeScript or Rust (#654). For a Rust API the
+program is a library crate at the naming file's
 [`[implementation_paths] rust_app`](/superschematic/reference/naming/#implementation_pathsrust_app),
 `apps/{app}` by default (`apps/backoffice`), and it exports one function:
 
@@ -1102,7 +1107,16 @@ follow. The program is a library crate at the naming file's
 pub async fn serve(parts: acme_shop_stock_api::apps::BackofficeParts) -> std::io::Result<()>
 ```
 
-The API crate's generated `apps` module declares the parts:
+For a Go API it is a package at
+[`go_app`](/superschematic/reference/naming/#implementation_pathsgo_app),
+which declares `Serve(ctx context.Context, parts api.BackofficeParts)
+error` over the struct the API module's `apps.go` declares, and for a
+TypeScript API a package at
+[`typescript_app`](/superschematic/reference/naming/#implementation_pathstypescript_app)
+whose entry exports `serve`, of the API package's `BackofficeServe` type,
+which takes `BackofficeParts`. Each language's parts hold the same
+things, and TypeScript's add `port` and a `signal` that SIGTERM aborts.
+The Rust API crate's generated `apps` module declares them:
 
 | Field | What it holds |
 | --- | --- |
@@ -1111,7 +1125,7 @@ The API crate's generated `apps` module declares the parts:
 | `addr` | every interface at `PORT`, or 8080 when `PORT` is unset |
 
 `serve` binds `parts.addr` and serves until the process should exit. A
-build that finds no crate there writes one, once, whose `serve` answers
+build that finds no program there writes one, once, whose `serve` answers
 every request with 501 Not Implemented and `app Backoffice of shop-stock
 does not serve yet: write its serve`, so the stack runs it, ready, before
 you write it. A crate whose `src/lib.rs` declares no `serve` is refused.
@@ -1122,7 +1136,9 @@ implementations as the API's server does, then calls `serve`, and exits
 1 when `serve` returns an error. An app rolls out in the wave after its
 API's servers. Its image is built from the server's Dockerfile, with
 every crate your crate reaches by path, a Topcoat crate under
-`schemas/dist/topcoat/` among them.
+`schemas/dist/topcoat/` among them. A Rust app that depends on Topcoat
+has its assets bundled into the image by the pinned `topcoat` CLI, under
+`/assets`.
 
 The app is a deployable named after its API and its class,
 `shop-stock-backoffice`. Its edges, config, secrets and identity are its
@@ -1559,13 +1575,40 @@ two listeners on one port. The
 [CLI reference](/superschematic/reference/cli/#stack-dev-stack-service-dir)
 lists the flags.
 
+A Rust crate builds with `cargo build --release --locked`. `--rust-codegen
+cranelift`, `SUPERSCHEMATIC_RUST_CODEGEN=cranelift` or the naming file's
+[`[rust] dev_codegen_backend`](/superschematic/reference/naming/#rustdev_codegen_backend)
+builds it in the dev profile with nightly's Cranelift backend instead,
+into a directory of its own, which compiles faster and runs slower; an
+image and a deploy build with LLVM whatever it says.
+
 A process gets nothing else of your shell's environment but its
 OpenTelemetry variables, `OTEL_SERVICE_NAME` aside. Export a collector's
 address, `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`, before
-`stack dev`, and every server, job and worker sends it its traces;
-without it, none starts an exporter.
+`stack dev`, and every server, job and worker sends it its traces,
+metrics and logs; without it, none starts an exporter.
 [Traces](/superschematic/guides/traces/) shows a collector to run and what
 each deployable sends.
+
+### The console's API
+
+`stack dev --console-port 4100` serves a read-only JSON API over the
+environment it runs, on `127.0.0.1:4100`, once the environment is up, and
+stops it with the environment (#700). It answers `GET` and `HEAD` alone,
+and only a request whose host is a loopback address or `localhost`, so a
+page on another site cannot reach it through DNS rebinding:
+
+| Route | Answers |
+| --- | --- |
+| `/api/environment` | everything below in one document |
+| `/api/deployables`, `/api/deployables/<name>` | each deployable: its kind, platform, services, calls, language, dialect and whether it is exposed |
+| `/api/databases`, `/api/databases/<name>` | each database and its DB services' tables in its dialect, as the build's model holds them; a column of an `Encrypted<T>` or `@secret` field is marked `masked`, and a history table's row image names such columns in `maskedKeys` |
+| `/api/databases/<name>/migrations` | each DB service's migration status, read from the running database with `superschematic-migrate status --json`, and `current` when the applied model is this build's and no plan is in progress |
+| `/api/queues` | each `@queue`, its table and the workers that drain it |
+| `/api/jobs` | each job, its schedule, time zone, timeout, retries and `onDeploy` |
+
+It reads no row yet, and a queue's counts are not in it. An environment
+that builds as one binary is refused the flag.
 
 ## What environment.json holds
 
@@ -1932,7 +1975,7 @@ every environment with Cloud Run.
 | server | a Cloud Run service with its own service account; its config in environment variables, a derived field as one variable per member |
 | job | a Cloud Run job with its own service account, named after the job (`shop-orders-ship-orders`), with its API's config, secrets and connections; one task, with the job's timeout for each try and its retries, at most 10 |
 | schedule | a Cloud Scheduler job, named as the job is, on the job's cron in its time zone, that runs the Cloud Run job through the Cloud Run Admin API as the job's own account, which may run that job and no other. A job whose schedule is off has none, and runs only on demand |
-| worker | a Cloud Run worker pool with its own service account, named after the worker (`shop-orders-fulfil-orders`), with its API's config, secrets and connections and `WORKER_CONCURRENCY`; no port and no URL, scaled by hand to the worker's `instances`, zero when it is off. A `grace` of ten seconds or more is refused, since Cloud Run stops an instance ten seconds after SIGTERM |
+| worker | a Cloud Run worker pool with its own service account, named after the worker (`shop-orders-fulfil-orders`), with its API's config, secrets and connections and `WORKER_CONCURRENCY`; no port and no URL, at the worker's `instances`, zero when it is off, or [scaled with its queue's depth](#scale-a-worker-with-its-queue) within `instances` to `maxInstances`. A `grace` of ten seconds or more is refused, since Cloud Run stops an instance ten seconds after SIGTERM |
 | worker in [drain mode](#drain-mode) | a Cloud Run job in the pool's place, named and configured as the pool would be, of one task with no retries, with `WORKER_MODE`, `WORKER_IDLE_SECONDS` and `WORKER_SLOTS`; a Cloud Scheduler job, named as the worker is, that runs it every `tick` as the worker's own account; and, for each deployable that may enqueue to its queue, `roles/run.invoker` on the job for that deployable's account, whose config holds the job's run method in `QUEUE_WAKES` |
 | app | a Cloud Run service with its own service account, named after the app (`shop-stock-backoffice`), with its API's config, secrets and connections, as a server; a startup probe that GETs its `readiness` path, or, with none, connects to its port, and a TCP liveness probe on its port. Internal only and reachable by no one unless exposed. When it is off, its account and grants alone, with no service and no image ([Apps](#apps)) |
 | database | a Cloud SQL for Postgres instance (Enterprise edition, IAM database authentication on, connections only through a Cloud SQL connector) and a database per hosted DB schema |
@@ -1973,6 +2016,11 @@ shortened, so a deployed resource keeps its name.
 | a database, `<db service>` in snake case | the DB service | 63 | to 63, with an underscore before the hash |
 | a site's endpoint group and backend service for an API of its origin, `<site>-<api>-neg` and `-api` | the site and the API | 63 | the API's part, with both named in the node's description |
 | bootstrap's accounts, `<stack>-deployer` and the others, and its pool, `<stack>-github` | the stack | 30 and 32 | the stack's part, alike in every account |
+
+An account's IAM database user, `<account>@<project>.iam`, is not
+shortened: one past Postgres's 63 bytes, a 30-character account in a
+30-character project, is refused, naming what to rename, and in a
+parameterized environment it must leave six bytes for the values.
 
 Settings and their defaults:
 
@@ -2017,6 +2065,43 @@ or IAM authentication.
 Every
 resource type is pinned at pulumi-gcp 9.37.1 in `extensions/gcp/schemas`,
 and resolution checks each node's properties against it.
+
+### Scale a worker with its queue
+
+A Cloud Run worker pool runs the count of instances it is given, and
+Cloud Run scales none by itself. A worker whose settings give it a range,
+`maxInstances` over `instances`, has its pool's count moved with its
+queue's depth (#688). `instances` is then the fewest, zero among them:
+
+```ts
+settings: [{ of: ShopOrders, worker: "FulfilOrders", instances: 0, maxInstances: 6, concurrency: 8 }]
+```
+
+A Cloud Scheduler job, `<pool>-scale`, runs an execution of the stack's
+migration job every minute, as the `migrator`, with
+`superschematic-migrate scale` naming the pool. It reads the depth, the
+ready and due messages and the claimed ones, of every queue the worker
+claims, from the queue's database, and wants the depth divided by the
+worker's concurrency, rounded up, within the range. It scales up at once,
+and down one instance at a time, each step after the count it wants has
+stayed lower for five minutes. A run takes its row of
+`superschematic_scaler` in the queue's database, a table of the runner's
+own beside its state, so two runs decide one after the other. It sets
+the pool's manual instance count, which changes no revision, and a
+deploy creates the pool at `instances` and then leaves the scaler's count
+alone.
+
+The `migrator` holds a role `stack bootstrap` creates,
+`<stack>_worker_pool_scaler`, with `run.workerPools.get` and
+`run.workerPools.update`, on each scaled pool alone, and may run the
+migration job with overrides. A project bootstrapped before this release
+runs `stack bootstrap` once more before it deploys a range. Each scaled
+worker costs a short job execution a minute and a scheduler job; a worker
+with a fixed count gets neither. A range in a parameterized environment
+is refused, since each member would add an execution a minute: a preview
+runs a fixed count. `stack dev` runs one process for a ranged worker,
+one whose range starts at zero included, and `cloudflare.drainer` refuses
+a range ([On Cloudflare](/superschematic/guides/queues/#on-cloudflare)).
 
 ### The commands
 
@@ -2213,7 +2298,10 @@ postgres first, on a Postgres outside Cloudflare through Hyperdrive
 ([Databases on Hyperdrive](#databases-on-hyperdrive)), TypeScript jobs on
 Cron Triggers ([Jobs on Cron Triggers](#jobs-on-cron-triggers)),
 TypeScript queue and behavior workers on Cron Triggers too
-([Queue workers on Cron Triggers](#queue-workers-on-cron-triggers)) and
+([Queue workers on Cron Triggers](#queue-workers-on-cron-triggers)),
+memory stores on Durable Objects
+([Memory stores](/superschematic/guides/memory-stores/#on-cloudflare)),
+apps of any language in Cloudflare Containers ([Apps](#apps)) and
 sites on Workers' static assets ([Sites on Workers](#sites-on-workers)).
 What every deploy goes through:
 
@@ -2344,10 +2432,14 @@ workerd with Bun, and fails on a `node:` import other than
 `node:async_hooks`, Bun's global, or a WebAssembly module other than
 superscalar's; `bun bundle.ts --check`,
 which the generated CI's `check` runs, bundles into a temporary
-directory. Resolution refuses a Go or Rust server, a name over 63
-characters, and an API over the user model whose `authDb` is not on
-Hyperdrive ([Databases on Hyperdrive](#databases-on-hyperdrive)): its
-identity store runs on Postgres alone.
+directory. A Worker's name over 63 characters is shortened as gcp's are,
+to a prefix and seven hex digits of the SHA-256 of the whole name (D97),
+and so are a D1 database's, an R2 bucket's and its token's, and a
+Hyperdrive config's; a name that fits is never shortened. Resolution
+refuses a Go or Rust server, a name a parameter leaves too little room to
+shorten, and an API over the user model whose `authDb` is on neither
+Hyperdrive ([Databases on Hyperdrive](#databases-on-hyperdrive)) nor D1
+([Databases on D1](#databases-on-d1)), where its identity store runs.
 
 Each server's and job's version names the `nodejs_als` compatibility flag:
 the runtime carries a trace's context through `AsyncLocalStorage`, which
@@ -2494,8 +2586,11 @@ on Workers, where a transaction's statements each commit as they run and a
 repository's write of several statements goes as one batch
 ([On SQLite and D1](/superschematic/guides/database-tables/#on-sqlite-and-d1)).
 An API over the user model keeps its users on the file too, its identity
-store beside the repositories (D116), and on Workers it is refused: no
-identity store runs over D1. Resolution refuses a TypeScript, Rust or Go
+store beside the repositories (D116), and on Workers on D1 (#670): each
+write of the store, a sign-up or a role's change, goes as one `batch`,
+since D1 has no interactive transaction, and the version names
+`nodejs_compat` when its compatibility date is before Node's modules came
+without it. Resolution refuses a TypeScript, Rust or Go
 server, job or worker whose database runs in another dialect than its
 first. A Go worker of a sqlite-first database claims its queue on the
 file, as a Rust or TypeScript one does (#717).
@@ -2565,11 +2660,16 @@ settings:
 
 | Setting | Default | |
 | --- | --- | --- |
-| `hyperdrive` | none, which is refused, saying how to make one | the Hyperdrive config's id |
+| `hyperdrive` | none, which is refused, saying how to make one, unless `hyperdriveByAPI` names a config for each caller | the Hyperdrive config's id |
+| `hyperdriveByAPI` | none | a config per API, or per deployable, by name: `{ "finances-api": "<id>", "finances-api-sync-items": "<id>" }`, so each can connect as a database user of its own, with the privileges it needs and no more (#670). A caller it does not name takes `hyperdrive` |
 | `caching` | `false` | whether the config may answer a read from its cache, which can return what the database held before the request's own write |
 
 Each server, job and worker of an API on the database gets a hyperdrive
-binding named after its field, `FINANCES_DB_DATABASE`, of the config's id,
+binding named after its field, `FINANCES_DB_DATABASE`, of its config's id:
+the one `hyperdriveByAPI` names for the deployable, else for its API,
+else `hyperdrive`. A server whose APIs would take two configs of one
+database is refused, since a Worker binds one per database: run them on
+separate servers, or name the server in `hyperdriveByAPI`. It gets
 with `_HYPERDRIVE_BINDING` and `_HYPERDRIVE_CONFIG` as plain text, and
 connects as the config's user, who reads and writes the database. Its
 `Deps.db` is a pg Pool and its `Deps.orm` the generated repositories, as
@@ -2585,12 +2685,14 @@ database through Hyperdrive.
 A deploy migrates the origin from your machine, or the CI job's, as it
 migrates D1: with the connection string your shell holds in
 `HYPERDRIVE_ORIGIN_<DB>`, `HYPERDRIVE_ORIGIN_FINANCES_DB` for
-`finances-db`, which a deploy that migrates refuses to go on without. It
-first reads the config through Cloudflare's API, with the deployer's
-`Hyperdrive Read`, and refuses an origin it does not reach, another host,
-port, database or user, so the deploy never migrates one database while
-the Workers read another, and a config that caches reads unless
-`caching: true` says it may. Then it runs `superschematic-migrate apply`
+`finances-db`, which a deploy that migrates refuses to go on without. Its
+user may be a migrator of its own, who owns the tables, apart from the
+users the configs connect as. It first reads every config the database's
+settings name through Cloudflare's API, with the deployer's
+`Hyperdrive Read`, and refuses one that reaches another host, port or
+database than the connection string, so the deploy never migrates one
+database while the Workers read another, and a config that caches reads
+unless `caching: true` says it may. Then it runs `superschematic-migrate apply`
 on each plan, the connection string in `DATABASE_URL` alone: no file and
 no command line holds the password. A table with a vector column has its
 plan create pgvector's extension, which Neon, Supabase and Cloud SQL let
@@ -2603,7 +2705,7 @@ shell. `stack destroy` leaves the config and the origin alone.
 Staging finances-db.PlaidSyncRequested` and its `retry`, `drop` and
 `backfill` run `superschematic-migrate queue` on your machine with the
 connection string in `HYPERDRIVE_ORIGIN_FINANCES_DB`, after the same check
-of the config's host, port, database and user, and say which variable to
+of the config's host, port and database, and say which variable to
 set when your shell holds none
 ([Dead messages](/superschematic/guides/queues/#dead-messages)). A config
 that caches reads does not stop it, since it does not read through the
@@ -2718,7 +2820,8 @@ runs, up to 25: over one, the version binds `WORKER_INSTANCES` and its own
 wake relay, and each firing starts a run of the worker's Workflow per
 instance past its own, each an invocation with its own CPU time, which
 stops once the queue is quiet. `maxInstances` over `instances` does not
-resolve, since no target scales a worker with its queue's depth yet;
+resolve: those claim loops exit once the queue is empty, so `instances` is
+already the most a firing runs, and is what to set;
 `enabled: false` leaves the Worker with no Cron Trigger. A Go or Rust
 worker does not resolve on `cloudflare.drainer`.
 `mode: "drain"` ([Drain mode](#drain-mode)) changes nothing here: each
@@ -2811,6 +2914,115 @@ whose `authDb` is on [Hyperdrive](#databases-on-hyperdrive) signs the page
 in with a cookie on the site's origin, with no `trustedOrigins`, no
 `cookie.domain` and no CORS.
 
+## Deploy to Kubernetes
+
+The kubernetes target is `extensions/kubernetes`, linked in the
+installed binary (#634). It places servers in Go, TypeScript or Rust in
+one namespace of a cluster you run, each node typed by pulumi-kubernetes
+4.35.1, whose schemas it pins, so an environment resolves and checks
+offline, and the `pulumi` provisioner's program applies over your
+kubeconfig:
+
+```ts
+@environment({
+  target: "kubernetes",
+  kubernetes: {
+    namespace: "shop-staging",
+    imageRepository: "ghcr.io/acme",
+    serviceAccountIssuer: "https://kubernetes.default.svc.cluster.local",
+  },
+  settings: [{ of: ShopApi, replicas: 3, memory: "1Gi" }],
+})
+export abstract class Staging {}
+```
+
+| Value | |
+| --- | --- |
+| `namespace` | where every resource lands; the cluster's operator creates it and scopes the deployer's RBAC to it |
+| `imageRepository` | the registry path a server's image goes under, `<imageRepository>/<stack>/<server>` |
+| `serviceAccountIssuer` | the `iss` of the cluster's service account tokens: `https://kubernetes.default.svc.cluster.local` on kubeadm and kind, the cluster's `container.googleapis.com` URL on GKE, its `oidc.eks` URL on EKS. `kubectl get --raw /.well-known/openid-configuration` prints it |
+| `jwksUrl` | optional: a public key set for the issuer, such as GKE's, in place of the API server's |
+| `clusterDomain` | optional: the cluster's DNS domain, `cluster.local` unless set |
+
+A server's settings are `replicas` (1), `cpu`, its request (`500m`),
+`memory`, requested and limited (`512Mi`), and
+`serviceAccountAnnotations`, through which a cloud's workload identity
+binds its ServiceAccount to a cloud account
+(`iam.gke.io/gcp-service-account`, `eks.amazonaws.com/role-arn`).
+
+| Stack concept | On kubernetes |
+| --- | --- |
+| server | a ServiceAccount of its name, and a Deployment of its image, port 8080 as `PORT`, with `/readyz` as its startup and readiness probes and `/healthz` as its liveness probe; its config in environment variables |
+| internal server | a ClusterIP Service on port 80, at `http://<name>.<namespace>.svc.<clusterDomain>`, and a NetworkPolicy that admits no peer |
+| exposed server | a LoadBalancer Service, and a NetworkPolicy that admits every peer |
+| secret | the Kubernetes Secret `<stack>-<secret>`, under the key `value`, which the operator creates; a derived secret, such as an edge's signing key, from a Secret of the server's own, whose change rolls its pods |
+| http edge | a NetworkPolicy, `<caller>.calls.<callee>`, that admits the caller's pods to the callee's on 8080, and a projected service account token in the caller's pod, audience the callee's address, which the callee verifies against the cluster's own keys |
+
+The caller reads its token from
+`/var/run/secrets/superschematic.dev/calls/<callee>/token`, which the
+kubelet replaces before it expires, and sends it as its service
+credential; the callee admits `system:serviceaccount:<namespace>:<caller>`.
+The callee fetches the issuer's keys from the API server's
+`/openid/v1/jwks`, with its own pod's token and the cluster's CA bundle,
+which each runtime trusts for that fetch alone and reads again at each
+fetch, so a rotated CA is trusted at the next one. A fetch that cannot
+trust the CA, from Node.js's fetch, say, fails, and the credential gets
+503, rather than trust the system's roots. With `jwksUrl` set, the fetch
+goes there over the system's roots. The policy rule
+`public-only-if-exposed` refuses a LoadBalancer or NodePort Service, an
+external IP or a NetworkPolicy that admits every peer for a server that
+is not exposed.
+
+Not built yet: `stack plan` and `stack deploy` refuse the target, which
+keeps no deploy state, so you apply the rendered program yourself, with
+each server's image pinned by `--image`; every kind but a server, which
+resolution refuses with its reason; an exposed server under a `domain`,
+which needs Ingress, certificates and DNS; a sql or bucket edge to
+another provider; and a server that joins a
+[private network](/superschematic/guides/private-networks/).
+
+## Mix providers in one environment
+
+A setting's `platform` may place a deployable on another target's
+provider, a guest of the environment (#643):
+
+```ts
+@environment({
+  target: "gcp",
+  gcp: { project: "acme-staging", region: "us-east1" },
+  settings: [{ of: ShopStorefront, platform: "cloudflare.workers" }],
+})
+export abstract class Staging {}
+```
+
+An http or site edge between the two providers goes through the generic
+connector, a signed token over the callee's public address
+([Key rotation](#key-rotation)); a sql, bucket or memoryStore edge across
+them needs a connector that knows both. The environment still deploys as
+one Pulumi program under its target's state, with one lock and one
+manifest, and callees first across every deployable. What is a
+provider's own follows the provider:
+
+- `environment.json`'s `guests` names each guest provider, its
+  deployables, and the target whose provider it is.
+- The credentials a guest's platforms name are asked for by `stack
+  bootstrap`, kept in the environment's target's secret store, and handed
+  to the program and to the guest target's seams.
+- A guest's image is built through its target's builder, and its bundle
+  published and fetched through its target's bundle store.
+- A `Secret<T>` field's value goes to the store of each target its
+  readers are on, which `stack secrets set` and the deploy's check both
+  cover.
+- Each database migrates through its own target's runner, and each job
+  runs through its own target's job runner.
+- Each target's policy rules judge their own provider's part.
+
+Not built yet, each refused or left as it was: a guest's own values, such
+as Workers' `accountId`, so a guest platform that needs them does not
+deploy yet; a guest's bootstrap; a guest's site, which a deploy refuses;
+`stack queue` on a guest's database; and a guest's CI identity in the
+generated workflow, which signs in to the environment's target alone.
+
 ## Build one binary
 
 An environment on the `embedded` target is one binary a person installs:
@@ -2861,7 +3073,8 @@ is the site's, on one origin.
 | --- | --- |
 | a Go or TypeScript server | refused: the binary runs Rust |
 | a database with no sqlite dialect | refused |
-| a job, a bucket, a memory store, a deriver, an app | refused, each with its reason |
+| a job, a bucket, a deriver, an app | refused, each with its reason |
+| a memory store | a store in the process, which the binary's rate limits and MCP confirmations use (#589) |
 | an API over the user model | its users, their sessions and their API keys are kept in the identity store on the database's file, and its session cookie goes without `Secure`, since the binary serves plain HTTP on the machine it is installed on |
 | a `@worker` or a `@behaviorWorker` of one of its APIs | it runs inside the binary, claiming its queue on the database's file; a write the binary commits wakes it |
 | a table that composes behaviors | its writes, its `@tableOperation`s' among them, go through the behaviors' core on the database's file, and its `@behaviorOperations` are routes of its API |
@@ -2912,6 +3125,7 @@ export default defineConfig({
 | --- | --- | --- |
 | `branch` | `main` | the branch pull requests target and a push deploys from: a branch name, not a pattern |
 | `install` | `.github/workflows` | the directory under the repository root the build installs the workflow into |
+| `rustCodegen` | `llvm` | the codegen backend of `check`'s Rust compiles: `cranelift` runs them on the release's pinned nightly with `rustc-codegen-cranelift-preview`, which compiles faster; images and deploys stay on stable LLVM |
 
 Only a Stack service takes `ci`, and one naming a renderer the binary
 does not register fails to build. The build writes the workflow to
@@ -2928,7 +3142,10 @@ The workflow:
   the static archives its release ships for the runner, which a Go server
   links, and the schemas root's packages (`bun install --frozen-lockfile`
   for a `bun.lock`, `npm ci` for a `package-lock.json`), runs `build-all`,
-  which resolves every environment and checks its graph, and compiles
+  which resolves every environment and checks its graph, fails when the
+  installed workflow is not committed, or differs from the one
+  `build-all` just wrote, naming the command that writes it again (#637),
+  and compiles
   each Go server's, job's and worker's entrypoint module with `go build
   -mod=mod`. It needs no credentials, and no Rust or superscalar checkout
   for a stack with no Rust server, job or worker. For a stack with one it
@@ -3013,10 +3230,17 @@ account; what this stops is code its dependencies bring.
 
 Each account admits only the runs of the jobs that sign in as it.
 `planner` admits pull requests when an environment without parameters is
-in the project, for its `plan` job. `deployer` admits the CI branch's push
+in the project, for its `plan` job: only a run of the stack's own
+workflow, at the pull request's own ref, of a pull request into the CI
+branch (#646). A pull request run of another workflow of the repository,
+or of a pull request into another branch, signs in to nothing, and each
+pull request run is a principal of its own in Cloud Audit Logs,
+`pull_request:<ref>:run:<run id>`, so a log names the pull request whose
+plan read a project. `deployer` admits the CI branch's push
 and dispatch deploys in the GitHub environment of each environment without
 parameters in the project. It also admits pull requests when an
-environment with one parameter shares the project, for its `preview` job.
+environment with one parameter shares the project, for its `preview` job,
+by the same rule.
 So bootstrap refuses an environment named `production` without parameters
 in a project that a preview deploys to. A project bootstrapped before
 these rules keeps bindings that admit every run of the repository until
@@ -3312,6 +3536,31 @@ makes for the edge, and the callee's field holds its public key. In the
 acme shop, `shop-orders`' server, its worker and its job each have an
 edge to `shop-stock`, since each holds a client of it in its `Deps`, so
 `SHOP_STOCK_CALLERS` lists all three, each serving `shop-orders`.
+
+### Key rotation
+
+An edge whose caller signs its own tokens has two key slots, `a` and `b`
+(#635): on `local`, between Workers on cloudflare, over a private network
+(`network.http`), and through the generic connector between two
+providers. Each slot's key is replaced every 180 days, `b`'s 90 days
+after `a`'s, so the slots stay 90 days apart. The callee's callers field
+holds both public keys and accepts either; the caller signs with the slot
+that rotates later, the younger key, and callees deploy before their
+callers, so a new key is trusted before it signs. The caller's config
+holds each slot's key and the time it rotates,
+`<FIELD>_CREDENTIAL_SLOTS_A_KEY` and `_ROTATES` and the same for `B`,
+and the Go, TypeScript and Rust loaders choose the key as the config
+loads.
+
+A deploy replaces a key whose time has passed: the Pulumi provisioner
+refreshes each slot's rotation node before it applies, and `stack dev`
+regenerates the key pair and plans it as a replacement. Nothing runs
+between deploys, so a stack that deploys less often than every 90 days
+can find both slots past their time and replace both keys in one deploy,
+and calls fail between the callee's rollout and the caller's. Deploy
+within 90 days to keep one slot trusted. A Cloud Run edge on gcp signs
+with Google ID tokens and a Kubernetes edge with projected service
+account tokens, which their platforms rotate, so they hold no slots.
 
 ## Write your own target
 

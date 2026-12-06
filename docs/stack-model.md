@@ -3318,8 +3318,9 @@ export abstract class FulfilOrders {}
   its `INTERVAL` column as a `time.Duration`, which pgx writes as its
   whole microseconds, so the sign of `-1h2m` holds for the whole; a claim
   reads an interval back with a day as 24 hours and a month as 30 days,
-  as pgx does. A list of either, a `POINT[]` or an `INTERVAL[]` column, is
-  refused for now, naming the field.
+  as pgx does. A list of either, a `POINT[]` or an `INTERVAL[]` column,
+  crosses element by element (#638); on SQLite a list of durations does
+  and a list of locations has no queue.
 - **The TypeScript client.** There is no TypeScript ORM, so the DB's
   TypeScript types package carries each queue as data in `queues.ts`,
   which its `package.json` exports as `./queues`, as it carries the
@@ -3816,11 +3817,9 @@ export abstract class FulfilOrders {}
   --redact` prints no message and no last error, and `retry` and `drop`
   take IDs in `--ids` too.
 
-Not built:
-
-- A list of locations or durations, a `POINT[]` or `INTERVAL[]` column,
-  in a queue's message.
-- Claims on SQLite and D1, whose write transaction would claim.
+Claims on SQLite run in Go, TypeScript and Rust (D116, #717), and on D1
+in TypeScript on Workers (#702), each in the write's turn, and a SQLite
+queue answers its next due time as Postgres does (#618).
 
 A table's work-queue behaviors (D104) run on the behaviors' core, in the
 repositories and the table's `@behaviorWorker`. A stack does not deploy
@@ -4310,7 +4309,9 @@ and reaches the collector as it reaches the internet, or through the VPC
 when it calls another server. An account that does not export holds no
 trace role, so code that calls Cloud Trace itself turns its deployable's
 `telemetry` on. An `http` endpoint under `googleapis.com` is refused.
-Metrics and logs are not exported.
+Metrics and trace-correlated logs go to the same endpoint, or to their
+own signal's, from every Go, TypeScript and Rust process (#645); a Worker
+exports traces alone.
 
 On cloudflare an environment's `telemetry` value, `{ endpoint,
 sampleRatio?, headersSecret? }`, turns export on for each server and job,
@@ -7050,17 +7051,6 @@ runtime tests run fixture bundles under the `workerd` binary.
 
 ### 18.15 Not built
 
-- Queue workers on D1. `cloudflare.d1` refuses a worker of a queue on it
-  (`NoQueueClaims`, D53, amended); a Worker or a Cron job enqueues on D1
-  with `enqueueStatement` in its batch. A worker of a Postgres queue runs
-  on `cloudflare.drainer` (section 18.9, D92), woken by its Cron Trigger
-  alone, at most once a minute.
-- Apps (D78). An app is the project's own Rust program, which serves
-  until it is stopped: resolution refuses an app the environment runs,
-  saying that gcp's `gcp.cloudrunapp` or `stack dev` runs one
-  (`TargetSpec.Unplaced`), and leaves out an app the environment turns
-  off.
-- A collector header from a secret for trace export, as on gcp.
 - Hyperdrive to a Cloud SQL database the gcp target places, and any
   mixing of targets in one environment: a Postgres on Hyperdrive is the
   person's own, and so is its Hyperdrive config (section 18.6, D92). A
@@ -7074,11 +7064,10 @@ runtime tests run fixture bundles under the `workerd` binary.
   the bundles under workerd over a hyperdrive binding to a local
   Postgres; `stack queue` runs the real runner on a local Postgres as the
   origin, behind a fake account's config (D96).
-- An identity store over SQLite or D1 for a TypeScript API (D50). An
-  identity API on Workers is built over Hyperdrive (section 18.6, D92),
-  and its cookie session on a site's origin through the site's Worker
-  (section 18.8, D91) is proven under the pinned workerd, not yet on
-  Cloudflare.
+- An identity API on Workers that has reached Cloudflare. It is built
+  over Hyperdrive (section 18.6, D92) and over D1 (#670), and its cookie
+  session on a site's origin through the site's Worker (section 18.8,
+  D91) is proven under the pinned workerd.
 - A D1 deploy that has reached Cloudflare: the platform, the runner and
   the D1 driver are proven against the pins, a fake account and the fake
   D1, and `TestRealD1` has not run yet. acme-shop's `wishlist-stack` is
@@ -7086,18 +7075,12 @@ runtime tests run fixture bundles under the `workerd` binary.
   under workerd over a stand-in of the d1 binding, and its second
   version, `testdata/wishlist-v2`, migrates a SQLite file across both
   phases; its README lists the live run's steps.
-- Rate limits shared across isolates; Workers' `ratelimit` binding is a
-  candidate store.
 - `immutable` caching for a site's hashed files.
-- A bucket's CORS (section 18.7).
-- Memory stores (D75). The target has no memoryStore platform, so
-  resolution refuses a stack that places a store on it with the store on,
-  as `unrealizable`, and the refusal names `settings: [{ of: ShopCache,
-  enabled: false }]`. With the store off, the environment deploys, and
-  each Worker's `fetch.ts` and `scheduled.ts` hold a disabled store and
-  import no Redis client. A KV namespace or a Durable Object is not the
-  store: KV has no atomic increment, and either is a platform of its own
-  to design.
+- A memory store from a Cloudflare Container. Workers, Cron jobs and
+  drainers reach `cloudflare.memorystore`, a SQLite-backed Durable Object
+  per key or channel behind a Worker of the store's own (#652), which
+  also holds the rate limits the isolates share; no container connector
+  reaches it.
 
 Built so far: the target's values, state with a deploy lock per run,
 secrets, bootstrap and CI identity, and the Workers platform for
@@ -7113,8 +7096,12 @@ from the deploying machine; the Cron platform for TypeScript jobs and
 in a jurisdiction; and the site platform, its embedded script and its site
 store in R2; databases on a Postgres outside Cloudflare through
 Hyperdrive, their migrations on the origin, and queue workers under Cron
-Triggers (D92); `stack queue` on the origin (D96); all proven offline (D64,
-amended). No Worker has deployed.
+Triggers (D92), on Postgres or on D1, up to 25 claim loops a firing
+(#670); `stack queue` on the origin (D96); apps in Cloudflare Containers
+(`cloudflare.container-app`, #654); a collector's headers from a secret
+(#644); a bucket's CORS; the identity store on D1 and per-API Hyperdrive
+configs (#670); memory stores on Durable Objects (#652); all proven
+offline (D64, amended). No Worker has deployed.
 
 Milestone 7's second target is done when acme-shop's storefront has run
 live on Workers (workers.dev, then a domain, through the SDK, with a

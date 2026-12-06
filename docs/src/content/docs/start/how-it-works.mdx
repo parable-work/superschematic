@@ -176,8 +176,10 @@ are validated against.
 
 The CLI is a library: a binary is `cli.New(cli.Config{...}, extensions...)`.
 `bin/superschematic` links the official extensions (the gcp target, the
-Cloudflare DNS platform and target, the embedded target, and the Pulumi
-provisioner), which add no schema kinds or generators. A project
+Cloudflare DNS platform and target, the kubernetes target, the Tailscale
+private network platform, the embedded target, the Tasks resolvers,
+keypair request signing, and the Pulumi provisioner), which add no schema
+kinds. A project
 that needs its own kinds, decorators, generators or auth providers builds
 its own binary with an extension, and the rest of this site applies
 unchanged.

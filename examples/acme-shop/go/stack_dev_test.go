@@ -951,7 +951,7 @@ func TestStackDevRunsTheShop(t *testing.T) {
 	// refused by a page by price: the router binds each cursor to its sort.
 	pricesOf := func(sort string) []orderstypes.FinanceMoney {
 		t.Helper()
-		query := &ordersns.ProductCatalogListProductsQueryParams{Ids: ours.Ids, Sort: &sort}
+		query := &ordersns.ProductCatalogListProductsQueryParams{Ids: ours.Ids, Sort: ordersns.ProductCatalogListProductsSort{ordersns.ProductCatalogListProductsSortTerm(sort)}}
 		var prices []orderstypes.FinanceMoney
 		for listed, err := range catalog.ProductCatalogNamespace.ListProductsAll(ctx, query, orderspages.PageRequest{Limit: 1}) {
 			if err != nil {
@@ -972,8 +972,7 @@ func TestStackDevRunsTheShop(t *testing.T) {
 	if err != nil || len(found.Items) != 1 || found.Items[0].Id != other.Id {
 		t.Fatalf("ListProducts q=BLACK = %+v, %v; want the black tea", found, err)
 	}
-	byPrice := "priceCents"
-	if _, err := catalog.ProductCatalogNamespace.ListProducts(ctx, &ordersns.ProductCatalogListProductsQueryParams{Ids: ours.Ids, Sort: &byPrice},
+	if _, err := catalog.ProductCatalogNamespace.ListProducts(ctx, &ordersns.ProductCatalogListProductsQueryParams{Ids: ours.Ids, Sort: ordersns.ProductCatalogListProductsSort{ordersns.ProductCatalogListProductsSortPriceCentsAsc}},
 		orderspages.PageRequest{Cursor: *first.Next, Limit: 1}); !errors.As(err, &refused) || refused.StatusCode != http.StatusBadRequest ||
 		!strings.Contains(string(refused.Body), "cursor is not one this sort returned") {
 		t.Fatalf("ListProducts by price after a cursor of the products by name: %v, want 400", err)
@@ -1092,7 +1091,7 @@ func TestStackDevRunsTheShop(t *testing.T) {
 	byTotal := func(client *orderssdk.ShopOrdersSDK, sort string) []orderstypes.OrderView {
 		t.Helper()
 		var listed []orderstypes.OrderView
-		for order, err := range client.OrderNamespace.ListOrdersAll(ctx, &ordersns.OrderListOrdersQueryParams{Sort: &sort}, orderspages.PageRequest{Limit: 1}) {
+		for order, err := range client.OrderNamespace.ListOrdersAll(ctx, &ordersns.OrderListOrdersQueryParams{Sort: ordersns.OrderListOrdersSort{ordersns.OrderListOrdersSortTerm(sort)}}, orderspages.PageRequest{Limit: 1}) {
 			if err != nil {
 				t.Fatalf("ListOrdersAll by %s: %v", sort, err)
 			}
@@ -1188,7 +1187,7 @@ func TestStackDevRunsTheShop(t *testing.T) {
 		q := "smooth"
 		var titles []string
 		for review, err := range catalog.ProductReviewsNamespace.ListReviewsAll(ctx, product.Id.String(),
-			&ordersns.ProductReviewsListReviewsQueryParams{Q: &q, Sort: &sort}, orderspages.PageRequest{Limit: 1}) {
+			&ordersns.ProductReviewsListReviewsQueryParams{Q: &q, Sort: ordersns.ProductReviewsListReviewsSort{ordersns.ProductReviewsListReviewsSortTerm(sort)}}, orderspages.PageRequest{Limit: 1}) {
 			if err != nil {
 				t.Fatalf("ListReviewsAll by %s: %v", sort, err)
 			}

@@ -89,8 +89,9 @@ fixture name `fixture-agent-runs-db`, runs end to end against Postgres in
 each instance in the local-process sandbox, which runs the runtime's
 `runAgentInstance` under Bun, completing its turns through the model stub.
 
-The dispatcher is the TypeScript runtime's, on Postgres: the Go and Rust
-servers have no dispatcher or autonomy yet. The generated TypeScript server
+The dispatcher here is the TypeScript runtime's, on Postgres; the Go and
+Rust runtimes have the same dispatcher, which their generated servers wire
+too. The generated TypeScript server
 builds it into `work-api`'s `Deps` (D183), and `typescript/work-api` gives
 it the options only the app knows. An implementation may export
 `createRuntimeOptions` too, which adds to or overrides what the notifier,

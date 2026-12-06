@@ -9,6 +9,9 @@ dependencies = [
  "serde",
  "serde_json",
  "superscalar",
+ "superschematic-http-runtime",
+ "superschematic-rules-adapter",
+ "superschematic-rules-behaviors",
  "superschematic-schema-runtime",
 ]
 
@@ -1667,6 +1670,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
+name = "ryu-js"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9"
+
+[[package]]
 name = "schannel"
 version = "0.1.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1919,6 +1928,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "superschematic-engine-pg"
+version = "0.0.0"
+dependencies = [
+ "tokio-postgres",
+]
+
+[[package]]
 name = "superschematic-http-runtime"
 version = "0.0.0"
 dependencies = [
@@ -1932,6 +1948,7 @@ dependencies = [
  "http",
  "http-body-util",
  "jiff",
+ "libc",
  "native-tls",
  "postgres-native-tls",
  "reqwest",
@@ -1947,6 +1964,39 @@ dependencies = [
  "tower-service",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "superschematic-rules"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "superschematic-rules-adapter"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "serde",
+ "serde_json",
+ "superschematic-engine-pg",
+ "superschematic-rules",
+ "tokio-postgres",
+ "uuid",
+]
+
+[[package]]
+name = "superschematic-rules-behaviors"
+version = "0.0.0"
+dependencies = [
+ "jiff",
+ "ryu-js",
+ "serde",
+ "serde_json",
+ "sha2",
+ "superschematic-rules",
 ]
 
 [[package]]

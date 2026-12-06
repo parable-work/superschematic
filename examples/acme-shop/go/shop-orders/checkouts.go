@@ -70,9 +70,9 @@ func (c *Checkouts) StartCheckout(ctx context.Context, id types.IdentityUUID, in
 		return nil, err
 	}
 	switch checkout.Status {
-	case string(orm.CheckoutStatusStateHeld):
+	case orm.CheckoutStatusStateHeld:
 		return c.view(ctx, checkout)
-	case string(orm.CheckoutStatusStateCart):
+	case orm.CheckoutStatusStateCart:
 	default:
 		return nil, api.ConflictError(fmt.Sprintf("checkout %s is %s", id, checkout.Status), nil).WithCode("not_in_cart")
 	}
@@ -114,7 +114,7 @@ func (c *Checkouts) PayCheckout(ctx context.Context, id types.IdentityUUID) (*ty
 	if err != nil {
 		return nil, err
 	}
-	if checkout.Status != string(orm.CheckoutStatusStateHeld) {
+	if checkout.Status != orm.CheckoutStatusStateHeld {
 		return nil, api.ConflictError(fmt.Sprintf("checkout %s is %s, and only a held checkout is paid for", id, checkout.Status), nil).WithCode("not_held")
 	}
 	opened, err := openPayment(ctx, c.DB, id)
@@ -183,7 +183,7 @@ func (c *Checkouts) RequestRefund(ctx context.Context, id types.IdentityUUID, in
 	if err != nil {
 		return nil, err
 	}
-	if checkout.Status != string(orm.CheckoutStatusStatePlaced) {
+	if checkout.Status != orm.CheckoutStatusStatePlaced {
 		return nil, api.ConflictError(fmt.Sprintf("checkout %s is %s, and only a placed checkout is refunded", id, checkout.Status), nil).WithCode("not_placed")
 	}
 	if refundable := count(checkout.PaymentsCaptured) - count(checkout.PaymentsRefunded); int64(input.AmountCents) > refundable {
@@ -202,7 +202,7 @@ func (c *Checkouts) RequestRefund(ctx context.Context, id types.IdentityUUID, in
 }
 
 func refundView(r *db.Refund) types.RefundView {
-	view := types.RefundView{Number: r.Number, Status: r.Status, AmountCents: types.FinanceMoney(r.AmountCents), Reason: r.Reason}
+	view := types.RefundView{Number: r.Number, Status: string(r.Status), AmountCents: types.FinanceMoney(r.AmountCents), Reason: r.Reason}
 	if r.Id != nil {
 		view.Id = *r.Id
 	}
@@ -281,7 +281,7 @@ func (c *Checkouts) view(ctx context.Context, checkout *db.Checkout) (*types.Che
 		}
 		view.Lines = append(view.Lines, line)
 	}
-	if checkout.Status == string(orm.CheckoutStatusStatePlaced) {
+	if checkout.Status == orm.CheckoutStatusStatePlaced {
 		order, err := placeOrder(ctx, c.DB, c.Stock, c.Logger, c.now(), checkout)
 		if err != nil {
 			return nil, err

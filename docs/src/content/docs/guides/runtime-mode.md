@@ -182,8 +182,13 @@ for each, with the same answers:
   direction, then by the key in the first field's direction. A page is the
   rows after the cursor's sort values and key, and one row past it says
   whether more follow.
-- A unique field's check reads the rows that hold its values, and a
-  delete reads the rows each relation into the type reaches.
+- A unique field's check reads the rows that hold its values, under a
+  partial unique index's `where` too, and a delete reads the rows each
+  relation into the type reaches.
+- A behavior's read of other rows, a relation's linked row, the rows that
+  hold a value, a page of rows or whether any row matches (Dependencies'
+  blockers, Pool's members), is a query of its own too (#590), not a read
+  of every row of the type.
 
 A value compares as its column does in either database: an instant by its
 time, a UUID by its value, a number by its value, and text by code point,
@@ -282,6 +287,15 @@ namespace, and invalid namespaces are refused with `400 bad_request`).
 {"kind": "plan", "documents": [ ... ], "renames": ["task.title=task.summary"]}
 ```
 
+The host asks an access policy before each request, as development mode
+does, in the same JSON (`Runtime::with_policy`,
+[The access policy](/superschematic/guides/development-mode/#the-access-policy)),
+and stamps `createdBy` and `deletedBy` where a type declares them
+(#590). With the `server` feature, `superschematic_rules_runtime::server::router(runtime,
+options)` is an axum router over the same routes, with the event and
+signal stream as server-sent events and the MCP endpoint, whose tools
+are the caller's live types' beside `plan` and `publish`.
+
 ## The tables
 
 The plan writes the tables a build writes, and the runner keeps its two
@@ -363,10 +377,6 @@ generated routes.
 - A runtime environment on gcp: its server process, the job's documents
   written to the state bucket from it and the job's execution started
   from it, and a run against Google Cloud.
-- The behaviors' own reads of other rows (Dependencies' blockers, a
-  relation's linked rows, Pool's rows) still read every row of a type.
-- The `createdBy` and `deletedBy` stamps, the access policy as data, the
-  event stream and MCP, as in development mode.
 - Runtime mode from TypeScript: `@superschematic/rules-handler`
   ([From TypeScript](/superschematic/guides/development-mode/#from-typescript))
   serves development mode alone, with no table store, record or publish.

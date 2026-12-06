@@ -57,9 +57,9 @@ type OrderImplementation interface {
 	// page.Limit+1 rows and build the page with paging.FromRows, and read the
 	// cursor back with paging.DecodeCursor, which refuses one it cannot read.
 	// page.Sort is the order to read them in (D60, amended), placedAt when the
-	// request sends none: a field of placedAt, totalCents, descending when page.Sort.Desc,
-	// ties broken by id in the same direction. The cursor is your own key's;
-	// the route binds it to the sort and back.
+	// request sends none: one or more fields of placedAt, totalCents (page.Sort.All()),
+	// ties broken by id in the direction of the last term. The cursor is your
+	// own key's; the route binds it to the sort and back.
 	ListOrders(ctx context.Context, filter OrderListOrdersFilter, page paging.Request) (paging.Page[types.OrderView], error)
 	// PlaceOrder handles POST /api/orders
 	PlaceOrder(ctx context.Context, input *types.PlaceOrderInput) (*types.OrderView, error)
@@ -101,9 +101,9 @@ type ProductCatalogImplementation interface {
 	// page.Limit+1 rows and build the page with paging.FromRows, and read the
 	// cursor back with paging.DecodeCursor, which refuses one it cannot read.
 	// page.Sort is the order to read them in (D60, amended), name when the
-	// request sends none: a field of name, priceCents, descending when page.Sort.Desc,
-	// ties broken by id in the same direction. The cursor is your own key's;
-	// the route binds it to the sort and back.
+	// request sends none: one or more fields of name, priceCents (page.Sort.All()),
+	// ties broken by id in the direction of the last term. The cursor is your
+	// own key's; the route binds it to the sort and back.
 	ListProducts(ctx context.Context, ids []types.IdentityUUID, q *string, page paging.Request) (paging.Page[types.ProductView], error)
 	// GetProduct handles GET /api/products/{productId}
 	//
@@ -128,9 +128,9 @@ type ProductReviewsImplementation interface {
 	// page.Limit+1 rows and build the page with paging.FromRows, and read the
 	// cursor back with paging.DecodeCursor, which refuses one it cannot read.
 	// page.Sort is the order to read them in (D60, amended), createdAt when the
-	// request sends none: a field of createdAt, rating, descending when page.Sort.Desc,
-	// ties broken by id in the same direction. The cursor is your own key's;
-	// the route binds it to the sort and back.
+	// request sends none: one or more fields of createdAt, rating (page.Sort.All()),
+	// ties broken by id in the direction of the last term. The cursor is your
+	// own key's; the route binds it to the sort and back.
 	ListReviews(ctx context.Context, productId types.IdentityUUID, minRating *float64, q *string, page paging.Request) (paging.Page[types.ReviewView], error)
 	// WriteReview handles POST /api/products/{productId}/reviews
 	WriteReview(ctx context.Context, productId types.IdentityUUID, input *types.WriteReviewInput) (*types.ReviewView, error)

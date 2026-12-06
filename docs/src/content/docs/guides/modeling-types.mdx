@@ -206,7 +206,11 @@ TypeScript, Python and Rust refuse a payload without it.
 database writes: its column's `DEFAULT` is `CURRENT_TIMESTAMP`,
 `CURRENT_DATE` or `CURRENT_TIME`, and no decoder fills it in. Without it
 such a column has no default, unless it is `createdAt` or `updatedAt`
-([Columns](/superschematic/guides/database-tables/#columns)).
+([Columns](/superschematic/guides/database-tables/#columns)). A `@queue`
+message's field takes it too (#667): the enqueue leaves the field out
+when it is unset, and the queue's table stamps it
+([Queues](/superschematic/guides/queues/)). An optional field takes no
+`Default<T, "now">`.
 
 ## Constraints
 

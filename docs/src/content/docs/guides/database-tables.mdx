@@ -114,11 +114,20 @@ held to them:
 - `Validate`'s `min` and `max` on a number column, and `minLength` and
   `maxLength` on a text column, are the column's `CHECK`:
   `CHECK (length(cancel_reason) <= 500)`. `length` counts characters, as
-  every validator does. A pattern and the list rules stay the generated
-  code's.
+  every validator does. A scalar's own bounds join the field's, the
+  tighter of each winning (#658).
+- A `pattern`, the field's or its scalar's, is a `CHECK (col ~ '...')` on
+  Postgres when Postgres reads the pattern as the validators do; one that
+  uses what Postgres's regular expressions lack or read otherwise (a
+  lookaround, a backreference, `\b`, `\p{...}`) stays the generated
+  code's, and SQLite checks no pattern.
+- A list column's `listMin` and `listMax` are `cardinality(col) >= n` and
+  `<= n` on Postgres and `json_array_length(col)` on SQLite, and a list of
+  an enum is held to its members (`col <@ ARRAY[...]::text[]`) on
+  Postgres.
 
-A check is named `ck_<table>_<column>`, and `NULL` passes it. A list, a
-map and a JSON value get neither a default nor a check. A project whose
+A check is named `ck_<table>_<column>`, and `NULL` passes it. A map, a
+list of lists and a JSON value get neither a default nor a check. A project whose
 databases another compiler built can turn the checks and the
 `Default<T, V>` defaults off, and give every required date, time or
 timestamp the time of the insert, in the naming file's
@@ -221,7 +230,12 @@ the referenced row does: `CASCADE`, the default, deletes this row too;
 `RESTRICT` and `NO ACTION` refuse the delete; `SET NULL` keeps the row and
 clears its reference. `SET NULL` needs a column that can hold null, so it
 goes on a nullable relation only, `Nullable<Relation<Category, { onDelete:
-"SET NULL" }>>`, and a required one fails the load with that fix. The DDL
+"SET NULL" }>>`, and a required one fails the load with that fix.
+`SET DEFAULT` keeps the row and puts the column's default back (#658): a
+required relation gives one, `Default<Relation<Category, { onDelete:
+"SET DEFAULT" }>, "<uuid>">`, which the build refuses when the column
+cannot carry it, and a nullable one without a default goes back to null.
+The DDL
 adds the foreign keys once every table exists:
 
 <Snippet file="testdata/generated/sql/shop-db/create.sql" from={'ALTER TABLE "order"'} to="ON DELETE RESTRICT;" />
@@ -319,6 +333,12 @@ field when that table points at the row through more than one, as a line
 item's category and sub-category point at a category,
 `lineItemsByCategory` and `lineItemsBySubCategory`
 ([Relations in a read](#relations-in-a-read)).
+
+A `ManyToMany<T>` field keeps its pairs in a join table,
+`<owner>_<target>`, and the repositories read through it as through a
+one-to-many relation (#680): a read includes the related rows, a filter
+reaches through them by the field's name, and a soft-deleted target is
+left out, in Go, TypeScript and Rust, on Postgres and on SQLite.
 
 ## Indexes
 
@@ -445,6 +465,12 @@ column is cleared or embedded again first. SQLite has no vector type, and
 a SQLite build of a service with one fails, naming the fix:
 `outputs.sql.dialects: ["postgres"]`.
 
+A list of vectors, `Validate<Embedding.Vector, { dimensions: 3 }>[]`, is
+a `vector(3)[]` column (#662), which the Go, TypeScript and Rust
+repositories read and write as a list of lists of numbers. It takes no
+`hnsw` or `ivfflat` index and no `nearest`. A `@queue` message may hold a
+vector with `dimensions` too, and a decimal (#662).
+
 ### Half precision
 
 `@halfvec` stores a vector, or a list of vectors, in pgvector's
@@ -501,8 +527,13 @@ extension.
 
 <Snippet file="testdata/generated/sql/shop-db/create.sql" from="ALTER TABLE review ADD COLUMN search_text" to="STORED;" />
 
-The SQLite DDL has the same column, `VIRTUAL`, and no index over it:
-SQLite has no trigram index ([SQLite](/superschematic/reference/migrations/#types-and-defaults)).
+The SQLite DDL has the same column, `VIRTUAL`, and an FTS5 trigram
+table over it in place of the trigram index (#642):
+`<table>_search_fts`, an external-content table that triggers on the
+table keep in step, built from the rows that are there when it is
+created. A word of three characters or more is matched through it, in
+the Go, TypeScript and Rust repositories alike; a shorter word reads
+`search_text` with `LIKE`, as before.
 
 The TypeScript repositories' filter has `searchText`, which keeps the
 same rows with the same conditions. So does the filter of a projection
@@ -825,7 +856,7 @@ const { items, total } = await searchTables(orm, principal, { q: "walnut desk" }
 
 | On SQLite and D1 | Why |
 | --- | --- |
-| each word is a phrase of the words FTS5's `unicode61` tokenizer finds in it, folded to lower case, with no diacritic removed and none stemmed; a row holds every word | the words Postgres's `simple` configuration reads |
+| each word is a phrase of the words FTS5's `unicode61` tokenizer finds in it, folded to lower case, none stemmed, and with no diacritic removed unless `foldDiacritics` is set (`unicode61 remove_diacritics 2`); a row holds every word | the words Postgres's `simple` configuration reads, or `search_unaccent`'s |
 | hits rank by `bm25`, the title weighed 1, the body 0.4, the conversation 0.2 and the files 0.1, then table and key | Postgres's four weight classes, in FTS5's ranking; the two rank alike in order, not in score |
 | access is checked inside the query: the audience through `json_each` over the index row's copy, a grant's reach by an `EXISTS` back to each table | the same exact totals and pages as on Postgres |
 | `indexSearch` writes an index row with the row's access columns read by the write itself | D1 holds no transaction open, so an audience change between its reads and its write is still copied as it stands |
@@ -925,9 +956,14 @@ A grant's reach through a row two steps away, a request's through its
 unit's contract, is copied when the row itself is next written:
 `reindexEnvironmentSearch(orm, copy)` copies every row of a source again,
 which a database that joins an environment needs once. A generated server
-does not yet connect to the search database, nor run
-`indexEnvironmentSearch` in its worker, and Go and Rust have no
-environment search yet (#740); an implementation wires them itself.
+of a stack that names a search database connects to it (#740): its search
+route and MCP tool search the environment's index, and a `@searchable`
+declaration's worker copies each row it indexes. Go has the same
+functions in `crosstable` (`IndexEnvironmentSearch`,
+`ReindexEnvironmentSearch`, `SearchEnvironment`, wired through the
+implementation's `Wiring.EnvironmentSearch` and `Wiring.EnvironmentCopy`),
+and Rust in `orm::search_tables` (`index_environment_search`,
+`reindex_environment_search`, `search_environment`).
 
 ## Pages
 
@@ -1240,7 +1276,15 @@ optional fields, and some may supply an id while others take the generated
 one. A row that leaves unset a column another row sets writes `DEFAULT`
 for it, not `NULL`. The TypeScript `createOne` and `createMany` do the
 same, and write a field's schema default, `Default<T, V>`, when the input
-leaves the field unset.
+leaves the field unset. A batch past the parameters one statement binds
+(65535 on Postgres) is a statement per part, in one transaction, in
+TypeScript and Rust too (#663).
+
+A required field with a `Default<T, V>` gets a Go create input whose
+member for it is a pointer (#655): `orm.ReviewCreateInput`, whose `Row()`
+is the row to create, takes nil for the schema's default and `&false`,
+`&0` or `&""` for that zero value. A table that composes behaviors gets
+`orm.NewReviewCreate()`, its create set to the schema's defaults.
 
 ## Upserts
 
@@ -1292,8 +1336,10 @@ when none is open, so a failed batch writes nothing. The rows the
 statement returns are matched to the inputs by the key's values, and an
 input that sets none of them, whose key the database generates, takes the
 next row in order. Two inputs of one statement that hold one key fail it,
-as Postgres refuses to update a row twice, and a key over an `expression`
-cannot be matched and is refused; `upsertOne` takes it.
+as Postgres refuses to update a row twice. A key over an `expression` is
+matched by the expression's value: the statement returns each row's value
+of it beside the row, and the repository evaluates it over the inputs in
+one more statement, so `onlyIfChanged` holds there too (D105, #663).
 
 With `onlyIfChanged` (`OnlyIfChanged`) the update runs only where a field
 it sets differs from what the row holds, `WHERE (line_item.name, ...) IS
@@ -1303,7 +1349,10 @@ rewritten: its `updatedAt` and `updatedBy` stay, and no trigger fires, an
 `@enqueueOnChange` among them, so a sync that sends the same page again
 enqueues nothing. Postgres returns no such row, so the repository reads it
 back by its key in the same transaction and reports it `unchanged`. An
-`Encrypted<T>` field compares its plaintext, after the statement.
+`Encrypted<T>` field compares its plaintext, after the statement, and is
+sealed by one more batched statement under each row's key (#663), which
+stamps `updatedAt` and `updatedBy` and advances a `@fenced` counter once a
+row.
 
 The Rust repositories' `upsert_many(inputs, on, fields, options)` upserts
 many rows on Postgres and on a SQLite file, with the same statements and
@@ -1321,8 +1370,10 @@ columns, and the repository reads the rows that hold the batch's keys
 before them, which says which rows each inserted. Two inputs of one batch
 that hold one key are refused before anything runs, on both databases.
 The batches run in your transaction, which rolls back those before one
-that fails. A table that composes behaviors upserts a row at a time with
-`upsert_one`.
+that fails. A table that composes behaviors upserts many through the core,
+setting only the fields an update sets (#663), unless its behaviors keep
+sub-tables or arm deadlines, which leave it no upserts in any language
+(D103).
 
 A Go project that calls no upsert can leave them out of its ORM with
 [`go.orm_upserts = "off"`](/superschematic/reference/naming/#goorm_upserts),
@@ -2044,7 +2095,7 @@ BEGIN
   END IF;
   IF OLD.state IN ('closed') THEN
     RAISE EXCEPTION 'ticket.state is terminal at %: it cannot move to %', OLD.state, NEW.state
-      USING ERRCODE = 'check_violation';
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'ticket_state_transition_guard';
   END IF;
   IF (OLD.state = 'open' AND NEW.state IN ('open', 'in_progress', 'resolved', 'closed'))
     OR (OLD.state = 'in_progress' AND NEW.state IN ('resolved', 'open'))
@@ -2053,7 +2104,7 @@ BEGIN
     RETURN NEW;
   END IF;
   RAISE EXCEPTION 'ticket.state cannot move from % to %', OLD.state, NEW.state
-    USING ERRCODE = 'check_violation';
+    USING ERRCODE = 'check_violation', CONSTRAINT = 'ticket_state_transition_guard';
 END;
 $$ LANGUAGE plpgsql;
 
@@ -2065,7 +2116,13 @@ CREATE TRIGGER trg_ticket_state_transition_guard
 A refused update fails with `check_violation`, SQLSTATE `23514`, the code
 a broken `CHECK` fails with, and the message holds the two values:
 `ticket.state is terminal at closed: it cannot move to open`, or
-`ticket.state cannot move from in_progress to closed`.
+`ticket.state cannot move from in_progress to closed`. The error names
+the guard's function as its constraint (`CONSTRAINT =
+'ticket_state_transition_guard'`), so a server tells it from a `CHECK`:
+a table operation's update answers a guard's refusal, on Postgres and on
+SQLite, with 409, where a broken `CHECK` stays 422 (#686). Before it
+writes, the update also asks the machine of the row it read, and
+answers a move it does not list with 409 naming both states.
 
 SQLite has no trigger functions. Its guard is one trigger of the same
 name whose `WHEN` is the same rule and whose body aborts the statement:
@@ -2097,7 +2154,8 @@ base declares the machine again to be guarded.
 
 On a database that already holds data, a migration plan creates a guard
 in the `contract` phase, after the previous version's servers are gone,
-and drops a changed one in `expand`
+and holds a changed one to the union of both machines between the phases
+(#686)
 ([Triggers that refuse a write](/superschematic/reference/migrations/#triggers-that-refuse-a-write)).
 `examples/migrations` adds a machine to a table that holds rows: an
 archived project stays archived, and its check applies the plan to
@@ -2292,18 +2350,19 @@ make.
 
 - An insert is not held. A guard checks an update, not the rows the table
   holds: adding or changing a machine reads no row already there.
-- A generated server has no answer of its own for a guard's refusal. The
-  write fails with the database's error, which an operation that does not
-  map it answers as any error it does not know, a 500 with a generic
-  message ([Errors](/superschematic/guides/api-routes/#errors)). A 409
-  that names the two states is yours to return: ask the helper before the
-  write.
-- A `@tableOperation` update does not ask the helper for you. It writes
-  the column, and a move the machine does not list is the database's
-  error.
-- Between a migration's two phases no guard holds a changed machine: the
-  old guard is dropped in `expand` and the new one created in `contract`.
-- A machine on a dependency's enum works from a TypeScript schema only.
+- Only a `@tableOperation` update answers for the machine
+  ([What a guard refuses](#what-a-guard-refuses)): it asks the helper
+  before it writes and maps the guard's refusal to 409, in Go,
+  TypeScript and Rust (#686). An operation of your own that writes the
+  column gets the database's error, which it answers as any error it
+  does not map, a 500 with a generic message
+  ([Errors](/superschematic/guides/api-routes/#errors)): ask the helper
+  before the write and return the 409 yourself.
+- Between a migration's two phases the guard holds the union of the old
+  and the new machine, so it refuses only a move neither lists.
+- A machine on a dependency's enum works from a TypeScript schema, and
+  from a JSON or YAML schema file, which reads the dependency's enums too
+  (#686).
 
 ## Fences
 
@@ -2508,8 +2567,9 @@ WHERE id = $2 AND plan_version = $3;
 The statement updates no row when another planner wrote first, and the
 courier's device, which advances `run_version`, never makes it miss.
 
-A migration plan places a fence's trigger as it places a state machine's
-guard: created in `contract`, a changed one dropped in `expand`
+A migration plan places a fence's trigger as it places a new state
+machine's guard, in `contract`; a changed one is dropped in `expand` and
+created again in `contract`
 ([Triggers that refuse a write](/superschematic/reference/migrations/#triggers-that-refuse-a-write)).
 The previous version's servers, whose repositories advance nothing, are
 never refused.
@@ -2720,8 +2780,12 @@ repositories on SQLite in the Go ORM (D116): `sqlite.go`, and a
 `sqlite_<table>.go` per table. They run the SQLite statements the Rust
 repositories run, and hold a value as the SQLite DDL stores it: a UUID as
 its hyphenated text, a timestamp in RFC 3339 in UTC to the millisecond, a
-boolean as 1 or 0, a list and a JSON value as JSON text, and a decimal as
-its text.
+boolean as 1 or 0, a list and a JSON value as JSON text, a decimal as
+its text, and bytes as a `BLOB` (#655), which a row holds as on Postgres.
+A duration's `Gt`, `Lt` and `Between` compare its length, a decimal's
+filters compare it as a number, and `ILike` folds case beyond ASCII
+through the `like` the runtime's `sqlitefile` package registers on the
+driver.
 
 `OpenSQLite(ctx, db)` opens them over a `*sql.DB` you opened with a
 driver. The ORM imports none. `SQLiteDSN(path)` is the data source name
@@ -2758,7 +2822,9 @@ check. What is Postgres's stays Postgres's:
   isolation level and begins an ordinary transaction. A `*orm.SQLiteTx`
   runs work after its commit as a `*orm.Tx` does (D166): `AfterCommit`,
   `AfterCommitHook` and `CommitDuration`.
-- The declared queries answer `ErrPostgresOnly`.
+- A [declared query](/superschematic/reference/declared-queries/#on-sqlite-and-d1)
+  runs on SQLite too (#665); one whose `dialects` leave SQLite out
+  answers `ErrPostgresOnly`.
 
 An upsert reads whether a row holds its key before the statement, in its
 transaction, since SQLite's upsert cannot say which rows it inserted.
@@ -2774,8 +2840,9 @@ A table that composes behaviors writes its rows through the behaviors'
 core on SQLite too (D103): a create, an update, a delete and each use's
 operations run as the core's commands in the repository's transaction,
 over the rules module's SQLite store, and answer as they do on Postgres.
-Its upserts are refused with `ErrSQLiteUnsupported`, as the TypeScript
-repositories refuse its `upsertMany` there.
+Its upserts run through the core there too (#663), unless its behaviors
+keep sub-tables or arm deadlines, which leave the table no upserts in any
+language.
 
 A filter reaches through a one-to-many relation by its name, as on
 Postgres (D180), so a row rule's path through one holds on SQLite too.
@@ -2857,16 +2924,18 @@ tables in SQLite's words:
 | A row read back | each cell as the Postgres driver reads its column: JSON decoded, a time a `time.Time`, a boolean `true` or `false`, a UUID in base62. The definitions name how a SQLite column holds each |
 | A recipient's wall time | read from Go's zone database, which the runtime carries, since SQLite holds none |
 | An enqueue | the queue's statement on SQLite, in the caller's `*SQLiteTx`, so an event commits with the change that raised it |
-| A claim | the queue's claims on SQLite. A queue there has no slots and no next due time (D145): a worker in drain mode takes its slot and stops once idle |
+| A claim | the queue's claims on SQLite. A queue there has no slots (D145): a worker in drain mode takes its slot and stops once idle. `NextDue` tells how long until the first delayed message is due, as on Postgres (#618) |
 | A behavior's operation | a run's Lease, Retries and status through the core, in the repository's transaction on SQLite |
 
 A record a recipient reads goes through its repository on SQLite, which
 keeps it to the record's audience and the recipient's grants. A
 `@versioned` table, as the agents' definitions are, keeps its rows and its
 version on SQLite, and its history by the SQLite DDL's row triggers
-(D189). The Go repository reads no history there, as the TypeScript one
-reads none: `GetVersion`, `GetVersions`, `ListVersions`, `GetAsOf` and the
-`ListAsOfBy...` reads answer `ErrSQLiteUnsupported`. The generated Go
+(D189). The Go repository reads that history as it reads Postgres's
+(#618): `GetVersion`, `GetVersions`, `GetVersionsWithFields`,
+`ListVersions`, `GetAsOf` and the `ListAsOfBy...` reads answer as they do
+there, held to the caller's audience and grants. `PruneHistory` is
+Postgres's alone, since SQLite keeps no history for some days. The generated Go
 server and its workers wire them over a database that lists `sqlite`
 first as over a pool (#717): the API package's `Wire`, `Authenticator`,
 `Routes` and runtime queues take the ORM's `SQLiteDatabase`, and every
@@ -2941,6 +3010,12 @@ which crosses as pgvector's text form (`vectorText`).
 transaction, reads a raw query's rows as the table's repository does:
 each column the row holds decoded, by its name, and an `Encrypted<T>`
 column opened. `decode` takes a list of fields too, as `decodeRow` does.
+In Go, a table's repository reads a raw `SELECT` through its decoding with
+`QueryRows(ctx, sql, args...)` (#663), on Postgres and on SQLite: the SQL
+selects `orm.LineItemSQL.Columns`, in order, from
+`orm.LineItemSQL.Table`, and runs as written, with no audience or
+soft-delete condition added, and each row comes back a
+`*types.LineItem`, its `Encrypted<T>` fields opened.
 
 A filter member per column holds its conditions, by the column's kind, as
 the Go ORM's filters do: `eq` and `in` (`in` with no values adds no
@@ -2967,8 +3042,12 @@ SQLite file compares them alike too (D116): SQLite holds the value as
 text, so its `eq`, `ne`, `in` and `notIn` compare the nodes `json_tree`
 reads of each value, a number written `2` or `2.0` the same.
 
-The repositories do not read a `@versioned` table's history yet; the Go
-ORM does.
+The repositories of a `@versioned` table read its history and fence a
+write on its version as the Go ORM does (#655): `getVersion`,
+`getVersions`, `listVersions`, `getAsOf`, `listAsOfBy`, `pruneHistory`,
+`updateOneIfVersion` and `deleteOneIfVersion`, and `{ expectedVersion }`
+in any `updateOne` or `deleteOne`
+([Versioned tables](/superschematic/reference/versioned-tables/#what-the-orm-generates)).
 
 ### On SQLite and D1
 
@@ -2995,8 +3074,8 @@ repositories itself: `main.ts` over the file under `stack dev`, and on
 Workers `fetch.ts` and `scheduled.ts` over the binding, so an API's
 `Deps.orm` is the repositories of its database's first dialect. The
 identity store of the user model runs over the same file
-(`sqlDatabaseIdentityStore`), taking its turns with the repositories; no
-store runs over D1 yet.
+(`sqlDatabaseIdentityStore`), taking its turns with the repositories, and
+over D1 (`d1IdentityStore`, #670), each of its writes one batch.
 
 A row holds each value as on Postgres. A statement binds a time as its RFC
 3339 text to the millisecond, as the SQLite DDL's defaults write one, so
@@ -3025,10 +3104,10 @@ Postgres refuses to change a row twice in one statement (D89).
 | the ORM takes its one connection in turn: a statement made while a transaction runs waits for it, and one made within it runs in it | a `SqlDatabase` is one connection, which every request of the process shares |
 | on D1 a transaction's statements each commit as they run, and a throw rolls none back | D1 runs no interactive transaction; a write the repositories make in one statement, a trigger's work with it, is atomic there as anywhere, and an implementation that needs several so writes a batch |
 | no advisory lock | a transaction on SQLite holds the database's one write lock, and D1 runs each statement alone |
-| `fieldKeys` takes a `FieldKeyring` | reading a key secret needs `node:crypto`, which Bun has (`parseFieldKeys` of `./sqlite`) and a Worker does not, so an `Encrypted<T>` field is Postgres's and Bun's alone so far |
-| a table that composes behaviors writes its rows and runs its operations, deadlines and changes through the core (D186), over the rules module's SQLite store, and upserts a row at a time: its `upsertMany` is refused | the core's change set is one batch, a savepoint of the file's transaction and D1's atomic unit: a row, its sub-table rows, its deadline and event messages and a worker's spent claim land together, and the batch first checks each read made under a lock, so a command a write raced runs again; the Rust repositories upsert such a table a row at a time too, and the Go ones on SQLite refuse its upserts |
+| `fieldKeys` takes a keyring: `parseFieldKeys` of `./sqlite` under Bun, and of `./d1` on Workers, a WebCrypto keyring with no `node:` import (#611) | a Worker has no `node:crypto`; the two keyrings seal and open the same envelopes byte for byte, so an `Encrypted<T>` field holds on D1 too |
+| a table that composes behaviors writes its rows and runs its operations, deadlines and changes through the core (D186), over the rules module's SQLite store; its `upsertMany` runs in a transaction on a file and is refused on D1 (#663) | the core's change set is one batch, a savepoint of the file's transaction and D1's atomic unit: a row, its sub-table rows, its deadline and event messages and a worker's spent claim land together, and the batch first checks each read made under a lock, so a command a write raced runs again; a batch of upserts needs a transaction around them, which D1 has not |
 | on D1 a write whose later statement needs an earlier one's answer is refused by name: an upsert that seals an `Encrypted<T>` field, and `runEvent` | D1 runs no interactive transaction, so its statements would commit apart |
-| `mergeInto` is refused | a merge's plan runs on Postgres alone so far |
+| `mergeInto` runs on a file and is refused on D1 (#611) | a merge's plan is several statements in one transaction, which D1 runs no interactive form of |
 | a table SQLite's repositories cannot hold is left out of the entry, with why | the Rust repositories leave out the same tables (`SQLiteTableRefusal`) |
 
 ### Relations in a read
@@ -3065,6 +3144,30 @@ page.rows[0].category?.parent?.name; // string | undefined
 
 An option, a member or a relation the table does not have fails to type
 check, and throws at run time.
+
+A relation's options shape its rows too (#664). `includeDeleted` reads a
+soft-deletable target's deleted rows, on a to-one or a one-to-many
+include, as it does on the read itself (`getOne` among them). A
+one-to-many include takes `orderBy` and `limit`, and the limit holds per
+parent row, not across them: `notes: { orderBy: [{ field: 'createdAt',
+desc: true }], limit: 3 }` reads each line's three latest notes, by a
+`ROW_NUMBER() OVER (PARTITION BY ...)` in the one statement. `nearest`
+takes `select` and `include` as a find does, and each neighbour keeps its
+`_distance`.
+
+`orderBy` on a find reaches through a to-one relation by a dotted path,
+up to two steps in TypeScript: `orderBy: [{ field: 'category.name' }, {
+field: 'id' }]` joins the category in the statement, its deleted rows
+left out of the join, and a row with no category sorts as a null. A
+page's sort keeps to the table's own columns.
+
+In Go the same options are members of a read's `Fields` and order: a
+to-one relation's `<Field>IncludeDeleted`, a one-to-many relation's
+`<Field>IncludeDeleted`, `<Field>OrderBy` and `<Field>Limit`, and a to-one
+relation's own order on `<Type>OrderBy`
+(`orm.LineItemOrderBy{Category: &orm.CategoryOrderBy{Field: orm.CategoryOrderByName}}`),
+on Postgres and on SQLite. In Rust an `OrderBy`'s `field` takes a dotted
+path of any depth, `"category.parent.name"`.
 
 The Go ORM selects and loads relations through `Fields`, as above: a
 field's flag selects its column, and a relation's `<Field>Nested` selection
@@ -3134,9 +3237,11 @@ the core, as in Go and TypeScript, once the naming file's
 [`paths.rules_adapter_rust`](/superschematic/reference/naming/#pathsrules_adapter_rust)
 and `paths.rules_behaviors_rust` name the core's crates; until then a
 create, an update and a delete of its rows are refused. The Rust
-repositories have no `upsert_many`, `nearest` or `merge_into`, no
-relations in a read, and no history readers, projections or declared
-queries.
+repositories run `merge_into` ([Merging rows](#merging-rows)) and the
+[declared queries](/superschematic/reference/declared-queries/)
+(`repos.queries()`, #665) on both dialects, and a keyed projection's
+reads on Postgres (#589). They have no `nearest`, no relations in a read,
+and no history readers.
 
 ## Raw SQL
 
@@ -3187,16 +3292,19 @@ A report's SQL, its aggregates, a `generate_series` of time buckets, a
 paged list over joined tables, is a query the DB schema declares with
 `@query<Params, Row>({ name, sql })` on a class of its own (D86). Its
 `:name` parameters are fields of `Params`, its result columns fields of
-`Row`, and both ORMs run it as a typed function:
+`Row`, and each ORM runs it as a typed function:
 `deps.orm.queries.categoryTotals(params)` and `tx.queries.categoryTotals(params)`
-in TypeScript, `db.Queries.CategoryTotals(ctx, params)` in Go. An enum
-parameter may pick one of fixed `ORDER BY` fragments, a query may read
-its rows a page at a time by a keyset of its row's fields, and one of one
+in TypeScript, `db.Queries.CategoryTotals(ctx, params)` in Go,
+`repos.queries().category_totals(&params)` in Rust, on Postgres and on
+SQLite (#665). An enum parameter may pick one of fixed `ORDER BY`
+fragments, a query may read its rows a page at a time by a keyset of its
+row's fields, in an order such a parameter picks, and one of one
 row returns it (`returns: "one"`, or `"optional"` for one or none). Reports
 share a filter by interpolating a string constant into their SQL.
 
 `superschematic queries verify <db-service-dir>` prepares each query on
-Postgres, checks the types Postgres describes against `Params` and `Row`,
+Postgres, and on SQLite where it runs there, checks the types Postgres
+describes against `Params` and `Row`,
 and that a field that is not `Nullable<T>` reads a column that is never
 null, and writes `queries.lock`, which `check` and `build` hold the
 queries to with no database. A `migrate plan` prepares them on the new
@@ -3247,8 +3355,9 @@ Four reference pages cover what a DB schema can add on top of this guide:
 - [Projection views](/superschematic/reference/projections/): read-only SQL
   views over joined tables, with `@projection`, `@join` and `@column`.
 - [Declared queries](/superschematic/reference/declared-queries/): named,
-  type-checked SQL with `@query`, verified on Postgres into a lock and run
-  by the Go ORM and the TypeScript repositories as typed functions.
+  type-checked SQL with `@query`, verified on Postgres and SQLite into a
+  lock and run by the Go, TypeScript and Rust repositories as typed
+  functions.
 
 A type of a DB schema is a table, and composes a behavior by a field
 type or by `implements` (D103). `@behavior` is a General schema's (D16),
@@ -3299,10 +3408,10 @@ every insert, update and delete of a row, whoever makes it: the
 repositories, a bulk, hard or soft delete, a script or psql. The trigger
 never refuses a write, and the API's `@behaviorWorker` of the table runs
 the messages after the commit, one row's in the order they were written.
-A Rust API's behavior worker claims on a SQLite file too (D116); no
-TypeScript or Go one claims on SQLite yet, though the TypeScript
-repositories write a behavior table there, and none on D1, where the
-messages accumulate until one does. Such a table has no upserts when its behaviors
+A behavior worker claims on a SQLite file too, in Rust (D116), in
+TypeScript (#702) and in Go (#717), and a TypeScript one on Workers
+claims over the D1 binding at each Cron firing and each Workflow wake
+(#702). Such a table has no upserts when its behaviors
 keep sub-tables or arm deadlines. A table whose behaviors emit events
 about its rows (Schedules' runs, Pool's rechecks) gets an event queue,
 `<table>_event_queue`, one message per event, written in the command's
@@ -3400,6 +3509,46 @@ type Issue: field status: behavior Workflow config: the transition from "todo" t
 A config that broke one of these used to build, and every create of the
 table then answered 422 `invalid_schema`.
 
+A team's own names for its states, "Ready for QA" for `in_progress`, are
+rows of a table of named states that the Workflow binds with `named`
+(#817). Its states stay the categories every rule reads: transitions,
+`finished`, Reactions and Timers.
+
+```ts
+export abstract class Issue {
+  // ...
+  team: Relation<Team>;
+  status: Workflow<{
+    states: ["backlog", "todo", "in_progress", "done", "canceled"];
+    transitions: [ /* ... */ ];
+    named: { field: "state"; category: "category"; within: "team"; order: "position" };
+  }>;
+  state: Nullable<Relation<TeamState, { onDelete: "RESTRICT" }>>;
+}
+```
+
+- `field` is a nullable to-one relation to the named states, whose delete
+  it restricts (`RESTRICT` or `NO ACTION`). `category` is an enum field of
+  that table whose every value is a state, and which the table's
+  Constants freezes. `within`, when given, is a to-one relation both
+  tables hold to one table, so a row takes its own team's named states
+  alone; `order` orders a category's named states.
+- `status.transition(id, { state })` takes a named state's key in place of
+  `to`: the row moves to its category, under every rule a move meets, and
+  takes the named state in the same command. A move between two named
+  states of one category sets the relation alone: the status, its entry
+  time and every deadline that reads them stay, and no transition's `by`
+  or permission is asked. `transition` with `to` alone takes the first
+  named state of that category by `order` (by key without it), or none,
+  so a Reactions or Timers move still moves the row.
+- An update that names the relation is vetoed, `named_state_owned`, and a
+  `@tableOperation` update body may not hold it. A create may name a
+  named state of the initial state's category; one of another category
+  is `named_state_not_initial`. Another parent's named state is
+  `named_state_foreign`.
+- A Workflow without `named` keeps the old shape of `transition`, so no
+  generated route, SDK, tool or ORM of it changes.
+
 ### Who may move a Workflow field's row
 
 A Workflow field's transition may name who makes it, its config may name
@@ -3431,11 +3580,11 @@ export abstract class Question {
 - `by` lists the row's fields that hold a subject, and seats of the
   table's Seats as `seat:<name>`
   ([below](#a-rows-seats-and-a-field-that-follows-observations)): an own field of type
-  `string`, `Identity.UUID` or `Identity.UserID`, a to-one relation's key
-  field of such a type (`ownerId` for a relation `owner`, not `owner`
-  itself), and
-  `createdBy`, which the repositories stamp with the caller of the
-  operation that created the row ([Who wrote a row](#who-wrote-a-row)).
+  `string`, `Identity.UUID` or `Identity.UserID`, a to-one relation whose
+  key is of such a type, by its key field (`ownerId`) or by its name
+  (`owner`, #588), and `createdBy`, `updatedBy` and `deletedBy`, which
+  the repositories stamp with the caller of the operation that created,
+  last updated or deleted the row ([Who wrote a row](#who-wrote-a-row)).
   Only a caller whose subject one of them holds makes the move, and it
   needs the transition's `permission` too when it names one; any other is
   vetoed, `not_principal`, details `{ from, to, by }`. A field with no
@@ -3463,7 +3612,7 @@ export abstract class Question {
 
 The build refuses a `by` that names a field the table lacks, one that
 holds no subject (a number, a date-time, a list), one encrypted at rest,
-whose value the core never reads, a relation by its name, an audit field other than `createdBy`, or a
+whose value the core never reads, a relation whose key holds no subject, an audit field other than those three, or a
 `seat:<name>` entry that names no seat of the table's Seats
 ([A row's seats](#a-rows-seats-and-a-field-that-follows-observations)),
 which a `by` names beside its fields.
@@ -3704,8 +3853,14 @@ one keeps its row, with `consumed_at`, for `listSignOffs`.
   requirement alone: each sign-off records the values of the fields the
   rows reset on, and counts only while those fields still hold them. The
   gate then names no requirement member and names its own `resetOn`, often
-  `[]`, so the writes of the facts its rows read spend nothing. A row that
-  does not parse applies and is never met, and the veto says why;
+  `[]`, so the writes of the facts its rows read spend nothing. The core
+  checks a requirement row as it is written, by a create, an update or a
+  Revisions proposal or approval (#625): a `count`, a `permission`, its
+  `callers`, `proof` and `proofWithinMs`, `when`, `resetOn`,
+  `excludeSubjectsIn` and the field names it gives must be ones the gate
+  could read, or the write is refused, naming the member. A row that
+  does not parse all the same, as one a raw SQL write made, applies and is
+  never met, and the veto says why;
   `approvals_missing`'s details then list each requirement still `missing`.
   The table `schema` names composes a behavior, so the core reads its rows.
 - **Pinned fields** (`pinOn`). `signOff` takes `read`, the value of each
@@ -3860,8 +4015,10 @@ several; with one, it is that one.
 **Lease.** An exclusive lease on the row, held by one caller's subject and
 numbered by a fencing token. The build adds the columns `lease_holder`,
 `lease_token`, `lease_acquired_at`, `lease_renewed_at`,
-`lease_expires_at`, `lease_expiries` and `lease_ended` (`{ reason, at }`,
-how the last lease ended), the sub-table `job_lease_directives`, the
+`lease_expires_at`, `lease_expiries`, `lease_ended` (`{ reason, at }`,
+how the last lease ended) and `lease_ttl_ms`, the `ttlMs` the lease was
+acquired with, which each heartbeat renews for even after `maxHoldMs` cut
+a renewal short (#588), the sub-table `job_lease_directives`, the
 directives sent to the holder, and the deadline `expire` on
 `job_deadline_queue`; the repositories read the columns as `leaseHolder`,
 `leaseToken` and the rest. Its operations are `lease.acquire({ ttlMs? })`,
@@ -3874,7 +4031,9 @@ config is Lease's
 ([Work queues](/superschematic/guides/work-queues/#lease)): `ttlMs` (60
 seconds when absent), `heartbeatMs`, `maxHoldMs` or `maxHoldField` (a
 `Generic.Int64` field), `onExpiry` and `escalate` with `maxExpiries`,
-`exempt`, `requireToken` and the permissions.
+`exempt`, `requireToken` and the permissions. A holder is its subject,
+compared in one form, so a UUID subject in its hyphenated text and in
+base62 is one holder whichever route acquired the lease (#588).
 
 - **The token.** Every acquire, release and expiry advances it. A write
   that presents another token than the current one is 409 `vetoed`,
@@ -3948,9 +4107,11 @@ with its time, failure, score, subject and key, and the deadline `retry`.
 The build refuses a member nothing waits for: `then` with no class that
 sets a backoff, `retryInto` with no backoff and no window, a backoff with
 no `retryInto`, no `then` and no Lease, and a window with no `retryInto`
-and no Lease. It refuses `resultField`, whose
-kept result an operation would write to the row, which waits for
-Revisions on the core. A field named `version` cannot be a table's own
+and no Lease. With `resultField`, an own field of the table,
+`recordAttempt({ result })` writes `result` to that field when the
+attempt is kept, a success or a score `keepBest` keeps, by an update
+through the core (#588); a `result` with no `resultField` is 400
+`invalid_argument`. A field named `version` cannot be a table's own
 field once it composes behaviors, which keep their version in `_version`:
 key the counts by a field of your own, as `revision` above.
 
@@ -4768,8 +4929,9 @@ change queue. A new member is open.
 - **pick.** `pool.pick({ match?, prefer?, exclude? })` is an operation of
   the table as a whole ([below](#an-operation-of-the-table-as-a-whole)):
   it takes no key and writes nothing. Of the members `match` keeps (own
-  fields equal to values, a null member absent: `{ owner }` keeps one
-  person's accounts), leaving out the keys `exclude` names (the
+  fields equal to values, `{ owner }` keeping one person's accounts; a
+  member left out constrains nothing, and an explicit `null` keeps the
+  rows whose field has no value), leaving out the keys `exclude` names (the
   ones the caller tried in this attempt, at most 100), it answers the
   first of the open members `prefer` keeps, then of its near ones, then
   of the other open and near ones, each by `order`: `{ member: { key,
@@ -4779,16 +4941,21 @@ change queue. A new member is open.
   out member's `outUntil`, `recheckAfterMs` from now for one past it
   awaiting a check, or when its Budget has room again), absent when none
   has a time, so a caller waits on a deadline of its own. A UUID field's
-  value, and a key in `exclude`, may be given hyphenated or in base62. A
+  value, and a key in `exclude`, may be given hyphenated or in base62.
+  `match` and `prefer` also compare a field-anchored Workflow's state by
+  its field (`{ status: "active" }`) and a behavior's owned field by its
+  use, as `Lease.holder` or `Pool.availability` (#588). A
   field the table lacks in `match` or `prefer` is 400 `invalid_argument`
   (`/match/owner: Account has no own field owner (its own fields: name,
   vendor, kind, rank)`). A pick reads at most 2,000 members `match` keeps
   and refuses more (409 `vetoed`, `pool_too_large`, `{ max: 2000 }`):
-  narrow `match`, or pick with code of your own. On an `@audience` table,
-  or for a caller held to grants, the core still picks among every
-  member, and a member the caller does not see is answered as no member,
-  `{ member: null }`, so its key is never shown: narrow `match` to the
-  members the caller sees, such as `{ owner }`.
+  narrow `match`, or pick with code of your own. On an `@audience` table
+  the core leaves out the members the caller's audience does not reach
+  before it picks and before it reckons `until` (#588). For a caller held
+  to grants it still picks among every member, and a member the caller
+  does not see is answered as no member, `{ member: null }`, so its key is
+  never shown: narrow `match` to the members the caller sees, such as
+  `{ owner }`.
 - **The recheck.** An out member's recheck falls due at its `outUntil` on
   the API's [behavior worker](/superschematic/guides/api-routes/#the-worker),
   and then every `recheckAfterMs` while it stays out. Each one writes the
@@ -5263,7 +5430,7 @@ removed from one. A table whose behaviors keep sub-tables has no upserts.
 ### Fields a model fills, and who set each
 
 A table implements `Derived` for own fields a model outside the core
-fills from other own fields: a ticket's category, an article's summary
+fills from other fields: a ticket's category, an article's summary
 (D73, D103). A derived field is an own field of the table, typed by it,
 and its JSON Schema is the output the model is asked for: an enum is a
 pick, a string text, a bounded number a score. The core calls no model.
@@ -5332,8 +5499,19 @@ it: Derived stops deriving it until `derived.rederive` asks for it again.
 A value a row holds when Derived is added to its table counts as
 overridden, so adding Derived writes over no value a person gave. A field
 with `states` is derived only while the table's Workflow is in one of
-them. An input is never a `Secret<T>` field: a secret never goes to a
-model, and the build refuses it.
+them. An input is never a `Secret<T>` or an `Encrypted<T>` field: a
+secret never goes to a model, and the build refuses it.
+
+An input in `from` may be a field of a linked row, named by a dotted path
+of to-one relations (#650): `"customer.tier"`, or
+`"customer.org.region"` through two, a relation of the table to itself
+among them. The linked value is one of the field's inputs, in its hash
+and in what `staleDerivations` lists, under the path as written, so the
+field is stale once the linked row's field moves: a pull reads the linked
+rows, a batch per step, to hash them. A relation that is null gives a
+null input. The build refuses a step that is no to-one relation, a
+foreign key column itself, a path to another derived field, and a cycle
+of paths between tables.
 
 A table implements `Provenance` to record, for each own field, who set it
 last and through what. A record names its source, `caller` for a
@@ -5361,9 +5539,15 @@ hands each to a method of your implementation's `Derivers`, typed by the
 field, and settles the answers
 ([Stacks](/superschematic/guides/stacks/#derivers)). Outside a stack, a
 worker of your own pulls and settles through the repository's
-operations, as above. Each of Derived's pulls reads the
-table's rows a page at a time, a scan, since the core keeps no index of
-stale fields yet. Neither behavior can be removed from a table with rows.
+operations, as above. A deriver runs over a database that lists
+`sqlite` first too, in every language (#597). An item a settle skips
+without counting an attempt, one another behavior's guard vetoed, waits
+in the deriver before it is asked again, from `retryMinMs` doubling to
+`retryMaxMs`, while its hash stays as it was. Derived keeps two owned
+columns, `derived_has_stale` and `derived_has_failed`, each indexed, so a
+pull reads the rows that hold a stale or a failed field rather than every
+row (#597).
+Neither behavior can be removed from a table with rows.
 A raw write of the table runs none of these rules: its derived fields'
 hashes catch up at the row's next write through the core, and its fields
 go unrecorded.
@@ -5435,7 +5619,7 @@ What each keeps on the table:
 
 | Behavior | Owned columns | Sub-tables | Computed at a read |
 | --- | --- | --- | --- |
-| `Stock` | `stock_on_hand`, `stock_held` | `holds`, the record of each claim item it holds; `movements`, its ledger | `available`, `low` |
+| `Stock` | `stock_on_hand`, `stock_held`, `stock_low` (indexed, #587) | `holds`, the record of each claim item it holds; `movements`, its ledger | `available` |
 | `Calendar` | none | `bookings`, the record of each item; `closures`; `settings`, a row's own hours and time zone | `timeZone`, `hours`, `closures` |
 | `Holds` | `holds_state`, `holds_total` | `items`, each item the claim has taken | `items` |
 | `Payments` | `payments_due`, `payments_authorized`, `payments_captured`, `payments_refunded`, `payments_outstanding`, `payments_overpaid`, `payments_currency`, `payments_state` | `attempts`, `actions`, `refunds`, `issues`; a shared `events` table, one row per provider event | `attempts` |
@@ -5477,9 +5661,10 @@ delete releases what it holds and leaves what it committed sold. A raw
 write of a behavior's column runs none of these rules: the counts and
 the ledger stop agreeing, so do not write them by hand.
 
-What a table does not have yet: `Stock.low` is computed at a read, so a
-list does not filter on it; a Payments event applies once per table and
-provider.
+`stock_low` is true while what is available is at or below `lowAt`, and
+the core keeps it with every write of the row, so a list filters on it
+(`{ stockLow: { eq: true } }`) for what to reorder. What a table does not
+have yet: a Payments event applies once per table and provider.
 
 ### Bundles: behaviors with their wiring preset
 

@@ -227,7 +227,7 @@ bikes rented by the hour are a `Calendar` with capacity 5.
 | | |
 | --- | --- |
 | Config | `permission` (required) for the operations that change the count; `price`: `{ field, currency }`, an own integer field and a code or an own `Finance.Currency` field; `lowAt`: a count or `{ field }`; `maxPerHold`; `backorder` (`false` when absent) |
-| Columns | `stock_on_hand`, `stock_held`, which only Stock's operations change; `available`, `onHand − held`, never below 0 unless `backorder`, and `low`, true at or below `lowAt`, are computed at a read, so a list does not filter on them yet: read the two columns and `lowAt`'s field |
+| Columns | `stock_on_hand`, `stock_held`, which only Stock's operations change, and `stock_low`, true while `available` is at or below `lowAt`, which the core keeps and indexes, so a list filters on it (#587); `available`, `onHand - held`, never below 0 unless `backorder`, is computed at a read |
 | Sub-tables | `holds`, the record of each claim item it holds or held; `movements`, its ledger |
 | Operations | `receiveStock({ quantity, reason, reference? })`, `adjustStock({ delta, reason })`, `countStock({ onHand, reason })`, each needing `permission`; the read-only `listStockMovements({ limit?, cursor? })`, newest first; the contract's operations |
 | Vetoes | `unavailable` (`details.available`), `over_max`, `not_requested`, `below_held` (a count below what is held, unless the caller holds the permission's `.override`; an adjustment down past it unless `backorder`), `held` (a delete while holding) |

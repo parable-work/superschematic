@@ -16,14 +16,14 @@ person who sent it.
 | --- | --- |
 | `@event` on a table; the notifier's tables and the channel identities, which the build fills, on Postgres, SQLite and D1 | Rust and Go on D1 |
 | the same notifier in the Rust runtime, on Postgres and SQLite ([in Rust](#in-rust)), which a generated Rust server builds into its `Deps` on either, with its inbox, its relay callbacks and its worker (#707, #725) | |
-| the same notifier in the Go runtime, on Postgres and SQLite, which a generated Go server builds into its `Deps` with its inbox, its relay callbacks and its worker ([in Go](#in-go)) | the same generated over a database that lists `sqlite` first (#717) |
-| raising an event in the caller's transaction; Recurrence's opened, reminded, due and missed; a cleared reference; a table's Comments' mentions and replies ([conversations in the inbox](#a-tables-conversation-in-the-inbox)) | a generated behavior worker that hands a behavior's events to the notifier itself |
+| the same notifier in the Go runtime, on Postgres and SQLite, which a generated Go server builds into its `Deps` with its inbox, its relay callbacks and its worker, over Postgres or a database that lists `sqlite` first ([in Go](#in-go), #717) | |
+| raising an event in the caller's transaction; Recurrence's opened, reminded, due and missed; a cleared reference; a table's Comments' mentions and replies ([conversations in the inbox](#a-tables-conversation-in-the-inbox)); a generated behavior worker that hands Comments' and Recurrence's events to the notifier itself (#713) | |
 | routes as rows, by kind, table and filter, to relation paths, principals, roles and parties; a generated TypeScript, Go or Rust server that builds the notifier into its `Deps`, mounts the relays' callbacks and the inbox, and drains the dispatch queue ([the generated server](#what-the-generated-server-wires)) | |
 | the recipient's audience held at routing and at send time; every adapter's health asked on a schedule by the dispatch queue's worker | |
-| urgent, normal, digest and record; quiet hours, held to the instants they start and end on a night the clocks change (TypeScript and Go); digests and briefs | an inbox page in Topcoat; Rust's quiet hours, which count wall minutes |
-| deliveries that fall through, time out and escalate | an event at an occurrence's due time itself |
+| urgent, normal, digest and record; quiet hours, held to the instants they start and end on a night the clocks change (TypeScript, Go and Rust); digests and briefs | an inbox page in Topcoat |
+| deliveries that fall through, time out and escalate | |
 | replies by reference, trust per channel kind, echo and undo, and the audit | |
-| a reply no keyword reads, interpreted by an agent run that acts for its sender (TypeScript, [below](#a-reply-an-agent-reads)) | the same in Go and Rust |
+| a reply no keyword reads, interpreted by an agent run that acts for its sender, in TypeScript, Go and Rust ([below](#a-reply-an-agent-reads), #607) | |
 | verifying an address by a code, and password reset by email; the dispatch queue drained on Workers over D1 | |
 | a login that is an email address written as a `loginOwned` email identity, the routes that confirm it, and atomic login updates (`changeLogin` / `ChangeLogin` / `change_login`) that revoke the old login-owned identity, in TypeScript, Go and Rust ([below](#a-logins-email-address)) | |
 | blind mobile push wake delivery (`deliveryMode: "wake"`, `@notifier("pushDevices")`, `sendWake(OutboundWake)`, `/api/notifications/devices` and `/api/notifications/inbox/since`, session-revocation hooks, and SDK methods) in TypeScript, Go and Rust (#932) | bundled APNs/FCM push gateway sidecar |
@@ -83,7 +83,7 @@ build fills, one empty class per part, and the channel identities:
 ```
 
 The inbox, the deliveries, the routes and the dispatch queue are
-required. The notifier runs on Postgres. A database that declares any of
+required. The notifier runs on Postgres, SQLite and D1. A database that declares any of
 this needs a channel adapter: the build refuses an environment that runs
 an API over it with no channel slot set. The examples' adapters,
 `examples/runtime-providers`' SMS and mail relays, send to stand-in
@@ -104,10 +104,18 @@ await orm.transaction(async tx => {
 
 The event is a message of the dispatch queue: it commits with the change
 or not at all, and its enqueue wakes the worker at once on Workers. A
-behavior worker's Workers method hands a behavior's event over with
+generated behavior worker hands Comments' and Recurrence's events to the
+notifier itself when the database declares it (#713); a behavior worker's
+Workers method hands another behavior's event over with
 `notifier.fromBehaviorEvent(tx, "Duty", "recurrence", event)`, and the
 worker of a references table's `cleared` queue with
 `notifier.cleared(tx, message)`.
+
+`createNotifier({ onBehaviorEvent })` sees each behavior event first, in
+TypeScript (#935). It is given the transaction, the table, the member,
+the event, and `{ raise, agents }`: it may raise an event of its own,
+request an agent run, answer `""` to drop the event, or answer
+`undefined` to let the notifier raise `<member>.<kind>` as it would.
 
 ### Raise it at a change of its row
 
@@ -233,15 +241,12 @@ Neither names the message's author or the subject it was written for
 (`forSubject`). The payload carries the message, its thread, its author,
 its `forSubject` and `via`, and the first 200 code points of its body.
 The table's event queue holds them, so an API over the database declares
-a `@behaviorWorker` of the table, whose Workers methods hand each to the
-notifier as `comments.mentioned` and `comments.replied`:
-
-```ts
-ticketBehaviorsCommentsMentioned: (event, tx) =>
-  notifier.fromBehaviorEvent(tx, "Ticket", "comments", { kind: "mentioned", key: event.key, payload: event.payload }),
-ticketBehaviorsCommentsReplied: (event, tx) =>
-  notifier.fromBehaviorEvent(tx, "Ticket", "comments", { kind: "replied", key: event.key, payload: event.payload }),
-```
+a `@behaviorWorker` of the table. Since the database declares the
+notifier, the generated worker hands each to it as `comments.mentioned`
+and `comments.replied` itself, in TypeScript, Go and Rust, and the API's
+`Workers` has no method for either (#713). A Recurrence's events go to
+the notifier the same way; another behavior's events go to the `Workers`
+methods, which hand one on with `fromBehaviorEvent`.
 
 A route of each kind reaches the subjects the event names, as any
 route's recipients, each held to reading the row as themselves:
@@ -389,6 +394,12 @@ await agents.define(admin, { name: "reader", role: "reader-agent", tools: ["repl
 
 The run row's `input.reply` names the reply, and the reply's
 `interpreter` names the agent, so the audit reads both ways.
+
+Go and Rust hand a reply over the same way (#607). In Go the notifier's
+`Options.InterpretAgent` names the agent, `Notifier.SetAgents` gives it
+the dispatcher, and `agents.ReplyTool(notifier)` is the tool to put in the
+dispatcher's `Options.Tools`. In Rust `Notifier::with_reply_interpreter`
+names the agent and `notifier.reply_tool()` is the tool.
 
 ## Verify an address, reset a password
 
@@ -546,9 +557,9 @@ identity service's `reset_password`. Rust has no ambient caller, so a
 recipient's read of the record opens the repositories for the recipient
 (`with_access`). The wall time of quiet hours and digests is read from
 Postgres, which holds the zone database, and on SQLite from the IANA
-database the runtime bundles. Quiet hours count wall minutes there, so
-on a night the clocks change inside the window they hold a notice an
-hour too long or too short (#602). A route that names an agent puts
+database the runtime bundles. Quiet hours start and end at their
+instants in the recipient's zone, as in TypeScript and Go, on a night the
+clocks change too (#602). A route that names an agent puts
 a run request on the agent dispatcher's queue in the routing transaction,
 once `with_agents` gives the notifier that queue (D193); without it, the
 route's agent is logged and reaches no one. `Notifier::routes` serves the
@@ -653,8 +664,9 @@ words: a parameter `?n`, a list read through `json_each`, a time as RFC
 the change, and `WorkerQueue()` claims the dispatch queue on SQLite, which
 has no slots and no next due time (D145). The wall time of digests is
 read from Go's zone database there, which the runtime
-carries. The generated server does not wire it over a database that lists
-`sqlite` first yet (#717): the implementation builds it over `Deps.DB`.
+carries. The generated server wires it over a database that lists
+`sqlite` first as over Postgres (#717), its dispatch worker claiming the
+queue on the file.
 
 ## Blind mobile push wake delivery
 

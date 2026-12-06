@@ -1,6 +1,6 @@
 ---
 title: Declared queries
-description: Named SQL a DB schema declares with @query, its parameters and rows typed in every language, prepared on Postgres into a lock that check and build hold it to, and run by the Go ORM and the TypeScript repositories alike.
+description: Named SQL a DB schema declares with @query, its parameters and rows typed in every language, prepared on Postgres and SQLite into a lock that check and build hold it to, and run by the Go, TypeScript and Rust repositories alike.
 sidebar:
   order: 4
 ---
@@ -8,10 +8,11 @@ sidebar:
 A report's SQL, an aggregate, a `generate_series` of time buckets, a
 window function, is more than a repository says. `@query` declares it in
 the DB schema, by name, with a type for its parameters and a type for its
-rows (D86). The build generates it as a typed function of both ORMs, and
-`superschematic queries verify` prepares it on Postgres and checks what
-Postgres describes against the types, so a renamed column fails a build,
-not a request.
+rows (D86). The build generates it as a typed function of the Go, the
+TypeScript and the Rust repositories, on Postgres and on SQLite (#665),
+and `superschematic queries verify` prepares it on each database it runs
+on and checks what the database describes against the types, so a
+renamed column fails a build, not a request.
 
 ```ts
 // finances-db/src/reports.schema.ts
@@ -63,6 +64,11 @@ err = db.Transaction(ctx, func(tx orm.TxInterface) error {
 })
 ```
 
+```rust
+// Rust: on a Postgres client; on a SQLite connection the same call, without .await.
+let rows = repos.queries().category_totals(&params).await?;
+```
+
 ## The declaration
 
 `@query<Params, Row>(options)` sits on a class of its own, which holds no
@@ -80,13 +86,15 @@ none of a table's declarations (`@key`, `@index`, `@table`, a relation).
 | `orderBy` | `{ param, options, default? }`: an enum parameter that picks one of fixed `ORDER BY` fragments ([Order](#order)) |
 | `page` | `{ key, desc? }`: reads the rows a page at a time by a keyset of row fields ([Pages](#pages)) |
 | `returns` | `"many"`, the rows, unless set; `"one"`, the one row; `"optional"`, the row or none ([One row](#one-row)) |
-| `dialects` | the dialects it runs on, `postgres` and `sqlite`; unset is every dialect the service lists. A query runs on Postgres alone for now, so a service that also lists `sqlite` limits each query to `["postgres"]` |
+| `dialects` | the dialects it runs on, `postgres` and `sqlite`; unset is every dialect the service lists ([On SQLite and D1](#on-sqlite-and-d1)) |
 
 A field of either type holds a scalar, an enum, a list of either, a JSON
-value (`Generic.JSON`, a `@jsonField` type or `JsonField<T>`) or a vector
-(`Validate<Embedding.Vector, { dimensions }>`). A map, a list of lists, a
-union, an object type, a relation, an `Encrypted<T>` field, a POINT and an
-INTERVAL fail the load, naming the fix.
+value (`Generic.JSON`, a `@jsonField` type or `JsonField<T>`), a vector
+(`Validate<Embedding.Vector, { dimensions }>`), a map, a list of lists, a
+union, a `POINT` or an `INTERVAL` (#665). An object type that is not
+`@jsonField`, a relation, an `Encrypted<T>` field, a list of JSON values
+or of vectors, a vector without dimensions and a geography or geometry
+value fail the load, naming the fix.
 
 ## Sharing SQL
 
@@ -119,11 +127,13 @@ export abstract class CategoryTotals {}
 
 Each `${...}` names a string constant: a `const` declared with a string or
 with a template literal of such constants, in the schema file or a file it
-imports. The load reads the SQL with each one in place, and the
+imports. A finite number constant, or a member of a numeric enum, is
+written in place too (#672), as `LIMIT ${PAGE_SIZE}`; `NaN` and
+`Infinity` are refused. The load reads the SQL with each one in place, and the
 statement's `:name`s are the query's own, so each query that interpolates
 the filter takes its parameters in its `Params` (here one type,
 `DashboardFilter`, for every report). Anything else in a `${...}`, a
-`let`, a call, a number, and strings joined with `+`, fails the load where
+`let`, a call, and strings joined with `+`, fails the load where
 it is written, saying what a `${...}` may be.
 
 The lock hashes each query's SQL as it reads with the constants in place,
@@ -160,10 +170,15 @@ value. Go scans each column into its field by name.
 
 A row field that is not `Nullable<T>` holds a column Postgres shows is
 never null: one that comes straight from a `NOT NULL` column of a table no
-outer join may leave out. A column of a table after `LEFT JOIN`, of any
-table of a query with a `RIGHT` or `FULL JOIN`, and a computed column (an
-aggregate, a function, a `COALESCE`) may be null, so its field is
-`Nullable<T>`, or the query vouches for it with `notNull` or a comment:
+outer join may leave out. A column of the table after a `LEFT JOIN`, of
+the tables before a `RIGHT JOIN`, of either side of a `FULL JOIN`, and a
+computed column (an aggregate, a function, a `COALESCE`) may be null, so
+its field is `Nullable<T>`, or the query vouches for it with `notNull` or
+a comment. The build follows each table by its alias and in its own
+subquery: an outer join inside a subquery leaves the outer query's
+columns as they are, and a column selected through an alias joined inner
+keeps its `NOT NULL` though the same table is also joined outer under
+another alias.
 
 ```sql
 SELECT b.bucket, COUNT(li.id) AS lines -- @notNull bucket, lines
@@ -200,10 +215,13 @@ the statement with each option.
 
 `page: { key: ["date", "id"], desc: true }` reads the rows a page at a
 time, as `findPage` does (D60): in the order of the key, the page after
-the key of the page before's last row. The key names required row fields
-of one value each, which together tell every row apart. The query runs as
+the key of the page before's last row. The key names row fields of one
+value each, which together tell every row apart. Its last field is
+required; one before it may be `Nullable<T>`, and its nulls come last in
+either direction (#684), so the key type holds it as a pointer in Go,
+`T | null` in TypeScript and `Option<T>` in Rust. The query runs as
 a subquery ordered by the key, so its own SQL writes no `ORDER BY` or
-`LIMIT` for the page; a paged query takes no `orderBy`.
+`LIMIT` for the page; its `orderBy` picks among keys, below.
 
 ```ts
 const first = await deps.orm.queries.transactionList(params, { limit: 50 });
@@ -217,6 +235,33 @@ next, err := db.Queries.TransactionList(ctx, params, &orm.QueryPageOptions[orm.T
 
 A page holds `limit` rows, 100 unless set, and `next` is the key of its
 last row when more follow, null on the last page.
+
+A paged query takes an `orderBy` too, whose options are keys rather than
+fragments (#665): each value of the enum names the row fields its rows
+are ordered and paged by, and whether they run descending. Each option's
+key holds every field of `page.key`, which breaks its ties, and the SQL
+does not write the order's parameter, since the page's wrapper orders the
+rows:
+
+```ts
+@query<AccountLinesParams, AccountLinesRow>({
+  sql: `SELECT li.id, li."date", li.amount FROM line_item li WHERE li.account_id = :accountId`,
+  page: { key: ["id"] },
+  orderBy: {
+    param: "order",
+    options: {
+      newest: { key: ["date", "id"], desc: true },
+      largest: { key: ["amount", "id"], desc: true },
+    },
+    default: "newest",
+  },
+})
+export abstract class AccountLines {}
+```
+
+The page's key type holds the fields of every option's key, and the
+build refuses a fragment on a paged query, a key on an unpaged one, and
+an option whose key leaves out a field of `page.key`.
 
 ## One row
 
@@ -243,11 +288,11 @@ totals, err := db.Queries.DashboardTotals(ctx, filter) // types.DashboardTotalsR
 line, err := db.Queries.MatchingLine(ctx, params)      // *types.MatchingLineRow, nil for none
 ```
 
-| `returns` | TypeScript | Go | None | More than one |
-| --- | --- | --- | --- | --- |
-| `"many"` | `Promise<Row[]>` | `([]Row, error)` | `[]` | the rows |
-| `"one"` | `Promise<Row>` | `(Row, error)` | `NotFoundError`; `ErrNotFound`, as `getOne`'s | `TooManyRowsError`; `ErrTooManyRows` |
-| `"optional"` | `Promise<Row \| null>` | `(*Row, error)` | `null`; `nil` | `TooManyRowsError`; `ErrTooManyRows` |
+| `returns` | TypeScript | Go | Rust | None | More than one |
+| --- | --- | --- | --- | --- | --- |
+| `"many"` | `Promise<Row[]>` | `([]Row, error)` | `Vec<Row>` | `[]` | the rows |
+| `"one"` | `Promise<Row>` | `(Row, error)` | `Row` | `NotFoundError`; `ErrNotFound`, as `getOne`'s | `TooManyRowsError`; `ErrTooManyRows` |
+| `"optional"` | `Promise<Row \| null>` | `(*Row, error)` | `Option<Row>` | `null`; `nil`; `None` | `TooManyRowsError`; `ErrTooManyRows` |
 
 The statement runs as written: nothing is added to it, so a query that
 reads more than one row fails rather than answering the first. The load
@@ -317,6 +362,25 @@ WHERE :tenant(p) AND p.slug = :slug
   no tenant is active, and expands to `TRUE` under system bypass
   (`asSystem()` / `AsSystem(ctx)`).
 
+## On SQLite and D1
+
+A service whose `outputs.sql.dialects` lists `sqlite` runs its queries on
+SQLite too, in each language's SQLite repositories: Go's
+`SQLiteDatabase`, TypeScript's `./orm/sqlite` entry (a file or a D1
+binding) and Rust's `sqlite::Repositories` (#665). The statement is the
+one the query declares, each parameter written `?n` in place of `$n`, so
+a query that runs on both is SQL both accept. A query that uses what
+SQLite lacks (a `::uuid[]` cast, `ANY`, `generate_series`) says
+`dialects: ["postgres"]`, and a query of SQLite's own words says
+`["sqlite"]`. Calling a query on a dialect it does not run on fails:
+`ErrPostgresOnly` in Go on SQLite.
+
+`queries verify` prepares a query that runs on SQLite on an in-memory
+SQLite database that holds the service's SQLite `create.sql`, and checks
+that the statement prepares and that its columns are the row's fields by
+name. SQLite describes no parameter's type and no column's nullability,
+so those checks are Postgres's alone.
+
 ## Verification
 
 ```sh
@@ -340,8 +404,9 @@ the declared types:
 - a field that is not `Nullable<T>` reads a column that is never null
   ([Rows](#rows)). A column of a projection's view
   ([Projection views](/superschematic/reference/projections/)) is never
-  null when its projection field is required and reads a column, which
-  the projection's own checks hold; Postgres describes no view column as
+  null when its projection field is required, whether it reads a column,
+  which the projection's own checks hold, or a function, whose result
+  the projection vouches for (#672); Postgres describes no view column as
   `NOT NULL`.
 
 Each problem names its query, and a statement Postgres refuses is reported
@@ -369,7 +434,11 @@ has a vector column. The statements are prepared by the migration runner,
 `superschematic-migrate describe`, which holds the Postgres driver: on
 `PATH`, or where `SUPERSCHEMATIC_MIGRATE` names it. In CI, run `verify`
 against a Postgres of the job's and fail when the lock it writes differs
-from the committed one (`git diff --exit-code`).
+from the committed one (`git diff --exit-code`). The
+[generated GitHub workflow](/superschematic/guides/stacks/#generated-ci)
+does this for each DB service with queries: its check job runs a Postgres
+service container (pgvector's when a table has a vector column), runs
+`queries verify` against it and fails on a drifted lock (#665).
 
 ## Migration plans
 
@@ -383,12 +452,10 @@ Docker, and writes no lock.
 
 ## Not yet
 
-SQLite queries, whose SQL a dialect of its own would verify; a query run
-by the Rust repositories, which have no typed function for one; the field
-kinds above that no codec reads; a `@rawSql` function or view a query
-reads, whose change the lock does not see (a projection's view it sees);
-a nullability rule finer than the outer join's table, such as a `LEFT
-JOIN` of a table also joined inside; named fragments with parameters of
-their own, which a string constant and the query's params type cover;
-a party's or an agent run's grants, which an `:audience` mark does not
-hold: its conditions are the audience's alone (#735).
+A query in the generated Python types; the field kinds above that no
+codec reads, an `Encrypted<T>` field among them; a `@rawSql` function or
+view a query reads, whose change the lock does not see (a projection's
+view it sees); named fragments with parameters of their own, which a
+string constant and the query's params type cover; a party's or an agent
+run's grants, which an `:audience` mark does not hold: its conditions are
+the audience's alone (#735).

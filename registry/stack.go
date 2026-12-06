@@ -190,8 +190,8 @@ type PlatformSpec struct {
 	// over which a server here does serve an API over the user model: one
 	// whose authDb the environment places on one of them resolves, and
 	// NoIdentity refuses the rest (D92). The cloudflare.workers platform
-	// names cloudflare.hyperdrive, since its identity store runs on Postgres
-	// through Hyperdrive, and D1 holds none.
+	// names cloudflare.hyperdrive, whose identity store runs on Postgres
+	// through Hyperdrive, and cloudflare.d1, which holds one too (#670).
 	IdentityDatabases []string
 
 	// NoQueueClaims, when set, says why no worker claims the messages of a

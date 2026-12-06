@@ -20,11 +20,14 @@ does. You never write, edit or duplicate:
   two versions of it.
 - Report SQL as raw strings on the pool: an aggregate, a time series or a
   joined list is a `@query<Params, Row>({ sql })` in the DB schema, which
-  both ORMs run as a typed function (`orm.queries.<name>(params)`), its
+  the Go, TypeScript and Rust ORMs run, on Postgres and SQLite, as a typed
+  function (`orm.queries.<name>(params)`), its
   rows decoded. Run `superschematic queries verify schemas/services/<db>`
   after changing one, a table or projection one reads, or a constant one
-  interpolates: it prepares each on Postgres and writes `queries.lock`,
-  which `check` and `build` require current.
+  interpolates: it prepares each on Postgres, and on SQLite when the
+  service lists it, and writes `queries.lock`, which `check` and `build`
+  require current. A query whose SQL only Postgres takes (`ANY`, a
+  `::uuid[]` cast) says `dialects: ["postgres"]`.
 - The same SQL twice: reports that share a filter interpolate it,
   `` sql: `SELECT ... WHERE ${DASHBOARD_FILTER} GROUP BY 1` ``, a `const`
   string or a template literal of such constants in the schema file or
@@ -58,9 +61,11 @@ does. You never write, edit or duplicate:
   { parent: true } } }`, Go's nested `Fields`), selects members, and a
   filter reaches through a to-one relation (`{ category: { parentId: {
   in: ids } } }`, `anyOf` for an OR, `allOf` to AND two OR groups); a
-  flat list is a `@projection`, which both ORMs read through a repository
-  of its own (`deps.orm.transactionListRow.findPage(...)`), with
-  `searchText` over its source's `@searchField`s.
+  flat list is a `@projection`, which the Go, TypeScript and Rust ORMs read
+  through a repository of its own (`deps.orm.transactionListRow.findPage(...)`), with
+  `searchText` over its source's `@searchField`s; one too costly to
+  compute per read is `materialized: true`, which `refresh()` recomputes,
+  not a materialized view in `@rawSql`.
 
 You do write:
 
@@ -212,15 +217,17 @@ path for when the store is unavailable.
   script: the migrations insert each once and never overwrite an edit.
   An agent or a script that calls as a user gets an API key, not the
   user's session and not a key table of your own:
-  `@userSessions({ apiKeys: true })` adds `createApiKey`, `listApiKeys`
-  and `revokeApiKey` (D114). A key is sent as `Authorization: Bearer
+  `@userSessions({ apiKeys: true })` adds `createApiKey`, `listApiKeys`,
+  `rotateApiKey` and `revokeApiKey` (D114); bind a key with
+  `allowedOrigins` or `allowedAddresses` rather than checking where a
+  call came from yourself. A key is sent as `Authorization: Bearer
   key_...`, lives up to the config's `apiKeyMaxTtlSeconds`, and holds its
   user's permissions or the subset `permissions` names. The subset
   narrows permissions, not routes: give an agent that should reach less a
   user and a role of its own.
   For Claude's connectors (claude.ai, Desktop, mobile), which sign in by
-  OAuth alone, `@userSessions({ oauth: true })` on a TypeScript API that
-  serves MCP makes the API its own OAuth 2.1 authorization server (#695):
+  OAuth alone, `@userSessions({ oauth: true })` on a TypeScript or Rust
+  API that serves MCP (Go refuses it) makes the API its own OAuth 2.1 authorization server (#695):
   discovery, a consent page and grants narrowed as a key is. Do not put an
   identity provider in front of it.
   For keypair-signed requests (`Authorization: KeySig v1, ...` with Ed25519
@@ -304,9 +311,13 @@ path for when the store is unavailable.
   A caller outside the user table reaches rows through grants
   (`@accessGrants`), a view's `@decrypted({ permission })` field opens an
   `Encrypted<T>` value only for a caller holding the permission, and
-  `@accessLog` records each reveal (D156). These hold on TypeScript
-  servers and Postgres only, for now (docs:
+  `@accessLog` records each reveal (D156). These hold in the Go,
+  TypeScript and Rust servers, on Postgres and SQLite (docs:
   `guides/api-routes/#per-record-access`).
+  A role edit or grant a second person must approve is `implements
+  UserRole<{ review: { permission } }>` on the role table, whose
+  proposals `@userAdministration` serves, not a proposals table of your
+  own.
 - **Live feeds are declared on the `GET` route and its DB tables.** Add
   `@notifyChanges` on watched DB tables and `@subscribable({ mode?,
   cursorField?, maxBackfillRows?, retentionWindowSeconds? })` on any `GET`
@@ -320,7 +331,9 @@ path for when the store is unavailable.
   jittered `SIGTERM` drain closes, and singleflight auth coalescing. All four
   SDKs generate cursor-resuming `subscribe*` iterators with full-jitter
   backoff and a `SubscriptionClient` when `multiplexWebSocket` is configured
-  (docs: `guides/subscriptions/`).
+  (docs: `guides/subscriptions/`). A React UI over such a route uses the
+  TypeScript SDK's live client and hooks (`./live`, `./react`), not a
+  store of your own.
 - **Retries, per-caller budgets and old clients are declared.** A write a
   client may send twice takes `@idempotent({ ttl? })` and a table
   `IdempotencyKey implements IdempotencyKeys` in its database (D140; Go,
@@ -433,18 +446,12 @@ path for when the store is unavailable.
   `@projection` whose rows a write withdraws takes `replica: false`. The
   TypeScript ORM has no replica.
 - **Search, calendars, notifications, parties and agents are declared;
-  a TypeScript server wires them.** Each is Postgres alone, and the
-  generated server mounts none of their routes or
-  workers: call the helpers the guide names
-  (`@superschematic/http-runtime/postgres`: `searchTables`,
-  `readCalendar`, `createNotifier`, `createInbound`, `createAgents`) from
-  your server, rather than building any of them from tables of your own.
-  A Go and a Rust server serve search, Recurrence and the calendar too,
-  through the Go schema runtime's `crosstable` package over the ORM's
-  `CrossTables()` (D187) and the Rust runtime's `orm::search_tables` and
-  `orm::calendar` (D188). A Go server serves the notifier too, through
-  the Go HTTP runtime's `notify` package over the ORM's
-  `Notifications()` (D190).
+  the generated server wires them.** A generated TypeScript, Go or Rust
+  server, over Postgres or a database that lists `sqlite` first (and D1
+  in TypeScript), builds each into its `Deps` and mounts its routes,
+  inbox, relay callbacks and workers itself. Give it only what the app
+  knows (TypeScript's `createRuntimeOptions`, the hooks the guide names),
+  never a dispatcher, inbox or search index built from tables of your own.
   - One search over many tables, ranked, holding each caller's access:
     `@searchable<T>({ title, body?, scope?, queue })`, `searchTables`
     (D155; `guides/database-tables/#search-across-tables`).
@@ -452,6 +459,9 @@ path for when the store is unavailable.
     days after the last): `implements Recurrence<T, { anchors, ... }>`;
     `@calendarSource` puts a table's dates on `readCalendar` and an
     iCalendar feed (D152; `guides/database-tables/#a-rows-recurrence-and-the-calendar`).
+    A create `@tableOperation` takes the row's recurrence or blockers in
+    its body's `behaviors` member, in the row's transaction: not a second
+    call.
   - Telling people: `@event<T>({ kind, urgency? })` on the table, the
     `@notifier(...)` and `@channelIdentities()` tables, and
     `notifier.raise(tx, ...)` in the change's transaction; routes and
@@ -464,7 +474,9 @@ path for when the store is unavailable.
   - People outside the user table who text or email: `@party<T>()` with
     `@accessGrants`, `@conversations(...)` and `@runRequests()`
     (D157; `guides/parties/`).
-  - Agents that act on rows: the `@agents(...)` tables, and
+  - Agents that act on rows: the `@agents(...)` tables (`"memory"` for
+    what an agent keeps between runs, `"actions"` for action links,
+    never tables of your own), and
     `@autonomy(class, mode?)` on each operation an agent may call; a
     money movement is always `ask`, and `externalEgress` defaults to `ask`
     (D158; `guides/agent-runs/`). Agent definitions and runs also support
@@ -501,10 +513,11 @@ path for when the store is unavailable.
   write and nothing any language reads. Not on a field of a table, a
   `@source` view or an `@envVars` class, and no `@writeNull` on an input
   type's field or a single `Generic.JSON` (`guides/modeling-types/`).
-- **Your own HTTP program is an app.** Pages or a back office over a Rust
-  API is `@app` on an empty API class: the stack runs the crate at
-  `[implementation_paths] rust_app` (`apps/{app}`), whose `serve(parts)`
-  gets the API's `Deps` and implementations, beside the API's
+- **Your own HTTP program is an app.** Pages or a back office over a Go,
+  TypeScript or Rust API is `@app` on an empty API class: the stack runs
+  the package at `[implementation_paths] go_app`, `typescript_app` or
+  `rust_app` (`apps/{app}`), whose `serve(parts)` (`Serve(ctx, parts)` in
+  Go) gets the API's `Deps` and implementations, beside the API's
   servers. Expose it in `@stack`, or no one reaches it. An
   `@app({ extensions: ["topcoat"] })` builds only with
   `superschematic-topcoat`, which each release ships beside
@@ -571,10 +584,12 @@ path for when the store is unavailable.
   it is a tool under the method's name in snake_case (`list_issues`).
   Write the comment for the reader, add `@mcp({ invocationPolicy: "ask"
   })` to a tool a person should confirm, and `@mcp({ hidden: true,
-  reason })` to keep one out.
+  reason })` to keep one out. For a whole set, put `@mcp({ reads:
+  "auto", writes: "ask" })` on the class rather than repeating it on
+  every method.
 - **Tools for agents are declared too.** `@mcp` with `@docs` makes an
   operation an MCP tool, and `outputs.api.mcp` serves the tools from a
-  TypeScript API. Mark a tool that moves money or changes data in bulk
+  TypeScript, Go or Rust API. Mark a tool that moves money or changes data in bulk
   `@mcp({ invocationPolicy: "ask" })`: the endpoint then runs it only once
   the person confirms the call, by elicitation or a two-step
   `confirmationToken`, and the API's config names the `@envVars` secret
@@ -811,9 +826,9 @@ Most are load errors; knowing them saves a build round-trip:
   dead. Without such a worker on some API over the database the deadlines
   fall due, the changes pile up and nothing runs them: `check` and
   `build` only warn, and a stack refuses an environment that runs the
-  database with no worker draining one of its behavior queues (D151). On
-  SQLite only a Rust API's behavior worker claims, and none on D1, so the
-  change queue only grows under the others.
+  database with no worker draining one of its behavior queues (D151).
+  Go, TypeScript and Rust behavior workers claim on SQLite, and a
+  TypeScript one on D1.
   Writes through the repositories one row at a time (`createOne`,
   `updateOne`, `deleteOne`; `CreateOne`, `UpdateOne`, `DeleteOne` in Go)
   and the operations arm and clear the deadlines in their own
@@ -933,7 +948,8 @@ Most are load errors; knowing them saves a build round-trip:
   exhausts after a while; `window: { attempts, ms }` caps starts
   (`throttled`); `keyField` starts the counts again at each new value of
   a field of yours (never one named `version`, which a behavior table
-  keeps in `_version`); `resultField` is refused on a table. Presence:
+  keeps in `_version`); `resultField` keeps the last kept attempt's
+  `recordAttempt({ result })` on the row. Presence:
   only the principal `principalField` holds beats (`not_principal`);
   `ttlByState` keeps a state's rows present longer, counted from the later
   of the last beat and the state's entry; a miss moves the row by
@@ -1154,8 +1170,8 @@ Most are load errors; knowing them saves a build round-trip:
   writes it through every rule an update meets, or rejects it. Hold the
   patch's own-field validation in the API or the reviewer's eyes: the core
   holds it to the behaviors' rules alone. Revisions cannot be removed from
-  a table with rows. For history alone on Postgres, `@versioned` is the
-  lighter choice.
+  a table with rows. For history alone, `@versioned` is the lighter
+  choice, on Postgres or SQLite.
 - When a row needs a discussion (a ticket's, a change under review's, an
   incident's), implement Comments on the table rather than a `HasMany` of
   notes: `implements Comments<Ticket, { moderatePermission:
@@ -1206,7 +1222,9 @@ Most are load errors; knowing them saves a build round-trip:
   the permission pulls with `derived.staleDerivations` and settles with
   `derived.settleDerivations`, presenting each item's `sourceHash`; both
   take no key. A caller's write of a derived field overrides it until
-  `derived.rederive`. Never derive from a `Secret<T>` field. A `@deriver`
+  `derived.rederive`. A `from` may follow a to-one relation
+  (`"customer.tier"`): don't copy a linked row's field onto the row to
+  derive from it. Never derive from a `Secret<T>` field. A `@deriver`
   of a TypeScript, Rust or Go API runs that loop as a deployable of the
   stack (D146): name the tables in `schemas` and implement one method per
   derived field in `createDerivers` (TypeScript), `create_derivers` (Rust)
@@ -1328,6 +1346,17 @@ set`, `stack deploy` and `stack destroy` act on cloud accounts and cost
 money. Run `stack plan <environment>` and show it to the user, and run
 those commands only when the user asks for that environment.
 
+A generated CI deploy refuses a migration hazard unless the Stack
+service's `acknowledgments/<environment>.json` names it, with the
+service, the hazard id, the model hash it moves to and a reason. That
+file is the user's sign-off: show them the hazards, and add an entry only
+when they agree. `migrate analyze <db> --from-ref origin/main` gives a
+plan a `safe`, `warn` or `blocked` verdict and the hash a deploy approval
+pins.
+
+On gcp, a worker whose settings give `maxInstances` above `instances`
+scales its pool with its queue's depth; never write a scaler.
+
 An image that needs OS packages or a build step of yours takes `images:
 [{ of, packages?, extend? }]` in `@stack` (D144), `extend` a Dockerfile of
 the project built on the generated image; never edit a generated
@@ -1340,7 +1369,9 @@ the environment's `settings` (`{ of: FinancesDb, hyperdrive: "<id>" }`),
 and keeps the database's connection string in `HYPERDRIVE_ORIGIN_<DB>`
 for the deploy's migration and for `stack queue dead|retry|drop|backfill`,
 which run from the user's machine against that origin and refuse a string
-whose host, port, database or user is not the config's. Don't make the
+whose host, port or database is not the config's (it may name a migrator
+user of its own). Several APIs over one database each take their own
+config through `hyperdriveByAPI`. Don't make the
 config or handle the connection string yourself. Queue workers there must be TypeScript; each
 drains its queue once a minute under a Cron Trigger, a `@behaviorWorker`
 its table's deadline, change and event queues, and a deadline or an

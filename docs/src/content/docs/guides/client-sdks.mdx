@@ -104,24 +104,28 @@ the one before only once the loop has taken its items:
 
 | Language | One page | Every item | The sort |
 | --- | --- | --- | --- |
-| Go | `ListOrders(ctx, query, runtime.PageRequest{Cursor, Limit})` returns a `runtime.Page[T]`, `Items` and `Next` | `ListOrdersAll(ctx, query, page)`, an `iter.Seq2[T, error]` | `Sort *string` on the query struct |
-| TypeScript | `listOrders({ ...query, cursor, limit })` returns a `Page<T>`, `items` and `next` | `listOrdersAll(params)`, an `AsyncIterable<T>` | `params.sort` |
-| Python | `list_orders(..., cursor=..., limit=...)` returns a `Page[T]`, `.items` and `.next` | `list_orders_all(...)`, an `Iterator[T]` | `sort=`, before `cursor` and `limit`; the three are keywords alone |
-| Rust | `list_orders(Some(&ListOrdersQueryParams { cursor, limit, .. }), options)` returns a `Page<T>`, `items` and `next` | `list_orders_all(query, options)`, a `Pager<T>` whose `next().await` yields each item | `sort: Option<String>` on the query struct |
+| Go | `ListOrders(ctx, query, runtime.PageRequest{Cursor, Limit})` returns a `runtime.Page[T]`, `Items` and `Next` | `ListOrdersAll(ctx, query, page)`, an `iter.Seq2[T, error]` | `Sort OrderListOrdersSort` on the query struct, a list of `OrderListOrdersSortTerm` constants such as `OrderListOrdersSortPlacedAtDesc` |
+| TypeScript | `listOrders({ ...query, cursor, limit })` returns a `Page<T>`, `items` and `next` | `listOrdersAll(params)`, an `AsyncIterable<T>` | `params.sort`, an `OrderListOrdersSortTerm` such as `'-placedAt'`, or a list of them |
+| Python | `list_orders(..., cursor=..., limit=...)` returns a `Page[T]`, `.items` and `.next` | `list_orders_all(...)`, an `Iterator[T]` | `sort=`, a `ListOrdersSortTerm` literal or a sequence of them, before `cursor` and `limit`; the three are keywords alone |
+| Rust | `list_orders(Some(&ListOrdersQueryParams { cursor, limit, .. }), options)` returns a `Page<T>`, `items` and `next` | `list_orders_all(query, options)`, a `Pager<T>` whose `next().await` yields each item | `sort: Option<ListOrdersSort>` on the query struct, `ListOrdersSort::by(ListOrdersSortTerm::PlacedAtDesc)` or `ListOrdersSort::many([...])` |
 
 A list whose operation takes a `SortBy` argument
 ([Pages](/superschematic/guides/api-routes/#pages)) takes its sort as the
 optional query argument it is, named after the schema's argument: a field,
-`placedAt`, or `-` and a field for descending, `-placedAt`. Left out, the
+`placedAt`, or `-` and a field for descending, `-placedAt`, or several
+terms, which the SDK joins with commas, `-placedAt,totalCents` (#640). A
+list that does not page takes a sort the same way. Left out, the
 page is in the operation's `defaultSort`. A cursor holds the sort it was
 returned under, so the page after it is asked with the same sort, and
 `<operation>All` sends the sort it was given with every page. Python's
 `sort`, `cursor` and `limit` come after the operation's own optional
 arguments, by keyword alone, so a list that gains a sort keeps its
-callers' positional arguments. The SDKs
-send a sort as it is, with no list of their own of the values; the
-server refuses one it does not offer, and a cursor of another sort, with
-400. The OpenAPI document and the tool documents list the values
+callers' positional arguments. Each SDK types a sort's terms from the
+`SortBy`'s fields, so a field the list does not offer is a compile error
+in Go, TypeScript and Rust and a type checker's error in Python, and the
+Go and Rust types read a sort's text back and refuse a field twice. The
+server refuses a sort it does not offer, and a cursor of another sort,
+with 400. The OpenAPI document and the tool documents list the values
 ([MCP tools](/superschematic/reference/mcp-tools/#toolsschemajson)).
 
 ```ts
@@ -231,7 +235,7 @@ file in a part named as its field, with its filename and media type.
 | TypeScript | `importCartLines(cartId, input, { lines: file })`, each a `File`; `importCartLinesRaw(cartId, formData)` sends a `FormData` of your own | `{ blob, filename, contentType }` (`DownloadedFile`) |
 | Go | a `<Namespace><Operation>Files` struct of `runtime.UploadFile{Filename, ContentType, Reader}` | `*runtime.DownloadedFile{Body, Filename, ContentType}` |
 | Python | a `FilePart(filename, content, content_type)` for each file field | `DownloadedFile(content, filename, content_type)` |
-| Rust | a `<Namespace><Operation>Files` struct of `UploadFile` | refused at build, for now |
+| Rust | a `<Namespace><Operation>Files` struct of `UploadFile` | `runtime::FileDownload { bytes, filename, content_type, headers }` |
 
 A refused file is a refused input, its error at its field, so the 400's
 error carries it among its field errors, as a refused rule's
@@ -241,14 +245,10 @@ An operation whose result is a `FileDownload`
 ([Downloads](/superschematic/guides/api-routes/#downloads)) resolves to
 the file: its bytes, the media type the server sent, and the filename its
 `Content-Disposition` offered, `filename*` before `filename`, or null (Go:
-`""`, Python: `None`) when it offered none. A refusal is the error any call's is. The
+`""`, Python and Rust: `None`) when it offered none. A refusal is the error any call's is. The
 storefront's test imports a cart from a CSV and reads it back:
 
 <Snippet file="typescript/shop-storefront/index.test.ts" from="test('a shopper imports lines" to="  });" />
-
-The Rust SDK refuses to generate an API with a `FileDownload` result,
-naming the operation; generate another language's SDK for it, or leave
-Rust out of `outputs.sdk`. Support follows.
 
 ## Streams
 

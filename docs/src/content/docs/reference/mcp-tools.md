@@ -176,8 +176,12 @@ member's `id`; Lease's `job_lease_expire_holder` takes no `id` either,
 only `holder` and `notRenewedAfter` (D104,
 [An operation of the table as a whole](/superschematic/guides/api-routes/#an-operation-of-the-table-as-a-whole)).
 A pool member's recheck events reach no tool.
+A behavior that keeps fields per reader, such as Comments' read state,
+adds a read-only `view` operation, `GET`, whose result narrows those
+fields to the caller: Comments on `Ticket` is the tool
+`ticket_comments_view` (#713).
 
-An API's MCP endpoint, a TypeScript or a Rust one, lists the tool and
+An API's MCP endpoint, a TypeScript, Go or Rust one, lists the tool and
 runs it through its route, so the set's `@requirePermission` and the
 core's own permission checks apply to a call as to a request, and a tool
 whose policy is `"ask"` asks first. An API's own policy or hiding of a
@@ -229,6 +233,23 @@ reaches is hidden with that reason, and so is one whose payload is
 encrypted. What the method declares is kept, so its own
 `@mcp({ hidden: true, reason })` keeps it out
 ([Docs and tools](/superschematic/guides/api-routes/#docs-and-tools)).
+
+`@mcp` on the class of a set of `@tableOperation` methods sets the
+invocation policy of the set's tools that declare no `@mcp` of their own
+(#683):
+
+```ts
+@mcp({ reads: "auto", writes: "ask", delete: "ask" })
+export abstract class Issues { /* @tableOperation methods */ }
+```
+
+The most specific key wins: the kind (`list`, `read`, `create`,
+`update`, `delete`, `merge`), then `reads` (`list`, `read`) or `writes`
+(every kind that writes, `add` and `remove` among them), then `default`,
+then the policy's default. It hides no tool and makes none of a
+`@requireService` or encrypted operation visible. On a class with no
+`@tableOperation`, such as a generated operation set's, it fails the
+load: those sets set their tools through their own decorator's options.
 
 ## `@icon` on an operation
 
@@ -619,8 +640,9 @@ operation OrderOpenReturnHandler replay contract: idempotency pointer "/pickup/p
 ## An API's MCP endpoint
 
 A TypeScript API serves its visible tools over MCP when its config turns
-on `outputs.api.mcp` (D81), and so does a Rust API
-([A Rust API's endpoint](#a-rust-apis-endpoint)):
+on `outputs.api.mcp` (D81), and so do a Rust API
+([A Rust API's endpoint](#a-rust-apis-endpoint)) and a Go one (#660,
+below):
 
 ```ts
 outputs: {
@@ -766,10 +788,17 @@ is `400 bad_request`, `update_order takes id, revision, note, not "input"`,
 a value the route refuses is its 400, a body over the route's limit its
 413, and a caller the route refuses its 401 or 403. A confirmation sent
 with such a call, as a token or as a `requestState` with any answer, is
-not used up, so it still runs the call it was given for.
+not used up, so it still runs the call it was given for. In TypeScript a
+generated `@tableOperation` update, delete or merge checks more before it
+asks, writing nothing (#675): a row the caller cannot reach or that does
+not exist, a required field set to null, a merge of a row into itself,
+and a state change its Workflow does not allow.
 
-What the check cannot see runs once the call is confirmed, and a refusal
-there uses the confirmation up: the route's rate limit, which counts the
+What the check cannot see runs once the call is confirmed. A clean
+refusal there, a 4xx or a 503, gives the confirmation back, so the same
+confirmation runs the call when it is sent again; a 500, which may have
+written, keeps it used, as a person's decline does (#675). What the check
+cannot see: the route's rate limit, which counts the
 calls that run, so a call asked about, confirmed and run takes one token;
 the implementation's own checks, such as whether the caller owns the row
 (`@requireOwnership` only needs a caller), whether it exists, or whether
@@ -856,6 +885,15 @@ default, so with several replicas a token redeems once on each until it
 expires. A deployment that needs it once across them passes a
 `confirmationStore` its replicas share, whose `claim(id, ttlMs, now)` sets
 the id unless it is set (Redis's `SET NX PX`, say).
+`memoryStoreConfirmationStore(store, service)` is one over a
+[memory store](/superschematic/guides/memory-stores/), under the reserved
+`mcp-confirmation` declaration; it refuses a confirmation while the store
+is unreachable rather than let it redeem twice (#668). A generated
+TypeScript, Go or Rust server whose API has a tool that asks passes one
+itself when the API uses a memory store: its rate limits' store, else its
+first. On Workers it passes one while that store is available, and
+`cloudflare.memorystore` can serve the store from a Durable Object
+(#652).
 
 The APIs of one server share its paths, so a server serves one API with
 `mcp` on, and the stack's build refuses a second:
@@ -870,13 +908,15 @@ stack's server reads from the API's config; `CallGate`, the dispatcher's
 search's tools when the database has them. A call is a request to the
 tool's route through the router `RegisterRoutes` was given, as the
 caller the endpoint's request authenticated; `tools/list` offers a tool
-whose route's permission check lets the caller through; and a tool that
-asks is checked through its route's steps and decoding, stopped before
-the implementation, before anyone is asked (D98). The route of a
-`@manualRouteRegistration` operation and of the user model's is not
-checked before the confirmation, since its handler is not the generated
-one. The Go endpoint is held to the engine's recorded exchanges and to
-the TypeScript runtime's confirmation tokens, as the Rust one is.
+whose route's permission check and service clause let the caller
+through; and a tool that asks is checked through its route's steps and
+decoding, stopped before the implementation, before anyone is asked
+(D98), the route of a `@manualRouteRegistration` operation and of the
+user model's through its middleware alone (#660). `Config.MCP` also takes
+`RateLimitPerMinute`, `Timeout` and `Challenge`, the `WWW-Authenticate`
+of the endpoint's 401 for an API that is its own OAuth server. The Go
+endpoint is held to the engine's recorded exchanges and to the TypeScript
+runtime's confirmation tokens, as the Rust one is.
 
 ### A key for a call that runs once
 
@@ -899,10 +939,16 @@ operation takes the key of the call as an argument, `idempotencyKey`
 An `Idempotency-Key` header on the endpoint's own request is not a
 call's, and does not reach the route. An operation with an argument of
 its own named `idempotencyKey` keeps it as its argument: its tool then
-carries no key. The argument is the endpoint's, which the TypeScript and
-the Rust servers serve: the tool documents (`tools/schema.json`) do not
-list it yet, and an operation's `@docs` does not get
+carries no key. The TypeScript, Go and Rust endpoints serve it, and
+`tools/schema.json` lists it in the tool's `parameters`, required when the
+operation requires a key; `invokeTool` passes it as the SDK method's
+`idempotencyKey` option (#594). An operation's `@docs` does not get
 `replayMode: "idempotent"` from the decorator.
+
+A tool that asks checks the key before anyone is asked: a repeat of a
+call that ran answers the first result at once, with no confirmation, and
+a key reused with other arguments (422), one in flight (409), or one
+missing or invalid (400) is refused before the person is asked.
 
 ### A Rust API's endpoint
 

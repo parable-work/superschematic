@@ -47,15 +47,17 @@ A schema without the traits builds exactly as before.
 
 ## What the build adds
 
-Beside a `User` table, the build adds four tables the core owns. They go
+Beside a `User` table, the build adds four tables the core owns, and the
+[OAuth](#oauth-connecting-claude-and-other-clients) ones. They go
 through the DDL, the ORM, the types and migrations like any other table:
 
 | Table | Columns |
 | --- | --- |
 | `Session` | `id`, `user`, `tokenHash` (the SHA-256 of the session's token, never the token), `createdAt`, `expiresAt`, `lastSeenAt`, `revokedAt`; indexed on `user` |
 | `UserCredential` | `id`, `user` (unique), `passwordHash` (an argon2id PHC string), `passwordChangedAt`, `disabledAt`, `pendingAt` (set while a user waits for approval) |
-| `UserApiKey` | `id`, `user`, `name`, `tokenHash` (the SHA-256 of the key's token, never the token), `permissions` (the subset the key was made with, null for all), `createdAt`, `expiresAt`, `lastUsedAt`, `revokedAt`; indexed on `user` ([API keys](#api-keys)) |
+| `UserApiKey` | `id`, `user`, `name`, `tokenHash` (the SHA-256 of the key's token, never the token), `tokenHint` (the token's last four characters), `permissions` (the subset the key was made with, null for all), `allowedOrigins` and `allowedAddresses` (null for any), `createdAt`, `expiresAt`, `lastUsedAt`, `revokedAt`; indexed on `user` ([API keys](#api-keys)) |
 | `UserRoleGrant`, with a `UserRole` table | `id`, `user`, `role`, `grantedAt`; unique on `user` and `role` |
+| `UserRoleProposal`, with a `UserRole` table that declares `review` | `id`, `kind`, `status`, `role`, `user`, `roleName`, `permissions`, `proposedBy`, `proposedAt`, `decidedBy`, `decidedAt` ([Review role edits](#review-role-edits)) |
 
 A role grant raises an event as any write does: the `UserRole` class
 declares an `@enqueueOnChange` of its grants with `of: "grants"`, whose
@@ -97,11 +99,16 @@ firstUser?, apiKeys?, oauth?, emailConfirmation? })` serves these, under
 | `me` | `GET auth/me`, answers the user, their roles and their permissions | a caller |
 | `capabilities` | `GET auth/capabilities`, answers which of the API's operations the caller may call | a caller |
 | `changePassword` | `POST auth/password`, `{ current, password }`, revokes the user's other sessions | a caller; 10 a minute |
+| `listSessions` | `GET auth/sessions`, the caller's active sessions, newest first: `id`, `createdAt`, `expiresAt`, `lastSeenAt` and `current`, never a token | a session |
+| `revokeSession` | `DELETE auth/sessions/{id}`, ends one of the caller's sessions; another user's, or one already ended, is 404 | a session |
 | `register`, with `register: true` | `POST auth/register`, answers as `login`, or as [Approve new users](#approve-new-users) says under `registration: "approval"` | anyone; 5 a minute |
 
 `@userSessions({ login: false })` serves `me` and `capabilities` alone,
-for an API whose users sign in through another. `apiKeys: true` adds the
-routes a user makes, lists and revokes [API keys](#api-keys) with, and
+for an API whose users sign in through another. An API key or an OAuth
+token is 403 on `listSessions` and `revokeSession`, a `DELETE` with the
+session cookie passes the cross-origin check below, and revoking the
+session the cookie carries clears the cookie. `apiKeys: true` adds the
+routes a user makes, lists, rotates and revokes [API keys](#api-keys) with, and
 `emailConfirmation` the two that [confirm a login's email
 address](#confirm-a-logins-email-address).
 `@userAdministration({ path?, apiKeys? })` serves the routes that create, list,
@@ -143,11 +150,14 @@ builds none. A Rust server whose `authDb` lists `sqlite` first keeps its
 users, their sessions and their API keys in the database's SQLite file
 (D116), as under `stack dev`: its entrypoint builds the store with the
 crate's `identity::store_on_file`, on a connection of the store's own to
-the file. A stack's Go or TypeScript server over the user model runs on
-Postgres. On Cloudflare Workers a TypeScript server serves the user
-model when its `authDb` is a Postgres database on Hyperdrive, and hashes
-passwords with the runtime's own argon2id, which writes the same hashes
-as `node:crypto`'s
+the file. A stack's Go server does the same with
+`identity.NewSQLStore(db, identity.SQLite, ...)` and a TypeScript server
+with `sqlDatabaseIdentityStore`, each over the file its repositories
+share. On Cloudflare Workers a TypeScript server serves the user
+model when its `authDb` is a Postgres database on Hyperdrive, or a D1
+database through `d1IdentityStore(db, identityDescriptor)`, whose writes
+are D1 batches, and hashes passwords with the runtime's own argon2id,
+which writes the same hashes as `node:crypto`'s
 ([Databases on Hyperdrive](/superschematic/guides/stacks/#databases-on-hyperdrive)).
 The config, which the three runtimes read alike:
 
@@ -325,6 +335,36 @@ Each API with permissions also gets `permissions.json` beside its OpenAPI
 document: every permission its operations name, with the operations that
 need it. A role editor can read it.
 
+### Review role edits
+
+A role's permissions and its grants can need a second person (#625).
+`review` on the `UserRole` table names the permission a reviewer holds:
+
+```ts
+export abstract class Role implements UserRole<{ review: { permission: "identity.roles.review" } }> { ... }
+```
+
+The build adds the `UserRoleProposal` table, and every
+`@userAdministration` over that `authDb` reviews: `updateRole` and
+`grantRole` write a pending proposal and answer it, a `RoleProposal`,
+in place of the role or the user. The proposer's own permissions must
+still cover what they propose. `@userAdministration({ review: {
+permission } })` may restate the permission, and the build refuses one
+that differs from the table's, or one where the table declares no
+`review`. Three routes join the set, each needing the review permission:
+
+| Operation | Route |
+| --- | --- |
+| `listRoleProposals` | `GET auth/admin/role-proposals`, newest first; `?status=pending`, `approved` or `denied` filters |
+| `approveRoleProposal` | `POST auth/admin/role-proposals/{id}/approve`, applies the edit or the grant in one transaction |
+| `denyRoleProposal` | `POST auth/admin/role-proposals/{id}/deny` |
+
+No one approves their own proposal (403). A proposal decided already is
+409, as is an approved rename to a name another role holds, and one whose
+role or user is gone is 404. A grant approved raises the grant's
+`@enqueueOnChange` as a direct grant does. The Go, TypeScript and Rust
+runtimes serve it on Postgres and SQLite.
+
 ## Create the first administrator
 
 An empty database has no roles, so the first administrator comes from a
@@ -362,10 +402,14 @@ See the engine README's Users section.
 A [Topcoat app](/superschematic/guides/topcoat/#sign-in-and-admin-pages)
 over an API whose users are the core model's gets pages for them with its
 console: sign-in, which comes back to the page that sent the caller
-there, sign-out, an account page that changes the password, and, for a
+there, sign-out, an account page that changes the password, lists the
+caller's sessions with a revoke for each, and, when the API serves API
+keys, makes, rotates and revokes the caller's keys, showing a new token
+once, and, for a
 caller who holds `identity.users.read` or `identity.roles.read`, the
 users and the roles, where an administrator adds users, grants and
-revokes roles, disables and enables users, and sets a password. Each
+revokes roles, disables, enables and approves users, sets a password and
+revokes a user's API keys. Each
 page calls the identity service in-process as the signed-in caller, so
 the same permissions and the same coverage rule decide as on the
 routes. Signing in, signing up and changing a password share the routes'
@@ -394,8 +438,9 @@ export class Admin {}
 
 | Operation | Route | Rule |
 | --- | --- | --- |
-| `createApiKey` | `POST auth/keys`, `{ name, expiresInSeconds?, permissions? }`, answers the key and its `token`, once | a caller signed in with a session; 10 a minute |
-| `listApiKeys` | `GET auth/keys`, the caller's keys that are not revoked, newest first, never a token | a session |
+| `createApiKey` | `POST auth/keys`, `{ name, expiresInSeconds?, permissions?, allowedOrigins?, allowedAddresses? }`, answers the key and its `token`, once | a caller signed in with a session; 10 a minute |
+| `listApiKeys` | `GET auth/keys`, the caller's keys that are not revoked, newest first, each with its `tokenHint`, never a token | a session |
+| `rotateApiKey` | `POST auth/keys/{id}/rotate`, replaces a live key's token in place and answers the new `token`, once | a session; 10 a minute |
 | `revokeApiKey` | `DELETE auth/keys/{id}` | a session |
 | `listUserApiKeys`, on `@userAdministration` | `GET auth/admin/users/{id}/keys` | `identity.users.read` |
 | `revokeUserApiKey`, on `@userAdministration` | `DELETE auth/admin/users/{id}/keys/{keyId}` | `identity.users.write` |
@@ -410,7 +455,8 @@ agent.SetToken(made.Token) // key_..., shown this once
 
 The token is `key_` and 43 characters, sent as a session's is,
 `Authorization: Bearer key_...`, and never in the cookie. The database
-keeps its SHA-256. Every server of an API over that `authDb` takes it,
+keeps its SHA-256 and its last four characters, the `tokenHint` a list
+shows so its user can tell one key from another. Every server of an API over that `authDb` takes it,
 whether or not it serves the routes. A TypeScript router whose options
 carry the access log writes a row of it for each call a key makes
 ([The access log](/superschematic/guides/api-routes/#the-access-log)).
@@ -431,18 +477,32 @@ carry the access log writes a row of it for each call a key makes
   ([Row rules](/superschematic/guides/api-routes/#row-rules)) sees the
   key's user. An agent that should reach less gets a user of its own
   with a role of its own, or runs as an agent run, whose token is a
-  grant on the rows of its task, in the TypeScript runtime
+  grant on the rows of its task
   ([Agent runs](/superschematic/guides/agent-runs/#the-runs-token)).
 - **What it may not do.** A key does not act on its own account:
   `createApiKey`, `listApiKeys`, `revokeApiKey`, `logout` and
   `changePassword` need a session, and a key gets 403. A leaked key
   cannot make another, revoke the others or take the account. `me` and
   `capabilities` answer a key with the roles and permissions it holds.
+- **Its rotation.** `rotateApiKey` gives a live key a new token and hint
+  in one write. The key keeps its id, name, permissions, binding and
+  `expiresAt`, and the old token authenticates nothing after. A key that
+  is revoked, expired or another user's is 404. Like the create, it needs
+  a session and publishes no MCP tool.
+- **Where it may be used.** `allowedOrigins` (each `scheme://host[:port]`)
+  and `allowedAddresses` (each an IP address or a CIDR), up to 100 each,
+  bind a key: a request whose `Origin` header, or whose client address,
+  is missing or matches none is 401. Without them a key works from anywhere.
+- **Its own rate limit.** On a route with
+  `@rateLimit({ key: "principal" })` each key counts in a bucket of its
+  own, `key:<id>`, apart from its user's sessions and the user's other
+  keys ([A rate limit per principal](/superschematic/guides/api-routes/#a-rate-limit-per-principal)).
 - **An administrator** lists and revokes any user's keys, and makes none
   for another user: making one is signing in as them.
 
 The table is added for every `User` table, so a project built before
-this has one new table to migrate, an expand step with no hazard
+this has one new table to migrate (and one built before `tokenHint` and
+the binding, three new nullable columns), an expand step with no hazard
 ([Migrations](/superschematic/reference/migrations/)). Migrate
 before the new server runs, as for any expand step: a server ahead of its
 migration serves sessions as before, and a bearer key, and the disabling
@@ -526,8 +586,8 @@ export class Admin {}
 ```
 
 `oauth` needs the login and an API that serves MCP (`outputs.api.mcp`).
-The TypeScript server serves it; `check` refuses it on a Go or a Rust
-server, which do not serve it yet. `oauth: true` takes every default; an
+The TypeScript and Rust servers serve it; `check` refuses it on a Go
+server, which does not serve the authorization server yet. `oauth: true` takes every default; an
 object sets them:
 
 | Member | Default | Meaning |
@@ -626,13 +686,16 @@ included: no WAF rule may block it.
 
 ## What it does not do
 
-The core model has no organizations or tenancy, single sign-on, second
-factors or passkeys, password reset routes or account lockout; login's rate limit and the hash's cost bound guessing instead. A
+The core model has no organizations of its own (a database's tenancy
+scopes role grants per tenant:
+[Multi-tenancy](/superschematic/guides/multi-tenancy/#per-tenant-membership-and-roles)),
+no single sign-on, second factors or passkeys, password reset routes or account lockout; login's rate limit and the hash's cost bound guessing instead. A
 deployment that needs its own identity model registers its own auth
 provider, as `examples/acme-schematic` does for its own keys.
 
 A person or an organisation who never signs in, a contractor who texts a
 photo, is no user: they are a party, a row of an app's own table that
-acts through grants. Parties are built in the TypeScript runtime
+acts through grants. Parties are built in the TypeScript, Go and Rust
+runtimes
 ([Outside parties](/superschematic/guides/parties/),
 [Per-record access](/superschematic/guides/api-routes/#per-record-access)).

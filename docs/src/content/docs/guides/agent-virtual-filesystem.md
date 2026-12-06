@@ -33,8 +33,8 @@ works in Bun, Node.js, and Cloudflare Workers (with `nodejs_compat`).
 
 ## Quickstart
 
-Pass any caller-scoped `McpToolSet` — from `deps.agents.userMcpTools(...)` or a
-generated router's `mcpBridge(router)` — into `createVfsSession`:
+Pass any caller-scoped `McpToolSet` (from `deps.agents.userMcpTools(...)` or a
+generated router's `mcpBridge(router)`) into `createVfsSession`:
 
 ```ts
 import { createVfsSession } from '@superschematic/http-runtime/vfs';
@@ -172,6 +172,15 @@ echo '{"id":"ord_123"}' | api get_order           # JSON on stdin
   (including `confirmationToken`) on `stdout` so the agent can ask the user for
   explicit confirmation before re-calling with `--confirmation-token <token>`.
 
+## A checklist and memory
+
+`checklist: true` adds `/tmp/todo.json` and a `todo` command the model keeps
+its plan in, with the hidden `_Stop` and `_PostCompact` lifecycle hooks
+that remind it of open items (#941). `memory: { store, scope }` mounts an
+agent's [durable memory](/superschematic/guides/agent-runs/#durable-memory)
+read-only at `/memory/`: `INDEX.tsv`, `core.md`, and each cold entry as
+`/memory/<slug>.md`, read when first opened (#942).
+
 ## Security boundaries and limits
 
 - **Fail-closed authorization:** Every `/data` binding checks whether its
@@ -183,7 +192,11 @@ echo '{"id":"ord_123"}' | api get_order           # JSON on stdin
 - **Resource bounds:** `just-bash` enforces `executionLimits` (command count,
   loop iterations, call depth, execution time, and input bytes), and `exec()`
   truncates oversized stdout/stderr cleanly (`maxOutputChars`, default `24_000`)
-  so large payloads cannot exhaust a model's context window.
+  so large payloads cannot exhaust a model's context window. Truncation keeps
+  the head and the tail by default (`truncationMode: 'middle'`, or `'prefix'`),
+  and the full output goes to a spill file, `/tmp/_out/<seq>.txt`, in a ring of
+  `maxSpillFiles` (8 unless set, `0` turns it off) of at most `maxSpillBytes`
+  each (2 MiB unless set), so the model can `grep` what was cut (#940).
 - **Telemetry:** Call `vfs.metrics()` after a turn to inspect every `bashCalls`,
   `apiCalls`, and `dataReads` record (command, exit code, duration, bytes, and
   row counts).

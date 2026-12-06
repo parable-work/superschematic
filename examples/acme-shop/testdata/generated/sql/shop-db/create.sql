@@ -292,6 +292,7 @@ CREATE TABLE inventory (
   reorder_at BIGINT,
   stock_on_hand BIGINT,
   stock_held BIGINT,
+  stock_low BOOLEAN,
   _version BIGINT DEFAULT 1 NOT NULL,
   CONSTRAINT ck_inventory_sku CHECK (length(sku) <= 64),
   CONSTRAINT ck_inventory_price_cents CHECK (price_cents >= 0 AND price_cents <= 9007199254740991),
@@ -886,6 +887,7 @@ CREATE TABLE checkout_change_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_checkout_change_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
@@ -906,6 +908,7 @@ CREATE TABLE checkout_deadline_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_checkout_deadline_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
@@ -922,6 +925,7 @@ CREATE TABLE order_placed_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
 );
@@ -943,6 +947,7 @@ CREATE TABLE stock_low_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_stock_low_queue_quantity CHECK (quantity >= -9007199254740991 AND quantity <= 9007199254740991),
@@ -972,6 +977,7 @@ CREATE TABLE ticket_change_queue (
   claim_expires_at TIMESTAMPTZ,
   claim_token UUID,
   last_error TEXT,
+  traceparent TEXT,
   created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL,
   CONSTRAINT ck_ticket_change_queue_at CHECK (at >= -9007199254740991 AND at <= 9007199254740991)
@@ -1235,6 +1241,8 @@ CREATE UNIQUE INDEX idx_collection_point_calendar_closures_collection_point_clos
 
 CREATE UNIQUE INDEX idx_collection_point_calendar_settings_collection_point_name ON collection_point_calendar_settings USING BTREE (collection_point_id, "name");
 
+CREATE INDEX idx_inventory_stock_low ON inventory USING BTREE (stock_low);
+
 CREATE UNIQUE INDEX idx_inventory_stock_holds_inventory_record ON inventory_stock_holds USING BTREE (inventory_id, record);
 
 CREATE UNIQUE INDEX idx_inventory_stock_movements_inventory_seq ON inventory_stock_movements USING BTREE (inventory_id, seq);
@@ -1450,7 +1458,7 @@ BEGIN
   END IF;
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
 
 CREATE TRIGGER trg_order_enqueue_order_placed
   AFTER UPDATE ON "order"
@@ -1480,7 +1488,7 @@ BEGIN
   END IF;
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
 
 CREATE TRIGGER trg_checkout_changes
   AFTER INSERT OR UPDATE OR DELETE ON checkout
@@ -1507,7 +1515,7 @@ BEGIN
   END IF;
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
 
 CREATE TRIGGER trg_ticket_changes
   AFTER INSERT OR UPDATE OR DELETE ON ticket

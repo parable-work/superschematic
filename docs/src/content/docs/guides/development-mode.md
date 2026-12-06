@@ -293,6 +293,17 @@ type's one use that declares it answers. Where two uses declare it, name
 it `<use>.<operation>`. An update, a delete and an operation take the
 `Preconditions` header, a JSON object of each use's entry by its id.
 
+They take `If-Match` too, the row's `ETag` (#590): `If-Match: "3"` writes
+only while the row is at version 3, and a row at another version is `412
+precondition_failed`. `*` names no version. A weak or a non-numeric tag
+matches no version, and a malformed header, or two, is `400`.
+
+`Acting-For: <subject>` names the subject the caller acts for (D77,
+#590), as the engine reads it: the access policy sees it as `actingFor`,
+and `"permission"` asks the caller to hold `actFor` beside the question's
+own permission. A caller may not act for itself, and a value with a comma
+or white space in it is `400`.
+
 A list takes its filters in the query string, as the generated servers
 read them:
 
@@ -370,6 +381,13 @@ parameters, such as `node:sqlite`'s `DatabaseSync`, and `new Dev(handler,
 store)` serves it. `serve` and `runDue` are the host loop alone, over a
 store of your own.
 
+A store whose reads and writes answer promises, Postgres, D1 or a
+browser's, is an `AsyncStore`, and `AsyncDev` serves it as `Dev` serves a
+synchronous one, one transaction at a time, with `serveAsync` and
+`runDueAsync` the host loop over it (#590). `MemoryStore` keeps the
+layout in memory with no SQLite at all, for a test, a Worker or a
+browser.
+
 A read carries a column's JSON text into the handler as it is, so a number
 wider than a double reaches it unrounded. A write's values come back
 through `JSON.parse` unless you pass a `codec` that keeps them.
@@ -412,6 +430,10 @@ question's.
 - A create, an update and a delete ask `write`.
 - A behavior's operation asks `write` or `read`, as its declaration says,
   and names itself as `operation`.
+- The change queue and the deadlines run as the subject `system`, which
+  holds every permission, so `"allowAll"` and `"permission"` let it
+  through and a rule that names `"subject": "system"` decides for it
+  (#590).
 
 The policy is asked before anything is read, so a type that does not
 exist is refused to a caller who may not read it. A refusal is

@@ -14,10 +14,14 @@ history.
 
 Both decorators come from `@superschematic/db` and are only allowed on DB
 tables. A table carries one or the other: `@versioned` implies
-`@optimistic`. `@versioned` is a Postgres feature: a DB service whose
-`outputs.sql.dialects` lists `sqlite` fails its build on it
-([Schema migrations](/superschematic/reference/migrations/#refusals)).
-`@optimistic` plans on SQLite too, its bump an `AFTER UPDATE` trigger. On
+`@optimistic`. A `@versioned` table that keeps every version plans on
+SQLite too, its history kept by row triggers (D189); a history kept for
+some days, pinned or partitioned is Postgres's alone, and a service that
+lists `sqlite` fails its build on one
+([Schema migrations](/superschematic/reference/migrations/#refusals)), as
+it does on a `@versioned` table beside the Python types, which read
+history with Postgres's statements alone. `@optimistic` plans on SQLite
+too, its bump an `AFTER UPDATE` trigger. On
 a database that already holds data, a migration plan makes a table
 versioned, or changes its options
 ([Versioned tables and version graphs](/superschematic/reference/migrations/#versioned-tables-and-version-graphs)).
@@ -126,13 +130,25 @@ holds for both.
 The Go, TypeScript, Rust and Python types give the table's type a field
 that holds `_version` in JSON (`Version` in Go, `_version` in TypeScript,
 `version` in Rust and `version_` in Python) and declare `HistoryRecord`.
-The history readers, `PruneHistory` and the `IfVersion` writes above are
-the Go ORM's. A Rust repository fences `update_one` and `delete_one` on
-`_version` through `WriteOptions { expected_version: Some(2), .. }`, and
-fails one that finds the row at another version with
-`Error::VersionConflict`
-([Rust](/superschematic/guides/database-tables/#rust)). The TypeScript
-repositories and the Python types read and send `_version` as a field.
+The Go ORM's methods above run on Postgres and, but for `PruneHistory`,
+on a SQLite file (#618), with the same answers and the same per-record
+access checks.
+
+The TypeScript repositories have the same readers and fenced writes
+(#655), on Postgres, on a SQLite file and on D1: `getVersion`,
+`getVersions(keys, { select })`, `listVersions(id, { limit, offset })`,
+`getAsOf`, `listAsOfBy(relationField, id, ts)`, `pruneHistory`
+(Postgres alone), `updateOneIfVersion` and `deleteOneIfVersion`, which
+throw `VersionConflictError` or `NotFoundError` as Go answers. Any
+`updateOne` or `deleteOne` takes `{ expectedVersion }` in its options
+too. A history read keeps to the caller's audience and tenant, and reads
+a soft-deleted row's history.
+
+A Rust repository fences `update_one` and `delete_one` on `_version`
+through `WriteOptions { expected_version: Some(2), .. }`, and fails one
+that finds the row at another version with `Error::VersionConflict`
+([Rust](/superschematic/guides/database-tables/#rust)); it reads no
+history. The Python types read and send `_version` as a field.
 
 ```go
 ctx := WithUserID(context.Background(), userID)

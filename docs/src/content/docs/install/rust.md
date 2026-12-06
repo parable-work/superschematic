@@ -103,9 +103,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Structs derive `Serialize` and `Deserialize`. JSON field names stay as the
-schema spelled them (`amountCents`); Rust fields are snake_case
-(`amount_cents`). A name that is a Rust keyword is a raw identifier
+Structs implement `Serialize` and `Deserialize`. The generator writes each
+impl out in full rather than deriving it, so a generated crate depends on
+`serde` without its `derive` feature and compiles no proc macro for it.
+JSON field names stay as the schema spelled them (`amountCents`); Rust
+fields are snake_case (`amount_cents`). An enum is a Rust enum that
+derives `Copy`, `Eq`, `Hash`, `PartialOrd` and `Ord`, ordered as the
+schema lists its values, so it keys a `BTreeMap` and sorts (#837). A name that is a Rust keyword is a raw identifier
 (`r#type`), except `crate`, `self`, `Self` and `super`, which cannot be and
 take a trailing underscore (`self_`). The SDK's methods and fields and the
 server's argument fields follow the same rule. Scalars are aliases onto
@@ -173,6 +177,15 @@ fn read(value: serde_json::Value) -> Result<Money, ParseError> {
 
 A `ParseError` says which step refused the value: `NotAnObject`,
 `UnknownFields`, `Invalid` with the errors, or `Decode` with serde's.
+
+`parse_<type>_bytes(bytes, UnknownFields::Refuse)` does the same from the
+request's raw bytes. For a struct whose fields are scalars, enums, nested
+structs, lists and maps of them, or discriminated unions, it reads the
+JSON once, checking and decoding as it goes, with no `serde_json::Value`
+built between (#887, #897); for any other type it parses the value first
+and calls `parse_<type>`. It answers what `parse_<type>` answers for the
+same bytes. A generated Rust server reads an eligible operation's body
+this way.
 
 A union whose members all have validators gets `validate_<union>`,
 `prepare_<union>` and `parse_<union>`. `validate_<union>` picks the member
@@ -763,6 +776,12 @@ async runtime drives `handle` with the runtime's `block_on`, which polls
 on the calling thread: an API whose databases are SQLite files, and that
 calls no other server, awaits nothing that needs a reactor.
 
+The API crate's default `server` feature is the transport: `build_router`,
+axum and tokio. A host that only calls `Api::handle` depends on the crate
+with `default-features = false` (#589). `handle` then routes each request
+itself, with no axum, tokio or tower in the build, and answers as the
+router does.
+
 A schema with an `@envVars` class (see
 [Modeling types](/superschematic/guides/modeling-types/)) also gets the
 crate's `config` module, whose `load_config()` reads the class's
@@ -960,10 +979,15 @@ starts, from the plans `stack build --release` records
 
 The platform features of D152 to D159, runtime providers, references and
 attachments, recurrence and the calendar, search across tables,
-notifications, outside parties and agent runs, are built in TypeScript
-first. Their Rust parts, in the runtime, the repositories and the server,
-are mostly not built yet; each guide says what is left
-([Runtime providers](/superschematic/guides/runtime-providers/)).
+notifications, outside parties and agent runs, were built in TypeScript
+first. The Rust runtime, the repositories and the generated server now
+serve them too, on Postgres and on a SQLite file, and the generated server
+builds them into its `Deps`; the table at the top of each guide says what
+is left in Rust
+([Runtime providers](/superschematic/guides/runtime-providers/),
+[Notifications](/superschematic/guides/notifications/),
+[Outside parties](/superschematic/guides/parties/),
+[Agent runs](/superschematic/guides/agent-runs/)).
 
 ### Jobs and workers
 

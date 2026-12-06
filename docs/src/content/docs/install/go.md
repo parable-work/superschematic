@@ -524,10 +524,15 @@ add.
 
 The platform features of D152 to D159, runtime providers, references and
 attachments, recurrence and the calendar, search across tables,
-notifications, outside parties and agent runs, are built in TypeScript
-first. Their Go parts, in the runtime, the ORM and the server, are mostly
-not built yet; each guide says what is left
-([Runtime providers](/superschematic/guides/runtime-providers/)).
+notifications, outside parties and agent runs, were built in TypeScript
+first. The Go runtime, the ORM and the generated server now serve them
+too, on Postgres and on a SQLite file, and the generated server builds
+them into its `Deps`; the table at the top of each guide says what is
+left in Go
+([Runtime providers](/superschematic/guides/runtime-providers/),
+[Notifications](/superschematic/guides/notifications/),
+[Outside parties](/superschematic/guides/parties/),
+[Agent runs](/superschematic/guides/agent-runs/)).
 
 ### On a SQLite file
 

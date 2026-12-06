@@ -111,10 +111,10 @@ moves the job to done and releases the lease:
 
 <Snippet example="engine-jobs" file="src/dev.ts" symbol={['finish', 'fail']} />
 
-- **Retries keeps no result.** A table's Retries takes no `resultField`.
-  The example keeps a result in the successful attempt's `detail`, since
-  its workers write a job only through the work's operations; an app
-  whose holders may update the row writes it there, with the token.
+- **A result goes where the config says.** With `resultField`,
+  `recordAttempt({ result })` writes a kept attempt's result to that own
+  field of the row (#588). The example keeps a result in the successful
+  attempt's `detail` instead, beside the attempt it belongs to.
 - **A failure of a terminal class** fails the job for good: the
   example's operator cancels a running job with a `cancel` directive,
   which the holder reads at its next heartbeat and records as a
@@ -285,7 +285,7 @@ Attempts counted per failure class, against per-class caps and a total.
 
 | | |
 | --- | --- |
-| Config | `classes` (required: `{ attempts, hint?, backoff? }` or `"terminal"`), `totalAttempts` and `exhaustedState`, required; `limitsField`, `limitsPermission`, `keepBest`, `stuckAfter`, `from`, `permission`; on a table `retryInto`, `then`, `giveUpAfterMs`, `window`, `keyField` and `status` |
+| Config | `classes` (required: `{ attempts, hint?, backoff? }` or `"terminal"`), `totalAttempts` and `exhaustedState`, required; `limitsField`, `limitsPermission`, `keepBest`, `stuckAfter`, `from`, `permission`, `resultField`; on a table `retryInto`, `then`, `giveUpAfterMs`, `window`, `keyField` and `status` |
 | Fields | `total`, `classAttempts`, `bestScore`, `exhausted`, `stuck`, `retryAt`, `failingSince`, `keyedBy`; a list filters on `exhausted` |
 | Operation | `recordAttempt({ failure?, score?, result?, signature?, predicates?, detail? })`, which returns the class's `hint` |
 | Guard | once exhausted, transitions to any state but `exhaustedState`, and acquiring, are `vetoed` (`exhausted`); `limitsField` changes only with `limitsPermission`, and never by the lease holder (`limits_fixed`) |

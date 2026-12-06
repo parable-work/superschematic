@@ -60,6 +60,11 @@ type Config struct {
 	// Identity.Middleware.
 	AuthMiddleware func(gohttp.Handler) gohttp.Handler
 
+	// PermissionMatcher replaces the default dotted-path permission matcher
+	// for route permission checks and behavior callers. Optional: nil uses
+	// Identity's custom matcher when set, or the default dotted-path matcher.
+	PermissionMatcher runtimesession.Matcher
+
 	// RateLimitStore is shop-cache, the memory store the API's config names
 	// its rateLimitStore (D75): each @rateLimit route counts in it, so every
 	// replica spends one budget. Optional: nil, or a disabled store, counts
@@ -148,6 +153,11 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 	// The credentialed CORS middleware runs first, so it answers the
 	// preflights of the identity config's trusted origins.
 	r.Use(cfg.Identity.CORS())
+	if matcher := cfg.PermissionMatcher; matcher != nil {
+		r.Use(runtimesession.WithMatcher(matcher))
+	} else if matcher := cfg.Identity.CustomMatcher(); matcher != nil {
+		r.Use(runtimesession.WithMatcher(matcher))
+	}
 
 	// Add logger middleware for request-scoped logging
 	r.Use(LoggerMiddleware(cfg.Logger))

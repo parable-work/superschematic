@@ -307,8 +307,11 @@ needs, held to one set of answers by
 Over SQL each word is one condition, all of them ANDed:
 `search_text ILIKE $1 ESCAPE '\'` on Postgres, which the trigram index on
 a table's [`search_text`](/superschematic/guides/database-tables/#text-search)
-serves, and `search_text LIKE ?1 ESCAPE '\'` on SQLite, which reads every
-row and folds case in ASCII alone.
+serves, and `search_text LIKE ?1 ESCAPE '\'` on SQLite, which the
+table's FTS5 trigram index answers for a word of three characters or more
+(#642) and a shorter word reads every row for. SQLite's own `LIKE` folds
+case in ASCII alone; the Go runtime's `sqlitefile` package replaces it on
+the driver with one that folds as `search.Fold` does (#655).
 
 The Go ORM writes the Postgres conditions itself (D62, amended). A table
 with search fields has `SearchText *string` on its filter,

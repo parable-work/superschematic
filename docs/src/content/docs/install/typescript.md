@@ -432,6 +432,12 @@ and `T | null` for a `Nullable<T>`, which resolves to `null` when the
 server answers null. An object type's or a union's values in a map are
 decoded one by one, as a list's elements are.
 
+A `@subscribable` operation also has `subscribe<Operation>`, an async
+iterator of its results, and the package exports a live client beside
+the SDK, `./store`, `./live` and `./react`: one shared stream per
+operation and arguments, and a React hook per operation (#698;
+[The TypeScript live client and React hooks](/superschematic/guides/subscriptions/#the-typescript-live-client-and-react-hooks)).
+
 ## Serve a generated API
 
 An API schema can be served by a generated TypeScript router instead of the

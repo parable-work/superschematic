@@ -3,6 +3,7 @@ Loaded schema shop-orders (kind API): 19 types, 1 enums, 7 scalars, 6 operation 
   - not checked: shop-db must enable outputs.types.go, outputs.types.python, outputs.types.rust and outputs.types.typescript, since shop-orders's types import theirs; build --with-deps and build-all check it
   + types-go written to .../schemas/dist/types/go/shop-orders
   + types-python written to .../schemas/dist/types/python/shop-orders
+  + env-config-python written to .../schemas/dist/types/python/shop-orders/acme_types_shop_orders
   + types-rust written to .../schemas/dist/types/rust/shop-orders
   + types-typescript written to .../schemas/dist/types/typescript/shop-orders
   + env-config-typescript written to .../schemas/dist/types/typescript/shop-orders
@@ -11,4 +12,4 @@ Loaded schema shop-orders (kind API): 19 types, 1 enums, 7 scalars, 6 operation 
   + sdk-python written to .../schemas/dist/sdk/python/shop-orders
   + sdk-rust written to .../schemas/dist/sdk/rust/shop-orders
   + sdk-typescript written to .../schemas/dist/sdk/typescript/shop-orders
-Build complete: 10 outputs generated, 0 skipped
+Build complete: 11 outputs generated, 0 skipped

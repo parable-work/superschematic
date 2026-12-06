@@ -1,13 +1,13 @@
 ---
 title: Traces
-description: Send the traces of a stack's servers, jobs and workers to an OpenTelemetry collector, under stack dev and in your own environments, with OpenTelemetry's own environment variables.
+description: Send the traces, metrics and logs of a stack's servers, jobs and workers to an OpenTelemetry collector, under stack dev and in your own environments, with OpenTelemetry's own environment variables.
 sidebar:
   order: 5.7
 ---
 
 Every server, job and worker a stack generates, in Go, TypeScript and
 Rust, exports its traces over OTLP when its environment names a
-collector. Nothing about it goes in a schema: the configuration is
+collector, and its [metrics and logs](#metrics-and-logs) too. Nothing about it goes in a schema: the configuration is
 OpenTelemetry's standard environment variables, and without an endpoint
 no exporter starts and nothing is sent. D67 in the [decision log](https://github.com/parable-work/superschematic/blob/e8e685a5149a8897001153fb6cca1100ac90d0c0/docs/DECISIONS.md)
 records the decisions, and section 8.11 of
@@ -18,7 +18,8 @@ the design.
 
 | Built | Not built yet |
 | --- | --- |
-| traces over OTLP/HTTP in protobuf from every Go, TypeScript and Rust server, job and worker: a span per request, per call to another API, per job run and per worker message | metrics; logs over OTLP |
+| traces over OTLP/HTTP in protobuf from every Go, TypeScript and Rust server, job and worker: a span per request, per call to another API, per job run and per worker message, which continues the trace that enqueued it | |
+| [metrics and logs](#metrics-and-logs) over OTLP/HTTP from every Go, TypeScript and Rust server, job and worker that runs as a process: request durations, queue claims and outcomes, memory store calls, and each log line with the `trace_id` and `span_id` of its span | metrics and logs from a Worker on Cloudflare, which exports its traces alone |
 | `stack dev` and `stack run` hand your shell's `OTEL_` variables to each process | a collector that `stack dev` starts for you |
 | [on gcp](#on-google-cloud), an environment's `telemetry` exports to Cloud Trace, or to a collector, with its headers from a secret, and a deployable's turns its own off or on | a collector on gcp that the target runs for you |
 | on cloudflare, an environment's `telemetry` exports each server's, job's and worker's traces to the collector its `endpoint` names, with its headers from a secret, and a deployable's turns its own off or on ([Servers on Workers](/superschematic/guides/stacks/#servers-on-workers)) | a collector on cloudflare that the target runs for you |
@@ -62,8 +63,13 @@ To stop, unset the variable, or set `OTEL_SDK_DISABLED=true`.
 
 A request's span is the child of the `traceparent` it carries, and a call
 sends `traceparent` and `tracestate`, so a callee's span is the call's
-child, whatever language each server is in. A job's run and a worker's
-message each begin a trace of their own. A span records an error when the
+child, whatever language each server is in. A job's run begins a trace of
+its own. An enqueue in a traced request writes the request's
+`traceparent` in the message's row of the queue's table, and the worker's
+span for the message is its child, so an order placed and its fulfilment
+are one trace, in any language on Postgres or SQLite (#645). A message
+with no `traceparent`, or one that does not parse, begins a trace of its
+own. A span records an error when the
 response is a 5xx, the call fails, or the job or the message handler
 returns an error.
 
@@ -92,11 +98,11 @@ exported.
 
 | Variable | Read as |
 | --- | --- |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | the collector's base URL; `/v1/traces` is added. Export is on when it or the next is set |
-| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | the full URL of the traces |
-| `OTEL_EXPORTER_OTLP_HEADERS` | headers on each export, such as a vendor's key: `x-api-key=...` |
-| `OTEL_EXPORTER_OTLP_TIMEOUT` | milliseconds an export may take, 10000 unless set |
-| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf`, the only protocol, or unset |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | the collector's base URL; `/v1/traces`, `/v1/metrics` and `/v1/logs` are added. It turns export of all three on |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `_METRICS_ENDPOINT`, `_LOGS_ENDPOINT` | the full URL of that signal's export, which turns that signal on, over the base URL for it. A Worker reads the traces one alone |
+| `OTEL_EXPORTER_OTLP_HEADERS` | headers on each export, such as a vendor's key: `x-api-key=...`; `_TRACES_HEADERS`, `_METRICS_HEADERS` and `_LOGS_HEADERS` for one signal |
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | milliseconds an export may take, 10000 unless set, and its form per signal |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf`, the only protocol, or unset, and its form per signal |
 | `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | over the defaults above |
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | `always_on`, `always_off`, `traceidratio`, and each as `parentbased_`; `parentbased_always_on` unless set. A ratio is 0 to 1 |
 | `OTEL_PROPAGATORS` | `tracecontext`, `baggage` or `none`; `tracecontext,baggage` unless set |
@@ -108,6 +114,32 @@ job or worker at its start with an error that names the variable, as a
 config field that does not parse does. A collector takes OTLP over HTTP on
 port 4318 by convention: point the deployables there, not at its gRPC
 port, 4317.
+
+## Metrics and logs
+
+The variable that turns traces on turns metrics and logs on too, in every
+Go, TypeScript and Rust server, job and worker that runs as a process:
+under `stack dev`, on gcp, and in a container. A Worker on Cloudflare
+exports its traces alone. To send only traces, set
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` in place of the base URL; to send
+metrics or logs elsewhere, set their own endpoint.
+
+Metrics go out every minute, by OpenTelemetry's periodic reader, under
+the same resource as the spans:
+
+| Metric | Kind | Recorded |
+| --- | --- | --- |
+| `http.server.request.duration` | histogram, seconds | per request to a server, by method, route template and status |
+| `superschematic.queue.claims` | counter | messages a worker claimed, by queue (`messaging.destination.name`) and `outcome`, `ok` or `error` |
+| `superschematic.queue.outcomes` | counter | messages a worker finished, by queue and `outcome`: `completed`, `retried`, `dead`, `released` or `error` |
+| `superschematic.queue.process.duration` | histogram, seconds | how long a handler took, by queue and outcome |
+| `memorystore.connection.up`, `memorystore.publish`, `memorystore.receive`, `memorystore.decode_failure`, `memorystore.key` | gauge and counters | a [memory store's](/superschematic/guides/memory-stores/) connection and calls, by store and declaration, never a key or a part |
+
+Each JSON log line a server, job or worker writes inside a span carries
+the span's `trace_id` and `span_id`, in lowercase hex, so a log search
+finds a trace's lines, and with log export on each line also goes to the
+collector as an OTLP log record. A Rust deployable does both through the
+HTTP runtime's `otel` feature, which its generated crate turns on.
 
 ## On Google Cloud
 
