@@ -1,7 +1,8 @@
 // fixture-blueprint-api over fixture-blueprint-db's SQLite file in Go (D149),
 // written into the generated API module by TestBlueprintGoAPIOnSQLite: creates
 // batches through the SQLite ORM (stamping Job children via Blueprint) and
-// drives the generated BatchActions and JobActions HTTP endpoints.
+// drives the generated BatchActions and JobActions HTTP endpoints, the view
+// of Batch's blueprint and of Job's dependencies among them (#1008).
 package fixtureblueprintapi_test
 
 import (
@@ -91,6 +92,24 @@ func TestBlueprintAPIOnSQLite(t *testing.T) {
 		return resp.StatusCode, out
 	}
 
+	// get reads a route as alice.
+	get := func(t *testing.T, path string) (int, map[string]any) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer alice")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
 	t.Run("blueprint stamps jobs whose dependencies and workflow transitions serve over HTTP", func(t *testing.T) {
 		batch, err := db.GetBatchRepository().CreateOne(ctx, &orm.BatchCreate{
 			Title: "Nightly",
@@ -117,6 +136,29 @@ func TestBlueprintAPIOnSQLite(t *testing.T) {
 		status, _ := post(t, "/api/job/"+byStep["index"].Id.String()+"/status/transition", map[string]any{"to": "running"})
 		if status != http.StatusConflict {
 			t.Fatalf("blocked index transition status = %d, want 409", status)
+		}
+
+		// The view of a use that computes a value at a read (#1008): a
+		// batch's blueprint answers its children, each step's key and its
+		// job's id, and a job's dependencies whether a blocker holds it up.
+		status, view := get(t, "/api/batch/"+batch.Id.String()+"/blueprint/view")
+		viewed, _ := view["data"].(map[string]any)
+		children, _ := viewed["children"].([]any)
+		if status != http.StatusOK || len(children) != 3 {
+			t.Fatalf("the batch's blueprint view = %d %v, want its three children", status, view)
+		}
+		for _, each := range children {
+			child, _ := each.(map[string]any)
+			key, _ := child["key"].(string)
+			if job := byStep[key]; job == nil || child["id"] != job.Id.String() {
+				t.Fatalf("the blueprint view's child %v names no job of the batch", child)
+			}
+		}
+		for step, blocked := range map[string]bool{"fetch": false, "index": true} {
+			status, view := get(t, "/api/job/"+byStep[step].Id.String()+"/dependencies/view")
+			if viewed, _ := view["data"].(map[string]any); status != http.StatusOK || viewed["blocked"] != blocked {
+				t.Fatalf("the dependencies view of %s = %d %v, want blocked %v", step, status, view, blocked)
+			}
 		}
 
 		// List blockers of report over HTTP shows index (audit skipped).
