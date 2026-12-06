@@ -1135,7 +1135,7 @@ func OwnFields(schema *ir.Schema, td *ir.TypeDef) []Column {
 
 // SpecFields are the fields of td, a table of schema, the core's spec of
 // the type lists (D103, D104): [OwnFields] in column order, then the
-// layout's audit, createdBy when a use reads it. A refusal of a config that
+// layout's audit, each audit field a use reads. A refusal of a config that
 // names a field the type lacks names them as the core's does ("its fields:
 // ..."), so the loader's checks that word it as the core does list these.
 // It is nil when td cannot be modelled ([Unmodelled]), which the build
@@ -1148,31 +1148,59 @@ func SpecFields(schema *ir.Schema, td *ir.TypeDef) []Column {
 	return append(ownColumns(schema, model), readAudit(td, model)...)
 }
 
-// auditColumns are the audit fields of the table model holds that the core
-// reads (D104): its createdBy, when it is a scalar column of the type's own
-// (no relation, no list, no map), which the repositories stamp with an
-// operation's caller (D87). updatedBy, deletedBy and the audit times are
-// not among them.
-func auditColumns(model *sqlutil.TableModel) []Column {
-	c := model.AuditColumn(sqlutil.AuditCreatedBy)
+// auditColumn is the audit field name of the table model holds as the core
+// reads it (D104): a scalar column of the type's own (no relation, no list,
+// no map), which the repositories stamp with an operation's caller (D87).
+// It is false for a table without one.
+func auditColumn(model *sqlutil.TableModel, name string) (Column, bool) {
+	c := model.AuditColumn(name)
 	if c == nil || c.Def == nil || c.Relation != "" || c.Def.TypeRef.IsArray || c.Def.TypeRef.IsMap {
+		return Column{}, false
+	}
+	return columnOf(name, c.Name, c.Def.TypeRef), true
+}
+
+// auditColumns are the audit fields of the table model holds that every by
+// and an Approvals gate may read (D104): its createdBy, when it is a scalar
+// column. A Workflow transition's by may name updatedBy and deletedBy too
+// (workflowAudit); the audit times are not among them.
+func auditColumns(model *sqlutil.TableModel) []Column {
+	c, ok := auditColumn(model, sqlutil.AuditCreatedBy)
+	if !ok {
 		return nil
 	}
-	return []Column{columnOf(sqlutil.AuditCreatedBy, c.Name, c.Def.TypeRef)}
+	return []Column{c}
 }
+
+// workflowAudit are the audit fields, beside createdBy, that a Workflow
+// transition's by may name (D104, #588): updatedBy, whom the row's last
+// write was by, and deletedBy.
+var workflowAudit = []string{sqlutil.AuditUpdatedBy, sqlutil.AuditDeletedBy}
 
 // readAudit are the audit columns of the table model holds that the
 // layout's audit names (D104): auditColumns when a use of td reads
-// createdBy, and none otherwise, so a table whose behaviors read no audit
-// field converts none in its row reads. A use reads it when a Workflow
-// transition's by names it, when a StateRules state's by names it, and when
-// an Approvals gate excludes the creator (excludeCreator absent or true),
-// which creator_cannot_sign reads it for.
+// createdBy, then each of workflowAudit a Workflow transition's by of td
+// names, and none otherwise, so a table whose behaviors read no audit
+// field converts none in its row reads. A use reads createdBy when a
+// Workflow transition's by names it, when a StateRules state's by names it,
+// and when an Approvals gate excludes the creator (excludeCreator absent or
+// true), which creator_cannot_sign reads it for.
 func readAudit(td *ir.TypeDef, model *sqlutil.TableModel) []Column {
 	var out []Column
 	for _, ref := range td.TableBehaviors() {
 		if len(ref.Config) > 0 && readsCreatedBy(ref) {
 			out = auditColumns(model)
+			break
+		}
+	}
+	for _, name := range workflowAudit {
+		for _, ref := range td.TableBehaviors() {
+			if ref.Name != "Workflow" || !slices.Contains(workflowBy(ref), name) {
+				continue
+			}
+			if c, ok := auditColumn(model, name); ok {
+				out = append(out, c)
+			}
 			break
 		}
 	}
@@ -1192,6 +1220,24 @@ func readAudit(td *ir.TypeDef, model *sqlutil.TableModel) []Column {
 	return out
 }
 
+// workflowBy are the entries the by of the transitions of ref, a Workflow
+// use, name, in config order; none for a config that does not read.
+func workflowBy(ref ir.BehaviorRef) []string {
+	var config struct {
+		Transitions []struct {
+			By []string `json:"by"`
+		} `json:"transitions"`
+	}
+	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+		return nil
+	}
+	var out []string
+	for _, transition := range config.Transitions {
+		out = append(out, transition.By...)
+	}
+	return out
+}
+
 // readsCreatedBy reports whether the table use ref reads the row's
 // createdBy (D104): a Workflow whose transition's by names it, a StateRules
 // whose state's by names it, or an Approvals with a gate that excludes the
@@ -1200,19 +1246,7 @@ func readAudit(td *ir.TypeDef, model *sqlutil.TableModel) []Column {
 func readsCreatedBy(ref ir.BehaviorRef) bool {
 	switch ref.Name {
 	case "Workflow":
-		var config struct {
-			Transitions []struct {
-				By []string `json:"by"`
-			} `json:"transitions"`
-		}
-		if json.Unmarshal(ref.Config, &config) != nil {
-			return false
-		}
-		for _, transition := range config.Transitions {
-			if slices.Contains(transition.By, sqlutil.AuditCreatedBy) {
-				return true
-			}
-		}
+		return slices.Contains(workflowBy(ref), sqlutil.AuditCreatedBy)
 	case "StateRules":
 		var config struct {
 			States map[string]struct {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
 	rules "github.com/parable-work/superschematic/runtime/rules/go"
@@ -185,6 +186,105 @@ func TestAnOperationTheCoreAnswersWithNoWriteWritesNothing(t *testing.T) {
 		}
 		if got := storedOrder(t, db, uuidColumn); got == nil || *got != (stored{Title: "Desk", Status: "paid", EnteredAt: 1000, Version: 1}) {
 			t.Errorf("the row = %+v, want paid since 1000 at version 1", got)
+		}
+	})
+}
+
+// ownedQuestionLayout is a Question as the generator lays it out when its
+// status's by names the row's last writer, who deleted it and its owner
+// (D104, #588): the audit fields updatedBy and deletedBy beside createdBy,
+// and ownerId, the key of the to-one relation owner, which by names as
+// owner.
+func ownedQuestionLayout() *rules.Layout {
+	table := questionTable()
+	table.Own = []rules.Column{
+		{Field: "prompt", Column: "prompt", Type: "string"},
+		{Field: "ownerId", Column: "owner_id", Type: "Identity.UUID"},
+	}
+	table.Audit = []rules.Column{
+		{Field: "createdBy", Column: "created_by", Type: "Identity.UUID"},
+		{Field: "updatedBy", Column: "updated_by", Type: "Identity.UUID"},
+		{Field: "deletedBy", Column: "deleted_by", Type: "Identity.UUID"},
+	}
+	const config = `{"states":["open","answered","withdrawn","closed"],"transitions":[
+		{"from":"open","to":"answered","by":["updatedBy"]},
+		{"from":"open","to":"withdrawn","by":["owner"]},
+		{"from":"open","to":"closed","by":["deletedBy","createdBy"]}]}`
+	table.Spec = rules.TypeSpec{
+		Name: "Question",
+		Uses: []rules.UseSpec{{Behavior: "Workflow", Config: json.RawMessage(config), Anchor: rules.Anchor{Field: "status"}}},
+		Fields: []rules.FieldSpec{
+			{Name: "prompt", Type: "string"},
+			{Name: "ownerId", Type: "Identity.UUID", Relation: &rules.RelationSpec{Name: "owner", Type: "Person"}},
+			{Name: "createdBy", Type: "Identity.UUID"},
+			{Name: "updatedBy", Type: "Identity.UUID"},
+			{Name: "deletedBy", Type: "Identity.UUID"},
+		},
+	}
+	return &rules.Layout{Types: map[string]*rules.Table{"Question": table}}
+}
+
+// A Workflow transition's by that names updatedBy, deletedBy or a to-one
+// relation by its name (D104, #588), on the archive's core over a real
+// database of each dialect: the layout's audit holds each audit field by
+// names, which a row read hands the core among the own fields, and the
+// relation's key field stands for the relation. Only the subject the field
+// holds makes the move; a field with no value names no one.
+func TestAByNamesTheLastWriterAndARelation(t *testing.T) {
+	rulestest.Each(t, func(t *testing.T, db *rulestest.DB) {
+		types := db.ColumnTypes()
+		uuid := "TEXT"
+		if db.Dialect == rules.DialectPostgres {
+			uuid = "UUID"
+		}
+		db.Exec(t, fmt.Sprintf(`CREATE TABLE "question" (id %[1]s PRIMARY KEY, prompt %[2]s, owner_id %[1]s, created_by %[1]s, updated_by %[1]s, deleted_by %[1]s, status %[2]s, status_entered_at %[3]s, _version %[4]s)`,
+			uuid, types.Text, types.Timestamp, types.Version))
+		for _, ddl := range db.BumpVersion("question") {
+			db.Exec(t, ddl)
+		}
+		// alice wrote the row last and bob owns it; no one deleted it.
+		db.Exec(t, fmt.Sprintf(`INSERT INTO "question" (id, prompt, owner_id, created_by, updated_by, status) VALUES (%s, 'Which table?', %s, %s, %s, 'open')`, db.P(1), db.P(2), db.P(3), db.P(4)),
+			uuidColumn, bobColumn, carolColumn, aliceColumn)
+		layout := ownedQuestionLayout()
+		ctx := context.Background()
+		alice, bob, carol := wire(t, aliceColumn), wire(t, bobColumn), wire(t, carolColumn)
+		move := func(subject, to string) (json.RawMessage, error) {
+			t.Helper()
+			var out json.RawMessage
+			err := inTx(t, db, coreHost(layout), nil, func(host rules.Host, _ *rulestest.Tx) error {
+				var err error
+				out, err = rules.RunOperation(ctx, host, "Question", uuidKey, "status", "transition", json.RawMessage(`{"to":"`+to+`"}`), rules.Caller{Subject: subject}, nil)
+				return err
+			})
+			return out, err
+		}
+		vetoed := func(err error, by string) {
+			t.Helper()
+			refusal := refusalOf(t, err)
+			if refusal.Code != rules.CodeVetoed || !strings.Contains(string(refusal.Details), `"vetoCode":"not_principal"`) || !strings.Contains(string(refusal.Details), by) {
+				t.Errorf("refusal = %+v (%s), want not_principal naming %s", *refusal, refusal.Details, by)
+			}
+		}
+
+		// deletedBy holds no one on a live row, and createdBy holds carol.
+		_, err := move(alice, "closed")
+		vetoed(err, `"deletedBy"`)
+		// The relation's name stands for its key field, which holds bob.
+		_, err = move(alice, "withdrawn")
+		vetoed(err, `"owner"`)
+		// updatedBy holds alice, hyphenated in its column and base62 as
+		// her subject comes: bob and carol are not the last writer.
+		for _, other := range []string{bob, carol} {
+			_, err = move(other, "answered")
+			vetoed(err, `"updatedBy"`)
+		}
+		out, err := move(alice, "answered")
+		if err != nil {
+			t.Fatalf("the last writer's move: %v", err)
+		}
+		wantJSON(t, "the last writer's move", out, `{"from":"open","to":"answered"}`)
+		if got := db.Rows(t, fmt.Sprintf(`SELECT status, CAST(updated_by AS TEXT) FROM "question" WHERE id = %s`, db.P(1)), uuidColumn); len(got) != 1 || fmt.Sprint(got[0][0]) != "answered" || fmt.Sprint(got[0][1]) != aliceColumn {
+			t.Errorf("the row's status and updated_by = %v, want answered and %s: no command writes an audit field", got, aliceColumn)
 		}
 	})
 }

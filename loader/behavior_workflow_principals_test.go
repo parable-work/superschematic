@@ -176,9 +176,10 @@ func addField(question map[string]any, field map[string]any) {
 
 // TestWorkflowByIsHeldToTheTable (D104): a by entry names an own field of
 // the table that holds one subject, string, Identity.UUID or
-// Identity.UserID, a to-one relation's key field among them, or createdBy;
-// the build refuses a seat, a relation by its name, another audit field, a
-// name that is no field, a list, an encrypted field and a field of another
+// Identity.UserID, a to-one relation's key field among them or the
+// relation by its name, or createdBy, updatedBy or deletedBy (#588); the
+// build refuses a seat, a name that is no field or a field a behavior
+// owns, a list, an encrypted field and a field of another
 // type, in these words, the seat, the missing field and the type in the
 // core's; and the configSchema refuses a repeat that is not unchanged, an
 // empty overridePermission and an empty by, in the registry's words.
