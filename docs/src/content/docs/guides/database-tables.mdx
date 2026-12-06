@@ -5128,8 +5128,12 @@ this one (`link`), and a function:
   rows that relate to the row 500 at a time, up to 10,000; past that the value is `{ "over": true }` and its gate
   does not hold.
 - Rollups keeps no column. A read of the row computes its values through
-  the core; no repository, route or SDK serves that read yet. Rollups
-  joins and leaves a table with rows.
+  the core, which the use's `view` answers (`orm.batch.rollups.view(id)`,
+  `db.GetBatchRepository().Rollups().View(ctx, id)`, #812): a view's
+  `@computed("rollups.values")` field holds them, and a
+  `@behaviorOperations` set serves them at `GET batch/{id}/rollups/view`
+  ([What a view holds](/superschematic/guides/api-routes/#what-a-view-holds),
+  #1008). Rollups joins and leaves a table with rows.
 
 Dependencies keeps a row's edges in a sub-table,
 `<table>_dependencies_blockers`, each keyed by its number on the row, with

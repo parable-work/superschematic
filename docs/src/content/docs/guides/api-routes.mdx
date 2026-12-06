@@ -1570,6 +1570,48 @@ cycle checks and recursive reveal/access-log propagation). A result view
 with a `@virtual` field fails the load, since no implementation fills
 it: leave the field out, or write that operation by hand.
 
+A field marked `@computed("<use>.<field>")` holds a value a behavior of
+the table computes at a read, which no column holds (#812): a project's
+progress is its Rollups' `values`, a step's `blocked` its Dependencies',
+a ticket's `unread` its Comments'. Each generated operation that answers
+the view fills it from the use's `view` in the repositories, which reads
+the row through the behaviors' core as the caller, once per use per row;
+a delete reads it before the row goes. The Go, TypeScript and Rust
+servers serve it alike.
+
+```ts
+@source(Batch)
+export abstract class BatchView {
+  id: Identity.UUID;
+  title: string;
+  @computed("rollups.values")
+  progress: Generic.JSON;
+}
+```
+
+The field's type holds what the behavior's field narrows to under the
+use's config (#1008), and the loader refuses another:
+
+| The behavior's field | The view's field |
+| --- | --- |
+| a boolean (Dependencies' `blocked`) | `boolean` |
+| an integer (Comments' `unread`) | `Generic.Int64` or `number` |
+| an object of named members (Rollups' `values`, a member per rollup) | a type of the API's own with a field per member and no other |
+| a value of more than one shape (a rollup's own value, which is `{ "over": true }` past its bound) | `Generic.JSON` |
+| a list, or a map of one schema's values | a list or a `Map` of what its items are |
+| any of them | `Generic.JSON`, which holds any value |
+
+A field a read may leave out (Blueprint's `children`, until the row is
+stamped) is null in the view, so it is optional or `Generic.JSON`.
+
+```
+StepView.blocked is @computed("dependencies.blocked") and declares string, and fixture-steps-db.Step's dependencies, Dependencies, computes blocked as boolean: declare it boolean, or Generic.JSON, which holds any value (#1008)
+```
+
+A computed field takes no filter and no sort, no body holds it, and a
+nested view holds none. A list reads each row's once, so a list whose
+`maxLimit` is over 100 draws a warning.
+
 A create's body is a `@source` view of the columns a caller may set. The
 loader refuses, in it and in an update's body:
 
@@ -2126,12 +2168,13 @@ package: one typed function per view and one per operation, mounted with
 the database the routes take as `Config.DB`. It serves tables and keyed
 projections (`read` and `list`), nested `@source` views loaded through
 the ORM's `Fields`, `PUT` upserts, non-UUID parent keys, Date/DateTime/
-Decimal keys, and views holding scalars, enums, lists, maps, JSON values
-and embedded objects, and row rules whose members, or paths through
-relations, end at a UUID, a text or a list of ids. Any operation the Go
-server cannot serve yet (such as `@computed` view fields, or a row rule
-member of another type) stays in the namespace's interface and its
-scaffold, and the build warns of each, with why.
+Decimal keys, and views holding scalars, enums, lists, maps, JSON values,
+embedded objects and `@computed` fields, which it reads through the
+repository's `<Use>().View` in the operation's transaction (#1008), and
+row rules whose members, or paths through relations, end at a UUID, a
+text or a list of ids. Any operation the Go server cannot serve yet (such
+as a row rule member of another type) stays in the namespace's interface
+and its scaffold, and the build warns of each, with why.
 
 The API's other table operations are still served. A Go type holds an
 optional number or text without a pointer, so a Go response leaves such
@@ -2181,7 +2224,7 @@ Each of these has something that stands in until it is:
 | --- | --- |
 | a write fenced by the row's `_version` on the Go and Rust servers | the TypeScript server fences updates and deletes on `_version` (409 on stale version); Go and Rust updates are last-write |
 | one declaration that serves a whole table | each operation and each view is declared |
-| the Go server's handlers for `@computed` view fields, and for a row rule member that is neither a UUID, a text nor a list of ids | a Go API implements those operations by hand; the TypeScript server serves them |
+| the Go server's handlers for a row rule member that is neither a UUID, a text nor a list of ids | a Go API implements those operations by hand; the TypeScript server serves them |
 
 ## Per-record access
 
@@ -2962,6 +3005,20 @@ its fields, in field order:
 | SDK | `sdk.order.status.transition(id, { to: OrderStatusState.Paid })` ([Client SDKs](/superschematic/guides/client-sdks/#a-tables-behavior-operations)) |
 | MCP tool | `order_status_transition`, with the behavior's invocation policy ([MCP tools](/superschematic/reference/mcp-tools/#a-tables-behavior-operations)) |
 | Handler | generated: it runs the operation through the database's repositories and the behaviors' core, in one transaction |
+
+A use whose behavior computes a value at a read gets one more
+operation, `view`, a `GET` that takes the row's key alone and answers
+those values as the caller reads them (#713, #1008): Comments' `unread`,
+Rollups' `values`, Dependencies' `blocked` and Blueprint's `children`,
+the fields a view's [`@computed`](#what-a-view-holds) field names.
+
+| | `Batch`'s `rollups`, `view` |
+| --- | --- |
+| Route | `GET /api/batch/{id}/rollups/view`: the row's key in the path, and no body |
+| Types | `BatchRollupsViewResult` (`values`, a member per rollup of the config) |
+| SDK | `sdk.batch.rollups.view(id)` |
+| MCP tool | `batch_rollups_view`, a read |
+| Handler | generated: it reads the row through the repository's `view` and the behaviors' core, as the caller |
 
 The route and the tool follow the table, the field and the operation, in
 kebab and snake case (`shipment/{id}/payment-status/transition`,
