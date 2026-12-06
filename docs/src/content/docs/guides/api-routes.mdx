@@ -3369,11 +3369,13 @@ the operations' results and the sub-table are what there is.
 
 ## A table's reactions and its change queue
 
-A table implements `Reactions` to move Workflow statuses when its rows, or
-the rows that point at it, are written (D103): a project that becomes
-active when a task starts, done once every task is done, failed once one
-fails, a task that starts when it is marked urgent. Each rule is one `when`
-and one `then`:
+A table implements `Reactions` to move Workflow statuses and set fields
+when its rows, or the rows that point at it, are written (D103, #818): a
+project that becomes active when a task starts, done once every task is
+done, failed once one fails, a task that starts when it is marked urgent,
+a project that takes the title of the task that started as its headline, a
+task that clears its priority once it is done. Each rule is one `when` and
+one `then`:
 
 ```ts
 // projects-db
@@ -3390,13 +3392,16 @@ export abstract class Project implements Reactions<Project, {
   @key
   id: AutoGenerate<Identity.UUID>;
   name: string;
+  headline?: string;
   status: Workflow<typeof projectFlow>;
 }
 
 export abstract class Task implements Reactions<Task, {
   rules: [
     { when: { enters: "doing" }; then: { link: "project"; transition: "active" } },
-    { when: { changes: { field: "priority"; to: "urgent" } }; then: { transition: "doing" } }
+    { when: { changes: { field: "priority"; to: "urgent" } }; then: { transition: "doing" } },
+    { when: { enters: "doing" }; then: { link: "project"; set: { headline: { field: "title" } } } },
+    { when: { enters: "done" }; then: { set: { priority: null } } }
   ];
 }> {
   @key
@@ -3433,8 +3438,47 @@ one that is gone, and a row that has moved on from the state its rule
 entered (or the value its `changes` rule named) are left as they are, and
 the write it heard is not refused. A move refused because the worker lacks
 a transition's permission fails the change's message, which the worker
-tries again after the queue's backoff. `status` names the Workflow field
-the rules read and move when the table has several (`status: "payment"`);
+tries again after the queue's backoff.
+
+`then: { set }` sets own fields of the row, and `then: { link, set }` own
+fields of the row its to-one relation `link` points at (#818). A `then`
+holds a `transition` or a `set`, never both: two rules with the same
+`when` do both, in the order the config lists them. Each field is named
+as a `changes` rule names one, a to-one relation by its name, and takes
+one of:
+
+| Value | Sets the field to |
+| --- | --- |
+| a string, a number, `true` or `false` | that value: a string for a string field, a member for an enum, a number for a number field (a whole one for a `Generic.Int64`), a boolean for a boolean field |
+| `null` | no value: the field must be optional |
+| `{ field: "title" }` | the value an own field of the row whose write the rule heard holds when the rule runs, a to-one relation giving its key: the row itself for `enters` and `changes`, the row of `schema` for `allTerminal` and `anyTerminal`. The two fields hold one type, or are relations to one table, and a field that may be empty sets only an optional one |
+
+A field whose value is not the text a schema writes (a relation, a time, a
+UUID, a list, a JSON field) takes `null` or a `{ field }`, not a literal.
+The set is one update of its target through the core, as a caller's update
+is: the target's validation and every behavior's guard meet it, Revisions
+records it, and the target's change queue carries it, so the target's own
+rules hear it. A set that leaves the fields as they are writes nothing. It
+is left where a move is left: a target that is gone, a row that has moved
+on from the state or the value its rule heard, an update a guard vetoes (a
+field a StateRules state freezes, say), and a `{ field }` of a linking row
+that is gone; an update the target's validation refuses fails the change's
+message, as a forbidden move does.
+A rule that sets another table's row writes it in the change of the row it
+heard, as the worker of that row's table. The build refuses a set of a
+field its target lacks, the key, an audit field (`createdAt`), a field a
+behavior owns (a Workflow's status, its named state, any column a behavior
+adds) and a field encrypted at rest, on the table and on the table `link`
+points at, and a value that does not fit. It also refuses rules on the row
+itself that set one another off in a circle: a set of a field sets off
+each `changes` rule on it whose `to` is absent or the value set, or any
+when the value is a `{ field }`, and a move sets off the `enters` rule of
+its state. Setting the rows of another table that point at the row
+(`each`), and the row that follows the one a relation points at (`{ next
+}`), are the next step of #818 and are refused until then.
+
+`status` names the Workflow field the rules read and move when the table
+has several (`status: "payment"`);
 with one, it is implied. A table may hold any number of rules; the build
 checks each against the table, its relations and the tables they name
 (`schema` a table of the same database, `link` its to-one relation to this
