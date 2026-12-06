@@ -1122,4 +1122,52 @@ describe('#943 Semantic activity-feed projection and GET /api/agents/runs/{id}/a
     });
     expect(vfs.metrics().mode).toBe('thin');
   });
+
+  test('compaction preserves original task prompt and incoming tool results stay adjacent to prior assistant toolCalls', async () => {
+    const seenTurns: ModelTurn[] = [];
+    const model: ModelProvider = {
+      async complete(turn) {
+        seenTurns.push(turn);
+        if (seenTurns.length === 1) {
+          return {
+            content: '',
+            toolCalls: [{ id: 'tc-after-compact', name: 'lookup', input: { id: '42' } }],
+            usage: { inputTokens: 100, outputTokens: 20 },
+          };
+        }
+        return {
+          content: 'Done after compaction.',
+          toolCalls: [],
+          usage: { inputTokens: 120, outputTokens: 15 },
+        };
+      },
+    };
+
+    const { agents, orm, seedRun } = makeHarness({ model });
+    const { runId } = await seedRun();
+
+    // Turn 1: explicit compaction after initial task — original task prompt must still be visible.
+    const r1 = await callTurnViaDirectPrincipal(agents, orm, runId, {
+      compaction: { summary: 'Earlier tool calls summarized.' },
+      messages: [],
+    });
+    expect(r1.status).toBe(200);
+    expect(seenTurns[0]!.messages.some(m => m.role === 'user' && String(m.content).includes('[Original task]'))).toBe(true);
+    expect(seenTurns[0]!.messages.some(m => m.role === 'user' && String(m.content).includes('Earlier tool calls summarized.'))).toBe(true);
+
+    // Turn 2: incoming batch contains a user message BEFORE the pending tool result;
+    // server must keep the matching tool result immediately adjacent to the assistant tool_use.
+    const r2 = await callTurnViaDirectPrincipal(agents, orm, runId, {
+      messages: [
+        { role: 'user', content: 'Follow-up note' },
+        { role: 'tool', toolCallId: 'tc-after-compact', toolName: 'lookup', content: '{"ok":true}' },
+      ],
+    });
+    expect(r2.status).toBe(200);
+    const msgs = seenTurns[1]!.messages;
+    const assistantIdx = msgs.findIndex(m => m.role === 'assistant' && m.toolCalls?.some(tc => tc.id === 'tc-after-compact'));
+    expect(assistantIdx).toBeGreaterThan(-1);
+    expect(msgs[assistantIdx + 1]).toMatchObject({ role: 'tool', toolCallId: 'tc-after-compact' });
+    expect(msgs[assistantIdx + 2]).toMatchObject({ role: 'user', content: 'Follow-up note' });
+  });
 });

@@ -1061,11 +1061,12 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
         continue;
       }
       if (msg.role === 'user') {
+        userSeen++;
         if (compaction && !skippedCompactionMessage) {
           skippedCompactionMessage = true;
+          sentUserMessages = Math.max(sentUserMessages, userSeen);
           continue;
         }
-        userSeen++;
         if (userSeen <= sentUserMessages) continue;
         sentUserMessages = userSeen;
         outgoing.push({ role: 'user', content: joinContentText(msg.content as string | TextContent[]) });

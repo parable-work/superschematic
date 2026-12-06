@@ -7105,6 +7105,18 @@ export function createAgents(options: AgentsOptions): Agents {
     const lastCompactionIdx = findLastIndex(replayEntries, e => e.kind === 'compaction');
     const activeHistory = lastCompactionIdx >= 0 ? replayEntries.slice(lastCompactionIdx + 1) : replayEntries;
     if (lastCompactionIdx >= 0) {
+      const initialTask = replayEntries.slice(0, lastCompactionIdx).find(e => e.kind === 'task');
+      if (initialTask) {
+        const rawTaskText = modelContentText(initialTask.content ?? '');
+        if (rawTaskText) {
+          const taskText = initialTask.untrusted ? escapeSemanticText(rawTaskText) : rawTaskText;
+          messages.push({
+            role: 'user',
+            content: `[Original task]\n${taskText}`,
+            ...(initialTask.untrusted ? { untrusted: true } : {}),
+          });
+        }
+      }
       const compactedEntry = replayEntries[lastCompactionIdx]!;
       const compactedUntrusted = Boolean(compactedEntry.untrusted) || replayEntries.slice(0, lastCompactionIdx).some(e => Boolean(e.untrusted));
       const rawSummary = modelContentText(compactedEntry.content ?? '');
@@ -7148,7 +7160,26 @@ export function createAgents(options: AgentsOptions): Agents {
     }
     // Current turn's incoming messages keep live multimodal ModelContentBlock[] intact while
     // the persisted transcript holds only compact document_ref placeholders.
-    for (const pair of incomingPairs) messages.push(pair.liveMessage);
+    // If the preceding message is an assistant turn with pending toolCalls, ensure matching
+    // tool results are emitted immediately after it before any user messages so strict
+    // tool_use/tool_result adjacency is never violated.
+    const lastRecordedMsg = messages.at(-1);
+    const pendingToolCallIds =
+      lastRecordedMsg?.role === 'assistant' && lastRecordedMsg.toolCalls && lastRecordedMsg.toolCalls.length > 0
+        ? new Set(lastRecordedMsg.toolCalls.map(tc => tc.id))
+        : null;
+    if (pendingToolCallIds) {
+      const matchingTools = incomingPairs.filter(
+        p => p.liveMessage.role === 'tool' && p.liveMessage.toolCallId && pendingToolCallIds.has(p.liveMessage.toolCallId)
+      );
+      const rest = incomingPairs.filter(
+        p => !(p.liveMessage.role === 'tool' && p.liveMessage.toolCallId && pendingToolCallIds.has(p.liveMessage.toolCallId))
+      );
+      for (const pair of matchingTools) messages.push(pair.liveMessage);
+      for (const pair of rest) messages.push(pair.liveMessage);
+    } else {
+      for (const pair of incomingPairs) messages.push(pair.liveMessage);
+    }
     if (limits.errorReflectionHint === true && incomingHasToolError) {
       messages.push({ role: 'user', content: ERROR_REFLECTION_HINT });
     }

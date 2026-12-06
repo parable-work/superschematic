@@ -648,4 +648,52 @@ describe('capability profiles, sizing tiers, egress control, credential broker, 
     expect(await browserPack.exportStorageState()).toEqual(savedStorageState);
     await browserPack.close();
   });
+
+  test('fetch extracts readable text from HTML responses by default, caps at 32 KiB, and supports raw: true', async () => {
+    const bigHtml = `<!DOCTYPE html>
+<html>
+  <head>
+    <title>Event Schedule</title>
+    <style>body { color: red; } ${'.x{margin:0}'.repeat(5000)}</style>
+    <script>window.__DATA__ = "${'a'.repeat(80000)}";</script>
+  </head>
+  <body>
+    <!-- hidden comment -->
+    <svg><path d="M0 0 L10 10"/></svg>
+    <main><h1>Spring Showcase</h1><p>Tickets &amp; Hours: 10am &ndash; 6pm</p></main>
+  </body>
+</html>`;
+    const bigJson = JSON.stringify({ items: Array.from({ length: 4000 }, (_, i) => `row-${i}`) });
+    const mockFetch = (async (url: string | URL | Request) => {
+      const target = String(url);
+      if (target.endsWith('/page')) {
+        return new Response(bigHtml, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } });
+      }
+      return new Response(bigJson, { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as typeof globalThis.fetch;
+
+    const fetchPack = createHardenedFetchTools({ fetch: mockFetch });
+    const ctx = { enableInternet: true, credentials: [], async useCredential() { throw new Error('unused'); } };
+
+    const extracted = (await fetchPack.handlers.fetch!({ url: 'https://example.com/page' }, ctx)) as any;
+    expect(extracted.status).toBe(200);
+    expect(extracted.untrusted).toBe(true);
+    expect(extracted.truncated).toBe(false);
+    expect(extracted.body).toContain('Event Schedule');
+    expect(extracted.body).toContain('Spring Showcase');
+    expect(extracted.body).toContain('Tickets & Hours');
+    expect(extracted.body).not.toContain('window.__DATA__');
+    expect(extracted.body).not.toContain('.x{margin:0}');
+    expect(extracted.body).not.toContain('hidden comment');
+    expect(extracted.body.length).toBeLessThan(200);
+
+    const rawRes = (await fetchPack.handlers.fetch!({ url: 'https://example.com/page', raw: true }, ctx)) as any;
+    expect(rawRes.body).toContain('<!DOCTYPE html>');
+    expect(rawRes.truncated).toBe(true);
+    expect(rawRes.body.length).toBe(32_768);
+
+    const jsonRes = (await fetchPack.handlers.fetch!({ url: 'https://example.com/data.json' }, ctx)) as any;
+    expect(jsonRes.truncated).toBe(true);
+    expect(jsonRes.body.length).toBe(32_768);
+  });
 });

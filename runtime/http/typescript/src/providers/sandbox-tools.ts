@@ -88,11 +88,68 @@ export interface SandboxToolPack {
   readonly schemas: Readonly<Record<string, { readonly description: string; readonly inputSchema: Record<string, unknown> }>>;
 }
 
+/** Default maximum response body size in characters for read-only `fetch` (32 KiB). */
+const DEFAULT_FETCH_MAX_BYTES = 32_768;
+
+/** Extracts readable plain text from an HTML document, stripping scripts, styles, SVGs, and markup. */
+export function extractReadableHtmlText(html: string): string {
+  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/iu.exec(html);
+  const title = titleMatch?.[1]?.replace(/\s+/gu, ' ').trim();
+  const body = html
+    .replace(/<!--[\s\S]*?-->/gu, ' ')
+    .replace(/<(script|style|noscript|svg|template)\b[^>]*>[\s\S]*?<\/\1>/giu, ' ')
+    .replace(/<(?:br|hr)\s*\/?>/giu, '\n')
+    .replace(/<\/(?:p|div|li|tr|h[1-6]|section|article|header|footer|nav|main|aside|blockquote|pre|dt|dd)>/giu, '\n')
+    .replace(/<[^>]+>/gu, ' ')
+    .replace(/&nbsp;/giu, ' ')
+    .replace(/&amp;/giu, '&')
+    .replace(/&lt;/giu, '<')
+    .replace(/&gt;/giu, '>')
+    .replace(/&quot;/giu, '"')
+    .replace(/&#39;|&apos;/giu, "'")
+    .replace(/&#(\d+);/gu, (_, code: string) => {
+      const n = Number(code);
+      return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
+    })
+    .replace(/&#x([0-9a-f]+);/giu, (_, hex: string) => {
+      const n = Number.parseInt(hex, 16);
+      return Number.isFinite(n) && n > 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '';
+    })
+    .replace(/[ \t\r\f\v]+/gu, ' ')
+    .replace(/ *\n */gu, '\n')
+    .replace(/\n{3,}/gu, '\n\n')
+    .trim();
+  if (title && !body.startsWith(title)) {
+    return `${title}\n\n${body}`.trim();
+  }
+  return body;
+}
+
+function isHtmlContentType(contentType: string): boolean {
+  const mime = contentType.split(';', 1)[0]?.trim().toLowerCase() ?? '';
+  return mime === 'text/html' || mime === 'application/xhtml+xml';
+}
+
 /** Builds hardened `fetch` (read-only GET/HEAD) and `http_request` (general HTTP + credentialed broker support) tools. */
 export function createHardenedFetchTools(options: HardenedNetworkOptions = {}): SandboxToolPack {
   const callFetch = options.fetch ?? globalThis.fetch;
-  const maxBytes = options.maxResponseBytes ?? 262_144;
+  const maxBytesHttp = options.maxResponseBytes ?? 262_144;
+  const maxBytesFetch = options.maxResponseBytes ?? DEFAULT_FETCH_MAX_BYTES;
   const timeoutMs = options.timeoutMs ?? 15_000;
+
+  const formatResponseBody = (
+    raw: string,
+    contentType: string,
+    readOnly: boolean,
+    rawRequested: boolean
+  ): { readonly body: string; readonly truncated: boolean } => {
+    const limit = readOnly ? maxBytesFetch : maxBytesHttp;
+    const text = readOnly && !rawRequested && isHtmlContentType(contentType) ? extractReadableHtmlText(raw) : raw;
+    return {
+      body: text.length > limit ? text.slice(0, limit) : text,
+      truncated: text.length > limit,
+    };
+  };
 
   const executeHttp = async (
     input: Readonly<Record<string, unknown>>,
@@ -104,6 +161,7 @@ export function createHardenedFetchTools(options: HardenedNetworkOptions = {}): 
     if (!rawUrl) throw new Error('url is required');
     const url = assertAllowedOutboundUrl(rawUrl, ctx, options);
     const method = String(input.method ?? defaultMethod).trim().toUpperCase();
+    const rawRequested = input.raw === true;
     if (readOnly && method !== 'GET' && method !== 'HEAD') {
       throw new Error(`fetch only permits GET or HEAD (received ${method}); use http_request for mutations`);
     }
@@ -154,12 +212,14 @@ export function createHardenedFetchTools(options: HardenedNetworkOptions = {}): 
       try {
         const res = await callFetch(url.toString(), { method, headers, ...(body !== undefined ? { body } : {}), redirect: 'manual', signal: controller.signal });
         const raw = await res.text();
+        const contentType = res.headers.get('content-type') ?? '';
+        const formatted = formatResponseBody(raw, contentType, readOnly, rawRequested);
         return {
           status: res.status,
           url: url.toString(),
-          contentType: res.headers.get('content-type') ?? '',
-          body: raw.length > maxBytes ? raw.slice(0, maxBytes) : raw,
-          truncated: raw.length > maxBytes,
+          contentType,
+          body: formatted.body,
+          truncated: formatted.truncated,
           untrusted: true,
         };
       } finally {
@@ -178,12 +238,14 @@ export function createHardenedFetchTools(options: HardenedNetworkOptions = {}): 
         signal: controller.signal,
       });
       const raw = await res.text();
+      const contentType = res.headers.get('content-type') ?? '';
+      const formatted = formatResponseBody(raw, contentType, readOnly, rawRequested);
       return {
         status: res.status,
         url: url.toString(),
-        contentType: res.headers.get('content-type') ?? '',
-        body: raw.length > maxBytes ? raw.slice(0, maxBytes) : raw,
-        truncated: raw.length > maxBytes,
+        contentType,
+        body: formatted.body,
+        truncated: formatted.truncated,
         untrusted: true,
       };
     } finally {
@@ -197,6 +259,7 @@ export function createHardenedFetchTools(options: HardenedNetworkOptions = {}): 
     properties: {
       url: { type: 'string', description: 'Absolute http(s) URL to fetch.' },
       headers: { type: 'object', additionalProperties: { type: 'string' } },
+      raw: { type: 'boolean', description: 'When true, return raw HTML markup instead of extracted readable text.' },
       credentialRef: { type: 'string', description: 'Optional credential reference to inject into a header via broker or sealed provider.' },
       credentialHeader: { type: 'string', description: 'Header name for credential injection (defaults to credential spec or authorization).' },
     },
