@@ -524,13 +524,23 @@ export type ProvenanceConfigSchema = {
 export type ReactionsConfigSchema = {
   /** The rules, each one when and one then, in the order they run. */
   readonly rules: ReadonlyArray<{
-    /** What the rule does: move the instance, or the instance its link points to, to a state through Workflow's transition. */
+    /** What the rule does, one of the two: move the instance, or the instance its link points to, to a state through Workflow's transition, or set own fields of it, as an update of its own. */
     readonly then: {
       /** A link of the type's Links config: the target is the instance it points to. The instance itself when absent. */
       readonly link?: string;
+      /** Own fields of the target to set, by JSON key, a to-one relation by its name. The write is an update of the target: its validation, every behavior's guard, Revisions and its change queue meet it as they meet any update, and a target whose guards refuse it is left as it is. A key, an audit field and a field a behavior owns are refused. */
+      readonly set?: { readonly [key: string]: string | number | boolean | null | {
+        /** An own field of the instance whose write the rule heard, by JSON key, a to-one relation by its name, which gives the key it holds: the instance itself for an enters or a changes rule, the linking instance for an allTerminal or an anyTerminal rule. */
+        readonly field: string;
+      } };
       /** The state to move the target to. */
-      readonly transition: string;
-    };
+      readonly transition?: string;
+    } & ({ readonly transition: string } | {
+      readonly set: { readonly [key: string]: string | number | boolean | null | {
+        /** An own field of the instance whose write the rule heard, by JSON key, a to-one relation by its name, which gives the key it holds: the instance itself for an enters or a changes rule, the linking instance for an allTerminal or an anyTerminal rule. */
+        readonly field: string;
+      } };
+    });
     /** What sets the rule off: one of enters, changes, allTerminal, anyTerminal, holds and revised. */
     readonly when: {
       /** The rule fires on an instance when an instance of schema that links to it through link changes or goes, and every instance that links to it there is in a terminal state of its own schema's Workflow, with an outcome outcomes lists when it is given, at least one. */

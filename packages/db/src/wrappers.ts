@@ -196,18 +196,69 @@ export interface ReactionsOn<T> {
   readonly status?: Extract<keyof T, string>;
 }
 
-/** One rule of ReactionsOn<T>. */
-export interface ReactionRuleOn<T> {
-  readonly when:
-    | { readonly enters: string }
-    | { readonly changes: { readonly field: Extract<keyof T, string>; readonly to?: unknown; readonly from?: unknown } }
-    | { readonly allTerminal: { readonly schema: string; readonly link: string; readonly outcomes?: readonly WorkflowOutcome[] } }
-    | { readonly anyTerminal: { readonly schema: string; readonly link: string; readonly outcomes: readonly WorkflowOutcome[] } };
-  readonly then: { readonly transition: string; readonly link?: Extract<keyof T, string> };
-}
+/**
+ * One rule of ReactionsOn<T>: what sets it off, and what it does. A rule that
+ * hears the row itself (enters, changes) reads the row's own fields in a set;
+ * one that hears the rows of another table (allTerminal, anyTerminal) reads
+ * that table's, which the build checks.
+ */
+export type ReactionRuleOn<T> =
+  | {
+      readonly when:
+        | { readonly enters: string }
+        | { readonly changes: { readonly field: Extract<keyof T, string>; readonly to?: unknown; readonly from?: unknown } };
+      readonly then: ReactionThenOn<T, Extract<keyof T, string>>;
+    }
+  | {
+      readonly when:
+        | { readonly allTerminal: { readonly schema: string; readonly link: string; readonly outcomes?: readonly WorkflowOutcome[] } }
+        | { readonly anyTerminal: { readonly schema: string; readonly link: string; readonly outcomes: readonly WorkflowOutcome[] } };
+      readonly then: ReactionThenOn<T, string>;
+    };
 
 /**
- * Rules that move Workflow statuses after a write commits (D103):
+ * What a rule of ReactionsOn<T> does, one of the two (#818): move the row, or
+ * the row its to-one relation link points at, to a state; or set own fields
+ * of it, in one update of that row, which its validation, every behavior's
+ * guard, Revisions and its change queue meet as they meet any update. A row
+ * whose guards refuse the update is left as it is. Two rules with one when
+ * do both, in the order the config lists them. Heard names the fields a
+ * `{ field }` may read. each, the rows of another table that point at the
+ * row, waits for the next step of #818.
+ */
+export type ReactionThenOn<T, Heard extends string = string> =
+  | { readonly transition: string; readonly link?: Extract<keyof T, string>; readonly set?: never; readonly each?: never }
+  | { readonly set: ReactionSetOn<T, Heard>; readonly link?: never; readonly transition?: never; readonly each?: never }
+  | {
+      [L in RelationNameOf<T>]: {
+        readonly link: L;
+        readonly set: ReactionSetOn<NonNullable<T[L]>, Heard>;
+        readonly transition?: never;
+        readonly each?: never;
+      };
+    }[RelationNameOf<T>];
+
+/**
+ * The own fields of the table R a then sets, each by its name, a to-one
+ * relation by the relation's (#818). The build refuses a key, an audit field
+ * and a field a behavior owns, a value that does not fit the field, and null
+ * for a field that is not optional.
+ */
+export type ReactionSetOn<R, Heard extends string = string> = {
+  readonly [F in Extract<keyof R, string>]?: ReactionValueOn<Heard>;
+};
+
+/**
+ * What a then sets a field to (#818): a string, a number or a boolean; null,
+ * which clears it; or `{ field }`, the value an own field of the row the rule
+ * heard holds when the rule runs, a to-one relation by its name giving its
+ * key.
+ */
+export type ReactionValueOn<Heard extends string = string> = string | number | boolean | null | { readonly field: Heard };
+
+/**
+ * Rules that move Workflow statuses and set fields after a write commits
+ * (D103, #818):
  * `export abstract class Project implements Reactions<Project, { rules: [...] }>`.
  * The type stays a table. A rule hears every write of the table's rows, and
  * of the rows of another table whose relation names this one (allTerminal,

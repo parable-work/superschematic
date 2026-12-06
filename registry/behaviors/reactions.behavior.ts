@@ -5,6 +5,21 @@ import { declaresBehavior, type Hears, type JsonSchema, type Names } from "@supe
 /** A string that is not empty. */
 type Named = JsonSchema<string, { minLength: 1 }>;
 
+/**
+ * What a then sets a field to: a string, a number or a boolean, null, which
+ * clears it, or { field }, the value an own field of the instance the rule
+ * heard holds when the rule runs.
+ */
+type SetValue = JsonSchema<unknown, { type: ["string", "number", "boolean", "null"] }> | {
+  /**
+   * An own field of the instance whose write the rule heard, by JSON key, a
+   * to-one relation by its name, which gives the key it holds: the instance
+   * itself for an enters or a changes rule, the linking instance for an
+   * allTerminal or an anyTerminal rule.
+   */
+  field: Named;
+};
+
 interface ReactionsConfig {
   /** The rules, each one when and one then, in the order they run. */
   rules: JsonSchema<{
@@ -105,18 +120,27 @@ interface ReactionsConfig {
       };
     }, { minProperties: 1; maxProperties: 1 }>;
     /**
-     * What the rule does: move the instance, or the instance its link points
-     * to, to a state through Workflow's transition.
+     * What the rule does, one of the two: move the instance, or the instance
+     * its link points to, to a state through Workflow's transition, or set
+     * own fields of it, as an update of its own.
      */
-    then: {
+    then: JsonSchema<{
       /** The state to move the target to. */
-      transition: Named;
+      transition?: Named;
+      /**
+       * Own fields of the target to set, by JSON key, a to-one relation by
+       * its name. The write is an update of the target: its validation,
+       * every behavior's guard, Revisions and its change queue meet it as
+       * they meet any update, and a target whose guards refuse it is left as
+       * it is. A key, an audit field and a field a behavior owns are refused.
+       */
+      set?: JsonSchema<Record<string, SetValue>, { minProperties: 1; maxProperties: 64 }>;
       /**
        * A link of the type's Links config: the target is the instance it
        * points to. The instance itself when absent.
        */
       link?: JsonSchema<string, { pattern: "^[a-z][A-Za-z0-9]{0,63}$" }>;
-    };
+    }, { oneOf: [{ required: ["transition"] }, { required: ["set"] }] }>;
   }[], { minItems: 1; maxItems: 64 }>;
   /**
    * The field of the type whose Workflow the rules read and move: an enters
@@ -128,17 +152,18 @@ interface ReactionsConfig {
 }
 
 /**
- * Rules that move Workflow statuses after a change commits: when the
- * instance's status enters a state, when a field of the instance, its own or
- * a behavior's, changes, when every instance that links to it through a link
- * is in a terminal state, optionally one with a listed outcome, when one of
- * them enters a terminal state with a listed outcome, when an all or any
- * rollup of the instance comes to hold, or when the instance one of its links
- * points to gains a revision or a release, move the instance, or the instance
- * one of its links points to, to a state. An engine runs them after the
- * commit, as the principal it names for its runner, so a rule never refuses
- * the change that set it off. A target already in the state, with no
- * transition to it, or whose guards refuse is left as it is.
+ * Rules that move Workflow statuses and set fields after a change commits:
+ * when the instance's status enters a state, when a field of the instance,
+ * its own or a behavior's, changes, when every instance that links to it
+ * through a link is in a terminal state, optionally one with a listed
+ * outcome, when one of them enters a terminal state with a listed outcome,
+ * when an all or any rollup of the instance comes to hold, or when the
+ * instance one of its links points to gains a revision or a release, move the
+ * instance, or the instance one of its links points to, to a state, or set
+ * own fields of it. An engine runs them after the commit, as the principal it
+ * names for its runner, so a rule never refuses the change that set it off. A
+ * target already in the state, with no transition to it, or whose guards
+ * refuse is left as it is.
  */
 @declaresBehavior({ requires: ["Workflow"], hearsChanges: true })
 export abstract class Reactions<C extends ReactionsConfig> {

@@ -134,8 +134,9 @@ holds<Matches<DependenciesConfig, DependenciesConfigSchema>>();
 holds<Matches<RollupsConfig, RollupsConfigSchema, `rollups.${string}.exemptions`>>();
 holds<Equal<RollupConfig["function"], RollupsConfigSchema["rollups"][string]["function"]>>();
 // status names one of a table's Workflows; an engine type has one, and
-// the engine does not read it.
-holds<Matches<ReactionsConfig, ReactionsConfigSchema, "status">>();
+// the engine does not read it. set writes a table's own fields (#818),
+// which the build holds to the table.
+holds<Matches<ReactionsConfig, ReactionsConfigSchema, "rules[].then.set" | "status">>();
 holds<Matches<ConstantsConfig, ConstantsConfigSchema, "oneWay">>();
 holds<Matches<StateRulesConfig, StateRulesConfigSchema, "status" | `states.${string}.by`>>();
 holds<Equal<StateRule["frozen"], StateRulesConfigSchema["states"][string]["frozen"]>>();

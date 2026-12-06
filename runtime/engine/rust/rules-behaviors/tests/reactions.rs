@@ -10,7 +10,13 @@
 //! a number, each then that leaves its target as it is, a move the worker
 //! may not make refusing the change, the config's checks in the core's
 //! words, the cycle check, what it listens to, and the config held to the
-//! declaration file's configSchema.
+//! declaration file's configSchema; and a then that sets fields (#818): on
+//! the row itself and through a link, each value (a literal, null, a field
+//! of the row the rule heard, the linking row for a terminal rule), a set
+//! left where the rule no longer holds, a guard's veto leaving the target
+//! and the rule's other effects standing, the target's own rules hearing
+//! the write, the defects of a field a type lacks, the define checks, each
+//! and next refused by name, and the circles of sets and moves.
 
 use std::collections::BTreeMap;
 
@@ -18,8 +24,8 @@ use serde_json::{json, Map, Value};
 use superschematic_rules::{
     key_of, merge_patch, Action, Answer, Behavior, Caller, ChangeSet, Code, Command, ConfigError,
     ConfigTarget, Core, Declaration, FieldSpec, GuardRequest, Hook, KeyedRow, LinkedRows, Listen,
-    Outcome, ReadRequest, Refusal, Row, RowChange, RowWrite, Source, TypeSpec, UseSpec, Veto, View,
-    WriteKind, LINKED_PAGE,
+    Outcome, ReadRequest, Refusal, Row, RowChange, RowWrite, Source, TypeSpec, UseSpec,
+    ValidationIssue, ValidationRequest, Veto, View, WriteKind, LINKED_PAGE,
 };
 use superschematic_rules_behaviors::{core, Reactions, ReactionsConfig};
 
@@ -118,9 +124,18 @@ impl Host {
             memory.specs.insert(spec.name.clone(), spec);
         }
         Host {
-            core: core().with(Freeze),
+            core: core().with(Freeze).with(Seal),
             memory,
         }
+    }
+
+    // own is a row's own fields as the host holds them.
+    fn own(&self, type_name: &str, key: &str) -> Value {
+        Value::Object(
+            self.memory.rows[&(type_name.to_owned(), key.to_owned())]
+                .own
+                .clone(),
+        )
     }
 
     // put writes a row: its own fields and its status, entered at a time.
@@ -331,11 +346,57 @@ impl Behavior for Freeze {
     }
 }
 
+// Seal: vetoes an update that names headline while a row's own sealed is
+// true, and refuses a headline left empty.
+struct Seal;
+
+impl Behavior for Seal {
+    type Config = ();
+
+    fn declaration(&self) -> Declaration {
+        Declaration::new("Seal").veto("sealed")
+    }
+
+    fn parse_config(&self, _raw: &Value, _target: &ConfigTarget<'_>) -> Result<(), ConfigError> {
+        Ok(())
+    }
+
+    fn validate(
+        &self,
+        _view: &View<'_, ()>,
+        request: &ValidationRequest<'_>,
+    ) -> Hook<Vec<ValidationIssue>> {
+        let ValidationRequest::Update { after, .. } = request else {
+            return Ok(Vec::new());
+        };
+        Ok(match after.get("headline") {
+            Some(Value::String(headline)) if headline.is_empty() => {
+                vec![ValidationIssue::new(
+                    "headline",
+                    "required",
+                    "headline is empty",
+                )]
+            }
+            _ => Vec::new(),
+        })
+    }
+
+    fn guard(&self, view: &View<'_, ()>, request: &GuardRequest<'_>) -> Hook<Option<Veto>> {
+        let GuardRequest::Update { patch, .. } = request else {
+            return Ok(None);
+        };
+        let sealed = view.own_field("sealed") == Some(Value::Bool(true));
+        Ok((sealed && patch.contains_key("headline"))
+            .then(|| Veto::new("it is sealed").with_code("sealed")))
+    }
+}
+
 // define runs the core's define check of a type.
 fn define(spec: &TypeSpec) -> Result<(), Refusal> {
     let command = Command::new(worker(), NOW, Action::Define);
     core()
         .with(Freeze)
+        .with(Seal)
         .drive(spec, &command, &mut Memory::default())
         .into_result()
         .map(|_| ())
@@ -431,11 +492,25 @@ fn the_config_checks_are_the_config_schema() {
                         "properties": {
                             "then": {
                                 "additionalProperties": false,
+                                "oneOf": [{"required": ["transition"]}, {"required": ["set"]}],
                                 "properties": {
                                     "link": link,
+                                    "set": {
+                                        "additionalProperties": {"oneOf": [
+                                            {"type": ["string", "number", "boolean", "null"]},
+                                            {
+                                                "additionalProperties": false,
+                                                "properties": {"field": {"minLength": 1, "type": "string"}},
+                                                "required": ["field"],
+                                                "type": "object"
+                                            }
+                                        ]},
+                                        "maxProperties": 64,
+                                        "minProperties": 1,
+                                        "type": "object"
+                                    },
                                     "transition": {"minLength": 1, "type": "string"}
                                 },
-                                "required": ["transition"],
                                 "type": "object"
                             },
                             "when": {
@@ -529,6 +604,42 @@ fn the_config_checks_are_the_config_schema() {
     assert_eq!(
         shape(json!({"rules": []})),
         ["/config/rules: must NOT have fewer than 1 items"]
+    );
+    // A then holds a transition or a set, one of the two (#818), and a
+    // set's value is a string, a number, a boolean, null or { field }.
+    let then = |then: Value| json!({"rules": [{"when": {"enters": "doing"}, "then": then}]});
+    assert_eq!(
+        shape(then(json!({"transition": "done", "set": {"title": "x"}}))),
+        ["/config/rules/0/then: must match exactly one schema in oneOf"]
+    );
+    assert_eq!(
+        shape(then(json!({"link": "project"}))),
+        [
+            "/config/rules/0/then: must match exactly one schema in oneOf",
+            "/config/rules/0/then: must have required property 'set'",
+            "/config/rules/0/then: must have required property 'transition'"
+        ]
+    );
+    assert_eq!(
+        shape(then(json!({"set": {}}))),
+        ["/config/rules/0/then/set: must NOT have fewer than 1 properties"]
+    );
+    assert_eq!(
+        shape(then(
+            json!({"set": {"title": {"literal": "x"}, "priority": ["a"], "note": {"field": ""}}})
+        )),
+        [
+            "/config/rules/0/then/set/note: must match exactly one schema in oneOf",
+            "/config/rules/0/then/set/note: must be string,number,boolean,null",
+            "/config/rules/0/then/set/note/field: must NOT have fewer than 1 characters",
+            "/config/rules/0/then/set/priority: must match exactly one schema in oneOf",
+            "/config/rules/0/then/set/priority: must be object",
+            "/config/rules/0/then/set/priority: must be string,number,boolean,null",
+            "/config/rules/0/then/set/title: unknown key \"literal\"",
+            "/config/rules/0/then/set/title: must match exactly one schema in oneOf",
+            "/config/rules/0/then/set/title: must have required property 'field'",
+            "/config/rules/0/then/set/title: must be string,number,boolean,null"
+        ]
     );
 }
 
@@ -1402,4 +1513,554 @@ fn a_cycle_of_rules_on_the_row_itself_is_refused() {
         {"when": {"enters": "open"}, "then": {"transition": "held"}}
     ]})))
     .is_ok());
+}
+
+// ---- a then that sets fields (#818) ----
+
+// A card: a task with a note, its points, whether it is flagged, who owns
+// it and who reviews it.
+fn card(reactions: Value) -> TypeSpec {
+    task(reactions)
+        .with_field(FieldSpec::new("note", "string"))
+        .with_field(FieldSpec::new("points", "number"))
+        .with_field(FieldSpec::new("flagged", "boolean"))
+        .with_field(FieldSpec::relation(
+            "ownerId",
+            "Identity.UUID",
+            "owner",
+            "User",
+        ))
+        .with_field(FieldSpec::relation(
+            "reviewerId",
+            "Identity.UUID",
+            "reviewer",
+            "User",
+        ))
+}
+
+// A board: a project with a headline, a stage and who leads it, and Seal
+// after Freeze.
+fn board(reactions: Value) -> TypeSpec {
+    project(reactions)
+        .with(UseSpec::on_type("Seal", None))
+        .with_field(FieldSpec::new("headline", "string"))
+        .with_field(FieldSpec::new("stage", "string"))
+        .with_field(FieldSpec::relation(
+            "leadId",
+            "Identity.UUID",
+            "lead",
+            "User",
+        ))
+}
+
+// rules is a config of rules, each a when and a then.
+fn rules<const N: usize>(rules: [(Value, Value); N]) -> Value {
+    let rules: Vec<Value> = rules
+        .into_iter()
+        .map(|(when, then)| json!({"when": when, "then": then}))
+        .collect();
+    json!({ "rules": rules })
+}
+
+// entered is a write that moved a row's status and left its own fields.
+fn entered(own: &Value, from: &str, to: &str) -> RowChange {
+    update(
+        image(own.clone(), Some((from, 1))),
+        image(own.clone(), Some((to, 2))),
+    )
+}
+
+// set_of is the one row a change set wrote, and the own fields it set.
+fn set_of(changes: &ChangeSet) -> (String, Value) {
+    match &changes.rows[..] {
+        [RowWrite::Update {
+            type_name,
+            key,
+            own,
+            ..
+        }] => (format!("{type_name} {key}"), Value::Object(own.clone())),
+        other => panic!("one update: {other:?}"),
+    }
+}
+
+/// A set writes own fields of the row in one update of it: a string, a
+/// number, a boolean, null, which clears a field, a relation by its name,
+/// and a field of the row itself, read before the update; a field with no
+/// value gives null; and a set that leaves the fields as they are writes
+/// nothing.
+#[test]
+fn a_set_writes_own_fields_of_the_row_itself() {
+    let done = rules([(
+        json!({"enters": "done"}),
+        json!({"set": {
+            "note": "finished", "points": 0, "flagged": true, "priority": null,
+            "reviewer": {"field": "owner"}, "title": {"field": "note"}
+        }}),
+    )]);
+    let mut host = Host::new([project(project_rules()), card(done)]);
+    let own =
+        json!({"title": "Fix", "priority": "urgent", "note": "wip", "points": 5, "ownerId": "u1"});
+    host.put("Task", "t1", own.clone(), "done", 2);
+    let changes = changed(host.change("Task", "t1", entered(&own, "doing", "done")));
+    assert_eq!(
+        changes.rows,
+        [RowWrite::Update {
+            type_name: "Task".into(),
+            key: "t1".into(),
+            expected_version: 1,
+            own: object(json!({
+                "note": "finished", "points": 0, "flagged": true, "priority": null,
+                "reviewerId": "u1", "title": "wip"
+            })),
+            owned: BTreeMap::new(),
+        }]
+    );
+    assert_eq!(
+        host.own("Task", "t1"),
+        json!({
+            "title": "wip", "note": "finished", "points": 0, "flagged": true,
+            "ownerId": "u1", "reviewerId": "u1"
+        })
+    );
+    assert_eq!(host.status("Task", "t1"), "done");
+
+    // A field of the heard row with no value clears the field it is set to;
+    // the update carries each field the set names, changed or not; and a
+    // set that leaves the fields as they are writes nothing.
+    let cleared = rules([(
+        json!({"enters": "done"}),
+        json!({"set": {"note": "finished", "priority": null, "reviewer": {"field": "owner"}}}),
+    )]);
+    let mut host = Host::new([project(project_rules()), card(cleared)]);
+    let own = json!({"note": "finished", "reviewerId": "u9"});
+    host.put("Task", "t1", own.clone(), "done", 2);
+    let changes = changed(host.change("Task", "t1", entered(&own, "doing", "done")));
+    assert_eq!(
+        set_of(&changes),
+        (
+            "Task t1".to_owned(),
+            json!({"note": "finished", "priority": null, "reviewerId": null})
+        )
+    );
+    let own = host.own("Task", "t1");
+    assert_eq!(own, json!({"note": "finished"}));
+    let again = changed(host.change("Task", "t1", entered(&own, "doing", "done")));
+    assert!(again.rows.is_empty());
+}
+
+/// A set on the row itself acts only where the rule still holds, as a move
+/// does: an enters rule while the row is still in the state, a changes rule
+/// with to while the field still holds it.
+#[test]
+fn a_set_on_the_row_itself_is_left_once_the_row_has_moved_on() {
+    let both = rules([
+        (
+            json!({"enters": "doing"}),
+            json!({"set": {"note": "started"}}),
+        ),
+        (
+            json!({"changes": {"field": "priority", "to": "urgent"}}),
+            json!({"set": {"flagged": true}}),
+        ),
+    ]);
+    // The row has left the state it entered.
+    let mut host = Host::new([project(project_rules()), card(both.clone())]);
+    host.put("Task", "t1", json!({}), "dropped", 3);
+    let left = changed(host.change("Task", "t1", entered(&json!({}), "todo", "doing")));
+    assert!(left.rows.is_empty());
+    // Still in it, the set stands.
+    let mut host = Host::new([project(project_rules()), card(both.clone())]);
+    host.put("Task", "t1", json!({}), "doing", 2);
+    let stands = changed(host.change("Task", "t1", entered(&json!({}), "todo", "doing")));
+    assert_eq!(
+        set_of(&stands),
+        ("Task t1".to_owned(), json!({"note": "started"}))
+    );
+    // The field holds another value now, then the one it moved to.
+    let moved = update(
+        image(json!({"priority": "low"}), Some(("todo", 1))),
+        image(json!({"priority": "urgent"}), Some(("todo", 1))),
+    );
+    let mut host = Host::new([project(project_rules()), card(both.clone())]);
+    host.put("Task", "t1", json!({"priority": "low"}), "todo", 1);
+    assert!(changed(host.change("Task", "t1", moved.clone()))
+        .rows
+        .is_empty());
+    let mut host = Host::new([project(project_rules()), card(both)]);
+    host.put("Task", "t1", json!({"priority": "urgent"}), "todo", 1);
+    let flagged = changed(host.change("Task", "t1", moved));
+    assert_eq!(
+        set_of(&flagged),
+        ("Task t1".to_owned(), json!({"flagged": true}))
+    );
+}
+
+/// A set through a link writes the row the relation points at, held to the
+/// version it was read at, with fields of the row the rule heard; it moves
+/// no status; and a target that is gone, or a row that points at none, is
+/// left.
+#[test]
+fn a_set_through_a_link_writes_the_row_it_points_at() {
+    let started = rules([(
+        json!({"enters": "doing"}),
+        json!({"link": "project", "set": {
+            "headline": {"field": "title"}, "lead": {"field": "owner"}, "stage": "started"
+        }}),
+    )]);
+    let mut host = Host::new([board(project_rules()), card(started.clone())]);
+    host.put("Project", "p1", json!({"name": "Site"}), "planned", 4);
+    let own = json!({"title": "Fix", "ownerId": "u1", "projectId": "p1"});
+    host.put("Task", "t1", own.clone(), "doing", 2);
+    let changes = changed(host.change("Task", "t1", entered(&own, "todo", "doing")));
+    assert_eq!(
+        changes.rows,
+        [RowWrite::Update {
+            type_name: "Project".into(),
+            key: "p1".into(),
+            expected_version: 1,
+            own: object(json!({"headline": "Fix", "leadId": "u1", "stage": "started"})),
+            owned: BTreeMap::new(),
+        }]
+    );
+    assert_eq!(
+        host.own("Project", "p1"),
+        json!({"name": "Site", "headline": "Fix", "leadId": "u1", "stage": "started"})
+    );
+    assert_eq!(host.status("Project", "p1"), "planned");
+    // The target gone.
+    host.remove("Project", "p1");
+    let gone = changed(host.change("Task", "t1", entered(&own, "todo", "doing")));
+    assert!(gone.rows.is_empty());
+    // A row that points at none.
+    let own = json!({"title": "Fix"});
+    host.put("Task", "t2", own.clone(), "doing", 2);
+    let none = changed(host.change("Task", "t2", entered(&own, "todo", "doing")));
+    assert!(none.rows.is_empty());
+}
+
+/// A { field } of an allTerminal or an anyTerminal rule reads the linking
+/// row whose write the rule heard; two rules that set one row write it
+/// once; and a { field } of a linking row that is gone leaves its set, a
+/// literal's beside it standing.
+#[test]
+fn a_set_of_a_terminal_rule_reads_the_linking_row_it_heard() {
+    let closing = rules([
+        (
+            json!({"anyTerminal": {"schema": "Task", "link": "project", "outcomes": ["failure"]}}),
+            json!({"set": {"headline": {"field": "title"}, "lead": {"field": "owner"}}}),
+        ),
+        (
+            json!({"allTerminal": {"schema": "Task", "link": "project"}}),
+            json!({"set": {"stage": "closed"}}),
+        ),
+    ]);
+    let mut host = Host::new([board(closing), card(task_rules())]);
+    host.put("Project", "p1", json!({}), "active", 1);
+    let own = json!({"title": "Deploy", "ownerId": "u2", "projectId": "p1"});
+    host.put("Task", "t1", own.clone(), "failed", 2);
+    let changes = changed(host.change("Task", "t1", entered(&own, "doing", "failed")));
+    assert_eq!(
+        set_of(&changes),
+        (
+            "Project p1".to_owned(),
+            json!({"headline": "Deploy", "leadId": "u2", "stage": "closed"})
+        )
+    );
+
+    // The linking row gone: a set that reads it is left, a literal stands.
+    let closing = rules([
+        (
+            json!({"allTerminal": {"schema": "Task", "link": "project"}}),
+            json!({"set": {"headline": {"field": "title"}, "stage": "read"}}),
+        ),
+        (
+            json!({"allTerminal": {"schema": "Task", "link": "project"}}),
+            json!({"set": {"stage": "closed"}}),
+        ),
+    ]);
+    let mut host = Host::new([board(closing), card(task_rules())]);
+    host.put("Project", "p1", json!({}), "active", 1);
+    host.put("Task", "t2", json!({"projectId": "p1"}), "done", 2);
+    let deleted = write(
+        WriteKind::Delete,
+        Some(image(
+            json!({"title": "Deploy", "projectId": "p1"}),
+            Some(("doing", 1)),
+        )),
+        None,
+    );
+    let changes = changed(host.change("Task", "t1", deleted));
+    assert_eq!(written(&changes), ["Project p1"]);
+    assert_eq!(host.own("Project", "p1"), json!({"stage": "closed"}));
+}
+
+/// A guard of another use of the target vetoes the update as it vetoes a
+/// caller's, which leaves the target's fields as they are and the rule's
+/// other effects standing, as a vetoed move does; an update the target's
+/// validation refuses refuses the change, which fails its message.
+#[test]
+fn a_set_a_guard_vetoes_is_left_and_the_other_effects_stand() {
+    let started = rules([
+        (
+            json!({"enters": "doing"}),
+            json!({"link": "project", "set": {"headline": {"field": "title"}}}),
+        ),
+        (
+            json!({"enters": "doing"}),
+            json!({"link": "project", "set": {"stage": "started"}}),
+        ),
+        (
+            json!({"enters": "doing"}),
+            json!({"link": "project", "transition": "active"}),
+        ),
+    ]);
+    let own = json!({"title": "Fix", "projectId": "p1"});
+    let run = |project: Value, task: &Value| {
+        let mut host = Host::new([board(project_rules()), card(started.clone())]);
+        host.put("Project", "p1", project, "planned", 1);
+        host.put("Task", "t1", task.clone(), "doing", 2);
+        let outcome = host.change("Task", "t1", entered(task, "todo", "doing"));
+        (host, outcome)
+    };
+    // Seal vetoes the set of the headline: the other set and the move stand.
+    let (host, outcome) = run(json!({"sealed": true, "headline": "Old"}), &own);
+    assert_eq!(written(&changed(outcome)), ["Project p1"]);
+    assert_eq!(
+        host.own("Project", "p1"),
+        json!({"sealed": true, "headline": "Old", "stage": "started"})
+    );
+    assert_eq!(host.status("Project", "p1"), "active");
+    // Freeze vetoes the move: both sets stand.
+    let (host, outcome) = run(json!({"frozen": true}), &own);
+    assert_eq!(written(&changed(outcome)), ["Project p1"]);
+    assert_eq!(
+        host.own("Project", "p1"),
+        json!({"frozen": true, "headline": "Fix", "stage": "started"})
+    );
+    assert_eq!(host.status("Project", "p1"), "planned");
+    // The target's validation refuses the fields the set would leave.
+    let (host, outcome) = run(json!({}), &json!({"title": "", "projectId": "p1"}));
+    let refusal = outcome.into_result().expect_err("refused");
+    assert_eq!(refusal.code, Code::InvalidInstance);
+    assert_eq!(host.own("Project", "p1"), json!({}));
+    assert_eq!(host.status("Project", "p1"), "planned");
+}
+
+/// The write a set makes is an update of its target's own fields, which
+/// the target's change queue carries as any write of the row: the target's
+/// own rules hear it.
+#[test]
+fn a_sets_write_is_heard_by_the_targets_own_rules() {
+    let started = rules([(
+        json!({"enters": "doing"}),
+        json!({"link": "project", "set": {"stage": "started"}}),
+    )]);
+    let staged = rules([(
+        json!({"changes": {"field": "stage", "to": "started"}}),
+        json!({"transition": "active"}),
+    )]);
+    let mut host = Host::new([board(staged), card(started)]);
+    host.put("Project", "p1", json!({}), "planned", 1);
+    let own = json!({"projectId": "p1"});
+    host.put("Task", "t1", own.clone(), "doing", 2);
+    let changes = changed(host.change("Task", "t1", entered(&own, "todo", "doing")));
+    assert_eq!(
+        set_of(&changes),
+        ("Project p1".to_owned(), json!({"stage": "started"}))
+    );
+    assert_eq!(host.status("Project", "p1"), "planned");
+    // The project's queue hands its rules the write the set made.
+    let heard = update(
+        image(json!({}), Some(("planned", 1))),
+        image(json!({"stage": "started"}), Some(("planned", 1))),
+    );
+    let moved = changed(host.change("Project", "p1", heard));
+    assert_eq!(written(&moved), ["Project p1"]);
+    assert_eq!(host.status("Project", "p1"), "active");
+}
+
+/// A field the target lacks, and a field the heard row lacks, are defects
+/// at run time: the build checks what reads another type, and a run finds
+/// what a later version changed.
+#[test]
+fn a_field_the_target_or_the_heard_row_lacks_is_a_defect() {
+    let started = rules([(
+        json!({"enters": "doing"}),
+        json!({"link": "project", "set": {"headline": "x"}}),
+    )]);
+    let mut host = Host::new([project(project_rules()), card(started)]);
+    host.put("Project", "p1", json!({}), "planned", 1);
+    let own = json!({"projectId": "p1"});
+    host.put("Task", "t1", own.clone(), "doing", 2);
+    let refusal = host
+        .change("Task", "t1", entered(&own, "todo", "doing"))
+        .into_result()
+        .expect_err("a defect");
+    assert_eq!(refusal.code, Code::BehaviorError);
+    assert_eq!(
+        refusal.message,
+        "behavior Reactions: a rule sets headline of Project p1, which is not a field of Project (name)"
+    );
+    let failed = rules([(
+        json!({"anyTerminal": {"schema": "Task", "link": "project", "outcomes": ["failure"]}}),
+        json!({"set": {"headline": {"field": "summary"}}}),
+    )]);
+    let mut host = Host::new([board(failed), task(task_rules())]);
+    host.put("Project", "p1", json!({}), "active", 1);
+    host.put("Task", "t1", own.clone(), "failed", 2);
+    let refusal = host
+        .change("Task", "t1", entered(&own, "doing", "failed"))
+        .into_result()
+        .expect_err("a defect");
+    assert_eq!(refusal.code, Code::BehaviorError);
+    assert_eq!(
+        refusal.message,
+        "behavior Reactions: a rule sets headline of Project p1 to field summary of Task, which has no such field (title, priority, project)"
+    );
+}
+
+/// A set on the row itself, and a { field } of the row an enters or a
+/// changes rule heard, name the type's own fields, a relation by its name;
+/// a field anchor's field is its behavior's. What a then's link points at,
+/// and the linking type a terminal rule heard, are the build's to check. A
+/// then that sets reads no status. each and next wait for #818's next
+/// step, and are refused by name.
+#[test]
+fn a_set_is_held_to_the_types_own_fields_at_define() {
+    let fields = "title, priority, project, note, points, flagged, owner, reviewer";
+    let doing = |then: Value| card(rules([(json!({"enters": "doing"}), then)]));
+    assert_eq!(
+        rule(&doing(json!({"set": {"colour": "red"}}))),
+        format!("rule 1: then.set names colour, which is not a field of Task ({fields})")
+    );
+    assert_eq!(
+        rule(&doing(json!({"set": {"status": "done"}}))),
+        "rule 1: then.set names status, which is behavior Workflow's field: only its operations change it"
+    );
+    assert_eq!(
+        rule(&doing(json!({"set": {"projectId": "p1"}}))),
+        format!("rule 1: then.set names projectId, which is not a field of Task ({fields})")
+    );
+    assert_eq!(
+        rule(&doing(json!({"set": {"note": {"field": "colour"}}}))),
+        format!(
+            "rule 1: then.set.note reads field colour, which is not a field of Task ({fields})"
+        )
+    );
+    assert_eq!(
+        rule(&doing(json!({"set": {"note": {"field": "status"}}}))),
+        "rule 1: then.set.note reads field status, which is behavior Workflow's field: a set reads an own field of the instance the rule heard"
+    );
+    assert_eq!(
+        rule(&doing(json!({"link": "parent", "set": {"note": "x"}}))),
+        "rule 1: then.link parent is not a to-one relation of Task (project, owner, reviewer)"
+    );
+    // Through a link the target's fields are the build's, and the heard
+    // row is still the row itself.
+    assert!(define(&doing(json!({"link": "project", "set": {"anything": 1}}))).is_ok());
+    assert_eq!(
+        rule(&doing(
+            json!({"link": "project", "set": {"headline": {"field": "colour"}}})
+        )),
+        format!(
+            "rule 1: then.set.headline reads field colour, which is not a field of Task ({fields})"
+        )
+    );
+    // A terminal rule heard a row of another type.
+    assert!(define(&board(rules([(
+        json!({"allTerminal": {"schema": "Task", "link": "project"}}),
+        json!({"set": {"headline": {"field": "anything"}}})
+    )])))
+    .is_ok());
+    // A then that sets reads no status, so a type with several Workflows
+    // names none for it.
+    let several = card(rules([(
+        json!({"changes": {"field": "priority"}}),
+        json!({"set": {"flagged": true}}),
+    )]))
+    .with(UseSpec::on_field("phase", "Workflow", task_flow()));
+    assert!(define(&several).is_ok());
+    // What #818's next step adds.
+    assert_eq!(
+        rule(&board(rules([(
+            json!({"enters": "done"}),
+            json!({"each": {"schema": "Task", "link": "project", "unfinished": true}, "set": {"project": null}})
+        )]))),
+        "rule 1: then.each sets the instances of another type that link to this one, which waits for the next step of #818: a then sets fields of the instance itself, or of the one its link points to"
+    );
+    assert_eq!(
+        rule(&doing(json!({"set": {"project": {"next": {"by": "name", "within": "owner"}}}}))),
+        "rule 1: then.set.project is { next }, the instance that follows the one a link points to, which waits for the next step of #818: a value is a string, a number, a boolean, null, or { field } of the instance the rule heard"
+    );
+}
+
+/// Rules on the row itself whose sets and moves set one another off in a
+/// circle are refused: a set of a field sets off each changes rule on it
+/// whose to is absent or the value set, and any when it sets a { field };
+/// a move sets off the enters rule of its state.
+#[test]
+fn rules_on_the_row_itself_that_set_one_another_off_are_refused() {
+    let circle = |rules: &str| {
+        format!("its rules on the instance itself set one another off for ever: {rules}")
+    };
+    let note = |to: &str, set: Value| {
+        (
+            json!({"changes": {"field": "note", "to": to}}),
+            json!({"set": {"note": set}}),
+        )
+    };
+    // Two sets of one field, each to the value the other hears.
+    assert_eq!(
+        rule(&card(rules([note("a", json!("b")), note("b", json!("a"))]))),
+        circle("rule 1, rule 2, rule 1")
+    );
+    // A set and a move.
+    assert_eq!(
+        rule(&card(rules([
+            (
+                json!({"enters": "doing"}),
+                json!({"set": {"note": "started"}})
+            ),
+            (
+                json!({"changes": {"field": "note"}}),
+                json!({"transition": "doing"})
+            )
+        ]))),
+        circle("rule 1, rule 2, rule 1")
+    );
+    // A { field } may hold the value the rule hears.
+    assert_eq!(
+        rule(&card(rules([note("a", json!({"field": "title"}))]))),
+        circle("rule 1, rule 1")
+    );
+    // A relation is heard and set by its name.
+    assert_eq!(
+        rule(&card(rules([(
+            json!({"changes": {"field": "owner"}}),
+            json!({"set": {"owner": null}})
+        )]))),
+        circle("rule 1, rule 1")
+    );
+    // No circle: a set to another value than the one heard, a set of null
+    // beside a to, a set of another field, and a set through a link.
+    for rules in [
+        rules([note("a", json!("b"))]),
+        rules([note("a", Value::Null)]),
+        rules([
+            (
+                json!({"changes": {"field": "note"}}),
+                json!({"set": {"flagged": true}}),
+            ),
+            (
+                json!({"changes": {"field": "flagged", "to": false}}),
+                json!({"set": {"note": "x"}}),
+            ),
+        ]),
+        rules([(
+            json!({"changes": {"field": "note"}}),
+            json!({"link": "project", "set": {"note": "x"}}),
+        )]),
+    ] {
+        assert!(define(&card(rules.clone())).is_ok(), "{rules}");
+    }
 }
