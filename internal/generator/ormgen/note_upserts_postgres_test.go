@@ -341,7 +341,7 @@ func TestNoteUpsertsOnPostgres(t *testing.T) {
 
 	t.Run("an upsert of a new slug inserts the note with what the core's create gives it", func(t *testing.T) {
 		row := note(t, "new")
-		if row.Slug != "new" || row.Title != "A note" || row.Author != alice || row.CreatedBy != alice || row.Status != string(NoteStatusStateDraft) || row.StatusEnteredAt == nil || row.Version != 1 {
+		if row.Slug != "new" || row.Title != "A note" || row.Author != alice || row.CreatedBy != alice || row.Status != NoteStatusStateDraft || row.StatusEnteredAt == nil || row.Version != 1 {
 			t.Fatalf("the inserted note = %+v, want new, a draft alice created, at version 1", row)
 		}
 	})

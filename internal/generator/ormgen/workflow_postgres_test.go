@@ -630,7 +630,7 @@ func TestWorkflowTablesOnPostgres(t *testing.T) {
 		}
 		var results []got
 		for _, result := range many {
-			results = append(results, got{result.Status, result.Row.Reference, result.Row.Status, result.Row.PaymentStatus, result.Row.Version})
+			results = append(results, got{result.Status, result.Row.Reference, string(result.Row.Status), string(result.Row.PaymentStatus), result.Row.Version})
 		}
 		if want := []got{{UpsertUpdated, "U-1", "pending", "paid", 3}, {UpsertInserted, "U-2", "pending", "unpaid", 1}}; !reflect.DeepEqual(results, want) {
 			t.Fatalf("upsert many = %+v, want %+v", results, want)

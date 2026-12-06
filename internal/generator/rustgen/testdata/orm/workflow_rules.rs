@@ -66,8 +66,8 @@ macro_rules! cases {
             &FindOptions::default(),
         ))
         .expect("filter orders by narrowed workflow state");
-        assert_eq!(drafts.len(), 1);
-        assert_eq!(drafts[0].status, OrderStatusState::Draft);
+        assert_eq!(drafts.rows.len(), 1);
+        assert_eq!(drafts.rows[0].status, OrderStatusState::Draft);
         let parcel_row = $run!(shipments.create_one(&ShipmentCreate {
             id: None,
             reference: "S-1".to_owned(),
