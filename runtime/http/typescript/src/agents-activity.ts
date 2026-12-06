@@ -177,7 +177,7 @@ const textEncoder = new TextEncoder();
 
 const MESSAGE_TOOLS = new Set(['message_party', 'message_user', 'comments_post', 'reply', 'ask_principal', 'report_to_coordinator']);
 const FILE_EDIT_TOOLS = new Set(['file_attachment', 'write', 'edit', 'write_file', 'edit_file', 'memory_set', 'memory_patch', 'memory_delete']);
-const BASH_TOOLS = new Set(['bash', 'shell', 'exec', 'terminal']);
+const BASH_TOOLS = new Set(['bash', 'vfs_bash', 'shell', 'exec', 'terminal']);
 const PLAN_TOOLS = new Set(['todo', 'todo_write', 'update_plan', 'checklist']);
 const READ_ONLY_BUILTIN_TOOLS = new Set([
   'search',
@@ -248,6 +248,9 @@ function capDetail(detail: Record<string, unknown> | undefined, maxBytes: number
   return { _truncated: true, preview: `${preview}…` };
 }
 
+const API_PRESENTATION_VALUE_FLAGS = new Set(['fields', 'select']);
+const API_PRESENTATION_BOOL_FLAGS = new Set(['count', 'compact']);
+
 function isSimpleSingleApiCommand(command: string): { readonly handle: string; readonly args: Record<string, unknown> } | null {
   const trimmed = command.trim();
   if (!trimmed) return null;
@@ -278,6 +281,17 @@ function isSimpleSingleApiCommand(command: string): { readonly handle: string; r
     if (tok.startsWith('--')) {
       const stripped = tok.slice(2);
       const eqIdx = stripped.indexOf('=');
+      const rawFlag = eqIdx > 0 ? stripped.slice(0, eqIdx) : stripped;
+      if (API_PRESENTATION_VALUE_FLAGS.has(rawFlag)) {
+        if (eqIdx < 0) {
+          const next = tokens[i + 1];
+          if (next && !next.startsWith('--')) i += 1;
+        }
+        continue;
+      }
+      if (API_PRESENTATION_BOOL_FLAGS.has(rawFlag)) {
+        continue;
+      }
       if (eqIdx > 0) {
         const k = camelCase(stripped.slice(0, eqIdx));
         args[k] = unquote(stripped.slice(eqIdx + 1));

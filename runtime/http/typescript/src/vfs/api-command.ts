@@ -4,6 +4,8 @@
 //   api help <handle>
 //   api <handle> '{"arg":"val"}'
 //   api <handle> --arg val --flag --no-flag --items a,b
+//   api <handle> --fields id,customer.name --compact
+//   api <handle> --count
 //   api call <handle> ...
 //   echo '{"arg":"val"}' | api <handle>
 //
@@ -14,6 +16,36 @@ import { defineCommand, type CustomCommand } from 'just-bash/browser';
 import type { McpTool, McpToolSet } from '../mcp.js';
 import { formatToolManPage, summarizeToolParams, type ProjectedOps } from './ops-projection.js';
 
+export interface ApiPresentationOptions {
+  /** Projected field paths (top-level or dotted nested paths, e.g. `id`, `customer.name`). */
+  readonly fields?: readonly string[];
+  /** Return only the count of items (plus `total` when present on an envelope). */
+  readonly count?: boolean;
+  /** Emit compact JSONL (one JSON object per line) for arrays/envelopes, or compact single-line JSON for objects. */
+  readonly compact?: boolean;
+}
+
+export type ExtractApiPresentationResult =
+  | {
+      readonly ok: true;
+      readonly argv: string[];
+      readonly options: ApiPresentationOptions;
+    }
+  | {
+      readonly ok: false;
+      readonly error: string;
+    };
+
+export interface ApiOutputFormatResult {
+  /** Transformed payload (projected object/array/envelope, count summary, or original payload). */
+  readonly value: unknown;
+  /** Formatted stdout text (JSON or JSONL when `compact` is enabled on arrays/envelopes). */
+  readonly stdout: string;
+}
+
+const ENVELOPE_ARRAY_KEYS = ['items', 'data', 'results', 'records', 'rows'] as const;
+const BLOCKED_PATH_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+
 export interface VfsApiCallRecord {
   readonly tool: string;
   readonly args: Readonly<Record<string, unknown>>;
@@ -21,6 +53,7 @@ export interface VfsApiCallRecord {
   readonly ok: boolean;
   readonly status?: number;
   readonly error?: string;
+  readonly untrusted?: boolean;
 }
 
 export interface VfsExtraApiTool {
@@ -222,6 +255,285 @@ export function parseApiCliArgs(
   return { ok: true, args: out };
 }
 
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return val !== null && typeof val === 'object' && !Array.isArray(val);
+}
+
+function hasOwn(obj: Record<string, unknown>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function findEnvelopeArrayKey(obj: Record<string, unknown>): (typeof ENVELOPE_ARRAY_KEYS)[number] | null {
+  for (const key of ENVELOPE_ARRAY_KEYS) {
+    if (Array.isArray(obj[key])) return key;
+  }
+  return null;
+}
+
+function parseBoolFlagValue(raw: string): boolean | null {
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'true' || lower === '1' || lower === 'yes') return true;
+  if (lower === 'false' || lower === '0' || lower === 'no') return false;
+  return null;
+}
+
+/**
+ * Extracts built-in output-shaping flags (`--fields`, `--select`, `--count`, `--compact`)
+ * from `argv`, leaving all operation arguments untouched.
+ *
+ * Collision-safe: any flag whose exact name is declared in `inputSchema.properties` is
+ * NOT consumed as a built-in CLI flag and is forwarded to `parseApiCliArgs` instead.
+ */
+export function extractApiPresentationFlags(
+  argv: readonly string[],
+  inputSchema: unknown
+): ExtractApiPresentationResult {
+  const schemaObj = (inputSchema && typeof inputSchema === 'object' ? inputSchema : {}) as JsonSchemaObj;
+  const props = schemaObj.properties ?? {};
+
+  const canFields = !hasOwn(props, 'fields');
+  const canSelect = !hasOwn(props, 'select');
+  const canCount = !hasOwn(props, 'count');
+  const canCompact = !hasOwn(props, 'compact');
+
+  const remaining: string[] = [];
+  const fields: string[] = [];
+  const seenFields = new Set<string>();
+  let count = false;
+  let compact = false;
+
+  const addFields = (rawVal: string, flagName: string): string | null => {
+    const parts = rawVal
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean);
+    if (parts.length === 0) {
+      return `flag --${flagName} requires at least one field name`;
+    }
+    for (const part of parts) {
+      if (!seenFields.has(part)) {
+        seenFields.add(part);
+        fields.push(part);
+      }
+    }
+    return null;
+  };
+
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]!;
+    if (i === 0 && token.trim().startsWith('{')) {
+      remaining.push(token);
+      continue;
+    }
+    if (!token.startsWith('--') || token.length === 2) {
+      remaining.push(token);
+      continue;
+    }
+    const body = token.slice(2);
+    const eqIdx = body.indexOf('=');
+    const rawKey = eqIdx >= 0 ? body.slice(0, eqIdx) : body;
+    const inlineVal = eqIdx >= 0 ? body.slice(eqIdx + 1) : undefined;
+
+    if ((rawKey === 'fields' && canFields) || (rawKey === 'select' && canSelect)) {
+      let val = inlineVal;
+      if (val === undefined) {
+        const next = argv[i + 1];
+        if (next === undefined || (next.startsWith('--') && !/^-\d/u.test(next))) {
+          return { ok: false, error: `flag --${rawKey} requires a comma-separated list of field names` };
+        }
+        val = next;
+        i++;
+      }
+      const err = addFields(val, rawKey);
+      if (err) return { ok: false, error: err };
+      continue;
+    }
+
+    if (rawKey === 'count' && canCount) {
+      if (inlineVal === undefined) {
+        count = true;
+      } else {
+        const parsed = parseBoolFlagValue(inlineVal);
+        if (parsed === null) {
+          return { ok: false, error: `flag --count expects a boolean value, got ${JSON.stringify(inlineVal)}` };
+        }
+        count = parsed;
+      }
+      continue;
+    }
+
+    if (rawKey === 'compact' && canCompact) {
+      if (inlineVal === undefined) {
+        compact = true;
+      } else {
+        const parsed = parseBoolFlagValue(inlineVal);
+        if (parsed === null) {
+          return { ok: false, error: `flag --compact expects a boolean value, got ${JSON.stringify(inlineVal)}` };
+        }
+        compact = parsed;
+      }
+      continue;
+    }
+
+    remaining.push(token);
+  }
+
+  const options: ApiPresentationOptions = {
+    ...(fields.length > 0 ? { fields } : {}),
+    ...(count ? { count: true } : {}),
+    ...(compact ? { compact: true } : {}),
+  };
+  return { ok: true, argv: remaining, options };
+}
+
+function projectObject(obj: Record<string, unknown>, fields: readonly string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const rawField of fields) {
+    const field = rawField.trim();
+    if (!field) continue;
+    if (!BLOCKED_PATH_SEGMENTS.has(field) && hasOwn(obj, field)) {
+      out[field] = obj[field];
+      continue;
+    }
+    if (!field.includes('.')) continue;
+    const segments = field.split('.').filter(Boolean);
+    if (segments.length === 0 || segments.some(s => BLOCKED_PATH_SEGMENTS.has(s))) continue;
+
+    let cur: unknown = obj;
+    let found = true;
+    for (let i = 0; i < segments.length - 1; i++) {
+      if (!isPlainObject(cur)) {
+        found = false;
+        break;
+      }
+      const seg = segments[i]!;
+      if (!hasOwn(cur, seg)) {
+        found = false;
+        break;
+      }
+      cur = cur[seg];
+    }
+    const last = segments[segments.length - 1]!;
+    if (!found || !isPlainObject(cur) || !hasOwn(cur, last)) continue;
+
+    let dest: Record<string, unknown> = out;
+    let canWrite = true;
+    for (let i = 0; i < segments.length - 1; i++) {
+      const seg = segments[i]!;
+      const existing = dest[seg];
+      if (existing === undefined) {
+        const nextObj: Record<string, unknown> = {};
+        dest[seg] = nextObj;
+        dest = nextObj;
+      } else if (isPlainObject(existing)) {
+        const cloned = { ...existing };
+        dest[seg] = cloned;
+        dest = cloned;
+      } else {
+        canWrite = false;
+        break;
+      }
+    }
+    if (canWrite) {
+      dest[last] = cur[last];
+    }
+  }
+  return out;
+}
+
+function projectPayload(payload: unknown, fields: readonly string[]): unknown {
+  if (fields.length === 0) return payload;
+  if (Array.isArray(payload)) {
+    return payload.map(item => (isPlainObject(item) ? projectObject(item, fields) : item));
+  }
+  if (isPlainObject(payload)) {
+    const envKey = findEnvelopeArrayKey(payload);
+    if (envKey) {
+      const arr = payload[envKey] as unknown[];
+      const fieldRoots = fields.map(f => f.trim().split('.')[0]!).filter(Boolean);
+      const explicitlyTargetsEnvelopeKey = fieldRoots.includes(envKey);
+      const allRootsOnOuterAndNoneOnItems =
+        !explicitlyTargetsEnvelopeKey &&
+        arr.length > 0 &&
+        fieldRoots.length > 0 &&
+        fieldRoots.every(r => hasOwn(payload, r)) &&
+        arr.every(el => !isPlainObject(el) || fieldRoots.every(r => !hasOwn(el, r)));
+      if (!explicitlyTargetsEnvelopeKey && !allRootsOnOuterAndNoneOnItems) {
+        return {
+          ...payload,
+          [envKey]: arr.map(item => (isPlainObject(item) ? projectObject(item, fields) : item)),
+        };
+      }
+    }
+    return projectObject(payload, fields);
+  }
+  return payload;
+}
+
+/**
+ * Pure output-shaping helper for `api <handle>` results.
+ * Applies `--count`, `--fields`/`--select` projection (including dotted nested paths and
+ * list envelopes), and `--compact` JSONL formatting.
+ */
+export function applyApiOutputTransform(
+  payload: unknown,
+  opts: ApiPresentationOptions = {}
+): ApiOutputFormatResult {
+  if (opts.count) {
+    let countValue: { readonly count: number; readonly total?: number };
+    if (Array.isArray(payload)) {
+      countValue = { count: payload.length };
+    } else if (payload === null || payload === undefined) {
+      countValue = { count: 0 };
+    } else if (isPlainObject(payload)) {
+      const envKey = findEnvelopeArrayKey(payload);
+      if (envKey) {
+        const arr = payload[envKey] as unknown[];
+        countValue = {
+          count: arr.length,
+          ...(typeof payload.total === 'number' ? { total: payload.total } : {}),
+        };
+      } else {
+        countValue = { count: 1 };
+      }
+    } else {
+      countValue = { count: 1 };
+    }
+    return { value: countValue, stdout: `${JSON.stringify(countValue)}\n` };
+  }
+
+  const transformed =
+    opts.fields && opts.fields.length > 0 ? projectPayload(payload, opts.fields) : payload;
+
+  if (opts.compact) {
+    if (Array.isArray(transformed)) {
+      const stdout =
+        transformed.length === 0 ? '' : `${transformed.map(item => JSON.stringify(item)).join('\n')}\n`;
+      return { value: transformed, stdout };
+    }
+    if (isPlainObject(transformed)) {
+      const envKey = findEnvelopeArrayKey(transformed);
+      if (envKey) {
+        const arr = transformed[envKey] as unknown[];
+        const stdout = arr.length === 0 ? '' : `${arr.map(item => JSON.stringify(item)).join('\n')}\n`;
+        return { value: transformed, stdout };
+      }
+    }
+    return { value: transformed, stdout: `${JSON.stringify(transformed)}\n` };
+  }
+
+  return { value: transformed, stdout: `${JSON.stringify(transformed)}\n` };
+}
+
+function isToolMarkedUntrusted(tool: McpTool): boolean {
+  const meta = tool._meta as Readonly<Record<string, unknown>> | undefined;
+  return meta?.untrusted === true;
+}
+
+function isPayloadMarkedUntrusted(payload: unknown): boolean {
+  return isPlainObject(payload) && payload.untrusted === true;
+}
+
 /** Creates the virtual `api` CLI command backed by an McpToolSet. */
 export function createApiCommand(options: ApiCommandOptions): CustomCommand {
   const cmdName = options.commandName ?? 'api';
@@ -244,6 +556,11 @@ export function createApiCommand(options: ApiCommandOptions): CustomCommand {
         `  ${cmdName} <handle> [--param val...]  Call an operation with CLI flags`,
         `  ${cmdName} <handle> '{"param":val}'   Call an operation with JSON`,
         `  echo '{...}' | ${cmdName} <handle>    Call an operation with JSON from stdin`,
+        '',
+        'Built-in output-shaping flags (skipped if the operation defines the same parameter):',
+        '  --fields a,b.c | --select a,b.c  Project specific fields (supports nested dotted paths; repeatable)',
+        '  --count                          Return only the item count (and total when present)',
+        '  --compact                        Emit compact JSONL (1 object/line) for arrays/envelopes',
         '',
         'Browse all operation docs under /ops/ or run: grep -i <keyword> /ops/INDEX.tsv',
       ].join('\n');
@@ -316,7 +633,17 @@ export function createApiCommand(options: ApiCommandOptions): CustomCommand {
     const stdinUtf8 = stdinRaw
       ? new TextDecoder().decode(Uint8Array.from(stdinRaw, ch => ch.charCodeAt(0) & 0xff))
       : '';
-    const parsed = parseApiCliArgs(rest, stdinUtf8, tool.inputSchema);
+    const extracted = extractApiPresentationFlags(rest, tool.inputSchema);
+    if (!extracted.ok) {
+      options.onCall?.({ tool: handle, args: {}, durationMs: 0, ok: false, status: 400, error: extracted.error });
+      return {
+        stdout: '',
+        stderr: `${cmdName} ${handle}: ${extracted.error}\nValid params (*=required): ${paramSig}\n`,
+        exitCode: 1,
+      };
+    }
+    const presentation = extracted.options;
+    const parsed = parseApiCliArgs(extracted.argv, stdinUtf8, tool.inputSchema);
     if (!parsed.ok) {
       options.onCall?.({ tool: handle, args: {}, durationMs: 0, ok: false, status: 400, error: parsed.error });
       return {
@@ -327,12 +654,22 @@ export function createApiCommand(options: ApiCommandOptions): CustomCommand {
     }
 
     const startedAt = Date.now();
+    const toolUntrusted = isToolMarkedUntrusted(tool);
     try {
       if (found.kind === 'extra') {
         const result = await found.extra.call(parsed.args);
         const durationMs = Date.now() - startedAt;
-        options.onCall?.({ tool: handle, args: parsed.args, durationMs, ok: true, status: 200 });
-        return { stdout: `${JSON.stringify(result)}\n`, stderr: '', exitCode: 0 };
+        const untrusted = toolUntrusted || isPayloadMarkedUntrusted(result);
+        options.onCall?.({
+          tool: handle,
+          args: parsed.args,
+          durationMs,
+          ok: true,
+          status: 200,
+          ...(untrusted ? { untrusted: true } : {}),
+        });
+        const formatted = applyApiOutputTransform(result, presentation);
+        return { stdout: formatted.stdout, stderr: '', exitCode: 0 };
       }
 
       const normalized = options.normalizeArgs ? options.normalizeArgs(handle, parsed.args) : parsed.args;
@@ -341,6 +678,7 @@ export function createApiCommand(options: ApiCommandOptions): CustomCommand {
 
       if ('problem' in outcome) {
         const p = outcome.problem;
+        const untrusted = isPayloadMarkedUntrusted(p);
         options.onCall?.({
           tool: handle,
           args: normalized,
@@ -348,6 +686,7 @@ export function createApiCommand(options: ApiCommandOptions): CustomCommand {
           ok: false,
           status: p.status,
           error: p.detail || p.title,
+          ...(untrusted ? { untrusted: true } : {}),
         });
         if (p.status === 428) {
           return {
@@ -363,15 +702,25 @@ export function createApiCommand(options: ApiCommandOptions): CustomCommand {
         };
       }
 
+      const rawResult = 'result' in outcome ? outcome.result : { content: outcome.content };
       const payload =
         'result' in outcome
           ? options.enrichResult
             ? options.enrichResult(handle, normalized, outcome.result)
             : outcome.result
-          : { content: outcome.content };
+          : rawResult;
 
-      options.onCall?.({ tool: handle, args: normalized, durationMs, ok: true, status: 200 });
-      return { stdout: `${JSON.stringify(payload)}\n`, stderr: '', exitCode: 0 };
+      const untrusted = toolUntrusted || isPayloadMarkedUntrusted(rawResult) || isPayloadMarkedUntrusted(payload);
+      options.onCall?.({
+        tool: handle,
+        args: normalized,
+        durationMs,
+        ok: true,
+        status: 200,
+        ...(untrusted ? { untrusted: true } : {}),
+      });
+      const formatted = applyApiOutputTransform(payload, presentation);
+      return { stdout: formatted.stdout, stderr: '', exitCode: 0 };
     } catch (err) {
       const durationMs = Date.now() - startedAt;
       const msg = err instanceof Error ? err.message : String(err);

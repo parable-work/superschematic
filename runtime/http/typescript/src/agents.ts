@@ -106,6 +106,7 @@ import {
   type ProjectRunActivityResult,
 } from './agents-activity.js';
 import type { VfsSessionMetrics } from './vfs/index.js';
+import type { VfsTmpSnapshotFile } from './vfs/spill.js';
 import { canonicalJson } from './mcpconfirm.js';
 import type { Inbound, SendDecision, SendInput } from './inbound.js';
 import type { Notifier, ReplyAction } from './notify.js';
@@ -643,6 +644,29 @@ export interface RunConversationState {
   readonly verifiedReplies: number;
 }
 
+export type AgentToolSurface = 'mcp' | 'vfs' | 'hybrid';
+
+export const AGENT_TOOL_SURFACES: readonly AgentToolSurface[] = ['mcp', 'vfs', 'hybrid'] as const;
+
+export const DEFAULT_HYBRID_DIRECT_TOOLS = [
+  'propose_approval',
+  'request_action',
+  'message_user',
+  'report_to_coordinator',
+  'browser',
+  'await_subagents',
+] as const;
+
+export interface AgentVfsConfig {
+  readonly mode?: 'thin' | 'full';
+  readonly maxInlineChars?: number;
+  readonly maxTmpBytes?: number;
+  readonly maxOutputChars?: number;
+  readonly hybridDirectTools?: readonly string[];
+  readonly checklist?: boolean;
+  readonly enableFetchText?: boolean;
+}
+
 /** Durable checkpoint saved while a run is suspended awaiting an approval decision, ephemeral action, or user reply. */
 export interface RunCheckpoint {
   readonly version: 1;
@@ -669,6 +693,8 @@ export interface RunCheckpoint {
   readonly browserStateKey?: string;
   /** ISO expiry timestamp for the encrypted browser storageState blob. */
   readonly browserStateExpiresAt?: string;
+  /** Small non-secret, non-untrusted VFS `/tmp/` scratch files persisted across suspend/resume. */
+  readonly vfsTmpFiles?: readonly VfsTmpSnapshotFile[];
   /** Pi SessionManager FileEntry[] for restoring in-memory session state on resume. */
   readonly sessionEntries?: readonly unknown[];
   /** Bucket object key holding sessionEntries when options.transcripts is configured. */
@@ -764,6 +790,10 @@ export interface AgentsOptions {
   readonly mcp?:
     | McpToolSet
     | ((ctx: { readonly principal: Principal; readonly run: Readonly<Record<string, unknown>>; readonly request?: Request }) => McpToolSet | Promise<McpToolSet>);
+  /** Default tool surface offered to background sandbox runs (`'mcp'`, `'vfs'`, or `'hybrid'`); defaults to `'mcp'`. */
+  readonly toolSurface?: AgentToolSurface;
+  /** Default opt-in for isolated Node.js script execution (`run_script` / VFS `node`) on `'readonly'` or `'coding'` profiles; defaults to `false`. */
+  readonly enableNodeScript?: boolean;
   /**
    * Lazy tool discovery (`search_tools` / `discover_tools`) to prevent bloating prompts with 300+ schemas.
    * When total authorized MCP tools exceed `threshold` (default 40), only eager core/hand-written
@@ -1546,6 +1576,8 @@ const LOCAL_TOOL_POLICY: Readonly<Record<string, { readonly class: OperationClas
   grep: { class: 'read', untrusted: false },
   find: { class: 'read', untrusted: false },
   ls: { class: 'read', untrusted: false },
+  vfs_bash: { class: 'read', untrusted: false },
+  run_script: { class: 'read', untrusted: false },
   fetch: { class: 'read', untrusted: true },
   web_fetch: { class: 'read', untrusted: true },
   web_search: { class: 'read', untrusted: true },
@@ -1558,6 +1590,66 @@ const LOCAL_TOOL_POLICY: Readonly<Record<string, { readonly class: OperationClas
   write: { class: 'internalWrite', untrusted: false },
   edit: { class: 'internalWrite', untrusted: false },
 };
+
+function toolSurfaceOf(definition: Values | null | undefined, options?: Pick<AgentsOptions, 'toolSurface'>): AgentToolSurface {
+  const limits = (definition?.limits as Values | null | undefined) ?? {};
+  const raw = definition?.toolSurface ?? limits.toolSurface ?? options?.toolSurface ?? 'mcp';
+  if (typeof raw !== 'string') return 'mcp';
+  const normalized = raw.trim().toLowerCase() as AgentToolSurface;
+  return AGENT_TOOL_SURFACES.includes(normalized) ? normalized : 'mcp';
+}
+
+function vfsConfigOf(definition: Values | null | undefined): AgentVfsConfig | undefined {
+  const limits = (definition?.limits as Values | null | undefined) ?? {};
+  const raw = definition?.vfs ?? limits.vfs;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Values;
+  const out: Record<string, unknown> = {};
+  if (rec.mode === 'thin' || rec.mode === 'full') out.mode = rec.mode;
+  if (typeof rec.maxInlineChars === 'number' && Number.isFinite(rec.maxInlineChars) && rec.maxInlineChars >= 1) {
+    out.maxInlineChars = Math.floor(rec.maxInlineChars);
+  }
+  if (typeof rec.maxTmpBytes === 'number' && Number.isFinite(rec.maxTmpBytes) && rec.maxTmpBytes >= 1) {
+    out.maxTmpBytes = Math.floor(rec.maxTmpBytes);
+  }
+  if (typeof rec.maxOutputChars === 'number' && Number.isFinite(rec.maxOutputChars) && rec.maxOutputChars >= 1) {
+    out.maxOutputChars = Math.floor(rec.maxOutputChars);
+  }
+  if (Array.isArray(rec.hybridDirectTools)) {
+    out.hybridDirectTools = (rec.hybridDirectTools as unknown[])
+      .map(v => (typeof v === 'string' ? v.trim() : ''))
+      .filter(Boolean);
+  }
+  if (typeof rec.checklist === 'boolean') out.checklist = rec.checklist;
+  if (typeof rec.enableFetchText === 'boolean') out.enableFetchText = rec.enableFetchText;
+  return Object.keys(out).length > 0 ? (out as AgentVfsConfig) : undefined;
+}
+
+function hybridDirectToolsOf(definition: Values | null | undefined): readonly string[] {
+  const cfg = vfsConfigOf(definition);
+  if (cfg && Array.isArray(cfg.hybridDirectTools)) return cfg.hybridDirectTools;
+  return DEFAULT_HYBRID_DIRECT_TOOLS;
+}
+
+function isToolExplicitlyDenied(allowlist: readonly string[] | null | undefined, name: string): boolean {
+  if (!allowlist) return false;
+  for (const raw of allowlist) {
+    const entry = String(raw).trim();
+    if (entry.startsWith('!') && matchesToolPattern(entry.slice(1), name)) return true;
+  }
+  return false;
+}
+
+function isVfsBashToolForDefinition(
+  definition: Values,
+  name: string,
+  options?: Pick<AgentsOptions, 'toolSurface'>
+): boolean {
+  if (toolSurfaceOf(definition, options) === 'mcp') return false;
+  if (name === 'vfs_bash') return true;
+  if (name === 'bash' && !hasBashCapability(definition)) return true;
+  return false;
+}
 
 function profileOf(definition: Values): CapabilityProfile | null {
   const limits = (definition.limits as Values | null) ?? {};
@@ -1586,11 +1678,24 @@ function enableInternetOf(definition: Values): boolean {
 
 export { isToolAllowed, matchesToolPattern };
 
+function enableNodeScriptOf(definition: Values | null | undefined, options?: Pick<AgentsOptions, 'enableNodeScript'>): boolean {
+  const limits = (definition?.limits as Values | null | undefined) ?? {};
+  const raw = definition?.enableNodeScript ?? limits.enableNodeScript ?? options?.enableNodeScript;
+  return raw === true;
+}
+
 function hasBashCapability(definition: Values): boolean {
   const toolsList = Array.isArray(definition.tools) ? (definition.tools as unknown[]).map(String) : null;
   if (profileOf(definition) === 'coding') return isToolAllowed(toolsList, 'bash');
   // Never let a broad wildcard like `*` implicitly enable bash outside the `coding` profile.
   return Boolean(toolsList && toolsList.includes('bash') && isToolAllowed(toolsList, 'bash'));
+}
+
+function hasScriptCapability(definition: Values, options?: Pick<AgentsOptions, 'enableNodeScript'>): boolean {
+  if (enableNodeScriptOf(definition, options)) return true;
+  const toolsList = Array.isArray(definition.tools) ? (definition.tools as unknown[]).map(String) : null;
+  // Never let a broad wildcard like `*` implicitly enable isolated script execution.
+  return Boolean(toolsList && toolsList.includes('run_script') && isToolAllowed(toolsList, 'run_script'));
 }
 
 function urlMatchesSite(url: URL, site: string): boolean {
@@ -1606,8 +1711,24 @@ function urlMatchesSite(url: URL, site: string): boolean {
   return url.hostname.toLowerCase() === trimmed.toLowerCase();
 }
 
-function localToolAllowed(definition: Values, name: string): boolean {
+function localToolAllowed(
+  definition: Values,
+  name: string,
+  options?: Pick<AgentsOptions, 'toolSurface' | 'enableNodeScript'>
+): boolean {
   const list = definition.tools as string[] | null | undefined;
+  const surface = toolSurfaceOf(definition, options);
+  if (name === 'run_script') {
+    if (isToolExplicitlyDenied(list, 'run_script')) return false;
+    const profile = profileOf(definition);
+    return Boolean((profile === 'readonly' || profile === 'coding') && enableNodeScriptOf(definition, options));
+  }
+  if (name === 'vfs_bash') {
+    return surface !== 'mcp' && !isToolExplicitlyDenied(list, 'vfs_bash');
+  }
+  if (name === 'bash' && surface !== 'mcp' && !hasBashCapability(definition)) {
+    return !isToolExplicitlyDenied(list, 'bash');
+  }
   if (!isToolAllowed(list, name)) return false;
   if (NETWORK_LOCAL_TOOLS.has(name) && !enableInternetOf(definition)) return false;
   const profile = profileOf(definition);
@@ -2081,6 +2202,200 @@ export function createAgents(options: AgentsOptions): Agents {
     return raw;
   };
 
+  const vfsTmpEncoder = new TextEncoder();
+  const MAX_VFS_TMP_FILE_BYTES = 32_768;
+  const MAX_VFS_TMP_TOTAL_BYTES = 128 * 1024;
+  const MAX_VFS_METRICS_ARRAY = 250;
+
+  const isSecretVfsTmpPath = (fullPath: string): boolean => {
+    const normalized = fullPath.replace(/([a-z0-9])([A-Z])/gu, '$1_$2').toLowerCase();
+    if (/(?:^|\/)\.env(?:[._-].*)?$/u.test(normalized)) return true;
+    if (/\.(?:pem|p12|pfx|key|jks|keystore)$/u.test(normalized)) return true;
+    if (/(?:^|[/._-])(?:token|secret|password|passwd|credential|creds|apikey|private|key)s?(?:$|[/._-])/u.test(normalized)) {
+      return true;
+    }
+    return false;
+  };
+
+  const sanitizeVfsTmpFiles = (raw: unknown): VfsTmpSnapshotFile[] | undefined => {
+    if (!Array.isArray(raw) || raw.length === 0) return undefined;
+    const out: VfsTmpSnapshotFile[] = [];
+    const seen = new Set<string>();
+    let totalBytes = 0;
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Values;
+      const rawPath = typeof rec.path === 'string' ? rec.path : '';
+      const rawContent = typeof rec.content === 'string' ? rec.content : null;
+      if (!rawPath || rawContent === null) continue;
+      if (rawPath.includes('\0') || rawPath.includes('\\')) continue;
+      if (!rawPath.startsWith('/tmp/')) continue;
+      const segments = rawPath.split('/');
+      if (segments.some(seg => seg === '..' || seg === '.')) continue;
+      const relSegments = segments.slice(2).filter(Boolean);
+      if (relSegments.length === 0) continue;
+      const cleanPath = `/tmp/${relSegments.join('/')}`;
+      if (seen.has(cleanPath)) continue;
+      if (cleanPath.startsWith('/tmp/_out/') || /^\/tmp\/out-\d+\.(?:json|txt)$/u.test(cleanPath)) continue;
+      if (/^\/tmp\/_?untrusted(?:\/|$)/iu.test(cleanPath)) continue;
+      if (isSecretVfsTmpPath(cleanPath)) continue;
+      const content = redactText(rawContent);
+      const bytes = vfsTmpEncoder.encode(content).byteLength;
+      if (bytes > MAX_VFS_TMP_FILE_BYTES) continue;
+      if (totalBytes + bytes > MAX_VFS_TMP_TOTAL_BYTES) continue;
+      seen.add(cleanPath);
+      out.push({ path: cleanPath, content, bytes });
+      totalBytes += bytes;
+    }
+    return out.length > 0 ? out : undefined;
+  };
+
+  const sanitizeVfsMetrics = (raw: unknown): VfsSessionMetrics | undefined => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+    const rec = raw as Values;
+    const mode: 'thin' | 'full' = rec.mode === 'thin' ? 'thin' : 'full';
+    const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0);
+    const shortStr = (v: unknown, max = 512): string => redactText(String(v ?? '')).slice(0, max);
+
+    const bashCalls = Array.isArray(rec.bashCalls)
+      ? (rec.bashCalls as Values[])
+          .slice(0, MAX_VFS_METRICS_ARRAY)
+          .filter(c => c && typeof c === 'object')
+          .map(c => ({
+            command: shortStr(c.command, 1024),
+            exitCode: typeof c.exitCode === 'number' && Number.isFinite(c.exitCode) ? Math.floor(c.exitCode) : 0,
+            durationMs: num(c.durationMs),
+            stdoutBytes: num(c.stdoutBytes),
+            stderrBytes: num(c.stderrBytes),
+            truncated: Boolean(c.truncated),
+            untrusted: Boolean(c.untrusted),
+          }))
+      : [];
+
+    const apiCalls = Array.isArray(rec.apiCalls)
+      ? (rec.apiCalls as Values[])
+          .slice(0, MAX_VFS_METRICS_ARRAY)
+          .filter(c => c && typeof c === 'object' && typeof c.tool === 'string')
+          .map(c => ({
+            tool: shortStr(c.tool, 128),
+            args:
+              c.args && typeof c.args === 'object' && !Array.isArray(c.args)
+                ? (redact(c.args) as Readonly<Record<string, unknown>>)
+                : {},
+            ok: Boolean(c.ok),
+            durationMs: num(c.durationMs),
+            ...(typeof c.status === 'number' && Number.isFinite(c.status) ? { status: Math.floor(c.status) } : {}),
+            ...(c.untrusted ? { untrusted: true } : {}),
+            ...(typeof c.error === 'string' && c.error ? { error: shortStr(c.error, 512) } : {}),
+          }))
+      : [];
+
+    const commandCalls = Array.isArray(rec.commandCalls)
+      ? (rec.commandCalls as Values[])
+          .slice(0, MAX_VFS_METRICS_ARRAY)
+          .filter(c => c && typeof c === 'object' && typeof c.command === 'string')
+          .map(c => ({
+            command: shortStr(c.command, 128),
+            args: Array.isArray(c.args) ? (c.args as unknown[]).slice(0, 32).map(a => shortStr(a, 256)) : [],
+            durationMs: num(c.durationMs),
+            exitCode: typeof c.exitCode === 'number' && Number.isFinite(c.exitCode) ? Math.floor(c.exitCode) : 0,
+            ok: Boolean(c.ok),
+            untrusted: Boolean(c.untrusted),
+            stdoutBytes: num(c.stdoutBytes),
+            ...(typeof c.error === 'string' && c.error ? { error: shortStr(c.error, 512) } : {}),
+          }))
+      : [];
+
+    const dataReads = Array.isArray(rec.dataReads)
+      ? (rec.dataReads as Values[])
+          .slice(0, MAX_VFS_METRICS_ARRAY)
+          .filter(c => c && typeof c === 'object' && typeof c.path === 'string')
+          .map(c => ({
+            path: shortStr(c.path, 256),
+            tool: shortStr(c.tool, 128),
+            durationMs: num(c.durationMs),
+            bytes: num(c.bytes),
+            cached: Boolean(c.cached),
+            ok: Boolean(c.ok),
+            ...(typeof c.error === 'string' && c.error ? { error: shortStr(c.error, 512) } : {}),
+          }))
+      : [];
+
+    const artifactReads = Array.isArray(rec.artifactReads)
+      ? (rec.artifactReads as Values[])
+          .slice(0, MAX_VFS_METRICS_ARRAY)
+          .filter(c => c && typeof c === 'object' && typeof c.path === 'string')
+          .map(c => ({
+            path: shortStr(c.path, 256),
+            ...(typeof c.artifactId === 'string' && c.artifactId ? { artifactId: shortStr(c.artifactId, 128) } : {}),
+            ...(typeof c.page === 'number' && Number.isFinite(c.page) ? { page: Math.floor(c.page) } : {}),
+            durationMs: num(c.durationMs),
+            bytes: num(c.bytes),
+            cached: Boolean(c.cached),
+            ok: Boolean(c.ok),
+            untrusted: true as const,
+            ...(typeof c.error === 'string' && c.error ? { error: shortStr(c.error, 512) } : {}),
+          }))
+      : [];
+
+    return { mode, bashCalls, apiCalls, commandCalls, dataReads, artifactReads };
+  };
+
+  const storedVfsMetricsOf = (row: Values | null | undefined): VfsSessionMetrics | undefined => {
+    const raw = (row?.input as Values | null)?._vfsMetrics;
+    return sanitizeVfsMetrics(raw);
+  };
+
+  const persistVfsMetrics = async (runId: string, rawMetrics: unknown): Promise<VfsSessionMetrics | undefined> => {
+    const sanitized = sanitizeVfsMetrics(rawMetrics);
+    if (!sanitized) return undefined;
+    let mergedOut: VfsSessionMetrics = sanitized;
+    await orm.transaction(async (tx: any) => {
+      const current = await runs(tx).findOne({ id: { eq: runId } });
+      if (!current) return;
+      const curInput = (current.input as Values | null) ?? {};
+      const attemptKey = String(Math.max(1, Number(current.attempts ?? 1)));
+      const prevByAttempt =
+        curInput._vfsMetricsByAttempt && typeof curInput._vfsMetricsByAttempt === 'object' && !Array.isArray(curInput._vfsMetricsByAttempt)
+          ? ({ ...(curInput._vfsMetricsByAttempt as Record<string, VfsSessionMetrics>) } as Record<string, VfsSessionMetrics>)
+          : {};
+      prevByAttempt[attemptKey] = sanitized;
+      const sortedKeys = Object.keys(prevByAttempt).sort((a, b) => Number(a) - Number(b));
+      const allBash: VfsSessionMetrics['bashCalls'][number][] = [];
+      const allApi: VfsSessionMetrics['apiCalls'][number][] = [];
+      const allCmd: VfsSessionMetrics['commandCalls'][number][] = [];
+      const allData: VfsSessionMetrics['dataReads'][number][] = [];
+      const allArt: VfsSessionMetrics['artifactReads'][number][] = [];
+      let latestMode: 'thin' | 'full' = sanitized.mode;
+      for (const k of sortedKeys) {
+        const entry = prevByAttempt[k];
+        if (!entry) continue;
+        latestMode = entry.mode;
+        allBash.push(...entry.bashCalls);
+        allApi.push(...entry.apiCalls);
+        allCmd.push(...entry.commandCalls);
+        allData.push(...entry.dataReads);
+        allArt.push(...entry.artifactReads);
+      }
+      mergedOut = {
+        mode: latestMode,
+        bashCalls: allBash.slice(-MAX_VFS_METRICS_ARRAY),
+        apiCalls: allApi.slice(-MAX_VFS_METRICS_ARRAY),
+        commandCalls: allCmd.slice(-MAX_VFS_METRICS_ARRAY),
+        dataReads: allData.slice(-MAX_VFS_METRICS_ARRAY),
+        artifactReads: allArt.slice(-MAX_VFS_METRICS_ARRAY),
+      };
+      await runs(tx).updateOne(runId, {
+        input: {
+          ...curInput,
+          _vfsMetrics: mergedOut,
+          _vfsMetricsByAttempt: prevByAttempt,
+        },
+      });
+    });
+    return mergedOut;
+  };
+
   const writeCheckpoint = async (runId: string, row: Values, checkpoint: RunCheckpoint): Promise<RunCheckpoint> => {
     const sanitizedPending = redact(checkpoint.pendingToolCalls);
     const metaFields = {
@@ -2094,6 +2409,7 @@ export function createAgents(options: AgentsOptions): Agents {
       ...(checkpoint.wakePending !== undefined ? { wakePending: checkpoint.wakePending } : {}),
       ...(checkpoint.browserStateKey ? { browserStateKey: checkpoint.browserStateKey } : {}),
       ...(checkpoint.browserStateExpiresAt ? { browserStateExpiresAt: checkpoint.browserStateExpiresAt } : {}),
+      ...(checkpoint.vfsTmpFiles && checkpoint.vfsTmpFiles.length > 0 ? { vfsTmpFiles: checkpoint.vfsTmpFiles } : {}),
     };
     let stored: RunCheckpoint;
     if (options.transcripts && checkpoint.sessionEntries) {
@@ -3096,10 +3412,20 @@ export function createAgents(options: AgentsOptions): Agents {
       await append(orm, runId, [{ kind: 'note', content: `IFC audit: ${ifcBoundary.reason}` }]);
     }
     const bashEnabled = hasBashCapability(definition);
+    const scriptEnabled = hasScriptCapability(definition, options);
     const hasOutOfProcessBroker = Boolean(options.credentialBroker || (options.credentialSlot && options.providers));
     const staticCredList = ((definition.credentials as unknown[] | null) ?? []).map(c => (typeof c === 'string' ? { ref: c } : c));
-    if (bashEnabled && staticCredList.length > 0 && !hasOutOfProcessBroker) {
-      return finish(runId, 'refused', 'an agent with bash capability may not hold raw credentials without an out-of-process credentialBroker');
+    if (scriptEnabled && (profile === 'credentialed' || profile === 'browser')) {
+      for (const id of grants) await revokeGrant(orm, id, now());
+      return finish(runId, 'refused', `bash_secret_wall: enableNodeScript is forbidden on the "${profile}" capabilityProfile`);
+    }
+    if ((bashEnabled || scriptEnabled) && staticCredList.length > 0 && !hasOutOfProcessBroker) {
+      for (const id of grants) await revokeGrant(orm, id, now());
+      return finish(
+        runId,
+        'refused',
+        'an agent with bash or script execution capability may not hold raw credentials without an out-of-process credentialBroker'
+      );
     }
     const runInputCreds = (run.input as Values | null) ?? {};
     const authorizedCreds = Array.isArray(runInputCreds._authorizedCredentials) ? (runInputCreds._authorizedCredentials as unknown[]) : [];
@@ -3128,13 +3454,13 @@ export function createAgents(options: AgentsOptions): Agents {
           log.warn('stripped production deploy secrets from Plane 2 Builder sandbox', { run: runId, strippedKeys });
         }
       }
-      if (bashEnabled) {
+      if (bashEnabled || scriptEnabled) {
         const blockedPatterns = [...CREDENTIAL_SECRET_ENV_PATTERNS, ...(options.blockedBashSecretNames ?? [])];
         const injectedKeys = [...Object.keys(sandboxEnv), ...Object.keys(sandboxSecrets)];
         const forbiddenKey = injectedKeys.find(key => blockedPatterns.some(pattern => pattern.test(key)));
         if (forbiddenKey) {
           for (const id of grants) await revokeGrant(orm, id, now());
-          return finish(runId, 'refused', `secret/env ${forbiddenKey} cannot be passed into a sandbox container with bash capability`);
+          return finish(runId, 'refused', `secret/env ${forbiddenKey} cannot be passed into a sandbox container with bash or script capability`);
         }
       }
       const sizePreset = size ? SANDBOX_SIZE_LIMITS[size] : undefined;
@@ -3150,8 +3476,12 @@ export function createAgents(options: AgentsOptions): Agents {
         AGENT_DEFINITION_VERSION: String(definition._version ?? 0),
         AGENT_CREDENTIALS: JSON.stringify(credList),
         AGENT_ENABLE_INTERNET: enableInternet ? '1' : '0',
+        ...(enableNodeScriptOf(definition, options) && (profile === 'readonly' || profile === 'coding')
+          ? { AGENT_ENABLE_NODE_SCRIPT: '1' }
+          : {}),
         ...(limits.maxTurns !== undefined ? { AGENT_MAX_TURNS: String(limits.maxTurns) } : {}),
         ...(profile ? { AGENT_CAPABILITY_PROFILE: profile } : {}),
+        ...(toolSurfaceOf(definition, options) !== 'mcp' ? { AGENT_TOOL_SURFACE: toolSurfaceOf(definition, options) } : {}),
         ...(size ? { AGENT_SANDBOX_SIZE: size } : {}),
         ...(hasOutOfProcessBroker ? { AGENT_CREDENTIAL_BROKER: '1' } : {}),
         ...(definition.tools !== undefined && definition.tools !== null ? { AGENT_TOOLS: JSON.stringify(definition.tools) } : {}),
@@ -6658,12 +6988,14 @@ export function createAgents(options: AgentsOptions): Agents {
     }
 
     // Lazy tool discovery (`search_tools` / `discover_tools`) keeps prompts lean when a service exposes 300+ CRUD tools.
+    // Disabled when toolSurface is `'vfs'` or `'hybrid'` so `POST /mcp` `tools/list` returns the full authorized catalog for `/ops/` projection.
+    const surface = toolSurfaceOf(definition, options);
     const discoveryCfg = options.toolDiscovery === false ? null : (options.toolDiscovery ?? {});
     const discoveryThreshold = discoveryCfg ? (discoveryCfg.threshold ?? 40) : Infinity;
     const alwaysInclude = discoveryCfg?.alwaysInclude ?? [];
     const maxDiscoveryResults = discoveryCfg?.maxResults ?? 10;
     const discoveryToolName = discoveryCfg?.toolName ?? 'search_tools';
-    const lazyActive = discoveryCfg !== null && offered.length > discoveryThreshold;
+    const lazyActive = surface === 'mcp' && discoveryCfg !== null && offered.length > discoveryThreshold;
     const runInputNow = (run.input as Values | null) ?? {};
     const discoveredNames = new Set<string>(Array.isArray(runInputNow._discoveredTools) ? (runInputNow._discoveredTools as unknown[]).map(String) : []);
 
@@ -6879,7 +7211,7 @@ export function createAgents(options: AgentsOptions): Agents {
     };
   };
 
-  /** The tools offered to the model: the run's MCP tools and the sandbox's own (never `_`-prefixed hooks). */
+  /** The tools offered to the model: the run's MCP tools (partitioned by toolSurface) and the sandbox's own (never `_`-prefixed hooks). */
   const modelTools = async (
     principal: Principal,
     definition: Values,
@@ -6887,13 +7219,17 @@ export function createAgents(options: AgentsOptions): Agents {
   ): Promise<{ list: ModelTool[]; untrusted: Set<string>; toolSet: McpToolSet }> => {
     const set = await mcpTools(principal, request);
     const listed = await set.list();
+    const surface = toolSurfaceOf(definition, options);
+    const hybridDirectSet = surface === 'hybrid' ? new Set(hybridDirectToolsOf(definition)) : null;
     const untrusted = new Set<string>();
-    const list: ModelTool[] = listed
-      .filter(t => !isHiddenLifecycleHookName(t.name))
-      .map(t => {
-        if ((t._meta as Values | undefined)?.untrusted) untrusted.add(t.name);
-        return { name: t.name, description: t.description ?? t.name, inputSchema: t.inputSchema as Record<string, unknown> };
-      });
+    const list: ModelTool[] = [];
+    for (const t of listed) {
+      if (isHiddenLifecycleHookName(t.name)) continue;
+      if ((t._meta as Values | undefined)?.untrusted) untrusted.add(t.name);
+      if (surface === 'vfs') continue;
+      if (hybridDirectSet && !hybridDirectSet.has(t.name)) continue;
+      list.push({ name: t.name, description: t.description ?? t.name, inputSchema: t.inputSchema as Record<string, unknown> });
+    }
     for (const tool of sandboxTools) {
       if (isHiddenLifecycleHookName(tool.name)) continue;
       if (!allowed(definition, tool.name)) continue;
@@ -6934,7 +7270,7 @@ export function createAgents(options: AgentsOptions): Agents {
         const name = typeof candidate?.name === 'string' ? candidate.name.trim() : '';
         if (!name || isHiddenLifecycleHookName(name) || existingToolNames.has(name)) continue;
         const known = LOCAL_TOOL_POLICY[name];
-        if (!known || !localToolAllowed(definition, name)) continue;
+        if (!known || !localToolAllowed(definition, name, options)) continue;
         existingToolNames.add(name);
         if (known.untrusted) untrusted.add(name);
         list.push({
@@ -7101,6 +7437,16 @@ export function createAgents(options: AgentsOptions): Agents {
     // Standing operator-authored definition.instructions MUST stay byte-for-byte verbatim (#940).
     if (definition.instructions) messages.push({ role: 'system', content: String(definition.instructions) });
     if (coreMemoryMsg) messages.push(coreMemoryMsg);
+    const vfsWorkspaceMsg: ModelMessage | undefined =
+      toolSurfaceOf(definition, options) !== 'mcp' &&
+      typeof body.vfsWorkspacePrompt === 'string' &&
+      body.vfsWorkspacePrompt.trim().length > 0
+        ? {
+            role: 'user',
+            content: semanticSection('virtual-workspace', redactText(body.vfsWorkspacePrompt.trim().slice(0, 16_384)), { escape: true }),
+          }
+        : undefined;
+    if (vfsWorkspaceMsg) messages.push(vfsWorkspaceMsg);
 
     const lastCompactionIdx = findLastIndex(replayEntries, e => e.kind === 'compaction');
     const activeHistory = lastCompactionIdx >= 0 ? replayEntries.slice(lastCompactionIdx + 1) : replayEntries;
@@ -7468,6 +7814,7 @@ export function createAgents(options: AgentsOptions): Agents {
             const nextMessages: ModelMessage[] = [];
             if (definition.instructions) nextMessages.push({ role: 'system', content: String(definition.instructions) });
             if (coreMemoryMsg) nextMessages.push(coreMemoryMsg);
+            if (vfsWorkspaceMsg) nextMessages.push(vfsWorkspaceMsg);
             nextMessages.push({
               role: 'user',
               content: `[Compacted earlier conversation summary]\n${summaryBody}`,
@@ -7602,21 +7949,35 @@ export function createAgents(options: AgentsOptions): Agents {
     if (!toolName) return refusal(400, 'invalid_request', 'gate requires a tool name');
     const definition = (await defs().findOne({ id: { eq: run.agent } }))!;
     const inputArgs = (body.input && typeof body.input === 'object' ? body.input : {}) as Values;
-    if (!allowed(definition, toolName) || (LOCAL_TOOL_POLICY[toolName] && !localToolAllowed(definition, toolName))) {
+    const isVfsBash = isVfsBashToolForDefinition(definition, toolName, options);
+    const isNodeScript = toolName === 'run_script';
+    const toolAllowed =
+      isVfsBash || isNodeScript
+        ? localToolAllowed(definition, toolName, options)
+        : allowed(definition, toolName) && (!LOCAL_TOOL_POLICY[toolName] || localToolAllowed(definition, toolName, options));
+    if (!toolAllowed) {
       await recordCall(String(run.id), toolName, inputArgs, 'forbidden', {});
       return refusal(403, 'forbidden', `tool ${toolName} is not allowed for agent ${definition.name}`);
     }
-    // Hard isolation wall: disable bash whenever an unconsumed one-shot ephemeral secret is active on this run.
-    if (toolName === 'bash' && (await ephemeralSecrets.hasActiveForRun(String(run.id), now()))) {
+    // Hard isolation wall: disable bash and isolated script execution whenever an unconsumed one-shot ephemeral secret is active on this run.
+    if (
+      (toolName === 'bash' || toolName === 'run_script' || (toolName === 'vfs_bash' && hasScriptCapability(definition, options))) &&
+      (await ephemeralSecrets.hasActiveForRun(String(run.id), now()))
+    ) {
       await recordCall(String(run.id), toolName, inputArgs, 'bash_locked_during_credential_step', {});
       return refusal(
         403,
         'bash_locked_during_credential_step',
-        'bash is locked while an unconsumed one-shot ephemeral credential is active on this run'
+        `${toolName} is locked while an unconsumed one-shot ephemeral credential is active on this run`
       );
     }
     const sandboxTool = sandboxTools.find(s => s.name === toolName);
-    const spec = resolveLocalToolPolicy(toolName, inputArgs, sandboxTool, Boolean(body.untrusted));
+    const spec = resolveLocalToolPolicy(
+      isVfsBash && !sandboxTool ? 'vfs_bash' : toolName,
+      inputArgs,
+      sandboxTool,
+      Boolean(body.untrusted)
+    );
     const phase = body.phase === 'post' ? 'post' : body.phase === 'pre' ? 'pre' : 'single';
     const toolCallId = typeof body.toolCallId === 'string' && body.toolCallId ? body.toolCallId : undefined;
     const counterField = spec.class === 'read' ? 'reads' : spec.class === 'messageParty' ? 'messagesSent' : 'writes';
@@ -7885,6 +8246,7 @@ export function createAgents(options: AgentsOptions): Agents {
     }
 
     const suspendedAtIso = now().toISOString();
+    const vfsTmpFiles = sanitizeVfsTmpFiles(body.vfsTmpFiles);
 
     if (mode === 'warm') {
       const definition = await defs().findOne({ id: { eq: run.agent } });
@@ -7909,10 +8271,14 @@ export function createAgents(options: AgentsOptions): Agents {
         wakePending: wakeAlready,
         ...(browserStateKey ? { browserStateKey } : {}),
         ...(browserStateExpiresAt ? { browserStateExpiresAt } : {}),
+        ...(vfsTmpFiles ? { vfsTmpFiles } : {}),
         suspendedAt: suspendedAtIso,
         sessionEntries,
         pendingToolCalls,
       });
+      if (body.vfsMetrics !== undefined) {
+        await persistVfsMetrics(runId, body.vfsMetrics);
+      }
       await moveRun(orm, runId, 'waiting');
       if (waitingFor === 'approval' || waitingFor === 'action') {
         await maybeWakeAwaitingParent(runId).catch(() => undefined);
@@ -7948,10 +8314,14 @@ export function createAgents(options: AgentsOptions): Agents {
       wakePending: false,
       ...(browserStateKey ? { browserStateKey } : {}),
       ...(browserStateExpiresAt ? { browserStateExpiresAt } : {}),
+      ...(vfsTmpFiles ? { vfsTmpFiles } : {}),
       suspendedAt: suspendedAtIso,
       sessionEntries,
       pendingToolCalls,
     });
+    if (body.vfsMetrics !== undefined) {
+      await persistVfsMetrics(runId, body.vfsMetrics);
+    }
 
     const lastSteeringSeq =
       typeof body.lastSteeringSeq === 'number' && Number.isFinite(body.lastSteeringSeq) ? Math.floor(body.lastSteeringSeq) : undefined;
@@ -8403,12 +8773,12 @@ export function createAgents(options: AgentsOptions): Agents {
     const field =
       parsedRef.field ??
       (typeof body.field === 'string' && body.field.trim() ? body.field.trim() : undefined);
-    if (hasBashCapability(definition)) {
+    if (hasBashCapability(definition) || hasScriptCapability(definition, options)) {
       await recordCall(runId, 'credential_fill', { ref, ...(field ? { field } : {}), site: rawSite, selector }, 'bash_secret_wall', {});
       return refusal(
         403,
         'bash_secret_wall',
-        'credential-fill is forbidden for bash-capable agents; use a non-bash browser profile or an out-of-process browser sidecar'
+        'credential-fill is forbidden for bash-capable or script-capable agents; use a non-bash browser profile or an out-of-process browser sidecar'
       );
     }
     if (!ref || !rawSite || !selector) {
@@ -9237,7 +9607,46 @@ export function createAgents(options: AgentsOptions): Agents {
       const profile = profileOf(definition);
       const size = sizeOf(definition);
       const enableInternet = enableInternetOf(definition);
+      const enableNodeScript = enableNodeScriptOf(definition, options) && (profile === 'readonly' || profile === 'coding');
+      const toolSurface = toolSurfaceOf(definition, options);
+      const vfsCfg = vfsConfigOf(definition);
       const runInput = (run.input as Values | null) ?? {};
+      const runChannel =
+        typeof run.channel === 'string' && run.channel.trim()
+          ? run.channel.trim()
+          : typeof runInput.channel === 'string' && runInput.channel.trim()
+            ? runInput.channel.trim()
+            : undefined;
+      const runTimezone =
+        typeof limits.timezone === 'string' && limits.timezone.trim()
+          ? limits.timezone.trim()
+          : typeof runInput.timezone === 'string' && runInput.timezone.trim()
+            ? runInput.timezone.trim()
+            : undefined;
+      const taskTargets: { readonly table: string; readonly key: string; readonly title?: string }[] = [];
+      for (const t of targetsOf(run)) {
+        if (!t?.table || !t?.key) continue;
+        let title: string | undefined;
+        const member = tableMember(t.table);
+        if (member) {
+          try {
+            const defObj = all.find(([m]) => m === member)?.[1].def as { key?: string; display?: { title?: string } } | undefined;
+            const keyField = defObj?.key ?? 'id';
+            const visibleRow = await orm.as(principal)[member]?.findOne?.({ [keyField]: { eq: t.key } });
+            if (visibleRow) {
+              const titleField = defObj?.display?.title;
+              const rawTitle =
+                (titleField && visibleRow[titleField] ? String(visibleRow[titleField]) : null) ??
+                (typeof visibleRow.title === 'string' && visibleRow.title ? visibleRow.title : null) ??
+                (typeof visibleRow.name === 'string' && visibleRow.name ? visibleRow.name : null);
+              if (rawTitle) title = redactText(rawTitle).slice(0, 200);
+            }
+          } catch {
+            // Optional title resolution must never fail GET /task.
+          }
+        }
+        taskTargets.push({ table: t.table, key: t.key, ...(title ? { title } : {}) });
+      }
       const authorizedCreds = Array.isArray(runInput._authorizedCredentials) ? (runInput._authorizedCredentials as Values[]) : [];
       const activeEphemeral = await ephemeralSecrets.listForRun(String(run.id), now());
       const activePayments = activeAuthorizedPaymentsOf(run, now());
@@ -9254,6 +9663,11 @@ export function createAgents(options: AgentsOptions): Agents {
         task: redactText(taskText),
         hasTaskInTranscript: Boolean(taskEntry),
         untrustedTask: Boolean(taskEntry?.untrusted || run.trigger === 'inbound'),
+        toolSurface,
+        targets: taskTargets,
+        ...(runChannel ? { channel: runChannel } : {}),
+        ...(runTimezone ? { timezone: runTimezone } : {}),
+        ...(vfsCfg ? { vfs: vfsCfg } : {}),
         turnsUsed: Number(run.turns ?? 0),
         recordedToolCallIds,
         ...(limits.maxTurns !== undefined ? { maxTurns: Number(limits.maxTurns) } : {}),
@@ -9269,6 +9683,7 @@ export function createAgents(options: AgentsOptions): Agents {
         ...(profile ? { capabilityProfile: profile } : {}),
         ...(size ? { size } : {}),
         enableInternet,
+        enableNodeScript,
         credentialBroker: hasBroker,
         ...(definition.model ? { model: String(definition.model) } : {}),
         ...(options.suspendOnApproval !== undefined ? { suspendOnApproval: options.suspendOnApproval } : {}),
@@ -9323,6 +9738,9 @@ export function createAgents(options: AgentsOptions): Agents {
       outcome,
       ...(summaryText && !keepPriorModelError ? { detail: redactText(summaryText).slice(0, 2000) } : {}),
     });
+    if (body.vfsMetrics !== undefined) {
+      await persistVfsMetrics(String(run.id), body.vfsMetrics);
+    }
     if (summaryText && !keepPriorModelError) await append(orm, String(run.id), [{ kind: 'note', content: summaryText }]);
     return json(200, { recorded: true });
   };
@@ -9447,10 +9865,32 @@ export function createAgents(options: AgentsOptions): Agents {
     if (rawSize !== undefined && rawSize !== null && !SANDBOX_SIZES.includes(String(rawSize).trim().toLowerCase() as SandboxSize)) {
       throw new AgentsError(400, 'invalid_size', `size ${String(rawSize)} must be one of ${SANDBOX_SIZES.join(', ')}`);
     }
+    const rawToolSurface = merged.toolSurface ?? mergedLimits.toolSurface;
+    if (
+      rawToolSurface !== undefined &&
+      rawToolSurface !== null &&
+      (typeof rawToolSurface !== 'string' || !AGENT_TOOL_SURFACES.includes(rawToolSurface.trim().toLowerCase() as AgentToolSurface))
+    ) {
+      throw new AgentsError(400, 'invalid_tool_surface', `toolSurface ${String(rawToolSurface)} must be one of ${AGENT_TOOL_SURFACES.join(', ')}`);
+    }
     const hasOutOfProcessBroker = Boolean(options.credentialBroker || (options.credentialSlot && options.providers));
     const mergedCreds = (merged.credentials as unknown[] | null | undefined) ?? [];
-    if (hasBashCapability(merged) && mergedCreds.length > 0 && !hasOutOfProcessBroker) {
-      throw new AgentsError(400, 'credential_bash_conflict', 'an agent with bash capability may not hold raw credentials without an out-of-process credentialBroker');
+    const mergedProfile = profileOf(merged);
+    const mergedBash = hasBashCapability(merged);
+    const mergedScript = hasScriptCapability(merged, options);
+    if (mergedScript && (mergedProfile === 'credentialed' || mergedProfile === 'browser')) {
+      throw new AgentsError(
+        400,
+        'bash_secret_wall',
+        `enableNodeScript is forbidden on the "${mergedProfile}" capabilityProfile (bash_secret_wall)`
+      );
+    }
+    if ((mergedBash || mergedScript) && mergedCreds.length > 0 && !hasOutOfProcessBroker) {
+      throw new AgentsError(
+        400,
+        mergedScript && !mergedBash ? 'bash_secret_wall' : 'credential_bash_conflict',
+        'an agent with bash or script execution capability may not hold raw credentials without an out-of-process credentialBroker'
+      );
     }
     const rawDelegateTo = (input as Values).canDelegateTo ?? ((input as Values).limits as Values | null)?.canDelegateTo;
     if (rawDelegateTo !== undefined && rawDelegateTo !== null) {
@@ -9560,7 +10000,8 @@ export function createAgents(options: AgentsOptions): Agents {
     const apprRows = (
       await repo(self(orm), parts.approvals).findMany({ run: { eq: runId } }, { limit: 200, count: false })
     ).rows as unknown as ActivityApprovalRow[];
-    const vfsMetrics = options.activity?.vfsMetricsOf ? await options.activity.vfsMetricsOf(runId) : undefined;
+    const vfsMetrics =
+      (options.activity?.vfsMetricsOf ? await options.activity.vfsMetricsOf(runId) : undefined) ?? storedVfsMetricsOf(run);
     const cp = checkpointOf(run);
     const schemaDisplay: ActivitySchemaDisplay = {
       ...(options.activity?.schemaDisplay ?? {}),

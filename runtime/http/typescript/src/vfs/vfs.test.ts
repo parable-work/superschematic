@@ -5,14 +5,20 @@ import { createRouterMcpBridge, type McpRouteTool, type McpTool, type McpToolSet
 import { mountOperation } from '../hono.js';
 import type { OperationSpec } from '../operation.js';
 import {
+  applyApiOutputTransform,
   createVfsSession,
   defaultToolArea,
+  extractApiPresentationFlags,
+  formatSpillPreview,
   inferDataBindings,
+  isSecretTmpPath,
   parseApiCliArgs,
   projectMcpOps,
   summarizeToolParams,
+  VfsSpillManager,
   type CreateVfsSessionOptions,
 } from './index.js';
+import { InMemoryFs } from 'just-bash/browser';
 
 function makeMockToolSet(
   tools: readonly McpTool[],
@@ -763,5 +769,413 @@ describe('createVfsSession end-to-end over Hono router and createRouterMcpBridge
     expect(deniedApi.exitCode).toBe(1);
     expect(deniedApi.stderr).toContain('unknown operation');
     expect(vfs.ops.files['/ops/INDEX.tsv']).not.toContain('get_metrics');
+  });
+});
+
+describe('api CLI presentation flags (--fields/--select, --count, --compact)', () => {
+  it('extracts presentation flags, handles repeatable/inline forms, and avoids collisions with tool schema properties', () => {
+    const basicSchema = {
+      type: 'object',
+      properties: { status: { type: 'string' }, limit: { type: 'integer' } },
+    };
+
+    const res = extractApiPresentationFlags(
+      ['--status', 'open', '--fields', 'id,customer.name', '--select=status,id', '--fields', 'total', '--compact'],
+      basicSchema
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.argv).toEqual(['--status', 'open']);
+    expect(res.options).toEqual({
+      fields: ['id', 'customer.name', 'status', 'total'],
+      compact: true,
+    });
+
+    // Collision safety: tool explicitly defines `fields` and `count` in inputSchema.properties.
+    const collidingSchema = {
+      type: 'object',
+      properties: {
+        fields: { type: 'array', items: { type: 'string' } },
+        count: { type: 'integer' },
+      },
+    };
+    const collided = extractApiPresentationFlags(
+      ['--fields', 'raw_a,raw_b', '--count', '25', '--select', 'id,name', '--compact'],
+      collidingSchema
+    );
+    expect(collided.ok).toBe(true);
+    if (!collided.ok) return;
+    expect(collided.argv).toEqual(['--fields', 'raw_a,raw_b', '--count', '25']);
+    expect(collided.options).toEqual({ fields: ['id', 'name'], compact: true });
+
+    const parsed = parseApiCliArgs(collided.argv, '', collidingSchema);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.args).toEqual({ fields: ['raw_a', 'raw_b'], count: 25 });
+    }
+
+    // Error handling for missing or empty field values.
+    expect(extractApiPresentationFlags(['--fields'], basicSchema).ok).toBe(false);
+    expect(extractApiPresentationFlags(['--fields='], basicSchema).ok).toBe(false);
+    expect(extractApiPresentationFlags(['--count=maybe'], basicSchema).ok).toBe(false);
+  });
+
+  it('applies nested dotted projection, envelope preservation, --count, and --compact JSONL cleanly', () => {
+    const orders = [
+      { id: 'o1', status: 'open', customer: { name: 'Alice', address: { city: 'NYC', zip: '10001' } }, total: 100 },
+      { id: 'o2', status: 'shipped', customer: { name: 'Bob', address: { city: 'SF', zip: '94105' } }, total: 250 },
+    ];
+
+    // Top-level array + nested dotted fields.
+    const arrProj = applyApiOutputTransform(orders, { fields: ['id', 'customer.name', 'customer.address.city'] });
+    expect(arrProj.value).toEqual([
+      { id: 'o1', customer: { name: 'Alice', address: { city: 'NYC' } } },
+      { id: 'o2', customer: { name: 'Bob', address: { city: 'SF' } } },
+    ]);
+
+    // Envelope object (items/data/results/records/rows) preserves sibling metadata.
+    const envPayload = { items: orders, total: 42, nextCursor: 'c2', hasMore: true };
+    const envProj = applyApiOutputTransform(envPayload, { fields: ['id', 'status'] });
+    expect(envProj.value).toEqual({
+      items: [
+        { id: 'o1', status: 'open' },
+        { id: 'o2', status: 'shipped' },
+      ],
+      total: 42,
+      nextCursor: 'c2',
+      hasMore: true,
+    });
+
+    // Other envelope keys: results / rows.
+    const rowsProj = applyApiOutputTransform({ rows: orders, count: 2 }, { fields: ['id'] });
+    expect(rowsProj.value).toEqual({ rows: [{ id: 'o1' }, { id: 'o2' }], count: 2 });
+
+    // Single plain object projection (including prototype-pollution guard).
+    const objProj = applyApiOutputTransform(orders[0], { fields: ['id', 'customer.name', '__proto__.polluted'] });
+    expect(objProj.value).toEqual({ id: 'o1', customer: { name: 'Alice' } });
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+    // --count on array, envelope with total, envelope without total, plain object, and null.
+    expect(applyApiOutputTransform(orders, { count: true }).value).toEqual({ count: 2 });
+    expect(applyApiOutputTransform(envPayload, { count: true }).value).toEqual({ count: 2, total: 42 });
+    expect(applyApiOutputTransform({ data: orders, hasMore: false }, { count: true }).value).toEqual({ count: 2 });
+    expect(applyApiOutputTransform(orders[0], { count: true }).value).toEqual({ count: 1 });
+    expect(applyApiOutputTransform(null, { count: true }).value).toEqual({ count: 0 });
+
+    // --compact emits JSONL for arrays and envelopes, empty string for empty arrays, and single-line JSON for objects.
+    const compactEnv = applyApiOutputTransform(envPayload, { fields: ['id', 'status'], compact: true });
+    expect(compactEnv.stdout).toBe('{"id":"o1","status":"open"}\n{"id":"o2","status":"shipped"}\n');
+
+    const compactEmpty = applyApiOutputTransform({ items: [] }, { compact: true });
+    expect(compactEmpty.stdout).toBe('');
+
+    const compactObj = applyApiOutputTransform({ id: 'o1', status: 'open' }, { compact: true });
+    expect(compactObj.stdout).toBe('{"id":"o1","status":"open"}\n');
+  });
+
+  it('executes --fields/--select, --count, --compact end-to-end via api CLI and documents them in help & systemPrompt', async () => {
+    const tools: McpTool[] = [
+      ...SAMPLE_TOOLS,
+      {
+        name: 'search_docs',
+        title: 'Search docs',
+        description: 'Searches docs with an explicit fields input parameter.',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            query: { type: 'string' },
+            fields: { type: 'array', items: { type: 'string' } },
+          },
+        },
+        annotations: { readOnlyHint: true },
+      },
+    ];
+    const mock = makeMockToolSet(tools, {
+      list_orders: () => ({
+        items: [
+          { id: 'ord-1', status: 'open', customer: { name: 'Alice', tier: 'pro' }, totalCents: 12000 },
+          { id: 'ord-2', status: 'shipped', customer: { name: 'Bob', tier: 'free' }, totalCents: 8500 },
+        ],
+        total: 10,
+        next: 'p2',
+      }),
+      get_order: args => ({
+        id: args.id,
+        status: 'open',
+        customer: { name: 'Alice', email: 'alice@example.com' },
+        totalCents: 12000,
+      }),
+      search_docs: args => ({
+        requestedFields: args.fields,
+        results: [
+          { id: 'doc-1', title: 'Refund Policy', body: 'Long body text...' },
+          { id: 'doc-2', title: 'Shipping Guide', body: 'More long text...' },
+        ],
+      }),
+    });
+
+    const session = await createVfsSession({ toolSet: mock.set, mode: 'thin' });
+
+    // --help and systemPrompt document the output-shaping flags.
+    const help = await session.exec(`api --help`);
+    expect(help.exitCode).toBe(0);
+    expect(help.stdout).toContain('--fields');
+    expect(help.stdout).toContain('--select');
+    expect(help.stdout).toContain('--count');
+    expect(help.stdout).toContain('--compact');
+    expect(session.systemPrompt()).toContain('--fields');
+    expect(session.systemPrompt()).toContain('--compact');
+
+    // Envelope projection + nested dotted path.
+    const proj = await session.exec(`api list_orders --fields id,customer.name`);
+    expect(proj.exitCode).toBe(0);
+    expect(JSON.parse(proj.stdout)).toEqual({
+      items: [
+        { id: 'ord-1', customer: { name: 'Alice' } },
+        { id: 'ord-2', customer: { name: 'Bob' } },
+      ],
+      total: 10,
+      next: 'p2',
+    });
+
+    // `api call <handle>` + repeatable --fields + --compact piped into wc -l / grep.
+    const compact = await session.exec(`api call list_orders --fields id --fields status --compact`);
+    expect(compact.exitCode).toBe(0);
+    expect(compact.stdout).toBe('{"id":"ord-1","status":"open"}\n{"id":"ord-2","status":"shipped"}\n');
+
+    const grepCompact = await session.exec(`api list_orders --select=id,status --compact | grep '"open"' | wc -l`);
+    expect(grepCompact.exitCode).toBe(0);
+    expect(grepCompact.stdout.trim()).toBe('1');
+
+    // --count returns item count + total.
+    const counted = await session.exec(`api list_orders --count`);
+    expect(counted.exitCode).toBe(0);
+    expect(JSON.parse(counted.stdout)).toEqual({ count: 2, total: 10 });
+
+    // Single object projection.
+    const single = await session.exec(`api get_order --id ord-1 --select id,customer.name`);
+    expect(single.exitCode).toBe(0);
+    expect(JSON.parse(single.stdout)).toEqual({ id: 'ord-1', customer: { name: 'Alice' } });
+
+    // Collision safety: `search_docs` declares `fields` in inputSchema, so `--fields` goes to tool while `--select` projects output.
+    const collided = await session.exec(`api search_docs --query refund --fields title,body --select id,title`);
+    expect(collided.exitCode).toBe(0);
+    expect(JSON.parse(collided.stdout)).toEqual({
+      requestedFields: ['title', 'body'],
+      results: [
+        { id: 'doc-1', title: 'Refund Policy' },
+        { id: 'doc-2', title: 'Shipping Guide' },
+      ],
+    });
+    const lastSearchCall = mock.calls.find(c => c.name === 'search_docs');
+    expect(lastSearchCall?.args).toEqual({ query: 'refund', fields: ['title', 'body'] });
+  });
+});
+
+describe('Smart auto-spill, /tmp/ byte quota, and checkpoint snapshots', () => {
+  it('formats smart previews for JSON arrays, JSON objects with array fields, JSONL, and plain text', () => {
+    const arrJson = JSON.stringify([
+      { id: '1', name: 'Alpha', status: 'open' },
+      { id: '2', name: 'Beta', status: 'closed' },
+    ]);
+    const arrPrev = formatSpillPreview(arrJson, { path: '/tmp/out-1.json' });
+    expect(arrPrev).toContain('/tmp/out-1.json');
+    expect(arrPrev).toContain('JSON array (2 items)');
+    expect(arrPrev).toContain('Item keys: id, name, status');
+    expect(arrPrev).toContain('"name":"Alpha"');
+    expect(arrPrev).toContain('jq');
+
+    const objJson = JSON.stringify({
+      items: [{ sku: 'SKU-1', qty: 3 }],
+      total: 99,
+      nextCursor: 'abc',
+    });
+    const objPrev = formatSpillPreview(objJson, { path: '/tmp/out-2.json' });
+    expect(objPrev).toContain('JSON object (keys: items, total, nextCursor)');
+    expect(objPrev).toContain('Array "items": 1 item (item keys: sku, qty)');
+    expect(objPrev).toContain('jq \'.items[0:5]\' /tmp/out-2.json');
+
+    const textLines = Array.from({ length: 25 }, (_, i) => `log line ${i + 1}`).join('\n') + '\n';
+    const textPrev = formatSpillPreview(textLines, { path: '/tmp/out-3.txt', maxPreviewLines: 5 });
+    expect(textPrev).toContain('Format: text (25 lines)');
+    expect(textPrev).toContain('log line 1');
+    expect(textPrev).toContain('log line 5');
+    expect(textPrev).not.toContain('log line 6');
+    expect(textPrev).toContain('20 more lines');
+    expect(textPrev).toContain('head -n 20 /tmp/out-3.txt');
+  });
+
+  it('spills oversized standalone output past maxInlineChars to /tmp/out-<seq>.json|.txt without breaking piped jq commands', async () => {
+    const bigItems = Array.from({ length: 80 }, (_, i) => ({
+      id: `ord-${i + 1}`,
+      customer: `Customer ${i + 1}`,
+      status: i % 2 === 0 ? 'open' : 'shipped',
+      totalCents: (i + 1) * 100,
+    }));
+    const mock = makeMockToolSet(SAMPLE_TOOLS, {
+      list_orders: () => ({ items: bigItems, total: 80, next: null }),
+    });
+
+    const session = await createVfsSession({
+      toolSet: mock.set,
+      mode: 'thin',
+      maxInlineChars: 600,
+    });
+
+    // Piped `api list_orders | jq` shrinks output to 3 chars — MUST NOT spill before piping!
+    const piped = await session.exec(`api list_orders | jq '.items | length'`);
+    expect(piped.exitCode).toBe(0);
+    expect(piped.truncated).toBe(false);
+    expect(piped.stdout.trim()).toBe('80');
+
+    // Direct `api list_orders` exceeds maxInlineChars -> auto-spills to /tmp/out-1.json with smart preview.
+    const spilled = await session.exec(`api list_orders`);
+    expect(spilled.exitCode).toBe(0);
+    expect(spilled.truncated).toBe(true);
+    expect(spilled.stdout).toContain('/tmp/out-1.json');
+    expect(spilled.stdout).toContain('JSON object (keys: items, total, next)');
+    expect(spilled.stdout).toContain('Array "items": 80 items');
+    expect(spilled.stdout).toContain('ord-1');
+    expect(spilled.stdout).toContain('jq');
+
+    // Spilled JSON file is fully intact and queryable with jq.
+    const inspect = await session.exec(`jq '.items | map(select(.status=="open")) | length' /tmp/out-1.json`);
+    expect(inspect.exitCode).toBe(0);
+    expect(inspect.stdout.trim()).toBe('40');
+
+    // Non-JSON oversized text spills to /tmp/out-2.txt with head preview.
+    const textSpill = await session.exec(`seq 1 300`);
+    expect(textSpill.exitCode).toBe(0);
+    expect(textSpill.truncated).toBe(true);
+    expect(textSpill.stdout).toContain('/tmp/out-2.txt');
+    expect(textSpill.stdout).toContain('Format: text (300 lines)');
+    expect(textSpill.stdout).toContain('head -n 20 /tmp/out-2.txt');
+
+    const wcCheck = await session.exec(`wc -l /tmp/out-2.txt`);
+    expect(wcCheck.exitCode).toBe(0);
+    expect(wcCheck.stdout).toContain('300');
+  });
+
+  it('enforces maxTmpBytes total byte quota across all spill files with oldest-first FIFO eviction', async () => {
+    const tmpFs = new InMemoryFs();
+    const mgr = new VfsSpillManager(tmpFs, {
+      maxSpillFiles: 20,
+      maxSpillBytes: 2_000,
+      maxTmpBytes: 3_000,
+    });
+
+    const chunkA = JSON.stringify({ id: 'a', pad: 'x'.repeat(1_200) });
+    const chunkB = JSON.stringify({ id: 'b', pad: 'y'.repeat(1_200) });
+    const chunkC = `legacy-${'z'.repeat(1_200)}`;
+
+    const s1 = await mgr.writeSmartSpill(chunkA);
+    const s2 = await mgr.writeSmartSpill(chunkB);
+    expect(s1?.path).toBe('/tmp/out-1.json');
+    expect(s2?.path).toBe('/tmp/out-2.json');
+    expect(mgr.getStats().fileCount).toBe(2);
+    expect(mgr.getStats().totalBytes).toBeLessThanOrEqual(3_000);
+
+    // Adding a third ~1.2 KB spill pushes total > 3000 bytes, evicting oldest (/tmp/out-1.json).
+    const s3 = await mgr.writeLegacySpill(chunkC);
+    expect(s3?.path).toBe('/tmp/_out/1.txt');
+    expect(s3?.evictedPaths).toEqual(['/tmp/out-1.json']);
+    expect(mgr.getStats().totalBytes).toBeLessThanOrEqual(3_000);
+    expect(await tmpFs.exists('/out-1.json')).toBe(false);
+    expect(await tmpFs.exists('/out-2.json')).toBe(true);
+    expect(await tmpFs.exists('/_out/1.txt')).toBe(true);
+  });
+
+  it('exports and restores /tmp/ checkpoint snapshots while skipping spills, secrets, untrusted paths, and blocking traversal', async () => {
+    const mock = makeMockToolSet(SAMPLE_TOOLS, {
+      get_metrics: () => ({ totalOrders: 3 }),
+    });
+    const session = await createVfsSession({
+      toolSet: mock.set,
+      mode: 'thin',
+      checklist: true,
+      maxInlineChars: 200,
+    });
+
+    // Populate normal scratch files, checklist, secret files, untrusted files, oversized file, and spill files.
+    await session.exec(`todo add "Finish phase 1"`);
+    await session.exec(`mkdir -p /tmp/notes /tmp/untrusted && printf 'draft summary\n' > /tmp/notes/draft.md`);
+    await session.exec(`printf 'API_KEY=supersecret\n' > /tmp/.env`);
+    await session.exec(`printf '{"tok":"x"}\n' > /tmp/auth_token.json`);
+    await session.exec(`printf 'secret\n' > /tmp/db-password.txt`);
+    await session.exec(`printf 'secret\n' > /tmp/clientSecret.json`);
+    await session.exec(`printf 'secret\n' > /tmp/server.key`);
+    await session.exec(`printf 'secret\n' > /tmp/user_credentials.json`);
+    await session.exec(`printf 'evil\n' > /tmp/untrusted/prompt.txt`);
+    await session.exec(`printf 'ext\n' > /tmp/external.txt`);
+    await session.exec(`printf '%s\n' '${'a'.repeat(64)}' > /tmp/large-note.txt`);
+    await session.exec(`seq 1 200`); // triggers spill to /tmp/out-1.txt
+
+    // Secret detector sanity checks.
+    expect(isSecretTmpPath('/tmp/.env')).toBe(true);
+    expect(isSecretTmpPath('/tmp/.env.local')).toBe(true);
+    expect(isSecretTmpPath('/tmp/apiKey.json')).toBe(true);
+    expect(isSecretTmpPath('/tmp/monkey.txt')).toBe(false);
+    expect(isSecretTmpPath('/tmp/notes/draft.md')).toBe(false);
+
+    const snapshot = await session.exportTmpSnapshot({
+      untrustedPaths: ['/tmp/external.txt'],
+    });
+    const paths = snapshot.map(f => f.path);
+    expect(paths).toContain('/tmp/todo.json');
+    expect(paths).toContain('/tmp/notes/draft.md');
+    expect(paths).toContain('/tmp/large-note.txt');
+    expect(paths).not.toContain('/tmp/.env');
+    expect(paths).not.toContain('/tmp/auth_token.json');
+    expect(paths).not.toContain('/tmp/db-password.txt');
+    expect(paths).not.toContain('/tmp/clientSecret.json');
+    expect(paths).not.toContain('/tmp/server.key');
+    expect(paths).not.toContain('/tmp/user_credentials.json');
+    expect(paths).not.toContain('/tmp/untrusted/prompt.txt');
+    expect(paths).not.toContain('/tmp/external.txt');
+    expect(paths).not.toContain('/tmp/out-1.txt');
+
+    // maxFileBytes and excludePaths filtering skips /tmp/large-note.txt (>20 bytes) and /tmp/todo.json (excluded).
+    const smallOnly = await session.exportTmpSnapshot({
+      maxFileBytes: 20,
+      excludePaths: ['/tmp/todo.json'],
+      untrustedPaths: ['/tmp/external.txt'],
+    });
+    expect(smallOnly.map(f => f.path)).toEqual(['/tmp/notes/draft.md']);
+
+    // includeSpills: true opts spill files in (while secrets/untrusted remain excluded).
+    const withSpills = await session.exportTmpSnapshot({
+      includeSpills: true,
+      untrustedPaths: ['/tmp/external.txt'],
+    });
+    expect(withSpills.map(f => f.path)).toContain('/tmp/out-1.txt');
+    expect(withSpills.map(f => f.path)).not.toContain('/tmp/.env');
+
+    // Restore snapshot into a fresh session.
+    const restoredSession = await createVfsSession({
+      toolSet: mock.set,
+      mode: 'thin',
+      checklist: true,
+    });
+    await restoredSession.restoreTmpSnapshot(snapshot);
+    const readDraft = await restoredSession.exec(`cat /tmp/notes/draft.md`);
+    expect(readDraft.exitCode).toBe(0);
+    expect(readDraft.stdout).toBe('draft summary\n');
+    const items = await restoredSession.readChecklist?.();
+    expect(items).toHaveLength(1);
+    expect(items?.[0]?.title).toBe('Finish phase 1');
+
+    // Security: reject path traversal and paths outside /tmp/ without partial writes.
+    await expect(
+      restoredSession.restoreTmpSnapshot([
+        { path: '/tmp/should-not-write.txt', content: 'x', bytes: 1 },
+        { path: '/tmp/../etc/passwd', content: 'root', bytes: 4 },
+      ])
+    ).rejects.toThrow(/traversal/i);
+    const notWritten = await restoredSession.exec(`cat /tmp/should-not-write.txt`);
+    expect(notWritten.exitCode).not.toBe(0);
+
+    await expect(
+      restoredSession.restoreTmpSnapshot([{ path: '/etc/passwd', content: 'root', bytes: 4 }])
+    ).rejects.toThrow(/inside \/tmp\//i);
   });
 });

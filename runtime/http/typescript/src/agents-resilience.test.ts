@@ -1170,4 +1170,49 @@ describe('#943 Semantic activity-feed projection and GET /api/agents/runs/{id}/a
     expect(msgs[assistantIdx + 1]).toMatchObject({ role: 'tool', toolCallId: 'tc-after-compact' });
     expect(msgs[assistantIdx + 2]).toMatchObject({ role: 'user', content: 'Follow-up note' });
   });
+
+  test('lifts api commands with --fields/--select/--count/--compact presentation flags into clean api_op cards', () => {
+    const schemaDisplay: ActivitySchemaDisplay = {
+      operations: {
+        list_orders: { handle: 'list_orders', verb: 'Listed', table: 'order', title: 'orders', readOnly: true },
+        orders_cancel: { handle: 'orders_cancel', verb: 'Cancelled', table: 'order', title: 'order' },
+      },
+      tables: { order: 'order' },
+      resolvedLabels: { 'order:1042': 'order #1042' },
+    };
+
+    const transcript: TranscriptEntry[] = [
+      {
+        at: '2026-12-06T10:00:00.000Z',
+        kind: 'completion',
+        role: 'assistant',
+        content: '',
+        toolCalls: [
+          { id: 'c1', name: 'bash', input: { command: 'api list_orders --fields id,status --compact' } },
+          { id: 'c2', name: 'bash', input: { command: 'api orders_cancel --compact --id 1042 --select=id,status' } },
+          { id: 'c3', name: 'bash', input: { command: 'api call list_orders --count' } },
+        ],
+      },
+    ];
+
+    const proj = projectRunActivity({
+      run: { id: 'run-pres', status: 'done', startedAt: '2026-12-06T10:00:00.000Z' },
+      transcript,
+      schemaDisplay,
+    });
+
+    const c1 = proj.items.find(i => i.id === 'c1')!;
+    const c2 = proj.items.find(i => i.id === 'c2')!;
+    const c3 = proj.items.find(i => i.id === 'c3')!;
+
+    expect(c1.class).toBe('api_op');
+    expect((c1.detail as Record<string, unknown>).args).toEqual({});
+
+    expect(c2.class).toBe('api_op');
+    expect(c2.object.label).toBe('order #1042');
+    expect((c2.detail as Record<string, unknown>).args).toEqual({ id: '1042' });
+
+    expect(c3.class).toBe('api_op');
+    expect((c3.detail as Record<string, unknown>).args).toEqual({});
+  });
 });

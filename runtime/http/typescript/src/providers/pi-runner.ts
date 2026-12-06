@@ -30,10 +30,13 @@ import {
   type TranscriptContext,
   type Usage,
 } from '@earendil-works/pi-ai';
-import type { PaymentAuthorization, RunCheckpoint, SteeringDirective, SuspendedToolCall } from '../agents.js';
+import type { AgentToolSurface, AgentVfsConfig, PaymentAuthorization, RunCheckpoint, SteeringDirective, SuspendedToolCall } from '../agents.js';
+import type { McpTool, McpToolSet } from '../mcp.js';
+import type { VfsArtifactSummary, VfsMode, VfsSession, VfsSessionMetrics, VfsSkillDoc, VfsVirtualCommand } from '../vfs/index.js';
 import { isToolAllowed } from './tool-pattern.js';
 import { useCredential } from './credentials.js';
 import type { ModelContentBlock, ModelMessage, ModelToolCall } from './model.js';
+import type { SearchResult } from './search.js';
 import type { AgentInstanceOptions, AgentInstanceResult, BrokeredFetchResponse, SandboxToolContext, SandboxToolHandler } from './agent-runner.js';
 
 /*
@@ -62,6 +65,33 @@ const CODING_BUILTIN_TOOLS = ['read', 'bash', 'edit', 'write', 'grep', 'find', '
 const READONLY_BUILTIN_TOOLS = ['read', 'grep', 'find', 'ls'] as const;
 const BROWSER_BUILTIN_TOOLS = ['read', 'ls'] as const;
 const LOCAL_UNTRUSTED_TOOLS = new Set(['browser', 'playwright', 'fetch', 'web_fetch', 'web_search', 'places_search', 'http_fetch', 'http_request']);
+const DEFAULT_HYBRID_DIRECT_TOOLS = [
+  'propose_approval',
+  'request_action',
+  'message_user',
+  'report_to_coordinator',
+  'browser',
+  'await_subagents',
+] as const;
+
+/** VFS workspace configuration for `toolSurface: 'vfs' | 'hybrid'` inside `runPiAgentInstance`. */
+export interface PiRunnerVfsOptions {
+  readonly mode?: VfsMode;
+  readonly maxInlineChars?: number;
+  readonly maxTmpBytes?: number;
+  readonly maxOutputChars?: number;
+  readonly checklist?: boolean;
+  readonly hybridDirectTools?: readonly string[];
+  readonly commands?: readonly VfsVirtualCommand[];
+  readonly skills?: readonly VfsSkillDoc[];
+  readonly contextApp?: Readonly<Record<string, unknown>>;
+  readonly enableFetchText?: boolean;
+}
+
+/** Result returned by `runPiAgentInstance`, including optional VFS telemetry when VFS/hybrid mode is active. */
+export interface PiAgentRunResult extends AgentInstanceResult {
+  readonly vfsMetrics?: VfsSessionMetrics;
+}
 
 /** Options for runPiAgentInstance. */
 export interface PiAgentInstanceOptions extends AgentInstanceOptions {
@@ -101,12 +131,33 @@ export interface PiAgentInstanceOptions extends AgentInstanceOptions {
   readonly restoreBrowserState?: (state: unknown) => Promise<void>;
   /** Poll interval (ms) for GET /steer while warm-held awaiting user reply/approval; defaults to 2000ms. */
   readonly warmPollIntervalMs?: number;
+  /** Override tool surface (`'mcp'`, `'vfs'`, or `'hybrid'`); defaults to server `GET /task` `toolSurface` or `'mcp'`. */
+  readonly toolSurface?: AgentToolSurface;
+  /** Direct interactive/lifecycle tools kept bound as Pi tools in `'hybrid'` mode; defaults to `DEFAULT_HYBRID_DIRECT_TOOLS`. */
+  readonly hybridDirectTools?: readonly string[];
+  /** Optional VFS workspace overrides (`mode`, `maxInlineChars`, `maxTmpBytes`, `maxOutputChars`, `checklist`, `commands`, `skills`, `contextApp`, `enableFetchText`). */
+  readonly vfs?: PiRunnerVfsOptions;
+  /** Opt in to isolated Node.js script execution (`run_script` + VFS `node`) on `'readonly'` or `'coding'` profiles; defaults to server `GET /task` `enableNodeScript` or `false`. */
+  readonly enableNodeScript?: boolean;
+  /** Optional Node.js binary path for isolated script execution; defaults to `'node'`. */
+  readonly nodeBinary?: string;
 }
 
+/** Alias for `PiAgentInstanceOptions`. */
+export type PiRunnerOptions = PiAgentInstanceOptions;
+
 interface TaskBootInfo {
+  readonly runId?: string;
+  readonly agent?: string;
   readonly task: string;
   readonly hasTaskInTranscript: boolean;
   readonly untrustedTask: boolean;
+  readonly toolSurface: AgentToolSurface;
+  readonly targets: readonly { readonly table: string; readonly key: string; readonly title?: string }[];
+  readonly channel?: string;
+  readonly timezone?: string;
+  readonly limits?: Readonly<Record<string, unknown>>;
+  readonly vfs?: AgentVfsConfig;
   readonly turnsUsed: number;
   readonly recordedToolCallIds: readonly string[];
   readonly maxTurns: number;
@@ -115,6 +166,7 @@ interface TaskBootInfo {
   readonly allowedTools: readonly string[] | null;
   readonly capabilityProfile: string | null;
   readonly enableInternet: boolean;
+  readonly enableNodeScript: boolean;
   readonly credentialBroker: boolean;
   readonly model: string;
   readonly suspendOnApproval: boolean;
@@ -130,6 +182,9 @@ interface DiscoveredMcpTool {
   readonly title?: string;
   readonly description?: string;
   readonly inputSchema: Record<string, unknown>;
+  readonly outputSchema?: Record<string, unknown>;
+  readonly annotations?: McpTool['annotations'];
+  readonly _meta?: Readonly<Record<string, unknown>>;
   readonly untrusted: boolean;
 }
 
@@ -307,7 +362,19 @@ async function fetchTaskBoot(
       : env.AGENT_ENABLE_INTERNET === '0' || env.AGENT_ENABLE_INTERNET === 'false'
         ? false
         : undefined;
+  const envEnableNodeScript =
+    env.AGENT_ENABLE_NODE_SCRIPT === '1' || env.AGENT_ENABLE_NODE_SCRIPT === 'true'
+      ? true
+      : env.AGENT_ENABLE_NODE_SCRIPT === '0' || env.AGENT_ENABLE_NODE_SCRIPT === 'false'
+        ? false
+        : undefined;
   const envBroker = env.AGENT_CREDENTIAL_BROKER === '1' || env.AGENT_CREDENTIAL_BROKER === 'true';
+  const parseToolSurface = (raw: unknown): AgentToolSurface | undefined => {
+    if (typeof raw !== 'string') return undefined;
+    const norm = raw.trim().toLowerCase();
+    return norm === 'mcp' || norm === 'vfs' || norm === 'hybrid' ? norm : undefined;
+  };
+  const envToolSurface = parseToolSurface(env.AGENT_TOOL_SURFACE);
 
   const res = await call(`${endpoint}/task`, {
     method: 'GET',
@@ -315,9 +382,13 @@ async function fetchTaskBoot(
   });
   if (res.status === 404 || res.status === 405) {
     return {
+      ...(env.AGENT_RUN_ID ? { runId: env.AGENT_RUN_ID } : {}),
+      ...(env.AGENT_NAME ? { agent: env.AGENT_NAME } : {}),
       task: fallbackTask,
       hasTaskInTranscript: false,
       untrustedTask: false,
+      toolSurface: options.toolSurface ?? envToolSurface ?? 'mcp',
+      targets: [],
       turnsUsed: 0,
       recordedToolCallIds: [],
       maxTurns: fallbackMaxTurns,
@@ -326,6 +397,7 @@ async function fetchTaskBoot(
       allowedTools: envAllowedTools,
       capabilityProfile: env.AGENT_CAPABILITY_PROFILE ?? null,
       enableInternet: envEnableInternet ?? true,
+      enableNodeScript: options.enableNodeScript ?? envEnableNodeScript ?? false,
       credentialBroker: envBroker,
       model: env.AGENT_MODEL ?? 'superschematic-model',
       suspendOnApproval: options.suspendOnApproval ?? envSuspend ?? false,
@@ -340,18 +412,26 @@ async function fetchTaskBoot(
     throw new Error(await readProblemDetail(res, `GET /task failed with ${res.status}`));
   }
   const data = (await res.json()) as {
+    runId?: string;
+    agent?: string;
     task?: string;
     hasTaskInTranscript?: boolean;
     untrustedTask?: boolean;
+    toolSurface?: string;
+    targets?: { table?: string; key?: string; title?: string }[];
+    channel?: string;
+    timezone?: string;
+    vfs?: AgentVfsConfig;
     turnsUsed?: number;
     recordedToolCallIds?: string[];
     maxTurns?: number;
     warmHoldSeconds?: number;
     hasBrowserState?: boolean;
-    limits?: { warmHoldSeconds?: number; maxTurns?: number };
+    limits?: Record<string, unknown> & { warmHoldSeconds?: number; maxTurns?: number };
     allowedTools?: string[] | null;
     capabilityProfile?: string | null;
     enableInternet?: boolean;
+    enableNodeScript?: boolean;
     credentialBroker?: boolean;
     model?: string;
     suspendOnApproval?: boolean;
@@ -363,10 +443,27 @@ async function fetchTaskBoot(
   };
   const rawWarmHold = data.limits?.warmHoldSeconds ?? data.warmHoldSeconds;
   const warmHoldSeconds = typeof rawWarmHold === 'number' && Number.isFinite(rawWarmHold) && rawWarmHold > 0 ? Math.floor(rawWarmHold) : 0;
+  const parsedTargets = Array.isArray(data.targets)
+    ? data.targets
+        .filter((t): t is { table: string; key: string; title?: string } => Boolean(t && typeof t.table === 'string' && typeof t.key === 'string'))
+        .map(t => ({
+          table: t.table,
+          key: t.key,
+          ...(typeof t.title === 'string' && t.title ? { title: t.title } : {}),
+        }))
+    : [];
   return {
+    ...(typeof data.runId === 'string' && data.runId ? { runId: data.runId } : env.AGENT_RUN_ID ? { runId: env.AGENT_RUN_ID } : {}),
+    ...(typeof data.agent === 'string' && data.agent ? { agent: data.agent } : env.AGENT_NAME ? { agent: env.AGENT_NAME } : {}),
     task: typeof data.task === 'string' && data.task.length > 0 ? data.task : fallbackTask,
     hasTaskInTranscript: Boolean(data.hasTaskInTranscript),
     untrustedTask: Boolean(data.untrustedTask),
+    toolSurface: options.toolSurface ?? parseToolSurface(data.toolSurface) ?? envToolSurface ?? 'mcp',
+    targets: parsedTargets,
+    ...(typeof data.channel === 'string' && data.channel ? { channel: data.channel } : {}),
+    ...(typeof data.timezone === 'string' && data.timezone ? { timezone: data.timezone } : {}),
+    ...(data.limits && typeof data.limits === 'object' ? { limits: data.limits } : {}),
+    ...(data.vfs && typeof data.vfs === 'object' ? { vfs: data.vfs } : {}),
     turnsUsed: typeof data.turnsUsed === 'number' && data.turnsUsed >= 0 ? Math.floor(data.turnsUsed) : 0,
     recordedToolCallIds: Array.isArray(data.recordedToolCallIds) ? data.recordedToolCallIds.map(String) : [],
     maxTurns: options.maxTurns ?? (typeof data.maxTurns === 'number' && data.maxTurns > 0 ? Math.floor(data.maxTurns) : fallbackMaxTurns),
@@ -375,6 +472,9 @@ async function fetchTaskBoot(
     allowedTools: Array.isArray(data.allowedTools) ? data.allowedTools.map(String) : envAllowedTools,
     capabilityProfile: data.capabilityProfile ?? env.AGENT_CAPABILITY_PROFILE ?? null,
     enableInternet: typeof data.enableInternet === 'boolean' ? data.enableInternet : (envEnableInternet ?? true),
+    enableNodeScript:
+      options.enableNodeScript ??
+      (typeof data.enableNodeScript === 'boolean' ? data.enableNodeScript : (envEnableNodeScript ?? false)),
     credentialBroker: typeof data.credentialBroker === 'boolean' ? data.credentialBroker : envBroker,
     model: data.model ?? env.AGENT_MODEL ?? 'superschematic-model',
     suspendOnApproval: options.suspendOnApproval ?? envSuspend ?? Boolean(data.suspendOnApproval),
@@ -403,7 +503,9 @@ async function discoverMcpTools(call: typeof fetch, endpoint: string, token: str
         title?: string;
         description?: string;
         inputSchema?: Record<string, unknown>;
-        _meta?: { untrusted?: boolean };
+        outputSchema?: Record<string, unknown>;
+        annotations?: McpTool['annotations'];
+        _meta?: Record<string, unknown>;
       }[];
     };
     error?: { message?: string };
@@ -414,6 +516,9 @@ async function discoverMcpTools(call: typeof fetch, endpoint: string, token: str
     ...(t.title ? { title: t.title } : {}),
     ...(t.description ? { description: t.description } : {}),
     inputSchema: t.inputSchema ?? { type: 'object', properties: {} },
+    ...(t.outputSchema ? { outputSchema: t.outputSchema } : {}),
+    ...(t.annotations ? { annotations: t.annotations } : {}),
+    ...(t._meta ? { _meta: t._meta } : {}),
     untrusted: Boolean(t._meta?.untrusted),
   }));
 }
@@ -561,7 +666,7 @@ function buildCheckpointPayload(
 }
 
 /** Runs an agent inside its sandbox using the Pi SDK with superschematic security & turn control outside the container. */
-export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promise<AgentInstanceResult> {
+export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promise<PiAgentRunResult> {
   const env = options.env;
   const endpoint = (env.AGENT_ENDPOINT ?? '').replace(/\/+$/u, '');
   const token = env.AGENT_RUN_TOKEN ?? '';
@@ -586,8 +691,29 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
   const discoveredMcpByName = new Map(discoveredMcp.map(t => [t.name, t]));
   const customTools: Record<string, SandboxToolHandler> = options.tools ?? {};
   const customToolNames = new Set(Object.keys(customTools));
-  const mcpToolNames = new Set(discoveredMcp.map(t => t.name).filter(name => !customToolNames.has(name)));
   const selectedBuiltins = new Set(selectBuiltinTools(boot, env, options, customToolNames));
+
+  const effectiveToolSurface: AgentToolSurface = options.toolSurface ?? boot.toolSurface ?? 'mcp';
+  const vfsOpts: PiRunnerVfsOptions = {
+    ...(boot.vfs ?? {}),
+    ...(options.vfs ?? {}),
+    ...(options.hybridDirectTools ? { hybridDirectTools: options.hybridDirectTools } : {}),
+  };
+  const hybridDirectAllowlist = new Set<string>(vfsOpts.hybridDirectTools ?? DEFAULT_HYBRID_DIRECT_TOOLS);
+  const allowedDiscoveredMcp = discoveredMcp.filter(t => !customToolNames.has(t.name) && isToolAllowed(boot.allowedTools, t.name));
+  const directMcpTools: readonly DiscoveredMcpTool[] =
+    effectiveToolSurface === 'vfs'
+      ? []
+      : effectiveToolSurface === 'hybrid'
+        ? allowedDiscoveredMcp.filter(t => hybridDirectAllowlist.has(t.name))
+        : discoveredMcp;
+  const vfsMcpTools: readonly DiscoveredMcpTool[] =
+    effectiveToolSurface === 'vfs'
+      ? allowedDiscoveredMcp
+      : effectiveToolSurface === 'hybrid'
+        ? allowedDiscoveredMcp.filter(t => !hybridDirectAllowlist.has(t.name))
+        : [];
+  const mcpToolNames = new Set(directMcpTools.map(t => t.name).filter(name => !customToolNames.has(name)));
 
   const runtimeCredentials = [...boot.credentials];
   const mergeRuntimeCredentials = (
@@ -669,26 +795,263 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
     name: string,
     args: unknown,
     signal?: AbortSignal
-  ): Promise<{ text: string; untrusted: boolean; problem?: { status?: number; code?: string; approval?: string; detail?: string } }> => {
+  ): Promise<{ text: string; untrusted: boolean; problem?: { status?: number; title?: string; code?: string; approval?: string; detail?: string } }> => {
     const response = await post('mcp', { jsonrpc: '2.0', id: ++rpcId, method: 'tools/call', params: { name, arguments: args ?? {} } }, undefined, signal);
-    if (response.status === 401) return { text: 'the run has ended', untrusted: false, problem: { status: 401, code: 'unauthorized' } };
+    if (response.status === 401) return { text: 'the run has ended', untrusted: false, problem: { status: 401, title: 'unauthorized', code: 'unauthorized' } };
     const body = parseRpcBody(await response.text()) as {
       result?: { content?: { text?: string }[]; isError?: boolean; structuredContent?: Record<string, unknown> };
       error?: { message?: string };
     };
-    if (body.error) return { text: body.error.message ?? 'tool error', untrusted: false, problem: { status: 400 } };
+    if (body.error) return { text: body.error.message ?? 'tool error', untrusted: false, problem: { status: 400, title: 'error', detail: body.error.message ?? 'tool error' } };
     const text = body.result?.content?.map(c => c.text ?? '').join('') ?? '';
     const structured = body.result?.structuredContent;
     if (!body.result?.isError) {
       const parsed = safeJsonParse<{ untrusted?: boolean }>(text);
       return { text, untrusted: Boolean(structured?.untrusted || parsed?.untrusted) };
     }
-    let problem: { status?: number; code?: string; approval?: string; detail?: string } =
-      (structured as { status?: number; code?: string; approval?: string; detail?: string } | undefined) ?? {};
-    const parsedErr = safeJsonParse<{ status?: number; code?: string; approval?: string; detail?: string }>(text);
+    let problem: { status?: number; title?: string; code?: string; approval?: string; detail?: string } =
+      (structured as { status?: number; title?: string; code?: string; approval?: string; detail?: string } | undefined) ?? {};
+    const parsedErr = safeJsonParse<{ status?: number; title?: string; code?: string; approval?: string; detail?: string }>(text);
     if (parsedErr) problem = { ...parsedErr, ...problem };
     return { text, untrusted: false, problem };
   };
+
+  const normalizedProfile = (boot.capabilityProfile ?? '').trim().toLowerCase();
+  const nodeScriptProfileAllowed = normalizedProfile === 'readonly' || normalizedProfile === 'coding';
+  const hasRawStaticCreds = Boolean(options.credentials && !boot.credentialBroker && boot.credentials.length > 0);
+  const effectiveEnableNodeScript = Boolean(boot.enableNodeScript) && nodeScriptProfileAllowed && !hasRawStaticCreds;
+  const nodeScriptMod = effectiveEnableNodeScript ? await import('./node-script.js') : null;
+
+  let vfsSession: VfsSession | null = null;
+  let vfsWorkspacePrompt: string | undefined;
+  if (effectiveToolSurface === 'vfs' || effectiveToolSurface === 'hybrid') {
+    const vfsMod = await import('../vfs/index.js');
+    const vfsToolName: 'bash' | 'vfs_bash' = selectedBuiltins.has('bash') || customToolNames.has('bash') ? 'vfs_bash' : 'bash';
+    const vfsToolsAsMcp: McpTool[] = vfsMcpTools.map(t => ({
+      name: t.name,
+      ...(t.title ? { title: t.title } : {}),
+      ...(t.description ? { description: t.description } : {}),
+      inputSchema: t.inputSchema,
+      ...(t.outputSchema ? { outputSchema: t.outputSchema } : {}),
+      ...(t.annotations ? { annotations: t.annotations } : {}),
+      ...(t._meta ? { _meta: t._meta } : t.untrusted ? { _meta: { untrusted: true } } : {}),
+    }));
+    const vfsToolSet: McpToolSet = {
+      list: () => vfsToolsAsMcp,
+      call: async (name, args) => {
+        const answer = await callMcp(name, args);
+        if (answer.problem) {
+          const p = answer.problem;
+          return {
+            problem: {
+              type: 'about:blank',
+              title: p.title ?? p.code ?? 'error',
+              status: typeof p.status === 'number' ? p.status : 500,
+              detail: p.detail ?? (answer.text || p.code || 'MCP tool call failed'),
+              ...(p.code ? { code: p.code } : {}),
+              ...(p.approval ? { approval: p.approval } : {}),
+            },
+          };
+        }
+        const parsed = safeJsonParse<unknown>(answer.text);
+        const value = parsed !== undefined ? parsed : answer.text;
+        if (answer.untrusted) {
+          if (value && typeof value === 'object' && !Array.isArray(value)) {
+            return { result: { untrusted: true, ...(value as Record<string, unknown>) } };
+          }
+          return { result: { untrusted: true, content: value } };
+        }
+        return { result: value };
+      },
+    };
+
+    const callerCommands = vfsOpts.commands ?? [];
+    const callerCommandNames = new Set(callerCommands.map(c => c.name));
+    const vfsCommands: VfsVirtualCommand[] = [];
+    if (
+      discoveredMcpByName.has('web_search') &&
+      isToolAllowed(boot.allowedTools, 'web_search') &&
+      boot.enableInternet !== false &&
+      !callerCommandNames.has('web-search')
+    ) {
+      vfsCommands.push(
+        vfsMod.createWebSearchCommand({
+          enableInternet: boot.enableInternet,
+          provider: {
+            search: async query => {
+              const ans = await callMcp('web_search', {
+                query: query.query,
+                ...(query.limit !== undefined ? { limit: query.limit } : {}),
+                ...(query.recencyDays !== undefined ? { recencyDays: query.recencyDays } : {}),
+                ...(query.includeDomains ? { includeDomains: [...query.includeDomains] } : {}),
+                ...(query.excludeDomains ? { excludeDomains: [...query.excludeDomains] } : {}),
+              });
+              if (ans.problem) {
+                throw new Error(ans.problem.detail ?? (ans.text || `web_search failed (${ans.problem.status ?? 500})`));
+              }
+              const parsed = safeJsonParse<{ results?: SearchResult[]; content?: { results?: SearchResult[] } } | SearchResult[]>(ans.text);
+              if (Array.isArray(parsed)) return parsed;
+              if (Array.isArray(parsed?.results)) return parsed.results;
+              if (Array.isArray(parsed?.content?.results)) return parsed.content.results;
+              return [];
+            },
+          },
+        })
+      );
+    }
+    if (boot.enableInternet === true && vfsOpts.enableFetchText !== false && !callerCommandNames.has('fetch-text')) {
+      vfsCommands.push(vfsMod.createFetchTextCommand({ enableInternet: true }));
+    }
+    if (nodeScriptMod && !callerCommandNames.has('node')) {
+      vfsCommands.push(
+        nodeScriptMod.createNodeScriptVfsCommand({
+          capabilityProfile: boot.capabilityProfile ?? undefined,
+          ...(options.nodeBinary ? { nodeBinary: options.nodeBinary } : {}),
+        })
+      );
+    }
+    vfsCommands.push(...callerCommands);
+
+    const hasAttachmentsTools =
+      discoveredMcpByName.has('list_attachments') &&
+      isToolAllowed(boot.allowedTools, 'list_attachments') &&
+      discoveredMcpByName.has('read_attachment') &&
+      isToolAllowed(boot.allowedTools, 'read_attachment');
+
+    const vfsArtifacts = hasAttachmentsTools
+      ? {
+          list: async (): Promise<VfsArtifactSummary[]> => {
+            const seen = new Set<string>();
+            const out: VfsArtifactSummary[] = [];
+            for (const target of boot.targets) {
+              if (!target.table || !target.key) continue;
+              const ans = await callMcp('list_attachments', { table: target.table, key: target.key });
+              if (ans.problem) continue;
+              const parsed = safeJsonParse<{ attachments?: Record<string, unknown>[] }>(ans.text);
+              const rows = Array.isArray(parsed?.attachments) ? parsed.attachments : [];
+              for (const item of rows) {
+                const id = typeof item?.id === 'string' ? item.id : '';
+                if (!id || seen.has(id)) continue;
+                seen.add(id);
+                out.push({
+                  id,
+                  filename:
+                    typeof item.name === 'string' && item.name
+                      ? item.name
+                      : typeof item.filename === 'string' && item.filename
+                        ? item.filename
+                        : id,
+                  mediaType: typeof item.mediaType === 'string' ? item.mediaType : 'application/octet-stream',
+                  ...(typeof item.pageCount === 'number' ? { pageCount: item.pageCount } : {}),
+                  ...(typeof item.bytes === 'number' ? { bytes: item.bytes } : {}),
+                  ...(typeof item.table === 'string' ? { table: item.table } : { table: target.table }),
+                  ...(typeof item.key === 'string' ? { key: item.key } : { key: target.key }),
+                  ...(typeof item.caption === 'string' ? { caption: item.caption } : {}),
+                  ...(typeof item.extraction === 'string' ? { extraction: item.extraction } : {}),
+                });
+              }
+            }
+            return out;
+          },
+          loadText: async (id: string, page?: number) => {
+            const ans = await callMcp('read_attachment', {
+              fileId: id,
+              mode: 'text',
+              ...(page !== undefined ? { pages: String(page) } : {}),
+            });
+            if (ans.problem) {
+              if (ans.problem.status === 404) return null;
+              throw new Error(ans.problem.detail ?? (ans.text || `read_attachment failed (${ans.problem.status ?? 500})`));
+            }
+            const parsed = safeJsonParse<Record<string, unknown>>(ans.text);
+            if (!parsed) return ans.text;
+            if (typeof parsed.text === 'string') {
+              return {
+                text: parsed.text,
+                meta: {
+                  ...(typeof parsed.pageCount === 'number' ? { pageCount: parsed.pageCount } : {}),
+                  ...(typeof parsed.truncated === 'boolean' ? { truncated: parsed.truncated } : {}),
+                  ...(typeof parsed.needsVision === 'boolean' ? { needsVision: parsed.needsVision } : {}),
+                },
+              };
+            }
+            return ans.text;
+          },
+        }
+      : undefined;
+
+    vfsSession = await vfsMod.createVfsSession({
+      toolSet: vfsToolSet,
+      tools: vfsToolsAsMcp,
+      toolName: vfsToolName,
+      ...(vfsOpts.mode ? { mode: vfsOpts.mode } : {}),
+      ...(vfsOpts.maxInlineChars !== undefined ? { maxInlineChars: vfsOpts.maxInlineChars } : {}),
+      ...(vfsOpts.maxTmpBytes !== undefined ? { maxTmpBytes: vfsOpts.maxTmpBytes } : {}),
+      ...(vfsOpts.maxOutputChars !== undefined ? { maxOutputChars: vfsOpts.maxOutputChars } : {}),
+      ...(vfsOpts.checklist !== undefined ? { checklist: vfsOpts.checklist } : {}),
+      ...(vfsOpts.skills ? { skills: vfsOpts.skills } : {}),
+      context: {
+        task: boot.task,
+        untrustedTask: boot.untrustedTask,
+        targets: boot.targets,
+        run: {
+          ...(boot.runId ? { runId: boot.runId } : {}),
+          ...(boot.agent ? { agent: boot.agent } : {}),
+          ...(boot.channel ? { channel: boot.channel } : {}),
+          ...(boot.timezone ? { timezone: boot.timezone } : {}),
+          ...(boot.limits ? { limits: boot.limits } : {}),
+          ...(boot.capabilityProfile ? { capabilityProfile: boot.capabilityProfile } : {}),
+        },
+        ...(vfsOpts.contextApp ? { app: vfsOpts.contextApp } : {}),
+      },
+      ...(vfsArtifacts ? { artifacts: vfsArtifacts } : {}),
+      ...(vfsCommands.length > 0 ? { commands: vfsCommands } : {}),
+    });
+
+    if (boot.checkpoint?.vfsTmpFiles && boot.checkpoint.vfsTmpFiles.length > 0) {
+      await vfsSession.restoreTmpSnapshot(boot.checkpoint.vfsTmpFiles);
+    }
+    vfsWorkspacePrompt = vfsSession.systemPrompt();
+  }
+
+  const runScriptDenied = Boolean(
+    boot.allowedTools?.some(entry => {
+      const trimmed = String(entry).trim();
+      return trimmed.startsWith('!') && (trimmed.slice(1) === 'run_script' || trimmed.slice(1) === '*');
+    })
+  );
+  const autoNodeScriptPack =
+    nodeScriptMod && !customToolNames.has('run_script') && !runScriptDenied
+      ? nodeScriptMod.createNodeScriptSandboxTool({
+          capabilityProfile: boot.capabilityProfile ?? undefined,
+          ...(options.nodeBinary ? { nodeBinary: options.nodeBinary } : {}),
+          ...(vfsSession
+            ? {
+                readTmpFiles: async () => {
+                  const snap = await vfsSession!.exportTmpSnapshot({ includeSpills: true });
+                  const out: Record<string, string> = {};
+                  for (const f of snap) {
+                    const rel = f.path.startsWith('/tmp/') ? f.path.slice('/tmp/'.length) : f.path;
+                    out[rel] = f.content;
+                  }
+                  return out;
+                },
+                writeTmpFiles: async files => {
+                  const encoder = new TextEncoder();
+                  const entries = Object.entries(files).map(([rel, content]) => ({
+                    path: rel.startsWith('/tmp/') ? rel : `/tmp/${rel}`,
+                    content,
+                    bytes: encoder.encode(content).byteLength,
+                  }));
+                  if (entries.length > 0) {
+                    await vfsSession!.restoreTmpSnapshot(entries);
+                  }
+                },
+              }
+            : {}),
+        })
+      : null;
+  const autoNodeScriptToolName = autoNodeScriptPack?.definitions[0]?.name ?? null;
 
   type GatePreResult =
     | { readonly allowed: true; readonly untrusted: boolean }
@@ -1104,7 +1467,14 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
       const declaredTools = getCurrentTools(context.messages);
       const candidateTools = declaredTools.length > 0 ? declaredTools : (sessionRef?.agent.state.tools ?? []);
       const localTools = candidateTools
-        .filter(t => !mcpToolNames.has(t.name) && (selectedBuiltins.has(t.name) || customToolNames.has(t.name)))
+        .filter(
+          t =>
+            !mcpToolNames.has(t.name) &&
+            (selectedBuiltins.has(t.name) ||
+              customToolNames.has(t.name) ||
+              (vfsSession !== null && t.name === vfsSession.bashTool.name) ||
+              (autoNodeScriptToolName !== null && t.name === autoNodeScriptToolName))
+        )
         .map(t => ({
           name: t.name,
           description: t.description,
@@ -1112,7 +1482,13 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
         }));
       const response = await post(
         'turn',
-        { ...payload, ...(localTools.length > 0 ? { localTools } : {}), lastSteeringSeq, stream: true },
+        {
+          ...payload,
+          ...(localTools.length > 0 ? { localTools } : {}),
+          ...(vfsWorkspacePrompt ? { vfsWorkspacePrompt } : {}),
+          lastSteeringSeq,
+          stream: true,
+        },
         { accept: 'text/event-stream' },
         reqOpts?.signal
       );
@@ -1407,7 +1783,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
       ],
     });
 
-    for (const tool of discoveredMcp) {
+    for (const tool of directMcpTools) {
       if (customToolNames.has(tool.name)) continue;
       if (!isToolAllowed(boot.allowedTools, tool.name)) continue;
       const mcpTool: ToolDefinition = {
@@ -1420,6 +1796,70 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
         },
       };
       pi.registerTool(mcpTool);
+    }
+
+    if (vfsSession) {
+      const vfsTool = vfsSession.bashTool;
+      const activeVfs = vfsSession;
+      const piVfsTool: ToolDefinition = {
+        name: vfsTool.name,
+        label: vfsTool.name,
+        description: vfsTool.description,
+        parameters: vfsTool.inputSchema as unknown as ToolDefinition['parameters'],
+        async execute(_toolCallId, params): Promise<AgentToolResult<unknown>> {
+          const command =
+            params && typeof params === 'object' && typeof (params as Record<string, unknown>).command === 'string'
+              ? String((params as Record<string, unknown>).command)
+              : '';
+          const res = await activeVfs.exec(command);
+          const parts: string[] = [];
+          if (res.stdout) parts.push(res.stdout);
+          if (res.stderr) parts.push(parts.length > 0 ? `[stderr]\n${res.stderr}` : res.stderr);
+          if (res.exitCode !== 0) parts.push(`[exitCode: ${res.exitCode}]`);
+          const text = parts.join('\n').trim() || (res.exitCode === 0 ? '' : `[exitCode: ${res.exitCode}]`);
+          return {
+            content: [{ type: 'text', text }],
+            details: {
+              untrusted: res.untrusted,
+              exitCode: res.exitCode,
+              truncated: res.truncated,
+              durationMs: res.durationMs,
+            },
+            ...(res.exitCode !== 0 ? { isError: true } : {}),
+          };
+        },
+      };
+      pi.registerTool(piVfsTool);
+    }
+
+    if (autoNodeScriptPack && autoNodeScriptToolName) {
+      const def = autoNodeScriptPack.definitions[0]!;
+      const handler = autoNodeScriptPack.handlers[autoNodeScriptToolName]!;
+      const piScriptTool: ToolDefinition = {
+        name: autoNodeScriptToolName,
+        label: autoNodeScriptToolName,
+        description: def.description,
+        parameters: def.inputSchema as unknown as ToolDefinition['parameters'],
+        async execute(_toolCallId, params): Promise<AgentToolResult<unknown>> {
+          try {
+            const result = await handler(asJsonObject(params), ctx);
+            const rec = result && typeof result === 'object' ? (result as Record<string, unknown>) : null;
+            const failed = rec && typeof rec.exitCode === 'number' && rec.exitCode !== 0;
+            return {
+              content: localResultToPiContent(result),
+              details: { untrusted: false },
+              ...(failed ? { isError: true } : {}),
+            };
+          } catch (err) {
+            return {
+              content: [{ type: 'text', text: JSON.stringify({ error: err instanceof Error ? err.message : String(err) }) }],
+              details: {},
+              isError: true,
+            };
+          }
+        },
+      };
+      pi.registerTool(piScriptTool);
     }
 
     for (const [name, handler] of Object.entries(customTools)) {
@@ -1478,7 +1918,13 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
       if (mcpToolNames.has(event.toolName)) return undefined;
       if (suspendTrigger) return undefined;
       completedToolCallIds.add(event.toolCallId);
-      const isUntrusted = Boolean(gatedUntrusted.get(event.toolCallId) || LOCAL_UNTRUSTED_TOOLS.has(event.toolName));
+      const detailUntrusted = Boolean(
+        event.details && typeof event.details === 'object' && (event.details as Record<string, unknown>).untrusted
+      );
+      const isUntrusted = Boolean(gatedUntrusted.get(event.toolCallId) || LOCAL_UNTRUSTED_TOOLS.has(event.toolName) || detailUntrusted);
+      if (isUntrusted) {
+        gatedUntrusted.set(event.toolCallId, true);
+      }
       if (approvedLocalCallIds.has(event.toolCallId)) {
         await post('gate', {
           tool: event.toolName,
@@ -1530,6 +1976,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
     noPromptTemplates: true,
     noThemes: true,
     noContextFiles: true,
+    ...(vfsWorkspacePrompt ? { appendSystemPrompt: [vfsWorkspacePrompt] } : {}),
     extensionFactories: [sandboxExtension, ...(options.extensions ?? [])],
   });
   await resourceLoader.reload();
@@ -1539,7 +1986,10 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
     ? SessionManager.inMemory(cwd, undefined, boot.checkpoint!.sessionEntries as FileEntry[])
     : SessionManager.inMemory(cwd);
 
-  const excludeTools = ALL_BUILTIN_TOOLS.filter(name => !selectedBuiltins.has(name));
+  const vfsBashName = vfsSession?.bashTool.name;
+  const excludeTools = ALL_BUILTIN_TOOLS.filter(
+    name => !selectedBuiltins.has(name) && !customToolNames.has(name) && name !== vfsBashName
+  );
   const model = buildModel(boot.model);
   const { session }: { session: AgentSession } = await createAgentSession({
     cwd,
@@ -1560,6 +2010,8 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
   const desiredActive = [
     ...selectedBuiltins,
     ...mcpToolNames,
+    ...(vfsSession ? [vfsSession.bashTool.name] : []),
+    ...(autoNodeScriptToolName ? [autoNodeScriptToolName] : []),
     ...Object.keys(customTools).filter(name => isToolAllowed(boot.allowedTools, name)),
   ];
   session.setActiveToolsByName(desiredActive);
@@ -1613,6 +2065,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
       let content: ToolResultMessage['content'];
       let details: unknown = gated.untrusted ? { untrusted: true } : {};
       let isError = false;
+      let resultUntrusted = gated.untrusted;
       if (!agentTool) {
         content = [{ type: 'text', text: `Tool "${pending.name}" is not available on resume` }];
         isError = true;
@@ -1626,7 +2079,14 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
           });
           const executed = await agentTool.execute(pending.id, validated, undefined, undefined);
           content = executed.content;
-          details = gated.untrusted
+          const execUntrusted = Boolean(
+            executed.details && typeof executed.details === 'object' && (executed.details as Record<string, unknown>).untrusted
+          );
+          resultUntrusted = Boolean(gated.untrusted || execUntrusted);
+          if (resultUntrusted) {
+            gatedUntrusted.set(pending.id, true);
+          }
+          details = resultUntrusted
             ? { ...(typeof executed.details === 'object' && executed.details !== null ? executed.details : {}), untrusted: true }
             : executed.details;
           isError = Boolean((executed as { isError?: boolean }).isError);
@@ -1641,7 +2101,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
         phase: 'post',
         toolCallId: pending.id,
         outcome: isError ? 'failed' : 'done',
-        ...(gated.untrusted ? { untrusted: true } : {}),
+        ...(resultUntrusted ? { untrusted: true } : {}),
       }).catch(() => undefined);
       const resultMsg: ToolResultMessage = {
         role: 'toolResult',
@@ -1674,7 +2134,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
   const steerPollMs = options.steerPollMs ?? 500;
   const steerTimer = steerPollMs > 0 ? setInterval(() => void pollSteering(), steerPollMs) : undefined;
   const warmPollIntervalMs = Math.max(10, Math.floor(options.warmPollIntervalMs ?? 2000));
-  let coldWaitResult: AgentInstanceResult | null = null;
+  let coldWaitResult: PiAgentRunResult | null = null;
 
   try {
     let firstPass = true;
@@ -1735,6 +2195,8 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
       const initialBrowserState = options.exportBrowserState
         ? await options.exportBrowserState().catch(() => undefined)
         : undefined;
+      const initialVfsTmpFiles = vfsSession ? await vfsSession.exportTmpSnapshot().catch(() => []) : undefined;
+      const initialVfsMetrics = vfsSession ? vfsSession.metrics() : undefined;
 
       // Two-stage warm-hold -> cold-suspend lifecycle when warmHoldSeconds > 0.
       if (boot.warmHoldSeconds > 0) {
@@ -1744,6 +2206,8 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
           sessionEntries: snap.sessionEntries,
           pendingToolCalls: snap.pendingToolCalls,
           ...(initialBrowserState !== undefined ? { browserState: initialBrowserState } : {}),
+          ...(initialVfsTmpFiles && initialVfsTmpFiles.length > 0 ? { vfsTmpFiles: initialVfsTmpFiles } : {}),
+          ...(initialVfsMetrics ? { vfsMetrics: initialVfsMetrics } : {}),
           lastSteeringSeq,
         });
         if (warmRes.ok) {
@@ -1855,12 +2319,16 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
       const finalBrowserState = options.exportBrowserState
         ? await options.exportBrowserState().catch(() => initialBrowserState)
         : initialBrowserState;
+      const finalVfsTmpFiles = vfsSession ? await vfsSession.exportTmpSnapshot().catch(() => initialVfsTmpFiles ?? []) : initialVfsTmpFiles;
+      const finalVfsMetrics = vfsSession ? vfsSession.metrics() : initialVfsMetrics;
       const suspendRes = await post('suspend', {
         mode: 'cold',
         ...suspendMeta,
         sessionEntries: snap.sessionEntries,
         pendingToolCalls: snap.pendingToolCalls,
         ...(finalBrowserState !== undefined ? { browserState: finalBrowserState } : {}),
+        ...(finalVfsTmpFiles && finalVfsTmpFiles.length > 0 ? { vfsTmpFiles: finalVfsTmpFiles } : {}),
+        ...(finalVfsMetrics ? { vfsMetrics: finalVfsMetrics } : {}),
         lastSteeringSeq,
       });
       if (!suspendRes.ok) {
@@ -1875,6 +2343,7 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
         summary: '',
         ...(currentTrigger.approvalId ? { approvalId: currentTrigger.approvalId } : {}),
         ...(currentTrigger.actionId ? { actionId: currentTrigger.actionId } : {}),
+        ...(finalVfsMetrics ? { vfsMetrics: finalVfsMetrics } : {}),
       };
       break;
     }
@@ -1883,23 +2352,25 @@ export async function runPiAgentInstance(options: PiAgentInstanceOptions): Promi
     await session.dispose();
   }
 
+  const finalVfsMetrics = vfsSession ? vfsSession.metrics() : undefined;
+
   if (coldWaitResult) {
     return coldWaitResult;
   }
 
   if (terminalState?.kind === 'stopped') {
-    return { outcome: 'stopped', turns: terminalState.turns, summary: terminalState.summary };
+    return { outcome: 'stopped', turns: terminalState.turns, summary: terminalState.summary, ...(finalVfsMetrics ? { vfsMetrics: finalVfsMetrics } : {}) };
   }
   if (terminalState?.kind === 'failed' || terminalState?.kind === 'max_turns') {
-    await post('finish', { outcome: 'failed', summary: terminalState.summary }).catch(() => undefined);
-    return { outcome: 'failed', turns: terminalState.turns, summary: terminalState.summary };
+    await post('finish', { outcome: 'failed', summary: terminalState.summary, ...(finalVfsMetrics ? { vfsMetrics: finalVfsMetrics } : {}) }).catch(() => undefined);
+    return { outcome: 'failed', turns: terminalState.turns, summary: terminalState.summary, ...(finalVfsMetrics ? { vfsMetrics: finalVfsMetrics } : {}) };
   }
   const errorMessage = session.agent.state.errorMessage;
   if (errorMessage) {
-    await post('finish', { outcome: 'failed', summary: errorMessage }).catch(() => undefined);
-    return { outcome: 'failed', turns: attemptedTurns || 1, summary: errorMessage };
+    await post('finish', { outcome: 'failed', summary: errorMessage, ...(finalVfsMetrics ? { vfsMetrics: finalVfsMetrics } : {}) }).catch(() => undefined);
+    return { outcome: 'failed', turns: attemptedTurns || 1, summary: errorMessage, ...(finalVfsMetrics ? { vfsMetrics: finalVfsMetrics } : {}) };
   }
   const finalSummary = lastSummary || session.getLastAssistantText() || '';
-  await post('finish', { outcome: 'done', summary: finalSummary });
-  return { outcome: 'done', turns: completedTurns, summary: finalSummary };
+  await post('finish', { outcome: 'done', summary: finalSummary, ...(finalVfsMetrics ? { vfsMetrics: finalVfsMetrics } : {}) });
+  return { outcome: 'done', turns: completedTurns, summary: finalSummary, ...(finalVfsMetrics ? { vfsMetrics: finalVfsMetrics } : {}) };
 }
