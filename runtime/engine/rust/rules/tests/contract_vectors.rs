@@ -87,6 +87,7 @@ fn caller() -> Caller {
             user_verified: true,
         }),
         channel: Some("sms".to_owned()),
+        exact_permissions: true,
     }
 }
 

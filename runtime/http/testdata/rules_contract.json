@@ -92,7 +92,8 @@
           "signedInAt": 1000,
           "userVerified": true
         },
-        "channel": "sms"
+        "channel": "sms",
+        "exactPermissions": true
       }
     ],
     "CoreAction": [
@@ -306,7 +307,8 @@
             "signedInAt": 1000,
             "userVerified": true
           },
-          "channel": "sms"
+          "channel": "sms",
+          "exactPermissions": true
         },
         "now": 1000,
         "action": {

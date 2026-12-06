@@ -1,4 +1,4 @@
-import { expandPermissions, type Assurance, type PermissionMatcher, type Principal, type PrincipalKind } from './auth.js';
+import { hasAnyPermission, matchedPermissions, type Assurance, type PermissionMatcher, type Principal, type PrincipalKind } from './auth.js';
 import type { RequestContext } from './operation.js';
 import { HttpProblem } from './problem.js';
 
@@ -44,9 +44,15 @@ export interface BehaviorCaller {
   readonly agent?: string;
   /** How its authenticator verified it for the call (D200). */
   readonly assurance?: Assurance;
+  /** True when permissions are the answers of the project's own permissionMatcher: the core holds the caller to those names alone, by equality. */
+  readonly exactPermissions?: boolean;
 }
 
-/** Options for expanding a principal's permissions with a custom matcher. */
+/**
+ * A project's own matcher for a behavior caller: permissionMatcher, and
+ * permissions, the ones the caller asks it about (a generated router's
+ * behaviorPermissions, its API's catalog).
+ */
 export interface BehaviorCallerOptions {
   readonly permissionMatcher?: PermissionMatcher;
   readonly permissions?: readonly string[];
@@ -54,19 +60,29 @@ export interface BehaviorCallerOptions {
 
 /**
  * The caller a principal is to the behaviors' core (D103, D200): its
- * subject and its permissions, each once (expanded through a custom
- * permissionMatcher against options.permissions when configured); its kind
- * and whom it acts for, each left out for a user; an agent run's Agent,
- * from the agent claim the dispatcher's authenticator sets (D158); and the
- * assurance its authenticator reports.
+ * subject and its permissions, each once; its kind and whom it acts for,
+ * each left out for a user; an agent run's Agent, from the agent claim the
+ * dispatcher's authenticator sets (D158); and the assurance its
+ * authenticator reports.
+ *
+ * The core checks a config's permissions by its own dotted rule. With a
+ * permissionMatcher of the project's own (any but hasAnyPermission), the
+ * caller instead holds each of options.permissions that matcher grants the
+ * principal, by its name alone (exactPermissions): the core admits a
+ * permission only when the project's matcher was asked about it and
+ * granted it, and refuses one options.permissions does not name. So the
+ * core never admits what the matcher would refuse.
  */
 export function principalCaller(principal: Principal, options?: BehaviorCallerOptions): BehaviorCaller {
   const agent = principal.kind === 'agent' ? principal.claims?.agent : undefined;
   const actingForKind = principal.actingFor?.kind;
-  const permissions = expandPermissions(principal.permissions, options?.permissions ?? [], options?.permissionMatcher);
+  const matcher = options?.permissionMatcher;
+  const exact = matcher !== undefined && matcher !== hasAnyPermission;
+  const permissions = exact ? matchedPermissions(principal.permissions, options?.permissions ?? [], matcher) : [...new Set(principal.permissions)];
   return {
     subject: principal.subject,
     permissions,
+    ...(exact ? { exactPermissions: true } : {}),
     ...(principal.kind && principal.kind !== 'user' ? { kind: principal.kind } : {}),
     ...(principal.actingFor ? { actingFor: principal.actingFor.subject } : {}),
     ...(principal.actingFor && actingForKind && actingForKind !== 'user' ? { actingForKind } : {}),
@@ -85,7 +101,7 @@ export function behaviorCaller(ctx: RequestContext, options?: BehaviorCallerOpti
   if (ctx.principal) {
     const permissionMatcher = options?.permissionMatcher ?? ctx.permissionMatcher;
     const permissions = options?.permissions ?? ctx.behaviorPermissions;
-    return principalCaller(ctx.principal, permissionMatcher && permissions?.length ? { permissionMatcher, permissions } : undefined);
+    return principalCaller(ctx.principal, permissionMatcher ? { permissionMatcher, permissions: permissions ?? [] } : undefined);
   }
   if (ctx.serviceCaller) {
     return { subject: ctx.serviceCaller.deployable, standsIn: true };

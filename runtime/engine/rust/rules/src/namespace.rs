@@ -123,22 +123,19 @@ impl<'r> NamespaceCx<'r> {
         &self.run.command.caller
     }
 
-    /// Whether the caller holds a permission, as the core's matcher answers;
-    /// a caller standing in for an end user holds none. An empty permission
-    /// is a defect.
+    /// Whether the caller holds a permission, as the core's matcher answers,
+    /// or by its name alone for a caller whose permissions are its host's
+    /// matcher's answers ([`crate::Caller::holds`]); a caller standing in
+    /// for an end user holds none. An empty permission is a defect.
     pub fn can(&self, permission: &str) -> Hook<bool> {
         if permission.is_empty() {
             return Err(self.defect("can() takes a permission: a non-empty string"));
         }
-        let caller = &self.run.command.caller;
-        if caller.stands_in {
-            return Ok(false);
-        }
         Ok(self
             .run
-            .core
-            .matcher()
-            .matches(&caller.permissions, &[permission.to_owned()]))
+            .command
+            .caller
+            .holds(self.run.core.matcher(), permission))
     }
 
     /// The live versions of the types that compose the behavior and that the

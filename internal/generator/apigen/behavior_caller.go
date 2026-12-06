@@ -18,9 +18,9 @@ func (o *APIOutput) BuildsBehaviorCaller() bool {
 
 // BehaviorPermissions returns the sorted, deduplicated list of permissions
 // named by the API's permission catalog and behavior operations, when the
-// module builds a behavior caller. Generated behavior callers expand a
-// principal's permissions against this list whenever a custom permission
-// matcher is active on the request context.
+// module builds a behavior caller. A generated behavior caller asks a custom
+// permission matcher on the request context about each one, and the core
+// holds the caller to the ones it grants, by name (D103).
 func (o *APIOutput) BehaviorPermissions() []string {
 	if !o.BuildsBehaviorCaller() {
 		return nil
@@ -56,7 +56,7 @@ func (o *APIOutput) BehaviorPermissions() []string {
 }
 
 // HasBehaviorPermissions reports whether the module builds a behavior caller
-// and has permissions to expand when a custom permission matcher is set.
+// and its API names a permission for a custom permission matcher to decide.
 func (o *APIOutput) HasBehaviorPermissions() bool {
 	return len(o.BehaviorPermissions()) > 0
 }

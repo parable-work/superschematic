@@ -185,36 +185,24 @@ export function hasAnyPermission(held: readonly string[], required: readonly str
 }
 
 /**
- * Resolves a caller's effective permission list against `catalog` using a
- * custom `matcher` so the behaviors' core (whose default matcher uses
- * dotted-path coverage) sees the same decisions as the project's matcher.
- * Every catalog permission accepted by `matcher` is included, and any raw
- * permission that would falsely cover a rejected catalog permission is
- * omitted while preserving uncataloged permissions.
+ * The permissions of `catalog` that `matcher` grants a caller holding
+ * `held`, each asked alone, in catalog's order and once each: the project's
+ * own decisions, for a host that hands them to the behaviors' core as a
+ * caller's exact permissions (D103). The core holds such a caller to these
+ * names by equality, so it admits a permission only when `matcher` was
+ * asked about that very permission and granted it. A held permission is
+ * not in the result unless `catalog` names it and `matcher` grants it, and
+ * a permission `catalog` does not name is one the core refuses: the result
+ * can only narrow what `matcher` says, never widen it.
  */
-export function expandPermissions(held: readonly string[], catalog: readonly string[], matcher?: PermissionMatcher): readonly string[] {
-  if (!matcher || matcher === hasAnyPermission || catalog.length === 0) {
-    return [...new Set(held)];
-  }
+export function matchedPermissions(held: readonly string[], catalog: readonly string[], matcher: PermissionMatcher): readonly string[] {
   const matched: string[] = [];
-  const denied: string[] = [];
-  for (const perm of catalog) {
-    if (matcher(held, [perm])) {
-      matched.push(perm);
-    } else {
-      denied.push(perm);
+  for (const permission of catalog) {
+    if (permission !== '' && !matched.includes(permission) && matcher(held, [permission])) {
+      matched.push(permission);
     }
   }
-  const out = new Set<string>();
-  for (const have of held) {
-    if (!denied.some(d => covers(have, d))) {
-      out.add(have);
-    }
-  }
-  for (const perm of matched) {
-    out.add(perm);
-  }
-  return [...out];
+  return matched;
 }
 
 /** Applies an operation's auth requirements to the established principal, throwing 401 or 403. */

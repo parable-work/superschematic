@@ -126,9 +126,14 @@ func RequirePermissions(permissions ...string) func(http.Handler) http.Handler {
 }
 
 // RequirePermissionsWith is RequirePermissions with the caller's matcher in
-// place of AnyRoleCoversAny.
+// place of AnyRoleCoversAny. The handler behind it finds the matcher on its
+// request's context, as behind WithMatcher, so a behavior caller it builds
+// is held to the matcher that admitted the request (D103).
 func RequirePermissionsWith(matcher Matcher, permissions ...string) func(http.Handler) http.Handler {
-	return guardWithPermissions(HasPrincipalID, func(ctx context.Context) bool {
+	guard := guardWithPermissions(HasPrincipalID, func(ctx context.Context) bool {
 		return matcher(GetRoles(ctx), permissions)
 	}, permissions)
+	return func(next http.Handler) http.Handler {
+		return guard(WithMatcher(matcher)(next))
+	}
 }

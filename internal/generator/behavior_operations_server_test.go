@@ -131,8 +131,20 @@ func runBehaviorServerTest(t *testing.T, test string) {
 			t.Errorf("the generated module's test did not pass %q", name)
 		}
 	}
-	if !strings.Contains(string(out), "--- PASS: TestBehaviorCaller ") {
-		t.Error("the generated module's TestBehaviorCaller did not pass")
+	for _, name := range []string{"TestBehaviorCaller", "TestBehaviorCallerUnderAProjectMatcher", "TestBehaviorOperationsUnderAProjectMatcher"} {
+		if !strings.Contains(string(out), "--- PASS: "+name+" ") {
+			t.Errorf("the generated module's %s did not pass", name)
+		}
+	}
+	// A project's matcher admitted by a rule of its own, and refused where
+	// the dotted rule grants, each through the core (D103).
+	for _, name := range []string{
+		"a matcher that admits by a rule of its own is admitted by the core",
+		"a matcher that refuses what the dotted rule grants is refused by the core",
+	} {
+		if want := "--- PASS: TestBehaviorOperationsUnderAProjectMatcher/" + strings.ReplaceAll(name, " ", "_") + " "; !strings.Contains(string(out), want) {
+			t.Errorf("the generated module's test did not pass %q", name)
+		}
 	}
 }
 
@@ -148,6 +160,7 @@ const behaviorCallerTest = `package fixtureworkflowapi
 import (
 	"context"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/parable-work/superschematic/runtime/http/go/serviceauth"
@@ -174,6 +187,45 @@ func TestBehaviorCaller(t *testing.T) {
 		if got := behaviorCaller(tc.ctx); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: behaviorCaller = %+v, want %+v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// With a matcher of the project's own on the request, the principal holds
+// each permission the API names that the matcher grants it, by name
+// (D103): the core is never handed a permission the roles carry for it to
+// read by its dotted rule.
+func TestBehaviorCallerUnderAProjectMatcher(t *testing.T) {
+	as := func(matcher session.Matcher, permissions ...string) rules.Caller {
+		ctx := session.ContextWithPrincipalID(context.Background(), "sam")
+		ctx = session.ContextWithRoles(ctx, []session.Role{{Name: "test", Permissions: permissions}})
+		return behaviorCaller(session.ContextWithMatcher(ctx, matcher))
+	}
+	rootWins := func(roles []session.Role, required []string) bool {
+		return session.AnyRoleCovers(roles, "root") || session.AnyRoleCoversAny(roles, required)
+	}
+	byName := func(roles []session.Role, required []string) bool {
+		for _, role := range roles {
+			for _, need := range required {
+				if slices.Contains(role.Permissions, need) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	if !slices.Contains(behaviorPermissions, "orders.ship") || slices.Contains(behaviorPermissions, "orders") {
+		t.Fatalf("the API names %v, want orders.ship among them and not orders", behaviorPermissions)
+	}
+	if got, want := as(rootWins, "root"), (rules.Caller{Subject: "sam", Permissions: behaviorPermissions, ExactPermissions: true}); !reflect.DeepEqual(got, want) {
+		t.Errorf("a root permission under rootWins: behaviorCaller = %+v, want %+v", got, want)
+	}
+	// orders covers orders.ship by the dotted rule and not by name: the
+	// caller holds neither, since the API names orders nowhere.
+	if got, want := as(byName, "orders", "orders.write"), (rules.Caller{Subject: "sam", Permissions: []string{"orders.write"}, ExactPermissions: true}); !reflect.DeepEqual(got, want) {
+		t.Errorf("orders under byName: behaviorCaller = %+v, want %+v", got, want)
+	}
+	if got, want := as(byName), (rules.Caller{Subject: "sam", Permissions: []string{}, ExactPermissions: true}); !reflect.DeepEqual(got, want) {
+		t.Errorf("no permission under byName: behaviorCaller = %+v, want %+v", got, want)
 	}
 }
 `
@@ -454,6 +506,118 @@ func TestBehaviorOperations(t *testing.T) {
 		want := "lee may not move Shipment " + s + "'s paymentStatus from paid to refunded: the transition needs permission payments.refund"
 		if refused.status != 403 || refused.code != "forbidden" || refused.detail != want {
 			t.Fatalf("lee's refund refused with %+v, want 403 forbidden %q", refused, want)
+		}
+	})
+}
+
+// A project's own permission matcher decides the permissions a behavior's
+// config names, in the core, as it decides its routes' (D103). The core
+// checks a permission by its dotted rule (orders covers orders.ship); the
+// handler asks the project's matcher about each permission the API names
+// and hands the core the ones it grants, which the core holds the caller
+// to by name. So a matcher that admits by a rule of its own is admitted
+// by a behavior operation, and one that refuses what the dotted rule
+// grants is refused.
+func TestBehaviorOperationsUnderAProjectMatcher(t *testing.T) {
+	ctx := context.Background()
+	db := openDatabase(t)
+	serve := func(matcher session.Matcher) func(token string) *sdk.FixtureWorkflowApiSDK {
+		router := chi.NewRouter()
+		router.Use(chimiddleware.RequestID)
+		router.Use(authenticate)
+		if err := api.RegisterRoutes(router, api.Config{
+			DB:                db,
+			Logger:            zap.NewNop(),
+			Implementations:   api.Implementations{Order: orders{db: db}},
+			PermissionMatcher: matcher,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		server := httptest.NewServer(router)
+		t.Cleanup(server.Close)
+		return func(token string) *sdk.FixtureWorkflowApiSDK {
+			client, err := sdk.New(sdk.SDKConfig{BaseURL: server.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.SetToken(token)
+			return client
+		}
+	}
+	paidOrder := func(t *testing.T) (types.IdentityUUID, string) {
+		t.Helper()
+		order, err := db.GetOrderRepository().CreateOne(ctx, &orm.OrderCreate{Title: "o"})
+		if err != nil {
+			t.Fatalf("create the order: %v", err)
+		}
+		if _, err := db.GetOrderRepository().Status().Transition(ctx, *order.Id, orm.OrderStatusTransitionParams{To: orm.OrderStatusStatePaid}); err != nil {
+			t.Fatalf("pay the order: %v", err)
+		}
+		return *order.Id, order.Id.String()
+	}
+	ship := func(client *sdk.FixtureWorkflowApiSDK, order string) error {
+		_, err := client.OrderNamespace.Status.Transition(ctx, order, types.OrderStatusTransitionInput{To: types.OrderStatusState_Shipped})
+		return err
+	}
+	// rootWins: a root permission covers every permission, which no dotted
+	// rule says. byName: a permission is held by its own name alone.
+	rootWins := func(roles []session.Role, required []string) bool {
+		return session.AnyRoleCovers(roles, "root") || session.AnyRoleCoversAny(roles, required)
+	}
+	byName := func(roles []session.Role, required []string) bool {
+		for _, role := range roles {
+			for _, need := range required {
+				for _, held := range role.Permissions {
+					if held == need {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	}
+
+	t.Run("the dotted rule, with no matcher: root covers nothing, and orders covers orders.ship", func(t *testing.T) {
+		as := serve(nil)
+		_, o := paidOrder(t)
+		if got := failed(t, "root's move", ship(as("rae:orders.write,root"), o)); got.status != 403 || got.code != "forbidden" || !strings.Contains(got.detail, "needs permission orders.ship") {
+			t.Fatalf("root refused with %+v, want the core's 403 forbidden", got)
+		}
+		if err := ship(as("bo:orders"), o); err != nil {
+			t.Fatalf("orders ships under the dotted rule: %v", err)
+		}
+	})
+
+	t.Run("a matcher that admits by a rule of its own is admitted by the core", func(t *testing.T) {
+		as := serve(rootWins)
+		_, o := paidOrder(t)
+		if err := ship(as("rae:root"), o); err != nil {
+			t.Fatalf("root ships under rootWins: %v", err)
+		}
+		// One it does not admit is refused, by the core: the route's own
+		// permission, orders.write, is held.
+		_, o = paidOrder(t)
+		got := failed(t, "sam's move", ship(as("sam:orders.write"), o))
+		if want := "sam may not move Order " + o + "'s status from paid to shipped: the transition needs permission orders.ship"; got.status != 403 || got.code != "forbidden" || got.detail != want {
+			t.Fatalf("sam refused with %+v, want 403 forbidden %q", got, want)
+		}
+	})
+
+	t.Run("a matcher that refuses what the dotted rule grants is refused by the core", func(t *testing.T) {
+		as := serve(byName)
+		id, o := paidOrder(t)
+		// orders.write admits bo to the route; orders does not cover
+		// orders.ship by name.
+		got := failed(t, "bo's move", ship(as("bo:orders.write,orders"), o))
+		if want := "bo may not move Order " + o + "'s status from paid to shipped: the transition needs permission orders.ship"; got.status != 403 || got.code != "forbidden" || got.detail != want {
+			t.Fatalf("bo refused with %+v, want 403 forbidden %q", got, want)
+		}
+		row, err := db.GetOrderRepository().GetOne(ctx, id, nil)
+		if err != nil || row.Status != "paid" {
+			t.Fatalf("the order is %+v, %v, want it left paid", row, err)
+		}
+		if err := ship(as("kim:orders.write,orders.ship"), o); err != nil {
+			t.Fatalf("orders.ship ships under byName: %v", err)
 		}
 	})
 }

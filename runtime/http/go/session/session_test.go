@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/parable-work/superschematic/runtime/http/go/session"
@@ -146,7 +147,7 @@ func TestGuardNilAllowedOnlyChecksAuthentication(t *testing.T) {
 	}
 }
 
-func TestWithMatcherAndExpandPermissions(t *testing.T) {
+func TestWithMatcherAndMatchedPermissions(t *testing.T) {
 	rootRoles := []session.Role{{Permissions: []string{"root"}}}
 	rootWins := func(roles []session.Role, required []string) bool {
 		return session.AnyRoleCovers(roles, "root") || session.AnyRoleCoversAny(roles, required)
@@ -179,19 +180,46 @@ func TestWithMatcherAndExpandPermissions(t *testing.T) {
 		t.Fatalf("WithMatcher + RequirePermissions = %d, want 204", rec.Code)
 	}
 
-	// Wildcard/superuser matcher expands catalog permissions onto the caller.
-	catalog := []string{"orders.cancel", "orders.ship"}
-	expanded := session.ExpandPermissions(rootRoles, []string{"root"}, catalog, rootWins)
-	want := []string{"root", "orders.cancel", "orders.ship"}
-	if len(expanded) != len(want) || expanded[0] != want[0] || expanded[1] != want[1] || expanded[2] != want[2] {
-		t.Fatalf("ExpandPermissions(rootWins) = %v, want %v", expanded, want)
+	// RequirePermissionsWith hands the handler behind it its matcher too.
+	with := session.RequirePermissionsWith(rootWins, "orders.ship")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if session.GetMatcher(r.Context()) == nil {
+			t.Error("RequirePermissionsWith left no matcher on the request context")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	rec = httptest.NewRecorder()
+	with.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(rootCtx))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("RequirePermissionsWith = %d, want 204", rec.Code)
 	}
 
-	// Restrictive exact-only matcher drops a broad prefix that would falsely
-	// cover a denied catalog permission while preserving uncataloged permissions.
+	// MatchedPermissions are the matcher's own answers, each permission of
+	// the catalog asked alone, once: a matcher with a root permission
+	// grants every one, and the permission the roles carry is not among
+	// them.
+	catalog := []string{"orders", "orders.cancel", "orders.ship", "orders.ship", ""}
+	if got := session.MatchedPermissions(rootRoles, catalog, rootWins); !slices.Equal(got, []string{"orders", "orders.cancel", "orders.ship"}) {
+		t.Fatalf("MatchedPermissions(rootWins) = %v, want every permission of the catalog", got)
+	}
+	// A matcher that holds a permission by its name alone grants orders
+	// and not orders.ship, which the dotted rule would read orders as
+	// covering; a permission the catalog does not name is left out.
 	prefixRoles := []session.Role{{Permissions: []string{"orders", "custom.dynamic"}}}
-	restricted := session.ExpandPermissions(prefixRoles, []string{"orders", "custom.dynamic"}, catalog, exactOnly)
-	if len(restricted) != 1 || restricted[0] != "custom.dynamic" {
-		t.Fatalf("ExpandPermissions(exactOnly) = %v, want [custom.dynamic]", restricted)
+	if got := session.MatchedPermissions(prefixRoles, catalog, exactOnly); !slices.Equal(got, []string{"orders"}) {
+		t.Fatalf("MatchedPermissions(exactOnly) = %v, want [orders]", got)
+	}
+	// Whatever the roles carry and the matcher says, the result holds no
+	// permission the matcher refuses when asked of it alone.
+	for _, matcher := range []session.Matcher{rootWins, exactOnly, session.AnyRoleCoversAny} {
+		for _, roles := range [][]session.Role{rootRoles, prefixRoles, nil} {
+			for _, got := range session.MatchedPermissions(roles, catalog, matcher) {
+				if !matcher(roles, []string{got}) {
+					t.Errorf("MatchedPermissions holds %q, which the matcher refuses %v", got, roles)
+				}
+			}
+		}
+	}
+	if got := session.MatchedPermissions(prefixRoles, nil, rootWins); len(got) != 0 {
+		t.Fatalf("MatchedPermissions of no catalog = %v, want none", got)
 	}
 }

@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::changes::RowChange;
+use crate::permissions::PermissionMatcher;
 use crate::spec::TypeSpec;
 
 /// Who makes the call: a subject and the permissions it holds. A service
@@ -64,6 +65,15 @@ pub struct Caller {
     /// `via`. `None` for a call over the host's own API, which names none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
+    /// True when `permissions` are the answers of a matcher of the host's
+    /// own (D103): each permission the host asked its matcher about and
+    /// was granted, and no other. The core then holds the caller to those
+    /// names alone, by equality, and asks its own matcher nothing
+    /// ([`Caller::holds`]): a permission the host did not ask about is one
+    /// the caller does not hold, so the core never admits what the host's
+    /// matcher would refuse.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub exact_permissions: bool,
 }
 
 /// How the host authenticated a caller for one call (D200). The core
@@ -108,6 +118,28 @@ impl Caller {
             stands_in: true,
             ..Caller::default()
         }
+    }
+
+    /// The caller whose permissions are the ones a matcher of the host's
+    /// own granted, each held by its name alone
+    /// ([`Caller::exact_permissions`]).
+    pub fn with_exact_permissions(mut self) -> Self {
+        self.exact_permissions = true;
+        self
+    }
+
+    /// Whether the caller holds `permission`. A service standing in for an
+    /// end user holds none (D37). A caller whose permissions are its
+    /// host's matcher's answers holds the ones named, by equality; any
+    /// other is asked of `matcher`, the core's.
+    pub fn holds(&self, matcher: &dyn PermissionMatcher, permission: &str) -> bool {
+        if self.stands_in {
+            return false;
+        }
+        if self.exact_permissions {
+            return self.permissions.iter().any(|held| held == permission);
+        }
+        matcher.matches(&self.permissions, &[permission.to_owned()])
     }
 
     /// The caller acting for a subject (D77).

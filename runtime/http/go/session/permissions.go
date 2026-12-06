@@ -53,41 +53,24 @@ func AnyRoleCoversAny(roles []Role, required []string) bool {
 	return false
 }
 
-// ExpandPermissions resolves a caller's effective permission list against
-// catalog using matcher so the behaviors' core (whose default matcher uses
-// dotted-path coverage) sees the same decisions as the project's custom
-// permission matcher. Every catalog permission matcher accepts is included,
-// and any raw permission that would falsely cover a catalog permission
-// matcher rejected is omitted while preserving uncataloged permissions.
-func ExpandPermissions(roles []Role, permissions, catalog []string, matcher Matcher) []string {
-	if matcher == nil || len(catalog) == 0 {
-		return permissions
-	}
-	var matched, denied []string
-	for _, perm := range catalog {
-		if matcher(roles, []string{perm}) {
-			matched = append(matched, perm)
-		} else {
-			denied = append(denied, perm)
+// MatchedPermissions are the permissions of catalog that matcher grants
+// roles, each asked alone, in catalog's order and once each: the project's
+// own decisions, for a host that hands them to the behaviors' core as a
+// caller's exact permissions (D103). The core holds such a caller to these
+// names by equality, so it admits a permission only when matcher was asked
+// about that very permission and granted it. A permission the roles carry
+// is not in the result unless catalog names it and matcher grants it, and a
+// permission catalog does not name is one the core refuses: the result can
+// only narrow what matcher says, never widen it.
+func MatchedPermissions(roles []Role, catalog []string, matcher Matcher) []string {
+	matched := make([]string, 0, len(catalog))
+	for _, permission := range catalog {
+		if permission == "" || slices.Contains(matched, permission) {
+			continue
+		}
+		if matcher(roles, []string{permission}) {
+			matched = append(matched, permission)
 		}
 	}
-	out := make([]string, 0, len(permissions)+len(matched))
-	for _, held := range permissions {
-		blocked := false
-		for _, d := range denied {
-			if Covers(held, d) {
-				blocked = true
-				break
-			}
-		}
-		if !blocked && !slices.Contains(out, held) {
-			out = append(out, held)
-		}
-	}
-	for _, perm := range matched {
-		if !slices.Contains(out, perm) {
-			out = append(out, perm)
-		}
-	}
-	return out
+	return matched
 }

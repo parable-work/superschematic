@@ -102,6 +102,7 @@ const caller = {
   agent: 'triage',
   assurance: { signedInAt: 1000, userVerified: true },
   channel: 'sms',
+  exactPermissions: true,
 } as const satisfies Full<CoreCaller>;
 const rowImage = { own: { title: 'Desk' }, owned } as const satisfies Full<CoreRowImage>;
 const rowChange = { write: 'update', at: 1000, before: rowImage, after: rowImage } as const satisfies Full<CoreRowChange>;

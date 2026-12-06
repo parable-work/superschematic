@@ -1112,14 +1112,7 @@ impl<'a> Run<'a> {
                 "can() takes a permission: a non-empty string",
             ));
         }
-        let caller = &self.command.caller;
-        if caller.stands_in {
-            return Ok(false);
-        }
-        Ok(self
-            .core
-            .matcher()
-            .matches(&caller.permissions, &[permission.to_owned()]))
+        Ok(self.command.caller.holds(self.core.matcher(), permission))
     }
 
     // give sets each value a create gave a field anchor whose behavior

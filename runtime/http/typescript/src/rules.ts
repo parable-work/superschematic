@@ -187,6 +187,8 @@ export interface CoreCaller {
   readonly assurance?: { readonly signedInAt?: number; readonly userVerified?: boolean };
   /** The channel kind the call came over (D157, #606): sms, email or another a channel adapter names, for a reply or an inbound message run as its sender, which Comments records as a message's via; absent for a call over the API. */
   readonly channel?: string;
+  /** True when permissions are the answers of the host's own matcher (D103): each permission the host asked it about and was granted. The core holds the caller to those names alone, by equality, and admits nothing that matcher would refuse. */
+  readonly exactPermissions?: boolean;
 }
 
 /** A concurrent-safe list delta for one own list field on an update command (superschematic_rules::ListOp, #814): ids to add, ids to remove, and an optional ceiling on the resulting length. */

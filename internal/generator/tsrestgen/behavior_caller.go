@@ -9,8 +9,8 @@ import (
 // BehaviorPermissions returns the sorted, deduplicated list of permissions
 // named by the API's permission catalog when the router serves behavior or
 // table operations. Generated routers pass this list on runtime options so
-// behaviorCaller expands a principal's permissions whenever a custom
-// permissionMatcher is configured.
+// behaviorCaller asks a custom permissionMatcher about each one, and the
+// core holds the caller to the ones it grants, by name (D103).
 func (o *APIOutput) BehaviorPermissions() []string {
 	if (!o.HasBehaviors() && !o.HasTableOperations()) || o.PermissionCatalogJSON == "" {
 		return nil

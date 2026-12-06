@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { Hono } from 'hono';
 import { behaviorCaller, behaviorOperation, behaviorParams, behaviorPreconditions } from './behavior-routes';
 import { mountOperation } from './hono';
-import { HttpProblem, type OperationSpec, type RequestContext } from './index';
+import { HttpProblem, hasAnyPermission, type OperationSpec, type RequestContext } from './index';
 import { NotFoundError } from './orm';
 import { RulesRefusal, type CoreRefusal } from './rules';
 
@@ -241,7 +241,7 @@ describe('a route that runs a behavior operation', () => {
     expect(JSON.stringify(body)).not.toContain('secret state');
   });
 
-  test('expands caller permissions through a custom permissionMatcher on mounted routes', async () => {
+  test("a mounted route's caller holds the permissions its custom permissionMatcher grants, by name", async () => {
     const app = new Hono();
     const seen: unknown[] = [];
     const rootWins = (held: readonly string[], required: readonly string[]) =>
@@ -265,17 +265,30 @@ describe('a route that runs a behavior operation', () => {
     );
     const res = await app.request('/api/order/7/status/transition', { method: 'POST', body: '{}' });
     expect(res.status).toBe(200);
-    expect(seen).toEqual([{ subject: 'u1', permissions: ['root', 'orders.ship', 'orders.cancel'] }]);
+    // The permission the principal holds is not among them: the core would
+    // read root by its dotted rule, which the matcher does not use.
+    expect(seen).toEqual([{ subject: 'u1', permissions: ['orders.ship', 'orders.cancel'], exactPermissions: true }]);
   });
 
-  test('drops a broad prefix when a restrictive custom permissionMatcher rejects a catalog permission', () => {
-    const exactOnly = (held: readonly string[], required: readonly string[]) => required.some(req => held.includes(req));
-    const caller = behaviorCaller({
-      principal: { subject: 'u2', permissions: ['orders', 'custom.dynamic'] },
-      serviceCaller: null,
-      permissionMatcher: exactOnly,
-      behaviorPermissions: ['orders.ship'],
-    } as unknown as RequestContext);
-    expect(caller).toEqual({ subject: 'u2', permissions: ['custom.dynamic'] });
+  test('a custom permissionMatcher is never widened: a caller holds only what it grants of the permissions the API names', () => {
+    const byName = (held: readonly string[], required: readonly string[]) => required.some(req => held.includes(req));
+    const ctx = (behaviorPermissions?: readonly string[], permissionMatcher: typeof byName | null = byName) =>
+      ({
+        principal: { subject: 'u2', permissions: ['orders', 'custom.dynamic'] },
+        serviceCaller: null,
+        ...(permissionMatcher ? { permissionMatcher } : {}),
+        ...(behaviorPermissions ? { behaviorPermissions } : {}),
+      }) as unknown as RequestContext;
+    // orders is granted and orders.ship is not; the caller is exact, so
+    // the core does not read orders as covering orders.ship. A permission
+    // the principal holds that the API does not name is left out: the
+    // matcher was not asked about what it might cover.
+    expect(behaviorCaller(ctx(['orders', 'orders.ship']))).toEqual({ subject: 'u2', permissions: ['orders'], exactPermissions: true });
+    expect(behaviorCaller(ctx(['orders.ship']))).toEqual({ subject: 'u2', permissions: [], exactPermissions: true });
+    // An API that names no permission: nothing to ask, nothing held.
+    expect(behaviorCaller(ctx())).toEqual({ subject: 'u2', permissions: [], exactPermissions: true });
+    // No matcher of the project's own, or the runtime's: the core's dotted rule, as before.
+    expect(behaviorCaller(ctx(['orders.ship'], null))).toEqual({ subject: 'u2', permissions: ['orders', 'custom.dynamic'] });
+    expect(behaviorCaller(ctx(['orders.ship'], hasAnyPermission))).toEqual({ subject: 'u2', permissions: ['orders', 'custom.dynamic'] });
   });
 });

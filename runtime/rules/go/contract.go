@@ -108,7 +108,10 @@ type RelationSpec struct {
 // call (D200), which an Approvals requirement's proof reads; and Channel
 // the channel kind the call came over (D157, #606), a reply's or an inbound
 // message's, which Comments records as a message's via, "" for a call over
-// the API.
+// the API. ExactPermissions says Permissions are the answers of the host's
+// own matcher (D103): each permission the host asked it about and was
+// granted. The core then holds the caller to those names alone, by
+// equality, so it admits nothing the host's matcher would refuse.
 type Caller struct {
 	Subject       string     `json:"subject"`
 	Permissions   []string   `json:"permissions,omitempty"`
@@ -119,6 +122,8 @@ type Caller struct {
 	Agent         string     `json:"agent,omitempty"`
 	Assurance     *Assurance `json:"assurance,omitempty"`
 	Channel       string     `json:"channel,omitempty"`
+
+	ExactPermissions bool `json:"exactPermissions,omitempty"`
 }
 
 // Assurance is how a host verified a caller for one call (D200): when its

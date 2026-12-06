@@ -170,9 +170,9 @@ export interface RouterRuntimeOptions {
    */
   permissionMatcher?: PermissionMatcher;
   /**
-   * Catalog of permissions named by the API's operations and behaviors,
-   * used by behaviorCaller to expand caller permissions when a custom
-   * permissionMatcher is configured.
+   * The permissions the API's operations and behaviors name: behaviorCaller
+   * asks a custom permissionMatcher about each one, and the behaviors' core
+   * holds the caller to the ones it grants, by name (D103).
    */
   behaviorPermissions?: readonly string[];
   /**

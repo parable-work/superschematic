@@ -25,6 +25,7 @@ import {
   type RulesLayout,
   type RulesStore,
 } from './rules';
+import { principalCaller } from './behavior-routes';
 import { bumpVersion, columnTypes, core, postgresDatabase, rulesCore, rulesDsn, sqliteDatabase, type TestDatabase } from './rules.testing';
 
 // The adapter over a real database of each dialect, bun:sqlite through
@@ -561,6 +562,45 @@ for (const dialect of dialects) {
       await expect(forbidden).rejects.toBeInstanceOf(RulesRefusal);
       await expect(forbidden).rejects.toMatchObject({ status: 403, code: 'forbidden' });
       expect(await stored('o1')).toEqual(before);
+    });
+
+    // The core checks a config's permission by its dotted rule. A project's
+    // own permissionMatcher decides instead (D103): principalCaller asks it
+    // about each permission the API names, and the core holds the caller
+    // to the ones it granted, by name.
+    test("a project's permissionMatcher decides a behavior's permission in the core: one that admits by a rule of its own is admitted, and one that refuses what the dotted rule grants is refused", async () => {
+      const paid = async (id: string): Promise<void> => {
+        await inTransaction(host => runCreate(host, 'Order', { title: id }, alice, { id }));
+        await inTransaction(host => runOperation(host, 'Order', id, 'status', 'transition', { to: 'paid' }, alice));
+      };
+      const ship = (id: string, caller: CoreCaller) => inTransaction(host => runOperation(host, 'Order', id, 'status', 'transition', { to: 'shipped' }, caller));
+      const named = ['orders', 'orders.ship'];
+
+      // A root permission covers every permission: no dotted rule says so.
+      const rootWins = (held: readonly string[], required: readonly string[]): boolean => held.includes('root') || required.some(need => held.includes(need));
+      const root = { subject: 'rae', permissions: ['root'] };
+      await paid('m1');
+      await expect(ship('m1', { subject: 'rae', permissions: ['root'] })).rejects.toMatchObject({ status: 403, code: 'forbidden' });
+      const admitted = principalCaller(root, { permissionMatcher: rootWins, permissions: named });
+      expect(admitted).toEqual({ subject: 'rae', permissions: ['orders', 'orders.ship'], exactPermissions: true });
+      expect(await ship('m1', admitted)).toEqual({ from: 'paid', to: 'shipped' });
+
+      // A permission is held by its own name alone: orders does not cover
+      // orders.ship, which the dotted rule says it does.
+      const byName = (held: readonly string[], required: readonly string[]): boolean => required.some(need => held.includes(need));
+      const broad = { subject: 'bo', permissions: ['orders'] };
+      await paid('m2');
+      const refused = principalCaller(broad, { permissionMatcher: byName, permissions: named });
+      expect(refused).toEqual({ subject: 'bo', permissions: ['orders'], exactPermissions: true });
+      await expect(ship('m2', refused)).rejects.toMatchObject({ status: 403, code: 'forbidden' });
+      expect((await stored('m2'))?.status).toBe('paid');
+      // A permission the API does not name is refused, whatever the
+      // matcher would say of it: it was never asked.
+      await expect(ship('m2', principalCaller(root, { permissionMatcher: rootWins, permissions: ['orders'] }))).rejects.toMatchObject({ status: 403, code: 'forbidden' });
+      await expect(ship('m2', principalCaller(root, { permissionMatcher: rootWins }))).rejects.toMatchObject({ status: 403, code: 'forbidden' });
+      // With no matcher of the project's own the dotted rule decides, as before.
+      expect(principalCaller(broad)).toEqual({ subject: 'bo', permissions: ['orders'] });
+      expect(await ship('m2', principalCaller(broad))).toEqual({ from: 'paid', to: 'shipped' });
     });
 
     test('a write another connection commits between the read and the apply moves the row, and the command runs again from fresh state', async () => {

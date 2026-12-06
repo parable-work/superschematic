@@ -67,6 +67,8 @@ export interface Caller {
   readonly assurance?: { readonly signedInAt?: number; readonly userVerified?: boolean };
   /** The channel kind the call came over (D157, #606), which Comments records as a message's via; absent for a call over the API. */
   readonly channel?: string;
+  /** True when permissions are the answers of the host's own matcher (D103): the core holds the caller to those names alone, by equality, and admits nothing that matcher would refuse. */
+  readonly exactPermissions?: boolean;
 }
 
 /** Atomic add/remove delta on a list-of-ids field (superschematic_rules::ListOp, #814). */

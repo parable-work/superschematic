@@ -8,18 +8,15 @@ import (
 	runtimesession "{{ $.Naming.HTTPRuntimeGoModule }}/session"
 	rules "{{ $.Naming.RulesGoModule }}"
 )
-{{- if .HasBehaviorPermissions }}
 
-// behaviorPermissions are the permissions named by this API's catalog and
-// behavior configs. When a custom permission matcher is active on the
-// request context, principalCaller expands the caller's permissions against
-// this list so the behaviors' core sees the custom matcher's decisions.
+// behaviorPermissions are the permissions this API's catalog and its
+// behavior operations' configs name: the ones principalCaller asks a
+// project's permission matcher about.
 var behaviorPermissions = []string{
 {{- range .BehaviorPermissions }}
 	{{ printf "%q" . }},
 {{- end }}
 }
-{{- end }}
 
 // principalCaller is the request's end user as the behaviors' core takes
 // a caller, holding permissions (D156, D158, D200), as the TypeScript and
@@ -27,13 +24,19 @@ var behaviorPermissions = []string{
 // none for a user; whom it acts for, and what that is; the Agent whose
 // run it is; and how the auth step verified it for the call, when its
 // session signed in, which an Approvals requirement's proof reads.
+//
+// The core checks a config's permissions by its own dotted rule. When the
+// project gave its routes a matcher of its own (session.WithMatcher,
+// identity.WithMatcher), the caller instead holds each of
+// behaviorPermissions that matcher grants the principal, by its name alone
+// (D103): the core admits a permission only when the project's matcher was
+// asked about it and granted it, and refuses one the list does not name.
 func principalCaller(ctx context.Context, permissions []string) rules.Caller {
-{{- if .HasBehaviorPermissions }}
-	if matcher := runtimesession.GetMatcher(ctx); matcher != nil {
-		permissions = runtimesession.ExpandPermissions(runtimesession.GetRoles(ctx), permissions, behaviorPermissions, matcher)
-	}
-{{- end }}
 	caller := rules.Caller{Subject: runtimesession.GetPrincipalID(ctx), Permissions: permissions}
+	if matcher := runtimesession.GetMatcher(ctx); matcher != nil {
+		caller.Permissions = runtimesession.MatchedPermissions(runtimesession.GetRoles(ctx), behaviorPermissions, matcher)
+		caller.ExactPermissions = true
+	}
 	principal := runtimesession.GetCaller(ctx)
 	if kind := string(principal.Kind); kind != "" && kind != "user" {
 		caller.Kind = kind
