@@ -24,7 +24,7 @@ const (
 //
 //   - Generic.JSON holds any value, so it fits every field.
 //   - A boolean is boolean, a string string, a number number or
-//     Generic.Float64, and an integer Generic.Int64 or number.
+//     Generic.Float64, and an integer Generic.Int64 or a number's type.
 //   - A list is a list of what its items are, and an object of no named
 //     member whose values are of one schema a Map of it.
 //   - An object of named members is a type of the API's own with a field
@@ -249,7 +249,7 @@ func (c *computedTyper) fits(node any, ref ir.TypeRef, seen map[string]bool) boo
 	case "string":
 		return plain && ref.Name == "string"
 	case "integer":
-		return plain && (ref.Name == computedInt64 || ref.Name == "number")
+		return plain && (ref.Name == computedInt64 || ref.Name == "number" || ref.Name == computedFloat64)
 	case "number":
 		return plain && (ref.Name == "number" || ref.Name == computedFloat64)
 	case "boolean":

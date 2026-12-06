@@ -179,6 +179,8 @@ func TestComputedTyperHoldsATypeToASchemaNode(t *testing.T) {
 		{"a string enum", map[string]any{"enum": []any{"a", "b"}}, text, true, "string"},
 		{"an enum of numbers", map[string]any{"enum": []any{1.0, 2.0}}, number, false, "Generic.JSON"},
 		{"a number", map[string]any{"type": "number"}, ir.TypeRef{Name: "Generic.Float64"}, true, "number"},
+		{"an integer as a number's type", map[string]any{"type": "integer"}, ir.TypeRef{Name: "Generic.Float64"}, true, "Generic.Int64"},
+		{"an integer as text", map[string]any{"type": "integer"}, text, false, "Generic.Int64"},
 		{"a number as an integer", map[string]any{"type": "number"}, ir.TypeRef{Name: "Generic.Int64"}, false, "number"},
 		{"a list of lists", map[string]any{"type": "array", "items": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}, lists(text), true, "string[][]"},
 		{"a list for a list of lists", map[string]any{"type": "array", "items": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}}, list(text), false, "string[][]"},

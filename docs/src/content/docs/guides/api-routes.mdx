@@ -1595,7 +1595,7 @@ use's config (#1008), and the loader refuses another:
 | The behavior's field | The view's field |
 | --- | --- |
 | a boolean (Dependencies' `blocked`) | `boolean` |
-| an integer (Comments' `unread`) | `Generic.Int64` or `number` |
+| an integer (Comments' `unread`) | `Generic.Int64`, `number` or `Generic.Float64` |
 | an object of named members (Rollups' `values`, a member per rollup) | a type of the API's own with a field per member and no other |
 | a value of more than one shape (a rollup's own value, which is `{ "over": true }` past its bound) | `Generic.JSON` |
 | a list, or a map of one schema's values | a list or a `Map` of what its items are |
