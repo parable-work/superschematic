@@ -53,10 +53,13 @@ route and typed arguments:
 ## Start an implementation
 
 Set `outputs.api.scaffoldsOutputDir` to a directory, relative to the
-service directory, and the Go and Rust servers write a stub implementation
-of each route there. A later build never overwrites one that exists, so
-you edit the stubs in place; the build log says how many it created and
-skipped. The TypeScript server writes none.
+service directory, and the Go, TypeScript and Rust servers write a stub
+implementation of each route there. A later build never overwrites one
+that exists, so you edit the stubs in place; the build log says how many
+it created and skipped. A TypeScript API gets a directory per namespace,
+its `implementation.ts` a factory from `Deps` to the namespace's
+interface whose methods each call a function in a file of their own,
+`place-order.ts` (#660).
 
 A Go server also says what its implementation is built from. Its
 `deps.go` declares `Deps`, which holds:
@@ -245,13 +248,22 @@ listItems(
 }
 ```
 
-The argument is an optional query parameter. Its value is a field that
-`Fields` names, ascending, or the field after a `-`, descending: `name`,
-`-name`, `sku` and `-sku` here. Ties break by `id` in the same direction.
-An absent or empty sort is `defaultSort`, and the first value counts. Any
-other value is the 400 an enum parameter gets, `Invalid query parameter
-sort: expected one of name, -name, sku, -sku`. The router refuses a cursor's
-text first, then the limit, then the sort, then a cursor of another sort.
+The argument is an optional query parameter. Its value is one or more
+terms joined by commas (#640), each a field that `Fields` names,
+ascending, or the field after a `-`, descending: `name`, `-sku`, or
+`-name,sku`, by name descending and then by SKU. Ties that remain break by
+`id` in the last term's direction. An absent or empty sort is
+`defaultSort`, which may hold several terms too, and the first value
+counts. A field twice is the 400 `Invalid query parameter sort: duplicate
+sort field name`; any other value the 400 an enum parameter gets,
+`Invalid query parameter sort: expected one of name, -name, sku, -sku`.
+The router refuses a cursor's text first, then the limit, then the sort,
+then a cursor of another sort.
+
+A list that does not page may take a `SortBy` too, with
+`Default<SortBy<Item, Fields>, "name">` for the order of a request that
+sends none. The router reads it as a paged list's, and the implementation
+takes it as an argument of its own, a `paging.Sort` in Go.
 
 A sort field may be `Nullable` (D112). An item that holds no value comes
 after every item that holds one, in either direction: `sort=dueOn` reads
@@ -263,8 +275,9 @@ order, and an implementation that sorts its own rows reads the same, so
 a list's pages mean one thing whoever serves them.
 
 The implementation takes the sort only in its page request, its default
-filled in: Go's `page.Sort` (`paging.Sort{Field, Desc}`), TypeScript's
-`args.page.sort` (`{field, desc}`), and Rust's `args.page.sort`
+filled in: Go's `page.Sort` (`paging.Sort{Field, Desc, Terms}`, `Field`
+and `Desc` the first term's), TypeScript's `args.page.sort` (`{field,
+desc, terms}`), and Rust's `args.page.sort`
 (`Some(Sort)`). Its keys are its own, as an unsorted list's are. The
 router binds the page's `next` to the sort, as the unpadded base64url of
 exactly `{"sort":"-name","key":K}`, `K` the key's JSON, and unbinds a
@@ -276,8 +289,14 @@ reads the request with `PageSpec::query`, unbinds it with
 `PageSpec::unbind` and binds the next with `Page::bind`, and an in-process
 call does the same, so a cursor from the JSON API pages an in-process
 call and back. The OpenAPI parameter is a string with the values as its
-`enum`, `defaultSort` as its `default`, and `x-superschematic-sort: true`.
-Each SDK sends the sort as the optional query argument it is.
+`enum` for a single field, or a `pattern` and a description naming the
+fields for several, `defaultSort` as its `default`, and
+`x-superschematic-sort: true`. Each SDK sends the sort as the optional
+query argument it is, typed: a `<Prefix>SortTerm` union or a list of them
+in TypeScript, `<Prefix>Sort`, a list of `<Prefix>SortTerm` constants, in
+Go, `<Op>SortTerm` literals or a sequence of them in Python, and an
+`<Op>Sort` built from `<Op>SortTerm` values in Rust
+([Client SDKs](/superschematic/guides/client-sdks/#pages)).
 
 The envelope is the only check of a cursor's sort, so a key need not
 name its sort, and the ORM's key and acme's Rust keys are a row's id
@@ -698,16 +717,17 @@ export class CartMutations {
 
   A body that is neither multipart nor JSON is "Request body is not
   multipart/form-data". So is one of more than 1000 parts, or whose part
-  headers run past 10000 lines of file parts or 10 MiB in all: both
+  headers run past 10000 lines of file parts or 10 MiB in all: the
   servers read multipart under the limits of Go's `ReadForm`.
 - `@bodyLimit` caps the whole body, and a larger one answers 413. Without
-  it, the TypeScript server caps it at its files' limits beside its JSON
-  cap, and the Go server does not cap it.
+  it, the TypeScript and Rust servers cap it at its files' limits beside
+  their JSON cap, and the Go server does not cap it.
 - The Go method takes `files map[string]*FileUploadData` after the input,
   each with its `Filename`, `ContentType`, `Size` and `Data`. The
   TypeScript method takes `args.files`, each a `File`, and `args.input`
-  without the file fields. The Rust server refuses the operation unless it
-  is `@manualRouteRegistration` ([Rust](/superschematic/install/rust/#serve-a-generated-api)).
+  without the file fields. The Rust method's arguments hold `files`, a
+  `runtime::UploadedFiles` keyed by field, each an `UploadedFile` with its
+  `filename`, `content_type` and `bytes` (#660).
 - A file is one string field of a type that is only an operation's input,
   the single input of a `POST`, `PUT` or `PATCH` that is not encrypted;
   the build refuses any other. A field of an extension's upload scalar is a
@@ -745,7 +765,9 @@ export class CartQueries {
   the body is text, sent as UTF-8, bytes, a `Blob`, or a
   `ReadableStream`, sent as the implementation writes it. In Go it is
   `*FileDownload{Body, Filename, ContentType, ETag, LastModified, Header}`,
-  whose `Body` the route copies as it reads it and closes when it can.
+  whose `Body` the route copies as it reads it and closes when it can. In
+  Rust it is the runtime's `FileDownload { body, filename, content_type,
+  etag, last_modified, headers }`, its body `Bytes`.
 - The server sets `Content-Type` to C's `contentType`, and
   `Content-Disposition` to an attachment under the implementation's
   filename, or C's `filename` when it names none (RFC 6266):
@@ -753,17 +775,16 @@ export class CartQueries {
   a name with a letter outside ASCII. `filename` holds the name with each
   such letter, and each of `"`, `\` and `%`, as `_`, and `filename*` the
   name itself; a directory or a control character in the name is dropped.
-  The Go and TypeScript servers write the same header for every name
-  (`runtime/http/testdata/content_disposition_parity.json`). A refusal is
+  The Go, TypeScript and Rust servers write the same header for every
+  name (`runtime/http/testdata/content_disposition_parity.json`). A refusal is
   still a problem body.
 - Every file answer says `X-Content-Type-Options: nosniff`.
 - The OpenAPI document describes the 200 as each of C's media types, a
   binary string, with the headers the answer carries, and a `GET`'s 304.
-- The TypeScript SDK returns `{ blob, filename, contentType }`, and the
-  Go and Python SDKs a `DownloadedFile`
-  ([Client SDKs](/superschematic/guides/client-sdks/#files)). The Rust SDK
-  and the Rust server refuse the operation for now, naming it; support
-  follows.
+- The TypeScript SDK returns `{ blob, filename, contentType }`, the
+  Go and Python SDKs a `DownloadedFile`, and the Rust SDK a
+  `runtime::FileDownload`
+  ([Client SDKs](/superschematic/guides/client-sdks/#files)).
 - A file is no tool result: the [tool documents](/superschematic/reference/mcp-tools/)
   list the operation hidden, and the build refuses a visible `@mcp` on it.
   A `FileDownload` result is never null, encrypted or `@paginated`.
@@ -826,7 +847,7 @@ on every request: it is what knows the file's tag. A browser only
 revalidates a file it was allowed to keep, so pair validators with a
 `cacheControl` such as `private, no-cache`.
 
-The Go and TypeScript servers answer each case alike
+The Go, TypeScript and Rust servers answer each case alike
 (`runtime/http/testdata/file_answer_parity.json`).
 
 ### A stream
@@ -1198,7 +1219,7 @@ required where the operation requires it, the 409 and the 422, and the
 status. A generated SDK's method sends a
 key for each call
 ([Client SDKs](/superschematic/guides/client-sdks/#an-idempotency-key)).
-On the MCP endpoint of a TypeScript or a Rust server a tool call has no
+On the MCP endpoint of a TypeScript, a Go or a Rust server a tool call has no
 headers, so the tool of an `@idempotent` operation takes the key as an
 argument, `idempotencyKey`, which the endpoint sends to the route as the
 header
@@ -1238,9 +1259,12 @@ export class PlaidWebhooks {
 
 A body with an `environment` key reaches `plaidWebhook` as the three
 declared keys; one without `item_id` is refused. A key is declared only as
-the type spells it, so `Item_Id` is dropped too, in Go as elsewhere. A
-nested object's keys follow its own type: mark it `@allowUnknownFields` to
-drop them in every decoder of it
+the type spells it, so `Item_Id` is dropped too, in Go as elsewhere. The
+drop reaches every depth of the input (#802): a nested object, a list's
+items, a map's values and a union's members drop the keys their own types
+do not declare, a recursive type included, unless that type is closed
+with `@strictJSON` or `@denyUnknownFields`, which keeps its refusal. To
+drop such keys wherever else a type is read, mark it `@allowUnknownFields`
 ([Modeling types](/superschematic/guides/modeling-types/#lenient-decoding)).
 A provider whose payload is a closed contract keeps the refusal with
 `@strictJSON` on the input type.
@@ -1288,9 +1312,12 @@ is the SHA-256 of the raw body. Each runtime has this verifier built in:
 
 It checks, in order:
 
-1. The header holds a compact JWS whose `alg` is the configured one
-   (`ES256`; `none` and every other `alg` are refused) and whose `kid`
-   names a key.
+1. The header holds a compact JWS whose `alg` is the configured one and
+   whose `kid` names a key. The configured one is `ES256` (P-256),
+   `RS256` (an RSA key of at least 2048 bits) or `EdDSA` (Ed25519, which
+   a header or a key that says `Ed25519` names too) (#660); `none` and
+   every other `alg` are refused, as is a key of another type or one
+   that holds a private part.
 2. The signature verifies with that key.
 3. `iat` is no older than the maximum age, and no further ahead than the
    clock skew (60 seconds unless set).
@@ -1307,8 +1334,8 @@ key is held for an hour. An unknown `kid` is looked up at once, but the
 provider is asked at most once a minute, so a flood of made-up kids costs
 one lookup a minute, and a held key keeps verifying meanwhile. A lookup
 has 10 seconds, and a JWKS URL's answer at most 1 MiB; past either, the
-lookup has failed. A token whose `alg` is not `ES256`, `none` among them,
-is refused before any key is looked up.
+lookup has failed. A token whose `alg` is not the configured one, `none`
+among them, is refused before any key is looked up.
 
 ```ts
 import { jwtBodyHashVerifier } from "@superschematic/http-runtime/hono";
@@ -1606,6 +1633,39 @@ loader says so. The OpenAPI document leaves the member writable in the
 create's body, where every other view of the field is `readOnly`.
 
 The TypeScript, Go and Rust servers serve it.
+
+### A create's behavior parameters
+
+A behavior may take parameters at a row's create: `Recurrence` its
+`recurrence`, `Dependencies` its `blockers`. When a `POST` create's table
+composes one, the loader adds an optional `behaviors` member to the
+create's body (#729), typed `<Type>CreateBehaviors`, with a member per
+behavior use, each a `<Type><Use>CreateParams`:
+
+```json
+{
+  "title": "Quarterly VAT return",
+  "behaviors": {
+    "recurrence": { "recurrence": { "anchor": "calendar", "rule": "FREQ=MONTHLY", "start": "2026-01-31" } }
+  }
+}
+```
+
+The handler passes them to the repository's create (`createOne(input, {
+behaviors })`, `CreateOne(ctx, row, orm.CreateOptions{Behaviors: ...})`,
+`create_one_with`), so the row, its occurrences or its blockers, and its
+deadlines are written in one transaction, held to the same checks and
+permission as the behavior's own operation (`setRecurrence`,
+`addBlocker`). A refusal is the behavior's, and the OpenAPI document
+lists the behaviors' refusals on the route. A body that leaves
+`behaviors` out creates the row as before. The types are in the OpenAPI
+document and every SDK, and the TypeScript, Go and Rust servers serve
+the member.
+
+The loader refuses a body or a table that declares a `behaviors` field
+of its own, a create body that is also a result view, an update's body
+or another operation's argument, and a type or enum of the added names that the schema
+already declares. Two creates of the same table may share a body.
 
 ### An update's members
 
@@ -1978,25 +2038,28 @@ json_each(issue.watchers) WHERE json_each.value = ?n)`. It is the
 repositories' condition for the rule alone: a list has no filter a
 request, an SDK, the OpenAPI document or an MCP tool can name. A list of
 anything but ids is refused, as text and numbers are in a list. The
-TypeScript, Go and Rust servers serve it on Postgres and SQLite; a Go
-server's view still holds single values, so leave the list out of the
-operation's view. The
+TypeScript, Go and Rust servers serve it on Postgres and SQLite. The
 loader checks that every step is a relation the table it is on declares,
 and that the last holds a subject. A create's rule names no path: a create
 sets its rule's members to the caller, and a path names rows of other
 tables.
 
+A rule may also name a seat of the table's `Seats` behavior,
+`seat:<name>` (#681): `@tableOperation({ by: ["seat:accountable"] })`
+keeps a read, a list, an update or a delete to the rows whose seat holds
+the caller, an occupant or the subject the seat's `fromField` holds. A
+create's or an upsert's rule names no seat, since it cannot seat the
+caller (take the seat through `takeSeat`), and the loader warns of a seat
+that names no take permission, which any caller may take and so reach
+the row. A read or a list over a projection may hold a rule to the
+projection's own members that hold a subject; a path or a seat there is
+refused. The TypeScript, Go and Rust servers serve each.
+
 What a rule does not say yet:
 
-- A behavior's seat (`Seats`). Give the row the member itself, or write
-  the operation by hand.
 - A caller that is a service, or any principal whose subject is no id.
   It is named by no member that holds an id, so it lists nothing, reads
   a 404 and cannot create; give it the override permission.
-- On a Go server, a member that holds text. The Go handlers compare the
-  caller with a member that holds an id, or a list of ids; the operation
-  stays one you implement, with a warning. The TypeScript and Rust
-  servers serve it.
 
 A row rule is the generated handler's. An operation you write by hand,
 an ORM call in a worker and SQL of your own reach every row, as before.
@@ -2064,10 +2127,11 @@ the database the routes take as `Config.DB`. It serves tables and keyed
 projections (`read` and `list`), nested `@source` views loaded through
 the ORM's `Fields`, `PUT` upserts, non-UUID parent keys, Date/DateTime/
 Decimal keys, and views holding scalars, enums, lists, maps, JSON values
-and embedded objects. Any operation the Go server cannot serve yet (such
-as `@computed` view fields or a row rule that names text or a path)
-stays in the namespace's interface and its scaffold, and the build warns
-of each, with why.
+and embedded objects, and row rules whose members, or paths through
+relations, end at a UUID, a text or a list of ids. Any operation the Go
+server cannot serve yet (such as `@computed` view fields, or a row rule
+member of another type) stays in the namespace's interface and its
+scaffold, and the build warns of each, with why.
 
 The API's other table operations are still served. A Go type holds an
 optional number or text without a pointer, so a Go response leaves such
@@ -2090,13 +2154,10 @@ checkout's; without them the build warns, and a write of such a table is
 refused. A view's `@decrypted` member is the opened value of its
 `Encrypted<T>` column: the server's entrypoint reads the keyring of the
 database's key secret from the API's config (`tables::field_keys`) and
-hands it to `Implementations::new`. The Rust server writes none yet for
-an operation over a projection, which stays a method of the namespace's
-trait and its scaffold, and the build warns of it, with why:
-
-```
-warning: tracker-api: the Rust server writes no handler for Reports.getOrderTotals, a @tableOperation (D106): it reads the projection OrderTotals, and the Rust repositories read tables so far; it stays a method of the implementation's interface, to be written by hand, with the same route and types
-```
+hands it to `Implementations::new`. The Rust server writes a handler for
+every kind, a read or a list over a projection, nested `include` views
+and a row rule's path among them; IR the loader did not fill is refused,
+naming the operation.
 
 A TypeScript server answers a `Temporal.DateTime` to the millisecond,
 `2026-03-01T09:30:00.123Z`, while its column holds microseconds. So an
@@ -2118,11 +2179,9 @@ Each of these has something that stands in until it is:
 
 | Not built | Until then |
 | --- | --- |
-| a row rule that names a behavior's seat | a [row rule](#row-rules) names members of the row, or a path to one; an operation that needs more is written by hand |
 | a write fenced by the row's `_version` on the Go and Rust servers | the TypeScript server fences updates and deletes on `_version` (409 on stale version); Go and Rust updates are last-write |
 | one declaration that serves a whole table | each operation and each view is declared |
-| the Rust server's handlers over a projection, and for a row rule that names a path | a Rust API implements those operations by hand; the TypeScript server serves them |
-| the Go server's handlers for `@computed` view fields and for a row rule that names text or a path | a Go API implements those operations by hand; the TypeScript server serves them |
+| the Go server's handlers for `@computed` view fields, and for a row rule member that is neither a UUID, a text nor a list of ids | a Go API implements those operations by hand; the TypeScript server serves them |
 
 ## Per-record access
 
@@ -2424,8 +2483,9 @@ which calls `resolveAudience(deps.orm, message)` from
 `ResolveAudience(ctx, childTable, parentKey)`. The Rust API crate's
 `src/wiring.rs` runs the worker through `orm::resolve_audience(client,
 definition, message)` (`Wired::run_<queue>`).
-Postgres alone: the loader refuses `queue` in a service that lists
-`sqlite`.
+It builds on SQLite and D1 too, in every language (#734): there the
+cascade trigger enqueues the parent for a child table that names a queue
+and sets none of its rows, and the worker resolves them.
 
 ### Grants
 
@@ -2843,7 +2903,7 @@ too (D191), through the runtime's `orm::notify`.
 | Not built | Until then |
 | --- | --- |
 | the history of a row deleted since, to a Go caller the reads keep to | read it as the system, `orm.AsSystem(ctx)`, and hold it to the caller yourself |
-| an `Encrypted<T>` field in the Go repositories on SQLite, and so a reveal there | serve the database on Postgres, or the API in TypeScript |
+| an `Encrypted<T>` or `@blindIndex` field of a table that composes behaviors, in the Go repositories on SQLite, and so a reveal there | serve the database on Postgres, or the API in TypeScript |
 | an audience in raw SQL, and a party's grants in a declared query (#735) | apply `audienceConditions` or `orm.AccessConditions` yourself; a declared query's mark holds the audience alone |
 | an `@audience` queue on SQLite (#734) | resolve in the writer's transaction on SQLite |
 
@@ -4191,8 +4251,10 @@ let implementations = issues_api::Implementations::new(handlers, pool.clone(), A
 An add of a reference, a begin of an upload and a filing run in a
 transaction of their own; the other operations run as their statements do,
 so a completion whose bytes differ removes the file and refuses, and the
-removal stays. The database's Rust types are generated, and a
-content-addressed bucket (D142) is refused for the files, as in Go.
+removal stays. The database's Rust types are generated. A
+content-addressed bucket (D142) holds the files as well: Go's
+`AttachmentsOf` wraps it with `bucket.ForContentAttachments`, and the
+Rust server takes it as a `ContentBucket`.
 
 On every server the interface of your implementation has no method for a
 row feature operation. The released queue's worker, which deletes an

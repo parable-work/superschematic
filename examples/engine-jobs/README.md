@@ -77,10 +77,11 @@ And:
 - A job's `Dependencies` gates `running`, so a step a batch stamped does
   not start before the steps it comes after; a claim passes over a job
   the read shows `dependenciesBlocked`.
-- A job keeps no `result` field. A table's Retries takes no
-  `resultField`, and a worker writes a job only through the work's
-  operations, since the policy as data cannot tell an update from a
-  create: the result is the successful attempt's `detail`.
+- A job keeps no `result` field. Retries' `resultField` would write a
+  kept attempt's result to the row (#588), but this example keeps it in
+  the successful attempt's `detail`, beside the attempt, and a worker
+  writes a job only through the work's operations, since the policy as
+  data cannot tell an update from a create.
 - A Batch's create stamps its jobs in its own write, each with a key the
   core draws, and `blueprintChildren` lists the jobs that point at it,
   which a read computes.

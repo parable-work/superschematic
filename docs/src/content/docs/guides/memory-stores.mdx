@@ -38,8 +38,9 @@ Three rules hold throughout:
 | the shared rate limit in each language | |
 | `stack dev` runs one Valkey container per environment | |
 | on gcp, a Memorystore for Valkey instance per store, with its network and grants | a run against Google Cloud |
-| | metrics from the TypeScript and Rust runtimes; Go's metrics reach no exporter yet |
-| | a memory store on cloudflare, which refuses one unless the environment turns it off |
+| [on cloudflare](#on-cloudflare), a SQLite-backed Durable Object per key or channel, behind a Worker of the store's own, for TypeScript servers, jobs and queue workers on Workers | the store from a Cloudflare Container |
+| in the [embedded binary](/superschematic/guides/stacks/#build-one-binary), a store in the process | |
+| the store's [metrics](/superschematic/guides/traces/#metrics-and-logs) in Go, TypeScript and Rust, over OTLP when the environment exports | |
 
 ## Declare a store
 
@@ -192,6 +193,10 @@ template. It holds how to reach the store and no credential:
 | --- | --- |
 | `SHOP_CACHE_MEMORY_STORE` | `SHOP_CACHE_MEMORY_STORE_STORE`, the store's name; `_URL`, `redis://` locally and `rediss://` on gcp; `_CA`, the server's CA in PEM, with `rediss://` only; `_AUTH`, `iam` or `none`; and `_MEMBER`, the member's name in a member of a parameterized environment |
 
+On Workers the field names the store's Durable Object binding in place
+of a URL, its CA and its auth ([On Cloudflare](#on-cloudflare)), which Go
+and Rust refuse, since only a Worker reads one.
+
 A field none of whose variables is set is a disabled store. A field that
 is set but malformed, such as a URL with a password in it or `auth: iam`
 over `redis://`, fails the config's load, as any refused field does.
@@ -273,8 +278,8 @@ Only a workload whose APIs list a store links a Redis client: go-redis in
 the `memorystores.go` the build writes beside a Go entrypoint's
 `main.go`, `@redis/client` in a TypeScript server's `package.json`, and
 the HTTP runtime's `memorystore-redis` feature in a Rust crate. A
-TypeScript Worker on cloudflare holds a disabled store and imports no
-Redis client.
+TypeScript Worker on cloudflare imports no Redis client: its store is a
+Durable Object ([On Cloudflare](#on-cloudflare)).
 
 ## Wait for another replica's commit
 
@@ -425,10 +430,33 @@ expires.
 
 ## On Cloudflare
 
-The cloudflare target has no memory store platform, so it refuses a
-stack that places a store there with it on. The refusal names the fix:
-`settings: [{ of: ShopCache, enabled: false }]`, under which the Workers
-run with the store disabled.
+The cloudflare target places a store on `cloudflare.memorystore` (#652):
+a private Worker of the store's own, named as a server's is
+(`acme-shop-staging-shop-cache`), with no workers.dev route or preview
+URL, which runs the HTTP runtime's `MemoryStoreObject`, a SQLite-backed
+Durable Object class. Each key and each channel is a Durable Object of
+its own, named after the store and the key, so the isolates that share a
+key share one strongly consistent counter or claim, and keys never
+contend. A counter's and a claim's time to live are kept by the object,
+whose alarm deletes what expired, and a channel's messages fan out to its
+subscribers from its object. Each environment, and each member of a
+parameterized one, has a Worker and objects of its own.
+
+Each TypeScript server on Workers, job on Cron Triggers and queue worker
+on `cloudflare.drainer` that lists the store gets a Durable Object
+binding named after its field, to the store's Worker, and its `Deps` hold
+the store over it, with the same interface and the same
+[metrics](/superschematic/guides/traces/#metrics-and-logs). A rate limit
+counted in the store is shared by every isolate, and so is an MCP
+confirmation's single-use claim. The store's Worker is deployed in
+infrastructure, before every Worker that binds it. Its settings:
+
+| Setting | Default | |
+| --- | --- | --- |
+| `logs` | `true` | Workers Logs |
+| `compatibilityDate` | the extension's | the Workers runtime's compatibility date |
+
+`enabled: false` still runs the Workers with the store disabled.
 
 ## Test it
 

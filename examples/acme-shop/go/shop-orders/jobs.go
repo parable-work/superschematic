@@ -65,14 +65,14 @@ func (j *Jobs) SettlePayments(ctx context.Context) error {
 	}
 	var errs []error
 	reconciled, moved, issued, placed := 0, 0, 0, 0
-	held := string(orm.CheckoutStatusStateHeld)
-	err = eachCheckout(ctx, j.DB, &orm.CheckoutFilter{Status: &orm.StringFilter{Eq: &held}}, func(checkout *db.Checkout) error {
+	held := orm.CheckoutStatusStateHeld
+	err = eachCheckout(ctx, j.DB, &orm.CheckoutFilter{Status: &orm.StateFilter[orm.CheckoutStatusState]{Eq: &held}}, func(checkout *db.Checkout) error {
 		reconciled++
 		return reconcile(ctx, j.DB, j.Pay, checkout)
 	})
 	errs = append(errs, err)
 	paid := "paid"
-	err = eachCheckout(ctx, j.DB, &orm.CheckoutFilter{Status: &orm.StringFilter{Eq: &held}, PaymentsState: &orm.StringFilter{Eq: &paid}}, func(checkout *db.Checkout) error {
+	err = eachCheckout(ctx, j.DB, &orm.CheckoutFilter{Status: &orm.StateFilter[orm.CheckoutStatusState]{Eq: &held}, PaymentsState: &orm.StringFilter{Eq: &paid}}, func(checkout *db.Checkout) error {
 		ok, err := place(ctx, j.DB, *checkout.Id)
 		if ok {
 			moved++
@@ -85,8 +85,8 @@ func (j *Jobs) SettlePayments(ctx context.Context) error {
 	// A shop with many placed checkouts would keep a cursor of the last it
 	// wrote; this one reads them all, and finds each order by its unique
 	// checkoutId.
-	placedState := string(orm.CheckoutStatusStatePlaced)
-	err = eachCheckout(ctx, j.DB, &orm.CheckoutFilter{Status: &orm.StringFilter{Eq: &placedState}}, func(checkout *db.Checkout) error {
+	placedState := orm.CheckoutStatusStatePlaced
+	err = eachCheckout(ctx, j.DB, &orm.CheckoutFilter{Status: &orm.StateFilter[orm.CheckoutStatusState]{Eq: &placedState}}, func(checkout *db.Checkout) error {
 		if _, err := placeOrder(ctx, j.DB, j.Stock, j.Logger, time.Now(), checkout); err != nil {
 			return err
 		}
@@ -102,10 +102,10 @@ func (j *Jobs) SettlePayments(ctx context.Context) error {
 // issueRefunds moves each approved Refund whose refund acmepay made, and
 // the checkout's Payments settled on it, to issued.
 func issueRefunds(ctx context.Context, database orm.DatabaseInterface) (int, error) {
-	approved := string(orm.RefundStatusStateApproved)
+	approved := orm.RefundStatusStateApproved
 	refunded := "refunded"
 	refunds, _, err := database.GetRefundRepository().FindMany(ctx,
-		&orm.RefundFilter{Status: &orm.StringFilter{Eq: &approved}, PaymentsState: &orm.StringFilter{Eq: &refunded}}, &orm.RefundFindOptions{Fields: orm.RefundFields{}.All()})
+		&orm.RefundFilter{Status: &orm.StateFilter[orm.RefundStatusState]{Eq: &approved}, PaymentsState: &orm.StringFilter{Eq: &refunded}}, &orm.RefundFindOptions{Fields: orm.RefundFields{}.All()})
 	if err != nil {
 		return 0, fmt.Errorf("list the refunds acmepay made: %w", err)
 	}

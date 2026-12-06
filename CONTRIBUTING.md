@@ -67,9 +67,9 @@ By making a contribution to this project, I certify that:
 
 | Path | What it is |
 | --- | --- |
-| [`cmd/superschematic/`](cmd/superschematic/) | The installed binary, a Go module of its own: the core with the official extensions (gcp, cloudflare, embedded, resolvers, pulumi, tailscale, keyauth) linked |
+| [`cmd/superschematic/`](cmd/superschematic/) | The installed binary, a Go module of its own: the core with the official extensions (gcp, cloudflare, embedded, resolvers, pulumi, tailscale, keyauth, kubernetes) linked |
 | [`internal/cmd/superschematic-core/`](internal/cmd/superschematic-core/) | The core with no extension linked, which `make cli-smoke` and the examples' scripts run; never shipped |
-| [`cli/`](cli/) | `cli.New(Config, ...Extension)` and the commands: `init`, `check`, `build`, `build-all`, `migrate`, `queries`, `json-schema`, `format`, `behaviors`, `env`, `catalog`, `new`, `stack`, `identity`, `tasks` |
+| [`cli/`](cli/) | `cli.New(Config, ...Extension)` and the commands: `init`, `check`, `build`, `build-all`, `migrate`, `queries`, `json-schema`, `format`, `behaviors`, `env`, `catalog`, `new`, `stack`, `identity`, `tasks`, `conformance`, `erasure`, `audit`, `provider`, `builder` |
 | [`registry/`](registry/), [`generator/`](generator/), [`loader/`](loader/), [`schemadeps/`](schemadeps/) | The public packages an extension imports: the registry, the generators' entry points and the loader |
 | [`uimodel/`](uimodel/) | The labels, controls and display rules a generated UI applies to a schema, which Topcoat's Rust forms and records read, and a Site's TypeScript ones are to (#699); public, as an extension imports it |
 | [`internal/`](internal/) | The loader's frontends, the generators, the writers, the build plan and the cache |
@@ -81,22 +81,25 @@ By making a contribution to this project, I certify that:
 | [`runtime/migrate/`](runtime/migrate/) | The migration runner: `superschematic-migrate` applies the plans `superschematic migrate plan` writes |
 | [`runtime/engine/`](runtime/engine/) | The Cargo workspace of the behaviors' core (D103) and of the crates of development and runtime mode (D117), and the transcripts every rules host replays |
 | [`runtime/rules/`](runtime/rules/) | The behaviors' core (D103): for Go, a cgo binding and the adapter every Go caller runs it through; for TypeScript, `@superschematic/rules`, the Rust core built for WebAssembly |
+| [`runtime/dataplane/`](runtime/dataplane/) | The Cranelift data-plane JIT (Rust), with a Go cgo binding behind the `dataplane_cgo` build tag and a Python binding; `make dataplane-archive` stages its static archive |
 | [`runtime/rules-handler/`](runtime/rules-handler/) | `@superschematic/rules-handler`: development mode's request handler for a TypeScript server (D117) |
 | [`tasks/`](tasks/) | The shape of the task file and of the plan (D203), with their JSON Schemas: what a Tasks service's build writes and `tasks plan` prints, which a forge reads |
 | [`stack/`](stack/) | The stack model's resolver: the Stack IR, the resource graph, `environment.json`, and the pinned provider schemas the targets check against offline |
-| [`extensions/`](extensions/), [`examples/`](examples/) | The official extensions (`gcp`, `cloudflare`, `embedded`, `resolvers`, `pulumi`, `tailscale`, `keyauth`), `topcoat`, and example extensions and projects |
+| [`extensions/`](extensions/), [`examples/`](examples/) | The official extensions (`gcp`, `cloudflare`, `embedded`, `resolvers`, `pulumi`, `tailscale`, `keyauth`, `kubernetes`), `topcoat`, and example extensions and projects |
 | [`agent/`](agent/), [`.claude-plugin/`](.claude-plugin/) | The agent skill for building with superschematic, and the marketplace that publishes it (D76) |
 | [`docs/`](docs/) | The docs site and the design documents |
 | [`scripts/`](scripts/) | The build and release scripts: superscalar's and the Rust cores' static archives, release archives and tags, and the scrub check |
 | [`superschematic.toml`](superschematic.toml) | The default naming file, every key written out |
 
-The repository has seventeen Go modules: the root (the compiler), `ir`,
+The repository has eighteen Go modules: the root (the compiler), `ir`,
 `runtime/schema/go`, `runtime/http/go`, `runtime/versiongraph/go`,
 `runtime/rules/go` (the behaviors' core's binding and adapter, D103),
 `runtime/migrate/go` (the migration runner), `extensions/gcp`,
 `extensions/cloudflare`, `extensions/embedded`, `extensions/resolvers`,
 `extensions/pulumi`, `extensions/tailscale`, `extensions/keyauth`, `extensions/kubernetes`,
-`extensions/topcoat` and `cmd/superschematic` (the installed binary). Generated code imports the
+`extensions/topcoat`, `cmd/superschematic` (the installed binary) and
+`cmd/superschematic-net-tailscale` (the userspace Tailscale companion a
+private network's sidecar runs). Generated code imports the
 runtimes and the IR, never the compiler, and the root module never imports
 an extension.
 
@@ -280,7 +283,7 @@ agent or a bot with write access counts.
 | `make catalog-check`  | The committed TypeScript and Python scalar catalogs match the pinned superscalar, and the TypeScript one's value classes match the graph descriptor's rule, and the docs' scalar page matches the pinned superscalar |
 | `make schema-file-types-check` | The committed schema-file JSON Schema and TypeScript types in `ir/typescript` match the IR |
 | `make behaviors-check` | The copies of the core's behavior declarations in the behaviors' core's crate (`runtime/engine/rust/rules-behaviors/declarations`) match the core registry; `make behaviors` rewrites them |
-| `make build`          | `go build ./...` in the Go modules, then `bin/superschematic`, the installed binary (`cmd/superschematic`: the core with the gcp target, the Cloudflare DNS platform and the Pulumi provisioner linked) |
+| `make build`          | `go build ./...` in the Go modules, then `bin/superschematic`, the installed binary (`cmd/superschematic`: the core with the official extensions linked) |
 | `make cli`            | `bin/superschematic` and `bin/superschematic-migrate` alone, over superscalar's archive, built or, with no `cargo` on `PATH`, prebuilt ([Without Rust](#without-rust)) |
 | `make cli-smoke`      | `bin/superschematic-core`, the core with no extension linked (`internal/cmd/superschematic-core`, never shipped), builds the DB, API and General fixtures |
 | `make example-migrations` | `examples/migrations/scripts/check.sh`: `migrate plan` between the example's two versions for Postgres and SQLite, its hazard gate, and `superschematic-migrate` applying it to SQLite, and to Postgres when `SUPERSCHEMATIC_MIGRATE_TEST_DATABASE_URL` is set; the outputs the docs quote match `testdata/generated/` there |

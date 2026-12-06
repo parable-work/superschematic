@@ -8,8 +8,9 @@ sidebar:
 An extension is a Go package that implements `registry.Extension` and,
 optionally, `cli.CommandProvider`. You pass it to `cli.New`. The installed
 binary (`cmd/superschematic`) passes the official ones (the gcp target, the
-Cloudflare DNS platform and target, the `embedded` target and the Pulumi
-provisioner), and the core alone
+Cloudflare DNS platform and target, the managed Tailscale network, the
+`embedded` and `kubernetes` targets, the task resolvers, the `keyauth`
+auth provider and the Pulumi provisioner), and the core alone
 (`internal/cmd/superschematic-core`) passes none. Everything project-specific
 registers here: kinds, decorators, scalar catalogs, documents, generators
 and their package directories, build-all hooks, auth providers and
@@ -1314,7 +1315,9 @@ examples: `extensions/gcp` registers the `gcp` target with its platforms,
 connectors and Cloud DNS platform, `extensions/cloudflare` the
 `cloudflare` target with its platforms and connectors and a DNS platform,
 `extensions/embedded` the `embedded` target, which builds an environment
-as one binary, and `extensions/pulumi` the provisioner. Six registrations
+as one binary, `extensions/kubernetes` the `kubernetes` target, whose
+provider schemas are native Pulumi ones, and `extensions/pulumi` the
+provisioner. Six registrations
 make up the surface, each spec carrying the extension's `Name()`:
 
 | Registration | Adds |
@@ -1344,7 +1347,9 @@ sandbox, a model or a file processor, is not registered with the binary.
 A runtime provider is a package of its own that declares the interface it
 implements in its `package.json`, under `superschematic.provider`; an
 API's config lists the packages, and each environment names one per slot
-(D159). The interfaces are TypeScript only for now. What an extension
+(D159). The interfaces are in the TypeScript, Go and Rust HTTP runtimes,
+and a provider is an npm package, a Go module or a Rust crate. What an
+extension
 registers is a feature that needs one: `RegisterRuntimeFeature` with a
 `registry.RuntimeFeature`, its `Name`, the `Interface` it needs and a
 `Uses` over the API's schema and its databases, so the stack refuses an

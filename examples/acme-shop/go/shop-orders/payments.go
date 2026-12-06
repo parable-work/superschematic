@@ -162,7 +162,7 @@ func (w *PaymentWebhooks) PaymentEvents(ctx context.Context, in *types.AcmepayEv
 			return &types.PaymentEventReceipt{Received: true}, nil
 		}
 		placed, err := w.DB.GetCheckoutRepository().GetOne(ctx, checkout, nil)
-		if err == nil && placed.Status == string(orm.CheckoutStatusStatePlaced) {
+		if err == nil && placed.Status == orm.CheckoutStatusStatePlaced {
 			if _, err := placeOrder(ctx, w.DB, w.Stock, logger, time.Now(), placed); err != nil {
 				logger.Warn("the order is written when SettlePayments runs", zap.Error(err))
 			}

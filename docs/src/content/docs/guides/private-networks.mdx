@@ -6,7 +6,7 @@ sidebar:
 ---
 
 SuperSchematic lets you declare private overlay networks at the stack level with
-`@network` and bind each environment to one or more network providers—such as
+`@network` and bind each environment to one or more network providers, such as
 `local` in development and platform-managed `tailscale` in staging or
 production. Managed deployables and unmanaged external hosts (such as an office
 Mac Mini running an iMessage bridge) join the same isolated overlay network
@@ -159,7 +159,7 @@ inbound connections.
 2. **Deploy the stack** as usual (`superschematic stack deploy Staging`). Pulumi
    provisions the tailnet ACL policy, DNS preferences, tailnet settings, and
    least-privilege per-member workload OAuth clients through an explicit
-   `pulumi:providers:tailscale` provider—never leaking plaintext secrets into
+   `pulumi:providers:tailscale` provider, never leaking plaintext secrets into
    `environment.json` or `Pulumi.yaml`.
 
 3. **Onboard an unmanaged or BYO host** (such as a Mac Mini):
@@ -260,9 +260,11 @@ When two APIs on different providers (for example, `cloudflare.container`,
 through the `network.http` connector without requiring public exposure in
 `@stack`'s `expose`:
 
-- Each private edge mints a dedicated Ed25519 key pair
+- Each private edge mints two Ed25519 key slots
   (`tls:index/privateKey:PrivateKey`) for service-to-service token verification
-  on top of WireGuard transport encryption.
+  on top of WireGuard transport encryption, which the deploy rotates every
+  180 days, 90 days apart, the callee accepting both
+  ([Key rotation](/superschematic/guides/stacks/#key-rotation)).
 - Cloud callers dial a deterministic loopback forward (`127.0.0.1:18000+`)
   tunneled by their `tsnet` companion, while managed BYO host callers dial
   directly over MagicDNS (`http://<service-hostname>:<port>`).

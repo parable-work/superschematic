@@ -34,12 +34,12 @@ each links to shows.
 | --- | --- |
 | `@queue` on a DB service's message class; its table in every dialect the service lists, which the migration plan carries | |
 | a backoff that doubles with each failure up to a maximum, and done messages removed after a retention | |
-| a message's `key`: one waiting message per key (`onDuplicate`), one claim per key (`serialize`), in every language, on Postgres and SQLite; a key over several fields; a [delay on enqueue](#enqueue-for-later) | `when` rules of `@enqueueOnChange` beyond the literal ones; a delay in an `@enqueueOnChange` trigger |
-| `@enqueueOnChange` on a table: a trigger, on Postgres and SQLite, that enqueues a message whatever writes the row; its `backfill` in the migration step that adds it, and `stack queue backfill`, on Postgres, SQLite and D1 | |
+| a message's `key`: one waiting message per key (`onDuplicate`), one claim per key (`serialize`), in every language, on Postgres and SQLite; a key over several fields; a [delay on enqueue](#enqueue-for-later) | |
+| `@enqueueOnChange` on a table: a trigger, on Postgres and SQLite, that enqueues a message whatever writes the row, its `when` conditions of equality, membership and order, and a delay; its `backfill` in the migration step that adds it, again when `when` changes (`backfillOnWhenChange`), and `stack queue backfill`, on Postgres, SQLite and D1 | |
 | the Go ORM's `Enqueue<Queue>` in your transaction, and its claims on Postgres; its `Enqueue<Queue>SQLite` and claims on SQLite, which the TypeScript and Rust runtimes run too; a TypeScript worker's claims on D1 on Workers | |
-| the TypeScript types' `./queues` entry and the HTTP runtime's `enqueue`, in a transaction of the generated repositories (`Deps.orm`, D79), and `postgresQueue`, which run the Go ORM's statements; the Rust types' `queues` module and the Rust HTTP runtime's `queue::enqueue` and `PostgresQueue`, which run them too; a location (`POINT`) and a duration (`INTERVAL`) in a message, in every language | a list of locations or durations (`POINT[]`, `INTERVAL[]`) in a queue's message |
+| the TypeScript types' `./queues` entry and the HTTP runtime's `enqueue`, in a transaction of the generated repositories (`Deps.orm`, D79), and `postgresQueue`, which run the Go ORM's statements; the Rust types' `queues` module and the Rust HTTP runtime's `queue::enqueue` and `PostgresQueue`, which run them too; a location (`POINT`) and a duration (`INTERVAL`) in a message, and a list of either (`POINT[]`, `INTERVAL[]`) on Postgres, in every language; an exact decimal and a vector; a `Default<T, "now">` field the enqueue may leave out | |
 | `@worker` on an API, Go's `Workers` and `NewWorkers`, TypeScript's `Workers` and `createWorkers`, Rust's `Workers` and `create_workers`, the `worker` deployable, its entrypoint and image | |
-| `stack dev`'s worker processes, a TypeScript or a Rust one on the environment's SQLite file too; on gcp a Cloud Run worker pool, or, for a worker in [drain mode](#drain-mode), a Cloud Run job that an enqueue wakes and a schedule ticks; on Cloudflare a TypeScript worker's Worker, which drains its queue from Postgres through Hyperdrive at each firing of a Cron Trigger every minute, and which an enqueue due before the next firing wakes through its Workflow; a worker's `maxInstances` | scaling a worker with its queue's depth, which `maxInstances` sets the ceiling for; a drain worker over a SQLite file, and a wake from an enqueue there or from a raw SQL write |
+| `stack dev`'s worker processes, a Go, TypeScript or Rust one on the environment's SQLite file too; on gcp a Cloud Run worker pool, or, for a worker in [drain mode](#drain-mode), a Cloud Run job that an enqueue wakes and a schedule ticks; on Cloudflare a TypeScript worker's Worker, which drains its queue from Postgres through Hyperdrive or from D1 at each firing of a Cron Trigger, on up to 25 claim loops, and which an enqueue due before the next firing wakes through its Workflow; on gcp a worker pool [scaled with its queue's depth](/superschematic/guides/stacks/#scale-a-worker-with-its-queue) within `instances` to `maxInstances` | a drain worker over a SQLite file, and a wake from an enqueue there or from a raw SQL write |
 | `stack queue dead`, `retry`, `drop` and `backfill` on a local environment's queues, on its Postgres or its SQLite file, on gcp through the migration job, and on Cloudflare from your machine, on the database's origin or on D1; the same from a [generated CI workflow](/superschematic/guides/stacks/#queue-operations-from-ci) you dispatch, which redacts the messages | `stack queue` from CI on a member of a parameterized environment; a CI account narrower than the deployer |
 
 D53, D68, D80, D88 and D96 in the [decision log](https://github.com/parable-work/superschematic/blob/e8e685a5149a8897001153fb6cca1100ac90d0c0/docs/DECISIONS.md) record the decisions, and section 8.8 of
@@ -86,10 +86,12 @@ names an order by its key, not by a relation to its table. The build
 refuses a `@key`, a generated field, a relation, an index, a field
 named like a column the queue keeps, an
 [`Encrypted<T>`](/superschematic/guides/database-tables/#encrypted-fields)
-field, whose envelope no worker opens, and a `Generic.Decimal` or an
-`Embedding.Vector`, which the queue clients do not read alike yet: carry
-the key of the row that holds one instead, or a decimal's text as a
-string.
+field, whose envelope no worker opens: carry the key of the row that
+holds one instead. A `Generic.Decimal` is a `NUMERIC` column, read back
+exactly, and an `Embedding.Vector` needs its dimensions, as a table's
+does, unless JSON holds it (#662). A required date, time or timestamp
+field may be `Default<T, "now">`: its column's default is the time of the
+enqueue, and an enqueue that leaves it unset gets that (#667).
 
 The DB service's build writes the queue's table, after its tables, named
 after the class with `_queue`, or as `@table` names it, whose columns
@@ -98,8 +100,10 @@ after the class with `_queue`, or as `@table` names it, whose columns
 It holds a column per field, and the
 columns the queue keeps: the message's `id`, its `state` (`ready`,
 `claimed`, `done` or `dead`), its `attempts`, when it is next due, when
-its claim expires and the claim's token, its last error, and when it was
-enqueued and last changed:
+its claim expires and the claim's token, its last error, the
+`traceparent` of the trace that enqueued it, null when none did
+([Traces](/superschematic/guides/traces/#what-each-deployable-sends)), and
+when it was enqueued and last changed:
 
 <Snippet file="testdata/generated/sql/shop-db/create.sql" from="CREATE TABLE order_placed_queue" to=");" />
 
@@ -195,9 +199,11 @@ acme shop, an order put back to placed is fulfilled again:
 | --- | --- |
 | `on` | the writes that enqueue: `insert`, `update` and `delete`. An insert and an update enqueue from the row as written, a delete from the row as it was |
 | `fields` | the fields whose change makes an update enqueue, compared with `IS DISTINCT FROM`; every update enqueues unless set. A relation is its key's column |
-| `when` | conditions the row must meet, all of them: `{ field, isNull: true }`, `{ field, notNull: true }` or `{ field, equals: literal }`, the literal an enum's member, a text, a number or a boolean |
+| `when` | conditions the row must meet, all of them: `{ field, isNull: true }` or `{ field, notNull: true }`; `{ field, equals: literal }` or `notEquals`, the literal an enum's member, a text, a number or a boolean; `{ field, in: [...] }` or `notIn`; `{ field, gt: literal }`, `gte`, `lt` or `lte`, a number for a number column, whole for an integer one, and a string for a text, date or time one. `notEquals` and `notIn` keep a row whose field is null (#659) |
+| `delaySeconds` | whole seconds after the write that the message falls due, as an [enqueue for later](#enqueue-for-later); due at once unless set |
 | `message` | each field of the message the trigger sets, and the table's field whose value it takes |
 | `backfill` | `true` makes the migration step that adds the trigger also enqueue a message for each row the table already holds that meets `when`, as an insert of the row would ([Backfill](#backfill)); needs `insert` or `update` in `on` |
+| `backfillOnWhenChange` | `true` makes the step that changes `when` on an existing trigger also enqueue a message for each row that meets the new `when` ([Backfill](#backfill)); needs `insert` or `update` in `on` |
 
 An update that changes nothing is still a write, which a trigger without
 `fields` enqueues for. An upsert with `onlyIfChanged` writes no row whose
@@ -250,7 +256,14 @@ backfill runs in the trigger's transaction, under the lock `CREATE
 TRIGGER` takes, so no write is missed or enqueued twice; the step is
 `blocking`, since that lock keeps writes to the table out for as long as
 the insert takes. A table the plan creates is empty and gets no backfill,
-and a plan that only changes a trigger backfills nothing.
+and a plan that only changes a trigger backfills nothing, `backfill`
+or not, unless the change is to `when` and the declaration sets
+`backfillOnWhenChange: true` (#667). Then the step that replaces the
+trigger enqueues for each row the new `when` admits, under the queue's
+`onDuplicate`, in one step with the replacement that is `blocking` as
+the first backfill is: on Postgres under a `SHARE ROW EXCLUSIVE` lock of
+the table, on SQLite in the table's rebuild. A `when` that reads the same
+after the change backfills nothing.
 
 For a table too large to backfill inside a migration, add the trigger
 without `backfill`, deploy, and enqueue the messages afterwards:
@@ -279,7 +292,10 @@ and its lines, then enqueues the order's message in the same transaction:
 <Snippet file="go/shop-orders/orders.go" from="placed = order" to="return orm.EnqueueOrderPlaced" />
 
 A field reaches its column as a table's field does through the ORM, and
-an optional field you leave unset takes its column's default.
+an optional field you leave unset takes its column's default. So does a
+`Default<T, "now">` field left at its zero time in Go; TypeScript's
+`<Queue>Enqueue` type and Rust's `<Queue>Enqueue` struct make it optional
+for the enqueue, while the message a worker claims always holds it.
 
 ### Enqueue for later
 
@@ -351,10 +367,9 @@ a row's as they are. A `Geo.Location` goes to its
 microseconds, so `-1h2m` stays negative as a whole and `1500ns` is stored
 as `1us`, and comes back in the scalar's canonical text (`1h30m0s`,
 `250us`), a day of an interval written by hand as 24 hours and a month as
-30 days, as Go's `time.Duration` reads it. A message whose fields hold a
-list of either, a `POINT[]` or an `INTERVAL[]` column, stays out of
-`./queues` for now, which says so, and the Go ORM refuses it; hold such a
-list in a `@jsonField` type. The implementation's
+30 days, as Go's `time.Duration` reads it. A list of either, a `POINT[]`
+or an `INTERVAL[]` column, crosses element by element the same way
+(#638). The implementation's
 `package.json` depends on the database's types package by its name, with
 `workspace:*`; the scaffold adds it for an API with workers, or whose
 `Deps` holds the repositories.
@@ -381,10 +396,8 @@ enqueue(&tx, &queue, &StockLow { product_id, quantity, threshold }).await?;
 tx.commit().await?;
 ```
 
-A location and a duration cross as they do from TypeScript and Go. A
-queue whose message holds a list of either, a `POINT[]` or an
-`INTERVAL[]` column, stays out of `queues`, which says so, and the build
-refuses a Rust worker of it.
+A location and a duration, and a list of either, cross as they do from
+TypeScript and Go.
 
 In the acme shop, `shop-db` declares `StockLow` too, which `shop-stock`,
 in Rust, enqueues when `shop-orders` tells it of a sale: one message for
@@ -405,8 +418,9 @@ other way round.
 A DB service that lists the sqlite dialect carries each queue's
 statements on SQLite too, with the same states, lease, backoff and
 retention (D53, amended), and a message crosses through its JSON form. A
-queue whose message holds a location or a `BYTEA` field has none, and
-says why. The Go ORM's `Enqueue<Queue>SQLite(ctx, tx, msg)` takes a
+queue whose message holds a location, a list of locations, a vector or a
+`BYTEA` field has none, and says why; a list of durations crosses, each
+element in its canonical text. The Go ORM's `Enqueue<Queue>SQLite(ctx, tx, msg)` takes a
 `*sql.Tx` and `New<Queue>SQLiteQueue(db)` claims over a `*sql.DB` of any
 driver. In TypeScript, `enqueueStatement(db, queue, msg)` from
 `@superschematic/http-runtime/sqlite` or `/d1` is the statement you add to
@@ -434,8 +448,10 @@ worker on Workers claims there (#702): its `drain.ts` claims over its D1
 binding with `claimsOver`, each claim in the binding's turn with the
 repositories', at each firing of its Cron Trigger and each wake of its
 Workflow, as it claims on Postgres through Hyperdrive
-([On Cloudflare](#on-cloudflare)). A queue on SQLite has no slots and no
-next due time, so a wake's run stops once the queue was idle a while.
+([On Cloudflare](#on-cloudflare)). A queue on SQLite has no slots, and
+answers when its next message falls due as Postgres does (#618), so a
+worker in Go, TypeScript or Rust there waits for a delayed message as it
+does on Postgres.
 
 ## Write a worker
 
@@ -780,8 +796,9 @@ superschematic stack queue backfill CfStaging finances-db.EmbedLineItem
 ```
 
 Before it changes anything it reads the database's Hyperdrive config and
-refuses a connection string whose host, port, database or user is not
-the config's, so it never retries the messages of one database while the
+refuses a connection string whose host, port or database is not the
+config's, while its user may be a migrator of its own, so it never
+retries the messages of one database while the
 Workers drain another's; without the variable it says which to set and
 what it must match. The runner gets the connection string in
 `DATABASE_URL` alone, so no argument or file holds the password, and the
@@ -816,7 +833,7 @@ export abstract class Dev {}
 | Setting | What it sets |
 | --- | --- |
 | `instances` | how many instances run; one unless set. `stack dev` runs one process whatever it says |
-| `maxInstances` | the most instances a target may run as the queue's depth grows, `instances` then the fewest. No target scales a worker yet: gcp refuses a range, and `stack dev` runs one process |
+| `maxInstances` | the most instances a target may run as the queue's depth grows, `instances` then the fewest, zero among them. gcp [scales the worker pool](/superschematic/guides/stacks/#scale-a-worker-with-its-queue) within the range every minute, outside a parameterized environment; `cloudflare.drainer` refuses a range, and `stack dev` runs one process |
 | `concurrency` | replaces the `@worker` decorator's |
 | `enabled` | `false` runs none, and the queue's messages wait |
 | `mode` | `"pool"`, the default, keeps the worker's instances running; `"drain"` runs it as a job that empties its queue and exits ([Drain mode](#drain-mode)) |
@@ -827,9 +844,9 @@ The worker's entrypoint reads its concurrency from `WORKER_CONCURRENCY`,
 which the platform sets.
 
 The claims run on Postgres, or on SQLite where `stack dev` places the
-queue's database on the environment's SQLite file and the worker is in
-TypeScript or Rust; a Go worker there does not resolve, since it claims
-on Postgres alone, while a Go API's server and jobs open the file (D116).
+queue's database on the environment's SQLite file, for a worker in Go,
+TypeScript or Rust, which opens the file as its API's server and jobs do
+(D116, #717).
 A Rust API's `Deps.db` is then the file, its job
 opens it as its server does, and its worker is drained on connections of
 its own ([On SQLite](#on-sqlite), D116). An environment that places the queue's database on
@@ -841,8 +858,11 @@ Cloudflare the database is a Postgres reached through Hyperdrive
 
 The gcp target runs a worker, in Go, TypeScript or Rust, as a Cloud Run worker
 pool, `gcp.cloudrunworker`, named after the worker as its service account is:
-no port, no URL and nothing that calls it, scaled by hand to the worker's
-`instances`, with `WORKER_CONCURRENCY` set to its concurrency. Its config,
+no port, no URL and nothing that calls it, at the worker's `instances`,
+or, with `maxInstances` over them, at the count its queue's depth asks for
+within that range
+([Scale a worker with its queue](/superschematic/guides/stacks/#scale-a-worker-with-its-queue)),
+with `WORKER_CONCURRENCY` set to its concurrency. Its config,
 secrets, Cloud SQL volume and egress are a server's of its API, and its
 account gets the queue's database as a server's does: the Cloud SQL roles,
 an IAM database user, and read and write privileges the migration job
@@ -993,8 +1013,9 @@ for each other instance, through the worker's own wake relay
 (`WORKER_INSTANCES`, `WORKER_SELF_WAKE`): each run is an invocation of its
 own, with its own CPU time and connections, and stops once the queue held
 nothing for a while, so a quiet queue keeps one claim loop, not each.
-`maxInstances` over `instances` does not resolve: no target scales a
-worker with its queue's depth yet. `enabled: false`, or `instances: 0`,
+`maxInstances` over `instances` does not resolve: those claim loops exit
+once the queue is empty, so `instances` is already the most a firing
+runs. `enabled: false`, or `instances: 0`,
 leaves the Worker with no Cron Trigger. A Go or Rust worker does not
 resolve on `cloudflare.drainer`.
 

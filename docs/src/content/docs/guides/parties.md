@@ -16,18 +16,20 @@ takes one path, which decides who sent it and what it may reach.
 | Built | Not built yet |
 | --- | --- |
 | `@party` on a table; the conversations' tables and the run requests queue, which the build fills, on Postgres, SQLite and D1 | Rust and Go on D1 |
-| one inbound path: a user's reply, a granted party's run request, a party's timeline, triage; a generated TypeScript server that builds it into its `Deps` and mounts each relay's inbound route ([below](#take-what-comes-in)) | the same in a generated Go or Rust server |
-| email held to its SPF, DKIM and DMARC results; one inbound address per deployment | Comments' `via`, the channel a message came on |
+| one inbound path: a user's reply, a granted party's run request, a party's timeline, triage; a generated TypeScript, Go or Rust server that builds it into its `Deps` and mounts each relay's inbound route ([below](#take-what-comes-in)) | |
+| email held to its SPF, DKIM and DMARC results; the deployment's inbound addresses and their plus aliases | |
+| a message's channel (`via`), which an agent run it starts records (#713) | |
+| a user's own messages: a hook before anything is stored, and the app's intake of what no notice or run takes (TypeScript, [below](#a-users-own-messages), #864) | the same in Go and Rust |
 | threads by `Message-ID`, `In-Reply-To` and `References`, and parties that share an address | |
-| a held message settled onto a party from triage, its address entered by hand or verified by a code (TypeScript, [below](#settle-a-held-message-onto-a-party)) | the same in Go and Rust |
-| the triage as generated routes, SDK methods and MCP tools (`@triageOperations`, [below](#serve-triage-as-routes)), run by a generated TypeScript server, and a Topcoat console's pages over them | the routes' handlers in a generated Go or Rust server, which keep them the implementation's |
-| a messaging bridge's inbound, with a key that can only relay messages (`examples/runtime-providers`'s `chat-bridge`) | the bridge as a Go or Rust provider module |
+| a held message settled onto a party from triage, its address entered by hand or verified by a code, in TypeScript, Go and Rust ([below](#settle-a-held-message-onto-a-party), #746) | |
+| the triage as generated routes, SDK methods and MCP tools (`@triageOperations`, [below](#serve-triage-as-routes)), run by a generated TypeScript, Go or Rust server, and a Topcoat console's pages over them | |
+| a messaging bridge's inbound, with a key that can only relay messages (`examples/runtime-providers`'s `chat-bridge`, in TypeScript, Go and Rust) | |
 | messages as rows, with their files and the rows they are about | |
 | a lapsed identity, verified again by a code | |
 | sending as a permission, with a rate limit, an approval policy and opt-outs | |
 | a message's trust narrowing the agent run that takes its request: a sender entered by hand asks before every write ([agent runs](/superschematic/guides/agent-runs/)) | |
-| the Go runtime's `inbound` package, on Postgres, which a generated Go server builds into its `Deps` with its relay callbacks and its run requests' worker | |
-| the Rust runtime's `orm::parties` and `orm::inbound`, on Postgres | |
+| the Go runtime's `inbound` package, on Postgres and SQLite, which a generated Go server builds into its `Deps` with its relay callbacks and its run requests' worker | |
+| the Rust runtime's `orm::parties` and `orm::inbound`, on Postgres and SQLite | |
 
 [D157](https://github.com/parable-work/superschematic/issues/606)
 records the design and what is left. `examples/parties` is the worked
@@ -63,7 +65,8 @@ export abstract class RunRequest {}
 ```
 
 A schema with a `@party` table declares the grants table; one with the
-conversations declares the channel identities. Both run on Postgres.
+conversations declares the channel identities. Both run on Postgres,
+SQLite and D1.
 
 ## Take what comes in
 
@@ -169,9 +172,12 @@ and the dismiss are no tools: each decides who a sender is, which is a
 person's call.
 
 A generated TypeScript server runs them through `Deps.inbound`
-(`RouterOptions.inbound`), with no implementation method. A Go or Rust
-server keeps each a method of the implementation, which calls its
-runtime's inbound path.
+(`RouterOptions.inbound`), with no implementation method, and so do a
+generated Go server (`triage.go`, over `Deps.Inbound`) and a Rust one
+(`src/triage.rs`, over the wired inbound path) (#746). Go's path has
+`Triage` with `TriageOptions` (`Limit`, `Offset`, `Channel`),
+`AttachmentsOf` and `SettleOnto`; Rust's has `triage`, `attachments_of`
+and `settle_onto`.
 
 A [Topcoat console](/superschematic/guides/topcoat/#generated-pages)
 serves them as a resource of its own, the held messages at
@@ -190,8 +196,32 @@ each message the network received to `POST /webhooks/<slot>/inbound`
 with the slot's relay key, its `CALLER_KEY` (#744), which the adapter
 checks. The generated server resolves that key to the provider's own
 principal (`extensionAuthenticator`, outermost), whose role is
-`messages.relay`, so it can relay messages and nothing else. A sender is a handle, which a channel identity of kind `handle`
-names, and its message takes the same path as a text's.
+`messages.relay`, so it can relay messages and nothing else. A sender is
+a handle, which a channel identity of kind `handle` names, and its
+message takes the same path as a text's. A handle shaped as an email
+address is kept in lower case, and one shaped as a phone number in E.164
+(`+1 (416) 555-0100` is `+14165550100`), in TypeScript, Go and Rust
+(#935). A chat adapter may report a message's `threadId` and `isGroup`:
+the sender's permissions are still the sender's own, and a reply goes
+back to the thread.
+
+### A user's own messages
+
+A verified user may write to the inbound address with no notice to
+answer: an email to a mailbox, a text to start work. In TypeScript
+`createInbound` takes hooks for it (#864):
+
+| Option | What it does |
+| --- | --- |
+| `inboundAddresses` | the deployment's addresses, each matching its plus aliases (`inbox+tag@...`); `inboundAddress` is one of them |
+| `beforeInbound` | sees a user's message, and a mailbox message (`source: "mailbox"`), before anything is stored; `{ action: "ignore" }` drops it with no row or file written |
+| `tryNotifierReplyFirst` | hands the message to the notifier first, so a code or `approve 12` still works; `true` unless set |
+| `steerRun`, `steerUsers` | a message on a run's thread steers that run ([agent runs](/superschematic/guides/agent-runs/#talk-to-the-user-steer-a-run)); `steerUsers: false` keeps a user's messages from it, a party's steering unchanged |
+| `userIntake` | takes what no notice, run or steering took, once the message and its files are stored |
+
+A message may carry `html` and `metadata` (its `Reply-To`,
+`List-Unsubscribe`, `Auto-Submitted`, labels and links), which an adapter
+fills and the hooks read.
 
 ## Act on a run request
 

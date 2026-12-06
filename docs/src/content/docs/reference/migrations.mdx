@@ -128,9 +128,18 @@ superschematic migrate plan schemas/services/shop-db \
 The plan is a pure function of the two versions, the renames and the
 readers, so the deploy can plan again from the same inputs and check that
 the plan's hash is the one the pull request showed. An acknowledgment is a
-hazard id passed to `--allow`; where a pipeline keeps them is up to the
-pipeline. A hazard's id stays the same across plans of the same change, so
-an acknowledgment survives a rebase.
+hazard id passed to `--allow`; a stack's generated CI reads them from a
+file committed with the change
+([Migration acknowledgments](/superschematic/guides/stacks/#migration-acknowledgments)),
+and another pipeline keeps them where it likes. A hazard's id stays the
+same across plans of the same change, so an acknowledgment survives a
+rebase.
+
+`superschematic migrate analyze` reads the same plan, or a hand-written SQL
+file (`--sql`), and answers `safe`, `warn` or `blocked`, blocking a
+destructive statement nobody allowed, with a `migrationHash` a deploy's
+approval can pin
+([`migrate analyze`](/superschematic/reference/cli/#migrate-analyze-service-dir)).
 
 ### Rename a column
 
@@ -499,6 +508,21 @@ enum's members and `Validate`'s bounds are its column's `CHECK`
 | any other change of a check | the old check dropped in `expand`, the new one added in `contract` (`data-dependent`) |
 | a check dropped | in `expand`; one on a column `contract` drops goes with the column |
 
+An enum's values are a wire contract beyond its check (#647). The model
+records each enum the service uses, with its values and where it is used:
+a column, a JSON or list payload, a queue message, a `@versioned` or a
+version graph's content, a declared query's params or row, a projection.
+A change of its values is a step with no SQL, subject `enum/<Name>`, that
+carries the hazards:
+
+| Change | Hazards |
+| --- | --- |
+| a value added | `compat`, since a Go, Rust or Python reader built from the previous version refuses a value it does not know; `api-breaking` for a reader or a projection that reads it |
+| a value removed or renamed | `destructive` where stored data (a column, a JSON value, a queue message) may hold it, `compat`, `history` for a versioned or graph content column, and `api-breaking` for a reader or a projection |
+
+A reordered member, a changed comment or Go name, a new enum and an enum
+dropped with its only column carry none.
+
 A database built before D83 has neither, so its next plan sets each
 default and adds each check, every check a `contract` step that passes on
 the rows the generated code wrote and fails, naming the constraint, on any
@@ -536,9 +560,14 @@ the table holds from its first migration on (#625): policy an app keeps as
 data, such as everyone's notice preference or a channel kind's trust. Each
 row gives its fields' values by name: text, a number, a boolean, `null`, a
 list for a list field, any JSON value for a JSON field. A field a row
-leaves out takes its column's default. The build checks each value as it
-checks a default, and refuses a field that is a relation, a list of
-related rows, or a secret.
+leaves out takes its column's default. A to-one relation takes its
+target's key (#625), `null` only where the relation is optional, and the
+seeded tables are inserted in the order their foreign keys need, on
+Postgres and on SQLite; a cycle of foreign keys among seeded tables is
+refused. The build checks each value as it checks a default, and refuses
+a field held in no column of its own (a list of related rows, a
+many-to-many relation, references, a map) and a secret or an encrypted
+field, which a migration's SQL would carry in plain text.
 
 ```ts
 @seedRows<ChannelTrust>([
@@ -594,10 +623,14 @@ the load holds every piece to, so a changed piece runs whole: write one
 that changes what it made to take that down first, as `DROP MATERIALIZED
 VIEW IF EXISTS` before `CREATE MATERIALIZED VIEW IF NOT EXISTS`.
 
-The planner does not read the SQL, so it does not know what a piece
-depends on. A change Postgres refuses while raw SQL depends on a column,
-such as retyping a column a materialized view reads, fails its step; take
-the piece down by hand, or change it so it runs again, and plan again.
+A piece that depends on a column takes itself down around a change of
+that column (#658). The planner reads the columns each piece's `CREATE`
+statements name, and `reads: ["line_item.amount_cents"]` on `@rawSql`
+names what a function body or a dynamic statement hides. A retype on
+Postgres runs the piece's `down`, the alteration, then its statements
+again, with every piece placed after it, and a SQLite rebuild of the
+table does the same (`raw-sql`). A piece that depends on the column and
+has no `down` fails the plan, naming it.
 
 On SQLite, a rebuild drops the old tables with the indexes and triggers
 raw SQL made on them, so a phase that rebuilds tables ends with a step that
@@ -639,6 +672,13 @@ and what a trigger enqueues add these (D80):
 | a table gains, changes or loses an [`@enqueueOnChange`](/superschematic/guides/queues/#enqueue-on-a-change) | on Postgres its function is created or replaced in `expand`, and its trigger created, or replaced when `on` changes; both are dropped in `contract`. On SQLite each trigger is created, replaced (dropped and created) or dropped, and a rebuild of the table creates its triggers again |
 | a table gains, changes or loses a behavior's change queue (D103: it implements `Timers` or `Reactions`, or another table's `Reactions` hears it) | the queue's table, its D80 indexes (its key, `row_key`, serialized), and its trigger: on Postgres the function `<table>_changes` created after the queue's table and replaced in place when the columns its image holds change, and the trigger `trg_<table>_changes` (`AFTER INSERT OR UPDATE OR DELETE`); on SQLite the triggers `trg_<table>_changes_insert`, `_update` and `_delete`, replaced by a drop and a create, and created again by a rebuild of the table. All go with the last behavior that hears the table. The trigger writes no message for the rows already there: their deadlines reconcile at their next write |
 | a table the previous version has gains an `@enqueueOnChange` with `backfill: true` | the step that creates the trigger then inserts a message for each row that meets `when`, under the queue's `onDuplicate`, in the same transaction (`blocking`: the trigger's lock keeps writes out while it runs). On SQLite the first of its triggers' steps does, or the table's rebuild, after the triggers. Changing an existing trigger backfills nothing ([Backfill](/superschematic/guides/queues/#backfill)) |
+| an existing `@enqueueOnChange` with `backfillOnWhenChange: true` changes its `when` | on Postgres one step locks the table (`SHARE ROW EXCLUSIVE`), replaces the function and inserts a message for each row that meets the new `when`; on SQLite the trigger's replacement, or the table's rebuild, does (`blocking`, #667). A `when` that reads the same backfills nothing |
+
+On Postgres the function each enqueuing trigger runs, an
+`@enqueueOnChange`'s and a change queue's, is `SECURITY DEFINER SET
+search_path FROM CURRENT` (#587): it writes its queue with the rights of
+the role that created it, whichever role wrote the row, and reads names
+in the `search_path` it was created under.
 
 ## Audiences, references and search
 
@@ -698,9 +738,10 @@ that refuses a write by a rule of its own (D118, D119):
 | Change | Plan |
 | --- | --- |
 | a table the previous version has gains a guard or a fence | the trigger is created in `contract`, when no server of the previous version is left to make a write it refuses. On Postgres its function is created in `expand`, where nothing runs it |
-| a guard or a fence changes | the trigger is dropped in `expand`, before its function is replaced, and created in `contract`. Between the phases neither version's servers are refused, and nothing holds the rule |
+| a guard changes | the guard is replaced in `expand` by the union of both machines, and by the new machine in `contract` (#686). Between the phases a move either version lists is allowed, a move neither lists is refused, and a state is terminal only if both versions make it so. A change that only widens the machine is the new guard from `expand` |
+| a fence changes | the trigger is dropped in `expand`, before its function is replaced, and created in `contract`. Between the phases neither version's servers are refused, and nothing holds the rule |
 | a guard or a fence is taken away | the trigger is dropped in `contract`, as every trigger is, and on Postgres its function after it |
-| the table or the column a guard is named after is renamed | the guard is dropped under its old name in `expand`, once the rename has run, and the new one is created in `contract`. On Postgres a renamed column's function is another function, created in `expand`, the old one dropped in `contract`; a renamed table's is renamed, then replaced |
+| the table or the column a guard is named after is renamed | the guard goes under its new name in `expand`, once the rename has run, holding the union of both machines, and holds the new machine alone in `contract` (#686): on Postgres its trigger is renamed and the function it runs holds the rule; on SQLite, which renames no trigger, the old trigger is dropped and the new one created |
 | a table the plan creates has a guard or a fence | the trigger is created with the table, in `expand`: no server of the previous version writes the table |
 
 `examples/migrations`' v2 gives `Project.status` a state machine in which
@@ -715,8 +756,8 @@ and its trigger in `contract`, before the drop of `legacy_id`:
 
 Between the phases a project may be archived and reopened. Once
 `contract` has run, the move back is refused. A machine that changes
-later plans `dropTrigger` and `replaceFunction` in `expand`, and
-`createTrigger` in `contract`.
+later replaces its guard with the union guard in `expand` and with its
+own in `contract`, on Postgres and on SQLite.
 
 SQLite's guard is one trigger with no function, so its plans are the
 trigger's steps alone:
@@ -737,10 +778,8 @@ A plan from an empty database has no previous servers to keep working:
 it creates every such trigger in `expand`, with its table.
 
 A plan that reads a SQLite file with `--from-database` and renames a
-guarded column does not know the file's guard under the column's old
-name: it is a trigger the read has no form of, and the plan is told to
-drop it, `--drop trigger:<name>`
-([A file built by hand](#a-file-built-by-hand)).
+guarded column knows the file's guard under the column's old name, and
+replaces it as it replaces any guard of a renamed column (#686).
 
 ## Declared queries
 
@@ -817,7 +856,7 @@ A Go, TypeScript or Rust API whose database runs in another dialect than
 its first is refused: its `Deps` hold the client of the first. A Go API
 on a sqlite-first database opens the SQLite file
 ([Go on SQLite](/superschematic/guides/database-tables/#go-on-sqlite)), and
-its workers are refused there, since they claim on Postgres alone.
+its workers claim their queues on the file (#717).
 
 ### Types and defaults
 
@@ -1023,15 +1062,20 @@ the feature and the dialect:
   D125);
 - the types SQLite has no storage for: `LTREE`, the PostGIS types
   (`POINT`, `GEOGRAPHY`, `GEOMETRY`), and pgvector's `vector(n)`, whose
-  error names the fix, `outputs.sql.dialects: ["postgres"]`;
-- a declared query (`@query`) that runs on `sqlite`, which no query is
-  verified or run on yet: `dialects: ["postgres"]` limits it.
+  error names the fix, `outputs.sql.dialects: ["postgres"]`.
 
-The load also refuses, in a service that lists `sqlite`, the features
-whose triggers, reads or queue clients only Postgres has so far, each
-naming the fix, `outputs.sql.dialects: ["postgres"]`: `@audience` (D156),
-`@references` and `@attachments` (D154), `@searchable` (D155), and the
-classes of the notifier, parties and agent runs (D153, D157, D158).
+A declared query runs on SQLite too, verified there by
+`queries verify` ([On SQLite and D1](/superschematic/reference/declared-queries/#on-sqlite-and-d1)).
+
+The TypeScript, Go and Rust repositories serve on SQLite what a table
+keeps by triggers and conditions of its own: `@audience` (D156),
+`@accessGrants`, `@accessLog`, `@team` and `@teamMembers` (#735),
+`@references` and `@attachments` (D154), `@searchable` (D155) and
+`@versioned` (D189), and the classes of the notifier, parties and agent
+runs run there (#618). The load refuses one of these in a service that
+lists `sqlite` and also enables the Python types, whose repositories
+would read the rows without it, naming the fix:
+`outputs.sql.dialects: ["postgres"]`, or leave the Python types out.
 
 ### What SQLite does not keep
 
@@ -1049,8 +1093,10 @@ classes of the notifier, parties and agent runs (D153, D157, D158).
   the column and both kinds: text is not a JSON array, and Postgres
   converts no list to or from anything else. Change the column by hand
   and adopt the new model.
-- A `@searchField`'s trigram index: `search_text` is there, with no
-  index over it.
+- A `@searchField`'s trigram index is an FTS5 trigram table,
+  `<table>_search_fts`, with triggers that keep it in step (#642). A plan
+  that drops it is not destructive, since it holds only what the table
+  derives.
 - A list's element type is kept only as far as JSON tells types apart:
   `UUID[]`, `TEXT[]` and `DATE[]` are arrays of strings, and
   `SMALLINT[]` and `BIGINT[]` arrays of numbers, so a change between
@@ -1194,17 +1240,23 @@ container image of the runner. `runtime/migrate/README.md` has a Dockerfile
 for a Cloud Run job.
 
 ```
-superschematic-migrate apply --plan plan.json [--phase expand|contract|all] [--database-url URL]
-superschematic-migrate status --service NAME [--model] [--database-url URL]
-superschematic-migrate adopt --model model.json [--database-url URL]
+superschematic-migrate apply --plan plan.json|- [--phase expand|contract|all] [--record record.json] [--database-url URL]
+superschematic-migrate status --service NAME [--model | --json] [--database-url URL]
+superschematic-migrate adopt --model model.json [--diff] [--database-url URL]
+superschematic-migrate job --job job.json|gs://bucket/job.json
 superschematic-migrate queue --queue queue.json [--database-url URL | --cloud-sql INSTANCE --cloud-sql-user USER --database NAME] [--result result.json]
+superschematic-migrate scale --worker-pool projects/P/locations/R/workerPools/NAME
 superschematic-migrate describe --statements statements.json [--database-url URL]
 superschematic-migrate inspect [--database-url URL]
+superschematic-migrate record [--model] [--database-url URL]
 superschematic-migrate version
 ```
 
-`queue` runs the document `superschematic stack queue` writes to list,
-retry or drop a queue's dead messages, on Postgres alone
+`job` and `record` are runtime mode's
+([A runner that is a job](/superschematic/guides/runtime-mode/#a-runner-that-is-a-job)),
+and `scale` a stack's worker pool's. `queue` runs the document
+`superschematic stack queue` writes to list, retry or drop a queue's dead
+messages, on a Postgres, a SQLite file or a D1 database
 ([Dead messages](/superschematic/guides/queues/#dead-messages)). On gcp it
 runs as an execution of the migration job, on a Cloud SQL database, and
 `--result` writes what it did to a state-bucket object, which must not
@@ -1216,6 +1268,9 @@ creates a database of its own on the Postgres server the URL names,
 applies the service's `create.sql`, prepares each statement and prints
 what Postgres described of its parameters and columns, then drops the
 database ([Declared queries](/superschematic/reference/declared-queries/#verification)).
+Given `sqlite::memory:`, it does the same on an in-memory SQLite database
+with the service's SQLite `create.sql`, which describes each statement's
+columns by name alone (#665).
 
 `--database-url` defaults to `$DATABASE_URL`. A `postgres://` or
 `postgresql://` URL selects Postgres; a `sqlite:` URL, a `file:` URI or a
@@ -1365,13 +1420,14 @@ is at another model. `migrate export` reads a runtime database through it
 - A custom cast, a backfill or a column split is written by hand, ordered
   around the plan or applied and then adopted. SQL that can run again
   over what it made is declared with `@rawSql` instead ([Raw SQL](#raw-sql)).
-- The planner does not read raw SQL: a change Postgres refuses while a
-  piece depends on a column fails its step.
+- The planner reads only the columns a piece's `CREATE` statements name
+  and its `reads` lists: a change Postgres refuses while a piece depends
+  on a column some other way fails its step.
 - A change the plan cannot express fails the plan and names it.
-- Between the phases of a plan that changes a `@stateMachine` or a
-  `@fenced` declaration, no trigger holds the rule: the old one is
-  dropped in `expand` and the new one created in `contract`. A trigger
-  that holds both versions' rules in between is not built
+- Between the phases of a plan that changes a `@fenced` declaration, no
+  trigger holds the rule: the old one is dropped in `expand` and the new
+  one created in `contract`. A `@stateMachine` holds the union of both
+  machines in between
   ([Triggers that refuse a write](#triggers-that-refuse-a-write)).
 - SQLite refuses a `@versioned` history's retention, pins and
   partitions, projections, an index

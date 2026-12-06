@@ -2059,6 +2059,30 @@ tagged_union_decode = "tag"
 A union with no discriminator picks its member by the structural predicate
 under either value. Any other value fails the load.
 
+### `rust.dev_codegen_backend`
+
+Default: `llvm`
+
+The codegen backend `superschematic stack dev` builds the environment's
+Rust servers, jobs and workers with, when neither its `--rust-codegen`
+flag nor `SUPERSCHEMATIC_RUST_CODEGEN` names one. `llvm` builds each
+crate with `cargo build --release --locked`. `cranelift` builds it in the
+dev profile with nightly's `rustc_codegen_cranelift`, which compiles
+faster and runs slower: `cargo +<nightly> build --locked`, the nightly
+the release pins (`nightly-2026-12-01`, or `RUST_CRANELIFT_TOOLCHAIN`),
+into `target-cranelift/` beside the release builds' directory, with the
+crypto, bigint and SIMD crates the lockfile holds kept on LLVM. Install
+that nightly and its `rustc-codegen-cranelift-preview` component first.
+The key changes no image, Dockerfile or release build, which stay on
+stable LLVM.
+
+```toml
+[rust]
+dev_codegen_backend = "cranelift"
+```
+
+Any other value fails the load.
+
 ### `rust.version_field`
 
 Default: `on`

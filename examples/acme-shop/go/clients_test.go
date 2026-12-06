@@ -52,8 +52,7 @@ func ordersClientGo(ctx context.Context, baseURL, token string) (string, error) 
 
 	// A sorted list takes its sort with each page (D60, amended): two
 	// pages of the products by price, the dearest first.
-	dearest := "-priceCents"
-	byPrice := &namespaces.ProductCatalogListProductsQueryParams{Sort: &dearest}
+	byPrice := &namespaces.ProductCatalogListProductsQueryParams{Sort: namespaces.ProductCatalogListProductsSort{namespaces.ProductCatalogListProductsSortPriceCentsDesc}}
 	priced, err := anonymous.ProductCatalogNamespace.ListProducts(ctx, byPrice, runtime.PageRequest{Limit: 2})
 	if err != nil {
 		return "", err
@@ -107,9 +106,8 @@ func ordersClientGo(ctx context.Context, baseURL, token string) (string, error) 
 		every++
 	}
 	fmt.Fprintf(&out, "every order: %d\n", every)
-	largest := "-totalCents"
 	every = 0
-	for _, err := range shopper.OrderNamespace.ListOrdersAll(ctx, &namespaces.OrderListOrdersQueryParams{Sort: &largest}, runtime.PageRequest{Limit: 1}) {
+	for _, err := range shopper.OrderNamespace.ListOrdersAll(ctx, &namespaces.OrderListOrdersQueryParams{Sort: namespaces.OrderListOrdersSort{namespaces.OrderListOrdersSortTotalCentsDesc}}, runtime.PageRequest{Limit: 1}) {
 		if err != nil {
 			return "", err
 		}

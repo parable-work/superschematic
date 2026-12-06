@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	scalars "github.com/parable-work/superscalar/go"
 )
 
 func toMapValue(value any) (map[string]any, error) {
@@ -463,6 +465,20 @@ func mapFromYAMLValue(data []byte) (map[string]any, error) {
 	}
 
 	return result, nil
+}
+
+// normalizeScalarValue rewrites a decoded string-backed scalar value to its
+// canonical form via the scalar library, leaving the input unchanged when
+// normalization fails so Validate reports the error.
+func normalizeScalarValue[T ~string](canonical string, value T) T {
+	if value == "" {
+		return value
+	}
+	normalized, err := scalars.Normalize(canonical, string(value))
+	if err != nil {
+		return value
+	}
+	return T(normalized)
 }
 
 // jsonListField is a list field as rejectNullListElements reads it: its JSON
@@ -1243,7 +1259,7 @@ type Checkout struct {
 
 	PaymentsState string `json:"paymentsState,omitempty"`
 
-	Status string `json:"status"`
+	Status CheckoutStatusState `json:"status"`
 
 	StatusEnteredAt *TemporalDateTime `json:"statusEnteredAt,omitempty"`
 
@@ -1252,11 +1268,6 @@ type Checkout struct {
 	Number string `json:"number,omitempty"`
 
 	Version int64 `json:"_version"`
-
-	// requiredStrings records required builtin string fields that UnmarshalJSON
-	// saw as absent or null; Validate reports them while the field still holds "".
-	// It is nil for a value that was not decoded or had every required string present.
-	requiredStrings *requiredStringDecode
 }
 
 // MaskSecrets returns a copy of Checkout with secret fields cleared.
@@ -1458,11 +1469,6 @@ func (t *Checkout) Validate() ValidationErrors {
 		}
 	}
 
-	// Validate status (required string)
-	if t.requiredStrings.missing("status", t.Status) {
-		errors.AddFieldError("status", "required", "required field")
-	}
-
 	// Validate statusEnteredAt (optional)
 
 	// Validate optional pointer field
@@ -1517,10 +1523,6 @@ func (t *Checkout) UnmarshalJSON(data []byte) error {
 			t.HoldsTotal = &null
 		}
 	}
-
-	// Record required builtin string fields left absent or null in JSON, which
-	// encoding/json leaves as "" like an explicit empty string.
-	t.requiredStrings = decodeRequiredStrings(data, "status")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -6768,6 +6770,8 @@ type Inventory struct {
 
 	StockHeld *GenericInt64 `json:"stockHeld,omitempty"`
 
+	StockLow *bool `json:"stockLow,omitempty"`
+
 	Version int64 `json:"_version"`
 
 	// requiredStrings records required builtin string fields that UnmarshalJSON
@@ -6796,6 +6800,8 @@ func (t *Inventory) MaskSecrets() *Inventory {
 
 	masked.StockHeld = t.StockHeld
 
+	masked.StockLow = t.StockLow
+
 	masked.Version = t.Version
 
 	return masked
@@ -6805,7 +6811,7 @@ func (t *Inventory) MaskSecrets() *Inventory {
 // route refuses an input body with any other top-level key, as every
 // generated server does.
 func (*Inventory) JSONFieldNames() []string {
-	return []string{"id", "sku", "priceCents", "reorderAt", "stockOnHand", "stockHeld", "_version"}
+	return []string{"id", "sku", "priceCents", "reorderAt", "stockOnHand", "stockHeld", "stockLow", "_version"}
 }
 
 // dropsUndeclaredKeys reports that Inventory is not @allowUnknownFields:
@@ -10432,7 +10438,7 @@ type Refund struct {
 
 	PaymentsState string `json:"paymentsState,omitempty"`
 
-	Status string `json:"status"`
+	Status RefundStatusState `json:"status"`
 
 	StatusEnteredAt *TemporalDateTime `json:"statusEnteredAt,omitempty"`
 
@@ -10610,11 +10616,6 @@ func (t *Refund) Validate() ValidationErrors {
 		}
 	}
 
-	// Validate status (required string)
-	if t.requiredStrings.missing("status", t.Status) {
-		errors.AddFieldError("status", "required", "required field")
-	}
-
 	// Validate statusEnteredAt (optional)
 
 	// Validate optional pointer field
@@ -10656,7 +10657,7 @@ func (t *Refund) UnmarshalJSON(data []byte) error {
 
 	// Record required builtin string fields left absent or null in JSON, which
 	// encoding/json leaves as "" like an explicit empty string.
-	t.requiredStrings = decodeRequiredStrings(data, "reason", "status")
+	t.requiredStrings = decodeRequiredStrings(data, "reason")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -14683,6 +14684,11 @@ func (t *ShippingAddress) UnmarshalJSON(data []byte) error {
 		return err
 	}
 
+	// Normalize decoded string-backed scalars with a custom normalize step.
+	if t.Phone != nil {
+		*t.Phone = normalizeScalarValue("Contact.PhoneNumber", *t.Phone)
+	}
+
 	// Record required builtin string fields left absent or null in JSON, which
 	// encoding/json leaves as "" like an explicit empty string.
 	t.requiredStrings = decodeRequiredStrings(data, "line1", "city", "postcode", "country")
@@ -15163,7 +15169,7 @@ type Ticket struct {
 
 	ProvenanceInReview *bool `json:"provenanceInReview,omitempty"`
 
-	Status string `json:"status"`
+	Status TicketStatusState `json:"status"`
 
 	StatusEnteredAt *TemporalDateTime `json:"statusEnteredAt,omitempty"`
 
@@ -15305,11 +15311,6 @@ func (t *Ticket) Validate() ValidationErrors {
 
 	}
 
-	// Validate status (required string)
-	if t.requiredStrings.missing("status", t.Status) {
-		errors.AddFieldError("status", "required", "required field")
-	}
-
 	// Validate statusEnteredAt (optional)
 
 	// Validate optional pointer field
@@ -15342,7 +15343,7 @@ func (t *Ticket) UnmarshalJSON(data []byte) error {
 
 	// Record required builtin string fields left absent or null in JSON, which
 	// encoding/json leaves as "" like an explicit empty string.
-	t.requiredStrings = decodeRequiredStrings(data, "subject", "status")
+	t.requiredStrings = decodeRequiredStrings(data, "subject")
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil
@@ -16592,6 +16593,9 @@ func (t *User) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
+
+	// Normalize decoded string-backed scalars with a custom normalize step.
+	t.Email = normalizeScalarValue("Contact.Email", t.Email)
 
 	// Preserve nil lists on input: absent/null required arrays must fail Validate.
 	return nil

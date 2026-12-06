@@ -4,8 +4,8 @@
 //! shopper's bearer token, which shop-api's login issued: the Go and the
 //! Rust server both read its session from shop-db's users.
 
-use acme_shop_orders_sdk::namespaces::order::{ListOrdersFilter, ListOrdersQueryParams};
-use acme_shop_orders_sdk::namespaces::product_catalog::ListProductsQueryParams;
+use acme_shop_orders_sdk::namespaces::order::{ListOrdersFilter, ListOrdersQueryParams, ListOrdersSortTerm};
+use acme_shop_orders_sdk::namespaces::product_catalog::{ListProductsQueryParams, ListProductsSortTerm};
 use acme_shop_orders_sdk::namespaces::product_reviews::ListReviewsQueryParams;
 use acme_shop_orders_sdk::types::{IdentityUUID, OrderStatus, PlaceOrderInput, PlaceOrderLine, ShippingAddress, WriteReviewInput};
 use acme_shop_orders_sdk::{ClientConfig, Equals, Page, Pager, SDKError, ShopOrdersSdk};
@@ -63,7 +63,7 @@ async fn main() -> Result<(), SDKError> {
 
     // A sorted list takes its sort with each page (D60, amended): two pages
     // of the products by price, the dearest first.
-    let by_price = ListProductsQueryParams { sort: Some("-priceCents".to_string()), limit: Some(2), ..Default::default() };
+    let by_price = ListProductsQueryParams { sort: Some(ListProductsSortTerm::PriceCentsDesc.into()), limit: Some(2), ..Default::default() };
     let priced = anonymous.product_catalog.list_products(Some(&by_price), None).await?;
     println!("products by price, dearest first: {}, {}", priced.items.len(), last_page(&priced));
     if let Some(next) = priced.next {
@@ -113,7 +113,7 @@ async fn main() -> Result<(), SDKError> {
     let orders = shopper.order.list_orders(Some(&one), None).await?;
     println!("orders: {}, {}", orders.items.len(), last_page(&orders));
     println!("every order: {}", count(shopper.order.list_orders_all(Some(&one), None)).await?);
-    let largest = ListOrdersQueryParams { sort: Some("-totalCents".to_string()), limit: Some(1), ..Default::default() };
+    let largest = ListOrdersQueryParams { sort: Some(ListOrdersSortTerm::TotalCentsDesc.into()), limit: Some(1), ..Default::default() };
     println!(
         "every order by total, largest first: {}",
         count(shopper.order.list_orders_all(Some(&largest), None)).await?

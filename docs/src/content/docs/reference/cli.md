@@ -21,15 +21,17 @@ carries extensions. A binary hands the error `Execute` returns to
 that already said why, such as `superschematic-identity`, exits with that
 program's status.
 
-The core has fifteen commands: `init`, `check`, `build`, `build-all`, `migrate`,
+The core has twenty commands: `init`, `check`, `build`, `build-all`,
 `json-schema`, `format`, `behaviors`, `env`, `catalog` and the
-`new`, `queries`, `stack`, `identity` and `conformance` groups, beside cobra's own `help` and
+`new`, `migrate`, `queries`, `stack`, `identity`, `tasks`, `conformance`,
+`erasure`, `audit`, `provider` and `builder` groups, beside cobra's own `help` and
 `completion`. `--version` prints the binary's name and release,
 `superschematic version 1.2.3`, or `0.0.0` for a binary built from a
 checkout; a generated workflow checks the binary it installs with it. The
 installed `superschematic` links the official extensions (the gcp target, the Cloudflare DNS platform and
-target, the Tailscale private network platform, the Pulumi provisioner, and the embedded target, which builds an
-environment as one binary, D116), which add none. Each release also
+target, the Tailscale private network platform, the kubernetes target, the Pulumi provisioner, the embedded target, which builds an
+environment as one binary (D116), the Tasks service's dependency resolvers, and keypair request signing,
+[`keyauth`](/superschematic/guides/keyauth/)), which add no commands. Each release also
 ships `superschematic-topcoat`, the same binary with the
 [Topcoat](/superschematic/guides/topcoat/) extension linked too, which
 builds a stack whose app needs it. The migration runner,
@@ -170,7 +172,18 @@ too. Its projections' migration pairs are held to its `projections.lock`,
 which `build` writes: a pair that would change under a stamp the lock
 records is an error on that lock, naming the next stamp
 ([The migration stamp](/superschematic/reference/projections/#the-migration-stamp)).
-It writes nothing
+It also runs the build's preflight over the services it loaded, so
+what a build would refuse before it writes a file fails `check` too
+(#855, #976): two visible MCP tools with one name or title, or two
+operations with one handler name; a `@worker` whose queue, or a
+`@deriver` whose tables, are not in the API's one database; a dependency
+whose config lacks the `outputs.types` or `outputs.sdk` a dependent's
+language needs; a DB with `Encrypted<T>` fields and no
+`outputs.sql.encryption.key`, or a server whose `@envVars` lacks that
+secret; and a behavior no server language renders. A scaffolded
+implementation's manifest (`package.json`, `Cargo.toml`, a Go module's
+`replace` directives) that lacks what the generated code needs is a
+warning on that manifest (#866). It writes nothing
 under the output root. Like a build it writes each service's sentinel,
 `src/service.generated.ts`, the handle other services' configs import,
 when it is missing or stale.
@@ -508,7 +521,10 @@ generated output is current. Without `--cache`, `build-all` removes
 `<output-root>/.build-stamps` at the start and writes a fresh stamp per
 service. With `--cache`, a service whose input hash matches a stamp and
 whose outputs still exist is skipped; a miss restores from the cache or
-rebuilds.
+rebuilds. A cache entry also keeps the DB service's `projections.lock`
+(#790) and the depfiles its key read (#727), so a fresh checkout whose
+first build of a service comes from the cache gets the lock the next
+edit's stamp checks need, and restores a service that names others.
 
 A service's input hash covers its directory, the hashes of its
 `dependencies` and its `authDb`, and each API it `calls` without that
@@ -744,6 +760,44 @@ superschematic migrate export --database-url postgres://migrator@db/tasks --out 
 | `--naming` | the `superschematic.toml` found walking up from `--out` | naming config file |
 | `--force` | false | replace files that exist |
 
+## `migrate analyze [<service-dir>]`
+
+Classify a migration by how safe it is to deploy, and give it a digest a
+deploy approval pins (#770). It plans the DB service against
+`--from` or `--from-ref` as `migrate plan` does, or reads a raw SQL file
+with `--sql <file>` (`-` for stdin), and sorts each statement into one of
+three verdicts:
+
+- `safe`: additive only.
+- `warn`: a lock, a compatibility hazard, or destructive DDL that
+  `--allow` or `--allow-destructive` let pass.
+- `blocked`: destructive DDL nothing allowed, such as `DROP TABLE`,
+  `DROP COLUMN`, `TRUNCATE`, a `DELETE` or `UPDATE` with no `WHERE`, or
+  any of these inside a `rawSql` step.
+
+The report carries a deterministic `sha256:<hex>` `migrationHash` of the
+statements. It exits 1 when the verdict is `blocked` and 0 otherwise.
+`builder mcp`'s `builder.analyze_migrations` tool runs the same analysis
+([below](#builder-mcp)).
+
+```
+superschematic migrate analyze ./schemas/services/shop-db --from-ref origin/main --json
+superschematic migrate analyze --sql ./migrations/0042_drop_legacy.sql --allow-destructive
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--from` | none | the previous version: another checkout of the service directory, or a model JSON file |
+| `--from-ref` | none | the previous version: the service as it is at this git ref |
+| `--sql` | none | analyze this raw SQL migration file, or stdin with `-`, in place of planning a service directory |
+| `--dialect` | `postgres` | `postgres` or `sqlite` |
+| `--rename` | none | a rename, as `migrate plan` takes it; repeatable |
+| `--reader` | none | an API or General service directory outside the schemas root whose `@source` views read the database; repeatable |
+| `--allow` | none | a finding or hazard id that does not block; repeatable |
+| `--allow-destructive` | false | downgrade every destructive finding from `blocked` to `warn`, as the operator's acknowledgement |
+| `--json` | false | print the report as JSON in place of Markdown |
+| `--naming` | `<service-dir>/../../superschematic.toml` | naming config file |
+
 ## `queries verify <service-dir>`
 
 Prepare each declared query (`@query`) of the DB service on Postgres and
@@ -759,6 +813,11 @@ its message. A query that returns one row, or one or none, whose SQL
 shows it may return more fails the load first, as it fails `check`. With none it writes `queries.lock` beside the schema config,
 which `check` and `build` then hold the queries to with no database; a
 service with no queries has its lock removed.
+
+A query that runs on SQLite, in a service whose `outputs.sql.dialects`
+lists it, is also prepared on an in-memory SQLite database holding the
+service's SQLite `create.sql`, which checks that it prepares and that its
+columns are the row's fields by name (#665).
 
 The statements are prepared by the migration runner,
 `superschematic-migrate describe`, on `PATH` or where
@@ -823,6 +882,9 @@ binary's own.
 Convert one schema file between the three authoring formats through the
 Schema IR. The file is read by its format's frontend and written back by
 the target format's writer, preserving definitions and comment metadata.
+A comment the TypeScript writer would lose lines of when the file is read
+back, such as a banner of rule lines, is refused rather than dropped
+(#677).
 
 JSON and YAML files convert standalone. A TypeScript file is read in the
 context of its service (the directory holding `schema.config.*`), since
@@ -1141,6 +1203,7 @@ superschematic stack dev ./schemas/services/shop-stack --environment Dev --remov
 | `--remove-data` | false | on exit, remove the checkout's containers of the environment and their data, the Postgres databases and the buckets' objects, and the SQLite files, instead of stopping them (a memory store keeps no data either way); `--remove-database` is its earlier name |
 | `--build-sites` | false | build each site once and serve its files, a site with a dev server too, as a deploy does, in place of running its dev server |
 | `--console-port` | 0 | serve the console's API over the environment on `127.0.0.1` at this port, read-only; 0 serves none (below) |
+| `--rust-codegen` | `$SUPERSCHEMATIC_RUST_CODEGEN`, else the naming file's `[rust] dev_codegen_backend`, else `llvm` | the Rust codegen backend of the environment's local Rust builds: `llvm`, or `cranelift` for nightly's cg_clif dev profile, which compiles faster and runs slower |
 | `--naming` | `<stack-service-dir>/../../superschematic.toml` | naming config file |
 
 With `--console-port`, dev serves the console's API over the environment
@@ -2149,6 +2212,52 @@ superschematic provider test sandbox --provider builtin --json
 | `--idle-seconds` | `3` | `idleShutdownSeconds` used in the idle self-reaping test |
 | `--ttl-seconds` | `2` | `maxLifetimeSeconds` used in the substrate TTL backstop test |
 | `--json` | false | emit the conformance report as JSON |
+
+## `audit verify <export.json>`
+
+Verify an `@auditChain` export bundle, a signed decision receipt, or a
+JSON array of receipts, with no database and no network
+([Tamper-evident audit logs](/superschematic/guides/audit-chain/)). It
+recomputes the hash chain and checks each Ed25519 signature against the
+keys `--pubkey` names; more than one key verifies across a rotation.
+
+```
+superschematic audit verify export.json --pubkey audit.pub.pem
+superschematic audit verify receipt.json --pubkey key-2025.pub.pem --pubkey key-2026.pub.pem --json
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--pubkey` | none | an Ed25519 public key: a file path, SPKI PEM, 64 hex characters, or 32 bytes in base64 or base64url; repeatable |
+| `--json` | false | print the verification summary as JSON |
+
+## `builder mcp`
+
+Serve the tools a platform-evolution ("Plane 2") builder agent works
+with, over MCP on stdio (line-delimited JSON-RPC 2.0), confined to the
+workspace `--root` names (#770). It holds no deploy secrets:
+
+| Tool | What it does |
+| --- | --- |
+| `builder.check` | runs `check` in process |
+| `builder.build_all` | runs `build-all` in process |
+| `builder.analyze_migrations` | runs [`migrate analyze`](#migrate-analyze-service-dir) against `--base-ref` or on raw SQL |
+| `builder.git_status` | the branch, its commit, whether it is protected, whether the tree is dirty, and the diff |
+| `builder.build_deploy_approval_spec` | refuses a protected branch (`main`, `master`), failing checks and a blocked migration, then builds the deploy's approval spec, pinned to the commit and the migration hash, for a human with `platform.deploy` to approve |
+
+The TypeScript side of the same control plane, which keeps product
+agents from reaching `platform.*` tools, is
+`@superschematic/http-runtime/builder`
+([Agent runs](/superschematic/guides/agent-runs/)).
+
+```
+superschematic builder mcp --root . --base-ref origin/main
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--root` | the working directory | the workspace the tools may read and run in |
+| `--base-ref` | `origin/main` | the git ref diffs and migration analysis compare against |
 
 ## Extension commands
 

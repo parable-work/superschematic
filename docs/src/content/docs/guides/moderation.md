@@ -1,6 +1,8 @@
 ---
 title: Moderation
 description: Composable Moderation behavior, private report queues, tombstones, identity-seam bans and timeouts, and two-layer platform escalation.
+sidebar:
+  order: 5.72
 ---
 
 Composable moderation (#931) adds user reporting, moderator queues,

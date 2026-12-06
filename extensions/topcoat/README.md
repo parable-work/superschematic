@@ -246,8 +246,15 @@ app sets up one crate that way and every other with
 `<service>_without_api(implementations, page_authenticator)`, which keeps
 the implementations for the in-process calls, makes the crate's own
 registry of limiters and adds its procedures', pages' and pickers'
-layers, and mounts no JSON API. The app serves at most one service's JSON
-API at `/api`:
+layers, and mounts no JSON API. `<service>_at(prefix, implementations,
+page_authenticator)` (and `<service>_with_parts_at` for an app on a
+stack) mounts a crate's JSON API under a prefix of its own, so one app
+serves several, `/api/console` beside `/api/suppliers`; the plain setup's
+prefix is `/api` unless `outputs.topcoat.apiPrefix` or the table's
+`api_prefix` (a path, or a table of each service's) names another
+(`CheckAPIPrefix` refuses a prefix that does not start with `/`, ends with
+one, holds a parameter or is under `/_superschematic`, and the table one
+two services share or one that overlaps a console's prefix):
 
 ```rust
 Router::builder()
@@ -1280,7 +1287,10 @@ a search box, `_find.<control>`, labeled `Search <plural>` and with the
 search argument's attributes, a "Find" button, and the control's select,
 whose options are the first page of the items the box's text finds, at
 the options operation's defaultLimit, or of every item for an empty
-text, with a note when more match. The value held is always an option,
+text, with a note when more match, and First, Previous and Next buttons
+(`pick-first:`, `pick-prev:` and `pick-next:<control>`) when the matches
+span pages, which page through the listing by its cursors and fall back
+to the first page on a cursor the route refuses. The value held is always an option,
 named by its label through the lookup, else the listing, as a record's
 value is. The control keeps its label, and the select its id and name.
 
@@ -1738,9 +1748,10 @@ pages are on, `identity_pages` serves, under the prefix:
 | Sign in (GET, POST), then 303 to `next` | `<prefix>/sign-in` |
 | Sign out (POST), clearing the cookie | `<prefix>/sign-out` |
 | Sign up (GET, POST), with `pages.identity.signUp` or `@userSessions({ register: true })` | `<prefix>/sign-up` |
-| The caller's login, name and roles, and the change-password form | `<prefix>/account` |
+| The caller's login, name and roles, the change-password form, the caller's active sessions, and the caller's API keys when the API serves `createApiKey` | `<prefix>/account` |
+| The account's posts | `<prefix>/account/sessions/revoke`, `<prefix>/account/keys`, `<prefix>/account/keys/{rotate,revoke}` |
 | The users, a new user, and a user's page | `<prefix>/users`, `<prefix>/users/new`, `<prefix>/users/{id}` |
-| A user's posts | `<prefix>/users/{id}/{grant,revoke,disable,enable,password}` |
+| A user's posts | `<prefix>/users/{id}/{grant,revoke,disable,enable,approve,password}`, and `<prefix>/users/{id}/keys/revoke` when the API serves `listUserApiKeys` |
 | The roles, a new role, a role's edit page and its delete | `<prefix>/roles`, `<prefix>/roles/new`, `<prefix>/roles/{id}`, `<prefix>/roles/{id}/delete` |
 
 Each calls the identity runtime's `Service` in-process with the caller as
@@ -1780,5 +1791,6 @@ The build log says why a crate has no sign-up, or none of the pages:
   - topcoat: no sign-in, account, users or roles pages under /console: the pages of users are at /console/users, where the identity pages would be
 ```
 
-The identity store lists no user's sessions and ends no one session, so
-no page does; changing a password ends every other session.
+The account page lists the caller's sessions (`listSessions`), each with
+a revoke form; revoking the session the cookie carries clears the cookie.
+Changing a password ends every other session.

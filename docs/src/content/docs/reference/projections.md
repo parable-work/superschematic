@@ -10,9 +10,11 @@ declared once as a class. The `sql` generator writes the Postgres view,
 the migration that creates it, and an Arrow schema and docs file for its
 readers, all from that declaration. A projection is never a table: the
 table DDL and the type generators do not emit it. The Go ORM and the
-TypeScript repositories read it through a read-only repository with a row
-type of its own ([Read a projection](#read-a-projection)), and an API
-view may take it as its `@source`.
+TypeScript and Rust repositories read it through a read-only repository
+with a row type of its own ([Read a projection](#read-a-projection)), and
+an API view may take it as its `@source`. A projection may be a
+materialized view, which the repositories refresh
+([Materialized views](#materialized-views)).
 
 The three decorators come from `@superschematic/db` and are only allowed
 in DB schemas.
@@ -77,6 +79,7 @@ export abstract class AppPreference {
 | `sourceSchema` | The Postgres schema that holds the source table and every joined table, for a database that keeps its tables in more than one schema. It replaces the service's `outputs.sql.sourceSchema` for this view, and a view without a `pool` is created in it. A snake_case identifier (D126). |
 | `where` | Row rules, all ANDed, in order. The forms are below. |
 | `collapse` | Keeps one row per key: `by` lists the `alias.field` columns of the key (`DISTINCT ON`), `order` ranks the rows that share it and the first wins. |
+| `materialized` | `true` creates a materialized view in place of a plain view ([Materialized views](#materialized-views), #664). |
 | `replica` | Whether a reader may scan the view on a read replica of its database. Omitted or `true` allows it. `false` is for a view whose rows must not lag a write, such as one that hides rows a write has just withdrawn: the Arrow schema then says `false` in `projection.replica`, and a reader scans the primary (D121). |
 | `@join<Table>(alias, on, kind?)` | Another table of the schema. `on` maps `alias.field` equalities; `kind` is `"inner"` (the default) or `"left"`. A left join makes every column read through its alias nullable. An empty `on`, `{}`, joins every row of the table (`ON true`). It is allowed only when the first `where` rule binds the base table's key (its `id`, else its `@key` field) to a setting, with no `optional` and no `when`: the base is then one row, and each joined row appears once, such as a catalog listed for the one account a session reads (D122). |
 | Class fields | The view's columns, in order. Each reads `base.<field>` unless `@column` names another `alias.field`, or computes it with `{ function, args }`. |
@@ -176,7 +179,8 @@ database you can build again, `superschematic build <service-dir>
 of the old one; otherwise take the next stamp.
 
 The view is created `WITH (security_barrier = true)`, so a function in a
-reader's query cannot observe rows the rules exclude. The view's comment
+reader's query cannot observe rows the rules exclude (a materialized view
+has no such option, and binds no setting). The view's comment
 and each column's comment come from the class and field comments. Column
 order is the declaration's and is the Arrow contract.
 
@@ -224,11 +228,44 @@ each view's migration wraps, by the relation a reader queries
 (`scope.notes`), and each view's `uuid` columns. It lists the views whose
 one setting is the table's `setting`, in its `pool` when it names one.
 
+### Materialized views
+
+`materialized: true` writes `CREATE MATERIALIZED VIEW` in `create.sql`,
+the migration pair and a migration plan, with a unique index on the
+view's key column, so a refresh can run concurrently (#664). The rows
+are those of the last refresh, so its rules are literal ones alone
+(`isNull`, `notNull`, `equals`): the build refuses a rule that binds a
+setting, a function rule and an `anyOf`, since no reader's session is
+there when it refreshes. It also needs a key column
+([Read a projection](#read-a-projection)) that is required. A plan
+drops and recreates the view to change it, and turns a plain view into
+a materialized one and back.
+
+Nothing refreshes it on its own. Each repository of a materialized
+projection has a refresh, on Postgres:
+
+```ts
+await deps.orm.categoryTotalsRow.refresh({ concurrently: true });
+```
+
+```go
+err := db.CategoryTotalsRow().Refresh(ctx, &orm.ProjectionRefreshOptions{Concurrently: true})
+```
+
+```rust
+repos.category_totals_row()?.refresh(true).await?;
+```
+
+`concurrently` runs `REFRESH MATERIALIZED VIEW CONCURRENTLY`, which
+leaves the view readable while it refreshes and cannot run inside a
+transaction. A service that lists `sqlite` has no projection at all
+([`outputs.sql`](#outputssql)).
+
 ## Read a projection
 
 A projection whose columns include its source table's key, or the one
 column it collapses by, is read through a read-only repository in both
-ORMs (D90). That column is the view's key: what `getOne` reads by and a
+ORMs and in Rust's (D90, #589). That column is the view's key: what `getOne` reads by and a
 page's keyset places a row by, so it must identify a row, as a join on
 another table's key keeps it doing. A projection with neither has no
 repository.
@@ -261,18 +298,29 @@ const page = await deps.orm.transactionListRow.findPage(
 );
 ```
 
-The words match the source's search fields, whatever columns the view
+The words match the source's search fields, and those of each joined
+table that has `@searchField` fields (#676), whatever columns the view
 holds; a projection column is no search field of its own. A projection
-keyed by the column it collapses by has no `searchText`, since its rows
-are no source rows.
+keyed by the column it collapses by has `searchText` too: a row matches
+when the source row its collapse keeps holds the words, so a row the
+collapse leaves out, or a rule keeps out, never matches. The Go,
+TypeScript and Rust repositories write the same condition.
 
 | | TypeScript | Go |
 | --- | --- | --- |
 | Row | `TransactionListRow`, in the types package's `./orm` entry | `orm.TransactionListRow`, a struct of the ORM's package |
 | Repository | `deps.orm.transactionListRow`, and `tx.transactionListRow` in a transaction | `db.TransactionListRow()`, and `orm.TransactionListRowIn(tx)` in a transaction |
-| Reads | `getOne`, `getManyByIds`, `findOne`, `findMany`, `findPage`; `select` too | `GetOne`, `FindOne`, `FindMany`, `FindPage` |
+| Reads | `getOne`, `getManyByIds`, `findOne`, `findMany`, `findPage`; `select` too | `GetOne`, `FindOne`, `FindMany`, `FindPage`; `Fields` too |
 
-Both run the same statements over the view. A reader of a view whose rules
+In Go a read selects columns as a table's does (#664):
+`orm.TransactionListRowFields` flags each column, `Fields` on the find
+and page options and on `GetOne`'s optional
+`*orm.TransactionListRowGetOptions` reads those alone, and an empty
+selection reads every column. In Rust the repository is
+`repos.transaction_list_row()?`, with `get_one`, `find_one`, `find_many`
+and `find_page`, on Postgres.
+
+Each runs the same statements over the view. A reader of a view whose rules
 bind settings sets them first, in the transaction it reads in:
 `tx.exec("SELECT set_config('app.account_id', $1, true)", [id])`.
 

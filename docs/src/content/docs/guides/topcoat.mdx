@@ -119,13 +119,31 @@ builds, so an app that hosts several services sets one up that way and
 the others with `<service>_without_api`, which keeps the implementations
 for the in-process calls and adds the crate's pages', procedures' and
 pickers' controls, with a registry of limiters of its own, but mounts no
-JSON API. The app serves at most one service's JSON API at `/api`:
+JSON API:
 
 ```rust
 Router::builder()
     .discover()
     .fixture_console_api(console, Clerk)
     .fixture_console_suppliers_api_without_api(suppliers, Clerk)
+    .build()
+```
+
+To serve more than one JSON API, mount each under a prefix of its own
+with `<service>_at(prefix, implementations, page_authenticator)`, or
+`<service>_with_parts_at` in an app on a stack (#641). The prefix a
+crate's plain setup mounts at is `/api` unless the service's config sets
+`outputs.topcoat.apiPrefix`, or the table sets `api_prefix`, a path for
+the one service it lists or a table of each service's path. A prefix
+starts with `/`, does not end with one, holds no parameter, is not under
+`/_superschematic`, and is neither another service's nor one of a
+console's prefixes. Each mount counts its clients by address apart.
+
+```rust
+Router::builder()
+    .discover()
+    .fixture_console_api_at("/api/console", console, Clerk)
+    .fixture_console_suppliers_api_at("/api/suppliers", suppliers, Clerk)
     .build()
 ```
 
@@ -339,12 +357,17 @@ an equality, for the rest. The form holds what each sent in
 `filter_<field>`, and reads it back from the query: an `in` sent once
 with commas, as `query_pairs()` writes it, or once per checked box, as a
 browser sends a group, and an equality as one choice, so a link to
-`/orders?filter[status]=placed` checks Placed. `parse()` builds the
-operation's typed filter of them, and an error at `filter[status]`, the
-parse's or the route's own, renders at that field's control. The form has
-no control for a range or for `isNull`: a page that needs one builds the
-operation's `Args` itself, its `filter` member by member, and calls
-`operations::<ns>_<op>`.
+`/orders?filter[status]=placed` checks Placed. Each field also has the
+negation of its control (#679): an enum an "Exclude" group,
+`filter[status][notIn]`, and any other field an "Is not",
+`filter[name][ne]`. A number, a decimal, a date or a time has From and To
+controls, `filter[total][gte]` and `filter[total][lte]`, and a nullable
+field a select of Any, Empty and Set, `filter[dueAt][isNull]`. `parse()`
+builds the operation's typed filter of them, and an error at
+`filter[status]`, the parse's or the route's own, renders at that field's
+control. The form has no control for a strict `gt` or `lt`: a page that
+needs one builds the operation's `Args` itself, its `filter` member by
+member, and calls `operations::<ns>_<op>`.
 
 An operation whose input is optional takes it only when one of its fields
 is sent, so a blank form calls it without one.
@@ -487,8 +510,10 @@ control is a search picker instead, however many items there are: a
 search box, `_find.<control>`, labeled after the target's plural and
 with the search's rules' attributes, a "Find" button, and the select of
 the first page of the items the box's text finds, at the listing's
-`defaultLimit`, with a note when more match. The value held is always an
-option, named through the lookup. `<form>_choices` reads the texts from
+`defaultLimit`, with a note when more match, and First, Previous and Next
+buttons when the matches run past a page, which page through them by the
+listing's cursors (#641). The value held is always an
+option, named through the lookup, on every page. `<form>_choices` reads the texts from
 the form it is given, which holds them in `finds`, and every picker
 searches its text, so its box always says what its select lists. Each
 distinct text is one listing a request, and a request searches at most
@@ -678,7 +703,24 @@ settle form (the party a picker of the rows the set's `refersTo` type
 lists, the trust a select) and the dismiss form. The nav offers the list
 only to a caller whose permissions cover it, the triage permission's
 holder; a caller without it is refused the list and a message's page
-(403). A Rust server keeps the four operations the implementation's.
+(403). The generated Rust server serves the four operations over its
+inbound path, as the TypeScript and Go servers do, so the pages need no
+implementation of them.
+
+Conversations get their own components (#653). A table whose `Comments`
+the API serves as [behavior
+operations](/superschematic/guides/api-routes/#a-tables-behavior-operations)
+gets a thread on its item's page, and a page of its own at
+`<item>/<behavior use>`, with nested replies, reactions, the edited,
+pinned, resolved and unread marks, and the reply, edit, delete, react and
+mark-read posts the API serves, each shown only to a caller its route
+admits. A triage message's page shows the message as a conversation card,
+and a list of a party's messages
+([Outside parties](/superschematic/guides/parties/)) renders as a
+timeline of inbound and outbound messages. An agent run's page
+(`@agents("runs")`) shows its activity (#943): a card per step, a tool
+call or an API operation and its outcome, a mark of the state the run
+is in, and a `?view=raw` switch to the raw steps.
 
 The crate reads the resources from the operations' REST paths and
 results. A GET of a collection that returns a list is its list, and a GET
@@ -886,9 +928,11 @@ roles, through the identity runtime's `Service`:
 | Sign in, then back to `next`, a path of the app | `/console/sign-in` |
 | Sign out, a post that ends the session | `/console/sign-out` |
 | Sign up, only when the API registers users or the config asks | `/console/sign-up` |
-| The caller's account and roles, and the change-password form | `/console/account` |
+| The caller's account and roles, the change-password form, the caller's active sessions, and, when the API serves API keys, the caller's keys | `/console/account` |
+| A session's revoke post | `/console/account/sessions/revoke` |
+| An API key's create, rotate and revoke posts, with `@userSessions({ apiKeys: true })` | `/console/account/keys`, `/console/account/keys/rotate`, `/console/account/keys/revoke` |
 | The users, a new user, and a user's page | `/console/users`, `/console/users/new`, `/console/users/{id}` |
-| A user's grant, revoke, disable, enable and password posts | `/console/users/{id}/grant`, ... |
+| A user's grant, revoke, disable, enable, approve and password posts, and the revoke of a user's API key with `@userAdministration({ apiKeys: true })` | `/console/users/{id}/grant`, ..., `/console/users/{id}/keys/revoke` |
 | The roles, a new role, a role's page and its delete | `/console/roles`, `/console/roles/new`, `/console/roles/{id}`, `/console/roles/{id}/delete` |
 
 The nav shows Users to a caller who holds `identity.users.read` and Roles
@@ -901,7 +945,11 @@ never renders what was sent. Signing in, signing up and changing a
 password meet the same rate limit as the API's route that does the same,
 sharing its budget when the API serves the route, and answer 429 with
 `Retry-After` past it. Changing the password signs the caller out of
-every other session.
+every other session. The account page lists the caller's sessions, the
+current one marked, each with a revoke; revoking the current one clears
+the cookie and signs the caller out. A new or rotated key's token shows
+once, on the page the post renders, and the list shows each key's last
+four characters.
 
 Sign-up is served only when the API declares `@userSessions({ register:
 true })`, or `pages.identity` is `{ signUp: true }` (`pages_identity = {

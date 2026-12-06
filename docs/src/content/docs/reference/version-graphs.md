@@ -488,6 +488,7 @@ canonical JSON:
 | `enum` | An enum | The member's value. |
 | `integer` | Number scalars stored as `BIGINT`, `INTEGER` or `SMALLINT` (`Generic.Int64`) | The digits, exactly, however wide. |
 | `number` | `number`, number scalars stored as `DOUBLE PRECISION`, `REAL`, `NUMERIC` or `DECIMAL` | The exact decimal value as `JSON.stringify` lays out a number: `1.5`, `1e+21`, `1.5e-7`. |
+| `decimal` | String scalars stored as `NUMERIC` or `DECIMAL` (`Generic.Decimal`, #662) | The exact decimal in plain notation as a JSON string: `"1.5"`, `"0"`, `"-2.25"`, never an exponent, a trailing fraction zero or `-0`. |
 | `boolean` | `boolean` | `true` or `false`. |
 | `uuid` | `Identity.UUID`, `Identity.UserID`, a to-one relation to a UUID key | base62, the scalar core's form (`2tLrGjz6ktIRCukXDsqykS`). |
 | `dateTime` | `Temporal.DateTime` | RFC 3339 in UTC with `Z` (`2026-09-01T10:00:00.12Z`), whatever the session's time zone. |
@@ -495,6 +496,7 @@ canonical JSON:
 | `time` | `Temporal.Time` | `18:00:00`, with a fraction of a second when there is one. |
 | `duration` | `Temporal.Duration` | The scalar core's form: `1h30m0s`, `1.5s`, `500ms`, `1500us`. A day is 24 hours; months and years are refused. |
 | `json` | A scalar stored as `JSONB` (`Generic.JSON`, `Generic.StringMap`), an object type in a `@jsonField` column, a map | The value with object members sorted by key, no whitespace, numbers as `number`. |
+| `vector` | `Embedding.Vector` with `dimensions`, stored as `vector(n)` (#662) | A JSON array of finite numbers, each as `number`, with no whitespace: `[0.5,-1,2]`. |
 
 A list adds `[]` to its element's class (`uuid[]`) and a list of lists
 `[][]`. A `@jsonField` value and a list of lists live in a `JSONB` column;
@@ -502,7 +504,8 @@ an element there that is not an object type or a JSON value keeps its own
 class (`integer[][]`). A graph member with a field no class reads fails
 generation, naming
 the field and its SQL type: `Geo.Location`, a JSON object stored as
-`POINT`, and `Embedding.Vector`, a JSON array stored as `TEXT`. The contract, with every rule and its
+`POINT`, and an `Embedding.Vector` without `dimensions`, a JSON array
+stored as `TEXT`. The contract, with every rule and its
 vectors in `runtime/versiongraph/testdata/canonical`, is in
 [runtime/versiongraph/README.md](https://github.com/parable-work/superschematic/blob/main/runtime/versiongraph/README.md#canonical-rows).
 The Go package `github.com/parable-work/superschematic/runtime/versiongraph/go/canonical`
@@ -553,10 +556,7 @@ work, and a clock or a stored time more than 2^53 - 1 microseconds from
 the epoch, past which TypeScript reads a number inexactly.
 
 The layout is the adapter's own, not the tables sqlgen generates for a
-graph, which are Postgres tables: a DB service built for the `sqlite`
-dialect refuses `@versioned`
-([Schema migrations](/superschematic/reference/migrations/#refusals)).
-Create it with the adapter's `createTables` (`CreateTables`,
+graph, which the Postgres adapters read. Create it with the adapter's `createTables` (`CreateTables`,
 `create_tables`), or run the statements its layout function returns from
 migrations of your own. Since a kind's content is one JSON column, a
 field a version adds needs no change to the tables: a live row reads it
@@ -1489,11 +1489,15 @@ SQLite ones among them, on the default Python and on 3.9.
   only through [epoch steps](#schema-epochs).
 - The generated facades bind the Postgres adapter, except Rust's, whose
   `new` takes any storage. On SQLite, run the engine over the SQLite
-  adapter directly.
+  adapter directly; a generated Rust server does so for its graph
+  operations (#592).
 - A graph's operations are served as routes, with no handler to write, by
   `@graphOperations(Root)` in an API schema
   ([API routes](/superschematic/guides/api-routes/#a-version-graphs-operations));
-  the TypeScript, Go and Rust servers serve them, on Postgres.
+  the TypeScript, Go and Rust servers serve them on Postgres, a Rust
+  server on a SQLite file too, through the SQLite adapter, and a
+  TypeScript server on Workers bundles the core's WebAssembly module
+  through the package's `workerd` entry (#592).
 - Who may commit, seal, merge, tag or release is the application's policy.
   `Sweep` collects discarded drafts and prunes history, but nothing runs it
   unless a service calls it or `RunSweeper`.

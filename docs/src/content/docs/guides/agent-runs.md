@@ -19,13 +19,18 @@ stop switch ends every run in flight.
 | a local-process sandbox and a model stub, which the examples run on; an app writes the provider of its container runtime and its model API ([set up your own provider](/superschematic/guides/runtime-providers/#set-up-your-own-provider)) | |
 | the run's token as a grant per target row, acting for its principal, its paths narrowed to a party's grant | a live run on Workers (`smoke.sh Cloudflare` is the maintainer's) |
 | autonomy per agent and operation or class, approvals bound to their parameters' hash, `@autonomy` in the generated MCP tools | |
-| an inbound message's trust: a sender entered by hand asks before every write | |
+| an inbound message's trust: a sender entered by hand asks before every write, and a channel kind below `standard` trust narrows a verified sender to entered (#612) | |
 | budgets per agent and in total, warnings, pauses; stop switches | |
 | asking in a row's thread, with a follow-up row at the deadline | |
 | redacted transcripts in a bucket; credentials that stay in the sandbox | |
-| a generated TypeScript server that builds the dispatcher into its `Deps`, mounts its routes and runs its queues, and a generated Rust server that does the same on Postgres and on a SQLite file (#725) | the same over a database that lists `sqlite` first, whose generated dispatcher is built from the `./postgres` entry; `@autonomy` in a Go server, which serves no MCP endpoint |
+| a generated TypeScript, Go or Rust server that builds the dispatcher into its `Deps`, mounts its routes and runs its queues, over Postgres or a database that lists `sqlite` first (#702, #717, #725) | |
+| `@autonomy` on an API's routes and MCP tools in TypeScript, Go and Rust (#612, #622, #660) | |
+| the API's own MCP tools in a run, through the generated router (`attachMcp`, [below](#the-apis-tools-in-a-run)) | the same wired by a generated Go or Rust server |
+| secure action links (`@agents("actions")`), steering a run in flight, durable memory (`@agents("memory")`) and the activity feed, in TypeScript, Go and Rust (#766, #942, #943) | |
+| `message_user` and a reply that resumes the run (#864), bounded sub-agents (#792) and warm holds, in TypeScript | the same in Go and Rust |
+| a sandbox runner over the Pi SDK (`@superschematic/http-runtime/pi-runner`), capability profiles and sizes (#766) | |
+| product and platform planes (#770) | |
 | the Go runtime's `agents` package and `providers.RunAgentInstance`, on Postgres and SQLite | |
-| a generated Go server that builds the dispatcher, the notifier and the inbound path into its `Deps`, mounts their routes and runs their queues ([the generated Go server](#the-generated-go-server)) | the same over a database that lists `sqlite` first (#717) |
 | the Rust runtime's `orm::agents` and `run_agent_instance`, on Postgres and SQLite | |
 
 [D158](https://github.com/parable-work/superschematic/issues/607) and [D183](https://github.com/parable-work/superschematic/issues/612)
@@ -67,8 +72,11 @@ export abstract class AgentApproval {}
 | `policies` | `auto`, `tell` or `ask`, per agent (or every agent) and per operation or class. |
 | `approvals` | What an ask holds: the operation, the exact parameters and their hash, who may decide, and who did on which channel. |
 | `controls` | One row per agent and one for every agent: the stop switch, and a budget limit a Budget meter reads. |
+| `actions` | Optional. A secure action link a run asked for: its block spec, its target row, its state and what was submitted ([action links](#action-links)). |
+| `memory` | Optional. An agent's durable memory: a `core` entry and named `cold` entries per agent and scope ([durable memory](#durable-memory)). |
 
-Every part is required, and the orchestration runs on Postgres. An API
+The first six parts are required; `actions` and `memory` are optional.
+The orchestration runs on Postgres, SQLite and D1. An API
 over such a database uses the `agents` runtime feature, so an environment
 that sets no sandbox slot or no model slot is refused
 ([runtime providers](/superschematic/guides/runtime-providers/#features-that-need-a-provider)).
@@ -130,6 +138,12 @@ hand, and so is a message the dispatcher cannot read. An `entered`
 sender's run reads as its policy says, and every other operation asks,
 whatever a policy row says, as a money movement always does.
 
+The run also records the message's channel (`input.channel`, its `via`),
+and its trust narrows to the channel kind's row of the notifier's
+`channelTrust` table (#612): a `verified` sender on a kind whose level is
+`low`, or that has no row, runs as `entered`; `standard` and `high` keep
+it `verified`. The rule is the same in TypeScript, Go and Rust.
+
 The token ends when the run does. A tool runs as this principal, so no
 tool widens the run's scope. Search across tables, through its `search`
 tool, finds only rows within it.
@@ -184,6 +198,15 @@ call answers `428 approval_required`, and the sandbox tries it again.
 call then runs once. A call with any other parameter finds no approval of
 its hash, supersedes the open ones, and asks again.
 
+A policy row's `confirmation` says how a person may confirm an ask in
+TypeScript (#912): `confirmationMode` `ephemeral_link`, the default for a
+money movement, takes an [action link](#action-links) (a reply that
+tries answers `409 ephemeral_link_required` with the link), and
+`conversational` lets a reply in the thread confirm it, within
+`maxConversationalAmountCents`, `requireRefundable` and `minChannelTrust`
+(`high` unless set). A reply that does not say which approval it confirms
+answers `409 ambiguous_confirmation` with the candidates.
+
 A message to a party is class `messageParty`, so it asks by default. With
 `createAgents({ inbound })`, a run writes to a party with the
 `message_party` tool, which sends through D157's `inbound.send`. Pass
@@ -214,7 +237,8 @@ export const createAgentOptions: AgentOptionsConstructor = deps => ({
 | builds `deps.agents` with `withRuntime`, the API package's `runtime.ts`, after the notifier and the inbound path | every entrypoint that builds `Deps`: `main.ts`, `fetch.ts`, and each worker's `main.ts` and `drain.ts` |
 | routes a route's `{ agent }` recipient to the dispatcher, decides "approve 12" and "deny 12" with its reply actions, and gives the inbound path its `sendApproval` hook | the notifier and the inbound path it builds |
 | mounts `deps.agents.routes({ authenticate })` at the endpoint's path, with the approvals' approve and deny as the caller the API's authenticator establishes | the server |
-| passes `agents.mcpGate` as the MCP endpoint's call gate | a server that serves the API's MCP endpoint |
+| mounts `deps.agents.actionRoutes(...)`, the [action links](#action-links), at `/a/<id>` (`createRuntimeOptions`' `actionRoutes.prefix` moves them) | the server |
+| passes `agents.mcpGate` as the MCP endpoint's call gate, and gives the dispatcher the API's tools with `deps.agents.attachMcp(mcpBridge(router))` ([below](#the-apis-tools-in-a-run)) | a server that serves the API's MCP endpoint, and a `@worker({ mcp: true })` |
 | hands each message to `agents.handle` | a `@worker` of the requests queue, and of the `@runRequests` queue (D157) |
 | prunes the transcripts past their retention with the queue | the requests queue's worker |
 
@@ -262,6 +286,155 @@ the transcript, a log or the model.
 A tool marked `untrusted`, such as a fetch of a web page, and a party's
 inbound message reach the model marked untrusted, and the run counts them.
 
+## The API's tools in a run
+
+A run can call the API's own MCP tools, each through its route as the
+run's principal, held to the run's autonomy (#766). The generated
+TypeScript server does this itself when the API uses the orchestration
+and serves its MCP endpoint: it builds the router, then calls
+`deps.agents.attachMcp(mcpBridge(router))`, so the dispatcher lists the
+tools in process and calls them through `app.fetch`. A `@worker` whose
+handler needs the same tools says `@worker({ queue, mcp: true })`; the
+build refuses it when the API has no agents or no MCP endpoint.
+
+The definition's `tools` names which of them a run may call: an exact
+name, a `*` pattern (`tasks.*`) or a `!` exclusion (`!tasks.delete`).
+When a run may call more than 40 tools, the turn sends the hand-written
+ones and a `search_tools` tool, which finds the rest when the model asks
+(`toolDiscovery` sets the threshold, or `false` turns it off).
+`agents.userMcpTools(principal)` answers the same tool set for a person,
+as the [agent virtual filesystem](/superschematic/guides/agent-virtual-filesystem/)
+uses it.
+
+A TypeScript dispatcher given a `search` slot (`searchSlot`, or the first
+search slot configured) also offers `web_search` and `places_search`,
+reads whose results reach the model marked untrusted.
+
+## Talk to the user, steer a run
+
+In TypeScript a run that acts for a person writes to them with
+`message_user`, on the user channels the dispatcher is given
+(`defaultUserChannels`), and with `expectReply: true` waits for the
+answer: the run suspends, and the person's reply on the same thread
+resumes it. A sandbox that hits `428 approval_required` can suspend the
+same way (`suspendOnApproval`): it checkpoints, revokes its token and
+exits with the run `waiting`, and a fresh instance resumes once the
+approval is decided. In TypeScript a suspended run may first stay warm
+for `limits.warmHoldSeconds` (at most `maxWarmHoldSeconds`, 600 unless
+set) before it is suspended cold.
+
+A person may steer a run in flight: `agents.steer(principal, run, {
+message })`, or `POST <endpoint>/runs/<id>/steer` with `{ message }`,
+adds a message the running instance reads at its next step, with no
+restart. It takes `agents.steer` or `agents.approve`, or being the run's
+requester or whom it acts for; an agent run may not steer, and a run that
+ended answers 409. A party's steering message reaches the model marked
+untrusted.
+
+## Action links
+
+A run that needs a person to pick, upload, approve or enter something
+asks for an action link with `request_action` (#766). The link is
+`/a/<id>`, a page the generated TypeScript server mounts; the person
+signs in to open it. Its spec is declarative blocks (`approval`,
+`record_preview`, `credential_picker`, `account_picker`, `file_upload`,
+`text`, `select`, `date`, `boolean`, `sealed`, `payment_card`), never
+HTML. The page checks that the person may read the run's target row and
+each block's permission, and answers 410 once the action is submitted,
+cancelled or past its TTL (`actions.defaultTtlSeconds`, 900 unless set).
+
+A `sealed` or `payment_card` block's value never reaches the run: it is
+held encrypted, one use only, and the run gets an `ephemeral://`
+reference it can hand to the credential broker or the browser's fill.
+
+A database that declares `@agents("actions")` keeps the actions as rows,
+so every replica finds them; without it they live in the process's
+memory.
+
+## Sub-agents
+
+A TypeScript run may hand bounded work to other agents (#792). The
+definition opts in with `canDelegateTo`, the agents it may start,
+`maxSubagentDepth` and `maxSubagentsPerRun`, both 0 by default, which
+turns delegation off. The run then has two tools: `spawn_subagent` starts
+a child run of a listed agent with a task and, optionally, targets within
+its own scope, and `await_subagents` waits for children to end and
+answers a short summary of each.
+
+A child never holds more than its parent: its permissions are the
+parent's narrowed again, its targets a subset of the parent's, and an
+`entered` parent's child is `entered`. Its usage counts on its ancestors'
+budgets, cancelling a run cancels its children, and each run records
+`parentRunId`, `rootRunId` and `depth`. Only the dispatcher starts a
+child; `agents.request` still refuses an agent caller (`403
+agents_cannot_request`).
+
+## Durable memory
+
+A database that declares `@agents("memory")` gives every run memory that
+outlives it (#942): one `core` entry, which the run's first turn is given, and
+named `cold` entries (`billing/refund-rules`) the run reads when it needs
+them. Entries are kept per agent and scope: the run's `input.scopeKey`,
+the principal's `scopeKey` claim, or `global` (`memory.scopeKey` decides
+it otherwise). The run's tools are `memory_list`, `memory_get`,
+`memory_set`, `memory_patch` and `memory_delete`; a write names the
+version it read and answers 409 when it changed, and `memory_delete`
+asks by default. A core entry holds at most 65,535 bytes and a cold one
+262,144. When the core entry cannot be read, the turn goes on without it
+and the run may not overwrite it. TypeScript, Go and Rust serve it.
+
+## Sandbox profiles and the Pi runner
+
+A definition's `limits` may name a `capabilityProfile`, which bounds the
+sandbox's own tools: `mcp-only` (the API's tools alone), `readonly`,
+`coding` (`bash`, files), `browser` or `credentialed`; a `size`, `lite`,
+`standard-1` or `standard-2`, which sets the instance's memory and CPU
+limits; and `enableInternet`, which `browser` and `credentialed` turn on
+by default. A sandbox's local tools pass the run's autonomy too, through
+the agent routes' `gate`, and a `bash`-capable instance never holds a
+credential's value: the broker fills it from outside.
+
+`@superschematic/http-runtime/pi-runner` (`runPiAgentInstance`) runs a
+run's instance on the Pi coding agent SDK, whose packages are optional
+peers of the runtime. Its model turns still go through the agent routes'
+`turn`, so the token is the only secret in the container.
+`@superschematic/http-runtime/sandbox-tools` has a fetch and a browser
+tool that refuse loopback, private and metadata addresses.
+
+## The activity feed
+
+`GET <endpoint>/runs/<id>/activity` reads a run as cards, a verb, an
+object and an outcome each, built from its transcript (#943); with
+`Accept: text/event-stream` it answers `upsert` and `state` events. It
+takes one of the agents' administration permissions, being the run's
+requester, or a place among a coordinated run's participants, and each
+row a card names is read as the viewer, so a row the viewer cannot read
+is a restricted record. A [Topcoat console](/superschematic/guides/topcoat/)
+shows it on a run's page. TypeScript, Go and Rust serve the route.
+
+## Product and platform planes
+
+A dispatcher runs in one plane (`plane`, `Plane` in Go, `with_plane` in
+Rust; `product` unless set) (#770). A product dispatcher strips every
+`platform.*` permission from a run's principal, refuses to define an agent
+of the platform plane or one whose `tools` names a `builder.` or
+`platform.` tool, and answers such a tool's call `403
+plane_escalation_forbidden`. A bare `*` permission never grants a
+`platform.*` one.
+
+A platform dispatcher runs the builder agents that change the app
+itself. It strips production deploy secrets (`CLOUDFLARE_API_TOKEN`,
+`PROD_*` keys and the like, plus `blockedPlatformSecretNames`) from every
+sandbox it starts. `@superschematic/http-runtime/builder`'s
+`createBuilderControlPlane` serves the builder's operations: its checks,
+a migration analysis, a preview deploy, and a deploy approval pinned to
+the branch, the commit and the migration hash. `platform.develop` lets an
+agent work; `platform.deploy` and `platform.rollback` take a person
+(`human_admin_required` for an agent). `builderRoutes` mounts them under
+`/api/builder`, its MCP endpoint at `/api/builder/mcp`. The CLI's side is
+[`builder mcp`](/superschematic/reference/cli/#builder-mcp) and
+[`migrate analyze`](/superschematic/reference/cli/#migrate-analyze-service-dir).
+
 ## Administer agents
 
 | Permission | What it allows |
@@ -272,6 +445,8 @@ inbound message reach the model marked untrusted, and the run counts them.
 | `agents.budgets` | Set budgets; approve a run past every agent's cap |
 | `agents.pause` | Pause and resume |
 | `agents.approve` | Decide an approval, unless its policy names another |
+| `agents.steer` | Steer a run someone else asked for |
+| `agents.ifcAdmin` | Declassify a payload no reader holds ([information-flow control](/superschematic/guides/agent-ifc/)) |
 
 A transcript is kept 30 days after its run ends (`transcriptRetentionDays`);
 `prune` deletes it from the bucket. The run row stays.
@@ -289,10 +464,9 @@ and `agents.workerQueue(db)` claims its requests over a `SqlDatabase`.
 
 A generated server over a database that lists `sqlite` first builds its
 dispatcher from the runtime's `./d1` entry, and its workers claim over
-the `SqlDatabase` (#702). A DB service builds its Go types too, and the
-loader refuses a `@versioned` table, the definitions among them, beside
-them on SQLite (D189), so a database with the orchestration lists
-postgres first for now.
+the `SqlDatabase` (#702). The TypeScript, Go and Rust repositories serve
+a `@versioned` table, the definitions among them, on SQLite; the loader
+refuses one beside the types of any other language (D189, #618).
 
 ## In Go
 
@@ -395,9 +569,15 @@ func NewWiring(deps api.Deps) (api.Wiring, error) {
 
 An app that builds a part itself puts it in `Deps` before `Wire` runs, or
 mounts routes of its own beside the generated ones. Over a database that
-lists `sqlite` first the generated server wires none of it yet and its
-workers are refused (#717): the implementation builds the parts over
-`Deps.DB` itself, which run on SQLite as above.
+lists `sqlite` first the generated server wires the same parts over the
+SQLite file (#717): `Wire`, `Authenticator`, `Routes` and each
+`<Worker>Queue` take an `*orm.SQLiteDatabase`, and a worker claims its
+queue on the file, which has no drain slots or next due time (D145).
+
+`Authenticator` holds a run's call of any route of the API to the run's
+autonomy by the route's operation: the generated wiring maps each route
+to its operation and its `@autonomy` (`AuthenticatorOptions.OperationOf`,
+#612).
 
 ## In Rust
 
@@ -439,10 +619,14 @@ transaction that act as the run's principal. A run's token resolves
 through `principal_of`, or `authenticator(inner)` on the API's own routes.
 The MCP tool records of a generated Rust router carry each operation's
 `@autonomy`, which `mcp_gate` holds an agent run's call to once it is the
-router's MCP endpoint's call gate. A generated Rust server builds the
+router's MCP endpoint's call gate. The API's own routes hold a run's
+call the same way through `route_gate()`, which a generated router checks
+by each route's `@autonomy` (`RouterOptions.route_gate`, #622); a request
+the MCP endpoint already gated is not gated twice. A generated Rust server builds the
 dispatcher into its `Deps`, then the notifier and the inbound path, which
 take its reply actions, its queue and its send approval, mounts the agent
-routes, passes `mcp_gate` as its MCP endpoint's call gate, and runs a
+routes, passes `mcp_gate` as its MCP endpoint's call gate and `route_gate`
+as its router's, and runs a
 `@worker` of the requests queue or of the `@runRequests` queue through
 `handle` (#622); the implementation names the endpoint and adds its tools
 in `Wire::agent_endpoint` and `Wire::agents` ([the generated Rust server's

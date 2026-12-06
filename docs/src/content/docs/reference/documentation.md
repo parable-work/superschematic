@@ -472,6 +472,16 @@ rows and label its add button
 The Topcoat console's nav shows a type's icon beside its link. The OpenAPI
 document and the tool manifests carry no display.
 
+Topcoat reads these hints, `@uiControl`, `@display` and a field's
+`Validate` limits, through the public Go package `uimodel` (#699), one
+reading of a schema for a generated UI: a field's label
+(`FieldLabel`, `Humanize`), its control and the rules that bound it
+(`ValueControlOf`), how a form holds an object type
+(`Forms.StructOf`), and a record's noun, title, summary and currency
+(`TitleField`, `SummaryFields`, `CurrencyOf`). It holds no UI library
+and writes no code. An extension that writes a UI of its own imports it,
+so its labels and controls agree with Topcoat's.
+
 A distribution's own display concepts, such as a role a UI shows a type
 to, a home page or link defaults, are its extension's: a type decorator
 of its own that writes its slot, `extensions.<name>`, as a field

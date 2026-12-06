@@ -50,8 +50,10 @@ make build
    the Python schema runtime with uv.
 
 `make build` writes the CLI to `bin/superschematic`: the core with the
-official extensions linked, the gcp target, the Cloudflare DNS platform
-and target, the embedded target, and the Pulumi provisioner.
+official extensions linked: the gcp target, the Cloudflare DNS platform
+and target, the kubernetes target, the Tailscale private network
+platform, the embedded target, the Tasks resolvers, keypair request
+signing (`keyauth`), and the Pulumi provisioner.
 
 ### Without Rust
 
@@ -69,9 +71,10 @@ Check it:
 bin/superschematic --help
 ```
 
-It lists the core's fourteen commands: `init`, `check`, `build`, `build-all`,
+It lists the core's twenty commands: `init`, `check`, `build`, `build-all`,
 `json-schema`, `format`, `behaviors`, `env`, `catalog` and the
-`new`, `migrate`, `queries`, `stack` and `identity` groups.
+`new`, `migrate`, `queries`, `stack`, `identity`, `tasks`, `conformance`,
+`erasure`, `audit`, `provider` and `builder` groups.
 
 ## Compile generated Go code
 

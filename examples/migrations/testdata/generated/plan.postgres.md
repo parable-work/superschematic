@@ -3,9 +3,9 @@
 13 steps (11 expand, 2 contract), 6 hazards (1 destructive, 1 blocking, 2 compat, 1 data-dependent, 1 raw-sql).
 
 - From: `9e62cbc6996346c88fa48883e277d23832d036c01feb3312e3913c9d512848cb`
-- To: `6ae3316ace120b782476028f7e9f7debd6f39134d30c5e895cde18d8a6aa76c8`
-- Between the phases (expanded): `116092a29f1f95a3006c99b9b160c65a23a54f926bb3feb520e5f1866711bf1a`
-- Plan: `18c475df956c9f367366ffd10392f2da65621f8c81c55f6c51395b728a0ad999`
+- To: `46863bf0e3e95753d8f9f6765259211a667b860936316b33008c9dc84eea333a`
+- Between the phases (expanded): `d3899b12c41939c10aaa8f45c57a38fa5cdb0305a758653ded70ffff070e0428`
+- Plan: `455a73c52ba443b2c43b8fce884b1152ad4b4c9e0d9e957434185a847ce47688`
 - Renames: `task.title=task.summary`
 
 | Class | Subject | Reader | Reason | ID |
@@ -90,14 +90,14 @@ BEGIN
   END IF;
   IF OLD.status IN ('archived') THEN
     RAISE EXCEPTION 'project.status is terminal at %: it cannot move to %', OLD.status, NEW.status
-      USING ERRCODE = 'check_violation';
+      USING ERRCODE = 'check_violation', CONSTRAINT = 'project_status_transition_guard';
   END IF;
   IF (OLD.status = 'active' AND NEW.status IN ('archived'))
   THEN
     RETURN NEW;
   END IF;
   RAISE EXCEPTION 'project.status cannot move from % to %', OLD.status, NEW.status
-    USING ERRCODE = 'check_violation';
+    USING ERRCODE = 'check_violation', CONSTRAINT = 'project_status_transition_guard';
 END;
 $$ LANGUAGE plpgsql;
 ```

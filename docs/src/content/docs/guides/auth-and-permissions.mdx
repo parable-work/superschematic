@@ -86,15 +86,16 @@ and their roles the rows of one with the `UserRole` trait, both from
 <Snippet file="schemas/services/shop-db/src/shop.schema.ts" symbol={['User', 'Role']} />
 
 The build adds the tables the core owns beside them: `Session`,
-`UserCredential` and `UserRoleGrant`. An API whose `authDb` names such a
+`UserCredential`, `UserApiKey`, `UserRoleGrant` and the OAuth tables
+([What the build adds](/superschematic/guides/users-and-sessions/#what-the-build-adds)). An API whose `authDb` names such a
 schema authenticates every caller with the identity runtime, public or
 not:
 
 <Snippet file="schemas/services/shop-orders/schema.config.ts" from="public: true" to="authDb" />
 
 `@userSessions` on a class with no methods serves the routes a user signs
-in and out with (`login`, `logout`, `me`, `capabilities` and
-`changePassword`), and `@userAdministration` the ones staff manage users,
+in and out with (`login`, `logout`, `me`, `capabilities`,
+`changePassword`, `listSessions` and `revokeSession`), and `@userAdministration` the ones staff manage users,
 roles and grants with. `shop-api` serves both; `shop-orders` accepts the
 sessions its `login` starts, since both read `shop-db`:
 
@@ -225,10 +226,12 @@ runtime provider calling as itself
 Permissions are checked the same way for each kind.
 
 The kinds, audiences, grants, reveal, the access log and a row rule
-through relations are built in the TypeScript server and its
-repositories. The Go and Rust servers and repositories have none of them
-yet; each holds a row rule to the row's own members
-([What access does not do yet](/superschematic/guides/api-routes/#what-access-does-not-do-yet)).
+through relations are built in the TypeScript, Go and Rust servers and
+their repositories, on Postgres and on SQLite
+([In Go](/superschematic/guides/api-routes/#in-go),
+[In the Rust server](/superschematic/guides/api-routes/#in-the-rust-server)).
+What is left is listed in
+[What access does not do yet](/superschematic/guides/api-routes/#what-access-does-not-do-yet).
 
 ## Send credentials from an SDK
 

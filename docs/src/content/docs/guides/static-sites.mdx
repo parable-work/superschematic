@@ -34,7 +34,7 @@ and D55, D82 and D91 in the [decision log](https://github.com/parable-work/super
 | the deploy: a build after a frozen install, the files' digest, a publish through the target's `Sites` seam, the digest pinned and recorded, `--site` to serve earlier files | |
 | the gcp target: a bucket per site, a backend bucket with Cloud CDN behind a load balancer, the URL map's switch to each build and its fallback, and a year's caching for files whose names hold a hex hash of their content | a run against Google Cloud |
 | the cloudflare target: a Worker per site serving the build as static assets, the config and the fallback from a script the extension embeds, and the build's files kept in R2 by their digest | a run against Cloudflare; a year's caching for hashed names |
-| one origin for a site and its APIs (`origins`): `stack dev`'s proxy in front of a dev server or a build, gcp's load balancer routing each API to its Cloud Run service, and the site's Worker forwarding each API through a service binding | a run against either cloud; a site on Cloudflare in front of an API on gcp, which resolves but no environment deploys |
+| one origin for a site and its APIs (`origins`): `stack dev`'s proxy in front of a dev server or a build, gcp's load balancer routing each API to its Cloud Run service, or to an API on another provider through an internet network endpoint group, and the site's Worker forwarding each API through a service binding | a run against either cloud; a site on Cloudflare in front of an API on gcp, which resolves but no environment deploys |
 | the embedded target: the site's build compiled into the binary, on one origin with its APIs ([Build one binary](/superschematic/guides/stacks/#build-one-binary)) | |
 
 ## Declare a site
@@ -425,7 +425,12 @@ load balancer passes the browser's `Host` on and sets
 `X-Forwarded-Proto`. The fallback then answers only the files' 404s, so
 an API's 404 reaches the page as the API wrote it. An API that only the
 origin serves has no load balancer of its own: its Cloud Run service
-takes load balancers' traffic alone, with its invoker check off. A site
+takes load balancers' traffic alone, with its invoker check off. An API
+of the origin whose server runs on another provider, a Worker say, is an
+internet network endpoint group of its public address instead, its
+`https://` or `http://` root with a host name, behind a backend service
+of its own; its rules also rewrite the `Host` to that address's, so the
+server sees its own host rather than the site's (#669). A site
 with no domain serves its origin over HTTP, where a browser keeps no
 `Secure` cookie: give the environment a domain for a cookie session. The
 load balancer rewrites no answer's header, so a redirect an API answers

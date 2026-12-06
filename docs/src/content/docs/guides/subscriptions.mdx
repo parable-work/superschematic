@@ -64,12 +64,18 @@ or any `by` column changes, the trigger notifies both the `NEW` and `OLD`
 values so subscribers watching the previous key or bucket learn the row left
 their view.
 
-On SQLite, `@notifyChanges` is a clean no-op in DDL and migrations.
+On SQLite, `@notifyChanges` adds nothing to the DDL or the migrations.
+The server hears its own commits instead: the Go runtime through the
+SQLite connection's commit and rollback hooks, the Rust runtime through
+the ORM database's wake, and the TypeScript runtime through the SQLite
+database's in-process commit notices, so a write wakes the subscribers of
+the process that made it (#891). A database that lists `sqlite` first
+serves subscriptions in every server and under `stack dev`.
 
 ## 2. Mark read operations (`@subscribable`)
 
-In a TypeScript API schema (`outputs.api.language: "TYPESCRIPT"`), add
-`@subscribable()` from `@superschematic/api` to any `GET` read operation:
+In an API schema, add `@subscribable()` from `@superschematic/api` to any
+`GET` read operation. The TypeScript, Go and Rust servers serve it:
 
 ```ts
 import {
@@ -134,6 +140,11 @@ Verification derives watched tables automatically in order of specificity:
    `overridePermission`).
 3. **Result view `@source(Table)`**: derives the source table (or projection
    tables) for hand-written handlers returning a `@source` view.
+4. **A declared query's row (`@query`)**: derives the tables the query's SQL
+   reads, which `queries.lock` records beside the query's checked shape, so
+   a hand-written handler over a declared query watches them with no
+   `watches` list. `superschematic queries verify` writes the lock again
+   after a query's SQL changes.
 
 Every watched table must declare `@notifyChanges` in the API's database.
 Verification refuses `@subscribable` on non-`GET` methods, `@webhook`,

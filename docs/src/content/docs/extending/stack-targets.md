@@ -84,9 +84,30 @@ checkout.
 - `Lower` returns a `registry.Lowered`: the deployable's nodes, and for an
   exposed server under a domain, the DNS records it needs, in the neutral
   shape (`ir.DNSRecord`: name, type and value). It sees the bindings too.
+  Its `Secrets` name the stack secrets, `<Type>.<FIELD>`, the deployable
+  reads beyond its config's `Secret<T>` fields, such as a telemetry
+  collector's headers a target's value names (#644): resolution adds each
+  to the environment's secrets with the deployable as a reader, so `stack
+  secrets set` asks for it and `stack plan` names it.
+- `Credentials` names the secrets the platform's provider reads when the
+  platform is a guest, placed by a setting's `platform` in an environment
+  whose target is another provider's (#643). Resolution records them in
+  the environment's `guests`, bootstrap asks for them, and the deploy
+  hands them to the one program and to each seam of the guest's target in
+  `registry.Run.Env`, which that seam reads before the process's
+  environment. A target's own platforms name none.
+- `NoIdentity` says why a server here serves no API over the user model,
+  and `IdentityDatabases` names the database platforms over which it does:
+  the cloudflare Workers platform names Hyperdrive and D1.
 
 A node is an `ir.Resource`: an ID, a type token, properties, `DependsOn`,
-a `Phase` and `Inherited`. The ID must be stable across runs, since a
+a `Phase` and `Inherited`, and three options a key that rotates needs
+(#635): `ReplacedBy`, an output of another node whose every change
+replaces this one; `IgnoreChanges`, properties an update leaves alone
+once the node exists; and `Expires`, for a node its provider replaces
+once a time it holds has passed, which the Pulumi provisioner refreshes
+before each step's apply. A scaled worker pool ignores its instance
+count the same way, so a deploy leaves the scaler's count alone. The ID must be stable across runs, since a
 provisioner keys state on it. Two producers that return the same node
 share it, and two that return different nodes under one ID fail. A node
 left without a phase gets its producer's default: rollout for a server's
@@ -347,7 +368,8 @@ names no platform for is refused in its environments, so a stack whose
 APIs declare jobs or workers resolves on it only with each placed on
 another target's platform. `Unplaced` says, for such a kind, why the
 target places none and where one runs, which the refusal gives in place
-of that advice: the cloudflare target's derivers and apps. `DatabasePlatforms`
+of that advice: the cloudflare target's derivers, and the kubernetes
+target's every kind but a server. `DatabasePlatforms`
 names, per SQL dialect, the platform of a database whose DB services all
 list that dialect first, in place of the kind's: the local target's
 `local.sqlite`, and the cloudflare target's `cloudflare.hyperdrive` for
@@ -364,6 +386,14 @@ registry.PolicyRule{Name: PolicyHighAvailability, Check: checkHighAvailability}
 
 func checkHighAvailability(env *ir.ResolvedEnvironment) []string
 ```
+
+In an environment that mixes providers, a rule sees its own provider's
+part: its deployables, the nodes they own, their edges and the secrets
+they read, a node both sides own, such as an edge's key, in both parts
+(#643). The environment's target's rules leave a guest's deployables
+alone, and a guest target's rules run over its guest's part. A rule that
+must judge the whole environment, as the embedded target's one-binary
+rule refuses every other provider, sets `Whole: true`.
 
 `Finalize` refuses a target whose platforms, DNS platform or provisioner
 nobody registered, so a distribution that links a target links the
@@ -614,6 +644,16 @@ the tool reads those too, so the account token's `condition.requestIp.ins`
 pins as Terraform's `in`. A connector that
 emits a type no target registers brings its schema in
 `ConnectorSpec.ResourceTypes`, as a DNS platform does.
+
+It pins pulumi-time too, in `internal/stack/generic/timeschemas`, for a
+key slot's `Rotating` node. pulumi-time is released from the pulumiverse
+organization, so its pin names the GitHub `repository` it is fetched
+from. A provider Pulumi writes natively rather than bridges from
+Terraform, as pulumi-kubernetes is, sets `native` in its pin: the tool
+fetches its `schema.json` alone, and its types record no Terraform name
+(#634). Such a schema may give a property as a union whose alternatives
+overlap, a string or an enum of strings, so a Pulumi `oneOf` pins as JSON
+Schema's `anyOf`.
 
 ## Test it offline
 

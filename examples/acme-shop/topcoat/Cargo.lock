@@ -9,6 +9,9 @@ dependencies = [
  "serde",
  "serde_json",
  "superscalar",
+ "superschematic-http-runtime",
+ "superschematic-rules-adapter",
+ "superschematic-rules-behaviors",
  "superschematic-schema-runtime",
 ]
 
@@ -1793,7 +1796,7 @@ dependencies = [
  "md-5",
  "memchr",
  "rand 0.10.3",
- "sha2 0.11.0",
+ "sha2 0.11.1",
  "stringprep",
 ]
 
@@ -2156,6 +2159,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
+name = "ryu-js"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f232fd0249f55adbe7f15bee58bbbd3d40708000b84e6482066d2ba599e08a9"
+
+[[package]]
 name = "schannel"
 version = "0.1.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2299,9 +2308,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.0"
+version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "446ba717509524cb3f22f17ecc096f10f4822d76ab5c0b9822c5f9c284e825f4"
+checksum = "47d7069beb7d6ac7b9acd1039986e73443f24234f41074da099d6f994ac9ad19"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -2445,6 +2454,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "superschematic-engine-pg"
+version = "0.0.0"
+dependencies = [
+ "tokio-postgres",
+]
+
+[[package]]
 name = "superschematic-http-runtime"
 version = "0.0.0"
 dependencies = [
@@ -2458,6 +2474,7 @@ dependencies = [
  "http",
  "http-body-util",
  "jiff",
+ "libc",
  "native-tls",
  "postgres-native-tls",
  "reqwest",
@@ -2473,6 +2490,39 @@ dependencies = [
  "tower-service",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "superschematic-rules"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "superschematic-rules-adapter"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "serde",
+ "serde_json",
+ "superschematic-engine-pg",
+ "superschematic-rules",
+ "tokio-postgres",
+ "uuid",
+]
+
+[[package]]
+name = "superschematic-rules-behaviors"
+version = "0.0.0"
+dependencies = [
+ "jiff",
+ "ryu-js",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "superschematic-rules",
 ]
 
 [[package]]
@@ -2788,7 +2838,7 @@ dependencies = [
  "memchr",
  "percent-encoding",
  "serde",
- "sha2 0.11.0",
+ "sha2 0.11.1",
  "thiserror",
  "tokio",
  "toml",
@@ -3092,7 +3142,7 @@ checksum = "d705011dbdf07ea9e3f74397f177cf3224a2fa0ff600a2514c11837ef04e1858"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
- "sha2 0.11.0",
+ "sha2 0.11.1",
  "thiserror",
  "tokio",
  "topcoat-cookie",
