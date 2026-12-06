@@ -134,7 +134,7 @@ func TestReactionsRoundTrip(t *testing.T) {
 		FormatTS: {
 			`import { AutoGenerate, Reactions, Relation, Workflow, key } from "@superschematic/db";`,
 			`export abstract class Project implements Reactions<Project, { rules: [{ then: { transition: "done" }; when: { allTerminal: { link: "project"; outcomes: ["success"]; schema: "Task" } } }, { then: { transition: "failed" }; when: { anyTerminal: { link: "project"; outcomes: ["failure"]; schema: "Task" } } }] }> {`,
-			`export abstract class Task implements Reactions<Task, { rules: [{ then: { link: "project"; transition: "active" }; when: { enters: "doing" } }, { then: { transition: "doing" }; when: { changes: { field: "priority"; to: "urgent" } } }] }> {`,
+			`export abstract class Task implements Reactions<Task, { rules: [{ then: { link: "project"; transition: "active" }; when: { enters: "doing" } }, { then: { transition: "doing" }; when: { changes: { field: "priority"; to: "urgent" } } }, { then: { link: "project"; set: { headline: { field: "title" } } }; when: { enters: "doing" } }, { then: { set: { priority: null } }; when: { enters: "done" } }] }> {`,
 		},
 		FormatJSON: {`"implements": true`, `"name": "Reactions"`},
 		FormatYAML: {"implements: true", "name: Reactions"},

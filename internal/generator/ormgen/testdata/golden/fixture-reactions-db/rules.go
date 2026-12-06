@@ -52,6 +52,11 @@ const rulesLayoutJSON = `{
           "field": "name",
           "column": "name",
           "type": "string"
+        },
+        {
+          "field": "headline",
+          "column": "headline",
+          "type": "string"
         }
       ],
       "uses": [
@@ -192,6 +197,10 @@ const rulesLayoutJSON = `{
           {
             "name": "name",
             "type": "string"
+          },
+          {
+            "name": "headline",
+            "type": "string"
           }
         ]
       }
@@ -293,6 +302,29 @@ const rulesLayoutJSON = `{
                       "field": "priority",
                       "to": "urgent"
                     }
+                  }
+                },
+                {
+                  "then": {
+                    "link": "project",
+                    "set": {
+                      "headline": {
+                        "field": "title"
+                      }
+                    }
+                  },
+                  "when": {
+                    "enters": "doing"
+                  }
+                },
+                {
+                  "then": {
+                    "set": {
+                      "priority": null
+                    }
+                  },
+                  "when": {
+                    "enters": "done"
                   }
                 }
               ]

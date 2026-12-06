@@ -29,6 +29,8 @@ var behaviorReactionsCases = []string{
 	"a raw SQL write of a task's status is heard and moves its project",
 	"a raw SQL write of a task's priority to urgent starts it, which moves its project",
 	"a then whose target has no transition to its state leaves the target as it is and completes the message",
+	"a task that starts gives its project its title as the headline, an update the project's change queue hears",
+	"a task that is done clears its priority",
 	"in drain mode each worker takes a slot, drains what a raw write left, and stops of itself, and a command wakes the change queue of each row it writes",
 }
 
@@ -42,7 +44,9 @@ var behaviorReactionsCases = []string{
 // process with worker.RunAll on the Postgres behaviorServerDatabaseEnv
 // names. A task's write, through the SDK or a raw SQL statement, is heard
 // through Task's change queue, whose trigger create.sql holds, and its
-// rules and Project's move the project when the worker runs it. It then
+// rules and Project's move the project when the worker runs it. A task's
+// rule that sets a field (#818) updates the task itself, or its project in
+// the task's change command, which the project's change queue hears. It then
 // plans each worker's entrypoint over the generated modules and vets it.
 // The module links the core's static archive, which scripts/rules-archive.sh
 // stages; the test skips without it, without the database, and in -short
@@ -457,6 +461,80 @@ func TestReactions(t *testing.T) {
 		}
 	})
 
+	// text reads a text column of a row, "" when it holds no value.
+	text := func(t *testing.T, table, name, column string) string {
+		t.Helper()
+		var s *string
+		if err := pool.QueryRow(ctx, "SELECT "+name+" FROM "+table+" WHERE id = $1", column).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		if s == nil {
+			return ""
+		}
+		return *s
+	}
+
+	t.Run("a task that starts gives its project its title as the headline, an update the project's change queue hears", func(t *testing.T) {
+		var mu sync.Mutex
+		var woken []string
+		orm.OnEnqueue(func(queue string) {
+			mu.Lock()
+			defer mu.Unlock()
+			woken = append(woken, queue)
+		})
+		defer orm.OnEnqueue(nil)
+		p, pColumn := project(t, "Seven")
+		// The project is active already, so the task's move of it is left
+		// and its set (#818) is the one write of the project.
+		moveProject(t, p, types.ProjectStatusState_Active)
+		k, _ := task(t, "Kickoff", p)
+		drive(t, drained)
+		if got := text(t, "project", "headline", pColumn); got != "" {
+			t.Fatalf("the project's headline is %q before a task starts, want none", got)
+		}
+		mu.Lock()
+		woken = nil
+		mu.Unlock()
+		moveTask(t, k, types.TaskStatusState_Doing)
+		drive(t, func() bool { return text(t, "project", "headline", pColumn) == "Kickoff" && drained() })
+		if got := text(t, "project", "headline", pColumn); got != "Kickoff" {
+			t.Fatalf("the project's headline is %q, want the task's title", got)
+		}
+		if got := status(t, "project", pColumn); got != "active" {
+			t.Fatalf("the project is %s, want active still: a set moves no status", got)
+		}
+		// The set is an update of the project through the core, whose
+		// write woke Project's change queue.
+		mu.Lock()
+		got := slices.Clone(woken)
+		mu.Unlock()
+		if !slices.Contains(got, "fixture-reactions-db/ProjectChange") {
+			t.Fatalf("the workers' commands woke %v, want fixture-reactions-db/ProjectChange among them", got)
+		}
+	})
+
+	t.Run("a task that is done clears its priority", func(t *testing.T) {
+		p, _ := project(t, "Eight")
+		k, kColumn := task(t, "Wrap", p)
+		drive(t, drained)
+		if _, err := pool.Exec(ctx, "UPDATE task SET priority = 'low' WHERE id = $1", kColumn); err != nil {
+			t.Fatal(err)
+		}
+		moveTask(t, k, types.TaskStatusState_Doing)
+		drive(t, drained)
+		if got := text(t, "task", "priority", kColumn); got != "low" {
+			t.Fatalf("the task's priority is %q while it is doing, want low", got)
+		}
+		moveTask(t, k, types.TaskStatusState_Done)
+		drive(t, func() bool { return text(t, "task", "priority", kColumn) == "" && drained() })
+		if got := text(t, "task", "priority", kColumn); got != "" {
+			t.Fatalf("the task's priority is %q, want none: its rule clears it once it is done", got)
+		}
+		if got := status(t, "task", kColumn); got != "done" {
+			t.Fatalf("the task is %s, want done still", got)
+		}
+	})
+
 	t.Run("in drain mode each worker takes a slot, drains what a raw write left, and stops of itself, and a command wakes the change queue of each row it writes", func(t *testing.T) {
 		var mu sync.Mutex
 		var woken []string
@@ -538,9 +616,10 @@ func TestReactions(t *testing.T) {
 			t.Fatalf("%d slots are held after the workers stopped", n)
 		}
 		// The task's change moved the project through the core, whose
-		// write of the project woke Project's change queue.
-		if got := heard(); !slices.Contains(got, "ProjectChange") {
-			t.Fatalf("the workers' commands woke %v, want ProjectChange among them", got)
+		// write of the project woke Project's change queue, by its name
+		// under its database (D145).
+		if got := heard(); !slices.Contains(got, "fixture-reactions-db/ProjectChange") {
+			t.Fatalf("the workers' commands woke %v, want fixture-reactions-db/ProjectChange among them", got)
 		}
 	})
 }

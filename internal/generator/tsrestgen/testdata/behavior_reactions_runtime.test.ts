@@ -14,7 +14,10 @@ runWorker. A project is active once one of its tasks starts (Task's enters
 rule, which moves the project task.project holds), done once every task is
 done with success (Project's allTerminal over task.project), and failed once
 one fails (anyTerminal); a task whose priority becomes urgent starts (a
-changes rule on an own field). Each rule hears a write of a row whoever
+changes rule on an own field). A task that starts gives its project its
+title as the headline, and one that is done clears its own priority (#818):
+each an update through the core, which the row's change queue hears. Each
+rule hears a write of a row whoever
 makes it, the SDK's or raw SQL's, through the table's change queue, after
 the write commits; a then whose target cannot move leaves it as it is and
 completes its message. Each case runs the workers until its condition
@@ -253,6 +256,46 @@ describe('Reactions on fixture-reactions-api', () => {
     expect(logged).toEqual([]);
   });
 
+  test("a task that starts gives its project its title as the headline, an update the project's change queue hears", async () => {
+    const woken: string[] = [];
+    setProcessQueueWaker({ enqueued: async queue => void woken.push(queue), settled: async () => {} });
+    try {
+      // The project is active already, so the task's move of it is left
+      // and its set (#818) is the one write of the project.
+      const p = await project('Brief', true);
+      const t = await task('Kickoff', p);
+      await workUntil(drained);
+      expect((await orm.project.getOne(p)).headline ?? null).toBeNull();
+      woken.length = 0;
+      await sdk(SAM).task.status.transition(t, { to: 'doing' });
+      await workUntil(async () => (await orm.project.getOne(p)).headline === 'Kickoff' && (await drained()));
+      expect((await orm.project.getOne(p)).headline).toBe('Kickoff');
+      // A set moves no status.
+      expect(await projectStatus(p)).toBe('active');
+      // The set is an update of the project through the core, whose write
+      // woke Project's change queue.
+      expect(woken).toContain('fixture-reactions-db/ProjectChange');
+    } finally {
+      setProcessQueueWaker(undefined);
+    }
+  });
+
+  test('a task that is done clears its priority', async () => {
+    const p = await project('Close', true);
+    const t = await task('Wrap', p);
+    await workUntil(drained);
+    expect((await pool.query(`UPDATE task SET priority = 'low' WHERE id = $1`, [await column('Wrap')])).rowCount).toBe(1);
+    await sdk(SAM).task.status.transition(t, { to: 'doing' });
+    await workUntil(drained);
+    expect((await orm.task.getOne(t)).priority).toBe('low');
+    await sdk(SAM).task.status.transition(t, { to: 'done' });
+    await workUntil(async () => ((await orm.task.getOne(t)).priority ?? null) === null && (await drained()));
+    // Its rule clears the priority once it is done, an update of the task
+    // itself, which moves no status.
+    expect((await orm.task.getOne(t)).priority ?? null).toBeNull();
+    expect((await orm.task.getOne(t)).status).toBe('done');
+  });
+
   test('in drain mode each worker takes a slot, drains what a raw write left, and stops of itself, and a command wakes the change queue of each row it writes', async () => {
     const woken: string[] = [];
     setProcessQueueWaker({ enqueued: async queue => void woken.push(queue), settled: async () => {} });
@@ -262,7 +305,7 @@ describe('Reactions on fixture-reactions-api', () => {
       await task('Ebb', p);
       // A create through the core wakes the change queue of the row it
       // wrote, whose trigger writes the message (D145).
-      expect(heard()).toContain('TaskChange');
+      expect(heard()).toContain('fixture-reactions-db/TaskChange');
       const key = await column('Ebb');
       const projectKey = (await pool.query(`SELECT id FROM project WHERE name = $1`, ['Tide'])).rows[0].id;
       // How many messages of this case's project and task wait.
@@ -304,7 +347,7 @@ describe('Reactions on fixture-reactions-api', () => {
       expect(await slots()).toBe(0);
       // The task's change moved the project through the core, whose write
       // of the project woke Project's change queue.
-      expect(heard()).toContain('ProjectChange');
+      expect(heard()).toContain('fixture-reactions-db/ProjectChange');
     } finally {
       setProcessQueueWaker(undefined);
     }

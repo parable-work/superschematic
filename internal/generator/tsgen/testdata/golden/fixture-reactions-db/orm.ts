@@ -61,11 +61,14 @@ import type * as T from './types';
 /**
  * A row of Project, the project table: A project (D103): its status is a Workflow, which its tasks move. It is
  * done once every task is done with success, and failed once one fails. The
- * rules hear Task's writes through task.project, whoever makes them.
+ * rules hear Task's writes through task.project, whoever makes them. Its
+ * headline is the title of the task that last started, which that task's
+ * rule sets (#818).
  */
 export interface ProjectRow {
   id: T.IdentityUUID;
   name: string;
+  headline: string | null;
   status: 'planned' | 'active' | 'done' | 'failed' | 'cancelled';
   statusEnteredAt: T.TemporalDateTime | null;
   _version: number;
@@ -75,17 +78,20 @@ export interface ProjectRow {
 export interface ProjectCreate {
   id?: T.IdentityUUID | null;
   name: string;
+  headline?: string | null;
 }
 
 /** What an update of a row of Project sets: each member set, null setting a column that may be null to NULL. */
 export interface ProjectUpdate {
   name?: string;
+  headline?: string | null;
 }
 
 /** The rows of Project a read or a write finds: each member set is one condition, all of them ANDed. */
 export interface ProjectFilter {
   id?: UuidFilter<T.IdentityUUID>;
   name?: StringFilter<string>;
+  headline?: StringFilter<string> & NullFilter;
   status?: StringFilter<'planned' | 'active' | 'done' | 'failed' | 'cancelled'>;
   statusEnteredAt?: DateTimeFilter<T.TemporalDateTime> & NullFilter;
   _version?: NumberFilter<number>;
@@ -100,10 +106,10 @@ export interface ProjectFilter {
 }
 
 /** The members findOne and findMany order rows of Project by. */
-export type ProjectOrderField = "id" | "name" | "status" | "statusEnteredAt" | "_version";
+export type ProjectOrderField = "id" | "name" | "headline" | "status" | "statusEnteredAt" | "_version";
 
 /** The members findPage orders rows of Project by (D60, amended); ties break by id. */
-export type ProjectSortField = "id" | "name" | "status" | "statusEnteredAt";
+export type ProjectSortField = "id" | "name" | "headline" | "status" | "statusEnteredAt";
 
 /** The unique keys upsertOne and upsertMany are keyed by, by their fields. */
 export type ProjectUniqueKey = readonly ["id"];
@@ -159,17 +165,18 @@ export const projectTable: TableDefinition = {
   columns: [
     { name: "id", column: "id", field: "id", qualified: "project.id", uuid: true, key: true, auto: true, required: true, filter: ["eq", "ne", "in", "notIn", "isNull"], sortable: true },
     { name: "name", column: "\"name\"", field: "name", qualified: "project.\"name\"", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
+    { name: "headline", column: "headline", field: "headline", qualified: "project.headline", filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "status", column: "status", field: "status", qualified: "project.status", required: true, filter: ["eq", "ne", "in", "notIn", "ilike", "isNull"], sortable: true },
     { name: "statusEnteredAt", column: "status_entered_at", field: "statusEnteredAt", qualified: "project.status_entered_at", timestamp: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"], sortable: true },
     { name: "_version", column: "_version", field: "_version", qualified: "project._version", int64: true, auto: true, required: true, internal: true, filter: ["eq", "ne", "gt", "gte", "lt", "lte", "between", "in", "notIn", "isNull"] },
   ],
   statements: {
-    columns: "\"id\", \"name\", \"status\", \"status_entered_at\", \"_version\"",
-    qualifiedColumns: "\"project\".\"id\", \"project\".\"name\", \"project\".\"status\", \"project\".\"status_entered_at\", \"project\".\"_version\"",
+    columns: "\"id\", \"name\", \"headline\", \"status\", \"status_entered_at\", \"_version\"",
+    qualifiedColumns: "\"project\".\"id\", \"project\".\"name\", \"project\".\"headline\", \"project\".\"status\", \"project\".\"status_entered_at\", \"project\".\"_version\"",
     selectColumn: "\"project\".\"%s\"",
-    getOne: "SELECT \"id\", \"name\", \"status\", \"status_entered_at\", \"_version\" FROM project WHERE id = $1",
+    getOne: "SELECT \"id\", \"name\", \"headline\", \"status\", \"status_entered_at\", \"_version\" FROM project WHERE id = $1",
     getOneFields: "SELECT %s FROM project WHERE id = $1",
-    getMany: "SELECT \"id\", \"name\", \"status\", \"status_entered_at\", \"_version\" FROM project WHERE id IN (%s)",
+    getMany: "SELECT \"id\", \"name\", \"headline\", \"status\", \"status_entered_at\", \"_version\" FROM project WHERE id IN (%s)",
     live: "",
     liveWhere: "",
     liveCondition: "",
@@ -187,11 +194,11 @@ export const projectTable: TableDefinition = {
     insert: "INSERT INTO project (%s) VALUES (%s) RETURNING %s",
     insertMany: "INSERT INTO project (%s) VALUES %s RETURNING %s",
     update: "UPDATE project SET %s WHERE id = $%d",
-    returning: " RETURNING \"id\", \"name\", \"status\", \"status_entered_at\", \"_version\"",
+    returning: " RETURNING \"id\", \"name\", \"headline\", \"status\", \"status_entered_at\", \"_version\"",
     updateMany: "UPDATE project SET %s%s",
     updatedAt: "updated_at = statement_timestamp()",
     updatedBy: "updated_by = $%d",
-    upsert: "INSERT INTO project (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"name\", \"status\", \"status_entered_at\", \"_version\", (xmax = 0) AS _inserted",
+    upsert: "INSERT INTO project (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"name\", \"headline\", \"status\", \"status_entered_at\", \"_version\", (xmax = 0) AS _inserted",
     softDelete: "",
     softDeleteMany: "",
     delete: "DELETE FROM project WHERE id = $1",
@@ -202,7 +209,7 @@ export const projectTable: TableDefinition = {
   },
   hasVersion: true,
   uniqueKeys: {
-    "id": { conflict: "(id)", keep: "id = project.id", rows: "SELECT \"id\", \"name\", \"status\", \"status_entered_at\", \"_version\" FROM project WHERE (id) IN (%s)" },
+    "id": { conflict: "(id)", keep: "id = project.id", rows: "SELECT \"id\", \"name\", \"headline\", \"status\", \"status_entered_at\", \"_version\" FROM project WHERE (id) IN (%s)" },
   },
   referencedBy: [
     { filter: "referencedByTaskProject", probe: "SELECT 1 FROM task WHERE task.project_id = project.id" },
@@ -214,7 +221,9 @@ export const projectTable: TableDefinition = {
 
 /**
  * A row of Task, the task table: A task of a project (D103): a task that starts moves its project to
- * active, and one marked urgent starts.
+ * active, and one marked urgent starts. A task that starts gives its
+ * project its title as the headline, an update of the project, and one
+ * that is done clears its own priority, an update of itself (#818).
  */
 export interface TaskRow {
   id: T.IdentityUUID;
@@ -402,6 +411,11 @@ export const fixtureReactionsDbRules: RulesLayout = {
           "field": "name",
           "column": "name",
           "type": "string"
+        },
+        {
+          "field": "headline",
+          "column": "headline",
+          "type": "string"
         }
       ],
       "uses": [
@@ -542,6 +556,10 @@ export const fixtureReactionsDbRules: RulesLayout = {
           {
             "name": "name",
             "type": "string"
+          },
+          {
+            "name": "headline",
+            "type": "string"
           }
         ]
       }
@@ -643,6 +661,29 @@ export const fixtureReactionsDbRules: RulesLayout = {
                       "field": "priority",
                       "to": "urgent"
                     }
+                  }
+                },
+                {
+                  "then": {
+                    "link": "project",
+                    "set": {
+                      "headline": {
+                        "field": "title"
+                      }
+                    }
+                  },
+                  "when": {
+                    "enters": "doing"
+                  }
+                },
+                {
+                  "then": {
+                    "set": {
+                      "priority": null
+                    }
+                  },
+                  "when": {
+                    "enters": "done"
                   }
                 }
               ]
