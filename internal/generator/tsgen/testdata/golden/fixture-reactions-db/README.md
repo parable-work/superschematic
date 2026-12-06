@@ -109,12 +109,16 @@ Validation errors follow a standardized format (see `validation_errors.md`):
 
 - **Project** - A project (D103): its status is a Workflow, which its tasks move. It is
 done once every task is done with success, and failed once one fails. The
-rules hear Task's writes through task.project, whoever makes them.
+rules hear Task's writes through task.project, whoever makes them. Its
+headline is the title of the task that last started, which that task's
+rule sets (#818).
 
 - **ProjectChange** - The writes of Project's rows its behaviors hear, one message per write, whoever makes it, which a trigger of the table writes and a behavior worker runs (D103).
 
 - **Task** - A task of a project (D103): a task that starts moves its project to
-active, and one marked urgent starts.
+active, and one marked urgent starts. A task that starts gives its
+project its title as the headline, an update of the project, and one
+that is done clears its own priority, an update of itself (#818).
 
 - **TaskChange** - The writes of Task's rows its behaviors hear, one message per write, whoever makes it, which a trigger of the table writes and a behavior worker runs (D103).
 

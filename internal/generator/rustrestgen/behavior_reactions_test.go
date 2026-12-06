@@ -135,8 +135,9 @@ func TestReactionsAPICrateBuilds(t *testing.T) {
 // holds fixture-reactions-db's tables and their change triggers, creates
 // its rows with the adapter's run_create, moves statuses through the
 // generated Rust SDK and with raw SQL, and runs both behavior workers'
-// queues and handlers in process (D103): the six Reactions cases every
-// language's end-to-end test runs, by the same names. Its authenticator
+// queues and handlers in process (D103): the Reactions cases every
+// language's end-to-end test runs, by the same names, the two of a rule
+// that sets a field among them (#818). Its authenticator
 // reads Bearer <subject>:<permission>,... . It skips without the database,
 // without cargo, and in -short mode.
 func TestRustReactionsOperationsAndWorkerOnPostgres(t *testing.T) {
@@ -289,6 +290,28 @@ impl Database {
                 return;
             }
             assert!(started.elapsed() < Duration::from_secs(10), "{table} {id} is {status}, not {want}, after 10 s");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// A text column of a row; None when it holds no value.
+    async fn text(&self, table: &str, column: &str, id: &str) -> Option<String> {
+        self.client
+            .query_one(&format!("SELECT {column} FROM {table} WHERE id::text = $1"), &[&id])
+            .await
+            .unwrap()
+            .get(0)
+    }
+
+    /// Waits until a text column of a row holds want.
+    async fn wait_text(&self, table: &str, column: &str, id: &str, want: Option<&str>) {
+        let started = Instant::now();
+        loop {
+            let held = self.text(table, column, id).await;
+            if held.as_deref() == want {
+                return;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10), "{table} {id}'s {column} is {held:?}, not {want:?}, after 10 s");
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
@@ -484,6 +507,58 @@ async fn cases(db: Arc<Database>) {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert_eq!(db.status("task", &t5_text).await, "done");
+
+    println!("a task that starts gives its project its title as the headline, an update the project's change queue hears");
+    // What Project's change trigger writes of a row's headline, kept
+    // beside the queue, whose messages go once a worker completes them.
+    db.client
+        .batch_execute(
+            "CREATE TABLE project_headlines_heard (row_key UUID NOT NULL, headline TEXT);
+             CREATE FUNCTION project_headline_heard() RETURNS trigger AS $$
+             BEGIN
+               INSERT INTO project_headlines_heard VALUES (NEW.row_key, NEW.\"after\"->>'headline');
+               RETURN NEW;
+             END $$ LANGUAGE plpgsql;
+             CREATE TRIGGER trg_project_headline_heard AFTER INSERT ON project_change_queue
+               FOR EACH ROW EXECUTE FUNCTION project_headline_heard();",
+        )
+        .await
+        .unwrap();
+    let (p8, p8_text) = db.project("p8").await;
+    // The project is active already, so the task's move of it is left and
+    // its set (#818) is the one write of the project.
+    lee.project.status.transition(p8, to("active"), None).await.unwrap();
+    let (t8, _) = db.task("Kickoff", &p8).await;
+    db.drained().await;
+    assert_eq!(db.text("project", "headline", &p8_text).await, None, "no headline before a task starts");
+    lee.task.status.transition(t8, to("doing"), None).await.unwrap();
+    db.wait_text("project", "headline", &p8_text, Some("Kickoff")).await;
+    db.drained().await;
+    assert_eq!(db.status("project", &p8_text).await, "active", "a set moves no status");
+    let heard: i64 = db
+        .client
+        .query_one(
+            "SELECT count(*) FROM project_headlines_heard WHERE row_key::text = $1 AND headline = 'Kickoff'",
+            &[&p8_text],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(heard, 1, "the set is an update of the project, which its change queue hears once");
+
+    println!("a task that is done clears its priority");
+    let (p9, _) = db.project("p9").await;
+    let (t9, _) = db.task("t9", &p9).await;
+    let t9_text = hyphenated(&t9);
+    db.drained().await;
+    let changed = db.client.execute("UPDATE task SET priority = 'low' WHERE id::text = $1", &[&t9_text]).await.unwrap();
+    assert_eq!(changed, 1);
+    lee.task.status.transition(t9, to("doing"), None).await.unwrap();
+    db.drained().await;
+    assert_eq!(db.text("task", "priority", &t9_text).await.as_deref(), Some("low"), "kept while it is doing");
+    lee.task.status.transition(t9, to("done"), None).await.unwrap();
+    db.wait_text("task", "priority", &t9_text, None).await;
+    assert_eq!(db.status("task", &t9_text).await, "done", "a set moves no status");
 
     println!("in drain mode each worker takes a slot, drains what a raw write left, and stops of itself");
     let (p7, p7_text) = db.project("p7").await;

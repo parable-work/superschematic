@@ -12,6 +12,7 @@ CREATE EXTENSION IF NOT EXISTS pgcrypto;
 CREATE TABLE project (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
   "name" TEXT NOT NULL,
+  headline TEXT,
   status TEXT NOT NULL,
   status_entered_at TIMESTAMPTZ,
   _version BIGINT DEFAULT 1 NOT NULL
@@ -19,7 +20,9 @@ CREATE TABLE project (
 
 COMMENT ON TABLE project IS 'A project (D103): its status is a Workflow, which its tasks move. It is
 done once every task is done with success, and failed once one fails. The
-rules hear Task''s writes through task.project, whoever makes them.';
+rules hear Task''s writes through task.project, whoever makes them. Its
+headline is the title of the task that last started, which that task''s
+rule sets (#818).';
 
 CREATE TABLE task (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
@@ -32,7 +35,9 @@ CREATE TABLE task (
 );
 
 COMMENT ON TABLE task IS 'A task of a project (D103): a task that starts moves its project to
-active, and one marked urgent starts.';
+active, and one marked urgent starts. A task that starts gives its
+project its title as the headline, an update of the project, and one
+that is done clears its own priority, an update of itself (#818).';
 
 CREATE TABLE project_change_queue (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
@@ -141,18 +146,18 @@ DECLARE
 BEGIN
   -- Writes a message of ProjectChange for each write of a row of project
   -- its behaviors hear, whoever makes it (D103).
-  IF TG_OP = 'UPDATE' AND NOT (OLD."name" IS DISTINCT FROM NEW."name" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at") THEN
+  IF TG_OP = 'UPDATE' AND NOT (OLD."name" IS DISTINCT FROM NEW."name" OR OLD."headline" IS DISTINCT FROM NEW."headline" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at") THEN
     RETURN NULL;
   END IF;
   IF TG_OP = 'INSERT' THEN
     INSERT INTO "project_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'insert', floor(extract(epoch FROM written) * 1000)::bigint, NULL, jsonb_build_object('name', NEW."name", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
+    VALUES (NEW."id", 'insert', floor(extract(epoch FROM written) * 1000)::bigint, NULL, jsonb_build_object('name', NEW."name", 'headline', NEW."headline", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
   ELSIF TG_OP = 'UPDATE' THEN
     INSERT INTO "project_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (NEW."id", 'update', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('name', OLD."name", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), jsonb_build_object('name', NEW."name", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
+    VALUES (NEW."id", 'update', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('name', OLD."name", 'headline', OLD."headline", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), jsonb_build_object('name', NEW."name", 'headline', NEW."headline", 'status', NEW."status", 'status_entered_at', NEW."status_entered_at"), written, written);
   ELSE
     INSERT INTO "project_change_queue" ("row_key", "write", "at", "before", "after", "due_at", "created_at")
-    VALUES (OLD."id", 'delete', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('name', OLD."name", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), NULL, written, written);
+    VALUES (OLD."id", 'delete', floor(extract(epoch FROM written) * 1000)::bigint, jsonb_build_object('name', OLD."name", 'headline', OLD."headline", 'status', OLD."status", 'status_entered_at', OLD."status_entered_at"), NULL, written, written);
   END IF;
   RETURN NULL;
 END;

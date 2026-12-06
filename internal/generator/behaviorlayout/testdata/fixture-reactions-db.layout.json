@@ -15,6 +15,11 @@
           "field": "name",
           "column": "name",
           "type": "string"
+        },
+        {
+          "field": "headline",
+          "column": "headline",
+          "type": "string"
         }
       ],
       "uses": [
@@ -155,6 +160,10 @@
           {
             "name": "name",
             "type": "string"
+          },
+          {
+            "name": "headline",
+            "type": "string"
           }
         ]
       }
@@ -256,6 +265,29 @@
                       "field": "priority",
                       "to": "urgent"
                     }
+                  }
+                },
+                {
+                  "then": {
+                    "link": "project",
+                    "set": {
+                      "headline": {
+                        "field": "title"
+                      }
+                    }
+                  },
+                  "when": {
+                    "enters": "doing"
+                  }
+                },
+                {
+                  "then": {
+                    "set": {
+                      "priority": null
+                    }
+                  },
+                  "when": {
+                    "enters": "done"
                   }
                 }
               ]

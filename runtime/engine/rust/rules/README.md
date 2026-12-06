@@ -439,11 +439,12 @@ host keys and gives to every entry that names it so):
 
 - `rows`: every row the command writes, each held to its own version: the
   command's own row first, when it writes it, then each other row in the
-  order the run reached it through `call_on` or `create_row`.
+  order the run reached it through `call_on`, `update_on` or `create_row`.
   `RowWrite::Create { type, key, own, owned }`, `RowWrite::Update { type,
-  key, expected_version, own, owned }` (`own` the command's patch, empty for
-  an operation, a deadline and a row reached by a call; the host moves the
-  version on) or `RowWrite::Delete { type, key, expected_version }` (the
+  key, expected_version, own, owned }` (`own` the command's patch, or the
+  fields an operation's `update` or a hook's `update_on` wrote, empty for
+  an operation, a deadline and a row reached by a call that wrote none; the
+  host moves the version on) or `RowWrite::Delete { type, key, expected_version }` (the
   row's sub-table rows and deadlines go with it), or `RowWrite::Gone { type,
   key }` (`{"kind": "gone", "type": "Task", "key": "t1"}`), a row a change
   command found gone: no write of it, but its deadlines go, and its
@@ -625,7 +626,8 @@ and the hooks it needs, each with a default:
   defect.
 - `after_change(cx, change)`: after a create, an update, a delete, a writing
   operation a caller called, or a deadline (`Change`); on another row, after
-  a `create_row` of it or a writing operation of it a `call_on` called; and
+  a `create_row` of it, a writing operation of it a `call_on` called or an
+  `update_on` of it, which is an update; and
   on a row a `heard` hook wrote (`Change::Heard`).
 - `listens(config)`: the types whose rows' writes the use hears beside its
   own row's, each a `Listen { type, link }`, the type and its to-one
@@ -694,8 +696,10 @@ reads as a view and writes, on its row: `set(field, value)?`, `insert_row`,
 payload)?`, `clear(name)?`; makes keys, `new_key(label)?`; and reaches other
 state through operations, `call(use_id, operation, params)?`,
 `call_as_caller(use_id, operation, params)?`, `call_on(type, key, use_id,
-operation, params)?` and `create_row(type, key, own, params)?`. A read-only operation's context refuses every write as a
-defect. `unchanged()?` says the command's operation writes nothing: its
+operation, params)?` and `create_row(type, key, own, params)?`; and writes
+the own fields of a row, its own or another, as an update of that row,
+`update_on(type, key, patch)?` (#818). A read-only operation's context
+refuses every write as a defect. `unchanged()?` says the command's operation writes nothing: its
 change set holds no write, the row's version stays and no after-change hook
 runs, as the engine's `unchanged()` kept an idempotent call out of the log
 (Timers' `fireTimer` of a deadline not due). It is honored for the
@@ -748,8 +752,18 @@ held to the version it read;
 a second call on the row sees the first's writes. `cx.create_row(type, key,
 own, params)` creates a row of any type as a caller's create runs, its type's
 create parameters, validation, guards, initializers and after-change hooks;
-a row the run creates stays a create whatever calls on it follow. A refused
-call or create undoes its own effects and returns the refusal, which the
+a row the run creates stays a create whatever calls on it follow.
+`cx.update_on(type, key, patch)` writes the own fields of a row, the hook's
+own or another of any type, with a JSON merge patch, as a caller's update
+runs there (#818: a Reactions rule's set): that type's validation, the
+core's own issue first (a field anchor's field), every guard of it, each
+asked about a caller's update and handed no precondition, and its
+after-change hooks, which hear `Change::Update`, so Revisions records it;
+another row's update is held to the version it was read at, and the host's
+change trigger queues it as any update. A patch that changes nothing asks
+no guard and writes nothing; it answers whether it changed the fields. A
+refused call, update or create undoes its own effects and returns the
+refusal, which the
 caller passes on with `?` or goes on past (`Stop::is_refusal`). One that
 waits on a read or a lock the host has not answered is undone too, and a
 behavior that calls on many rows goes on past it to the next row and

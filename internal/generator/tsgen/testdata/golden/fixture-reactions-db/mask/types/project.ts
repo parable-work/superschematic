@@ -11,6 +11,7 @@ export function maskSecretsProject(value: Project): Project {
   return {
     id: value.id,
     name: value.name,
+    headline: value.headline !== undefined ? value.headline : null,
     status: value.status,
     statusEnteredAt: value.statusEnteredAt,
     _version: value._version,

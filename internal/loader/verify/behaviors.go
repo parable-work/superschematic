@@ -347,7 +347,7 @@ func checkTableUses(schema *ir.Schema, td *ir.TypeDef, bases map[string]bool, us
 				checkTimersConfig(td, ref, r)
 			case reactionsBehavior:
 				if behavior.ValidateConfig(ref.Config) == nil {
-					checkReactionsConfig(schema, td, ref, r)
+					checkReactionsConfig(schema, td, ref, reg, r)
 				}
 			case rollupsBehavior:
 				if behavior.ValidateConfig(ref.Config) == nil {

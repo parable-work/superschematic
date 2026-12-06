@@ -1580,6 +1580,125 @@ impl<'a> Run<'a> {
         })
     }
 
+    /// A use's update of a row's own fields, the calling use's row or
+    /// another of any type ([`crate::Cx::update_on`], #818), as a caller's
+    /// update runs: the merge patch applied to the fields as the run has
+    /// them, held to an update's validation, the core's own issue first (a
+    /// field anchor's field), then to every guard of the row's type, each
+    /// asked about a caller's update and handed no precondition, then the
+    /// row's after-change hooks, which hear an update. One that changes
+    /// nothing asks no guard and writes nothing. Another row's update is
+    /// held to the version the host read it at. Answers whether it changed
+    /// the fields; a refused one is undone as a refused call is.
+    pub fn update_on(
+        &self,
+        from: Frame<'_>,
+        from_index: usize,
+        writable: bool,
+        type_name: &str,
+        key: &str,
+        patch: &Map<String, Value>,
+    ) -> Hook<bool> {
+        let what = format!("update_on({type_name} {key})");
+        if !writable {
+            return Err(self.defect_of(
+                from,
+                from_index,
+                format!("{what}: a read-only operation writes nothing"),
+            ));
+        }
+        if type_name.is_empty() || key.is_empty() {
+            return Err(self.defect_of(
+                from,
+                from_index,
+                "update_on takes a type's name and a row's key: non-empty strings",
+            ));
+        }
+        self.unchanged_write(from, from_index, &what)?;
+        let update = |frame: Frame<'_>| -> Hook<bool> {
+            let before = {
+                let rows = self.rows.borrow();
+                let touched = &rows[frame.row];
+                if !matches!(
+                    touched.write,
+                    Write::Read | Write::Create | Write::Update(_)
+                ) {
+                    return Err(self.defect_of(
+                        from,
+                        from_index,
+                        format!(
+                            "{what}: the row is deleted, so a patch of its own fields changes nothing"
+                        ),
+                    ));
+                }
+                touched.own.clone()
+            };
+            let after = merge_patch(&before, patch);
+            self.validation(
+                frame,
+                &ValidationRequest::Update {
+                    before: &before,
+                    after: &after,
+                },
+                anchored_writes(frame, patch),
+            )?;
+            if after == before {
+                return Ok(false);
+            }
+            self.guards_presenting(
+                frame,
+                &GuardRequest::Update {
+                    patch,
+                    after: &after,
+                    writer: None,
+                },
+                false,
+            )?;
+            let written: Map<String, Value> = patch
+                .keys()
+                .map(|field| {
+                    let value = after.get(field).cloned().unwrap_or(Value::Null);
+                    (field.clone(), value)
+                })
+                .collect();
+            {
+                let mut rows = self.rows.borrow_mut();
+                let touched = &mut rows[frame.row];
+                match &mut touched.write {
+                    Write::Read => touched.write = Write::Update(written),
+                    Write::Update(own) => own.extend(written),
+                    _ => {}
+                }
+                touched.own = after;
+            }
+            self.after_change(
+                frame,
+                &Change::Update {
+                    patch,
+                    before: &before,
+                },
+                "update",
+            )?;
+            Ok(true)
+        };
+        self.nested(from, from_index, &what, || {
+            self.undoing(|| {
+                if from.spec.name == type_name && from.key == Some(key) {
+                    return update(from);
+                }
+                self.on_type(type_name, |spec, uses| {
+                    let row = self.reach(type_name, key)?;
+                    update(Frame {
+                        spec,
+                        uses,
+                        row,
+                        key: Some(key),
+                    })
+                })
+            })
+        })
+    }
+
     // on_type runs a call with a type's spec and its uses bound: the
     // command's own, or another type's, read and bound for the call.
     fn on_type<T>(

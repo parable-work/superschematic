@@ -2664,12 +2664,56 @@
                       "properties": {
                         "then": {
                           "additionalProperties": false,
-                          "description": "What the rule does: move the instance, or the instance its link points to, to a state through Workflow's transition.",
+                          "description": "What the rule does, one of the two: move the instance, or the instance its link points to, to a state through Workflow's transition, or set own fields of it, as an update of its own.",
+                          "oneOf": [
+                            {
+                              "required": [
+                                "transition"
+                              ]
+                            },
+                            {
+                              "required": [
+                                "set"
+                              ]
+                            }
+                          ],
                           "properties": {
                             "link": {
                               "description": "A link of the type's Links config: the target is the instance it points to. The instance itself when absent.",
                               "pattern": "^[a-z][A-Za-z0-9]{0,63}$",
                               "type": "string"
+                            },
+                            "set": {
+                              "additionalProperties": {
+                                "oneOf": [
+                                  {
+                                    "type": [
+                                      "string",
+                                      "number",
+                                      "boolean",
+                                      "null"
+                                    ]
+                                  },
+                                  {
+                                    "additionalProperties": false,
+                                    "properties": {
+                                      "field": {
+                                        "description": "An own field of the instance whose write the rule heard, by JSON key, a to-one relation by its name, which gives the key it holds: the instance itself for an enters or a changes rule, the linking instance for an allTerminal or an anyTerminal rule.",
+                                        "minLength": 1,
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "field"
+                                    ],
+                                    "type": "object"
+                                  }
+                                ]
+                              },
+                              "description": "Own fields of the target to set, by JSON key, a to-one relation by its name. The write is an update of the target: its validation, every behavior's guard, Revisions and its change queue meet it as they meet any update, and a target whose guards refuse it is left as it is. A key, an audit field and a field a behavior owns are refused.",
+                              "maxProperties": 64,
+                              "minProperties": 1,
+                              "type": "object"
                             },
                             "transition": {
                               "description": "The state to move the target to.",
@@ -2677,9 +2721,6 @@
                               "type": "string"
                             }
                           },
-                          "required": [
-                            "transition"
-                          ],
                           "type": "object"
                         },
                         "when": {

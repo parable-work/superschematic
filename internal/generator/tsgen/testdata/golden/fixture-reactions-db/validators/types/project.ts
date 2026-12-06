@@ -40,6 +40,8 @@ export function validateProject(value: Project | null | undefined): ValidationRe
 
   expectString(errors, "name", value.name);
 
+  expectString(errors, "headline", value.headline);
+
   if (value.status === null || value.status === undefined) {
     addFieldError(errors, "status", "required", "required field");
   }
@@ -74,6 +76,7 @@ export function validateProjectRequired(value: Project | null | undefined): Scal
 const ProjectKnownFields = new Set<string>([
   'id',
   'name',
+  'headline',
   'status',
   'statusEnteredAt',
   '_version',

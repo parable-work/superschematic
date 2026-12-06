@@ -1,16 +1,19 @@
-//! Reactions, rules that move Workflow statuses after a write commits (D16,
-//! amended; D56), ported onto the pure core (D103) from the engine's,
-//! which is gone (D103, #587): a task that starts moves its project
-//! to active, a project whose tasks are all done is done, one whose task
-//! fails is failed, a ticket marked urgent escalates.
+//! Reactions, rules that move Workflow statuses and set fields after a write
+//! commits (D16, amended; D56; #818), ported onto the pure core (D103) from
+//! the engine's, which is gone (D103, #587): a task that starts moves its
+//! project to active, a project whose tasks are all done is done, one whose
+//! task fails is failed, a ticket marked urgent escalates, and a task that
+//! is done clears its assignee.
 //!
 //! Reactions is a behavior by D103's test. It has no state of its own: no
 //! field, no sub-table, no deadline and no operation; what it moves is
 //! Workflow's, and only through Workflow's `transition` ([`Cx::call`] on
-//! the row, [`Cx::call_on`] on another), whose guards run. It has rules over
-//! how that state changes: each rule is one `when` and one `then`, and acts
-//! only where it can. And it recurs: a project done when its tasks are, a
-//! run failed when a step fails, an escalation when a field moves.
+//! the row, [`Cx::call_on`] on another), whose guards run, and what it sets
+//! is the row's own fields, and only through an update of the row
+//! ([`Cx::update_on`], #818), whose validation and guards run. It has rules
+//! over how that state changes: each rule is one `when` and one `then`, and
+//! acts only where it can. And it recurs: a project done when its tasks
+//! are, a run failed when a step fails, an escalation when a field moves.
 //!
 //! A rule is one `when` and one `then`:
 //!
@@ -38,6 +41,25 @@
 //!   the list holds, or moved the link here while the row is in one.
 //! - `then { transition, link? }`: move the row, or the row its to-one
 //!   relation `link` points at, to the state.
+//! - `then { set, link? }` (#818): set own fields of the row, or of the row
+//!   `link` points at, each named as a changes rule names one (an own field
+//!   by its name, a to-one relation by its name, which sets the key its
+//!   column holds), in one update of that row ([`Cx::update_on`]): its
+//!   validation, every use's guard and its after-change hooks meet it as
+//!   they meet a caller's update, so Revisions records it, and the row's
+//!   change queue carries it, so the row's own rules hear it. A value is a
+//!   string, a number, a boolean, null, which clears the field, or `{
+//!   "field": name }`, the value an own field of the row whose write the
+//!   rule heard holds when the rule runs (the row itself for enters and
+//!   changes, the linking row for allTerminal and anyTerminal), null when
+//!   it holds none. The operand's form is the declarative vocabulary's
+//!   ([`crate::declarative`]), so an object is never a literal. A then
+//!   holds a transition or a set, never both: two rules with one `when` do
+//!   both, in config order.
+//!
+//! What #818 adds after this step is refused at define, by name: `then.each`
+//! (the rows of another table that point at the row, with `unfinished`) and
+//! a value `{ "next": { by, within } }`.
 //!
 //! For `allTerminal` and `anyTerminal`, a state the linking type's Workflow
 //! names in `finished` counts as a terminal state does, with the outcome
@@ -49,11 +71,16 @@
 //! transition to it from where it is, or whose guards veto the transition
 //! is left as it is, and so is a target that is gone, an enters rule on the
 //! row itself once the row has moved on from the state, and a changes rule
-//! with `to` on the row itself once the field holds another value. None of
-//! them refuses the write it heard. A move refused for anything else (a
-//! transition's permission the worker lacks, `forbidden`) refuses the change
-//! command, which fails its message (D68), and a target without Workflow, a
-//! linking type without one, or a state its Workflow lacks is a defect.
+//! with `to` on the row itself once the field holds another value. A set is
+//! left alike: its target gone, a guard's veto of the update, the row moved
+//! on from an enters rule's state or a changes rule's value, and a `{ field
+//! }` of a linking row that is gone. A set that leaves the fields as they
+//! are writes nothing. None of them refuses the write it heard. A move or
+//! an update refused for anything else (a transition's permission the
+//! worker lacks, `forbidden`; an update the row's validation refuses)
+//! refuses the change command, which fails its message (D68), and a target
+//! without Workflow, a linking type without one, a state its Workflow
+//! lacks, or a field the target or the heard row lacks is a defect.
 //!
 //! What changed from the engine, and why. The engine's runner handed it
 //! each committed event of the log after the commit; on a table every
@@ -66,9 +93,10 @@
 //! ([`Behavior::listens`], `Heard::Linked`), which the core reaches through
 //! the linking table's to-one relation: the engine's Links link is that
 //! relation on a table. The runner's principal is the worker's caller. A
-//! chain of moves has no depth limit: the config's cycle check bounds a
-//! row's own rules, and each move is a write its table's queue hears. A
-//! failure fails one message, where the engine halted the subscription.
+//! chain of moves and sets has no depth limit: the config's cycle checks
+//! bound a row's own rules, and each move and each set is a write its
+//! table's queue hears. A failure fails one message, where the engine
+//! halted the subscription.
 //! `holds` (Rollups), `revised` (Revisions and Branches), a link that holds
 //! a list of targets, the value store, and a field a behavior computes at a
 //! read (`Timers.deadlines`), which no column holds and no write carries,
@@ -81,12 +109,20 @@
 //! apply ([`ConfigError::Rule`]): the Workflow `status` names, each field a
 //! changes rule names, the Workflow each rule that reads the status reads,
 //! its states and transitions, a terminal rule on the type itself against
-//! its own relation, a then's link against the type's to-one relations, and
-//! the cycles of its rules on the row itself. The core runs no JSON Schema,
-//! so the schema's checks are written here, held to the declaration file by
-//! this crate's tests. What reads another type (the linking type's relation
-//! and Workflow, a then's target's Workflow) is the build's to check and the
-//! run's, since a type's define check sees its own spec alone.
+//! its own relation, a then's link against the type's to-one relations, a
+//! set on the row itself and a `{ field }` of it against the type's own
+//! fields, and the cycles of its rules on the row itself: the states its
+//! moves go round, and the rules whose sets and moves set one another off
+//! in a circle (a set of a field sets off each changes rule on it whose
+//! `to` is absent or the value set, or any when the value is a `{ field
+//! }`; a move sets off the enters rule of its state and each such changes
+//! rule on the status). The core runs no JSON Schema, so the schema's
+//! checks are written here, held to the declaration file by this crate's
+//! tests. What reads another type (the linking type's relation, Workflow
+//! and fields, a then's target's Workflow and fields) is the build's to
+//! check and the run's, since a type's define check sees its own spec
+//! alone, and so is what the spec does not say of a field: its key, its
+//! audit fields, whether it is optional and what a value of it is.
 //!
 //! configChange: rules hold no state, so any change is allowed, and
 //! Reactions may be added to and removed from a type with rows.
@@ -113,7 +149,8 @@ pub const DECLARATION: &str = include_str!("../declarations/Reactions.behavior.j
 // The members the configSchema's closed objects take.
 const CONFIG_KEYS: [&str; 2] = ["rules", "status"];
 const RULE_KEYS: [&str; 2] = ["then", "when"];
-const THEN_KEYS: [&str; 2] = ["link", "transition"];
+const THEN_KEYS: [&str; 3] = ["link", "set", "transition"];
+const SET_VALUE_KEYS: [&str; 1] = ["field"];
 const WHEN_KEYS: [&str; 6] = [
     "allTerminal",
     "anyTerminal",
@@ -132,6 +169,14 @@ const SCHEMA_PATTERN: &str = "^[A-Za-z][A-Za-z0-9_-]{0,127}$";
 const FIELD_PATTERN: &str = r"^[^.]+(\.[^.]+)*$";
 const FIELD_MAX_LENGTH: usize = 512;
 const RULES_MAX_ITEMS: usize = 64;
+const SET_MAX_PROPERTIES: usize = 64;
+
+// The types of a set's literal, as the configSchema lists them.
+const SET_LITERAL_TYPES: &str = "string,number,boolean,null";
+
+// The issue of #818 whose later step a then's each and a value's next wait
+// for.
+const LATER: &str = "which waits for the next step of #818";
 
 // The outcomes, in the order the configSchema's enum lists them.
 const OUTCOMES: [&str; 3] = ["success", "failure", "neutral"];
@@ -180,12 +225,49 @@ impl ReactionsWhen {
     }
 }
 
-/// What a rule does: move the row, or the row its to-one relation `link`
-/// points at, to a state.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What a set gives a field (#818): a literal, null among them, which
+/// clears it, or the value an own field of the row the rule heard holds.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReactionsValue {
+    /// A string, a number, a boolean or null.
+    Literal(Value),
+    /// An own field of the heard row, as the rule names it: an own field or
+    /// a to-one relation, whose key it gives.
+    Field(String),
+}
+
+/// One field a then sets (#818), as the rule names it (an own field of the
+/// target or a to-one relation of it), and its value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReactionsSet {
+    pub field: String,
+    pub value: ReactionsValue,
+}
+
+/// What a then does to its target: move it to a state, or set own fields of
+/// it (#818), in the config's key order.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ReactionsEffect {
+    Transition(String),
+    Set(Vec<ReactionsSet>),
+}
+
+/// What a rule does, to the row or to the row its to-one relation `link`
+/// points at.
+#[derive(Clone, Debug, PartialEq)]
 pub struct ReactionsThen {
-    pub transition: String,
+    pub effect: ReactionsEffect,
     pub link: Option<String>,
+}
+
+impl ReactionsThen {
+    /// The state it moves its target to; `None` for a then that sets.
+    pub fn transition(&self) -> Option<&str> {
+        match &self.effect {
+            ReactionsEffect::Transition(state) => Some(state),
+            ReactionsEffect::Set(_) => None,
+        }
+    }
 }
 
 /// One rule of a Reactions config.
@@ -227,6 +309,11 @@ impl ReactionsConfig {
     /// and its Workflow, a rule's reason in the engine's words where they
     /// apply, which the core prefixes with the type and the behavior.
     pub fn parse(raw: &Value, target: &ConfigTarget<'_>) -> Result<ReactionsConfig, ConfigError> {
+        // What #818's later step adds is refused by name, before the schema
+        // refuses it as a key it does not know.
+        if let Some(reason) = later(raw) {
+            return Err(reason.into());
+        }
         let issues = config_issues(raw);
         if !issues.is_empty() {
             return Err(ConfigError::Schema(issues.into_issues()));
@@ -351,10 +438,11 @@ impl Behavior for Reactions {
             Heard::Own { change } => own(cx, change),
             Heard::Linked {
                 type_name,
+                key,
                 link,
                 change,
                 ..
-            } => linked(cx, type_name, link, change),
+            } => linked(cx, type_name, key, link, change),
             _ => Ok(()),
         }
     }
@@ -376,7 +464,7 @@ fn own(cx: &Cx<'_, ReactionsConfig>, change: &RowChange) -> Hook<()> {
                 // On the row itself, it acts only while the row is still in
                 // the state it entered.
                 let from = rule.then.link.is_none().then_some(state.as_str());
-                apply(cx, &rule.then, from)?;
+                apply(cx, &rule.then, from, &Listened::Own)?;
             }
             ReactionsWhen::Changes(changes) => {
                 let Some(field) = config.field(&changes.field) else {
@@ -392,7 +480,7 @@ fn own(cx: &Cx<'_, ReactionsConfig>, change: &RowChange) -> Hook<()> {
                         continue;
                     }
                 }
-                apply(cx, &rule.then, None)?;
+                apply(cx, &rule.then, None, &Listened::Own)?;
             }
             _ => {}
         }
@@ -400,11 +488,19 @@ fn own(cx: &Cx<'_, ReactionsConfig>, change: &RowChange) -> Hook<()> {
     Ok(())
 }
 
+// The row whose write a rule heard, which a set's `{ field }` reads: the
+// row the rule runs on, or a row of another type that points at it.
+enum Listened<'a> {
+    Own,
+    Linked { type_name: &'a str, key: &'a str },
+}
+
 // linked runs the allTerminal and anyTerminal rules over a type and link a
 // write of one of its rows that points, or pointed, at the row sets off.
 fn linked(
     cx: &Cx<'_, ReactionsConfig>,
     type_name: &str,
+    key: &str,
     link: &str,
     change: &RowChange,
 ) -> Hook<()> {
@@ -426,7 +522,7 @@ fn linked(
             all_terminal(cx, &linking, terminal)?
         };
         if fired {
-            apply(cx, &rule.then, None)?;
+            apply(cx, &rule.then, None, &Listened::Linked { type_name, key })?;
         }
     }
     Ok(())
@@ -657,12 +753,160 @@ fn wanted(value: Option<&Value>, wanted: Option<&Value>) -> bool {
     wanted.is_none() || equal(value, wanted)
 }
 
-// apply moves a rule's target to its state, where it can: the row, through
-// the Workflow the config reads, or the row its to-one relation points at,
-// through that type's one Workflow. `from`, for an enters rule on the row
-// itself, is the state the row must still be in.
-fn apply(cx: &Cx<'_, ReactionsConfig>, then: &ReactionsThen, from: Option<&str>) -> Hook<()> {
-    let (type_name, key, use_id, flow) = match &then.link {
+// apply does what a rule's then says, where it can: a move of its target or
+// a set of its target's fields. `from`, for an enters rule on the row
+// itself, is the state the row must still be in; `listened` is the row
+// whose write the rule heard.
+fn apply(
+    cx: &Cx<'_, ReactionsConfig>,
+    then: &ReactionsThen,
+    from: Option<&str>,
+    listened: &Listened<'_>,
+) -> Hook<()> {
+    match &then.effect {
+        ReactionsEffect::Transition(to) => move_to(cx, then.link.as_deref(), to, from),
+        ReactionsEffect::Set(sets) => set(cx, then.link.as_deref(), sets, from, listened),
+    }
+}
+
+// set writes a rule's fields on its target, where it can (#818): the row,
+// or the row its to-one relation points at, in one update of that row,
+// which its validation, guards and after-change hooks meet as a caller's.
+// A target that is gone, a row that moved on from the state an enters rule
+// on it heard, a `{ field }` of a heard row that is gone, and an update a
+// guard vetoes leave the target as it is.
+fn set(
+    cx: &Cx<'_, ReactionsConfig>,
+    link: Option<&str>,
+    sets: &[ReactionsSet],
+    from: Option<&str>,
+    listened: &Listened<'_>,
+) -> Hook<()> {
+    let (type_name, key) = match link {
+        None => {
+            if let Some(from) = from {
+                let status = cx
+                    .config()
+                    .status
+                    .as_deref()
+                    .and_then(|use_id| cx.get_of(use_id, workflow::STATUS));
+                if status.as_ref().and_then(Value::as_str) != Some(from) {
+                    return Ok(());
+                }
+            }
+            (
+                cx.type_name().to_owned(),
+                cx.key().unwrap_or_default().to_owned(),
+            )
+        }
+        Some(link) => {
+            let Some((field, target)) = relation_of(cx, link)? else {
+                return Ok(());
+            };
+            let Some(key) = cx.own_field(&field).as_ref().and_then(key_of) else {
+                return Ok(());
+            };
+            (target, key)
+        }
+    };
+    let Some(spec) = cx.read_spec(&type_name)? else {
+        return Ok(());
+    };
+    // The heard row's own fields as the run has them, and its type's spec;
+    // none for a linking row that is gone.
+    let heard = match listened {
+        Listened::Own => cx.read_spec(cx.type_name())?.map(|spec| (spec, cx.own())),
+        Listened::Linked { type_name, key } => match cx.row_of(type_name, key)? {
+            Some(row) => cx.read_spec(type_name)?.map(|spec| (spec, row.own)),
+            None => None,
+        },
+    };
+    let mut patch = Map::new();
+    for one in sets {
+        let Some(field) = named_field(&spec.fields, &one.field) else {
+            return Err(cx.defect(format!(
+                "a rule sets {} of {type_name} {key}, which is not a field of {type_name} ({})",
+                one.field,
+                listed(&own_names(&spec.fields))
+            )));
+        };
+        let value = match &one.value {
+            ReactionsValue::Literal(value) => value.clone(),
+            ReactionsValue::Field(name) => {
+                let Some((heard_spec, own)) = &heard else {
+                    return Ok(());
+                };
+                let Some(read) = named_field(&heard_spec.fields, name) else {
+                    return Err(cx.defect(format!(
+                        "a rule sets {} of {type_name} {key} to field {name} of {}, which has no such field ({})",
+                        one.field,
+                        heard_spec.name,
+                        listed(&own_names(&heard_spec.fields))
+                    )));
+                };
+                own.get(&read.name).cloned().unwrap_or(Value::Null)
+            }
+        };
+        patch.insert(field.name.clone(), value);
+    }
+    if cx.row_of(&type_name, &key)?.is_none() {
+        return Ok(());
+    }
+    match cx.update_on(&type_name, &key, &Value::Object(patch)) {
+        Ok(_) => Ok(()),
+        // A guard's refusal leaves the target as it is.
+        Err(stop)
+            if stop
+                .refusal()
+                .is_some_and(|refusal| refusal.code == Code::Vetoed) =>
+        {
+            Ok(())
+        }
+        Err(stop) => Err(stop),
+    }
+}
+
+// named_field is the own field of a type a rule names: an own field by its
+// name, or a to-one relation by its name, whose field holds its key.
+fn named_field<'s>(fields: &'s [FieldSpec], name: &str) -> Option<&'s FieldSpec> {
+    fields
+        .iter()
+        .find(|field| field.relation.is_none() && field.name == name)
+        .or_else(|| {
+            fields.iter().find(|field| {
+                field
+                    .relation
+                    .as_ref()
+                    .is_some_and(|relation| relation.name == name)
+            })
+        })
+}
+
+// own_names lists a type's own fields as a rule names them: a relation by
+// its name.
+fn own_names(fields: &[FieldSpec]) -> Vec<&str> {
+    fields
+        .iter()
+        .map(|field| {
+            field
+                .relation
+                .as_ref()
+                .map_or(field.name.as_str(), |relation| relation.name.as_str())
+        })
+        .collect()
+}
+
+// move_to moves a rule's target to its state, where it can: the row,
+// through the Workflow the config reads, or the row its to-one relation
+// points at, through that type's one Workflow. `from`, for an enters rule
+// on the row itself, is the state the row must still be in.
+fn move_to(
+    cx: &Cx<'_, ReactionsConfig>,
+    link: Option<&str>,
+    to: &str,
+    from: Option<&str>,
+) -> Hook<()> {
+    let (type_name, key, use_id, flow) = match link {
         None => {
             let Some(use_id) = &cx.config().status else {
                 return Err(cx.defect("a then reached its move with no Workflow to move"));
@@ -693,14 +937,12 @@ fn apply(cx: &Cx<'_, ReactionsConfig>, then: &ReactionsThen, from: Option<&str>)
                 [entry] => *entry,
                 [] => {
                     return Err(cx.defect(format!(
-                        "a rule moves {target} {key} to {}, but {target} does not compose Workflow",
-                        then.transition
+                        "a rule moves {target} {key} to {to}, but {target} does not compose Workflow"
                     )))
                 }
                 _ => {
                     return Err(cx.defect(format!(
-                        "a rule moves {target} {key} to {}, and {target} has several Workflows ({}); a rule moves a type's one Workflow",
-                        then.transition,
+                        "a rule moves {target} {key} to {to}, and {target} has several Workflows ({}); a rule moves a type's one Workflow",
                         ids_of(&workflows)
                     )))
                 }
@@ -709,10 +951,9 @@ fn apply(cx: &Cx<'_, ReactionsConfig>, then: &ReactionsThen, from: Option<&str>)
         }
     };
     let states = strings(flow.get("states"));
-    if !states.contains(&then.transition) {
+    if !states.iter().any(|state| state == to) {
         return Err(cx.defect(format!(
-            "a rule moves {type_name} {key} to {}, which is not a state of {type_name}'s Workflow ({})",
-            then.transition,
+            "a rule moves {type_name} {key} to {to}, which is not a state of {type_name}'s Workflow ({})",
             states.join(", ")
         )));
     }
@@ -722,7 +963,7 @@ fn apply(cx: &Cx<'_, ReactionsConfig>, then: &ReactionsThen, from: Option<&str>)
     let Some(status) = workflow::status_of(&row, &use_id) else {
         return Ok(());
     };
-    if status == then.transition || from.is_some_and(|from| status != from) {
+    if status == to || from.is_some_and(|from| status != from) {
         return Ok(());
     }
     let allowed = flow
@@ -732,13 +973,13 @@ fn apply(cx: &Cx<'_, ReactionsConfig>, then: &ReactionsThen, from: Option<&str>)
         .flatten()
         .any(|edge| {
             edge.get("from").and_then(Value::as_str) == Some(status)
-                && edge.get("to").and_then(Value::as_str) == Some(then.transition.as_str())
+                && edge.get("to").and_then(Value::as_str) == Some(to)
         });
     if !allowed {
         return Ok(());
     }
-    let params = json!({ "to": then.transition });
-    let moved = if then.link.is_none() {
+    let params = json!({ "to": to });
+    let moved = if link.is_none() {
         cx.call(&use_id, workflow::TRANSITION, &params)
     } else {
         cx.call_on(&type_name, &key, &use_id, workflow::TRANSITION, &params)
@@ -872,23 +1113,69 @@ fn rule_of(raw: &Value) -> Read {
         );
     };
     let then = raw.get("then").cloned().unwrap_or(Value::Null);
+    let effect = match then.get("set").and_then(Value::as_object) {
+        Some(set) => ReactionsEffect::Set(
+            set.iter()
+                .map(|(field, value)| ReactionsSet {
+                    field: field.clone(),
+                    value: match value.get("field").and_then(Value::as_str) {
+                        Some(name) => ReactionsValue::Field(name.to_owned()),
+                        None => ReactionsValue::Literal(value.clone()),
+                    },
+                })
+                .collect(),
+        ),
+        None => ReactionsEffect::Transition(text(&then, "transition")),
+    };
     Read::Rule(ReactionsRule {
         when,
         then: ReactionsThen {
-            transition: text(&then, "transition"),
+            effect,
             link: then.get("link").and_then(Value::as_str).map(str::to_owned),
         },
     })
 }
 
+// later is why a config waits for #818's next step, or None: a then that
+// names each, the rows of another table that point at the row, and a set
+// whose value is `{ next }`, the row that follows the one a relation points
+// at. Each is refused by name, where the configSchema would refuse a key it
+// does not know.
+fn later(raw: &Value) -> Option<String> {
+    let rules = raw.get("rules")?.as_array()?;
+    for (index, rule) in rules.iter().enumerate() {
+        let n = index + 1;
+        let Some(then) = rule.get("then").and_then(Value::as_object) else {
+            continue;
+        };
+        if then.contains_key("each") {
+            return Some(format!(
+                "rule {n}: then.each sets the instances of another type that link to this one, {LATER}: a then sets fields of the instance itself, or of the one its link points to"
+            ));
+        }
+        let set = then.get("set").and_then(Value::as_object);
+        for (field, value) in set.into_iter().flatten() {
+            if value
+                .as_object()
+                .is_some_and(|members| members.contains_key("next"))
+            {
+                return Some(format!(
+                    "rule {n}: then.set.{field} is {{ next }}, the instance that follows the one a link points to, {LATER}: a value is a string, a number, a boolean, null, or {{ field }} of the instance the rule heard"
+                ));
+            }
+        }
+    }
+    None
+}
+
 // places lists where a rule reads the status of the Workflow the config
-// reads: an enters rule, and a then with no link.
+// reads: an enters rule, and a then with no link that moves the row.
 fn places(rule: &ReactionsRule) -> Vec<&'static str> {
     let mut places = Vec::new();
     if matches!(rule.when, ReactionsWhen::Enters(_)) {
         places.push("when.enters");
     }
-    if rule.then.link.is_none() {
+    if rule.then.link.is_none() && rule.then.transition().is_some() {
         places.push("then");
     }
     places
@@ -1009,22 +1296,7 @@ fn fields_of(
         let name = changes.field.as_str();
         let resolved = if name.contains('.') {
             qualified(&at, name, spec)?
-        } else if let Some(field) = spec
-            .fields
-            .iter()
-            .find(|field| field.relation.is_none() && field.name == name)
-        {
-            ReactionsField {
-                use_id: None,
-                field: field.name.clone(),
-                members: Vec::new(),
-            }
-        } else if let Some(field) = spec.fields.iter().find(|field| {
-            field
-                .relation
-                .as_ref()
-                .is_some_and(|relation| relation.name == name)
-        }) {
+        } else if let Some(field) = named_field(spec.fields, name) {
             ReactionsField {
                 use_id: None,
                 field: field.name.clone(),
@@ -1143,8 +1415,10 @@ fn flow_of(entry: &UseSpec) -> Option<Flow> {
     })
 }
 
-// check_rules holds the rules to the type's Workflow and relations, in the
-// engine's words, and refuses the cycles of the rules on the row itself.
+// check_rules holds the rules to the type's Workflow, relations and own
+// fields, in the engine's words, and refuses the cycles of the rules on the
+// row itself: the states its moves go round, and the rules whose sets set
+// one another off in a circle.
 fn check_rules(
     rules: &[(usize, &ReactionsRule)],
     fields: &[(String, ReactionsField)],
@@ -1163,6 +1437,7 @@ fn check_rules(
         )
     };
     let mut moves: Vec<(String, String)> = Vec::new();
+    let mut selves: Vec<Own<'_>> = Vec::new();
     for (n, rule) in rules {
         let at = format!("rule {n}");
         if let (ReactionsWhen::Enters(state), Some(flow)) = (&rule.when, &flow) {
@@ -1222,19 +1497,91 @@ fn check_rules(
                 )
                 .into());
             }
+        }
+        // A set on the row itself names the type's own fields, and so does
+        // a { field } of the row an enters or a changes rule heard, which
+        // is the row itself; a field anchor's field is its behavior's.
+        if let ReactionsEffect::Set(sets) = &rule.then.effect {
+            let anchored = |name: &str| spec.uses.iter().find(|entry| entry.field() == Some(name));
+            for one in sets {
+                let name = one.field.as_str();
+                if rule.then.link.is_none() {
+                    if let Some(entry) = anchored(name) {
+                        return Err(format!(
+                            "{at}: then.set names {name}, which is behavior {}'s field: only its operations change it",
+                            entry.behavior
+                        )
+                        .into());
+                    }
+                    if named_field(spec.fields, name).is_none() {
+                        return Err(format!(
+                            "{at}: then.set names {name}, which is not a field of {} ({})",
+                            spec.name,
+                            listed(&own_names(spec.fields))
+                        )
+                        .into());
+                    }
+                }
+                let ReactionsValue::Field(read) = &one.value else {
+                    continue;
+                };
+                if rule.when.terminal().is_some() {
+                    continue;
+                }
+                if let Some(entry) = anchored(read) {
+                    return Err(format!(
+                        "{at}: then.set.{name} reads field {read}, which is behavior {}'s field: a set reads an own field of the instance the rule heard",
+                        entry.behavior
+                    )
+                    .into());
+                }
+                if named_field(spec.fields, read).is_none() {
+                    return Err(format!(
+                        "{at}: then.set.{name} reads field {read}, which is not a field of {} ({})",
+                        spec.name,
+                        listed(&own_names(spec.fields))
+                    )
+                    .into());
+                }
+            }
+        }
+        if rule.then.link.is_some() {
             continue;
         }
+        // What a rule on the row itself hears of the row, for the circles
+        // its sets and moves make.
+        let on_own_status = on_status
+            .filter(|(_, entry)| status_use.is_some_and(|status| status.id() == entry.id()));
+        let hears = match &rule.when {
+            ReactionsWhen::Enters(state) => Hears::Status(Some(state.as_str())),
+            ReactionsWhen::Changes(changes) => match on_own_status {
+                Some(_) => Hears::Status(changes.to.as_ref().and_then(Value::as_str)),
+                None => fields
+                    .iter()
+                    .find(|(known, _)| *known == changes.field)
+                    .filter(|(_, field)| field.use_id.is_none())
+                    .map_or(Hears::Nothing, |(_, field)| {
+                        Hears::Field(field.field.as_str(), changes.to.as_ref())
+                    }),
+            },
+            _ => Hears::Nothing,
+        };
+        selves.push(Own {
+            n: *n,
+            hears,
+            effect: &rule.then.effect,
+        });
+        let Some(to) = rule.then.transition() else {
+            continue;
+        };
         let Some(flow) = &flow else {
             continue;
         };
-        let to = rule.then.transition.as_str();
         if !flow.states.iter().any(|state| state == to) {
             return Err(format!("{at}: then.transition {}", not_state(flow, to)).into());
         }
         // An enters rule, and a changes rule on the status with to, acts
         // only while the row is still in that state.
-        let on_own_status = on_status
-            .filter(|(_, entry)| status_use.is_some_and(|status| status.id() == entry.id()));
         let from = match &rule.when {
             ReactionsWhen::Enters(state) => Some(state.as_str()),
             _ => on_own_status
@@ -1277,7 +1624,105 @@ fn check_rules(
         )
         .into());
     }
+    if let Some(found) = circle(&selves, spec.fields) {
+        let rules: Vec<String> = found.iter().map(|n| format!("rule {n}")).collect();
+        return Err(format!(
+            "its rules on the instance itself set one another off for ever: {}",
+            rules.join(", ")
+        )
+        .into());
+    }
     Ok(())
+}
+
+// What a rule on the row itself hears of the row: a move of the status the
+// config reads, into a state when it names one, or a move of an own field,
+// to a value when it names one.
+enum Hears<'a> {
+    Nothing,
+    Status(Option<&'a str>),
+    Field(&'a str, Option<&'a Value>),
+}
+
+// A rule on the row itself, for the circles its rules make: its number,
+// what it hears and what it does.
+struct Own<'a> {
+    n: usize,
+    hears: Hears<'a>,
+    effect: &'a ReactionsEffect,
+}
+
+// fires reports whether what one rule on the row itself does can set
+// another off: a move into the state the other hears, or any state when it
+// names none; a set of the field the other hears, to the value it names, to
+// any value when it names none, or to a `{ field }`, whose value no config
+// knows. A set of null moves a field to no value, which no `to` names.
+fn fires(from: &Own<'_>, to: &Own<'_>, fields: &[FieldSpec]) -> bool {
+    match (from.effect, &to.hears) {
+        (ReactionsEffect::Transition(state), Hears::Status(heard)) => {
+            heard.is_none_or(|heard| heard == state)
+        }
+        (ReactionsEffect::Set(sets), Hears::Field(field, wanted)) => sets.iter().any(|one| {
+            named_field(fields, &one.field).is_some_and(|named| named.name == *field)
+                && match &one.value {
+                    ReactionsValue::Field(_) => true,
+                    ReactionsValue::Literal(Value::Null) => wanted.is_none(),
+                    ReactionsValue::Literal(value) => {
+                        wanted.is_none_or(|wanted| json_equal(wanted, value))
+                    }
+                }
+        }),
+        _ => false,
+    }
+}
+
+// circle finds rules on the row itself that set one another off in a
+// circle with a set in it (#818), from the first rule that sets: each
+// rule's number, the first again at the end. A circle of moves alone is the
+// states' to find ([`cycle`]), which knows a move into the state a row is
+// in changes nothing.
+fn circle(selves: &[Own<'_>], fields: &[FieldSpec]) -> Option<Vec<usize>> {
+    fn visit(
+        at: usize,
+        goal: usize,
+        selves: &[Own<'_>],
+        fields: &[FieldSpec],
+        path: &mut Vec<usize>,
+        seen: &mut [bool],
+    ) -> bool {
+        for next in 0..selves.len() {
+            if !fires(&selves[at], &selves[next], fields) {
+                continue;
+            }
+            if next == goal {
+                return true;
+            }
+            if seen[next] {
+                continue;
+            }
+            seen[next] = true;
+            path.push(next);
+            if visit(next, goal, selves, fields, path, seen) {
+                return true;
+            }
+            path.pop();
+        }
+        false
+    }
+    for start in 0..selves.len() {
+        if !matches!(selves[start].effect, ReactionsEffect::Set(_)) {
+            continue;
+        }
+        let mut path = vec![start];
+        let mut seen = vec![false; selves.len()];
+        seen[start] = true;
+        if visit(start, start, selves, fields, &mut path, &mut seen) {
+            let mut found: Vec<usize> = path.iter().map(|at| selves[*at].n).collect();
+            found.push(selves[start].n);
+            return Some(found);
+        }
+    }
+    None
 }
 
 // status_field is the Workflow use whose status a changes rule's field is:
@@ -1408,16 +1853,35 @@ fn rule_issues(at: &str, rule: &Value, issues: &mut Issues) {
 }
 
 fn then_issues(at: &str, then: &Value, issues: &mut Issues) {
+    const ONE_OF: &str = "must match exactly one schema in oneOf";
     let Some(members) = then.as_object() else {
         issues.push(at, "type", "must be object");
+        // What is no object meets both branches of the oneOf, each a
+        // required member of an object.
+        issues.push(at, "oneOf", ONE_OF);
         return;
     };
     unknown_keys(at, members, &THEN_KEYS, issues);
-    match members.get("transition") {
-        None => issues.push(at, "required", "must have required property 'transition'"),
-        Some(transition) => {
-            schema::text_issues(&schema::member(at, "transition"), transition, issues);
+    // A then holds a transition or a set, one of the two.
+    match (members.get("transition"), members.get("set")) {
+        (Some(_), None) | (None, Some(_)) => {}
+        (Some(_), Some(_)) => issues.push(at, "oneOf", ONE_OF),
+        (None, None) => {
+            for key in ["set", "transition"] {
+                issues.push(
+                    at,
+                    "required",
+                    format!("must have required property '{key}'"),
+                );
+            }
+            issues.push(at, "oneOf", ONE_OF);
         }
+    }
+    if let Some(transition) = members.get("transition") {
+        schema::text_issues(&schema::member(at, "transition"), transition, issues);
+    }
+    if let Some(set) = members.get("set") {
+        set_issues(&schema::member(at, "set"), set, issues);
     }
     if let Some(link) = members.get("link") {
         pattern_issues(
@@ -1428,6 +1892,52 @@ fn then_issues(at: &str, then: &Value, issues: &mut Issues) {
             issues,
         );
     }
+}
+
+// set_issues lists what a then's set breaks of `{ type: object,
+// minProperties: 1, maxProperties: 64, additionalProperties: <a value> }`.
+fn set_issues(at: &str, set: &Value, issues: &mut Issues) {
+    let Some(members) = set.as_object() else {
+        issues.push(at, "type", "must be object");
+        return;
+    };
+    if members.is_empty() {
+        issues.push(at, "minProperties", "must NOT have fewer than 1 properties");
+    }
+    if members.len() > SET_MAX_PROPERTIES {
+        issues.push(
+            at,
+            "maxProperties",
+            format!("must NOT have more than {SET_MAX_PROPERTIES} properties"),
+        );
+    }
+    for (field, value) in members {
+        set_value_issues(&schema::member(at, field), value, issues);
+    }
+}
+
+// set_value_issues lists what a set's value breaks of its oneOf, as ajv
+// reports it: nothing for a string, a number, a boolean, null or `{ field
+// }`; else each branch's issues and the oneOf's own.
+fn set_value_issues(at: &str, value: &Value, issues: &mut Issues) {
+    let mut found = Issues::default();
+    match value {
+        Value::Object(members) => {
+            unknown_keys(at, members, &SET_VALUE_KEYS, &mut found);
+            match members.get("field") {
+                None => found.push(at, "required", "must have required property 'field'"),
+                Some(field) => schema::text_issues(&schema::member(at, "field"), field, &mut found),
+            }
+            if found.is_empty() {
+                return;
+            }
+        }
+        Value::Array(_) => found.push(at, "type", "must be object"),
+        _ => return,
+    }
+    found.push(at, "type", format!("must be {SET_LITERAL_TYPES}"));
+    found.push(at, "oneOf", "must match exactly one schema in oneOf");
+    issues.extend(found);
 }
 
 fn when_issues(at: &str, when: &Value, issues: &mut Issues) {
@@ -1663,6 +2173,42 @@ mod tests {
         }
         assert!(!is_link(&format!("a{}", "b".repeat(64))));
         assert!(is_link(&format!("a{}", "b".repeat(63))));
+    }
+
+    /// The checks of a then written by hand say what the crate's schema
+    /// walker says of the declaration's then, issue for issue (#818).
+    #[test]
+    fn a_thens_checks_are_the_schema_walkers() {
+        let file: Value = serde_json::from_str(DECLARATION).expect("the declaration parses");
+        let schema = &file["configSchema"]["properties"]["rules"]["items"]["properties"]["then"];
+        assert!(schema.is_object());
+        let many: Map<String, Value> = (0..65).map(|i| (format!("f{i}"), json!(1))).collect();
+        for then in [
+            json!(5),
+            json!({}),
+            json!({"transition": "done"}),
+            json!({"set": {"a": 1}}),
+            json!({"transition": "done", "set": {"a": null}}),
+            json!({"set": {}}),
+            json!({"set": [1]}),
+            json!({"set": {"a": [1]}}),
+            json!({"set": {"a": {}}}),
+            json!({"set": {"a": {"field": ""}}}),
+            json!({"set": {"a": {"field": "b", "x": 1}}}),
+            json!({"set": {"a": {"field": 1}}}),
+            json!({"set": {"a": {"next": {"by": "startsAt"}}}}),
+            json!({"link": "Bad", "transition": "", "x": 1}),
+            json!({"link": "project", "set": {"a": {"field": "b"}, "b": true, "c": 1.5, "d": "x", "e": null}}),
+            json!({"set": many}),
+        ] {
+            let mut found = Issues::default();
+            then_issues("", &then, &mut found);
+            assert_eq!(
+                found.into_issues(),
+                crate::ajv::issues(schema, &then, crate::ajv::Words::Config),
+                "{then}"
+            );
+        }
     }
 
     #[test]

@@ -463,6 +463,7 @@ func fillPageAfterNulls(stmt, pageKey, placeholder, pageKeyTenant, columns, col,
 type ProjectFields struct {
 	Id              bool
 	Name            bool
+	Headline        bool
 	Status          bool
 	StatusEnteredAt bool
 	Version         bool
@@ -477,6 +478,9 @@ func (f ProjectFields) ToStringSlice() []string {
 	}
 	if f.Name {
 		fields = append(fields, "name")
+	}
+	if f.Headline {
+		fields = append(fields, "headline")
 	}
 	if f.Status {
 		fields = append(fields, "status")
@@ -503,6 +507,7 @@ func (ProjectFields) All() ProjectFields {
 	return ProjectFields{
 		Id:              true,
 		Name:            true,
+		Headline:        true,
 		Status:          true,
 		StatusEnteredAt: true,
 		Version:         true,
@@ -522,6 +527,7 @@ func (ProjectFields) WithoutAudit() ProjectFields {
 	return ProjectFields{
 		Id:              true,
 		Name:            true,
+		Headline:        true,
 		Status:          true,
 		StatusEnteredAt: true,
 		Version:         true,
@@ -534,6 +540,7 @@ type ProjectOrderByField string
 const (
 	ProjectOrderById              ProjectOrderByField = "id"
 	ProjectOrderByName            ProjectOrderByField = "name"
+	ProjectOrderByHeadline        ProjectOrderByField = "headline"
 	ProjectOrderByStatus          ProjectOrderByField = "status"
 	ProjectOrderByStatusEnteredAt ProjectOrderByField = "status_entered_at"
 	ProjectOrderByVersion         ProjectOrderByField = "_version"
@@ -578,6 +585,7 @@ type ProjectSortField string
 const (
 	ProjectSortById              ProjectSortField = "id"
 	ProjectSortByName            ProjectSortField = "name"
+	ProjectSortByHeadline        ProjectSortField = "headline"
 	ProjectSortByStatus          ProjectSortField = "status"
 	ProjectSortByStatusEnteredAt ProjectSortField = "statusEnteredAt"
 )
@@ -603,13 +611,13 @@ func ParseProjectSort(text string) (ProjectSort, error) {
 	terms := make([]ProjectSort, 0, len(parts))
 	for _, part := range parts {
 		if part == "" {
-			return ProjectSort{}, fmt.Errorf("orm: Project sorts by id, name, status and statusEnteredAt, not %q", text)
+			return ProjectSort{}, fmt.Errorf("orm: Project sorts by id, name, headline, status and statusEnteredAt, not %q", text)
 		}
 		parsed := ProjectSort{Field: ProjectSortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
 		switch parsed.Field {
-		case ProjectSortById, ProjectSortByName, ProjectSortByStatus, ProjectSortByStatusEnteredAt:
+		case ProjectSortById, ProjectSortByName, ProjectSortByHeadline, ProjectSortByStatus, ProjectSortByStatusEnteredAt:
 		default:
-			return ProjectSort{}, fmt.Errorf("orm: Project sorts by id, name, status and statusEnteredAt, not %q", text)
+			return ProjectSort{}, fmt.Errorf("orm: Project sorts by id, name, headline, status and statusEnteredAt, not %q", text)
 		}
 		if seen[parsed.Field] {
 			return ProjectSort{}, fmt.Errorf("orm: Project sort repeats field %q in %q", string(parsed.Field), text)
@@ -952,6 +960,7 @@ const (
 type ProjectFilter struct {
 	Id              *UUIDFilter
 	Name            *StringFilter
+	Headline        *StringFilter
 	Status          *StateFilter[ProjectStatusState]
 	StatusEnteredAt *DateTimeFilter
 	Version         *Int64Filter
@@ -982,7 +991,9 @@ type ProjectFilter struct {
 
 // ProjectUpdate provides fields that can be updated
 type ProjectUpdate struct {
-	Name *string
+	Name            *string
+	Headline        *string
+	HeadlineSetNull bool
 	// UpdatedBy is automatically set if not provided and user is in context
 	UpdatedBy *types.IdentityUUID
 }
@@ -996,6 +1007,12 @@ func NewProjectSnapshotUpdate(input *types.Project) *ProjectUpdate {
 		return update
 	}
 	update.Name = &input.Name
+	var zeroHeadline string
+	if input.Headline == zeroHeadline {
+		update.HeadlineSetNull = true
+	} else {
+		update.Headline = &input.Headline
+	}
 	return update
 }
 
@@ -1007,6 +1024,12 @@ func (u *ProjectUpdate) ApplyTo(row *types.Project) {
 	}
 	if u.Name != nil {
 		row.Name = *u.Name
+	}
+	if u.HeadlineSetNull {
+		var zeroHeadline string
+		row.Headline = zeroHeadline
+	} else if u.Headline != nil {
+		row.Headline = *u.Headline
 	}
 }
 
@@ -1073,6 +1096,16 @@ func (f *ProjectFilter) conditions(args *[]interface{}, paramOffset int) []strin
 			conditions = appendFilterArg(conditions, args, &paramNum, `project."name" ILIKE $%d`, "%"+*f.Name.ILike+"%")
 		}
 		conditions = appendFilterNull(conditions, f.Name.IsNull, `project."name" IS NULL`, `project."name" IS NOT NULL`)
+	}
+	if f.Headline != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `project.headline = $%d`, f.Headline.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `project.headline IS DISTINCT FROM $%d`, f.Headline.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `project.headline IN (%s)`, f.Headline.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(project.headline IN (%s)) IS NOT TRUE`, f.Headline.NotIn)
+		if f.Headline.ILike != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `project.headline ILIKE $%d`, "%"+*f.Headline.ILike+"%")
+		}
+		conditions = appendFilterNull(conditions, f.Headline.IsNull, `project.headline IS NULL`, `project.headline IS NOT NULL`)
 	}
 	if f.Status != nil {
 		if f.Status.Eq != nil {

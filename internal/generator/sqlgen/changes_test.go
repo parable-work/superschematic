@@ -32,7 +32,7 @@ func TestChangeTriggers(t *testing.T) {
 		names = append(names, fmt.Sprintf("%s %s %s %s %s %v", c.Origin, c.Queue, c.QueueTable, c.FunctionName, c.TriggerName, c.Image))
 	}
 	want := []string{
-		"Project ProjectChange project_change_queue project_changes trg_project_changes [name status status_entered_at]",
+		"Project ProjectChange project_change_queue project_changes trg_project_changes [name headline status status_entered_at]",
 		"Task TaskChange task_change_queue task_changes trg_task_changes [title priority project_id status status_entered_at]",
 	}
 	if strings.Join(names, "\n") != strings.Join(want, "\n") {

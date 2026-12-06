@@ -70,7 +70,7 @@
     "Project": {
       "name": "Project",
       "owner": "src/projects.schema.ts",
-      "comment": "A project (D103): its status is a Workflow, which its tasks move. It is\ndone once every task is done with success, and failed once one fails. The\nrules hear Task's writes through task.project, whoever makes them.",
+      "comment": "A project (D103): its status is a Workflow, which its tasks move. It is\ndone once every task is done with success, and failed once one fails. The\nrules hear Task's writes through task.project, whoever makes them. Its\nheadline is the title of the task that last started, which that task's\nrule sets (#818).",
       "role": "DBTable",
       "behaviors": [
         {
@@ -174,6 +174,12 @@
           "required": true
         },
         {
+          "name": "headline",
+          "typeRef": {
+            "name": "string"
+          }
+        },
+        {
           "name": "status",
           "description": "The state the instance is in.",
           "typeRef": {
@@ -264,7 +270,7 @@
     "Task": {
       "name": "Task",
       "owner": "src/projects.schema.ts",
-      "comment": "A task of a project (D103): a task that starts moves its project to\nactive, and one marked urgent starts.",
+      "comment": "A task of a project (D103): a task that starts moves its project to\nactive, and one marked urgent starts. A task that starts gives its\nproject its title as the headline, an update of the project, and one\nthat is done clears its own priority, an update of itself (#818).",
       "role": "DBTable",
       "behaviors": [
         {
@@ -290,6 +296,29 @@
                     "field": "priority",
                     "to": "urgent"
                   }
+                }
+              },
+              {
+                "then": {
+                  "link": "project",
+                  "set": {
+                    "headline": {
+                      "field": "title"
+                    }
+                  }
+                },
+                "when": {
+                  "enters": "doing"
+                }
+              },
+              {
+                "then": {
+                  "set": {
+                    "priority": null
+                  }
+                },
+                "when": {
+                  "enters": "done"
                 }
               }
             ]

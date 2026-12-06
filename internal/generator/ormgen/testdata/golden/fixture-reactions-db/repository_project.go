@@ -4,8 +4,10 @@ package orm
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -27,8 +29,9 @@ type ProjectRepository struct {
 // its behaviors own (D103), which only their operations change, and its
 // version. A member left unset takes its column's default, or the schema's.
 type ProjectCreate struct {
-	Id   *types.IdentityUUID
-	Name string
+	Id       *types.IdentityUUID
+	Name     string
+	Headline string
 }
 
 // row is the row input creates, without the fields the behaviors own and
@@ -40,6 +43,7 @@ func (input *ProjectCreate) row() *types.Project {
 	}
 	row.Id = input.Id
 	row.Name = input.Name
+	row.Headline = input.Headline
 	return row
 }
 
@@ -132,6 +136,9 @@ func (r *ProjectRepository) RunChange(ctx context.Context, change types.ProjectC
 func (r *ProjectRepository) coreOwn(row *types.Project) map[string]any {
 	own := map[string]any{}
 	own["name"] = row.Name
+	if !reflect.ValueOf(row.Headline).IsZero() {
+		own["headline"] = row.Headline
+	}
 	return own
 }
 
@@ -151,6 +158,9 @@ func (r *ProjectRepository) createKey(row *types.Project) string {
 func (r *ProjectRepository) createColumns(row *types.Project) (map[string]any, error) {
 	columns := map[string]any{}
 	columns["name"] = row.Name
+	if !reflect.ValueOf(row.Headline).IsZero() {
+		columns["headline"] = row.Headline
+	}
 	return columns, nil
 }
 
@@ -160,6 +170,11 @@ func (r *ProjectRepository) corePatch(update *ProjectUpdate) map[string]any {
 	patch := map[string]any{}
 	if update.Name != nil {
 		patch["name"] = *update.Name
+	}
+	if update.HeadlineSetNull {
+		patch["headline"] = nil
+	} else if update.Headline != nil {
+		patch["headline"] = *update.Headline
 	}
 	return patch
 }
@@ -172,6 +187,14 @@ func (r *ProjectRepository) updateColumns(ctx context.Context, update *ProjectUp
 	columns := map[string]any{}
 	if update.Name != nil {
 		columns["name"] = *update.Name
+	}
+	if update.Headline != nil && update.HeadlineSetNull {
+		return nil, fmt.Errorf("headline cannot be updated with both value and null assignment")
+	}
+	if update.HeadlineSetNull {
+		columns["headline"] = nil
+	} else if update.Headline != nil {
+		columns["headline"] = *update.Headline
 	}
 	return columns, nil
 }
@@ -247,6 +270,7 @@ func (r *ProjectRepository) applyPreparedOwned(row *types.Project, owned rules.O
 var ProjectAllowedFields = map[string]bool{
 	"id":                true,
 	"name":              true,
+	"headline":          true,
 	"status":            true,
 	"status_entered_at": true,
 	"_version":          true,
@@ -256,6 +280,7 @@ var ProjectAllowedFields = map[string]bool{
 var ProjectQuotedFields = map[string]string{
 	"id":                `id`,
 	"name":              `"name"`,
+	"headline":          `headline`,
 	"status":            `status`,
 	"status_entered_at": `status_entered_at`,
 	"_version":          `_version`,
@@ -268,7 +293,7 @@ var ProjectSQL = struct {
 	Columns string
 }{
 	Table:   `project`,
-	Columns: `"id", "name", "status", "status_entered_at", "_version"`,
+	Columns: `"id", "name", "headline", "status", "status_entered_at", "_version"`,
 }
 
 // projectSortColumns are the columns of Project's sort fields, by
@@ -282,6 +307,7 @@ var projectSortColumns = map[ProjectSortField]struct {
 }{
 	ProjectSortById:              {`project.id`, `page_key.id`, false},
 	ProjectSortByName:            {`project."name"`, `page_key."name"`, false},
+	ProjectSortByHeadline:        {`project.headline`, `page_key.headline`, true},
 	ProjectSortByStatus:          {`project.status`, `page_key.status`, false},
 	ProjectSortByStatusEnteredAt: {`project.status_entered_at`, `page_key.status_entered_at`, true},
 }
@@ -370,6 +396,9 @@ func (r *ProjectRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 		if opts.Fields.Name {
 			fieldStrings = append(fieldStrings, "name")
 		}
+		if opts.Fields.Headline {
+			fieldStrings = append(fieldStrings, "headline")
+		}
 		if opts.Fields.Status {
 			fieldStrings = append(fieldStrings, "status")
 		}
@@ -387,7 +416,7 @@ func (r *ProjectRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 		query = fmt.Sprintf(`SELECT %s FROM project WHERE id = $1`, selectFields)
 	} else {
 		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "name", "status", "status_entered_at", "_version" FROM project WHERE id = $1`
+		query = `SELECT "id", "name", "headline", "status", "status_entered_at", "_version" FROM project WHERE id = $1`
 	}
 
 	// Execute query
@@ -402,6 +431,7 @@ func (r *ProjectRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 	result := &types.Project{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
+	var tempHeadline sql.NullString
 	var tempStatusEnteredAt *types.TemporalDateTime
 
 	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
@@ -411,6 +441,7 @@ func (r *ProjectRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 		// Dynamic scanning for partial field selection
 		// Track whether special fields were selected so we can post-process after Scan.
 
+		var selectedHeadline bool
 		var selectedStatusEnteredAt bool
 
 		scanDest := make([]any, len(fieldStrings))
@@ -420,6 +451,9 @@ func (r *ProjectRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 				scanDest[i] = &result.Id
 			case "name":
 				scanDest[i] = &result.Name
+			case "headline":
+				scanDest[i] = &tempHeadline
+				selectedHeadline = true
 			case "status":
 				scanDest[i] = &result.Status
 			case "status_entered_at":
@@ -437,6 +471,9 @@ func (r *ProjectRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 			// Copy nullable fields when present
 			var jsonFieldDecodeErr error
 
+			if selectedHeadline && tempHeadline.Valid {
+				result.Headline = tempHeadline.String
+			}
 			if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 				result.StatusEnteredAt = tempStatusEnteredAt
@@ -454,6 +491,8 @@ func (r *ProjectRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 
 			&result.Name,
 
+			&tempHeadline,
+
 			&result.Status,
 
 			&tempStatusEnteredAt,
@@ -464,6 +503,9 @@ func (r *ProjectRepository) GetOne(ctx context.Context, id types.IdentityUUID, o
 		if err == nil {
 			// Copy nullable fields when present
 
+			if tempHeadline.Valid {
+				result.Headline = tempHeadline.String
+			}
 			if tempStatusEnteredAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 				result.StatusEnteredAt = tempStatusEnteredAt
@@ -525,7 +567,7 @@ func (r *ProjectRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 	}
 
 	// Build query with explicit column order
-	query := fmt.Sprintf(`SELECT "id", "name", "status", "status_entered_at", "_version" FROM project WHERE id IN (%s)`, strings.Join(placeholders, ", "))
+	query := fmt.Sprintf(`SELECT "id", "name", "headline", "status", "status_entered_at", "_version" FROM project WHERE id IN (%s)`, strings.Join(placeholders, ", "))
 
 	// Execute query
 	var rows pgx.Rows
@@ -547,6 +589,7 @@ func (r *ProjectRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 
 		// Create temporary variables for nullable fields that need pointer scanning
 
+		var tempHeadline sql.NullString
 		var tempStatusEnteredAt *types.TemporalDateTime
 
 		// Create temporary variables for relationship foreign keys (we don't store these in the struct)
@@ -557,6 +600,8 @@ func (r *ProjectRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 			&entity.Id,
 
 			&entity.Name,
+
+			&tempHeadline,
 
 			&entity.Status,
 
@@ -570,6 +615,9 @@ func (r *ProjectRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.
 
 		// Copy nullable fields when present
 
+		if tempHeadline.Valid {
+			entity.Headline = tempHeadline.String
+		}
 		if tempStatusEnteredAt != nil {
 			entity.StatusEnteredAt = tempStatusEnteredAt
 		}
@@ -604,6 +652,9 @@ func (r *ProjectRepository) FindOne(ctx context.Context, filter *ProjectFilter, 
 		if opts.Fields.Name {
 			fieldStrings = append(fieldStrings, "name")
 		}
+		if opts.Fields.Headline {
+			fieldStrings = append(fieldStrings, "headline")
+		}
 		if opts.Fields.Status {
 			fieldStrings = append(fieldStrings, "status")
 		}
@@ -620,7 +671,7 @@ func (r *ProjectRepository) FindOne(ctx context.Context, filter *ProjectFilter, 
 		selectFields = buildSelectFieldsTyped(fieldStrings, "project")
 	} else {
 		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		selectFields = `"id", "name", "status", "status_entered_at", "_version"`
+		selectFields = `"id", "name", "headline", "status", "status_entered_at", "_version"`
 		if opts == nil {
 			opts = &ProjectFindOptions{}
 		}
@@ -633,7 +684,7 @@ func (r *ProjectRepository) FindOne(ctx context.Context, filter *ProjectFilter, 
 	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
 	orderJoins, orderByClause := buildProjectOrderByPlan(opts.OrderBy, `project`)
 	if orderJoins != "" && !usePartialFields {
-		selectFields = `"project"."id", "project"."name", "project"."status", "project"."status_entered_at", "project"."_version"`
+		selectFields = `"project"."id", "project"."name", "project"."headline", "project"."status", "project"."status_entered_at", "project"."_version"`
 	}
 
 	// Build query
@@ -651,6 +702,7 @@ func (r *ProjectRepository) FindOne(ctx context.Context, filter *ProjectFilter, 
 	result := &types.Project{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
+	var tempHeadline sql.NullString
 	var tempStatusEnteredAt *types.TemporalDateTime
 
 	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
@@ -660,6 +712,7 @@ func (r *ProjectRepository) FindOne(ctx context.Context, filter *ProjectFilter, 
 		// Dynamic scanning for partial field selection
 		// Track whether special fields were selected so we can post-process after Scan.
 
+		var selectedHeadline bool
 		var selectedStatusEnteredAt bool
 
 		scanDest := make([]any, len(fieldStrings))
@@ -669,6 +722,9 @@ func (r *ProjectRepository) FindOne(ctx context.Context, filter *ProjectFilter, 
 				scanDest[i] = &result.Id
 			case "name":
 				scanDest[i] = &result.Name
+			case "headline":
+				scanDest[i] = &tempHeadline
+				selectedHeadline = true
 			case "status":
 				scanDest[i] = &result.Status
 			case "status_entered_at":
@@ -686,6 +742,9 @@ func (r *ProjectRepository) FindOne(ctx context.Context, filter *ProjectFilter, 
 			// Copy nullable fields when present
 			var jsonFieldDecodeErr error
 
+			if selectedHeadline && tempHeadline.Valid {
+				result.Headline = tempHeadline.String
+			}
 			if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 				result.StatusEnteredAt = tempStatusEnteredAt
@@ -704,6 +763,8 @@ func (r *ProjectRepository) FindOne(ctx context.Context, filter *ProjectFilter, 
 
 			&result.Name,
 
+			&tempHeadline,
+
 			&result.Status,
 
 			&tempStatusEnteredAt,
@@ -714,6 +775,9 @@ func (r *ProjectRepository) FindOne(ctx context.Context, filter *ProjectFilter, 
 		if err == nil {
 			// Copy nullable fields when present
 
+			if tempHeadline.Valid {
+				result.Headline = tempHeadline.String
+			}
 			if tempStatusEnteredAt != nil {
 				// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 				result.StatusEnteredAt = tempStatusEnteredAt
@@ -863,6 +927,9 @@ func projectFieldStrings(fields ProjectFields) []string {
 	if fields.Name {
 		fieldStrings = append(fieldStrings, "name")
 	}
+	if fields.Headline {
+		fieldStrings = append(fieldStrings, "headline")
+	}
 	if fields.Status {
 		fieldStrings = append(fieldStrings, "status")
 	}
@@ -899,12 +966,14 @@ func (r *ProjectRepository) findRows(ctx context.Context, method, query string, 
 
 		// Create temporary variables for nullable fields that need pointer scanning (per-row)
 
+		var tempHeadline sql.NullString
 		var tempStatusEnteredAt *types.TemporalDateTime
 
 		// Create temporary variables for relationship foreign keys (we don't store these directly on the struct)
 
 		// Track whether special fields were selected so we can post-process after Scan.
 
+		var selectedHeadline bool
 		var selectedStatusEnteredAt bool
 
 		scanDest := make([]any, len(fieldStrings))
@@ -914,6 +983,9 @@ func (r *ProjectRepository) findRows(ctx context.Context, method, query string, 
 				scanDest[i] = &result.Id
 			case "name":
 				scanDest[i] = &result.Name
+			case "headline":
+				scanDest[i] = &tempHeadline
+				selectedHeadline = true
 			case "status":
 				scanDest[i] = &result.Status
 			case "status_entered_at":
@@ -933,6 +1005,9 @@ func (r *ProjectRepository) findRows(ctx context.Context, method, query string, 
 		// Copy nullable fields when present
 		var jsonFieldDecodeErr error
 
+		if selectedHeadline && tempHeadline.Valid {
+			result.Headline = tempHeadline.String
+		}
 		if selectedStatusEnteredAt && tempStatusEnteredAt != nil {
 			// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 			result.StatusEnteredAt = tempStatusEnteredAt
@@ -996,7 +1071,7 @@ func (r *ProjectRepository) FindPage(ctx context.Context, filter *ProjectFilter,
 		}
 		column, ok := projectSortColumns[field]
 		if !ok {
-			return nil, fmt.Errorf("orm: Project sorts by id, name, status and statusEnteredAt, not %q", string(field))
+			return nil, fmt.Errorf("orm: Project sorts by id, name, headline, status and statusEnteredAt, not %q", string(field))
 		}
 		if seen[field] {
 			return nil, fmt.Errorf("orm: Project sort repeats field %q", string(field))
@@ -1160,7 +1235,7 @@ var projectUniqueKeys = map[ProjectUniqueKey]struct {
 	conflict, keep, rows, held string
 	columns                    []string
 }{
-	ProjectUniqueById: {`(id)`, `id = project.id`, `SELECT "id", "name", "status", "status_entered_at", "_version" FROM project WHERE (id) IN (%s)`, ``, []string{`id`}},
+	ProjectUniqueById: {`(id)`, `id = project.id`, `SELECT "id", "name", "headline", "status", "status_entered_at", "_version" FROM project WHERE (id) IN (%s)`, ``, []string{`id`}},
 }
 
 // projectKeyOf is the text of row's values of the unique key on, as
@@ -1189,6 +1264,7 @@ func (r *ProjectRepository) scanReturned(row pgx.Row, extra ...any) (*types.Proj
 	result := &types.Project{}
 	// Create temporary variables for nullable fields that need pointer scanning
 
+	var tempHeadline sql.NullString
 	var tempStatusEnteredAt *types.TemporalDateTime
 
 	// Create temporary variables for relationship foreign keys (we don't store these in the struct)
@@ -1199,6 +1275,8 @@ func (r *ProjectRepository) scanReturned(row pgx.Row, extra ...any) (*types.Proj
 		&result.Id,
 
 		&result.Name,
+
+		&tempHeadline,
 
 		&result.Status,
 
@@ -1215,6 +1293,9 @@ func (r *ProjectRepository) scanReturned(row pgx.Row, extra ...any) (*types.Proj
 
 	// Copy nullable fields when present
 
+	if tempHeadline.Valid {
+		result.Headline = tempHeadline.String
+	}
 	if tempStatusEnteredAt != nil {
 		// Nullable enum/scalar: typegen emits *Enum or *Scalar, assign pointer directly
 		result.StatusEnteredAt = tempStatusEnteredAt
@@ -1355,6 +1436,7 @@ func (r *ProjectRepository) upsertHeld(ctx context.Context, held *types.Project,
 // and the placeholder of the update's, as its condition compares them.
 var projectCompared = []struct{ column, current, next string }{
 	{"name", `project."name"`, `$%d`},
+	{"headline", `project.headline`, `$%d`},
 }
 
 // upsertChanged reports whether update sets a column of the row id names,
@@ -1385,7 +1467,7 @@ func (r *ProjectRepository) upsertChanged(ctx context.Context, id types.Identity
 	if len(current) == 0 {
 		return false, nil
 	}
-	query := `SELECT "id", "name", "status", "status_entered_at", "_version" FROM project WHERE id = $1` + ` AND ` + fmt.Sprintf(`(%s) IS DISTINCT FROM (%s)`, strings.Join(current, ", "), strings.Join(next, ", ")) + ` LIMIT 1`
+	query := `SELECT "id", "name", "headline", "status", "status_entered_at", "_version" FROM project WHERE id = $1` + ` AND ` + fmt.Sprintf(`(%s) IS DISTINCT FROM (%s)`, strings.Join(current, ", "), strings.Join(next, ", ")) + ` LIMIT 1`
 	switch _, err := r.scanReturned(r.tx.QueryRow(ctx, query, values...)); {
 	case err == nil:
 		return true, nil
@@ -1425,6 +1507,15 @@ func (r *ProjectRepository) upsertRow(ctx context.Context, input *types.Project,
 	paramNum++
 	placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
 	values = append(values, input.Name)
+	// Optional field: headline - only add if set
+	{
+		if !reflect.ValueOf(input.Headline).IsZero() {
+			fields = append(fields, `headline`)
+			paramNum++
+			placeholders = append(placeholders, fmt.Sprintf("$%d", paramNum))
+			values = append(values, input.Headline)
+		}
+	}
 	// Required field: status
 	fields = append(fields, `status`)
 	paramNum++
@@ -1457,6 +1548,20 @@ func (r *ProjectRepository) upsertRow(ctx context.Context, input *types.Project,
 		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
 		values = append(values, *update.Name)
 	}
+	if update.Headline != nil && update.HeadlineSetNull {
+		return nil, fmt.Errorf("headline cannot be updated with both value and null assignment")
+	}
+	if update.HeadlineSetNull {
+		setClauses = append(setClauses, `headline = NULL`)
+		compareCurrent = append(compareCurrent, `project.headline`)
+		compareNext = append(compareNext, `NULL`)
+	} else if update.Headline != nil {
+		paramNum++
+		setClauses = append(setClauses, fmt.Sprintf(`headline = $%d`, paramNum))
+		compareCurrent = append(compareCurrent, `project.headline`)
+		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
+		values = append(values, *update.Headline)
+	}
 
 	assigned := len(setClauses)
 	// sets is whether update sets a field, whose update of the row the key
@@ -1477,7 +1582,7 @@ func (r *ProjectRepository) upsertRow(ctx context.Context, input *types.Project,
 	}
 
 	query := fmt.Sprintf(
-		`INSERT INTO project (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "name", "status", "status_entered_at", "_version", (xmax = 0) AS _inserted`,
+		`INSERT INTO project (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "name", "headline", "status", "status_entered_at", "_version", (xmax = 0) AS _inserted`,
 		strings.Join(fields, ", "),
 		"("+strings.Join(placeholders, ", ")+")",
 		key.conflict,
@@ -1563,7 +1668,7 @@ func (r *ProjectRepository) UpsertMany(ctx context.Context, inputs []*ProjectCre
 	if update.StatusEnteredAt {
 		return nil, fmt.Errorf("orm: UpsertMany of Project sets the fields an update sets, not %q, which behavior Workflow on status owns (D103): only its operations change it", "statusEnteredAt")
 	}
-	batch, err := upsertBatch("Project", opts.Batch, 16383)
+	batch, err := upsertBatch("Project", opts.Batch, 13106)
 	if err != nil {
 		return nil, err
 	}
@@ -1592,6 +1697,14 @@ func (r *ProjectRepository) upsertUpdate(input *types.Project, fields ProjectFie
 		value := input.Name
 		update.Name = &value
 	}
+	if fields.Headline {
+		if !reflect.ValueOf(input.Headline).IsZero() {
+			value := input.Headline
+			update.Headline = &value
+		} else {
+			update.HeadlineSetNull = true
+		}
+	}
 	return update
 }
 
@@ -1612,6 +1725,11 @@ func (r *ProjectRepository) upsertBatches(ctx context.Context, inputs []*types.P
 		setClauses = append(setClauses, `"name" = EXCLUDED."name"`)
 		compareCurrent = append(compareCurrent, `project."name"`)
 		compareNext = append(compareNext, `EXCLUDED."name"`)
+	}
+	if update.Headline {
+		setClauses = append(setClauses, `headline = EXCLUDED.headline`)
+		compareCurrent = append(compareCurrent, `project.headline`)
+		compareNext = append(compareNext, `EXCLUDED.headline`)
 	}
 	// The statement sets none of them: sets is whether update names a
 	// field, whose update of each row a key holds runs through the core's
@@ -1650,6 +1768,15 @@ func (r *ProjectRepository) upsertBatches(ctx context.Context, inputs []*types.P
 				cell.value = input.Name
 				row = append(row, cell)
 			}
+			// Optional field: headline
+			{
+				cell := batchInsertCell{column: `headline`}
+				if !reflect.ValueOf(input.Headline).IsZero() {
+					cell.value = input.Headline
+					cell.set = true
+				}
+				row = append(row, cell)
+			}
 			// Required field: status
 			{
 				cell := batchInsertCell{column: `status`, set: true}
@@ -1673,7 +1800,7 @@ func (r *ProjectRepository) upsertBatches(ctx context.Context, inputs []*types.P
 		// The statement's update of each row a key holds sets nothing.
 		assignments := []string{key.keep}
 		query := fmt.Sprintf(
-			`INSERT INTO project (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "name", "status", "status_entered_at", "_version", (xmax = 0) AS _inserted`,
+			`INSERT INTO project (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "name", "headline", "status", "status_entered_at", "_version", (xmax = 0) AS _inserted`,
 			strings.Join(fieldNames, ", "),
 			strings.Join(valuePlaceholders, ", "),
 			key.conflict,
@@ -1923,6 +2050,16 @@ func (r *ProjectRepository) UpdateMany(ctx context.Context, filter *ProjectFilte
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`"name" = $%d`, paramNum))
 		values = append(values, *update.Name)
+	}
+	if update.Headline != nil && update.HeadlineSetNull {
+		return 0, fmt.Errorf("headline cannot be updated with both value and null assignment")
+	}
+	if update.HeadlineSetNull {
+		setClauses = append(setClauses, `headline = NULL`)
+	} else if update.Headline != nil {
+		paramNum++
+		setClauses = append(setClauses, fmt.Sprintf(`headline = $%d`, paramNum))
+		values = append(values, *update.Headline)
 	}
 
 	// Set updated_at

@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // reactionsBehavior is the name of the core's Reactions.
@@ -42,6 +45,10 @@ type reactionsRule struct {
 	Then struct {
 		Transition string  `json:"transition"`
 		Link       *string `json:"link"`
+		// Set holds each field a then sets (#818), its value raw: a
+		// string, a number, a boolean, null or { field }. Nil for a then
+		// that moves.
+		Set map[string]json.RawMessage `json:"set"`
 	} `json:"then"`
 }
 
@@ -72,10 +79,13 @@ type reactionsTerminal struct {
 // (D103's step 5), then each changes rule's field, then each holds and
 // revised rule, which wait for the core (a revised rule for its read of a
 // version graph), then each rule's read of the status, then each rule's
-// Workflow states, cross-table facts, transition reachability, and cycles
-// among self-rules. A config the configSchema refuses is reported by
-// checkTypeBehaviors and left alone here.
-func checkReactionsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
+// Workflow states, cross-table facts, the fields a then sets and the values
+// it gives them (#818, reactionsSet), transition reachability, and cycles
+// among self-rules: the states their moves go round, and the rules whose
+// sets and moves set one another off in a circle. A config the
+// configSchema refuses is reported by checkTypeBehaviors and left alone
+// here.
+func checkReactionsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, reg *registry.Registry, r *Result) {
 	var config struct {
 		Status *string         `json:"status"`
 		Rules  []reactionsRule `json:"rules"`
@@ -118,7 +128,8 @@ func checkReactionsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 			if rule.When.Enters != nil {
 				places = append(places, "when.enters")
 			}
-			if rule.Then.Link == nil {
+			// A then that sets reads no status (#818).
+			if rule.Then.Link == nil && rule.Then.Set == nil {
 				places = append(places, "then")
 			}
 			for _, place := range places {
@@ -142,6 +153,7 @@ func checkReactionsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 		return `"` + state + `" is not a state of the type's Workflow (` + strings.Join(f.States, ", ") + ")"
 	}
 	var moves [][2]string
+	var selves []reactionsSelf
 	for i, rule := range config.Rules {
 		n := i + 1
 		if rule.When.Enters != nil && flow != nil {
@@ -187,14 +199,41 @@ func checkReactionsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 				return
 			}
 		}
-		if rule.Then.Link != nil {
+		if rule.Then.Set != nil {
+			// A set's target is the table, or the one its link points at,
+			// and the row it reads fields of the one whose write the rule
+			// heard: the table's, or the linking table's for a terminal
+			// rule (#818).
+			target, heard := td, td
+			if rule.Then.Link != nil {
+				linked, why := reactionsLinkTarget(schema, td, *rule.Then.Link)
+				if why != "" {
+					fail("rule %d: %s", n, why)
+					return
+				}
+				target = linked
+			}
+			for _, terminal := range []*reactionsTerminal{rule.When.AllTerminal, rule.When.AnyTerminal} {
+				if terminal != nil {
+					heard = schema.Types[terminal.Schema]
+				}
+			}
+			if why := reactionsSet(schema, reg, target, heard, rule.Then.Set); why != "" {
+				fail("rule %d: %s", n, why)
+				return
+			}
+		} else if rule.Then.Link != nil {
 			if why := reactionsThenLink(schema, td, *rule.Then.Link, rule.Then.Transition); why != "" {
 				fail("rule %d: %s", n, why)
 				return
 			}
+		}
+		if rule.Then.Link != nil {
 			continue
 		}
-		if flow == nil {
+		onOwnStatus := onStatus != nil && statusUse != nil && onStatus.UseID() == statusUse.UseID()
+		selves = append(selves, reactionsSelfOf(n, rule, onOwnStatus, reactionsChangesOwn(schema, td, rule.When.Changes)))
+		if rule.Then.Set != nil || flow == nil {
 			continue
 		}
 		to := rule.Then.Transition
@@ -202,7 +241,6 @@ func checkReactionsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 			fail("rule %d: then.transition %s", n, notState(flow, to))
 			return
 		}
-		onOwnStatus := onStatus != nil && statusUse != nil && onStatus.UseID() == statusUse.UseID()
 		var from *string
 		if rule.When.Enters != nil {
 			from = rule.When.Enters
@@ -247,7 +285,390 @@ func checkReactionsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef,
 	}
 	if found := reactionsCycle(moves); len(found) > 0 {
 		fail("its rules on the instance itself move it round the states %s for ever", strings.Join(found, ", "))
+		return
 	}
+	if found := reactionsCircle(selves); len(found) > 0 {
+		names := make([]string, len(found))
+		for i, n := range found {
+			names[i] = fmt.Sprintf("rule %d", n)
+		}
+		fail("its rules on the instance itself set one another off for ever: %s", strings.Join(names, ", "))
+	}
+}
+
+// reactionsOwn is an own field of a table as a Reactions rule names it
+// (#818): one of behaviorlayout.OwnFields, a to-one relation by the
+// relation's name, with its IR field and, for a relation, the table it
+// points at.
+type reactionsOwn struct {
+	name     string
+	column   behaviorlayout.Column
+	field    *ir.FieldDef
+	relation string
+}
+
+// reactionsOwnFields are td's own fields as a rule names them, in column
+// order: what a then sets and a { field } reads.
+func reactionsOwnFields(schema *ir.Schema, td *ir.TypeDef) []reactionsOwn {
+	relations := map[string]*ir.FieldDef{}
+	for _, fd := range td.Fields {
+		if fd != nil && !fd.Owned() && !fd.TypeRef.IsArray && sqlutil.IsTableRelation(schema, fd) {
+			relations[fd.Name+"Id"] = fd
+		}
+	}
+	var out []reactionsOwn
+	for _, c := range behaviorlayout.OwnFields(schema, td) {
+		own := reactionsOwn{name: c.Field, column: c, field: sqlutil.FieldNamed(td, c.Field)}
+		if fd, ok := relations[c.Field]; ok {
+			own.name, own.field, own.relation = fd.Name, fd, fd.TypeRef.Name
+		}
+		out = append(out, own)
+	}
+	return out
+}
+
+// reactionsNamedState is the id of the Workflow use of td that binds its
+// relation name as its named state (#817), which an update may not set, or
+// "".
+func reactionsNamedState(td *ir.TypeDef, name string) string {
+	for _, use := range td.TableBehaviors() {
+		var config struct {
+			Named *workflowNamed `json:"named"`
+		}
+		if use.Name == workflowBehavior && json.Unmarshal(use.Config, &config) == nil && config.Named != nil && config.Named.Field == name {
+			return use.UseID()
+		}
+	}
+	return ""
+}
+
+// reactionsNotOwn is why name is no own field of td a rule sets or reads,
+// the reason after "names <name>" or "reads field <name>", with does what
+// holds a rule off a behavior's field (#818): a field a behavior owns; the
+// key; an audit field; or no field of the table.
+func reactionsNotOwn(schema *ir.Schema, reg *registry.Registry, td *ir.TypeDef, own []reactionsOwn, name, does string) string {
+	uses := map[string]registry.Behavior{}
+	for _, use := range td.TableBehaviors() {
+		if behavior, ok := reg.Behavior(use.Name); ok {
+			uses[use.UseID()] = behavior
+		}
+	}
+	if use, anchored := td.FieldBehavior(name); anchored {
+		return fmt.Sprintf(", which is behavior %s's field: %s", use.Name, does)
+	}
+	class, owner, _, fd := tableFieldsOf(schema, td, uses).classify(name, false)
+	switch {
+	case class == fieldOwned:
+		return fmt.Sprintf(", which is behavior %s's field: %s", owner, does)
+	case fd != nil && fd == keyField(td):
+		return fmt.Sprintf(", which is %s's key: a rule sets and reads the table's own fields", td.Name)
+	case class == fieldAudit:
+		return ", an audit field, which the repositories stamp: a rule sets and reads the table's own fields"
+	}
+	names := make([]string, len(own))
+	for i, field := range own {
+		names[i] = field.name
+	}
+	known := "none"
+	if len(names) > 0 {
+		known = strings.Join(names, ", ")
+	}
+	return fmt.Sprintf(", which is not a field of %s (%s)", td.Name, known)
+}
+
+// reactionsSet is why a then cannot set its fields on target, reading the
+// fields of heard, the table whose write the rule heard, or "" (#818), in
+// the core's words where the core has them, each field in name order: it
+// names an own field of target, a to-one relation by its name, and not a
+// key, an audit field, a field a behavior owns or one the core reads no
+// value of; a literal fits the field (reactionsLiteral); null clears a
+// field that is optional; and a { field } reads an own field of heard whose
+// type is the field's, a relation to the table the field's relation points
+// at, and which holds a value wherever the field is required.
+func reactionsSet(schema *ir.Schema, reg *registry.Registry, target, heard *ir.TypeDef, set map[string]json.RawMessage) string {
+	own := reactionsOwnFields(schema, target)
+	find := func(fields []reactionsOwn, name string) *reactionsOwn {
+		for i := range fields {
+			if fields[i].name == name {
+				return &fields[i]
+			}
+		}
+		return nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(set)) {
+		field := find(own, name)
+		if field == nil {
+			return fmt.Sprintf("then.set names %s%s", name, reactionsNotOwn(schema, reg, target, own, name, "only its operations change it"))
+		}
+		// A relation a Workflow binds as its named state is the
+		// Workflow's (#817), though it is an own column.
+		if use := reactionsNamedState(target, name); use != "" {
+			return fmt.Sprintf("then.set names %s, which is %s's named state (#817): only its transition sets it", name, use)
+		}
+		if why := unread(&field.column, field.field); why != "" {
+			return fmt.Sprintf("then.set names %s, which is %s", name, why)
+		}
+		raw := bytes.TrimSpace(set[name])
+		var read struct {
+			Field *string `json:"field"`
+		}
+		switch {
+		case string(raw) == "null":
+			if field.field != nil && field.field.Required {
+				return fmt.Sprintf("then.set.%s is null, and %s is required: null clears an optional field", name, name)
+			}
+		case len(raw) > 0 && raw[0] == '{' && json.Unmarshal(raw, &read) == nil && read.Field != nil:
+			if heard == nil {
+				continue
+			}
+			theirs := reactionsOwnFields(schema, heard)
+			from := find(theirs, *read.Field)
+			if from == nil {
+				return fmt.Sprintf("then.set.%s reads field %s%s", name, *read.Field, reactionsNotOwn(schema, reg, heard, theirs, *read.Field, "a set reads an own field of the instance the rule heard"))
+			}
+			if why := unread(&from.column, from.field); why != "" {
+				return fmt.Sprintf("then.set.%s reads field %s, which is %s", name, *read.Field, why)
+			}
+			if why := reactionsCopies(heard, from, field); why != "" {
+				return fmt.Sprintf("then.set.%s reads field %s of %s, %s", name, *read.Field, heard.Name, why)
+			}
+		default:
+			if why := reactionsLiteral(schema, field, raw); why != "" {
+				return fmt.Sprintf("then.set.%s is %s, and %s", name, compactJSON(raw), why)
+			}
+		}
+	}
+	return ""
+}
+
+// reactionsCopies is why the value of from, an own field of the heard
+// table, does not fit to, the field a then sets, the reason after "reads
+// field <from> of <heard>, ", or "" (#818): the two hold one type, a list
+// for a list, or are relations to one table; and from holds a value
+// wherever to is required.
+func reactionsCopies(heard *ir.TypeDef, from, to *reactionsOwn) string {
+	describe := func(f *reactionsOwn) string {
+		switch {
+		case f.relation != "":
+			return "a relation to " + f.relation
+		case f.field != nil:
+			return typeName(f.field.TypeRef)
+		}
+		return f.column.Type
+	}
+	same := from.relation == to.relation
+	if same && from.relation == "" && from.field != nil && to.field != nil {
+		a, b := from.field.TypeRef, to.field.TypeRef
+		same = a.Name == b.Name && a.IsArray == b.IsArray && a.IsMap == b.IsMap && from.field.JsonField == to.field.JsonField
+	}
+	if !same {
+		return fmt.Sprintf("which holds %s, and %s holds %s", describe(from), to.name, describe(to))
+	}
+	if from.field != nil && to.field != nil && !from.field.Required && to.field.Required {
+		return fmt.Sprintf("which may hold no value, and %s is required", to.name)
+	}
+	return ""
+}
+
+// reactionsLiteral is why a literal a then sets a field to does not fit
+// it, the reason after "then.set.<field> is <literal>, and ", or "" (#818):
+// an enum takes one of its members, a string field a string, a boolean
+// field true or false, a number field a number and a Generic.Int64 a whole
+// one. Any other field, a relation, a list, a map, a UUID or a time among
+// them, takes null or a { field }: its value in the core is not the text a
+// schema writes.
+func reactionsLiteral(schema *ir.Schema, field *reactionsOwn, raw json.RawMessage) string {
+	var literal any
+	if json.Unmarshal(raw, &literal) != nil {
+		return fmt.Sprintf("%s takes a string, a number, a boolean, null or { field }", field.name)
+	}
+	only := func(what string) string {
+		return fmt.Sprintf("%s is %s: a set gives it null, or a { field } of the instance the rule heard", field.name, what)
+	}
+	fd := field.field
+	switch {
+	case field.relation != "":
+		return only("a relation to " + field.relation)
+	case fd == nil:
+		return only("a " + field.column.Type + " field")
+	case fd.TypeRef.IsArray || fd.TypeRef.IsMap:
+		return only(typeName(fd.TypeRef))
+	case fd.JsonField:
+		return only("a JSON field")
+	}
+	name := fd.TypeRef.Name
+	if enum := schema.Enums[name]; enum != nil {
+		text, ok := literal.(string)
+		if !ok {
+			return fmt.Sprintf("%s is an enum, %s, whose members are strings", field.name, name)
+		}
+		for _, v := range enum.Values {
+			if v.SerializedAs == text || (v.SerializedAs == "" && v.Name == text) {
+				return ""
+			}
+		}
+		return fmt.Sprintf("%s is an enum, %s, which has no such member", field.name, name)
+	}
+	fits := false
+	var takes string
+	switch name {
+	case "string":
+		_, fits = literal.(string)
+		takes = "a string"
+	case "boolean":
+		_, fits = literal.(bool)
+		takes = "true or false"
+	case "number", "Generic.Float64":
+		_, fits = literal.(float64)
+		takes = "a number"
+	case "Generic.Int64":
+		n, ok := literal.(float64)
+		fits = ok && n == float64(int64(n))
+		takes = "a whole number"
+	default:
+		return only("a " + name + " field")
+	}
+	if fits {
+		return ""
+	}
+	return fmt.Sprintf("%s is a %s field, which takes %s", field.name, name, takes)
+}
+
+// reactionsSelf is a rule on the row itself as the circles its rules make
+// read it (#818): its number; what it hears of the row, a move of the
+// status the config reads (status, into a state when to is set) or a move
+// of an own field (field, to a value when to is set); and what it does, a
+// move to a state or a set of fields, each with its raw value.
+type reactionsSelf struct {
+	n          int
+	status     bool
+	field      string
+	to         json.RawMessage
+	transition string
+	set        map[string]json.RawMessage
+}
+
+// reactionsChangesOwn is the own field of td a changes rule hears, as a
+// rule names it, or "" for a rule of another form and for a field a
+// behavior owns.
+func reactionsChangesOwn(schema *ir.Schema, td *ir.TypeDef, changes *reactionsChanges) string {
+	if changes == nil {
+		return ""
+	}
+	for _, own := range reactionsOwnFields(schema, td) {
+		if own.name == changes.Field {
+			return own.name
+		}
+	}
+	return ""
+}
+
+// reactionsSelfOf reads a rule on the row itself for the circles: onStatus
+// when it is a changes rule on the status the config reads, own the own
+// field a changes rule hears.
+func reactionsSelfOf(n int, rule reactionsRule, onStatus bool, own string) reactionsSelf {
+	self := reactionsSelf{n: n, transition: rule.Then.Transition, set: rule.Then.Set}
+	switch {
+	case rule.When.Enters != nil:
+		self.status = true
+		self.to, _ = json.Marshal(*rule.When.Enters)
+	case rule.When.Changes != nil && onStatus:
+		self.status = true
+		if _, ok := jsonStringValue(rule.When.Changes.To); ok {
+			self.to = rule.When.Changes.To
+		}
+	case rule.When.Changes != nil:
+		self.field = own
+		self.to = rule.When.Changes.To
+	}
+	return self
+}
+
+// reactionsFires reports whether what one rule on the row itself does can
+// set another off, as superschematic_rules_behaviors::reactions::fires
+// does: a move into the state the other hears, or any state when it names
+// none; a set of the field the other hears, to the value it names, to any
+// value when it names none, or to a { field }. A set of null moves a field
+// to no value, which no to names.
+func reactionsFires(from, to reactionsSelf) bool {
+	given := len(bytes.TrimSpace(to.to)) > 0
+	if from.set == nil {
+		if !to.status {
+			return false
+		}
+		state, _ := jsonStringValue(to.to)
+		return !given || state == from.transition
+	}
+	if to.status || to.field == "" {
+		return false
+	}
+	raw, sets := from.set[to.field]
+	if !sets {
+		return false
+	}
+	raw = bytes.TrimSpace(raw)
+	switch {
+	case len(raw) > 0 && raw[0] == '{':
+		return true
+	case string(raw) == "null":
+		return !given
+	}
+	return !given || reactionsJSONEqual(to.to, raw)
+}
+
+// reactionsJSONEqual compares two JSON values as the core's json_equal
+// does: numbers by value, arrays in order, objects by member.
+func reactionsJSONEqual(a, b json.RawMessage) bool {
+	var x, y any
+	if json.Unmarshal(a, &x) != nil || json.Unmarshal(b, &y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
+}
+
+// reactionsCircle finds rules on the row itself that set one another off
+// in a circle with a set in it (#818), from the first rule that sets, in
+// superschematic_rules_behaviors::reactions::circle's order: each rule's
+// number, the first again at the end. A circle of moves alone is
+// reactionsCycle's.
+func reactionsCircle(selves []reactionsSelf) []int {
+	var visit func(at, goal int, path *[]int, seen []bool) bool
+	visit = func(at, goal int, path *[]int, seen []bool) bool {
+		for next := range selves {
+			if !reactionsFires(selves[at], selves[next]) {
+				continue
+			}
+			if next == goal {
+				return true
+			}
+			if seen[next] {
+				continue
+			}
+			seen[next] = true
+			*path = append(*path, next)
+			if visit(next, goal, path, seen) {
+				return true
+			}
+			*path = (*path)[:len(*path)-1]
+		}
+		return false
+	}
+	for start := range selves {
+		if selves[start].set == nil {
+			continue
+		}
+		path := []int{start}
+		seen := make([]bool, len(selves))
+		seen[start] = true
+		if visit(start, start, &path, seen) {
+			found := make([]int, 0, len(path)+1)
+			for _, at := range path {
+				found = append(found, selves[at].n)
+			}
+			return append(found, selves[start].n)
+		}
+	}
+	return nil
 }
 
 // reactionsStatusUse resolves the Workflow use the table's Reactions rules
@@ -499,10 +920,9 @@ func reactionsLinking(schema *ir.Schema, td *ir.TypeDef, form string, terminal *
 	}
 }
 
-// reactionsThenLink is why a then that moves the row td's to-one relation
-// link points at to transition cannot, or "": link is a to-one relation of
-// td, whose target composes one Workflow, which has the state.
-func reactionsThenLink(schema *ir.Schema, td *ir.TypeDef, link, transition string) string {
+// reactionsLinkTarget is the table td's to-one relation link points at, or
+// why a then's link names none.
+func reactionsLinkTarget(schema *ir.Schema, td *ir.TypeDef, link string) (*ir.TypeDef, string) {
 	field := fieldNamedIn(td, link)
 	if field == nil || field.Owned() || field.TypeRef.IsArray || !sqlutil.IsTableRelation(schema, field) {
 		var relations []string
@@ -515,9 +935,19 @@ func reactionsThenLink(schema *ir.Schema, td *ir.TypeDef, link, transition strin
 		if len(relations) > 0 {
 			known = strings.Join(relations, ", ")
 		}
-		return fmt.Sprintf("then.link %s is not a to-one relation of %s (%s)", link, td.Name, known)
+		return nil, fmt.Sprintf("then.link %s is not a to-one relation of %s (%s)", link, td.Name, known)
 	}
-	target := schema.Types[field.TypeRef.Name]
+	return schema.Types[field.TypeRef.Name], ""
+}
+
+// reactionsThenLink is why a then that moves the row td's to-one relation
+// link points at to transition cannot, or "": link is a to-one relation of
+// td, whose target composes one Workflow, which has the state.
+func reactionsThenLink(schema *ir.Schema, td *ir.TypeDef, link, transition string) string {
+	target, why := reactionsLinkTarget(schema, td, link)
+	if why != "" {
+		return why
+	}
 	var uses []ir.BehaviorRef
 	for _, use := range target.TableBehaviors() {
 		if use.Name == workflowBehavior {
