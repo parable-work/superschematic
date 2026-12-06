@@ -558,7 +558,8 @@ type APIOutput struct {
 	// permcatalog). It is empty when none names one, and no file is written.
 	PermissionCatalogJSON string
 
-	// Scalars carries JSON Schema metadata for tool-calling bindings.
+	// Scalars carries JSON Schema metadata for tool-calling bindings: the
+	// schema's scalars and its dependencies' (scalarJSONSchemaInfoOf).
 	Scalars map[string]ScalarJSONSchemaInfo
 
 	// TypeFields holds the fields of every object type a tool argument can
@@ -1321,7 +1322,7 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 	}
 	output.OpenAPISpecRaw = rawSpec
 	output.OpenAPISpec = escapedSpec
-	output.Scalars = extractScalarJSONSchemaInfo(schema)
+	output.Scalars = scalarJSONSchemaInfoOf(schema, opts.Dependencies)
 	if output.PermissionCatalogJSON, err = permissionCatalog(output, schema, opts.WritePermissions); err != nil {
 		return nil, err
 	}

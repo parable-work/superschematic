@@ -23,6 +23,55 @@ type ScalarJSONSchemaInfo struct {
 	Maximum       *int64
 }
 
+// scalarJSONSchemaInfoOf returns the JSON Schema metadata of every scalar a
+// tool argument or return can reach: the schema's own, and each scalar only
+// a dependency declares, which a field of a type the schema takes from that
+// dependency holds (TypeFields). The schema's own definition of a name
+// wins. Among dependencies the definition with the most constraints does,
+// then the first in name order, as applyOpenAPIScalarConstraints chooses. A
+// dependency's scalar that shares its name with a type, enum or union of
+// the schema is left out, so the name still reads as the schema's.
+func scalarJSONSchemaInfoOf(schema *ir.Schema, dependencies map[string]*ir.Schema) map[string]ScalarJSONSchemaInfo {
+	scalars := extractScalarJSONSchemaInfo(schema)
+	scores := make(map[string]int)
+	for _, name := range sortedSchemaNames(dependencies) {
+		dependency := dependencies[name]
+		if dependency == nil {
+			continue
+		}
+		for scalar, info := range extractScalarJSONSchemaInfo(dependency) {
+			if info.CanonicalName == "" || schema.Scalars[scalar] != nil {
+				continue
+			}
+			if schema.Types[scalar] != nil || schema.Enums[scalar] != nil || schema.Unions[scalar] != nil {
+				continue
+			}
+			score := info.constraints()
+			if held, ok := scores[scalar]; ok && held >= score {
+				continue
+			}
+			scalars[scalar], scores[scalar] = info, score
+		}
+	}
+	return scalars
+}
+
+// constraints counts the format, pattern, length and range bounds info
+// carries.
+func (info ScalarJSONSchemaInfo) constraints() int {
+	count := 0
+	for _, set := range []bool{
+		info.Pattern != "", info.Format != "",
+		info.MinLength != nil, info.MaxLength != nil,
+		info.Minimum != nil, info.Maximum != nil,
+	} {
+		if set {
+			count++
+		}
+	}
+	return count
+}
+
 func extractScalarJSONSchemaInfo(schema *ir.Schema) map[string]ScalarJSONSchemaInfo {
 	scalars := map[string]ScalarJSONSchemaInfo{
 		codegen.PrimitiveString:  {Type: "string", Description: "A string value"},

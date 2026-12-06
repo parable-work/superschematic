@@ -922,16 +922,7 @@ func applyOpenAPIScalarConstraints(
 		if !ok {
 			continue
 		}
-		candidateScore := 0
-		for _, set := range []bool{
-			candidate.Pattern != "", candidate.Format != "",
-			candidate.MinLength != nil, candidate.MaxLength != nil,
-			candidate.Minimum != nil, candidate.Maximum != nil,
-		} {
-			if set {
-				candidateScore++
-			}
-		}
+		candidateScore := candidate.constraints()
 		if candidateScore > score {
 			best, bestDef, score = candidate, candidateSchema.Scalars[typeName], candidateScore
 		}
