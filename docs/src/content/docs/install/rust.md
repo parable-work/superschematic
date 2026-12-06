@@ -342,12 +342,32 @@ tools it calls: every tool of the document, visible to MCP or not, so the
 server decides which to publish. The build checks each tool's parameters
 against its method's arguments and fails on a difference.
 
+A list's filter argument
+([Filters](/superschematic/guides/api-routes/#filters)) is read into the
+method's typed filter, its `or` groups included: a member per field, a
+value for equality or an object of operators (`in` and `notIn` a list, or
+one value), as the API's own MCP endpoint takes it. The method then writes
+and checks it as it does a filter a caller builds, so a filter the route
+would refuse is the same `SDKError::Config`, before the request:
+
+```rust
+let arguments = serde_json::json!({"teamId": team, "filter": {
+    "status": {"ne": "done"},
+    "or": [{"assigneeId": me}, {"createdBy": me}]
+}});
+let issues = dispatch_tool(&sdk, "issues.listIssues", arguments.as_object().unwrap(), None).await?;
+// filter[status][ne]=done&filter[or][0][assigneeId]=<me>&filter[or][1][createdBy]=<me>
+```
+
 A call's errors are a `ToolDispatchError`: `UnknownTool` for a name no tool
 has; `Argument` for an argument the tool does not take or one that does
 not decode into its Rust type, before any request; `Sdk` for the SDK's own
 error; and `Unsupported` for a tool it names and cannot call, which is an
-operation that uploads a file, one whose body is encrypted, one of a
-scoped namespace, and a list called with its filter argument.
+operation that uploads a file, one whose body is encrypted and one of a
+scoped namespace. A filter that names a field or an operator its typed
+filter does not have, or holds a value that does not decode into the
+field's type, is an `Argument` whose `parameter` is the place in it, such
+as `filter.or[1].createdBy`.
 
 A Rust input type writes a field's default when a call leaves the field
 out. The dispatch takes such a field out of the request body again, at
