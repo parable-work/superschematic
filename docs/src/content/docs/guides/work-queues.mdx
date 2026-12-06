@@ -132,7 +132,7 @@ An exclusive, time-bounded lease on the row, held by one principal.
 | --- | --- |
 | Config | all optional: `ttlMs` (60000), `heartbeatMs` (a third of `ttlMs`, at most half), `maxHoldMs` or `maxHoldField`, `onExpiry` and `escalate` (`{ transition, from }`), `maxExpiries`, `exempt`, `requireToken`, `acquirePermission`, `overridePermission`, `directPermission`, and on a table with several Workflows `status` |
 | Precondition | `{ token }`: `preconditions: { Lease: { token } }`, or the `Preconditions` header over HTTP |
-| Fields | `holder`, `token`, `acquiredAt`, `renewedAt`, `expiresAt`, `active`, `expiries`, `ended`; a list filters on the holder |
+| Fields | `holder`, `token`, `acquiredAt`, `renewedAt`, `expiresAt`, `ttlMs`, `active`, `expiries`, `ended`; a list filters on the holder |
 | Operations | `acquire({ ttlMs? })`, `heartbeat({ acknowledge? })`, `release({ abandon? })`, `expire({ holder?, notRenewedAfter? })`, `direct({ name, data?, dedupeKey? })`, `acknowledge({ ids })`, `resetExpiries()`, and `expireHolder({ holder, notRenewedAfter? })`, an operation of the table as a whole |
 | Deadline | `expire`, when the lease falls due, which a table's behavior worker or development mode's runner runs |
 | Guard | a write that presents a stale token is refused, whoever calls; while a lease is active, only the holder may update, delete or call a writing operation, except `exempt` operations, read-only ones, operations beside the row (Comments' `post`), and principals with `overridePermission` |
@@ -149,6 +149,13 @@ An exclusive, time-bounded lease on the row, held by one principal.
 - **Lapsed is not held.** A lease past `expiresAt`, or past its longest
   hold (`maxHoldField` on the row, else `maxHoldMs`), gives its holder
   nothing. A heartbeat never extends past the longest hold.
+- **A heartbeat renews by the lease's own TTL.** The row keeps the TTL its
+  `acquire` took as `ttlMs`, and each heartbeat renews by it, also after
+  the longest hold cut a renewal short.
+- **The holder is the caller's subject.** A subject that is a UUID is
+  kept in its base62 form and matches in either form, so a holder that
+  arrives hyphenated on one route and in base62 on another is one holder,
+  to the guard, to `expire` and to `expireHolder`.
 - **Expiry moves the status.** `onExpiry` moves it back (running to
   queued); at `maxExpiries`, `escalate` moves it instead (running to
   failed), and `acquire` is refused until `resetExpiries`. An expiry of a
@@ -300,6 +307,10 @@ Attempts counted per failure class, against per-class caps and a total.
   many times in a row.
 - A class's `hint` comes back from `recordAttempt` to steer the next
   attempt; an attempt's `detail` is kept with it.
+- With `resultField`, an own field of the row, a kept attempt's `result`
+  is written to it: a success's, and with `keepBest` a failure's that
+  scores better. `recordAttempt` takes `result` only when the config
+  names one.
 - A worker cannot raise its own caps: `limitsField` needs
   `limitsPermission`, and the lease holder may not change it.
 - Nothing resets exhaustion.

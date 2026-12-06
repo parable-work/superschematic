@@ -4071,7 +4071,7 @@ base62 is one holder whichever route acquired the lease (#588).
 - **A gone holder.** `expireHolder` expires every lease one holder holds,
   for a caller holding `overridePermission` (403 `forbidden` otherwise, or
   when the config names none): it reads the rows whose `lease_holder` is
-  the holder's exact text and calls `expire` on each, so each row's
+  the holder, a UUID in either of its forms, and calls `expire` on each, so each row's
   guards, version and hooks run as for any expiry, and a lease renewed or
   acquired after `notRenewedAfter` is spared and not written. A row a
   guard vetoes, or one deleted since the read, is passed over. It answers
@@ -4085,8 +4085,8 @@ base62 is one holder whichever route acquired the lease (#588).
 **Retries.** The row's attempts counted against caps by failure class
 ([Work queues](/superschematic/guides/work-queues/#retries)), and the time
 between them (D104). `retries.recordAttempt({ failure?, score?,
-signature?, predicates?, detail? })` records one, a success without
-`failure`, and answers `{ failure, score, kept, total, classAttempts,
+result?, signature?, predicates?, detail? })` records one, a success
+without `failure`, and answers `{ failure, score, kept, total, classAttempts,
 exhausted, stuck, hint, retryAt? }`; an exhausted row moves to
 `exhaustedState` and stays out of `acquire` and every move but that one
 (`exhausted`). The build adds the columns `retries_total`,
@@ -4111,7 +4111,15 @@ and no Lease. With `resultField`, an own field of the table,
 `recordAttempt({ result })` writes `result` to that field when the
 attempt is kept, a success or a score `keepBest` keeps, by an update
 through the core (#588); a `result` with no `resultField` is 400
-`invalid_argument`. A field named `version` cannot be a table's own
+`invalid_argument`, and a table's repositories, API, SDKs and tools take
+`result` only when its config names one. The write is a JSON merge patch
+of the field, held to the field's validation and every behavior's guard
+as an update is: a scalar or a list replaces what it held, an object's
+members merge into the object it held, a null clears it, and a refusal
+of it refuses the attempt, which then records nothing. The build refuses
+a `resultField` that is a field a behavior owns, a relation (name its key
+field), an audit field or a field encrypted at rest. A field named
+`version` cannot be a table's own
 field once it composes behaviors, which keep their version in `_version`:
 key the counts by a field of your own, as `revision` above.
 
