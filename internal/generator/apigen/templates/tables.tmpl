@@ -5,7 +5,11 @@
 // table of {{ .Tables.Database }} through its ORM, in one transaction, as the
 // request's caller. The router mounts each behind the steps any route runs,
 // and no implementation method serves them. A view is filled from a row,
-// and a row or an update from a body, member by member.
+// and a row or an update from a body, member by member
+{{- if .Tables.Computes }}; a view's @computed
+// member is the value its use's view answers, read through the behaviors'
+// core as the caller (#812)
+{{- end }}.
 
 package {{ toPackageName .SchemaName }}
 
@@ -678,6 +682,41 @@ func {{ .Func }}(ctx context.Context, tx orm.TxInterface, operation string, row 
 	{{- end }}
 {{- end }}
 	return nil
+}
+{{- end }}
+{{- range $compute := .Tables.Computes }}
+
+// {{ .Func }} fills the @computed members of view, filled from row, a row of
+// {{ .Table }} (#812, #1008): each the value its use's view answers for the
+// row, which the repository reads through the behaviors' core as the
+// request's caller, once per use, in the operation's transaction.
+func {{ .Func }}(ctx context.Context, tx orm.TxInterface, row *{{ .RowType }}, view *types.{{ .View }}) error {
+{{- range $use := .Uses }}
+	{{ .Var }}, err := tx.Get{{ $compute.Table }}Repository().{{ .GoName }}().View(ctx, {{ $compute.Key }})
+	if err != nil {
+		return err
+	}
+	{{- range .Fields }}
+	if err = tableComputed({{ $use.Var }}, {{ printf "%q" .Field }}, &view.{{ .Member }}); err != nil {
+		return err
+	}
+	{{- end }}
+{{- end }}
+	return nil
+}
+{{- end }}
+{{- if .Tables.Computes }}
+
+// tableComputed sets member, a @computed member of a view, to the value
+// read, what its use's view answered, holds under field (#812): its JSON,
+// decoded into the member. A value the read leaves out leaves the member
+// unset, which a Generic.JSON member and an optional one answer as null.
+func tableComputed(read map[string]json.RawMessage, field string, member any) error {
+	value, held := read[field]
+	if !held || len(value) == 0 {
+		return nil
+	}
+	return json.Unmarshal(value, member)
 }
 {{- end }}
 {{- range $tomb := .Tables.Tombstones }}

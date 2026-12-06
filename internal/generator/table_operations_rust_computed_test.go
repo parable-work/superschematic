@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -89,40 +88,6 @@ func buildComputedView(t *testing.T, paths naming.LocalPaths, outputRoot, langua
 		warnings = append(warnings, result.Warnings...)
 	}
 	return warnings
-}
-
-// TestGoServerLeavesComputedViewsToTheImplementation: the Go server serves
-// a view of columns, so a table operation whose result holds a @computed
-// member stays a method the project implements, of which the build warns
-// (#812); the operations whose views hold none it serves.
-func TestGoServerLeavesComputedViewsToTheImplementation(t *testing.T) {
-	warnings := buildComputedView(t, testpaths.Local(t), testpaths.TempDir(t), APILanguageGo, "postgres")
-	var left []string
-	for _, warning := range warnings {
-		if strings.Contains(warning, "@computed") {
-			left = append(left, warning)
-		}
-	}
-	for _, op := range []string{"Batches.listBatches", "Batches.getBatch", "Batches.createBatch", "Batches.deleteBatch", "Steps.createStep", "Steps.getStep"} {
-		if !warnsOf(left, op) {
-			t.Errorf("the build did not warn that the Go server leaves %s to the implementation: %q", op, warnings)
-		}
-	}
-	for _, warning := range left {
-		if !strings.Contains(warning, "the Go server writes handlers for a view of columns so far") {
-			t.Errorf("warning %q does not say why", warning)
-		}
-	}
-}
-
-// warnsOf reports whether one of warnings names op.
-func warnsOf(warnings []string, op string) bool {
-	for _, warning := range warnings {
-		if strings.Contains(warning, "the Go server writes no handler for "+op+", a @tableOperation") {
-			return true
-		}
-	}
-	return false
 }
 
 // TestTableOperationsRustServerFillsComputedMembers builds

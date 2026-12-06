@@ -393,7 +393,7 @@ func TestTableOperationsBesideUnservedOnesCompile(t *testing.T) {
 	}
 
 	api, db = loadFixturePair(t, trackerFixtures)
-	withEveryViewComputed(api, db)
+	withEveryViewUnserved(api, db)
 	apiDir = build(t, api, db)
 	if _, err := os.Stat(filepath.Join(apiDir, "tables.go")); err == nil {
 		t.Error("an API that serves no table operation holds tables.go")
@@ -430,42 +430,47 @@ func tableOperation(t *testing.T, api *ir.Schema, name string) *ir.FieldDef {
 	return nil
 }
 
-// withEveryViewComputed gives every @source view of fixture-tracker-api a
-// @computed field, so the Go handlers leave every table operation to the
-// implementation (#812).
-func withEveryViewComputed(api, _ *ir.Schema) {
+// withEveryViewUnserved holds the key of every @source view of
+// fixture-tracker-api that shows one under a reveal permission, so the Go
+// handlers, which mask a revealed member that holds text alone, leave
+// every table operation to the implementation (D156).
+func withEveryViewUnserved(api, _ *ir.Schema) {
 	for _, def := range api.Types {
-		if def.Source != nil {
-			def.Fields = append(def.Fields, &ir.FieldDef{
-				Name:     "commentCount",
-				TypeRef:  ir.TypeRef{Name: "Generic.Int64"},
-				Computed: "rollups.commentCount",
-			})
+		if def.Source == nil {
+			continue
+		}
+		for _, field := range def.Fields {
+			if field.Name == "id" {
+				field.RevealPermission = "tracker.reveal"
+			}
 		}
 	}
 }
 
-// withUnservedField gives fixture-tracker-api's IssueView a @computed field,
-// which the Go handlers leave to the implementation so far (#812).
+// withUnservedField holds fixture-tracker-api's IssueView's priority, a
+// number, under a reveal permission: the Go handlers mask a revealed
+// member that holds text alone, so they leave the view's operations to the
+// implementation so far (D156). A @computed field was the example until
+// the Go server served one (#1008).
 func withUnservedField(api, _ *ir.Schema) {
-	api.Types["IssueView"].Fields = append(api.Types["IssueView"].Fields, &ir.FieldDef{
-		Name:     "commentCount",
-		TypeRef:  ir.TypeRef{Name: "Generic.Int64"},
-		Computed: "rollups.commentCount",
-	})
+	for _, field := range api.Types["IssueView"].Fields {
+		if field.Name == "priority" {
+			field.RevealPermission = "issues.reveal"
+		}
+	}
 }
 
 // TestATableOperationTheGoServerDoesNotServeYetStaysImplemented: a table
 // operation the loader filled and the Go handlers cannot serve yet -- a view
-// with a @computed field, or a create that leaves a column to a default no Go
-// literal writes -- is no error (D106's last rule): it stays an
+// that reveals a member that is no text, or a create that leaves a column to
+// a default no Go literal writes -- is no error (D106's last rule): it stays an
 // operation the project implements, in the interface, the scaffold and the
 // routes, with no handler in tables.go, and UnservedTableOperations names it
 // and says why, for the build's warning. The table operations beside it are
 // served as before.
 func TestATableOperationTheGoServerDoesNotServeYetStaysImplemented(t *testing.T) {
 	const (
-		computed = `its view IssueView holds commentCount, @computed("rollups.commentCount"), a value a behavior of Issue computes at a read, and the Go server writes handlers for a view of columns so far: read it with the repository's Rollups().View`
+		revealed = "its result IssueView reveals priority under issues.reveal, and the Go server masks a revealed field that holds text alone so far (D156)"
 		owner    = "a create of Issue leaves ownerId to its default, 00000000-0000-4000-8000-000000000000, which the Go server cannot write as a value of Identity.UUID"
 	)
 	for name, tc := range map[string]struct {
@@ -476,11 +481,11 @@ func TestATableOperationTheGoServerDoesNotServeYetStaysImplemented(t *testing.T)
 		methods []string
 		served  int
 	}{
-		"a view with a computed field": {
+		"a view that reveals a number": {
 			withUnservedField,
 			[]apigen.UnservedTableOperation{
-				{Operation: "Issues.deleteIssue", Reason: computed}, {Operation: "Issues.getIssue", Reason: computed}, {Operation: "Issues.updateIssue", Reason: computed},
-				{Operation: "Issues.listIssues", Reason: computed}, {Operation: "Issues.createIssue", Reason: computed},
+				{Operation: "Issues.deleteIssue", Reason: revealed}, {Operation: "Issues.getIssue", Reason: revealed}, {Operation: "Issues.updateIssue", Reason: revealed},
+				{Operation: "Issues.listIssues", Reason: revealed}, {Operation: "Issues.createIssue", Reason: revealed},
 			},
 			[]string{"DeleteIssue", "GetIssue", "UpdateIssue", "ListIssues", "CreateIssue", "SummarizeTeam"}, 26,
 		},
@@ -492,7 +497,7 @@ func TestATableOperationTheGoServerDoesNotServeYetStaysImplemented(t *testing.T)
 			[]apigen.UnservedTableOperation{{Operation: "Issues.createIssue", Reason: owner}, {Operation: "Watching.createWatchedIssue", Reason: owner}},
 			[]string{"CreateIssue", "CreateWatchedIssue", "SummarizeTeam"}, 29,
 		},
-		"every operation": {withEveryViewComputed, nil, nil, 0},
+		"every operation": {withEveryViewUnserved, nil, nil, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			api, db := loadFixturePair(t, trackerFixtures)

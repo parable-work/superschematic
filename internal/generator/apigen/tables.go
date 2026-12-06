@@ -31,8 +31,10 @@ import (
 // modelled here is Go's alone: how the generated Go types hold each value
 // of a view and of a row, so that a view is filled from a row, and a row
 // or an update from a body, member by member, with no reflection and no
-// JSON between them. An operation whose views the Go handlers cannot fill
-// that way stays one the project implements, and the build warns of it
+// JSON between them; a view's @computed member alone is decoded from
+// JSON, the value its use's view answers (#812, #1008). An operation whose
+// views the Go handlers cannot fill that way stays one the project
+// implements, and the build warns of it
 // (UnservedTableOperations, D106's last rule); IR the loader did not fill
 // is an error that names the operation.
 
@@ -200,6 +202,10 @@ type TablesInfo struct {
 	// Tombstones are the functions that mask tombstoned Moderation fields
 	// on non-moderator @source views (#931).
 	Tombstones []TableTombstone
+
+	// Computes are the functions that fill a view's @computed members from
+	// the views of its table's behavior uses (#812, #1008).
+	Computes []TableCompute
 }
 
 // TableRows is what the refusals of a table's writes name (D106): the
@@ -297,7 +303,10 @@ type tableBuilder struct {
 	// of the operation being modelled, which the access log records.
 	reveals    map[string]string
 	tombstones map[string]string
-	operation  string
+	// computes names, by a view's fill function, the function that fills
+	// its @computed members (#812, #1008).
+	computes  map[string]string
+	operation string
 
 	// helperPrefix overrides the "table" prefix on generated filter helper
 	// functions (Text, Texts, Time, Times, Contains) when emitting
@@ -446,11 +455,11 @@ func planTables(output *APIOutput, strict bool) (*tablePlan, error) {
 		// What an operation left to the implementation added to the
 		// model before it was, a view's function or an import, goes
 		// with it.
-		info, views, rows, reveals := *b.info, maps.Clone(b.views), maps.Clone(b.rows), maps.Clone(b.reveals)
+		info, views, rows, reveals, computes := *b.info, maps.Clone(b.views), maps.Clone(b.rows), maps.Clone(b.reveals), maps.Clone(b.computes)
 		handler, err := b.handler(endpoint)
 		var left *unservedError
 		if errors.As(err, &left) {
-			*b.info, b.views, b.rows, b.reveals = info, views, rows, reveals
+			*b.info, b.views, b.rows, b.reveals, b.computes = info, views, rows, reveals, computes
 			plan.unserved = append(plan.unserved, UnservedTableOperation{Operation: b.owner(endpoint), Reason: left.reason})
 			plan.byHand[endpoint.Operation] = true
 			continue
@@ -739,11 +748,21 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 		}
 		h.Body = append(h.Body, "repo := "+repo)
 		h.Body = append(h.Body, find...)
-		h.Body = append(h.Body,
-			"if err := repo.DeleteOne(ctx, "+rowKey+"); err != nil {",
+		remove := []string{
+			"if err := repo.DeleteOne(ctx, " + rowKey + "); err != nil {",
 			"return err",
-			"}")
-		h.Body = append(h.Body, b.viewLines(asView, "row", "view", true)...)
+			"}",
+		}
+		if b.computes[asView] != "" {
+			// The view is the row's as it was: a @computed member is
+			// read before the delete, while the row is there to read
+			// (#812), as the TypeScript and Rust servers read it.
+			h.Body = append(h.Body, b.viewLines(asView, "row", "view", true)...)
+			h.Body = append(h.Body, remove...)
+		} else {
+			h.Body = append(h.Body, remove...)
+			h.Body = append(h.Body, b.viewLines(asView, "row", "view", true)...)
+		}
 		h.Body = append(h.Body, "result = &view", "return nil")
 
 	case ir.TableOperationList:
@@ -1508,6 +1527,7 @@ func (b *tableBuilder) view(owner string, view *tableView, includes []ir.TableOp
 		includeByField[inc.Field] = inc
 	}
 	fn := TableView{Func: name, View: view.def.Name, Table: view.model.Type, RowType: rowType}
+	var computed []*ir.FieldDef
 	for _, field := range view.def.Fields {
 		if field == nil {
 			continue
@@ -1518,6 +1538,11 @@ func (b *tableBuilder) view(owner string, view *tableView, includes []ir.TableOp
 			childTable := b.db.Types[inc.Type]
 			if childDef == nil || childModel == nil || childTable == nil {
 				return "", fmt.Errorf("apigen: operation %s: its result %s includes %s (%s -> %s), which has no repository (D90)", owner, view.def.Name, field.Name, inc.View, inc.Type)
+			}
+			for _, nested := range childDef.Fields {
+				if nested != nil && nested.Computed != "" {
+					return "", fmt.Errorf("apigen: operation %s: its nested result %s holds %s, @computed(%q), which a nested include does not read through the behaviors' core; the loader refuses one (#812)", owner, childDef.Name, nested.Name, nested.Computed)
+				}
 			}
 			childView := &tableView{def: childDef, model: childModel, table: childTable}
 			childFunc, err := b.view(owner, childView, inc.Include)
@@ -1562,10 +1587,12 @@ func (b *tableBuilder) view(owner string, view *tableView, includes []ir.TableOp
 			continue
 		}
 		if field.Computed != "" {
-			// A value a behavior computes at a read (#812), which the
-			// TypeScript and Rust servers read through the use's view.
-			use, _, _ := strings.Cut(field.Computed, ".")
-			return "", unserved("its view %s holds %s, @computed(%q), a value a behavior of %s computes at a read, and the Go server writes handlers for a view of columns so far: read it with the repository's %s().View", view.def.Name, field.Name, field.Computed, view.model.Type, codegen.ToPascalCase(use))
+			// A value a behavior computes at a read (#812): no column
+			// holds it, so the fill from the row leaves it, and compute
+			// reads it through its use's view, as the TypeScript and
+			// Rust servers do (#1008).
+			computed = append(computed, field)
+			continue
 		}
 		column := view.column(field.Name)
 		if column == nil || field.Virtual {
@@ -1603,6 +1630,9 @@ func (b *tableBuilder) view(owner string, view *tableView, includes []ir.TableOp
 		fn.Lines = append(fn.Lines, lines...)
 	}
 	if err := b.reveal(owner, view, name, includes); err != nil {
+		return "", err
+	}
+	if err := b.compute(owner, view, name, computed); err != nil {
 		return "", err
 	}
 	b.tombstone(view, name)
@@ -1736,8 +1766,114 @@ func (b *tableBuilder) reveal(owner string, view *tableView, asView string, incl
 	return nil
 }
 
+// TableCompute is the function that fills the @computed members of a view
+// (#812, #1008): each the value its use's view answers for the row, which
+// the table's repository reads through the behaviors' core as the
+// operation's caller, once per use, in the operation's transaction.
+type TableCompute struct {
+	Func    string
+	View    string
+	RowType string
+	Table   string
+	// Key is the Go expression of the row's key, as the repository's View
+	// takes it.
+	Key  string
+	Uses []TableComputeUse
+}
+
+// TableComputeUse is one behavior use a view's @computed members read:
+// its member (rollups), the repository's method that returns its
+// operations (Rollups), the variable that holds what its View answered,
+// and the members it fills.
+type TableComputeUse struct {
+	Member string
+	GoName string
+	Var    string
+	Fields []TableComputeField
+}
+
+// TableComputeField is one @computed member: its Go member of the view,
+// and the behavior's field it holds (values).
+type TableComputeField struct {
+	Member string
+	Field  string
+}
+
+// compute models the function that fills view's @computed members, fields,
+// when it has any, and names it by the view's fill function asView. Each
+// names a use of the view's table by its member, which the loader held it
+// to (verify.checkComputed); a projection's repository runs no behavior,
+// so the loader refuses one over a projection.
+func (b *tableBuilder) compute(owner string, view *tableView, asView string, fields []*ir.FieldDef) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	if view.projection {
+		return fmt.Errorf("apigen: operation %s: its result %s holds %s, @computed(%q), over the projection %s, whose repository runs no behavior; the loader refuses one (#812)", owner, view.def.Name, fields[0].Name, fields[0].Computed, view.model.Type)
+	}
+	key, err := b.rowKeyOf(owner, view, "row")
+	if err != nil {
+		return err
+	}
+	out := TableCompute{Func: "compute" + view.def.Name, View: view.def.Name, RowType: b.alias + "." + view.model.Type, Table: view.model.Type, Key: key}
+	for _, field := range fields {
+		use, name, _ := strings.Cut(field.Computed, ".")
+		if !computedUse(view.table, use) || name == "" {
+			return fmt.Errorf("apigen: operation %s: its result %s holds %s, @computed(%q), and %s has no behavior use %s with such a field; the loader holds a @computed field to a use of its table (#812)", owner, view.def.Name, field.Name, field.Computed, view.model.Type, use)
+		}
+		at := slices.IndexFunc(out.Uses, func(u TableComputeUse) bool { return u.Member == use })
+		if at < 0 {
+			at = len(out.Uses)
+			out.Uses = append(out.Uses, TableComputeUse{Member: use, GoName: codegen.ToPascalCase(use), Var: "read" + codegen.ToPascalCase(use)})
+		}
+		out.Uses[at].Fields = append(out.Uses[at].Fields, TableComputeField{Member: codegen.ToPascalCase(field.Name), Field: name})
+	}
+	if b.computes == nil {
+		b.computes = map[string]string{}
+	}
+	b.computes[asView] = out.Func
+	b.info.Computes = append(b.info.Computes, out)
+	b.info.UsesJSON = true
+	return nil
+}
+
+// computedUse reports whether use, the use a @computed field names, is a
+// behavior use of table by its member: a field use's field, or the name of
+// a behavior the table implements as its member writes it, in lower case
+// without its punctuation (rollups for Rollups, acmeRating for
+// acme.Rating; registry.BehaviorUseMember, which imports this package).
+func computedUse(table *ir.TypeDef, use string) bool {
+	if table == nil {
+		return false
+	}
+	plain := func(name string) string {
+		return strings.Map(func(r rune) rune {
+			switch {
+			case r >= 'a' && r <= 'z', r >= '0' && r <= '9':
+				return r
+			case r >= 'A' && r <= 'Z':
+				return r + 'a' - 'A'
+			}
+			return -1
+		}, name)
+	}
+	for _, ref := range table.TableBehaviors() {
+		if ref.FieldAnchored() {
+			if ref.Field == use {
+				return true
+			}
+			continue
+		}
+		if plain(ref.Name) == plain(use) {
+			return true
+		}
+	}
+	return false
+}
+
 // viewLines are the statements that set target to the view asView fills
-// from row, opened for the operation's caller where it may reveal them
+// from row, its @computed members read through the behaviors' core
+// (#812), opened for the operation's caller where it may reveal them
 // (D156): declare declares target.
 func (b *tableBuilder) viewLines(asView, row, target string, declare bool) []string {
 	assign := " = "
@@ -1745,6 +1881,9 @@ func (b *tableBuilder) viewLines(asView, row, target string, declare bool) []str
 		assign = " := "
 	}
 	lines := []string{target + assign + asView + "(" + row + ")"}
+	if compute := b.computes[asView]; compute != "" {
+		lines = append(lines, "if err := "+compute+"(ctx, tx, "+row+", &"+target+"); err != nil {", "return err", "}")
+	}
 	if reveal := b.reveals[asView]; reveal != "" {
 		lines = append(lines, "if err := "+reveal+"(ctx, tx, "+strconv.Quote(b.operation)+", "+row+", &"+target+"); err != nil {", "return err", "}")
 	}
