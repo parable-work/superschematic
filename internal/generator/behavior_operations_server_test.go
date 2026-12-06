@@ -131,7 +131,7 @@ func runBehaviorServerTest(t *testing.T, test string) {
 			t.Errorf("the generated module's test did not pass %q", name)
 		}
 	}
-	for _, name := range []string{"TestBehaviorCaller", "TestBehaviorCallerUnderAProjectMatcher", "TestBehaviorOperationsUnderAProjectMatcher"} {
+	for _, name := range []string{"TestBehaviorCaller", "TestBehaviorCallerUnderAProjectMatcher", "TestBehaviorOperationsUnderAProjectMatcher", "TestIfVersionOnATableWhoseFieldsAreBehaviors"} {
 		if !strings.Contains(string(out), "--- PASS: "+name+" ") {
 			t.Errorf("the generated module's %s did not pass", name)
 		}
@@ -508,6 +508,70 @@ func TestBehaviorOperations(t *testing.T) {
 			t.Fatalf("lee's refund refused with %+v, want 403 forbidden %q", refused, want)
 		}
 	})
+}
+
+// UpdateOneIfVersion and DeleteOneIfVersion on a table whose fields are
+// behaviors (D103) run through the core holding the caller's version: a
+// stale one is the error the plain methods give, ErrVersionConflict, which
+// is an ErrNotFound, and writes nothing; the current one is applied, by the
+// core, which moves the version and leaves the field its Workflow owns as
+// a transition left it; and a row that is not there is ErrNotFound alone.
+func TestIfVersionOnATableWhoseFieldsAreBehaviors(t *testing.T) {
+	ctx := context.Background()
+	db := openDatabase(t)
+	repo := db.GetOrderRepository()
+	order, err := repo.CreateOne(ctx, &orm.OrderCreate{Title: "o"})
+	if err != nil {
+		t.Fatalf("create the order: %v", err)
+	}
+	id := *order.Id
+	if _, err := repo.Status().Transition(ctx, id, orm.OrderStatusTransitionParams{To: orm.OrderStatusStatePaid}); err != nil {
+		t.Fatalf("pay the order: %v", err)
+	}
+	title := func(s string) *orm.OrderUpdate { return &orm.OrderUpdate{Title: &s} }
+	read := func(t *testing.T) (string, string, int64) {
+		t.Helper()
+		got, err := repo.GetOne(ctx, id, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got.Title, string(got.Status), got.Version
+	}
+
+	// The transition moved the version to 2: 1 is stale.
+	if _, err := repo.UpdateOneIfVersion(ctx, id, 1, title("stale")); !errors.Is(err, orm.ErrVersionConflict) || !errors.Is(err, orm.ErrNotFound) {
+		t.Fatalf("an update at a stale version: %v, want ErrVersionConflict, an ErrNotFound", err)
+	}
+	if got, status, version := read(t); got != "o" || status != "paid" || version != 2 {
+		t.Fatalf("after a stale update the row is %q, %s at version %d, want it unchanged", got, status, version)
+	}
+	updated, err := repo.UpdateOneIfVersion(ctx, id, 2, title("fresh"))
+	if err != nil || updated.Title != "fresh" || updated.Version != 3 || string(updated.Status) != "paid" {
+		t.Fatalf("an update at the current version: %+v, %v, want fresh, paid, at version 3", updated, err)
+	}
+	// The version the update read is stale now, for an update and a delete.
+	if _, err := repo.UpdateOneIfVersion(ctx, id, 2, title("again")); !errors.Is(err, orm.ErrVersionConflict) {
+		t.Fatalf("an update at the version another update moved: %v, want ErrVersionConflict", err)
+	}
+	if err := repo.DeleteOneIfVersion(ctx, id, 2); !errors.Is(err, orm.ErrVersionConflict) || !errors.Is(err, orm.ErrNotFound) {
+		t.Fatalf("a delete at a stale version: %v, want ErrVersionConflict, an ErrNotFound", err)
+	}
+	if got, status, version := read(t); got != "fresh" || status != "paid" || version != 3 {
+		t.Fatalf("after a stale delete the row is %q, %s at version %d, want it unchanged", got, status, version)
+	}
+	if err := repo.DeleteOneIfVersion(ctx, id, 3); err != nil {
+		t.Fatalf("a delete at the current version: %v", err)
+	}
+	if _, err := repo.GetOne(ctx, id, nil); !errors.Is(err, orm.ErrNotFound) {
+		t.Fatalf("the deleted order reads %v, want ErrNotFound", err)
+	}
+	// A row that is not there is not found, and no conflict of versions.
+	if _, err := repo.UpdateOneIfVersion(ctx, id, 3, title("gone")); !errors.Is(err, orm.ErrNotFound) || errors.Is(err, orm.ErrVersionConflict) {
+		t.Fatalf("an update of a row that is gone: %v, want ErrNotFound and no ErrVersionConflict", err)
+	}
+	if err := repo.DeleteOneIfVersion(ctx, id, 3); !errors.Is(err, orm.ErrNotFound) || errors.Is(err, orm.ErrVersionConflict) {
+		t.Fatalf("a delete of a row that is gone: %v, want ErrNotFound and no ErrVersionConflict", err)
+	}
 }
 
 // A project's own permission matcher decides the permissions a behavior's
