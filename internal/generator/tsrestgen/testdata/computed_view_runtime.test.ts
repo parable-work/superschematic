@@ -13,6 +13,7 @@ Rollups Batch implements, which the core counts at each read from the
 steps that point at the batch. StepView's blocked is
 @computed("dependencies.blocked"). No column holds either: a read and a
 list fill each from its use's view, read through the core as the caller.
+BatchActions' route of the rollups' view answers the same values (#1008).
 */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
@@ -141,6 +142,21 @@ describe('a view member a behavior computes at a read', () => {
     await move(first.id, 'doing');
     await move(first.id, 'done');
     expect((await call('GET', `/steps/${second.id}`)).body.data.blocked).toBe(false);
+  });
+
+  test("a batch's rollups view answers the values its progress holds", async () => {
+    // The view a @behaviorOperations set serves for a use that computes a
+    // value at a read (#1008).
+    const made = await batch('Viewed');
+    const a = await step(made.id, 'a', 2);
+    await step(made.id, 'b');
+    await move(a.id, 'doing');
+    await move(a.id, 'failed');
+    const view = await call('GET', `/batch/${made.id}/rollups/view`);
+    expect(view.status).toBe(200);
+    expect(view.body.data).toEqual({ values: { steps: 2, byStatus: { failed: 1, todo: 1 }, estimate: 2, done: false, anyFailed: true } });
+    expect((await call('GET', `/batches/${made.id}`)).body.data.progress).toEqual(view.body.data.values);
+    expect((await call('GET', '/batch/00000000-0000-4000-8000-000000000000/rollups/view')).status).toBe(404);
   });
 
   test('a step deleted leaves the count', async () => {

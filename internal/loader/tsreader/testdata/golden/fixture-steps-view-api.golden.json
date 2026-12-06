@@ -1,6 +1,14 @@
 {
   "name": "fixture-steps-view-api",
   "kind": "API",
+  "imports": [
+    {
+      "package": "@schemas/fixture-steps-db",
+      "types": [
+        "Batch"
+      ]
+    }
+  ],
   "dependencies": [
     {
       "name": "fixture-steps-db",
@@ -321,6 +329,15 @@
           "restPath": "steps/{id}"
         }
       ]
+    },
+    {
+      "name": "BatchActions",
+      "comment": "A batch's behavior operations, for any signed-in caller: its status\nWorkflow's transition, and the view of its rollups, the values a\n@behaviorOperations set serves for a use that computes them at a read\n(#1008), the ones BatchView's progress holds.",
+      "operations": [],
+      "behaviorOperations": {
+        "type": "Batch"
+      },
+      "auth": true
     }
   ]
 }

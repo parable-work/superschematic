@@ -99,6 +99,7 @@ var computedCases = []string{
 	"a list reads each row's progress",
 	"a create and a delete answer the progress of the row as it is and as it was",
 	"a step's blocked is its Dependencies' view",
+	"a batch's rollups view answers the values its progress holds",
 	"a step deleted leaves the count",
 }
 

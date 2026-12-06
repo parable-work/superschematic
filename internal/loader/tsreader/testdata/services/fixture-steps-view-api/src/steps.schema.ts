@@ -1,6 +1,6 @@
 import { Generic, Identity } from "superscalar";
 import { Nullable } from "@superschematic/schema";
-import { Authenticated, HttpMethod, computed, paginated, rest, source, tableOperation } from "@superschematic/api";
+import { Authenticated, HttpMethod, auth, behaviorOperations, computed, paginated, rest, source, tableOperation } from "@superschematic/api";
 import { Batch, Step } from "@schemas/fixture-steps-db";
 
 // A batch as the API shows it, with its progress: its Rollups' values,
@@ -88,3 +88,11 @@ export class Steps extends Authenticated {
     throw new Error("schema declaration only");
   }
 }
+
+// A batch's behavior operations, for any signed-in caller: its status
+// Workflow's transition, and the view of its rollups, the values a
+// @behaviorOperations set serves for a use that computes them at a read
+// (#1008), the ones BatchView's progress holds.
+@behaviorOperations(Batch)
+@auth
+export abstract class BatchActions {}

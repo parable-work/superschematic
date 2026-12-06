@@ -5,7 +5,8 @@
 //! implements, counted at each read from the steps that point at the batch;
 //! StepView's blocked is @computed("dependencies.blocked"). A read, a list,
 //! a create and a delete fill each from its use's view, read through the
-//! behaviors' core as the caller. The cases are the TypeScript server's
+//! behaviors' core as the caller, and BatchActions' route of the rollups'
+//! view answers the same values (#1008). The cases are the TypeScript server's
 //! (computed_view_runtime.test.ts), on a SQLite file with the crate's
 //! `sqlite` feature and on Postgres without it.
 
@@ -231,6 +232,15 @@ async fn a_view_member_a_behavior_computes_at_a_read() {
         json!({"steps": 2, "byStatus": {"done": 1, "todo": 1}, "estimate": 8, "done": false, "anyFailed": false})
     );
     let missing = call(&router, Method::GET, "/batches/00000000-0000-4000-8000-000000000000", None).await;
+    assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
+
+    // The view a @behaviorOperations set serves for a use that computes a
+    // value at a read (#1008): a batch's rollups view answers the values
+    // its progress holds.
+    let viewed = call(&router, Method::GET, &format!("/batch/{id}/rollups/view"), None).await;
+    assert_eq!(viewed.status, StatusCode::OK, "{}", viewed.body);
+    assert_eq!(viewed.body["data"], json!({"values": read.body["data"]["progress"]}), "{}", viewed.body);
+    let missing = call(&router, Method::GET, "/batch/00000000-0000-4000-8000-000000000000/rollups/view", None).await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND, "{}", missing.body);
 
     // A list reads each row's progress.
