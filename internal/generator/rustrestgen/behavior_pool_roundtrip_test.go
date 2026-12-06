@@ -487,11 +487,17 @@ async fn cases(db: Arc<Database>) {
     let none = value(as_ada.account.pool.pick(of(json!({"match": {"owner": other}})), None).await.unwrap());
     assert_eq!(none, json!({}), "another owner's pool has no member");
 
-    case("a null member of match or prefer is absent, so a pick keeps an owner's accounts whatever their rank");
+    case("a null member of match or prefer is absent to the Rust server, whose input types hold no null");
     let owner = db.owner().await;
     let a1 = db.account(&owner, "a1", "anthropic", "account", 1).await;
     db.account(&owner, "o1", "openai", "account", 2).await;
-    // The body as any HTTP client may send it: the SDK's types take no null.
+    // The body as any HTTP client may send it. The core tells a null member
+    // from an absent one (D104, #588): it names the accounts whose field
+    // holds no value, which is what the Go and TypeScript servers answer
+    // this body by (no member, since every account has a rank). The Rust
+    // server's input types hold an optional member as an Option, which
+    // reads a null as absent, so it answers as if rank and vendor were left
+    // out, until its types tell the two apart (#588's Left).
     let body = json!({"match": {"owner": owner, "rank": null}, "prefer": {"vendor": null}}).to_string();
     let (status, pick) = post_as_is(&base_url, "/api/account/pool/pick", &ada, &body).await;
     assert_eq!((status, pick), (200, picked(&a1, "open", 1, true)));

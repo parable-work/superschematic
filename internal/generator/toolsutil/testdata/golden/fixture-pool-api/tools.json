@@ -1,7 +1,7 @@
 [
   {
     "name": "account.poolPick",
-    "inputSchemaDigest": "sha256:f85f48b849ae4ba23601501a4b307c04510720590aff2362badac9e983a84e55",
+    "inputSchemaDigest": "sha256:f0bf2eddf246fe35f3d0639f26b13296c908a7dc1bec42d0f72ef130287dd027",
     "parameters": {
       "additionalProperties": false,
       "type": "object",
@@ -19,7 +19,7 @@
         },
         "match": {
           "additionalProperties": false,
-          "description": "The members to pick among, by the values own fields of the table hold, a null member absent; every member when absent.",
+          "description": "The members to pick among, by the values own fields of the table hold, a null member the members whose field holds no value; every member when absent.",
           "properties": {
             "kind": {
               "description": "The value Account's kind holds, or null to match no value.",
@@ -67,7 +67,7 @@
         },
         "prefer": {
           "additionalProperties": false,
-          "description": "The members to try first, by the values own fields of the table hold, a null member absent; every member when absent.",
+          "description": "The members to try first, by the values own fields of the table hold, a null member the members whose field holds no value; every member when absent.",
           "properties": {
             "kind": {
               "description": "The value Account's kind holds, or null to match no value.",

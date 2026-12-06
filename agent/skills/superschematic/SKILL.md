@@ -1108,9 +1108,11 @@ Most are load errors; knowing them saves a build round-trip:
   table, a member with a full meter counts as out at `pick` until the
   meter has room again; no column of Budget's needs reading. On a table
   with Lease, list `"Pool.markOut"` and `"Pool.reportRoom"` in Lease's
-  `exempt`. A null member of `match` or `prefer` is absent, in every
-  language: `pick` matches a field's value, never its absence, so give a
-  field you pick by a value (a boolean `retired`, not a null). A raw SQL
+  `exempt`. A null member of `match` or `prefer` names the members whose
+  field holds no value, and an absent one names every member: leave a
+  member out to pick whatever it holds (a Rust server still reads a
+  request body's null member as absent). `match` and `prefer` also take
+  the state of a Workflow field of the table (`{ status: "active" }`). A raw SQL
   write of a `pool_*` column is never refused but runs none of Pool's
   rules and re-arms no recheck: repair with `markOut` and `reportRoom`
   where you can.

@@ -31,7 +31,7 @@ var poolFixture = behaviorFixture{api: "fixture-pool-api", db: "fixture-pool-db"
 // starts it; the TypeScript test's MCP case is its own.
 var poolCases = []string{
 	"a pick answers the open account lowest by rank among an owner's accounts",
-	"a null member of match or prefer is absent, so a pick keeps an owner's accounts whatever their rank",
+	"a null member of match or prefer is absent to the Rust server, whose input types hold no null",
 	"prefer tries a vendor's open accounts, then its near ones, then the others by rank",
 	"markOut puts an account out for thirty minutes and arms its recheck at outUntil",
 	"markOut keeps the later until, and a repeat answers unchanged",

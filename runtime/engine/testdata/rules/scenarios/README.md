@@ -69,8 +69,8 @@ writes them, and `test/corpus.test.ts` does not list them.
   limit or out until a time: `pick`, an operation of the table as a whole,
   through each tier (the open members `prefer` keeps, then its near ones,
   then the other open and near ones, by `order` and then the key), with
-  `match`, `prefer` and `exclude`, a null member of `match` absent, and
-  with none open, its `until`;
+  `match`, `prefer` and `exclude`, a null member of `match` the members
+  whose field holds no value, and with none open, its `until`;
   `markOut` with and without `until`, the later kept and a repeat answered
   unchanged; `reportRoom` before and after `outUntil`, with and without
   room, near and back; the recheck's deadline at `outUntil`, its fire's

@@ -288,17 +288,25 @@ describe("an owner's pool of accounts on fixture-pool-api", () => {
     expect(await sdk('ada').account.pool.pick({ match: { owner } })).toEqual({ member: { key: a1, availability: 'open', order: 1, preferred: true } });
   });
 
-  test("a null member of match or prefer is absent, so a pick keeps an owner's accounts whatever their rank", async () => {
+  test("a null member of match or prefer names the accounts whose field holds no value, none of an owner's here", async () => {
     const owner = subject();
     const { a1 } = await accounts(owner, ['a1', 'anthropic', 'account', 1], ['o1', 'openai', 'account', 2]);
-    // The body as any HTTP client may send it: the SDK's types take no null.
-    const response = await app.request('/api/account/pool/pick', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${credential('ada')}` },
-      body: JSON.stringify({ match: { owner, rank: null }, prefer: { vendor: null } }),
-    });
-    expect(response.status).toBe(200);
-    expect(((await response.json()) as { data: unknown }).data).toEqual({ member: { key: a1, availability: 'open', order: 1, preferred: true } });
+    // The body as any HTTP client may send it. A null member is told from
+    // an absent one (D104, #588): it names the accounts whose field holds
+    // no value, and every account here has a rank and a vendor.
+    const pick = async (body: unknown): Promise<unknown> => {
+      const response = await app.request('/api/account/pool/pick', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${credential('ada')}` },
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(200);
+      return ((await response.json()) as { data: unknown }).data;
+    };
+    // match keeps no account, so there is no member and no time.
+    expect(await pick({ match: { owner, rank: null } })).toEqual({ member: null });
+    // prefer keeps none, so the pick falls back past it.
+    expect(await pick({ match: { owner }, prefer: { vendor: null } })).toEqual({ member: { key: a1, availability: 'open', order: 1, preferred: false } });
   });
 
   test("prefer tries a vendor's open accounts, then its near ones, then the others by rank", async () => {

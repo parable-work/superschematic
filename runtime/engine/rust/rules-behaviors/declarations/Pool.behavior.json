@@ -207,7 +207,7 @@
                 "null"
               ]
             },
-            "description": "The members to pick among, by the values own fields of the table hold, a null member absent; every member when absent.",
+            "description": "The members to pick among, by the values own fields of the table hold, a null member the members whose field holds no value; every member when absent.",
             "type": "object"
           },
           "prefer": {
@@ -219,7 +219,7 @@
                 "null"
               ]
             },
-            "description": "The members to try first, by the values own fields of the table hold, a null member absent; every member when absent.",
+            "description": "The members to try first, by the values own fields of the table hold, a null member the members whose field holds no value; every member when absent.",
             "type": "object"
           }
         },

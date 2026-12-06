@@ -127,10 +127,12 @@ type AccountPoolPickParams struct {
 	// pick leaves out.
 	Exclude []string `json:"exclude,omitempty"`
 	// Match is the members to pick among, by the values own fields of the table
-	// hold, a null member absent; every member when absent.
+	// hold, a null member the members whose field holds no value; every member
+	// when absent.
 	Match *AccountPoolMatch `json:"match,omitempty"`
 	// Prefer is the members to try first, by the values own fields of the table
-	// hold, a null member absent; every member when absent.
+	// hold, a null member the members whose field holds no value; every member
+	// when absent.
 	Prefer *AccountPoolMatch `json:"prefer,omitempty"`
 }
 

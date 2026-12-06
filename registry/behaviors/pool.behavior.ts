@@ -95,12 +95,14 @@ interface ReportRoomResult {
 interface PickParams {
   /**
    * The members to pick among, by the values own fields of the table hold, a
-   * null member absent; every member when absent.
+   * null member the members whose field holds no value; every member when
+   * absent.
    */
   match?: Record<string, JsonSchema<unknown, { type: ["string", "number", "boolean", "null"] }>>;
   /**
    * The members to try first, by the values own fields of the table hold, a
-   * null member absent; every member when absent.
+   * null member the members whose field holds no value; every member when
+   * absent.
    */
   prefer?: Record<string, JsonSchema<unknown, { type: ["string", "number", "boolean", "null"] }>>;
   /**

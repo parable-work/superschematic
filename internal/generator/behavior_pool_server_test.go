@@ -30,7 +30,7 @@ import (
 // again. The TypeScript test runs one case more, of the MCP tool.
 var poolCases = []string{
 	"a pick answers the open account lowest by rank among an owner's accounts",
-	"a null member of match or prefer is absent, so a pick keeps an owner's accounts whatever their rank",
+	"a null member of match or prefer names the accounts whose field holds no value, none of an owner's here",
 	"prefer tries a vendor's open accounts, then its near ones, then the others by rank",
 	"markOut puts an account out for thirty minutes and arms its recheck at outUntil",
 	"markOut keeps the later until, and a repeat answers unchanged",
@@ -674,29 +674,39 @@ func TestPool(t *testing.T) {
 		wantMember(t, pick(t, asAda, map[string]any{"match": map[string]any{"owner": owner}}), a1, "open", 1, true)
 	})
 
-	t.Run("a null member of match or prefer is absent, so a pick keeps an owner's accounts whatever their rank", func(t *testing.T) {
+	t.Run("a null member of match or prefer names the accounts whose field holds no value, none of an owner's here", func(t *testing.T) {
 		owner := subject(t)
 		a1, _ := account(t, owner, "a1", "anthropic", "account", 1)
 		account(t, owner, "o1", "openai", "account", 2)
-		// The body as any HTTP client may send it: the SDK's types take no
-		// null.
-		body := fmt.Sprintf("{\"match\": {\"owner\": %q, \"rank\": null}, \"prefer\": {\"vendor\": null}}", owner)
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/account/pool/pick", strings.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
+		// The body as any HTTP client may send it. A null member is told
+		// from an absent one (D104, #588): it names the accounts whose
+		// field holds no value, and every account here has a rank and a
+		// vendor.
+		raw := func(t *testing.T, body string) picked {
+			t.Helper()
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/account/pool/pick", strings.NewReader(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+ada+":accounts.pool,accounts.observe")
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer res.Body.Close()
+			var envelope map[string]json.RawMessage
+			if err := json.NewDecoder(res.Body).Decode(&envelope); err != nil || res.StatusCode != http.StatusOK {
+				t.Fatalf("a pick of %s answered %d (%v): %s", body, res.StatusCode, err, sortedJSON(t, envelope))
+			}
+			return as[picked](t, envelope["data"])
 		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+ada+":accounts.pool,accounts.observe")
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
+		// match keeps no account, so there is no member and no time.
+		if got := raw(t, fmt.Sprintf("{\"match\": {\"owner\": %q, \"rank\": null}}", owner)); got.Member != nil || got.Until != nil {
+			t.Fatalf("a pick of the accounts with no rank answered %s, want no member and no until", sortedJSON(t, got))
 		}
-		defer res.Body.Close()
-		var envelope map[string]json.RawMessage
-		if err := json.NewDecoder(res.Body).Decode(&envelope); err != nil || res.StatusCode != http.StatusOK {
-			t.Fatalf("a pick of a null rank answered %d (%v): %s", res.StatusCode, err, sortedJSON(t, envelope))
-		}
-		wantMember(t, as[picked](t, envelope["data"]), a1, "open", 1, true)
+		// prefer keeps none, so the pick falls back past it.
+		wantMember(t, raw(t, fmt.Sprintf("{\"match\": {\"owner\": %q}, \"prefer\": {\"vendor\": null}}", owner)), a1, "open", 1, false)
 	})
 
 	t.Run("prefer tries a vendor's open accounts, then its near ones, then the others by rank", func(t *testing.T) {

@@ -3,7 +3,8 @@
 //! a command without a row, through each tier (the open members prefer
 //! keeps, then its near ones, then the other open and near ones, by order
 //! and then key), with match, prefer and exclude, a null member of match
-//! absent, and with none open its until; markOut with and without until,
+//! the members whose field holds no value, and with none open its until;
+//! markOut with and without until,
 //! the later kept and a repeat answered unchanged; reportRoom before and
 //! after outUntil, with and without room, near and back; the recheck at
 //! outUntil, its event and its arming again every recheckAfterMs, moved by

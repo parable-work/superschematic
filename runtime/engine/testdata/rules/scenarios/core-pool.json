@@ -5,7 +5,7 @@
   "shared": {},
   "scenarios": [
     {
-      "name": "Pool > pick answers the lowest-ranked open member; prefer tries its open members, then its near ones, then the others by rank; exclude leaves out the keys tried; match keeps the members it names, a null member absent; pick needs no permission",
+      "name": "Pool > pick answers the lowest-ranked open member; prefer tries its open members, then its near ones, then the others by rank; exclude leaves out the keys tried; match keeps the members it names, a null member those whose field holds no value; pick needs no permission",
       "behaviors": [
         "Pool"
       ],
