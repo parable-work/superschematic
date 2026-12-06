@@ -1,0 +1,634 @@
+{
+  "name": "fixture-workflow-named-api",
+  "kind": "API",
+  "imports": [
+    {
+      "package": "@schemas/fixture-workflow-named-db",
+      "types": [
+        "Issue",
+        "TeamStateCategory"
+      ]
+    }
+  ],
+  "dependencies": [
+    {
+      "name": "fixture-workflow-named-db",
+      "kind": "DB"
+    }
+  ],
+  "scalars": {
+    "Generic.Int64": {
+      "name": "Generic.Int64",
+      "description": "Signed 64-bit integer; range bounded by JavaScript's safe-integer ceiling.",
+      "languagePrimitive": "number",
+      "primitive": "Int",
+      "typeMappings": {
+        "go": "GenericInt64",
+        "json_schema": "integer",
+        "python": "int",
+        "rust": "i64",
+        "sql": "BIGINT",
+        "typescript": "number"
+      },
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991,
+      "hasCustomParse": true
+    },
+    "Identity.UUID": {
+      "name": "Identity.UUID",
+      "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+      "languagePrimitive": "string",
+      "primitive": "String",
+      "typeMappings": {
+        "go": "IdentityUUID",
+        "json_schema": "string",
+        "python": "uuid.UUID",
+        "rust": "uuid::Uuid",
+        "sql": "UUID",
+        "typescript": "string"
+      },
+      "pattern": "^([0-9A-Za-z]{1,22}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$",
+      "hasCustomParse": true
+    }
+  },
+  "types": {
+    "CreateIssueInput": {
+      "name": "CreateIssueInput",
+      "owner": "src/tracker.schema.ts",
+      "comment": "What a caller sets to create an issue under a team: its title and, when\nit starts in one, a named state of the initial state's category (#817).",
+      "role": "APIView",
+      "source": {
+        "target": "fixture-workflow-named-db.Issue",
+        "omittedFromSource": [
+          "id",
+          "team",
+          "state",
+          "status",
+          "statusEnteredAt"
+        ]
+      },
+      "fields": [
+        {
+          "name": "title",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "stateId",
+          "typeRef": {
+            "name": "Identity.UUID"
+          }
+        }
+      ]
+    },
+    "CreateTeamInput": {
+      "name": "CreateTeamInput",
+      "owner": "src/tracker.schema.ts",
+      "comment": "What a caller sets to create a team.",
+      "role": "APIView",
+      "source": {
+        "target": "fixture-workflow-named-db.Team",
+        "omittedFromSource": [
+          "id"
+        ]
+      },
+      "fields": [
+        {
+          "name": "name",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true
+        }
+      ]
+    },
+    "CreateTeamStateInput": {
+      "name": "CreateTeamStateInput",
+      "owner": "src/tracker.schema.ts",
+      "comment": "What a caller sets to name a state of the team the path names.",
+      "role": "APIView",
+      "source": {
+        "target": "fixture-workflow-named-db.TeamState",
+        "omittedFromSource": [
+          "id",
+          "team"
+        ]
+      },
+      "fields": [
+        {
+          "name": "name",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "category",
+          "typeRef": {
+            "name": "TeamStateCategory"
+          },
+          "required": true
+        },
+        {
+          "name": "position",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "required": true
+        }
+      ]
+    },
+    "IssueStatusTransitionInput": {
+      "name": "IssueStatusTransitionInput",
+      "owner": "fixture-workflow-named-api",
+      "comment": "The parameters of Issue's status transition.",
+      "role": "APIInput",
+      "fields": [
+        {
+          "name": "from",
+          "comment": "The state the caller read the instance in. An instance in another state refuses the move as the veto stale, before anything else is checked, so a retry that finds its move made is stale with the state it moved to. A table's alone: an engine type refuses it.",
+          "typeRef": {
+            "name": "IssueStatusState"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "state",
+          "comment": "The key of a named state to move to (#817): the row moves to its category and takes it. Only a config with named takes it. A table's alone: an engine type refuses it.",
+          "typeRef": {
+            "name": "string"
+          },
+          "validateMinLength": 1,
+          "origin": "behavior"
+        },
+        {
+          "name": "to",
+          "comment": "The state to move to. Needed unless state is named; beside state, it is the named state's category. With a config's named and no state, the row takes the first named state of to's category, or none.",
+          "typeRef": {
+            "name": "IssueStatusState"
+          },
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "IssueStatusTransitionResult": {
+      "name": "IssueStatusTransitionResult",
+      "owner": "fixture-workflow-named-api",
+      "comment": "What Issue's status transition returns.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "from",
+          "comment": "The state the instance was in.",
+          "typeRef": {
+            "name": "IssueStatusState"
+          },
+          "required": true,
+          "origin": "behavior"
+        },
+        {
+          "name": "state",
+          "comment": "The key of the named state it is in now, or null for none, with a config's named (#817); absent otherwise.",
+          "typeRef": {
+            "name": "string"
+          },
+          "origin": "behavior"
+        },
+        {
+          "name": "to",
+          "comment": "The state it is in now.",
+          "typeRef": {
+            "name": "IssueStatusState"
+          },
+          "required": true,
+          "origin": "behavior"
+        },
+        {
+          "name": "unchanged",
+          "comment": "True when the instance was already in to and the config's repeat is unchanged, so nothing was written; absent otherwise.",
+          "typeRef": {
+            "name": "boolean"
+          },
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "IssueView": {
+      "name": "IssueView",
+      "owner": "src/tracker.schema.ts",
+      "comment": "An issue as the API shows it: where its status Workflow stands, and the\nnamed state it is in, which only the Workflow's operations change.",
+      "role": "APIView",
+      "source": {
+        "target": "fixture-workflow-named-db.Issue",
+        "omittedFromSource": [
+          "team",
+          "state",
+          "statusEnteredAt"
+        ]
+      },
+      "fields": [
+        {
+          "name": "id",
+          "typeRef": {
+            "name": "Identity.UUID"
+          },
+          "required": true
+        },
+        {
+          "name": "teamId",
+          "typeRef": {
+            "name": "Identity.UUID"
+          },
+          "required": true
+        },
+        {
+          "name": "title",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "status",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "stateId",
+          "typeRef": {
+            "name": "Identity.UUID"
+          }
+        }
+      ]
+    },
+    "TeamStateView": {
+      "name": "TeamStateView",
+      "owner": "src/tracker.schema.ts",
+      "comment": "A team's named state as the API shows it.",
+      "role": "APIView",
+      "source": {
+        "target": "fixture-workflow-named-db.TeamState",
+        "omittedFromSource": [
+          "team"
+        ]
+      },
+      "fields": [
+        {
+          "name": "id",
+          "typeRef": {
+            "name": "Identity.UUID"
+          },
+          "required": true
+        },
+        {
+          "name": "teamId",
+          "typeRef": {
+            "name": "Identity.UUID"
+          },
+          "required": true
+        },
+        {
+          "name": "name",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true
+        },
+        {
+          "name": "category",
+          "typeRef": {
+            "name": "TeamStateCategory"
+          },
+          "required": true
+        },
+        {
+          "name": "position",
+          "typeRef": {
+            "name": "Generic.Int64"
+          },
+          "required": true
+        }
+      ]
+    },
+    "TeamView": {
+      "name": "TeamView",
+      "owner": "src/tracker.schema.ts",
+      "comment": "A team as the API shows it.",
+      "role": "APIView",
+      "source": {
+        "target": "fixture-workflow-named-db.Team"
+      },
+      "fields": [
+        {
+          "name": "id",
+          "typeRef": {
+            "name": "Identity.UUID"
+          },
+          "required": true
+        },
+        {
+          "name": "name",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true
+        }
+      ]
+    }
+  },
+  "enums": {
+    "IssueStatusState": {
+      "name": "IssueStatusState",
+      "owner": "fixture-workflow-named-api",
+      "comment": "A state of Issue's status Workflow.",
+      "values": [
+        {
+          "name": "Backlog",
+          "serializedAs": "backlog"
+        },
+        {
+          "name": "Todo",
+          "serializedAs": "todo"
+        },
+        {
+          "name": "InProgress",
+          "serializedAs": "in_progress"
+        },
+        {
+          "name": "Done",
+          "serializedAs": "done"
+        },
+        {
+          "name": "Canceled",
+          "serializedAs": "canceled"
+        }
+      ],
+      "origin": "behavior"
+    }
+  },
+  "operationSets": [
+    {
+      "name": "IssueActions",
+      "comment": "An issue's status operations (#817), for any signed-in caller: transition\ntakes state, a named state's key, in place of to, and the core decides\nwho may make each move.",
+      "operations": [
+        {
+          "name": "statusTransition",
+          "comment": "Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it.",
+          "docs": {
+            "title": "Issue status: transition",
+            "description": "Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it.",
+            "capability": "issue.status.transition",
+            "lifecycle": "active",
+            "visibility": "public",
+            "mappingStatus": "mapped"
+          },
+          "mcp": {
+            "handle": "issue_status_transition",
+            "hidden": false,
+            "invocationPolicy": "auto"
+          },
+          "typeRef": {
+            "name": "IssueStatusTransitionResult"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "comment": "The key of the Issue row the operation runs on.",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            },
+            {
+              "name": "input",
+              "typeRef": {
+                "name": "IssueStatusTransitionInput"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "behaviorOperation": {
+            "database": "fixture-workflow-named-db",
+            "type": "Issue",
+            "key": "id",
+            "use": "status",
+            "behavior": "Workflow",
+            "operation": "transition",
+            "writes": true,
+            "permissions": [
+              "issues.start"
+            ]
+          },
+          "httpMethod": "POST",
+          "restPath": "issue/{id}/status/transition",
+          "origin": "behavior"
+        }
+      ],
+      "behaviorOperations": {
+        "type": "Issue"
+      },
+      "auth": true
+    },
+    {
+      "name": "Teams",
+      "operations": [
+        {
+          "name": "createTeam",
+          "comment": "A new team.",
+          "docs": {
+            "title": "Create team",
+            "description": "A new team.",
+            "capability": "teams.create-team",
+            "lifecycle": "active",
+            "visibility": "public",
+            "mappingStatus": "mapped"
+          },
+          "mcp": {
+            "handle": "create_team",
+            "hidden": false,
+            "invocationPolicy": "auto"
+          },
+          "typeRef": {
+            "name": "TeamView"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "input",
+              "typeRef": {
+                "name": "CreateTeamInput"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "tableOperation": {
+            "kind": "create",
+            "database": "fixture-workflow-named-db",
+            "type": "Team",
+            "input": "input"
+          },
+          "httpMethod": "POST",
+          "restPath": "teams"
+        },
+        {
+          "name": "createTeamState",
+          "comment": "A new named state of the team the path names.",
+          "docs": {
+            "title": "Create team state",
+            "description": "A new named state of the team the path names.",
+            "capability": "teams.create-team-state",
+            "lifecycle": "active",
+            "visibility": "public",
+            "mappingStatus": "mapped"
+          },
+          "mcp": {
+            "handle": "create_team_state",
+            "hidden": false,
+            "invocationPolicy": "auto"
+          },
+          "typeRef": {
+            "name": "TeamStateView"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "teamId",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            },
+            {
+              "name": "input",
+              "typeRef": {
+                "name": "CreateTeamStateInput"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "tableOperation": {
+            "kind": "create",
+            "database": "fixture-workflow-named-db",
+            "type": "TeamState",
+            "parents": [
+              {
+                "param": "teamId",
+                "relation": "team"
+              }
+            ],
+            "input": "input"
+          },
+          "httpMethod": "POST",
+          "restPath": "teams/{teamId}/states"
+        }
+      ]
+    },
+    {
+      "name": "Issues",
+      "operations": [
+        {
+          "name": "createIssue",
+          "comment": "A new issue of the team the path names. A body that names a state\nreaches the behaviors' core as it is: the issue starts in a named state\nof the initial state's category, and any other is refused (#817).",
+          "docs": {
+            "title": "Create issue",
+            "description": "A new issue of the team the path names. A body that names a state reaches the behaviors' core as it is: the issue starts in a named state of the initial state's category, and any other is refused (#817).",
+            "capability": "issues.create-issue",
+            "lifecycle": "active",
+            "visibility": "public",
+            "mappingStatus": "mapped"
+          },
+          "mcp": {
+            "handle": "create_issue",
+            "hidden": false,
+            "invocationPolicy": "auto"
+          },
+          "typeRef": {
+            "name": "IssueView"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "teamId",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            },
+            {
+              "name": "input",
+              "typeRef": {
+                "name": "CreateIssueInput"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "tableOperation": {
+            "kind": "create",
+            "database": "fixture-workflow-named-db",
+            "type": "Issue",
+            "parents": [
+              {
+                "param": "teamId",
+                "relation": "team"
+              }
+            ],
+            "input": "input"
+          },
+          "httpMethod": "POST",
+          "restPath": "teams/{teamId}/issues"
+        },
+        {
+          "name": "getIssue",
+          "comment": "One issue.",
+          "docs": {
+            "title": "Get issue",
+            "description": "One issue.",
+            "capability": "issues.get-issue",
+            "lifecycle": "active",
+            "visibility": "public",
+            "mappingStatus": "mapped",
+            "replayMode": "read_only"
+          },
+          "mcp": {
+            "handle": "get_issue",
+            "hidden": false,
+            "invocationPolicy": "auto"
+          },
+          "typeRef": {
+            "name": "IssueView"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "tableOperation": {
+            "kind": "read",
+            "database": "fixture-workflow-named-db",
+            "type": "Issue",
+            "key": "id"
+          },
+          "httpMethod": "GET",
+          "restPath": "issues/{id}"
+        }
+      ]
+    }
+  ]
+}

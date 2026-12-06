@@ -47,6 +47,7 @@ func TestLoadServiceGolden(t *testing.T) {
 		"fixture-reactions-api",
 		"fixture-workflow-principals-db",
 		"fixture-workflow-principals-api",
+		"fixture-workflow-named-api",
 		"fixture-approvals-db",
 		"fixture-approvals-api",
 		"fixture-agents-db",
