@@ -1454,6 +1454,14 @@ func pageFences(dialect Dialect, table *Table, baseConditions []string, baseValu
 		}
 		return " WHERE " + strings.Join(all, " AND ")
 	}
+	// A row is held by its version, which every write of it moves. A table
+	// the layout holds read-only (D152) has none, so nothing in a row says a
+	// write changed what the core read of it: its rows are not held, and the
+	// read is refused rather than checked by key and filter alone. A page of
+	// no rows is held whole by the checks of what matches.
+	if table.Version == "" && len(page.Rows) > 0 {
+		return nil, Internal("a read under a lock of rows of %s, which has no version column, cannot be checked when the command writes: nothing in a row says it moved since (D103)", table.Table)
+	}
 	var fences []Statement
 	for _, keyed := range page.Rows {
 		boundKey, err := keyValue(table, keyed.Key)
@@ -1462,11 +1470,10 @@ func pageFences(dialect Dialect, table *Table, baseConditions []string, baseValu
 		}
 		values := make([]any, 0, len(baseValues)+2)
 		values = append(values, baseValues...)
-		values = append(values, boundKey)
-		extra := []string{quote(table.Key.Column) + " = " + placeholder(dialect, len(values))}
-		if table.Version != "" {
-			values = append(values, keyed.Row.Version)
-			extra = append(extra, quote(table.Version)+" = "+placeholder(dialect, len(values)))
+		values = append(values, boundKey, keyed.Row.Version)
+		extra := []string{
+			quote(table.Key.Column) + " = " + placeholder(dialect, len(values)-1),
+			quote(table.Version) + " = " + placeholder(dialect, len(values)),
 		}
 		fences = append(fences, Statement{
 			Text:   fmt.Sprintf("EXISTS (SELECT 1 FROM %s%s)", quote(table.Table), where(extra...)),

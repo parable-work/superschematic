@@ -2390,14 +2390,18 @@ function pageFences(dialect: RulesDialect, table: RulesTable, baseConditions: re
     const all = [...baseConditions, ...extra];
     return all.length > 0 ? ` WHERE ${all.join(' AND ')}` : '';
   };
+  // A row is held by its version, which every write of it moves. A table
+  // the layout holds read-only (D152) has none, so nothing in a row says a
+  // write changed what the core read of it: its rows are not held, and the
+  // read is refused rather than checked by key and filter alone. A page of
+  // no rows is held whole by the checks of what matches.
+  if (table.version === '' && page.rows.length > 0) {
+    throw internal(`a read under a lock of rows of ${table.table}, which has no version column, cannot be checked when the command writes: nothing in a row says it moved since (D103)`);
+  }
   const fences: RulesStatement[] = [];
   for (const { key, row } of page.rows) {
-    const values = [...baseValues, keyValue(table, key)];
-    const extra = [`${quote(table.key.column)} = ${placeholder(dialect, values.length)}`];
-    if (table.version !== '') {
-      values.push(row.version);
-      extra.push(`${quote(table.version)} = ${placeholder(dialect, values.length)}`);
-    }
+    const values = [...baseValues, keyValue(table, key), row.version];
+    const extra = [`${quote(table.key.column)} = ${placeholder(dialect, values.length - 1)}`, `${quote(table.version)} = ${placeholder(dialect, values.length)}`];
     fences.push({ text: `EXISTS (SELECT 1 FROM ${quote(table.table)}${where(extra)})`, values, check: true });
   }
   if (page.rows.length === 0) {

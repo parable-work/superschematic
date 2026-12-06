@@ -115,7 +115,11 @@ brief:
    a caller's reads may come before the unit that writes, so the unit
    begins with a check of each read made under a lock (a row still at the
    version read or still absent, a table that still has rows or still
-   none).
+   none, a page of a `linked`, `holding` or `rows` read still the rows it
+   was, each at the version read). A page of rows of a table with no
+   version column, one the layout holds read-only (D152), is `internal`:
+   nothing in such a row says a write moved it, so the page is not checked
+   by key and filter alone.
 5. A change set applies as one unit in the savepoint `rules_apply`: a
    create's insert of its key, own and owned columns, after a probe of the
    key (a row the table holds under it, live or not, is `conflict`); an

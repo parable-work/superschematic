@@ -221,6 +221,73 @@ func TestTheCoreReadsATablesRows(t *testing.T) {
 			if res.Attempts != 2 {
 				t.Errorf("attempts = %d, want 2", res.Attempts)
 			}
+
+			// Each write another makes between the read and the apply runs
+			// the command again: a row of the page written, on a column
+			// the read does not filter by, which moves its version alone;
+			// a row of the page deleted; and one that leaves the filter as
+			// another enters it, the count as it was.
+			owned := fmt.Sprintf(`{"kind":"rows","type":"Account","equal":{"owner":%q},"limit":500}`, wire(t, ownerA))
+			for _, moved := range []struct {
+				what, read string
+				writes     []string
+			}{
+				{"a write of a row of the page", every, []string{`UPDATE "account" SET vendor = 'mistral' WHERE id = '` + account1 + `'`}},
+				{"a delete of a row of the page", every, []string{`DELETE FROM "account" WHERE id = '` + account2 + `'`}},
+				{"a row leaving the filter as another enters it", owned, []string{
+					`UPDATE "account" SET owner = '` + ownerB + `' WHERE id = '` + account1 + `'`,
+					`UPDATE "account" SET owner = '` + ownerA + `' WHERE id = '` + account4 + `'`,
+				}},
+			} {
+				retryCore := script(t,
+					`{"lock":["Account/pool"]}`, `{"read":[`+moved.read+`]}`, changed(""),
+					`{"lock":["Account/pool"]}`, `{"read":[`+moved.read+`]}`, changed(""),
+				)
+				var res *rules.Result
+				err = inTx(t, db, changeHost(retryCore, layout), func(tx *rulestest.Tx, store rules.Store) rules.Store {
+					wrapped, _ := record(store)
+					wrapped.before = func(ctx context.Context, n int) error {
+						if n > 0 {
+							return nil
+						}
+						for _, write := range moved.writes {
+							if _, err := tx.Exec(ctx, write); err != nil {
+								return err
+							}
+						}
+						return nil
+					}
+					return wrapped
+				}, func(host rules.Host, _ *rulestest.Tx) error {
+					var err error
+					res, err = rules.Execute(context.Background(), host, "Account", pick(), nil)
+					return err
+				})
+				if err != nil {
+					t.Fatalf("%s between the read and the apply: %v", moved.what, err)
+				}
+				if res.Attempts != 2 {
+					t.Errorf("%s between the read and the apply: attempts = %d, want the command run again", moved.what, res.Attempts)
+				}
+			}
+
+			// A table the layout holds read-only (D152) has no version
+			// column: nothing in a row says it moved, so a page of its rows
+			// read under a lock is refused, not checked by key alone. A
+			// page of none is held whole by what matches.
+			unversioned := *layout.Types["Account"]
+			unversioned.Version, unversioned.Uses = "", nil
+			readOnly := &rules.Layout{Types: map[string]*rules.Table{"Account": &unversioned}}
+			run := func(read string) error {
+				return inTx(t, db, changeHost(script(t, `{"lock":["Account/pool"]}`, `{"read":[`+read+`]}`, changed("")), readOnly), nil, func(host rules.Host, _ *rulestest.Tx) error {
+					_, err := rules.Execute(context.Background(), host, "Account", pick(), nil)
+					return err
+				})
+			}
+			wantRefusal(t, run(every), rules.Refusal{Code: rules.CodeInternal, Status: 500, Class: "Error", Message: "rules: a read under a lock of rows of account, which has no version column, cannot be checked when the command writes: nothing in a row says it moved since (D103)"})
+			if err := run(fmt.Sprintf(`{"kind":"rows","type":"Account","equal":{"owner":%q},"limit":500}`, "00000000-0000-0000-0000-0000000000ff")); err != nil {
+				t.Errorf("a page of no rows of a table with no version column, read under a lock: %v", err)
+			}
 		}
 	})
 }

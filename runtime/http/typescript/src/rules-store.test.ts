@@ -1084,7 +1084,43 @@ for (const dialect of dialects) {
           })
         );
         expect([applied.result, applied.attempts]).toEqual([{ read: 3 }, 2]);
-        await db.exec(`DELETE FROM member WHERE id = ${p(1)}`, ['m6']);
+
+        // Each write another connection makes between the read and the
+        // apply runs the command again: a row of the page written, on a
+        // column the read does not filter by, which moves its version
+        // alone; a row of the page deleted.
+        const sweepAfter = async (statement: string, values: unknown[], layout: RulesLayout = memberLayout) => {
+          let applies = 0;
+          const moving = (store: RulesStore): RulesStore => ({
+            ...store,
+            async apply(statements) {
+              if (applies++ === 0) await db.concurrently(statement, values);
+              return store.apply(statements);
+            },
+          });
+          return db.transaction(store =>
+            execute({ ...onMembers(moving(store)), layout }, 'Member', {
+              caller: alice,
+              now: clock,
+              action: { kind: 'tableOperation', useId: 'Tally', operation: 'sweep', params: { vendor: 'a', read: true, lock: 'Member/sweep' } },
+            })
+          );
+        };
+        const written = await sweepAfter(`UPDATE member SET rank = rank + 10, _version = _version + 1 WHERE id = ${p(1)}`, ['m6']);
+        expect([written.result, written.attempts]).toEqual([{ read: 3 }, 2]);
+        const deleted = await sweepAfter(`DELETE FROM member WHERE id = ${p(1)}`, ['m6']);
+        expect([deleted.result, deleted.attempts]).toEqual([{ read: 2 }, 2]);
+
+        // A table the layout holds read-only (D152) has no version column:
+        // nothing in a row says it moved, so a page of its rows read under
+        // a lock is refused, not checked by key alone.
+        const member = memberLayout.types.Member!;
+        const readOnly: RulesLayout = { ...memberLayout, types: { ...memberLayout.types, Member: { ...member, version: '' } } };
+        await expect(sweepAfter('SELECT 1', [], readOnly)).rejects.toMatchObject({
+          status: 500,
+          code: 'internal',
+          message: expect.stringContaining('a read under a lock of rows of member, which has no version column, cannot be checked when the command writes'),
+        });
       }
     });
 

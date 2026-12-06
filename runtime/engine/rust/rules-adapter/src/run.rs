@@ -2172,6 +2172,18 @@ fn page_fences(
             format!(" WHERE {}", all.join(" AND "))
         }
     };
+    // A row is held by its version, which every write of it moves. A table
+    // the layout holds read-only (D152) has none, so nothing in a row says
+    // a write changed what the core read of it: its rows are not held, and
+    // the read is refused rather than checked by key and filter alone. A
+    // page of no rows is held whole by the checks of what matches.
+    if table.version.is_empty() && !page.rows.is_empty() {
+        return Err(internal(format!(
+            "a read under a lock of rows of {}, which has no version column, cannot be checked when the command writes: nothing in a row says it moved since (D103)",
+            table.table
+        ))
+        .into());
+    }
     let mut fences = Vec::new();
     for keyed in &page.rows {
         let mut values = base_values.to_vec();
@@ -2181,14 +2193,12 @@ fn page_fences(
             quote(&table.key.column),
             placeholder(dialect, values.len())
         )];
-        if !table.version.is_empty() {
-            values.push(Bind::Int(keyed.row.version));
-            extra.push(format!(
-                "{} = {}",
-                quote(&table.version),
-                placeholder(dialect, values.len())
-            ));
-        }
+        values.push(Bind::Int(keyed.row.version));
+        extra.push(format!(
+            "{} = {}",
+            quote(&table.version),
+            placeholder(dialect, values.len())
+        ));
         fences.push(Statement::check(
             format!(
                 "EXISTS (SELECT 1 FROM {}{})",

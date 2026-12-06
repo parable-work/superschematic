@@ -1043,6 +1043,7 @@ mod tests {
                     .table("notes")
                     .operation("linked", false)
                     .operation("holding", false)
+                    .operation("refs", false)
                     .table_operation("rows", false)
                     .beside_operation("sub")
             }
@@ -1093,6 +1094,13 @@ mod tests {
                         let rows = cx.sub_rows("notes")?;
                         Ok(json!({ "notes": rows }))
                     }
+                    "refs" => {
+                        let owner = params["owner"].as_str().unwrap_or_default();
+                        let page = cx.read_linked("Ref", "ownerId", owner, None)?;
+                        Ok(json!({
+                            "keys": page.rows.iter().map(|r| r.key.as_str()).collect::<Vec<_>>()
+                        }))
+                    }
                     _ => Err(superschematic_rules::Refusal::internal("unknown op").into()),
                 }
             }
@@ -1116,6 +1124,7 @@ mod tests {
                             "operations": [
                                 {"name": "linked", "writes": false},
                                 {"name": "holding", "writes": false},
+                                {"name": "refs", "writes": false},
                                 {"name": "rows", "writes": false, "scope": "table"},
                                 {"name": "sub", "writes": true}
                             ],
@@ -1131,6 +1140,18 @@ mod tests {
                             "name": "Item",
                             "uses": [{"behavior": "LockedReads", "config": {}}]
                         }
+                    },
+                    "Ref": {
+                        "type": "Ref",
+                        "table": "ref",
+                        "key": {"field": "id", "column": "id", "type": "string"},
+                        "version": "",
+                        "own": [
+                            {"field": "ownerId", "column": "owner_id", "type": "string"},
+                            {"field": "label", "column": "label", "type": "string"}
+                        ],
+                        "uses": [],
+                        "spec": {"name": "Ref"}
                     }
                 }
             }"#,
@@ -1260,5 +1281,82 @@ mod tests {
         let notes = res.result["notes"].as_array().expect("notes array");
         assert_eq!(notes.len(), 2);
         assert_eq!(notes[1]["key"], json!("n2"));
+
+        // 5. Each write another makes between the read and the unit runs
+        // the command again: a row inserted into a rows page; a row of a
+        // page written, on a column the read does not filter by, which
+        // moves its version alone; and a row of a page deleted.
+        let rows = |write: &str| {
+            let moving = Moving::new(&conn, write, Vec::new(), 1);
+            finish(run::execute(
+                &host,
+                &moving,
+                "Item",
+                Command::new(
+                    alice(),
+                    1000,
+                    Action::TableOperation {
+                        use_id: "LockedReads".into(),
+                        operation: "rows".into(),
+                        params: json!({}),
+                    },
+                ),
+                &ExecuteOptions::default(),
+            ))
+        };
+        let res = rows(
+            r#"INSERT INTO "item" (id, owner_id, lr_tag, _version) VALUES ('i4', 'u1', 'cold', 1)"#,
+        )
+        .expect("rows succeeds after an insert");
+        assert_eq!(res.attempts, 2);
+        assert_eq!(res.result["keys"], json!(["i1", "i2", "i4"]));
+        let res =
+            rows(r#"UPDATE "item" SET lr_tag = 'warm', _version = _version + 1 WHERE id = 'i2'"#)
+                .expect("rows succeeds after a write of a row of the page");
+        assert_eq!(res.attempts, 2);
+        assert_eq!(res.result["keys"], json!(["i1", "i2", "i4"]));
+        let res = rows(r#"DELETE FROM "item" WHERE id = 'i4'"#)
+            .expect("rows succeeds after a delete of a row of the page");
+        assert_eq!(res.attempts, 2);
+        assert_eq!(res.result["keys"], json!(["i1", "i2"]));
+
+        // 6. A table the layout holds read-only (D152) has no version
+        // column: nothing in a row says it moved, so a page of its rows
+        // read under a lock is refused, not checked by key alone. A page
+        // of none is held whole by what matches.
+        conn.execute_batch(
+            r#"
+            CREATE TABLE "ref" (id TEXT PRIMARY KEY, owner_id TEXT, label TEXT);
+            INSERT INTO "ref" (id, owner_id, label) VALUES ('r1', 'u1', 'first');
+            "#,
+        )
+        .expect("seed the read-only table");
+        let refs = |owner: &str| {
+            let quiet = Moving::new(&conn, "SELECT 1", Vec::new(), 0);
+            finish(run::execute(
+                &host,
+                &quiet,
+                "Item",
+                Command::new(
+                    alice(),
+                    1000,
+                    Action::Operation {
+                        key: "i1".into(),
+                        use_id: "LockedReads".into(),
+                        operation: "refs".into(),
+                        params: json!({ "owner": owner }),
+                    },
+                ),
+                &ExecuteOptions::default(),
+            ))
+        };
+        let refused = refs("u1").expect_err("a page of rows of a table with no version is refused");
+        assert!(
+            format!("{refused:?}").contains("a read under a lock of rows of ref, which has no version column, cannot be checked when the command writes"),
+            "{refused:?}"
+        );
+        let none = refs("nobody").expect("a page of no rows is checked");
+        assert_eq!(none.attempts, 1);
+        assert_eq!(none.result, json!({"keys": []}));
     }
 }
