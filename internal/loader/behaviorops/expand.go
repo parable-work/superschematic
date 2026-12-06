@@ -226,21 +226,36 @@ func Serves(op registry.BehaviorOperation) bool {
 }
 
 // ViewOperation is the operation name the expansion adds for a use whose
-// behavior declares any per-reader field (registry.BehaviorField.PerReader:
-// Comments' unread), reading those fields through the core's read action as
-// the caller (#713).
+// behavior computes a field at a read (registry.ComputedAtRead: Comments'
+// unread, each reader's own; Rollups' values; Dependencies' blocked;
+// Blueprint's children), reading those fields through the core's read
+// action as the caller (#713, #812, #1008).
 const ViewOperation = "view"
 
-// HasView reports whether declaration declares any per-reader field, so a
-// @behaviorOperations set serves a read-only view operation for the use
-// (matching behaviorlayout.Use.View, #713).
+// HasView reports whether declaration declares a field the core's read of
+// a row computes (registry.ComputedAtRead), so a @behaviorOperations set
+// serves a read-only view operation for the use: the uses whose
+// repositories hold a view (behaviorlayout.Use.View, #713, #1008).
 func HasView(declaration registry.Behavior) bool {
 	for _, field := range declaration.Fields {
-		if field.PerReader {
+		if registry.ComputedAtRead(declaration.Name, field) {
 			return true
 		}
 	}
 	return false
+}
+
+// viewDescription says what the view operation of the use of declaration
+// on typeName reads: the caller's own values for a use every computed
+// field of which is per-reader (Comments' unread), and the values the
+// behavior computes at the read otherwise (Rollups' values).
+func viewDescription(declaration registry.Behavior, use, typeName string) string {
+	for _, field := range declaration.Fields {
+		if registry.ComputedAtRead(declaration.Name, field) && !field.PerReader {
+			return fmt.Sprintf("Reads what %s computes at a read of the %s row, as the caller.", use, typeName)
+		}
+	}
+	return fmt.Sprintf("Reads the caller's per-reader %s view on %s.", use, typeName)
 }
 
 // RunsOnTheTable reports whether op runs on the table as a whole (D104):
@@ -430,13 +445,13 @@ func (b *builder) operationOf(set *ir.OperationSet, db *ir.Schema, td *ir.TypeDe
 }
 
 // viewOperationOf is the read-only GET operation the expansion adds for a
-// use whose behavior declares per-reader fields (HasView, #713): routed at
-// GET <type>/{<key>}/<use>/view, taking the row's key alone and returning
-// <Table><Use>ViewResult with each per-reader field narrowed by
-// behaviortypes.Narrow.
+// use whose behavior computes a field at a read (HasView, #713, #1008):
+// routed at GET <type>/{<key>}/<use>/view, taking the row's key alone and
+// returning <Table><Use>ViewResult with each such field narrowed by
+// behaviortypes.Narrow, as the repository's view answers it.
 func (b *builder) viewOperationOf(set *ir.OperationSet, db *ir.Schema, td *ir.TypeDef, key *ir.FieldDef, ref ir.BehaviorRef, declaration registry.Behavior, narrowed behaviortypes.Narrowing, policy registry.ToolInvocationPolicy) *ir.FieldDef {
 	use := behaviorlayout.UseMember(ref)
-	description := fmt.Sprintf("Reads the caller's per-reader %s view on %s.", use, td.Name)
+	description := viewDescription(declaration, use, td.Name)
 	out := &ir.FieldDef{
 		Name:       OperationName(use, ViewOperation),
 		Comment:    description,
@@ -484,7 +499,7 @@ func (b *builder) viewOperationOf(set *ir.OperationSet, db *ir.Schema, td *ir.Ty
 	properties := map[string]any{}
 	var required []any
 	for _, field := range declaration.Fields {
-		if !field.PerReader {
+		if !registry.ComputedAtRead(declaration.Name, field) {
 			continue
 		}
 		shape, ok := narrowed.Fields[field.Name]

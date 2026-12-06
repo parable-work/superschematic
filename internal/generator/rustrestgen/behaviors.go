@@ -73,8 +73,9 @@ type BehaviorInfo struct {
 	// runs it as a command without a row (behaviors::run_table_operation).
 	Table bool
 
-	// View is true for a behavior's per-reader view (#713): its route takes
-	// the row's key alone and its handler runs behaviors::run_view.
+	// View is true for a use's view, what its behavior computes at a read
+	// (#713, #1008): its route takes the row's key alone and its handler
+	// runs behaviors::run_view.
 	View bool
 
 	// Writes is the declaration's writes: the operation changes stored
@@ -195,9 +196,9 @@ func (o *APIOutput) HasTableBehaviorOperations() bool {
 	return false
 }
 
-// HasViewBehaviorOperations reports whether the router mounts a behavior's
-// per-reader view (#713): src/behaviors.rs then has run_view, which that
-// operation's handler calls.
+// HasViewBehaviorOperations reports whether the router mounts a use's
+// view, what its behavior computes at a read (#713, #1008):
+// src/behaviors.rs then has run_view, which that operation's handler calls.
 func (o *APIOutput) HasViewBehaviorOperations() bool {
 	for _, endpoint := range o.Endpoints {
 		if endpoint.Behavior != nil && endpoint.Behavior.View {

@@ -62,8 +62,10 @@ var blueprintDeps = DepsInfo{
 // TestWriteAPIGoldenBehaviorBlueprint pins the package for
 // fixture-blueprint-api: its router mounts Batch's transition and Job's
 // transition, addBlocker, removeBlocker and listBlockers, each calling the
-// repository's operation under its member, Blueprint, which declares no
-// operation, none, and no behavior worker. Regenerate with
+// repository's operation under its member, the view of each use that
+// computes a value at a read, Batch's blueprint and Job's dependencies,
+// each calling the repository's view (#1008), and no behavior worker.
+// Regenerate with
 // go test ./internal/generator/tsrestgen -run TestWriteAPIGoldenBehaviorBlueprint -update
 func TestWriteAPIGoldenBehaviorBlueprint(t *testing.T) {
 	fixture := blueprintFixture(t)
@@ -79,6 +81,8 @@ func TestWriteAPIGoldenBehaviorBlueprint(t *testing.T) {
 	}
 	slices.Sort(paths)
 	if want := []string{
+		"GET /api/batch/{id}/blueprint/view",
+		"GET /api/job/{id}/dependencies/view",
 		"POST /api/batch/{id}/status/transition",
 		"POST /api/job/{id}/dependencies/add-blocker",
 		"POST /api/job/{id}/dependencies/list-blockers",

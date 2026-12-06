@@ -26,15 +26,20 @@ var stepsCases = []string{
 	"listBlockers pages the edges in the order they were added, and removeBlocker takes one",
 	"a batch's done waits for every step that points at it, not_held with the counts",
 	"addBlocker of a key no row holds is not found",
+	"a batch's rollups view answers its values, counted at the read",
+	"a step's dependencies view answers whether a blocker holds it up",
+	"a view of a key no row holds is not found",
 }
 
 // TestStepsGoServerOnPostgres builds fixture-steps-db and fixture-steps-api
 // as build-all does, then writes stepsTest into the generated API module and
 // runs it, after go vet: the generated Go server's Dependencies and
 // Workflow operations of Step and Workflow operation of Batch (D104's step
-// 4), whose gate Rollups holds, called through the generated Go SDK with a
-// test authenticator in front of the routes, and the ORM's creates through
-// the core, on the Postgres behaviorServerDatabaseEnv names. The module
+// 4), whose gate Rollups holds, and the view of Batch's rollups and of
+// Step's dependencies, what each computes at a read (#1008), called through
+// the generated Go SDK with a test authenticator in front of the routes,
+// and the ORM's creates through the core, on the Postgres
+// behaviorServerDatabaseEnv names. The module
 // links the core's static archive, which scripts/rules-archive.sh stages;
 // the test skips without it, without the database, and in -short mode.
 func TestStepsGoServerOnPostgres(t *testing.T) {
@@ -372,6 +377,67 @@ func TestSteps(t *testing.T) {
 		var apiErr *sdk.APIError
 		if !errors.As(err, &apiErr) || apiErr.StatusCode != 404 || apiErr.Code != "not_found" {
 			t.Fatalf("addBlocker of a key no row holds = %v, want 404 not_found", err)
+		}
+	})
+
+	// The view of a use that computes a value at a read (#1008): Rollups
+	// and Dependencies declare no per-reader field, and a
+	// @behaviorOperations set serves each one's view as it serves
+	// Comments'.
+	t.Run("a batch's rollups view answers its values, counted at the read", func(t *testing.T) {
+		b := batch(t)
+		key := b.String()
+		view, err := client.BatchNamespace.Rollups.View(ctx, key)
+		if err != nil {
+			t.Fatalf("the view of a batch with no step: %v", err)
+		}
+		if got := sorted(t, view); got != ` + "`" + `{"values":{"anyFailed":false,"byStatus":{},"done":true,"estimate":0,"steps":0}}` + "`" + ` {
+			t.Fatalf("the view of a batch with no step = %s", got)
+		}
+		a := step(t, b, "a")
+		step(t, b, "b")
+		finish(t, a)
+		view, err = client.BatchNamespace.Rollups.View(ctx, key)
+		if err != nil {
+			t.Fatalf("the view of a batch of two steps: %v", err)
+		}
+		if got := sorted(t, view); got != ` + "`" + `{"values":{"anyFailed":false,"byStatus":{"done":1,"todo":1},"done":false,"estimate":0,"steps":2}}` + "`" + ` {
+			t.Fatalf("the view of a batch of two steps, one done = %s", got)
+		}
+		// The route answers what the repository's view does.
+		held, err := db.GetBatchRepository().Rollups().View(ctx, b)
+		if err != nil {
+			t.Fatalf("the repository's view: %v", err)
+		}
+		if got, want := sorted(t, held), sorted(t, view); got != want {
+			t.Fatalf("the repository's view = %s, and the route's %s", got, want)
+		}
+	})
+
+	t.Run("a step's dependencies view answers whether a blocker holds it up", func(t *testing.T) {
+		b := batch(t)
+		first, second := step(t, b, "first"), step(t, b, "second")
+		view, err := client.StepNamespace.Dependencies.View(ctx, second)
+		if err != nil || view.Blocked {
+			t.Fatalf("the view of a step with no blocker = %+v, %v", view, err)
+		}
+		block(t, second, first)
+		if view, err = client.StepNamespace.Dependencies.View(ctx, second); err != nil || !view.Blocked {
+			t.Fatalf("the view of a step behind an open blocker = %+v, %v", view, err)
+		}
+		finish(t, first)
+		if view, err = client.StepNamespace.Dependencies.View(ctx, second); err != nil || view.Blocked {
+			t.Fatalf("the view of a step whose blocker is done = %+v, %v", view, err)
+		}
+	})
+
+	t.Run("a view of a key no row holds is not found", func(t *testing.T) {
+		var apiErr *sdk.APIError
+		if _, err := client.BatchNamespace.Rollups.View(ctx, subject(t)); !errors.As(err, &apiErr) || apiErr.StatusCode != 404 || apiErr.Code != "not_found" {
+			t.Fatalf("a batch's view of a key no row holds = %v, want 404 not_found", err)
+		}
+		if _, err := client.StepNamespace.Dependencies.View(ctx, subject(t)); !errors.As(err, &apiErr) || apiErr.StatusCode != 404 || apiErr.Code != "not_found" {
+			t.Fatalf("a step's view of a key no row holds = %v, want 404 not_found", err)
 		}
 	})
 }

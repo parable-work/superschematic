@@ -6,8 +6,9 @@
 //! superschematic-rules-adapter on a transaction of fixture-comments-db's
 //! pool, as the request's caller. No implementation method serves them: the
 //! router's handler of each calls `run_operation`.
-//! A behavior's per-reader view (#713), routed with the row's key alone,
-//! calls `run_view`, which reads the caller's fields through the core's read.
+//! A use's view (#713, #1008), routed with the row's key alone, calls
+//! `run_view`, which reads what the use computes at a read through the
+//! core's read, as the caller.
 
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -1352,8 +1353,8 @@ where
     }
 }
 
-/// Reads the caller's per-reader fields of the use `use_id` on the row of
-/// `type_name` whose key is `key` (#713), in a transaction of the pool, as
+/// Reads the fields the use `use_id` computes at a read of the row of
+/// `type_name` whose key is `key` (#713, #1008), in a transaction of the pool, as
 /// the request's caller, through the core's read action. Its refusals and
 /// failures are answered as `run_operation`'s.
 pub(crate) async fn run_view<K, R>(

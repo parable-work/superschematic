@@ -1145,9 +1145,9 @@ var {{ .VarName }} = {{ .Literal }}
 // through the behaviors' core as a command without a row in a transaction:
 // no implementation method serves it.
 {{- else if .View }}
-// It reads {{ .Type }}'s {{ .Use }} per-reader view, {{ behaviorArticle .Behavior }} (#713),
-// through the ORM of {{ .Database }}, which runs it through the behaviors' core
-// as the caller: no implementation method serves it.
+// It reads {{ .Type }}'s {{ .Use }} view, what {{ behaviorArticle .Behavior }} computes at a read
+// (#713, #1008), through the ORM of {{ .Database }}, which runs it through the
+// behaviors' core as the caller: no implementation method serves it.
 {{- else }}
 // It runs {{ .Type }}'s {{ .Use }} {{ .Operation }}, {{ behaviorArticle .Behavior }} (D103), through the
 // ORM of {{ .Database }}, which runs it through the behaviors' core in a

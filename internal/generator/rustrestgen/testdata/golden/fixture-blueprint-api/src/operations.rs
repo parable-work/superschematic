@@ -9,6 +9,22 @@
 
 use superschematic_http_runtime::OperationInfo;
 
+/// batch.blueprintView (`GET /api/batch/{id}/blueprint/view`), which the behaviors'
+/// core runs: Batch's Blueprint view, a Blueprint (D103).
+pub const BATCH_BLUEPRINT_VIEW: OperationInfo = OperationInfo {
+    namespace: "batch",
+    name: "blueprintView",
+    method: "GET",
+    path: "/api/batch/{id}/blueprint/view",
+    requires_auth: true,
+    permissions: &[],
+    require_ownership: false,
+    manual: false,
+    rate_limit: None,
+    body_limit: None,
+    service: None,
+};
+
 /// batch.statusTransition (`POST /api/batch/{id}/status/transition`), which the behaviors'
 /// core runs: Batch's status transition, a Workflow (D103).
 pub const BATCH_STATUS_TRANSITION: OperationInfo = OperationInfo {
@@ -73,6 +89,22 @@ pub const JOB_DEPENDENCIES_REMOVE_BLOCKER: OperationInfo = OperationInfo {
     service: None,
 };
 
+/// job.dependenciesView (`GET /api/job/{id}/dependencies/view`), which the behaviors'
+/// core runs: Job's Dependencies view, a Dependencies (D103).
+pub const JOB_DEPENDENCIES_VIEW: OperationInfo = OperationInfo {
+    namespace: "job",
+    name: "dependenciesView",
+    method: "GET",
+    path: "/api/job/{id}/dependencies/view",
+    requires_auth: true,
+    permissions: &[],
+    require_ownership: false,
+    manual: false,
+    rate_limit: None,
+    body_limit: None,
+    service: None,
+};
+
 /// job.statusTransition (`POST /api/job/{id}/status/transition`), which the behaviors'
 /// core runs: Job's status transition, a Workflow (D103).
 pub const JOB_STATUS_TRANSITION: OperationInfo = OperationInfo {
@@ -91,9 +123,11 @@ pub const JOB_STATUS_TRANSITION: OperationInfo = OperationInfo {
 
 /// Every operation, mounted and manual.
 pub const ALL: &[OperationInfo] = &[
+    BATCH_BLUEPRINT_VIEW,
     BATCH_STATUS_TRANSITION,
     JOB_DEPENDENCIES_ADD_BLOCKER,
     JOB_DEPENDENCIES_LIST_BLOCKERS,
     JOB_DEPENDENCIES_REMOVE_BLOCKER,
+    JOB_DEPENDENCIES_VIEW,
     JOB_STATUS_TRANSITION,
 ];

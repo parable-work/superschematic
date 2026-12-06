@@ -67,6 +67,19 @@ func runBehaviorOperation[K, P, R any](ctx context.Context, op func(context.Cont
 	return convertBehaviorJSON(out, result)
 }
 
+// runBehaviorView runs view, what a behavior computes at a read of a row
+// of a table of fixture-steps-db, as its ORM declares it (#713, #1008),
+// on the row key names, as the request's caller, and decodes its result
+// into result, as runBehaviorOperation runs a command.
+func runBehaviorView[K, R any](ctx context.Context, view func(context.Context, K) (R, error), key K, result any) error {
+	ctx = orm.WithBehaviorCaller(callerContext(ctx), behaviorCaller(ctx))
+	out, err := view(ctx, key)
+	if err != nil {
+		return err
+	}
+	return convertBehaviorJSON(out, result)
+}
+
 // convertBehaviorJSON copies from into to, a pointer, through encoding/json.
 func convertBehaviorJSON(from, to any) error {
 	data, err := json.Marshal(from)

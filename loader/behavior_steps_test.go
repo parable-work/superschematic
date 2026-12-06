@@ -28,8 +28,10 @@ const (
 // computed at a read, and Dependencies its blockers sub-table and no owned
 // field; neither table gets a queue, since neither behavior arms deadlines,
 // hears a write or emits an event; the API's sets serve Batch's transition
-// and Step's transition, addBlocker, removeBlocker and listBlockers; and
-// the expanded IR of both is held to its golden (D104's step 4).
+// and Step's transition, addBlocker, removeBlocker and listBlockers, and
+// the view of each use that computes a value at a read, Batch's rollups
+// and Step's dependencies (#1008); and the expanded IR of both is held to
+// its golden (D104's step 4).
 func TestStepsFixturesLoad(t *testing.T) {
 	var warnings []string
 	warn := WithWarnings(func(d *verify.Diagnostic) { warnings = append(warnings, d.Msg) })
@@ -115,10 +117,12 @@ func TestStepsFixturesLoad(t *testing.T) {
 		}
 	}
 	if want := []string{
+		"BatchActions.rollupsView batch/{id}/rollups/view batch_rollups_view Rollups",
 		"BatchActions.statusTransition batch/{id}/status/transition batch_status_transition status",
 		"StepActions.dependenciesAddBlocker step/{id}/dependencies/add-blocker step_dependencies_add_blocker Dependencies",
 		"StepActions.dependenciesRemoveBlocker step/{id}/dependencies/remove-blocker step_dependencies_remove_blocker Dependencies",
 		"StepActions.dependenciesListBlockers step/{id}/dependencies/list-blockers step_dependencies_list_blockers Dependencies",
+		"StepActions.dependenciesView step/{id}/dependencies/view step_dependencies_view Dependencies",
 		"StepActions.statusTransition step/{id}/status/transition step_status_transition status",
 	}; !slices.Equal(operations, want) {
 		t.Errorf("the behavior operations =\n%s\nwant\n%s", strings.Join(operations, "\n"), strings.Join(want, "\n"))

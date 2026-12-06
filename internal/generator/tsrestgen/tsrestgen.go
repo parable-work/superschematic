@@ -516,8 +516,9 @@ type BehaviorRoute struct {
 	// the adapter runs as a command without a row. It never carries
 	// preconditions, which only a row's command presents.
 	Table bool
-	// View reports a behavior's per-reader view (#713): a read-only GET
-	// route calling options.orm.<repo>.<member>.view(key, { caller }).
+	// View reports a use's view, what its behavior computes at a read
+	// (#713, #1008): a read-only GET route calling
+	// options.orm.<repo>.<member>.view(key, { caller }).
 	View bool
 	// Optional are the input's optional members, by their wire names in
 	// the input type's order: the members the API's types take null for as

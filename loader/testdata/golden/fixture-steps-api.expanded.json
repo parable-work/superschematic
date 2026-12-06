@@ -34,6 +34,21 @@
       "maximum": 9007199254740991,
       "hasCustomParse": true
     },
+    "Generic.JSON": {
+      "name": "Generic.JSON",
+      "description": "Any valid JSON value: object, array, primitive, or null",
+      "languagePrimitive": "string",
+      "primitive": "String",
+      "typeMappings": {
+        "go": "GenericJSON",
+        "json_schema": "any",
+        "python": "Any",
+        "rust": "serde_json::Value",
+        "sql": "JSONB",
+        "typescript": "JSONValue"
+      },
+      "hasCustomValidate": true
+    },
     "Identity.UUID": {
       "name": "Identity.UUID",
       "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
@@ -52,6 +67,78 @@
     }
   },
   "types": {
+    "BatchRollupsViewResult": {
+      "name": "BatchRollupsViewResult",
+      "owner": "fixture-steps-api",
+      "comment": "What Batch's rollups view returns.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "values",
+          "comment": "Each rollup's value, by name, computed when the instance is read: a count, counts by value, a number, a field's value, or a boolean. A rollup whose link holds more than 500 instances is {\"over\": true} instead; a min or max with no value to compare, and a latest whose instance holds none, is absent.",
+          "typeRef": {
+            "name": "BatchRollupsViewResultValues"
+          },
+          "required": true,
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "BatchRollupsViewResultValues": {
+      "name": "BatchRollupsViewResultValues",
+      "owner": "fixture-steps-api",
+      "comment": "Each rollup's value, by name, computed when the instance is read: a count, counts by value, a number, a field's value, or a boolean. A rollup whose link holds more than 500 instances is {\"over\": true} instead; a min or max with no value to compare, and a latest whose instance holds none, is absent.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "anyFailed",
+          "comment": "any over the Step instances whose batch points here.",
+          "typeRef": {
+            "name": "Generic.JSON"
+          },
+          "required": true,
+          "origin": "behavior"
+        },
+        {
+          "name": "byStatus",
+          "comment": "countBy over the Step instances whose batch points here.",
+          "typeRef": {
+            "name": "Generic.JSON"
+          },
+          "required": true,
+          "origin": "behavior"
+        },
+        {
+          "name": "done",
+          "comment": "all over the Step instances whose batch points here.",
+          "typeRef": {
+            "name": "Generic.JSON"
+          },
+          "required": true,
+          "origin": "behavior"
+        },
+        {
+          "name": "estimate",
+          "comment": "sum over the Step instances whose batch points here.",
+          "typeRef": {
+            "name": "Generic.JSON"
+          },
+          "required": true,
+          "origin": "behavior"
+        },
+        {
+          "name": "steps",
+          "comment": "count over the Step instances whose batch points here.",
+          "typeRef": {
+            "name": "Generic.JSON"
+          },
+          "required": true,
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
     "BatchStatusTransitionInput": {
       "name": "BatchStatusTransitionInput",
       "owner": "fixture-steps-api",
@@ -328,6 +415,24 @@
       ],
       "origin": "behavior"
     },
+    "StepDependenciesViewResult": {
+      "name": "StepDependenciesViewResult",
+      "owner": "fixture-steps-api",
+      "comment": "What Step's dependencies view returns.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "blocked",
+          "comment": "Whether a blocker is not finished: its status is not a terminal state of its schema's Workflow whose outcome the config accepts.",
+          "typeRef": {
+            "name": "boolean"
+          },
+          "required": true,
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
     "StepStatusTransitionInput": {
       "name": "StepStatusTransitionInput",
       "owner": "fixture-steps-api",
@@ -498,6 +603,51 @@
       "name": "BatchActions",
       "comment": "A batch's Workflow, for any signed-in caller: a move to done waits for\nevery step to be done (D104's step 4).",
       "operations": [
+        {
+          "name": "rollupsView",
+          "comment": "Reads what rollups computes at a read of the Batch row, as the caller.",
+          "docs": {
+            "title": "Batch rollups: view",
+            "description": "Reads what rollups computes at a read of the Batch row, as the caller.",
+            "capability": "batch.rollups.view",
+            "lifecycle": "active",
+            "visibility": "public",
+            "mappingStatus": "mapped",
+            "replayMode": "read_only"
+          },
+          "mcp": {
+            "handle": "batch_rollups_view",
+            "hidden": false,
+            "invocationPolicy": "auto"
+          },
+          "typeRef": {
+            "name": "BatchRollupsViewResult"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "comment": "The key of the Batch row to read the caller's view of.",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "behaviorOperation": {
+            "database": "fixture-steps-db",
+            "type": "Batch",
+            "key": "id",
+            "use": "Rollups",
+            "behavior": "Rollups",
+            "operation": "view",
+            "view": true
+          },
+          "httpMethod": "GET",
+          "restPath": "batch/{id}/rollups/view",
+          "origin": "behavior"
+        },
         {
           "name": "statusTransition",
           "comment": "Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it.",
@@ -710,6 +860,51 @@
           },
           "httpMethod": "POST",
           "restPath": "step/{id}/dependencies/list-blockers",
+          "origin": "behavior"
+        },
+        {
+          "name": "dependenciesView",
+          "comment": "Reads what dependencies computes at a read of the Step row, as the caller.",
+          "docs": {
+            "title": "Step dependencies: view",
+            "description": "Reads what dependencies computes at a read of the Step row, as the caller.",
+            "capability": "step.dependencies.view",
+            "lifecycle": "active",
+            "visibility": "public",
+            "mappingStatus": "mapped",
+            "replayMode": "read_only"
+          },
+          "mcp": {
+            "handle": "step_dependencies_view",
+            "hidden": false,
+            "invocationPolicy": "auto"
+          },
+          "typeRef": {
+            "name": "StepDependenciesViewResult"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "comment": "The key of the Step row to read the caller's view of.",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "behaviorOperation": {
+            "database": "fixture-steps-db",
+            "type": "Step",
+            "key": "id",
+            "use": "Dependencies",
+            "behavior": "Dependencies",
+            "operation": "view",
+            "view": true
+          },
+          "httpMethod": "GET",
+          "restPath": "step/{id}/dependencies/view",
           "origin": "behavior"
         },
         {

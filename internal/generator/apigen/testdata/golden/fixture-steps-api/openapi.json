@@ -1,6 +1,47 @@
 {
   "components": {
     "schemas": {
+      "BatchRollupsViewResult": {
+        "description": "What Batch's rollups view returns.",
+        "properties": {
+          "values": {
+            "$ref": "#/components/schemas/BatchRollupsViewResultValues",
+            "description": "Each rollup's value, by name, computed when the instance is read: a count, counts by value, a number, a field's value, or a boolean. A rollup whose link holds more than 500 instances is {\"over\": true} instead; a min or max with no value to compare, and a latest whose instance holds none, is absent."
+          }
+        },
+        "required": [
+          "values"
+        ],
+        "type": "object"
+      },
+      "BatchRollupsViewResultValues": {
+        "description": "Each rollup's value, by name, computed when the instance is read: a count, counts by value, a number, a field's value, or a boolean. A rollup whose link holds more than 500 instances is {\"over\": true} instead; a min or max with no value to compare, and a latest whose instance holds none, is absent.",
+        "properties": {
+          "anyFailed": {
+            "description": "any over the Step instances whose batch points here."
+          },
+          "byStatus": {
+            "description": "countBy over the Step instances whose batch points here."
+          },
+          "done": {
+            "description": "all over the Step instances whose batch points here."
+          },
+          "estimate": {
+            "description": "sum over the Step instances whose batch points here."
+          },
+          "steps": {
+            "description": "count over the Step instances whose batch points here."
+          }
+        },
+        "required": [
+          "anyFailed",
+          "byStatus",
+          "done",
+          "estimate",
+          "steps"
+        ],
+        "type": "object"
+      },
       "BatchStatusState": {
         "description": "A state of Batch's status Workflow.",
         "enum": [
@@ -314,6 +355,19 @@
         ],
         "type": "string"
       },
+      "StepDependenciesViewResult": {
+        "description": "What Step's dependencies view returns.",
+        "properties": {
+          "blocked": {
+            "description": "Whether a blocker is not finished: its status is not a terminal state of its schema's Workflow whose outcome the config accepts.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "blocked"
+        ],
+        "type": "object"
+      },
       "StepStatusState": {
         "description": "A state of Step's status Workflow.",
         "enum": [
@@ -391,6 +445,140 @@
   },
   "openapi": "3.0.3",
   "paths": {
+    "/api/batch/{id}/rollups/view": {
+      "get": {
+        "description": "Reads what rollups computes at a read of the Batch row, as the caller.",
+        "operationId": "BatchRollupsViewHandler",
+        "parameters": [
+          {
+            "description": "id parameter",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/BatchRollupsViewResult"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "forbidden: the caller lacks a permission the behavior's config names, which the core checks."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no row holds the key."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "vetoed: a behavior's guard or handler refuses the change; details.vetoCode names the rule. conflict: a row the operation would write collides with one that exists."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "invalid_instance: a behavior's validation refuses the fields the operation would store."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "busy: the row kept changing while the operation ran again, and it gave up; try again."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Batch rollups: view",
+        "tags": [
+          "batch"
+        ],
+        "x-superschematic-docs": {
+          "capability": "batch.rollups.view",
+          "description": "Reads what rollups computes at a read of the Batch row, as the caller.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "replay": {
+            "expectedRevisionPointers": [],
+            "idempotencyKeyPointers": [],
+            "mode": "read_only"
+          },
+          "title": "Batch rollups: view",
+          "visibility": "public"
+        }
+      }
+    },
     "/api/batch/{id}/status/transition": {
       "post": {
         "description": "Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it.",
@@ -948,6 +1136,140 @@
           "lifecycle": "active",
           "mappingStatus": "mapped",
           "title": "Step dependencies: remove blocker",
+          "visibility": "public"
+        }
+      }
+    },
+    "/api/step/{id}/dependencies/view": {
+      "get": {
+        "description": "Reads what dependencies computes at a read of the Step row, as the caller.",
+        "operationId": "StepDependenciesViewHandler",
+        "parameters": [
+          {
+            "description": "id parameter",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "UUID v4 with automatic base62 encoding for client-facing APIs",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/StepDependenciesViewResult"
+                    },
+                    "meta": {
+                      "$ref": "#/components/schemas/ResponseMeta"
+                    }
+                  },
+                  "required": [
+                    "data",
+                    "meta"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request is not valid. `detail` says why."
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "forbidden: the caller lacks a permission the behavior's config names, which the core checks."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "not_found: no row holds the key."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "vetoed: a behavior's guard or handler refuses the change; details.vetoCode names the rule. conflict: a row the operation would write collides with one that exists."
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "invalid_instance: a behavior's validation refuses the fields the operation would store."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "The request failed on the server."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProblemDetails"
+                }
+              }
+            },
+            "description": "busy: the row kept changing while the operation ran again, and it gave up; try again."
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "summary": "Step dependencies: view",
+        "tags": [
+          "step"
+        ],
+        "x-superschematic-docs": {
+          "capability": "step.dependencies.view",
+          "description": "Reads what dependencies computes at a read of the Step row, as the caller.",
+          "lifecycle": "active",
+          "mappingStatus": "mapped",
+          "replay": {
+            "expectedRevisionPointers": [],
+            "idempotencyKeyPointers": [],
+            "mode": "read_only"
+          },
+          "title": "Step dependencies: view",
           "visibility": "public"
         }
       }

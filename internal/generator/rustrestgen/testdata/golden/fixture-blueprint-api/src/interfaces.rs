@@ -8,6 +8,15 @@ use superschematic_http_runtime::{ApiError, Authenticator, RequestContext};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// The arguments of batch.blueprintView (`GET /api/batch/{id}/blueprint/view`),
+/// decoded and checked by the router. `check` makes the same checks on
+/// arguments a caller builds.
+#[derive(Debug, Clone)]
+pub struct BatchBlueprintViewArgs {
+    /// The `id` path parameter.
+    pub id: types::IdentityUUID,
+}
+
 /// The arguments of batch.statusTransition (`POST /api/batch/{id}/status/transition`),
 /// decoded and checked by the router. `check` makes the same checks on
 /// arguments a caller builds.
@@ -50,6 +59,15 @@ pub struct JobDependenciesRemoveBlockerArgs {
     pub id: types::IdentityUUID,
     /// The request body.
     pub input: types::JobDependenciesRemoveBlockerInput,
+}
+
+/// The arguments of job.dependenciesView (`GET /api/job/{id}/dependencies/view`),
+/// decoded and checked by the router. `check` makes the same checks on
+/// arguments a caller builds.
+#[derive(Debug, Clone)]
+pub struct JobDependenciesViewArgs {
+    /// The `id` path parameter.
+    pub id: types::IdentityUUID,
 }
 
 /// The arguments of job.statusTransition (`POST /api/job/{id}/status/transition`),

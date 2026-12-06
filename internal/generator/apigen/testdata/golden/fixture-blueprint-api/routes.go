@@ -151,6 +151,12 @@ func publicAPIRoutes(cfg Config) []runtimerouting.Route {
 
 func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 	return []runtimerouting.Route{
+		// Reads what blueprint computes at a read of the Batch row, as the caller.
+		{
+			Method:  "GET",
+			Path:    "/batch/{id}/blueprint/view",
+			Handler: createBatchBlueprintViewHandler(cfg.DB),
+		},
 		// Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it.
 		{
 			Method:  "POST",
@@ -175,6 +181,12 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 			Path:    "/job/{id}/dependencies/remove-blocker",
 			Handler: createJobDependenciesRemoveBlockerHandler(cfg.DB),
 		},
+		// Reads what dependencies computes at a read of the Job row, as the caller.
+		{
+			Method:  "GET",
+			Path:    "/job/{id}/dependencies/view",
+			Handler: createJobDependenciesViewHandler(cfg.DB),
+		},
 		// Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it.
 		{
 			Method:  "POST",
@@ -191,6 +203,48 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 // implementation method. This allows for dependency injection and testing.
 // The factory of a behavior operation calls the ORM's operation instead
 // (D103).
+
+// createBatchBlueprintViewHandler creates a handler for GET /api/batch/{id}/blueprint/view
+//
+// Reads what blueprint computes at a read of the Batch row, as the caller.
+//
+// It reads Batch's Blueprint view, what a Blueprint computes at a read
+// (#713, #1008), through the ORM of fixture-blueprint-db, which runs it through the
+// behaviors' core as the caller: no implementation method serves it.
+func createBatchBlueprintViewHandler(db orm.DatabaseInterface) gohttp.HandlerFunc {
+	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
+		// Extract path parameters, each percent-decoded once
+		IdStr, err := runtimerouting.PathParam(r, "id")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be percent-encoded UTF-8")
+			return
+		}
+		if IdStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "id is required")
+			return
+		}
+		Id, err := types.ParseIdentityUUID(IdStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be a valid UUID")
+			return
+		}
+
+		// Ensure request context is still valid before entering implementation logic.
+		if err := CheckContext(r.Context()); err != nil {
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Run the operation through the ORM, as the request's caller (D103)
+		var result types.BatchBlueprintViewResult
+		if err := runBehaviorView(r.Context(), db.GetBatchRepository().Blueprint().View, Id, &result); err != nil {
+			respondBehaviorError(w, r, err)
+			return
+		}
+		RespondJSONEnvelope(w, gohttp.StatusOK, result, r)
+	}
+}
 
 // createBatchStatusTransitionHandler creates a handler for POST /api/batch/{id}/status/transition
 //
@@ -441,6 +495,48 @@ func createJobDependenciesRemoveBlockerHandler(db orm.DatabaseInterface) gohttp.
 		// Run the operation through the ORM, as the request's caller (D103)
 		var result types.JobDependenciesRemoveBlockerResult
 		if err := runBehaviorOperation(r.Context(), db.GetJobRepository().Dependencies().RemoveBlocker, Id, input, &result); err != nil {
+			respondBehaviorError(w, r, err)
+			return
+		}
+		RespondJSONEnvelope(w, gohttp.StatusOK, result, r)
+	}
+}
+
+// createJobDependenciesViewHandler creates a handler for GET /api/job/{id}/dependencies/view
+//
+// Reads what dependencies computes at a read of the Job row, as the caller.
+//
+// It reads Job's Dependencies view, what a Dependencies computes at a read
+// (#713, #1008), through the ORM of fixture-blueprint-db, which runs it through the
+// behaviors' core as the caller: no implementation method serves it.
+func createJobDependenciesViewHandler(db orm.DatabaseInterface) gohttp.HandlerFunc {
+	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
+		// Extract path parameters, each percent-decoded once
+		IdStr, err := runtimerouting.PathParam(r, "id")
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be percent-encoded UTF-8")
+			return
+		}
+		if IdStr == "" {
+			RespondError(w, r, gohttp.StatusBadRequest, "id is required")
+			return
+		}
+		Id, err := types.ParseIdentityUUID(IdStr)
+		if err != nil {
+			RespondError(w, r, gohttp.StatusBadRequest, "id must be a valid UUID")
+			return
+		}
+
+		// Ensure request context is still valid before entering implementation logic.
+		if err := CheckContext(r.Context()); err != nil {
+			logger := LoggerFromContext(r.Context())
+			RespondAppError(w, logger, err)
+			return
+		}
+
+		// Run the operation through the ORM, as the request's caller (D103)
+		var result types.JobDependenciesViewResult
+		if err := runBehaviorView(r.Context(), db.GetJobRepository().Dependencies().View, Id, &result); err != nil {
 			respondBehaviorError(w, r, err)
 			return
 		}

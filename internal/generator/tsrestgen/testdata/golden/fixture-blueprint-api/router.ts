@@ -27,10 +27,12 @@ import type {
   IdentityUUID,
 } from 'superscalar/scalars';
 import type {
+  BatchBlueprintViewResult,
   BatchStatusTransitionResult,
   JobDependenciesAddBlockerResult,
   JobDependenciesListBlockersResult,
   JobDependenciesRemoveBlockerResult,
+  JobDependenciesViewResult,
   JobStatusTransitionResult,
 } from '@schemas/fixture-blueprint-api-types/types';
 import {
@@ -51,14 +53,27 @@ import { mcpTools } from './mcp';
 import { openAPIJSON } from './openapi';
 
 export type OperationName =
+  | 'blueprintView'
   | 'batchStatusTransition'
   | 'dependenciesAddBlocker'
   | 'dependenciesListBlockers'
   | 'dependenciesRemoveBlocker'
+  | 'dependenciesView'
   | 'jobStatusTransition';
 
 /** The operation table: what the schema declares about each route. */
 export const operationSpecs = {
+  blueprintView: {
+    name: 'blueprintView',
+    namespace: 'batch',
+    method: 'GET',
+    path: '/api/batch/{id}/blueprint/view',
+    pathParams: [{ name: 'id', kind: 'uuid', required: true }],
+    queryParams: [],
+    bodyParams: [],
+    auth: { public: false, required: true, permissions: [] },
+    manual: false,
+  },
   batchStatusTransition: {
     name: 'statusTransition',
     namespace: 'batch',
@@ -104,6 +119,17 @@ export const operationSpecs = {
     queryParams: [],
     bodyParams: [],
     input: { parse: (value: unknown) => parseJobDependenciesRemoveBlockerInputFromJSON(parseJobDependenciesRemoveBlockerInputJson(value)), required: true },
+    auth: { public: false, required: true, permissions: [] },
+    manual: false,
+  },
+  dependenciesView: {
+    name: 'dependenciesView',
+    namespace: 'job',
+    method: 'GET',
+    path: '/api/job/{id}/dependencies/view',
+    pathParams: [{ name: 'id', kind: 'uuid', required: true }],
+    queryParams: [],
+    bodyParams: [],
     auth: { public: false, required: true, permissions: [] },
     manual: false,
   },
@@ -161,6 +187,27 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
   // The OpenAPI document at GET /api/openapi.json and its page at GET
   // /api/docs, as the Go and Rust servers serve them (D81).
   mountOpenAPI(router, openAPIJSON, 'fixture-blueprint-api', options);
+  // Batch's Blueprint view, a Blueprint (#713, #1008): the
+  // repository reads what the use computes at a read through the behaviors'
+  // core as the request's caller, and a refusal of the core's is the
+  // problem of its status, code and message.
+  mountOperation(
+    router,
+    operationSpecs.blueprintView,
+    (ctx, request) =>
+      behaviorOperation(() =>
+        options.orm.batch.blueprint.view(
+          request.path['id'] as IdentityUUID,
+          { caller: behaviorCaller(ctx) }
+        )
+      ) as Promise<BatchBlueprintViewResult>,
+    options,
+    {
+      bodyLimitBytes: bodyLimits.blueprintView,
+      rateLimitPerMinute: rateLimits.blueprintView,
+      timeoutSeconds: timeouts.blueprintView,
+    }
+  );
   // Batch's status transition, a Workflow (D103): the
   // repository runs it through the behaviors' core as the request's
   // caller, and a refusal of the core's is the problem of its status,
@@ -255,6 +302,27 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       bodyLimitBytes: bodyLimits.dependenciesRemoveBlocker,
       rateLimitPerMinute: rateLimits.dependenciesRemoveBlocker,
       timeoutSeconds: timeouts.dependenciesRemoveBlocker,
+    }
+  );
+  // Job's Dependencies view, a Dependencies (#713, #1008): the
+  // repository reads what the use computes at a read through the behaviors'
+  // core as the request's caller, and a refusal of the core's is the
+  // problem of its status, code and message.
+  mountOperation(
+    router,
+    operationSpecs.dependenciesView,
+    (ctx, request) =>
+      behaviorOperation(() =>
+        options.orm.job.dependencies.view(
+          request.path['id'] as IdentityUUID,
+          { caller: behaviorCaller(ctx) }
+        )
+      ) as Promise<JobDependenciesViewResult>,
+    options,
+    {
+      bodyLimitBytes: bodyLimits.dependenciesView,
+      rateLimitPerMinute: rateLimits.dependenciesView,
+      timeoutSeconds: timeouts.dependenciesView,
     }
   );
   // Job's status transition, a Workflow (D103): the

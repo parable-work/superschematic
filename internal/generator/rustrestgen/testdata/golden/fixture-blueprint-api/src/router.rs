@@ -47,10 +47,12 @@ use std::sync::Arc;
 
 // How the router decodes each operation's arguments (ParamSpec): the kind,
 // the declared bounds and the scalar's own constraints of each.
+static BATCH_BLUEPRINT_VIEW_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static BATCH_STATUS_TRANSITION_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static JOB_DEPENDENCIES_ADD_BLOCKER_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static JOB_DEPENDENCIES_LIST_BLOCKERS_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static JOB_DEPENDENCIES_REMOVE_BLOCKER_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
+static JOB_DEPENDENCIES_VIEW_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 static JOB_STATUS_TRANSITION_ID: ParamSpec = ParamSpec::new("id", ParamKind::Uuid).required().check(types::validators::scalars::validate_identity_uuid);
 
 #[derive(Clone)]
@@ -86,6 +88,11 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
     let mut router: Router<Arc<RouterState>> = Router::new();
     let route = RouteControls::under(transport)
         .authorize(Arc::clone(&state.implementations.authenticator), &[])
+        .operation("blueprintView")
+        .apply(get(handle_batch_blueprint_view));
+    router = router.route("/api/batch/{id}/blueprint/view", route);
+    let route = RouteControls::under(transport)
+        .authorize(Arc::clone(&state.implementations.authenticator), &[])
         .operation("statusTransition")
         .apply(post(handle_batch_status_transition));
     router = router.route("/api/batch/{id}/status/transition", route);
@@ -104,6 +111,11 @@ pub fn build_router_with(implementations: Implementations, options: RouterOption
         .operation("dependenciesRemoveBlocker")
         .apply(post(handle_job_dependencies_remove_blocker));
     router = router.route("/api/job/{id}/dependencies/remove-blocker", route);
+    let route = RouteControls::under(transport)
+        .authorize(Arc::clone(&state.implementations.authenticator), &[])
+        .operation("dependenciesView")
+        .apply(get(handle_job_dependencies_view));
+    router = router.route("/api/job/{id}/dependencies/view", route);
     let route = RouteControls::under(transport)
         .authorize(Arc::clone(&state.implementations.authenticator), &[])
         .operation("statusTransition")
@@ -141,6 +153,178 @@ fn headers_to_map(headers: &HeaderMap) -> HashMap<String, String> {
         }
     }
     out
+}
+
+/// Decodes the arguments of batch.blueprintView in the order the TypeScript
+/// router reads them: path, query, input, then body fields.
+fn decode_batch_blueprint_view(captures: &HashMap<String, String>) -> Result<BatchBlueprintViewArgs, ApiError> {
+    Ok(BatchBlueprintViewArgs {
+        id: BATCH_BLUEPRINT_VIEW_ID.path(captures)?,
+    })
+}
+
+impl BatchBlueprintViewArgs {
+    /// Checks arguments a caller built, in-process rather than in a
+    /// request, as the router checks a request's: each by its parameter's
+    /// rules, then the input by its type's, a refusal the 400 the router
+    /// answers.
+    pub fn check(&self) -> Result<(), ApiError> {
+        BATCH_BLUEPRINT_VIEW_ID.check_value(ParamLocation::Path, &self.id)?;
+        Ok(())
+    }
+}
+
+async fn run_batch_blueprint_view(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: BatchBlueprintViewArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Batch's Blueprint view, a Blueprint (#713, #1008): the behaviors' core
+    // reads what the use computes at a read on a transaction of fixture-blueprint-db's
+    // pool, as the request's caller.
+    let result: Result<types::BatchBlueprintViewResult, ApiError> = behaviors::run_view(
+        &state.implementations.behaviors,
+        &ctx,
+        "Batch",
+        &args.id,
+        "Blueprint",
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
+async fn handle_batch_blueprint_view(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let request_id = request_id_from_headers(&headers);
+    // axum decodes each capture once, but keeps an escape it cannot decode
+    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
+    // both answer a problem here.
+    let path_params = match path_params {
+        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
+        _ => {
+            return error_response(ApiError::bad_request(
+                "The request path is not valid percent-encoding",
+            ))
+        }
+    };
+    let query = match query_values(query) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    let args = match decode_batch_blueprint_view(&path_params) {
+        Ok(args) => args,
+        Err(err) => return error_response(err),
+    };
+    let mut ctx = RequestContext::new(method_from_str("get"), "/api/batch/{id}/blueprint/view".to_string());
+    ctx.headers = headers_to_map(&headers);
+    ctx.principal = Some(principal);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    if let Some(response) = check_route_gate(
+        state.route_gate.as_ref(),
+        mcp_gated.is_some(),
+        ctx.principal.as_ref(),
+        RouteAutonomy {
+            operation: "batch.blueprintView",
+            method: "GET",
+            class: None,
+            mode: None,
+        },
+        &ctx.path_params,
+        &query,
+        None,
+        request_id.as_deref(),
+    )
+    .await
+    {
+        return response;
+    }
+    run_batch_blueprint_view(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
+    )
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_batch_blueprint_view(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("blueprintView"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_batch_blueprint_view(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/batch/{id}/blueprint/view".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "batch.blueprintView",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_batch_blueprint_view(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
 }
 
 /// Decodes the arguments of batch.statusTransition in the order the TypeScript
@@ -939,6 +1123,178 @@ async fn dispatch_job_dependencies_remove_blocker(
     execute().await
 }
 
+/// Decodes the arguments of job.dependenciesView in the order the TypeScript
+/// router reads them: path, query, input, then body fields.
+fn decode_job_dependencies_view(captures: &HashMap<String, String>) -> Result<JobDependenciesViewArgs, ApiError> {
+    Ok(JobDependenciesViewArgs {
+        id: JOB_DEPENDENCIES_VIEW_ID.path(captures)?,
+    })
+}
+
+impl JobDependenciesViewArgs {
+    /// Checks arguments a caller built, in-process rather than in a
+    /// request, as the router checks a request's: each by its parameter's
+    /// rules, then the input by its type's, a refusal the 400 the router
+    /// answers.
+    pub fn check(&self) -> Result<(), ApiError> {
+        JOB_DEPENDENCIES_VIEW_ID.check_value(ParamLocation::Path, &self.id)?;
+        Ok(())
+    }
+}
+
+async fn run_job_dependencies_view(
+    state: &RouterState,
+    ctx: RequestContext,
+    args: JobDependenciesViewArgs,
+    request_id: Option<&str>,
+) -> http::Response<Bytes> {
+    // Job's Dependencies view, a Dependencies (#713, #1008): the behaviors' core
+    // reads what the use computes at a read on a transaction of fixture-blueprint-db's
+    // pool, as the request's caller.
+    let result: Result<types::JobDependenciesViewResult, ApiError> = behaviors::run_view(
+        &state.implementations.behaviors,
+        &ctx,
+        "Job",
+        &args.id,
+        "Dependencies",
+    )
+    .await;
+    operation_bytes_response(result, request_id)
+}
+
+#[cfg(feature = "server")]
+async fn handle_job_dependencies_view(
+    State(state): State<Arc<RouterState>>,
+    headers: HeaderMap,
+    Extension(principal): Extension<Principal>,
+    mcp_gated: Option<Extension<McpGated>>,
+    uri: Uri,
+    path_params: Result<Path<HashMap<String, String>>, PathRejection>,
+    query: Result<Query<Vec<(String, String)>>, QueryRejection>,
+) -> Response {
+    let request_id = request_id_from_headers(&headers);
+    // axum decodes each capture once, but keeps an escape it cannot decode
+    // (%ZZ) as text and refuses bytes that are not UTF-8 with a bare 400:
+    // both answer a problem here.
+    let path_params = match path_params {
+        Ok(Path(path_params)) if path_is_percent_encoded(uri.path()) => path_params,
+        _ => {
+            return error_response(ApiError::bad_request(
+                "The request path is not valid percent-encoding",
+            ))
+        }
+    };
+    let query = match query_values(query) {
+        Ok(query) => query,
+        Err(err) => return error_response(err),
+    };
+    let args = match decode_job_dependencies_view(&path_params) {
+        Ok(args) => args,
+        Err(err) => return error_response(err),
+    };
+    let mut ctx = RequestContext::new(method_from_str("get"), "/api/job/{id}/dependencies/view".to_string());
+    ctx.headers = headers_to_map(&headers);
+    ctx.principal = Some(principal);
+    ctx.path_params = path_params;
+    ctx.query_params = query.last_values();
+    if let Some(response) = check_route_gate(
+        state.route_gate.as_ref(),
+        mcp_gated.is_some(),
+        ctx.principal.as_ref(),
+        RouteAutonomy {
+            operation: "job.dependenciesView",
+            method: "GET",
+            class: None,
+            mode: None,
+        },
+        &ctx.path_params,
+        &query,
+        None,
+        request_id.as_deref(),
+    )
+    .await
+    {
+        return response;
+    }
+    run_job_dependencies_view(
+        state.as_ref(),
+        ctx,
+        args,
+        request_id.as_deref(),
+    )
+    .await
+    .map(axum::body::Body::from)
+}
+
+async fn dispatch_job_dependencies_view(
+    state: Arc<RouterState>,
+    request: http::Request<Bytes>,
+    raw_params: HashMap<String, String>,
+) -> http::Response<Bytes> {
+    let (parts, body) = request.into_parts();
+    let (_service_caller, principal) = match check_service_and_auth(
+        &parts,
+        None,
+        None,
+        Some(state.implementations.authenticator.as_ref() as &dyn Authenticator),
+        &[],
+        Some("dependenciesView"),
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(err) => return error_bytes_response(err),
+    };
+    let execute = || async {
+        let request_id = request_id_from_headers(&parts.headers);
+        let path_params = match decode_path_captures(parts.uri.path(), raw_params.clone()) {
+            Ok(path_params) => path_params,
+            Err(err) => return error_bytes_response(err),
+        };
+        let query = match query_values_from_uri(&parts.uri) {
+            Ok(query) => query,
+            Err(err) => return error_bytes_response(err),
+        };
+        let _ = &body;
+        let args = match decode_job_dependencies_view(&path_params) {
+            Ok(args) => args,
+            Err(err) => return error_bytes_response(err),
+        };
+        let mut ctx = RequestContext::new(method_from_str("get"), "/api/job/{id}/dependencies/view".to_string());
+        ctx.headers = headers_to_map(&parts.headers);
+        ctx.principal = principal.clone();
+        ctx.path_params = path_params;
+        ctx.query_params = query.last_values();
+        if let Some(response) = check_route_gate_bytes(
+            state.route_gate.as_ref(),
+            parts.extensions.get::<McpGated>().is_some(),
+            ctx.principal.as_ref(),
+            RouteAutonomy {
+                operation: "job.dependenciesView",
+                method: "GET",
+                class: None,
+                mode: None,
+            },
+            &ctx.path_params,
+            &query,
+            None,
+            request_id.as_deref(),
+        )
+        .await
+        {
+            return response;
+        }
+        run_job_dependencies_view(
+            state.as_ref(),
+            ctx,
+            args,
+            request_id.as_deref(),
+        )
+        .await
+    };
+    execute().await
+}
+
 /// Decodes the arguments of job.statusTransition in the order the TypeScript
 /// router reads them: path, query, input, then body fields.
 fn decode_job_status_transition(captures: &HashMap<String, String>, body: &[u8]) -> Result<JobStatusTransitionArgs, ApiError> {
@@ -1145,14 +1501,18 @@ pub(super) enum DirectRoute {
     Op2,
     Op3,
     Op4,
+    Op5,
+    Op6,
 }
 
 pub(super) const DIRECT_ROUTES: &[(&str, &str, DirectRoute)] = &[
-    ("POST", "/api/batch/{id}/status/transition", DirectRoute::Op0),
-    ("POST", "/api/job/{id}/dependencies/add-blocker", DirectRoute::Op1),
-    ("POST", "/api/job/{id}/dependencies/list-blockers", DirectRoute::Op2),
-    ("POST", "/api/job/{id}/dependencies/remove-blocker", DirectRoute::Op3),
-    ("POST", "/api/job/{id}/status/transition", DirectRoute::Op4),
+    ("GET", "/api/batch/{id}/blueprint/view", DirectRoute::Op0),
+    ("POST", "/api/batch/{id}/status/transition", DirectRoute::Op1),
+    ("POST", "/api/job/{id}/dependencies/add-blocker", DirectRoute::Op2),
+    ("POST", "/api/job/{id}/dependencies/list-blockers", DirectRoute::Op3),
+    ("POST", "/api/job/{id}/dependencies/remove-blocker", DirectRoute::Op4),
+    ("GET", "/api/job/{id}/dependencies/view", DirectRoute::Op5),
+    ("POST", "/api/job/{id}/status/transition", DirectRoute::Op6),
 ];
 
 /// Dispatches an API route directly without axum, applying request IDs and
@@ -1172,11 +1532,13 @@ pub(super) async fn handle_routes(
     let is_head = *request.method() == Method::HEAD;
     let response = match match_route(DIRECT_ROUTES, request.method(), request.uri().path()) {
         RouteMatch::Matched { handler, params } => match handler {
-            DirectRoute::Op0 => dispatch_batch_status_transition(Arc::clone(state), request, params).await,
-            DirectRoute::Op1 => dispatch_job_dependencies_add_blocker(Arc::clone(state), request, params).await,
-            DirectRoute::Op2 => dispatch_job_dependencies_list_blockers(Arc::clone(state), request, params).await,
-            DirectRoute::Op3 => dispatch_job_dependencies_remove_blocker(Arc::clone(state), request, params).await,
-            DirectRoute::Op4 => dispatch_job_status_transition(Arc::clone(state), request, params).await,
+            DirectRoute::Op0 => dispatch_batch_blueprint_view(Arc::clone(state), request, params).await,
+            DirectRoute::Op1 => dispatch_batch_status_transition(Arc::clone(state), request, params).await,
+            DirectRoute::Op2 => dispatch_job_dependencies_add_blocker(Arc::clone(state), request, params).await,
+            DirectRoute::Op3 => dispatch_job_dependencies_list_blockers(Arc::clone(state), request, params).await,
+            DirectRoute::Op4 => dispatch_job_dependencies_remove_blocker(Arc::clone(state), request, params).await,
+            DirectRoute::Op5 => dispatch_job_dependencies_view(Arc::clone(state), request, params).await,
+            DirectRoute::Op6 => dispatch_job_status_transition(Arc::clone(state), request, params).await,
         },
         RouteMatch::MethodNotAllowed { allow } => method_not_allowed_response(&allow),
         RouteMatch::NotFound => not_found_response(),

@@ -3629,8 +3629,8 @@ async fn run_ticket_comments_comments_view(
     args: TicketCommentsCommentsViewArgs,
     request_id: Option<&str>,
 ) -> http::Response<Bytes> {
-    // Ticket's Comments view, a Comments (#713): the behaviors' core
-    // reads the caller's per-reader fields on a transaction of fixture-comments-db's
+    // Ticket's Comments view, a Comments (#713, #1008): the behaviors' core
+    // reads what the use computes at a read on a transaction of fixture-comments-db's
     // pool, as the request's caller.
     let result: Result<types::TicketCommentsViewResult, ApiError> = behaviors::run_view(
         &state.implementations.behaviors,

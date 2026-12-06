@@ -20,7 +20,9 @@ var blueprintFixture = behaviorFixture{api: "fixture-blueprint-api", db: "fixtur
 
 // TestWriteRustAPIGoldenBlueprint pins the crate of fixture-blueprint-api:
 // the router mounts Batch's transition and Job's transition and blockers,
-// each run through the behaviors' core with run_operation, and the layout
+// each run through the behaviors' core with run_operation, and the view of
+// Batch's blueprint and of Job's dependencies, each read through it with
+// run_view (#1008), and the layout
 // it embeds holds Batch's Blueprint use, its config the template the core
 // stamps from. Regenerate with:
 // go test ./internal/generator/rustrestgen -run TestWriteRustAPIGoldenBlueprint -update
@@ -42,6 +44,8 @@ func TestWriteRustAPIGoldenBlueprint(t *testing.T) {
 	}
 	slices.Sort(behaviors)
 	if want := []string{
+		"GET /api/batch/{id}/blueprint/view Batch.Blueprint.view",
+		"GET /api/job/{id}/dependencies/view Job.Dependencies.view",
 		"POST /api/batch/{id}/status/transition Batch.status.transition",
 		"POST /api/job/{id}/dependencies/add-blocker Job.Dependencies.addBlocker",
 		"POST /api/job/{id}/dependencies/list-blockers Job.Dependencies.listBlockers",
@@ -57,6 +61,9 @@ func TestWriteRustAPIGoldenBlueprint(t *testing.T) {
 	for file, want := range map[string][]string{
 		"src/router.rs": {
 			"behaviors::run_operation(\n        &state.implementations.behaviors,\n        &ctx,\n        \"Job\",\n        &args.id,\n        \"Dependencies\",\n        \"addBlocker\",",
+			// The view of a use that computes a value at a read (#1008).
+			"behaviors::run_view(\n        &state.implementations.behaviors,\n        &ctx,\n        \"Job\",\n        &args.id,\n        \"Dependencies\",",
+			"behaviors::run_view(\n        &state.implementations.behaviors,\n        &ctx,\n        \"Batch\",\n        &args.id,\n        \"Blueprint\",",
 		},
 		"src/behaviors.rs": {
 			`pub const RULES_LAYOUT: &str = r#"{`,

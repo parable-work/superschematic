@@ -47,10 +47,12 @@ stack's build (or `build --scaffold`) writes once when it is missing. Its
 
 | Method | Path | Operation | Auth |
 | --- | --- | --- | --- |
+| `GET` | `/api/batch/{id}/blueprint/view` | `batch.blueprintView` (behavior: Batch.Blueprint, a Blueprint) | authenticated |
 | `POST` | `/api/batch/{id}/status/transition` | `batch.statusTransition` (behavior: Batch.status, a Workflow) | authenticated |
 | `POST` | `/api/job/{id}/dependencies/add-blocker` | `job.dependenciesAddBlocker` (behavior: Job.Dependencies, a Dependencies) | authenticated |
 | `POST` | `/api/job/{id}/dependencies/list-blockers` | `job.dependenciesListBlockers` (behavior: Job.Dependencies, a Dependencies) | authenticated |
 | `POST` | `/api/job/{id}/dependencies/remove-blocker` | `job.dependenciesRemoveBlocker` (behavior: Job.Dependencies, a Dependencies) | authenticated |
+| `GET` | `/api/job/{id}/dependencies/view` | `job.dependenciesView` (behavior: Job.Dependencies, a Dependencies) | authenticated |
 | `POST` | `/api/job/{id}/status/transition` | `job.statusTransition` (behavior: Job.status, a Workflow) | authenticated |
 
 ## Usage

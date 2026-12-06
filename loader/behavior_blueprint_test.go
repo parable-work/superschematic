@@ -28,8 +28,9 @@ const (
 // Blueprint adds no owned field and no sub-table, since it holds no state
 // once its rows exist and its children are computed at a read; neither
 // table gets a queue; the API's sets serve Batch's transition and Job's
-// transition and blockers; and the expanded IR of both is held to its
-// golden (D149).
+// transition and blockers, and the view of each use that computes a value
+// at a read, Batch's blueprint and Job's dependencies (#1008); and the
+// expanded IR of both is held to its golden (D149).
 func TestBlueprintFixturesLoad(t *testing.T) {
 	var warnings []string
 	warn := WithWarnings(func(d *verify.Diagnostic) { warnings = append(warnings, d.Msg) })
@@ -107,10 +108,12 @@ func TestBlueprintFixturesLoad(t *testing.T) {
 		}
 	}
 	if want := []string{
+		"BatchActions.blueprintView batch/{id}/blueprint/view Blueprint",
 		"BatchActions.statusTransition batch/{id}/status/transition status",
 		"JobActions.dependenciesAddBlocker job/{id}/dependencies/add-blocker Dependencies",
 		"JobActions.dependenciesRemoveBlocker job/{id}/dependencies/remove-blocker Dependencies",
 		"JobActions.dependenciesListBlockers job/{id}/dependencies/list-blockers Dependencies",
+		"JobActions.dependenciesView job/{id}/dependencies/view Dependencies",
 		"JobActions.statusTransition job/{id}/status/transition status",
 	}; !slices.Equal(operations, want) {
 		t.Errorf("the behavior operations =\n%s\nwant\n%s", strings.Join(operations, "\n"), strings.Join(want, "\n"))

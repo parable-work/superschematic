@@ -21,9 +21,11 @@ var blueprintFixtures = behaviorFixtures{"fixture-blueprint-api", "fixture-bluep
 // fixture-blueprint-api and holds the files Blueprint changes to their
 // golden copies: the routes, whose handlers of Job's addBlocker,
 // removeBlocker and listBlockers run them with runBehaviorOperation and
-// whose set leaves listDependents out; Batch's transition, and no route of
-// Blueprint, which declares no operation; behaviors.go; the interfaces;
-// and the OpenAPI document.
+// whose set leaves listDependents out; Batch's transition; the view of
+// each use that computes a value at a read, Batch's blueprint (its
+// children) and Job's dependencies (its blocked), each run with
+// runBehaviorView (#1008); behaviors.go; the interfaces; and the OpenAPI
+// document.
 // Regenerate with:
 // go test ./internal/generator/apigen -run TestWriteAPIGoldenBlueprint -update
 func TestWriteAPIGoldenBlueprint(t *testing.T) {
@@ -39,6 +41,8 @@ func TestWriteAPIGoldenBlueprint(t *testing.T) {
 	}
 	slices.Sort(calls)
 	want := []string{
+		"GET /api/batch/{id}/blueprint/view GetBatchRepository().Blueprint().View runBehaviorView",
+		"GET /api/job/{id}/dependencies/view GetJobRepository().Dependencies().View runBehaviorView",
 		"POST /api/batch/{id}/status/transition GetBatchRepository().Status().Transition runBehaviorOperation",
 		"POST /api/job/{id}/dependencies/add-blocker GetJobRepository().Dependencies().AddBlocker runBehaviorOperation",
 		"POST /api/job/{id}/dependencies/list-blockers GetJobRepository().Dependencies().ListBlockers runBehaviorOperation",

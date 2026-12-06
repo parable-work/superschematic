@@ -21,9 +21,11 @@ var stepsFixtures = behaviorFixtures{"fixture-steps-api", "fixture-steps-db"}
 // and holds the files Rollups and Dependencies change to their golden
 // copies: the routes, whose handlers of Step's addBlocker, removeBlocker
 // and listBlockers run them with runBehaviorOperation and whose set leaves
-// listDependents out; Batch's transition, which Rollups' gate holds, and
-// no route of Rollups, which declares no operation; behaviors.go; the
-// interfaces; and the OpenAPI document.
+// listDependents out; Batch's transition, which Rollups' gate holds; the
+// view of each use that computes a value at a read, Batch's rollups (its
+// values) and Step's dependencies (its blocked), each run with
+// runBehaviorView (#1008); behaviors.go; the interfaces; and the OpenAPI
+// document.
 // Regenerate with:
 // go test ./internal/generator/apigen -run TestWriteAPIGoldenSteps -update
 func TestWriteAPIGoldenSteps(t *testing.T) {
@@ -39,6 +41,8 @@ func TestWriteAPIGoldenSteps(t *testing.T) {
 	}
 	slices.Sort(calls)
 	want := []string{
+		"GET /api/batch/{id}/rollups/view GetBatchRepository().Rollups().View runBehaviorView",
+		"GET /api/step/{id}/dependencies/view GetStepRepository().Dependencies().View runBehaviorView",
 		"POST /api/batch/{id}/status/transition GetBatchRepository().Status().Transition runBehaviorOperation",
 		"POST /api/step/{id}/dependencies/add-blocker GetStepRepository().Dependencies().AddBlocker runBehaviorOperation",
 		"POST /api/step/{id}/dependencies/list-blockers GetStepRepository().Dependencies().ListBlockers runBehaviorOperation",

@@ -52,6 +52,48 @@
     }
   },
   "types": {
+    "BatchBlueprintViewResult": {
+      "name": "BatchBlueprintViewResult",
+      "owner": "fixture-blueprint-api",
+      "comment": "What Batch's blueprint view returns.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "children",
+          "comment": "What was stamped: each step's key and its child's id, in the order they were created; absent until the instance is stamped.",
+          "typeRef": {
+            "name": "BatchBlueprintViewResultChildren",
+            "isArray": true
+          },
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
+    "BatchBlueprintViewResultChildren": {
+      "name": "BatchBlueprintViewResultChildren",
+      "owner": "fixture-blueprint-api",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "id",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true,
+          "origin": "behavior"
+        },
+        {
+          "name": "key",
+          "typeRef": {
+            "name": "string"
+          },
+          "required": true,
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
     "BatchStatusTransitionInput": {
       "name": "BatchStatusTransitionInput",
       "owner": "fixture-blueprint-api",
@@ -328,6 +370,24 @@
       ],
       "origin": "behavior"
     },
+    "JobDependenciesViewResult": {
+      "name": "JobDependenciesViewResult",
+      "owner": "fixture-blueprint-api",
+      "comment": "What Job's dependencies view returns.",
+      "role": "EmbeddedStruct",
+      "fields": [
+        {
+          "name": "blocked",
+          "comment": "Whether a blocker is not finished: its status is not a terminal state of its schema's Workflow whose outcome the config accepts.",
+          "typeRef": {
+            "name": "boolean"
+          },
+          "required": true,
+          "origin": "behavior"
+        }
+      ],
+      "origin": "behavior"
+    },
     "JobStatusTransitionInput": {
       "name": "JobStatusTransitionInput",
       "owner": "fixture-blueprint-api",
@@ -498,6 +558,51 @@
       "name": "BatchActions",
       "comment": "A batch's Workflow, for any signed-in caller (D149). Blueprint declares\nno operation: a batch's create stamps its jobs.",
       "operations": [
+        {
+          "name": "blueprintView",
+          "comment": "Reads what blueprint computes at a read of the Batch row, as the caller.",
+          "docs": {
+            "title": "Batch blueprint: view",
+            "description": "Reads what blueprint computes at a read of the Batch row, as the caller.",
+            "capability": "batch.blueprint.view",
+            "lifecycle": "active",
+            "visibility": "public",
+            "mappingStatus": "mapped",
+            "replayMode": "read_only"
+          },
+          "mcp": {
+            "handle": "batch_blueprint_view",
+            "hidden": false,
+            "invocationPolicy": "auto"
+          },
+          "typeRef": {
+            "name": "BatchBlueprintViewResult"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "comment": "The key of the Batch row to read the caller's view of.",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "behaviorOperation": {
+            "database": "fixture-blueprint-db",
+            "type": "Batch",
+            "key": "id",
+            "use": "Blueprint",
+            "behavior": "Blueprint",
+            "operation": "view",
+            "view": true
+          },
+          "httpMethod": "GET",
+          "restPath": "batch/{id}/blueprint/view",
+          "origin": "behavior"
+        },
         {
           "name": "statusTransition",
           "comment": "Moves the instance to another state along a transition the config lists. A transition that names a permission needs a caller who holds it.",
@@ -710,6 +815,51 @@
           },
           "httpMethod": "POST",
           "restPath": "job/{id}/dependencies/list-blockers",
+          "origin": "behavior"
+        },
+        {
+          "name": "dependenciesView",
+          "comment": "Reads what dependencies computes at a read of the Job row, as the caller.",
+          "docs": {
+            "title": "Job dependencies: view",
+            "description": "Reads what dependencies computes at a read of the Job row, as the caller.",
+            "capability": "job.dependencies.view",
+            "lifecycle": "active",
+            "visibility": "public",
+            "mappingStatus": "mapped",
+            "replayMode": "read_only"
+          },
+          "mcp": {
+            "handle": "job_dependencies_view",
+            "hidden": false,
+            "invocationPolicy": "auto"
+          },
+          "typeRef": {
+            "name": "JobDependenciesViewResult"
+          },
+          "required": true,
+          "arguments": [
+            {
+              "name": "id",
+              "comment": "The key of the Job row to read the caller's view of.",
+              "typeRef": {
+                "name": "Identity.UUID"
+              },
+              "required": true
+            }
+          ],
+          "auth": true,
+          "behaviorOperation": {
+            "database": "fixture-blueprint-db",
+            "type": "Job",
+            "key": "id",
+            "use": "Dependencies",
+            "behavior": "Dependencies",
+            "operation": "view",
+            "view": true
+          },
+          "httpMethod": "GET",
+          "restPath": "job/{id}/dependencies/view",
           "origin": "behavior"
         },
         {

@@ -1371,9 +1371,9 @@ func createTicketCommentsCommentsUnreactHandler(db orm.DatabaseInterface) gohttp
 //
 // Reads the caller's per-reader comments view on Ticket.
 //
-// It reads Ticket's Comments per-reader view, a Comments (#713),
-// through the ORM of fixture-comments-db, which runs it through the behaviors' core
-// as the caller: no implementation method serves it.
+// It reads Ticket's Comments view, what a Comments computes at a read
+// (#713, #1008), through the ORM of fixture-comments-db, which runs it through the
+// behaviors' core as the caller: no implementation method serves it.
 func createTicketCommentsCommentsViewHandler(db orm.DatabaseInterface) gohttp.HandlerFunc {
 	return func(w gohttp.ResponseWriter, r *gohttp.Request) {
 		// Extract path parameters, each percent-decoded once

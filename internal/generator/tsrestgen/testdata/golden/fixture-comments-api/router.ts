@@ -762,8 +762,8 @@ export function buildRouter<E extends Env = Env>(implementations: Implementation
       timeoutSeconds: timeouts.commentsUnreact,
     }
   );
-  // Ticket's Comments view, a Comments (#713): the
-  // repository reads the caller's per-reader fields through the behaviors'
+  // Ticket's Comments view, a Comments (#713, #1008): the
+  // repository reads what the use computes at a read through the behaviors'
   // core as the request's caller, and a refusal of the core's is the
   // problem of its status, code and message.
   mountOperation(
