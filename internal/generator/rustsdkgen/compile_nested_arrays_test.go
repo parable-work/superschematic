@@ -33,7 +33,8 @@ import (
 // response observer, the Content-Length of a request without a body, each
 // operation's route constants and an error's message; and with
 // keepAliveSDKTest and keepAliveUnitTest: the idle connection the client
-// drops before the server closes it.
+// drops before the server closes it; and with clientSizeSDKTest: the client
+// is one pointer, which the SDK's namespaces share.
 // The types crate resolves
 // superscalar from the checkout scripts/superscalar-dep.sh stands up.
 // CARGO_TARGET_DIR is honored when set.
@@ -79,6 +80,7 @@ tokio = { version = "1", features = ["macros", "rt"] }
 	appendToFile(t, filepath.Join(sdkDir, "src", "runtime.rs"), emptyTextUnitTest)
 	writeFile(t, filepath.Join(sdkDir, "tests", "client_calls.rs"), strings.ReplaceAll(clientCallsSDKTest, "SDK_CRATE", crate))
 	writeFile(t, filepath.Join(sdkDir, "tests", "keep_alive.rs"), strings.ReplaceAll(keepAliveSDKTest, "SDK_CRATE", crate))
+	writeFile(t, filepath.Join(sdkDir, "tests", "client_size.rs"), strings.ReplaceAll(clientSizeSDKTest, "SDK_CRATE", crate))
 	appendToFile(t, filepath.Join(sdkDir, "src", "client.rs"), keepAliveUnitTest)
 
 	cargoClippyAndTest(t, cargoPath, sdkDir)

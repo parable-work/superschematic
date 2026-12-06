@@ -205,8 +205,29 @@ impl ClientConfig {
     }
 }
 
+/// The SDK's client. It is one `Arc` of its state, so it is a pointer's
+/// size and a clone of it is cheap: the SDK and each of its namespaces hold
+/// one, and a future that holds the SDK holds a pointer per namespace, not
+/// a copy of the client's state. Its methods read the state through
+/// `Deref`.
 #[derive(Clone)]
 pub struct HttpClient {
+    inner: Arc<HttpClientInner>,
+}
+
+impl std::ops::Deref for HttpClient {
+    type Target = HttpClientInner;
+
+    fn deref(&self) -> &HttpClientInner {
+        &self.inner
+    }
+}
+
+/// The state an [`HttpClient`] shares among its clones. Its fields are
+/// private; it is public only as the client's `Deref` target.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct HttpClientInner {
     /// The reqwest client and its idle time, which every clone of this
     /// client shares.
     pool: Arc<RwLock<ConnectionPool>>,
@@ -404,50 +425,54 @@ impl HttpClient {
         let client_version = config.client.as_ref().map(ClientIdentity::header).transpose()?;
 
         Ok(Self {
-            pool: Arc::new(RwLock::new(ConnectionPool {
-                client,
-                idle_timeout: POOL_IDLE_TIMEOUT,
-            })),
-            timeout,
-            follow_redirects,
-            base_url: parsed_base_url,
-            auth: Arc::new(AuthState {
-                token: RwLock::new(config.auth_token),
-                token_provider: config.auth_token_provider,
-                refresh_token_callback: config.refresh_auth_token,
-                auth_header,
-            }),
-            request_signer: config.request_signer,
-            service,
-            request_interceptor: config.request_interceptor,
-            transport: config.transport,
-            client_version,
-            max_rate_limit_retries: config
-                .max_rate_limit_retries
-                .unwrap_or(DEFAULT_RATE_LIMIT_RETRIES),
-            json_response_observer: None,
-            response_observer: None,
+            inner: Arc::new(HttpClientInner {
+                pool: Arc::new(RwLock::new(ConnectionPool {
+                    client,
+                    idle_timeout: POOL_IDLE_TIMEOUT,
+                })),
+                timeout,
+                follow_redirects,
+                base_url: parsed_base_url,
+                auth: Arc::new(AuthState {
+                    token: RwLock::new(config.auth_token),
+                    token_provider: config.auth_token_provider,
+                    refresh_token_callback: config.refresh_auth_token,
+                    auth_header,
+                }),
+                request_signer: config.request_signer,
+                service,
+                request_interceptor: config.request_interceptor,
+                transport: config.transport,
+                client_version,
+                max_rate_limit_retries: config
+                    .max_rate_limit_retries
+                    .unwrap_or(DEFAULT_RATE_LIMIT_RETRIES),
+                json_response_observer: None,
+                response_observer: None,
 {{- if .MCPDispatch}}
-            request_body_shaper: None,
+                request_body_shaper: None,
 {{- end}}
+            }),
         })
     }
 
     /// This client with another count of sends after a 429. The SDK's
     /// `with_max_rate_limit_retries` gives it to every namespace.
     pub(crate) fn with_max_rate_limit_retries(&self, retries: u32) -> Self {
+        let mut inner = HttpClientInner::clone(&self.inner);
+        inner.max_rate_limit_retries = retries;
         Self {
-            max_rate_limit_retries: retries,
-            ..self.clone()
+            inner: Arc::new(inner),
         }
     }
 
     /// This client with `observer` seeing each successful JSON response.
     /// The SDK's `with_json_response_observer` gives it to every namespace.
     pub(crate) fn with_json_response_observer(&self, observer: JsonResponseObserver) -> Self {
+        let mut inner = HttpClientInner::clone(&self.inner);
+        inner.json_response_observer = Some(observer);
         Self {
-            json_response_observer: Some(observer),
-            ..self.clone()
+            inner: Arc::new(inner),
         }
     }
 
@@ -455,9 +480,10 @@ impl HttpClient {
     /// headers. The SDK's `with_response_observer` gives it to every
     /// namespace.
     pub(crate) fn with_response_observer(&self, observer: ResponseObserver) -> Self {
+        let mut inner = HttpClientInner::clone(&self.inner);
+        inner.response_observer = Some(observer);
         Self {
-            response_observer: Some(observer),
-            ..self.clone()
+            inner: Arc::new(inner),
         }
     }
 {{- if .MCPDispatch}}
@@ -465,9 +491,10 @@ impl HttpClient {
     /// This client with `shaper` changing each JSON request body before it
     /// is sent, for one tool call of the dispatch.
     pub(crate) fn with_request_body_shaper(&self, shaper: RequestBodyShaper) -> Self {
+        let mut inner = HttpClientInner::clone(&self.inner);
+        inner.request_body_shaper = Some(shaper);
         Self {
-            request_body_shaper: Some(shaper),
-            ..self.clone()
+            inner: Arc::new(inner),
         }
     }
 {{- end}}
