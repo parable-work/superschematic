@@ -20,7 +20,10 @@
 //! reaches another use's state, on its row or another, through that use's
 //! operations ([`Cx::call`], [`Cx::call_on`]). An operation's handler also
 //! writes its row's own fields, held to an update's validation and guards
-//! ([`Cx::update`], D103's step 4: Revisions' approve). The command's own
+//! ([`Cx::update`], D103's step 4: Revisions' approve), and any writing hook
+//! writes the own fields of a row, its own or another, as an update of its
+//! own that the row's validation, guards and after-change hooks meet
+//! ([`Cx::update_on`], #818: a Reactions rule's set). The command's own
 //! operation may write nothing at all ([`Cx::unchanged`]), as an idempotent
 //! one does.
 //!
@@ -968,6 +971,38 @@ impl<'r, C> Cx<'r, C> {
             use_id,
             operation,
             params,
+        )
+    }
+
+    /// Writes the own fields of a row, the one the hook runs on or another
+    /// of this type or any, by the row's type and key, with a JSON merge
+    /// patch, as a caller's update runs there (#818): the row's type is
+    /// bound (read when it is not the command's), the row read, and the
+    /// patch held to an update's validation, to every guard of that type,
+    /// each asked about a caller's update and handed no precondition, and
+    /// to that row's after-change hooks, which hear an update, so
+    /// Revisions records it and the row's change queue carries it as any
+    /// update's. Another row's update is held to the version the host read
+    /// it at. A field anchor's field is its behavior's, which no patch
+    /// writes. A patch that leaves the fields as they are asks no guard
+    /// and writes nothing. Answers whether it changed them. Any writing
+    /// context may, where [`Cx::update`] is an operation's handler's on its
+    /// own row. A row the type has none of is `not_found`; a refused
+    /// update is undone as a refused [`Cx::call`] is. A patch that is not
+    /// an object is a defect.
+    pub fn update_on(&self, type_name: &str, key: &str, patch: &Value) -> Hook<bool> {
+        let Some(patch) = patch.as_object() else {
+            return Err(self.defect(
+                "update_on() takes a JSON merge patch of the row's own fields: a JSON object",
+            ));
+        };
+        self.view.run.update_on(
+            self.view.frame,
+            self.view.index,
+            self.writable,
+            type_name,
+            key,
+            patch,
         )
     }
 
