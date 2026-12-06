@@ -19,11 +19,11 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
-	publicregistry "github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/loader"
+	"github.com/parable-work/superschematic/registry"
 )
 
 const (
@@ -72,7 +72,7 @@ var (
 // whose local target the stack's environment runs on.
 func loadIdentityFixture(t *testing.T) fixture {
 	t.Helper()
-	reg, err := publicregistry.Assemble(publicregistry.DefaultNaming())
+	reg, err := generator.Assemble(registry.DefaultNaming())
 	if err != nil {
 		t.Fatal(err)
 	}

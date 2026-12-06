@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // The derivers of a stack (D74). Each `@deriver` of a member API service

@@ -7,7 +7,7 @@ import (
 
 	scalars "github.com/parable-work/superscalar/go"
 
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // scalarKeyword is the keyword a schema names a superscalar scalar under,

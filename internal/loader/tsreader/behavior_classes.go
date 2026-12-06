@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // The decorators, members and tags a behavior's class is written with

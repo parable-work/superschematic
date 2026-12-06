@@ -6,8 +6,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // holdTypes are the IR types Lease's maxHoldField may have, an integer

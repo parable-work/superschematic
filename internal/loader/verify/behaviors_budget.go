@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // integerSegments are the last segments, lowercased, of the IR types a

@@ -1059,6 +1059,60 @@ func (u *NoteUpdate) ApplyTo(row *types.Note) {
 	}
 }
 
+// NoteCreateInput holds the fields to create a Note row,
+// using pointer fields for required members that declare Default<T, V> so an
+// unset field (nil) takes its schema default while an explicit zero value
+// (false, 0, "") is preserved (D79). Call Row() to build a *types.Note
+// for CreateOne, CreateMany, UpsertOne, or UpsertMany.
+type NoteCreateInput struct {
+	Id                *types.IdentityUUID
+	Title             string
+	Owner             types.IdentityUUID
+	Audience          *string
+	AudienceNamed     []types.IdentityUUID
+	AgentAccess       *string
+	EffectiveAudience []types.IdentityUUID
+	EffectiveAgents   *string
+}
+
+// Row converts input into a *types.Note, applying each required
+// field's schema Default<T, V> where its pointer is nil and preserving explicit
+// zero values where set.
+func (input *NoteCreateInput) Row() *types.Note {
+	row := &types.Note{}
+	if input != nil {
+		row.Id = input.Id
+	}
+	if input != nil {
+		row.Title = input.Title
+	}
+	if input != nil {
+		row.Owner = input.Owner
+	}
+	if input != nil && input.Audience != nil {
+		row.Audience = *input.Audience
+	} else {
+		row.Audience = string("everyone")
+	}
+	if input != nil {
+		row.AudienceNamed = input.AudienceNamed
+	}
+	if input != nil && input.AgentAccess != nil {
+		row.AgentAccess = *input.AgentAccess
+	} else {
+		row.AgentAccess = string("followRole")
+	}
+	if input != nil {
+		row.EffectiveAudience = input.EffectiveAudience
+	}
+	if input != nil && input.EffectiveAgents != nil {
+		row.EffectiveAgents = *input.EffectiveAgents
+	} else {
+		row.EffectiveAgents = string("followRole")
+	}
+	return row
+}
+
 // NoteFilterConditions are the filter's conditions for a query of
 // the caller's own, each column qualified by its table: each value is
 // appended to args, its placeholder numbered after those already there.

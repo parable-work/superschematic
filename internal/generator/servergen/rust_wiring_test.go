@@ -10,10 +10,10 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	ir "github.com/parable-work/superschematic/ir"
-	publicregistry "github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/loader"
+	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack/stacktest"
 )
 
@@ -49,7 +49,7 @@ func loadWiredFixture(t *testing.T) fixture {
 // dialects, the first the one its server and workers open (D116, #725).
 func loadWiredFixtureOn(t *testing.T, dialects ...any) fixture {
 	t.Helper()
-	reg, err := publicregistry.Assemble(publicregistry.DefaultNaming(), &stacktest.Extension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), &stacktest.Extension{})
 	if err != nil {
 		t.Fatal(err)
 	}

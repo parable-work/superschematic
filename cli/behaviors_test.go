@@ -14,8 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/registry/registrytest"
+	"github.com/parable-work/superschematic/registry"
 )
 
 func runCommandWith(t *testing.T, exts []registry.Extension, args ...string) (string, error) {

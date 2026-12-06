@@ -4,7 +4,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // returnsCheck is a file of fixture-queries-db's package that tsc checks

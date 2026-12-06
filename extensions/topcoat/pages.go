@@ -6,9 +6,9 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"unicode"
 
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/uimodel"
 )
 
 // PagesConfig is outputs.topcoat.pages: whether the crate has a page per
@@ -373,10 +373,10 @@ func (r *pageResource) Filters() bool {
 func (r *pageResource) Linked() bool { return r.LinkExpr != "" }
 
 // NounLower is the noun as a sentence's word: Project as project.
-func (r *pageResource) NounLower() string { return lowerFirst(r.Noun) }
+func (r *pageResource) NounLower() string { return uimodel.LowerFirst(r.Noun) }
 
 // PluralLower is the plural as a sentence's word.
-func (r *pageResource) PluralLower() string { return lowerFirst(r.Plural) }
+func (r *pageResource) PluralLower() string { return uimodel.LowerFirst(r.Plural) }
 
 // pageOp is an operation a page calls, and how.
 type pageOp struct {
@@ -868,9 +868,9 @@ func (b *pageBuilder) resource(node *resourceNode, parent *pageResource) error {
 // its last word, as the path gives them.
 func stepTitle(node *resourceNode) string {
 	if len(node.extends) > 0 {
-		return humanize(strings.Join(node.words[len(node.extends):], " "))
+		return uimodel.Humanize(strings.Join(node.words[len(node.extends):], " "))
 	}
-	return humanize(node.words[len(node.words)-1])
+	return uimodel.Humanize(node.words[len(node.words)-1])
 }
 
 // liveSegment is the segment under the prefix of the shards' paths:
@@ -1044,7 +1044,7 @@ func (b *pageBuilder) fill(r *pageResource) error {
 	if typeName == "" {
 		typeName = rowType
 	}
-	r.Plural, r.Noun = stepTitle(node), humanize(typeName)
+	r.Plural, r.Noun = stepTitle(node), uimodel.Humanize(typeName)
 	createLabel := ""
 	for _, name := range []string{rowType, itemType} {
 		if name == "" {
@@ -1318,7 +1318,7 @@ func (b *pageBuilder) op(c *classified, r *pageResource) (*pageOp, error) {
 	case pageDetail:
 		o.Call, o.Memoized = true, true
 	case pageAction:
-		o.Label = humanize(e.Name)
+		o.Label = uimodel.Humanize(e.Name)
 		if c.d.op.Docs != nil && c.d.op.Docs.Title != "" {
 			o.Label = c.d.op.Docs.Title
 		}
@@ -1361,8 +1361,8 @@ func (b *pageBuilder) prefill(st *formStruct, typeName string) string {
 		return name
 	}
 	for _, f := range st.Fields {
-		in := fieldNamed(input, f.JSONName)
-		out := fieldNamed(item, f.JSONName)
+		in := uimodel.FieldNamed(input, f.JSONName)
+		out := uimodel.FieldNamed(item, f.JSONName)
 		if in == nil || out == nil || in.Secret || out.Secret || out.UIHidden || f.Control == "password" {
 			continue
 		}
@@ -1662,21 +1662,6 @@ func prefixed(params []string, prefix string) []string {
 		out[i] = prefix + param
 	}
 	return out
-}
-
-// lowerFirst is a label as a word inside a sentence: its first letter lower
-// case, unless the word is an acronym.
-func lowerFirst(label string) string {
-	word, _, _ := strings.Cut(label, " ")
-	if isAcronym(word) {
-		return label
-	}
-	runes := []rune(label)
-	if len(runes) == 0 {
-		return label
-	}
-	runes[0] = unicode.ToLower(runes[0])
-	return string(runes)
 }
 
 // pageFuncs are the template functions pages.tmpl writes parameters with.

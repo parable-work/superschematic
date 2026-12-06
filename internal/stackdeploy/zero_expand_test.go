@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	"github.com/parable-work/superschematic/internal/stackdeploy"
 	ir "github.com/parable-work/superschematic/ir"
@@ -245,7 +246,7 @@ func newSQLiteFixture(t *testing.T, binary string) *sqliteFixture {
 	t.Helper()
 	ext := &stacktest.Extension{}
 	runner := &realSQLiteMigrations{binary: binary, dir: t.TempDir()}
-	reg, err := registry.Assemble(registry.DefaultNaming(), ext, sqliteTargetExt{ext: ext, migrations: runner})
+	reg, err := generator.Assemble(registry.DefaultNaming(), ext, sqliteTargetExt{ext: ext, migrations: runner})
 	if err != nil {
 		t.Fatal(err)
 	}

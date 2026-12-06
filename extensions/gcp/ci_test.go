@@ -88,7 +88,10 @@ func TestCIIdentity(t *testing.T) {
 // it against the golden file, which -update rewrites: Staging plans and
 // deploys, Preview deploys a member per pull request, and Production names
 // the bootstrap to run. check builds the site, and each job that deploys
-// it installs the Bun workspace first (D55).
+// it installs the Bun workspace first (D55). shop-db's queue gives it a
+// queue workflow beside it (#673), Shop-queue.yml: Staging's queue job
+// signs in as the deployer the deploy job signs in as, in the GitHub
+// environment Staging, whose dispatch the deployer admits (D69).
 func TestCIGolden(t *testing.T) {
 	reg := assemble(t)
 	s := stacktest.WithSite(ciShop())
@@ -109,6 +112,7 @@ func TestCIGolden(t *testing.T) {
 			OutputRoot:     "schemas/dist",
 			PackageManager: registry.PackageManagerBun,
 			Sites:          map[string]registry.CISite{"shop-web": {Dir: "web/shop-web", Build: "build"}},
+			Queues:         []string{"shop-db.OrderPlaced"},
 		},
 		Environments: envs,
 		Options:      registry.CIOptions{}.WithDefaults(renderer),
@@ -121,28 +125,45 @@ func TestCIGolden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(files) != 1 || files[0].Path != "Shop.yml" {
+	if len(files) != 2 || files[0].Path != "Shop.yml" || files[1].Path != "Shop-queue.yml" {
 		t.Fatalf("files = %+v", files)
 	}
-	golden := filepath.Join(goldenRoot, "ci", files[0].Path)
-	if *update {
-		if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
-			t.Fatal(err)
+	for _, f := range files {
+		golden := filepath.Join(goldenRoot, "ci", f.Path)
+		if *update {
+			if err := os.MkdirAll(filepath.Dir(golden), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(golden, f.Data, 0o644); err != nil {
+				t.Fatal(err)
+			}
 		}
-		if err := os.WriteFile(golden, files[0].Data, 0o644); err != nil {
-			t.Fatal(err)
+		want, err := os.ReadFile(golden)
+		if err != nil {
+			t.Fatalf("%v (run with -update to write it)", err)
+		}
+		if !bytes.Equal(f.Data, want) {
+			t.Errorf("the workflow differs from %s; run with -update and review the diff", golden)
+		}
+		if bin, err := exec.LookPath("actionlint"); err == nil {
+			if out, err := exec.Command(bin, "-no-color", golden).CombinedOutput(); err != nil {
+				t.Errorf("actionlint %s: %v\n%s", golden, err, out)
+			}
 		}
 	}
-	want, err := os.ReadFile(golden)
-	if err != nil {
-		t.Fatalf("%v (run with -update to write it)", err)
-	}
-	if !bytes.Equal(files[0].Data, want) {
-		t.Errorf("the workflow differs from %s; run with -update and review the diff", golden)
-	}
-	if bin, err := exec.LookPath("actionlint"); err == nil {
-		if out, err := exec.Command(bin, "-no-color", golden).CombinedOutput(); err != nil {
-			t.Errorf("actionlint %s: %v\n%s", golden, err, out)
+	queue := string(files[1].Data)
+	for _, want := range []string{
+		"  queue-staging:\n    name: queue Staging\n    needs: prepare\n    if: inputs.environment == 'Staging' && github.ref == 'refs/heads/main'\n    runs-on: ubuntu-latest\n    environment: Staging\n",
+		"          service_account: shop-deployer@acme-staging.iam.gserviceaccount.com\n      - name: List the dead messages of the queue in Staging\n",
+		`run: superschematic stack queue dead Staging "$QUEUE" --stack schemas/services/Shop --prepared "$RUNNER_TEMP/prepared" --redact`,
+		"# - Preview takes parameters (pr)",
+		"# - Production has no CI identity for deployer yet",
+	} {
+		if !strings.Contains(queue, want) {
+			t.Errorf("Shop-queue.yml lacks %q", want)
 		}
+	}
+	if strings.Contains(queue, "planner") {
+		t.Error("the queue workflow signs in as the planner, which admits pull requests alone")
 	}
 }

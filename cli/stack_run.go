@@ -9,9 +9,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/stack/local"
 	"github.com/parable-work/superschematic/internal/stackdeploy"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // `superschematic stack run <environment> <job>` (docs/stack-model.md,

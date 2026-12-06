@@ -8,7 +8,7 @@
 // and every generator meet the parts alone. The data forms name a bundle
 // and its settings, `{ "name": "Reservation", "settings": { ... } }`, and
 // the loader expands them from the registry's declaration
-// (internal/registry/bundles), which these aliases are held to.
+// (registry/bundles), which these aliases are held to.
 import type { Holds, Lease, Payments, Rollups, Seats, StateRules, Timers, Workflow } from "./wrappers";
 
 /**

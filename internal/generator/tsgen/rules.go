@@ -12,8 +12,8 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // The behaviors of a table that composes them, in orm.ts (D103): a DB type
@@ -55,6 +55,7 @@ var repositoryMembers = []string{
 	"getOne", "getManyByIds", "findOne", "findMany", "findPage",
 	"createOne", "createMany", "updateOne", "updateOneIfVersion", "updateMany", "upsertOne", "upsertOneResult", "upsertMany",
 	"deleteOne", "deleteOneIfVersion", "deleteMany", "hardDeleteOne", "mergeInto", "nearest", "reencrypt", "refresh",
+	"getVersion", "getVersions", "listVersions", "getAsOf", "listAsOfBy", "pruneHistory",
 
 	"constructor", "encrypted", "behaviors", "createParams", "peers", "orm", "def", "runner", "acting", "keys", "rules", "behaviorCaller", "user",
 	"peer", "selects", "selection", "selectText", "strip", "related", "hydrate", "joinPairs", "clauses", "column",
@@ -80,6 +81,8 @@ var repositoryMembers = []string{
 	"readLiveRow", "splitListOps", "resolveListUpdateMiss", "coreListOps",
 	// Row-level multi-tenancy (#923).
 	"boundTenant", "tenantColumnRaw", "tenantColumnQuoted", "tenantColumnQualified",
+	// Version fences and @versioned history readers (#655, D106).
+	"assertExpectedVersion", "throwVersionOrNotFound", "requireHistory", "historyColumns", "decodeHistoryImage", "historyTimestamp", "historyLimitOffset", "parseHistoryRecordedAt",
 	"resolveTenantForReadOrModify", "requireTenantForInsert",
 	"tenantConditionSql", "tenantAndSql", "tenantQualifiedAndSql",
 	"withTenantTransaction", "keyRowsIncludesTenant",

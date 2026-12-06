@@ -40,7 +40,7 @@
 //! the system's, read every row.
 
 pub mod agents;
-#[cfg(feature = "postgres")]
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub mod audience_resolve;
 pub mod calendar;
 pub mod fieldcrypt;
@@ -80,7 +80,9 @@ use crate::civil::from_days;
 use crate::uuid62::parse_uuid;
 
 #[cfg(feature = "postgres")]
-pub use audience_resolve::{resolve_audience, AudienceResolving, AUDIENCE_RESOLVE_BATCH};
+pub use audience_resolve::resolve_audience;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub use audience_resolve::{AudienceResolving, AUDIENCE_RESOLVE_BATCH};
 pub use fieldcrypt::FieldKeyring;
 pub use plan::fill;
 // A value in its wire form, as a member of [`Values`] holds one, for a
@@ -619,7 +621,7 @@ pub struct MergeStep {
     /// What holds the reference.
     pub field: String,
     /// On a relation of the table to itself, reads whether the row that
-    /// stays references the row merged away through it.
+    /// stays sits under the row merged away through it, at any depth.
     #[serde(default)]
     pub self_reference: Option<String>,
     /// Run first, counted nowhere: an Aliased use's insert of the name of
@@ -951,6 +953,9 @@ pub struct Column {
     pub interval: bool,
     /// The column, or each element, holds a boolean.
     pub boolean: bool,
+    /// The column, or each element, holds a BYTEA (BLOB on SQLite), canonical
+    /// standard base64 text in JSON.
+    pub binary: bool,
     /// The primary key.
     pub key: bool,
     /// A column the database fills unless a write sets it.
@@ -1083,8 +1088,9 @@ pub enum Error {
     /// says it. Boxed, so a result that may hold one stays small.
     Refused(Box<Refusal>),
     /// A merge the repository refuses before it writes (D147): of a row
-    /// into itself (`self`), into a row that references the one merged
-    /// away through a relation of the table to itself (`self_reference`),
+    /// into itself (`self`), into a row that sits under the one merged
+    /// away, at any depth, through a relation of the table to itself
+    /// (`self_reference`),
     /// or, opened for a caller (D156), one that would repoint or delete a
     /// row of another table the caller may not write (`out_of_reach`),
     /// which a table operation answers 403.
@@ -2243,6 +2249,7 @@ pub struct Marks {
     pub interval: bool,
     pub boolean: bool,
     pub numeric: bool,
+    pub binary: bool,
 }
 
 impl Marks {
@@ -2255,6 +2262,7 @@ impl Marks {
         interval: false,
         boolean: false,
         numeric: false,
+        binary: false,
     };
 
     /// A timestamp.
@@ -2272,6 +2280,7 @@ impl Marks {
             interval: column.interval,
             boolean: column.boolean,
             numeric: column.numeric,
+            binary: column.binary,
         }
     }
 }

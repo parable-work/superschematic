@@ -304,7 +304,7 @@ its core first.
 
 Constants and StateRules keep no state of their own, and the field rules
 above are theirs. Each is a declarative behavior: its registered
-declaration (`internal/registry/behaviors/constants.behavior.json`, derived
+declaration (`registry/behaviors/constants.behavior.json`, derived
 from its class) states rules that read the use's config, and the core runs
 it from that declaration. No Rust behavior of either is registered.
 

@@ -1344,6 +1344,358 @@ describe.skipIf(rulesCore === undefined)('ID-list delta updates on behavior-comp
   });
 });
 
+describe('IfVersion fences (D106) and @versioned history readers (D79)', () => {
+  const versionedSqliteClauses = {
+    eq: '%s = ?%d',
+    ne: '%s IS NOT ?%d',
+    gt: '%s > ?%d',
+    gte: '%s >= ?%d',
+    lt: '%s < ?%d',
+    lte: '%s <= ?%d',
+    ilike: "%s LIKE ?%d ESCAPE '\\'",
+    in: '%s IN (%s)',
+    noneOf: '(%s IS NULL OR %s NOT IN (%s))',
+    isNull: '%s IS NULL',
+    isNotNull: '%s IS NOT NULL',
+    search: "%s LIKE ?%d ESCAPE '\\'",
+    exists: 'EXISTS (%s)',
+    notExists: 'NOT EXISTS (%s)',
+    set: '%s = ?%d',
+    setNull: '%s = NULL',
+    pageKey: '%s = ?%d',
+    placeholder: '?%d',
+    default: 'DEFAULT',
+    where: ' WHERE ',
+    and: ' AND ',
+    or: ' OR ',
+    group: '(%s)',
+    orderBy: ' ORDER BY ',
+    orderTerm: '%s %s',
+    limit: ' LIMIT %d',
+    offset: ' OFFSET %d',
+    setExcluded: '%s = excluded.%s',
+    excluded: 'excluded.%s',
+    changed: '(%s) IS NOT (%s)',
+    never: '0',
+    null: 'NULL',
+    notIn: '%s NOT IN (%s)',
+  };
+
+  interface DocRow {
+    id: string;
+    title: string;
+    folderId: string | null;
+    meta: unknown;
+    deletedAt: Date | null;
+    _version: number;
+    effectiveAudience?: string[] | null;
+    effectiveAgents?: string[] | null;
+  }
+
+  interface DocRepo {
+    createOne(input: { id: string; title: string; folderId?: string | null; meta?: unknown; effectiveAudience?: string[] | null; effectiveAgents?: string[] | null }): Promise<DocRow>;
+    getOne(id: string): Promise<DocRow>;
+    updateOne(id: string, update: { title?: string; meta?: unknown }, options?: { expectedVersion?: number }): Promise<DocRow>;
+    updateOneIfVersion(id: string, expectedVersion: number, update: { title?: string; meta?: unknown }): Promise<DocRow>;
+    deleteOne(id: string, options?: { expectedVersion?: number }): Promise<void>;
+    deleteOneIfVersion(id: string, expectedVersion: number): Promise<void>;
+    getVersion(id: string, version: number): Promise<DocRow>;
+    getVersions<const S extends readonly (keyof DocRow & string)[] | undefined = undefined>(
+      keys: readonly { id: string; version: number }[],
+      options?: { readonly select?: S }
+    ): Promise<((S extends readonly (keyof DocRow & string)[] ? Pick<DocRow, S[number]> : DocRow) | null)[]>;
+    listVersions(id: string, options?: { limit?: number; offset?: number }): Promise<{ version: number; operation: string; recordedAt: Date; value: DocRow }[]>;
+    getAsOf(id: string, ts: Date | string): Promise<DocRow>;
+    listAsOfBy(field: string, relId: unknown, ts: Date | string, options?: { limit?: number; offset?: number }): Promise<{ version: number; operation: string; recordedAt: Date; value: DocRow }[]>;
+    pruneHistory(retentionDays: number, chunkRows?: number): Promise<number>;
+  }
+
+  const docCols = '"id", "title", "folder_id", "meta", "deleted_at", "_version"';
+  const makeDocDef = (opts: { softDelete?: boolean; audience?: boolean; hasVersion?: boolean } = {}): OrmDefinition => {
+    const soft = opts.softDelete ?? false;
+    const aud = opts.audience ?? false;
+    const cols = aud ? `${docCols}, "effective_audience", "effective_agents"` : docCols;
+    const tableColumns: TableDefinition['columns'] = [
+      { name: 'id', column: 'id', field: 'id', qualified: 'doc.id', key: true, required: true },
+      { name: 'title', column: 'title', field: 'title', qualified: 'doc.title', required: true },
+      { name: 'folderId', column: 'folder_id', field: 'folder', qualified: 'doc.folder_id' },
+      { name: 'meta', column: 'meta', field: 'meta', qualified: 'doc.meta', jsonText: true },
+      { name: 'deletedAt', column: 'deleted_at', field: 'deletedAt', qualified: 'doc.deleted_at', timestamp: true, audit: 'deletedAt' },
+      { name: '_version', column: '_version', field: '_version', qualified: 'doc._version', int64: true, auto: true, required: true, internal: true },
+      ...(aud
+        ? [
+            { name: 'effectiveAudience', column: 'effective_audience', field: 'effectiveAudience', qualified: 'doc.effective_audience', list: true, uuid: true },
+            { name: 'effectiveAgents', column: 'effective_agents', field: 'effectiveAgents', qualified: 'doc.effective_agents', list: true, uuid: true },
+          ]
+        : []),
+    ];
+    return {
+      dialect: 'sqlite',
+      clauses: versionedSqliteClauses,
+      defaultLimit: 100,
+      manyLimit: 100,
+      historyActorCTE: '',
+      clearHistoryActor: '',
+      tables: {
+        doc: {
+          name: 'Doc',
+          table: 'doc',
+          key: 'id',
+          columns: tableColumns,
+          statements: {
+            columns: cols,
+            qualifiedColumns: cols,
+            selectColumn: '%s',
+            getOne: `SELECT ${cols} FROM doc WHERE id = ?1`,
+            getOneFields: 'SELECT %s FROM doc WHERE id = ?1',
+            getMany: `SELECT ${cols} FROM doc WHERE id IN (%s)`,
+            live: soft ? ' AND deleted_at IS NULL' : '',
+            liveWhere: soft ? ' WHERE deleted_at IS NULL' : '',
+            liveCondition: soft ? 'deleted_at IS NULL' : '',
+            findOne: 'SELECT %s FROM doc%s%s LIMIT 1',
+            findMany: 'SELECT %s FROM doc%s%s%s',
+            count: 'SELECT COUNT(*) FROM doc%s',
+            page: 'SELECT %s FROM doc%s ORDER BY %s LIMIT %d',
+            pageAfterKey: 'id > ?%d',
+            pageAfter: 'id > ?%d',
+            pageAfterNulls: 'id > ?%d',
+            pageOrder: 'id ASC',
+            pageOrderNulls: 'id ASC',
+            pageTiebreak: 'id ASC',
+            pageKeyExists: 'SELECT 1 FROM doc WHERE id = ?1',
+            insert: 'INSERT INTO doc (%s) VALUES (%s) RETURNING %s',
+            insertMany: 'INSERT INTO doc (%s) VALUES %s RETURNING %s',
+            update: 'UPDATE doc SET %s, _version = _version + 1 WHERE id = ?%d',
+            versionFence: ' AND _version = ?%d',
+            returning: ` RETURNING ${cols}`,
+            updateMany: 'UPDATE doc SET %s%s',
+            updatedAt: '',
+            updatedBy: '',
+            upsert: `INSERT INTO doc (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING ${cols}`,
+            softDelete: 'UPDATE doc SET deleted_at = ?1, _version = _version + 1 WHERE id = ?2 AND deleted_at IS NULL',
+            softDeleteIfVersion: 'UPDATE doc SET deleted_at = ?1, _version = _version + 1 WHERE id = ?2 AND _version = ?3 AND deleted_at IS NULL',
+            softDeleteMany: 'UPDATE doc SET deleted_at = ?1, _version = _version + 1%s',
+            delete: 'DELETE FROM doc WHERE id = ?1',
+            deleteIfVersion: 'DELETE FROM doc WHERE id = ?1 AND _version = ?2',
+            deleteMany: 'DELETE FROM doc%s',
+            version: `SELECT _version FROM doc WHERE id = ?1${soft ? ' AND deleted_at IS NULL' : ''}`,
+          },
+          softDelete: soft,
+          hasVersion: opts.hasVersion ?? true,
+          history: {
+            table: 'doc_history',
+            operation: 'operation',
+            data: 'data',
+            recordedAt: 'recorded_at',
+            ...(soft ? { deletedAt: 'deleted_at' } : {}),
+          },
+          ...(aud
+            ? {
+                audience: {
+                  effective: 'doc.effective_audience',
+                  agents: 'doc.effective_agents',
+                  contains: 'EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))',
+                  placeholder: '?%d',
+                },
+              }
+            : {}),
+          uniqueKeys: { id: { conflict: '(id)', keep: 'id = doc.id' } },
+        },
+      },
+    };
+  };
+
+  async function createDocTables(db: ReturnType<typeof openSqlite>, audience = false): Promise<void> {
+    const audCols = audience ? ', effective_audience TEXT, effective_agents TEXT' : '';
+    const audJson = audience ? ", 'effective_audience', json(effective_audience), 'effective_agents', json(effective_agents)" : '';
+    const audJsonOld = audience ? ", 'effective_audience', json(OLD.effective_audience), 'effective_agents', json(OLD.effective_agents)" : '';
+    const stmts = [
+      `CREATE TABLE doc (id TEXT PRIMARY KEY, title TEXT NOT NULL, folder_id TEXT, meta TEXT, deleted_at TEXT, _version INTEGER NOT NULL DEFAULT 1${audCols})`,
+      `CREATE TABLE doc_history (id TEXT NOT NULL, _version INTEGER NOT NULL, operation TEXT NOT NULL, recorded_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')), data TEXT NOT NULL, PRIMARY KEY (id, _version))`,
+      `CREATE TRIGGER trg_doc_insert AFTER INSERT ON doc FOR EACH ROW BEGIN INSERT INTO doc_history (id, _version, operation, data) SELECT id, _version, 'INSERT', json_object('id', id, 'title', title, 'folder_id', folder_id, 'meta', json(meta), 'deleted_at', deleted_at, '_version', _version${audJson}) FROM doc WHERE rowid = NEW.rowid; END`,
+      `CREATE TRIGGER trg_doc_update AFTER UPDATE ON doc FOR EACH ROW WHEN NEW._version IS NOT OLD._version BEGIN INSERT INTO doc_history (id, _version, operation, data) SELECT id, _version, 'UPDATE', json_object('id', id, 'title', title, 'folder_id', folder_id, 'meta', json(meta), 'deleted_at', deleted_at, '_version', _version${audJson}) FROM doc WHERE rowid = NEW.rowid; END`,
+      `CREATE TRIGGER trg_doc_delete AFTER DELETE ON doc FOR EACH ROW BEGIN INSERT INTO doc_history (id, _version, operation, data) VALUES (OLD.id, OLD._version + 1, 'DELETE', json_object('id', OLD.id, 'title', OLD.title, 'folder_id', OLD.folder_id, 'meta', json(OLD.meta), 'deleted_at', OLD.deleted_at, '_version', OLD._version + 1${audJsonOld})); END`,
+    ];
+    await db.exec(stmts.join('\n'));
+  }
+
+  test('updateOne/deleteOne expectedVersion and IfVersion helpers distinguish VersionConflictError from NotFoundError', async () => {
+    const db = openSqlite(':memory:');
+    try {
+      await createDocTables(db);
+      const orm = sqliteOrm<{ doc: DocRepo }>(db, makeDocDef({ softDelete: false }), { user: 'u1' });
+      const created = await orm.doc.createOne({ id: 'd1', title: 'v1', meta: { rev: 1 } });
+      expect(created._version).toBe(1);
+
+      // Matching expectedVersion succeeds via WriteOptions and advances _version.
+      const v2 = await orm.doc.updateOne('d1', { title: 'v2' }, { expectedVersion: 1 });
+      expect(v2._version).toBe(2);
+      expect(v2.title).toBe('v2');
+
+      // Matching updateOneIfVersion succeeds and advances _version.
+      const v3 = await orm.doc.updateOneIfVersion('d1', 2, { title: 'v3' });
+      expect(v3._version).toBe(3);
+
+      // Stale expectedVersion throws VersionConflictError without modifying the row.
+      await expect(orm.doc.updateOne('d1', { title: 'stale' }, { expectedVersion: 1 })).rejects.toBeInstanceOf(VersionConflictError);
+      await expect(orm.doc.updateOneIfVersion('d1', 2, { title: 'stale' })).rejects.toBeInstanceOf(VersionConflictError);
+      expect((await orm.doc.getOne('d1')).title).toBe('v3');
+
+      // Missing key throws NotFoundError (not VersionConflictError).
+      await expect(orm.doc.updateOne('missing', { title: 'x' }, { expectedVersion: 1 })).rejects.toBeInstanceOf(NotFoundError);
+      await expect(orm.doc.deleteOne('missing', { expectedVersion: 1 })).rejects.toBeInstanceOf(NotFoundError);
+
+      // Stale deleteOneIfVersion throws VersionConflictError; matching version deletes.
+      await expect(orm.doc.deleteOneIfVersion('d1', 2)).rejects.toBeInstanceOf(VersionConflictError);
+      await orm.doc.deleteOneIfVersion('d1', 3);
+      await expect(orm.doc.getOne('d1')).rejects.toBeInstanceOf(NotFoundError);
+
+      // expectedVersion refused on a table without hasVersion.
+      const unversionedOrm = sqliteOrm<{ doc: DocRepo }>(db, makeDocDef({ hasVersion: false }), { user: 'u1' });
+      await expect(unversionedOrm.doc.updateOne('d1', { title: 'x' }, { expectedVersion: 1 })).rejects.toThrow(/takes expectedVersion only/);
+      await expect(unversionedOrm.doc.deleteOne('d1', { expectedVersion: 1 })).rejects.toThrow(/takes expectedVersion only/);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('soft-delete deleteOneIfVersion distinguishes VersionConflictError from NotFoundError', async () => {
+    const db = openSqlite(':memory:');
+    try {
+      await createDocTables(db);
+      const orm = sqliteOrm<{ doc: DocRepo }>(db, makeDocDef({ softDelete: true }), { user: 'u1' });
+      await orm.doc.createOne({ id: 'd1', title: 'v1' });
+      await orm.doc.updateOne('d1', { title: 'v2' });
+
+      await expect(orm.doc.deleteOne('d1', { expectedVersion: 1 })).rejects.toBeInstanceOf(VersionConflictError);
+      await orm.doc.deleteOneIfVersion('d1', 2);
+      // Already soft-deleted -> NotFoundError, not VersionConflictError.
+      await expect(orm.doc.deleteOneIfVersion('d1', 3)).rejects.toBeInstanceOf(NotFoundError);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('@versioned history readers: getVersion, getVersions (select/duplicates/tombstones), listVersions, getAsOf, listAsOfBy, @audience, and pruneHistory', async () => {
+    const db = openSqlite(':memory:');
+    try {
+      await createDocTables(db, true);
+      const U1 = '00000000-0000-4000-8000-000000000001';
+      const U2 = '00000000-0000-4000-8000-000000000002';
+      const def = makeDocDef({ softDelete: true, audience: true });
+      const asOwner = sqliteOrm<{ doc: DocRepo }>(db, def, { user: U1 });
+      const asOther = sqliteOrm<{ doc: DocRepo }>(db, def, { user: U2 });
+
+      await asOwner.doc.createOne({ id: 'd1', title: 'First', folderId: 'f1', meta: { step: 1 }, effectiveAudience: [U1], effectiveAgents: [] });
+      await asOwner.doc.updateOne('d1', { title: 'Second', meta: { step: 2 } });
+      await asOwner.doc.createOne({ id: 'd2', title: 'Other', folderId: 'f1', meta: { step: 1 }, effectiveAudience: [U1], effectiveAgents: [] });
+
+      // Stamp distinct recorded_at timestamps so getAsOf and listAsOfBy have deterministic ordering.
+      await db.prepare("UPDATE doc_history SET recorded_at = '2026-01-01T00:00:00.000Z' WHERE id = 'd1' AND _version = 1").run();
+      await db.prepare("UPDATE doc_history SET recorded_at = '2026-01-02T00:00:00.000Z' WHERE id = 'd1' AND _version = 2").run();
+      await db.prepare("UPDATE doc_history SET recorded_at = '2026-01-02T00:00:00.000Z' WHERE id = 'd2' AND _version = 1").run();
+
+      // getVersion reads JSON image and decodes jsonText fields properly.
+      const v1 = await asOwner.doc.getVersion('d1', 1);
+      expect(v1.title).toBe('First');
+      expect(v1.meta).toEqual({ step: 1 });
+      const v2 = await asOwner.doc.getVersion('d1', 2);
+      expect(v2.title).toBe('Second');
+      expect(v2.meta).toEqual({ step: 2 });
+      await expect(asOwner.doc.getVersion('d1', 99)).rejects.toBeInstanceOf(NotFoundError);
+
+      // @audience enforcement: another user cannot read history of a row outside their audience.
+      await expect(asOther.doc.getVersion('d1', 1)).rejects.toBeInstanceOf(NotFoundError);
+      await expect(asOther.doc.listVersions('d1')).rejects.toBeInstanceOf(NotFoundError);
+      await expect(asOther.doc.getAsOf('d1', '2026-01-03T00:00:00.000Z')).rejects.toBeInstanceOf(NotFoundError);
+      const otherBatch = await asOther.doc.getVersions([{ id: 'd1', version: 1 }]);
+      expect(otherBatch).toEqual([null]);
+      await expect(asOther.doc.listAsOfBy('folderId', 'f1', '2026-01-03T00:00:00.000Z')).rejects.toThrow(/system actor alone/);
+
+      // getVersions preserves order, handles duplicates and missing versions, and supports select.
+      const batch = await asOwner.doc.getVersions([
+        { id: 'd1', version: 2 },
+        { id: 'd1', version: 99 },
+        { id: 'd1', version: 1 },
+        { id: 'd1', version: 2 },
+      ]);
+      expect(batch.map(r => r?.title ?? null)).toEqual(['Second', null, 'First', 'Second']);
+
+      const selected = await asOwner.doc.getVersions([{ id: 'd1', version: 1 }], { select: ['title'] });
+      expect(selected).toEqual([{ title: 'First' }]);
+      await expect(asOwner.doc.getVersions([], { select: [] })).rejects.toThrow(/selects no field/);
+
+      // listVersions with pagination.
+      const allVersions = await asOwner.doc.listVersions('d1');
+      expect(allVersions.map(r => [r.version, r.operation, r.value.title])).toEqual([
+        [1, 'INSERT', 'First'],
+        [2, 'UPDATE', 'Second'],
+      ]);
+      const paged = await asOwner.doc.listVersions('d1', { limit: 1, offset: 1 });
+      expect(paged).toHaveLength(1);
+      expect(paged[0]!.version).toBe(2);
+
+      // getAsOf before creation, at v1, at v2, and after soft-delete.
+      await expect(asOwner.doc.getAsOf('d1', '2025-12-31T00:00:00.000Z')).rejects.toBeInstanceOf(NotFoundError);
+      expect((await asOwner.doc.getAsOf('d1', '2026-01-01T12:00:00.000Z')).title).toBe('First');
+      expect((await asOwner.doc.getAsOf('d1', '2026-01-02T12:00:00.000Z')).title).toBe('Second');
+
+      // listAsOfBy as system actor (no audience restriction).
+      const asSystem = asOwner.asSystem();
+      const byFolder = await asSystem.doc.listAsOfBy('folderId', 'f1', '2026-01-02T12:00:00.000Z');
+      expect(byFolder.map(r => r.value.id).sort()).toEqual(['d1', 'd2']);
+
+      // Soft delete d1 at v3; getAsOf after v3 throws NotFoundError while v2 remains readable.
+      await asOwner.doc.deleteOne('d1');
+      await db.prepare("UPDATE doc_history SET recorded_at = '2026-01-03T00:00:00.000Z' WHERE id = 'd1' AND _version = 3").run();
+      await expect(asOwner.doc.getAsOf('d1', '2026-01-04T00:00:00.000Z')).rejects.toBeInstanceOf(NotFoundError);
+      expect((await asOwner.doc.getAsOf('d1', '2026-01-02T12:00:00.000Z')).title).toBe('Second');
+
+      // pruneHistory refuses cleanly on SQLite.
+      await expect(asOwner.doc.pruneHistory(30)).rejects.toThrow(/Postgres-only/);
+    } finally {
+      db.close();
+    }
+  });
+
+  test('pruneHistory loops in chunks on Postgres until drained', async () => {
+    const calls: { text: string; values: unknown[] }[] = [];
+    const answers = [2, 2, 1];
+    const pool = {
+      async query(config: unknown) {
+        const { text, values } = config as { text: string; values: unknown[] };
+        calls.push({ text, values });
+        return { rows: [{ deleted: answers.shift() ?? 0 }], rowCount: 1 };
+      },
+      async connect() {
+        throw new Error('unexpected connect');
+      },
+    };
+    const pgDef: OrmDefinition = {
+      ...makeDocDef(),
+      dialect: 'postgres',
+      tables: {
+        doc: {
+          ...makeDocDef().tables.doc!,
+          history: {
+            table: 'doc_history',
+            operation: 'operation',
+            data: 'data',
+            recordedAt: 'recorded_at',
+            keySqlType: 'TEXT',
+            pruneFunction: 'doc_prune_history',
+          },
+        },
+      },
+    };
+    const orm = ormOf<{ doc: DocRepo }>(pool as never, pgDef);
+    const total = await orm.doc.pruneHistory(90, 2);
+    expect(total).toBe(5);
+    expect(calls).toHaveLength(3);
+    expect(calls[0]).toEqual({ text: 'SELECT doc_prune_history($1, $2) AS deleted', values: [90, 2] });
+  });
+});
+
 describe('materialized projection refresh (#664)', () => {
   test('emits REFRESH MATERIALIZED VIEW and CONCURRENTLY, and refuses non-materialized tables', async () => {
     const def: OrmDefinition = {

@@ -49,7 +49,7 @@ column or a sub-table row is never refused, and arms or clears no deadline.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { BoolFilter, DateTimeFilter, JsonFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { BoolFilter, DateTimeFilter, JsonFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -184,7 +184,7 @@ export type CheckoutRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   CheckoutPageKey,
   CheckoutRelations
->> & CheckoutUses;
+>> & OptimisticRepository<CheckoutRow, CheckoutUpdate, T.IdentityUUID> & CheckoutUses;
 
 /** The checkout table, as the runtime reads and writes it. */
 export const checkoutTable: TableDefinition = {
@@ -239,6 +239,7 @@ export const checkoutTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM checkout WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = checkout.id", rows: "SELECT \"id\", \"title\", \"lines\", \"wrap_id\", \"holds_state\", \"holds_total\", \"status\", \"status_entered_at\", \"_version\" FROM checkout WHERE (id) IN (%s)" },
   },
@@ -459,7 +460,7 @@ export type InventoryRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   InventoryPageKey,
   InventoryRelations
->> & InventoryUses;
+>> & OptimisticRepository<InventoryRow, InventoryUpdate, T.IdentityUUID> & InventoryUses;
 
 /** The inventory table, as the runtime reads and writes it. */
 export const inventoryTable: TableDefinition = {
@@ -513,6 +514,7 @@ export const inventoryTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM inventory WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = inventory.id", rows: "SELECT \"id\", \"title\", \"price_cents\", \"reorder_at\", \"stock_on_hand\", \"stock_held\", \"stock_low\", \"_version\" FROM inventory WHERE (id) IN (%s)" },
   },

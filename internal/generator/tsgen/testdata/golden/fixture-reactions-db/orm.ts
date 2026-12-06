@@ -55,7 +55,7 @@ write commits.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { BehaviorChanges, DateTimeFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter } from '@superschematic/http-runtime/postgres';
+import type { BehaviorChanges, DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -149,7 +149,7 @@ export type ProjectRepository = Repository<
   T.IdentityUUID,
   ProjectPageKey,
   ProjectRelations
-> & ProjectUses & BehaviorChanges<T.IdentityUUID>;
+> & OptimisticRepository<ProjectRow, ProjectUpdate, T.IdentityUUID> & ProjectUses & BehaviorChanges<T.IdentityUUID>;
 
 /** The project table, as the runtime reads and writes it. */
 export const projectTable: TableDefinition = {
@@ -200,6 +200,7 @@ export const projectTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM project WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = project.id", rows: "SELECT \"id\", \"name\", \"status\", \"status_entered_at\", \"_version\" FROM project WHERE (id) IN (%s)" },
   },
@@ -309,7 +310,7 @@ export type TaskRepository = Repository<
   T.IdentityUUID,
   TaskPageKey,
   TaskRelations
-> & TaskUses & BehaviorChanges<T.IdentityUUID>;
+> & OptimisticRepository<TaskRow, TaskUpdate, T.IdentityUUID> & TaskUses & BehaviorChanges<T.IdentityUUID>;
 
 /** The task table, as the runtime reads and writes it. */
 export const taskTable: TableDefinition = {
@@ -362,6 +363,7 @@ export const taskTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM task WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = task.id", rows: "SELECT \"id\", \"title\", \"priority\", \"project_id\", \"status\", \"status_entered_at\", \"_version\" FROM task WHERE (id) IN (%s)" },
   },

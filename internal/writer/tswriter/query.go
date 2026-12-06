@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // emitQuery renders a RoleQuery type (D86) as the abstract class

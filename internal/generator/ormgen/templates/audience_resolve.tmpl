@@ -4,6 +4,10 @@ package orm
 
 import (
 	"context"
+{{- if .HasSQLiteRepositories }}
+	"database/sql"
+	"errors"
+{{- end }}
 	"fmt"
 )
 
@@ -58,3 +62,46 @@ func (db *Database) ResolveAudience(ctx context.Context, childTable, parentKey s
 		after = last
 	}
 }
+{{- if .HasSQLiteRepositories }}
+
+// sqliteAudienceResolves are audienceResolves on SQLite: each answers a row
+// for each row its batch resolved, every one the same, and none once no
+// row is left.
+var sqliteAudienceResolves = map[string]string{
+	{{- range .Access.Resolves }}
+	{{ printf "%q" .Type }}: {{ printf "%q" .SQLiteStatement }},
+	{{- end }}
+}
+
+// ResolveAudience is Database.ResolveAudience on SQLite: each batch a
+// transaction of its own, which takes the write lock as it begins, so
+// other writes run between two batches.
+func (db *SQLiteDatabase) ResolveAudience(ctx context.Context, childTable, parentKey string) (int64, error) {
+	statement, ok := sqliteAudienceResolves[childTable]
+	if !ok {
+		return 0, fmt.Errorf("orm: %s is no table whose @audience names a queue", childTable)
+	}
+	var after *string
+	var resolved int64
+	for {
+		var n int64
+		var last *string
+		err := db.within(ctx, func(tx *sql.Tx) error {
+			err := tx.QueryRowContext(ctx, statement, parentKey, after, AudienceResolveBatch).Scan(&n, &last)
+			if errors.Is(err, sql.ErrNoRows) {
+				n, last = 0, nil
+				return nil
+			}
+			return err
+		})
+		if err != nil {
+			return resolved, fmt.Errorf("orm: resolve the audience of %s's rows of %s: %w", childTable, parentKey, err)
+		}
+		resolved += n
+		if n == 0 || last == nil {
+			return resolved, nil
+		}
+		after = last
+	}
+}
+{{- end }}

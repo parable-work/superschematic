@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // TestRegistriesWithOneDocumentShareItsValidators holds what makes a

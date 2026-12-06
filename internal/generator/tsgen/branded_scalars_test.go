@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // TestScalarFieldsAreBranded builds a types package whose fields are typed

@@ -179,6 +179,8 @@ use crate::runtime::orm::sqlite::{Database, Tables};
 {{ end -}}
 {{ if and (.RunsRuntime "audience") $w.SearchEnvironment -}}
 use crate::runtime::orm::{resolve_audience, AudienceResolving, Definition};
+{{ else if and (.RunsRuntime "audience") $w.SQLite -}}
+use crate::runtime::orm::{audience_resolve::sqlite::resolve_audience, AudienceResolving};
 {{ else if .RunsRuntime "audience" -}}
 use crate::runtime::orm::{resolve_audience, AudienceResolving};
 {{ else if $w.SearchEnvironment -}}
@@ -736,7 +738,7 @@ impl Wired {
         };
         run_worker(self.inbound.run_queue(), handle, options, shutdown).await
     }
-{{- else if eq .Runtime "audience" }}
+{{- else if and (eq .Runtime "audience") (not $w.SQLite) }}
 
     /// Runs the worker {{ .Name }} of the queue {{ .Queue }}: the rows of each
     /// message's table that inherit from its parent take the parent's audience
@@ -755,6 +757,31 @@ impl Wired {
                 let definition = tables.definition()?;
                 let client = tables.pool().get().await?;
                 resolve_audience(&client, definition, &message).await?;
+                Ok::<(), BoxError>(())
+            }
+        };
+        run_worker(queue, handle, options, shutdown).await
+    }
+{{- else if and (eq .Runtime "audience") $w.SQLite }}
+
+    /// Runs the worker {{ .Name }} of the queue {{ .Queue }} on the file: the rows of
+    /// each message's table that inherit from its parent take the parent's
+    /// audience again, a batch a write of the file (`resolve_audience`, #734).
+    pub async fn {{ .RunFunc }}(
+        &self,
+        options: Options,
+        shutdown: Shutdown,
+    ) -> Result<(), QueueError> {
+        let definition = QueueDefinition::parse({{ databaseTypesModule }}::queues::{{ .QueueConst }})?;
+        let queue =
+            PartQueue::<AudienceResolving>::of(&Store::from(self.tables.clone()), definition)?;
+        let tables = self.tables.clone();
+        let handle = move |message: AudienceResolving| {
+            let tables = tables.clone();
+            async move {
+                let definition = tables.definition()?;
+                let database = Arc::clone(tables.database());
+                resolve_audience(&database, definition, &message).await?;
                 Ok::<(), BoxError>(())
             }
         };

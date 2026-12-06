@@ -3,7 +3,7 @@
 // database's schema. runtime/migrate/README.md describes its commands.
 //
 //	superschematic-migrate apply --plan plan.json|- [--phase expand|contract|all] [--record record.json] [--database-url URL]
-//	superschematic-migrate status --service NAME [--model] [--database-url URL]
+//	superschematic-migrate status --service NAME [--model | --json] [--database-url URL]
 //	superschematic-migrate adopt --model model.json [--database-url URL]
 //	superschematic-migrate job --job job.json|gs://bucket/job.json
 //	superschematic-migrate queue --queue queue.json|gs://bucket/queue.json [--database-url URL | --cloud-sql INSTANCE --cloud-sql-user USER --database NAME] [--result gs://bucket/result.json|result.json]
@@ -52,7 +52,7 @@ const (
 const usage = `usage:
   superschematic-migrate apply --plan plan.json|- [--phase expand|contract|all] [--record record.json]
       [--database-url URL]
-  superschematic-migrate status --service NAME [--model] [--database-url URL]
+  superschematic-migrate status --service NAME [--model | --json] [--database-url URL]
   superschematic-migrate adopt --model model.json [--diff] [--database-url URL]
   superschematic-migrate job --job job.json|gs://bucket/job.json
   superschematic-migrate queue --queue queue.json [--database-url URL | --cloud-sql INSTANCE
@@ -386,11 +386,15 @@ func status(ctx context.Context, args []string, o options) error {
 	fs, urlFlag := flags("status", o)
 	service := fs.String("service", "", "the DB service `name`")
 	printModel := fs.Bool("model", false, "print only the applied model's canonical JSON")
+	printJSON := fs.Bool("json", false, "print the status as one JSON object")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if *service == "" {
 		return usageErrorf("status needs --service")
+	}
+	if *printModel && *printJSON {
+		return usageErrorf("status takes --model or --json, not both")
 	}
 	url, err := databaseURL(*urlFlag, o)
 	if err != nil {
@@ -411,6 +415,9 @@ func status(ctx context.Context, args []string, o options) error {
 		}
 		_, err := fmt.Fprintf(o.stdout, "%s\n", st.Model)
 		return err
+	}
+	if *printJSON {
+		return writeStatusJSON(o.stdout, st)
 	}
 	w := o.stdout
 	if !st.Recorded {

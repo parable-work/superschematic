@@ -8,7 +8,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/apigen/sessionauth"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestToolSchemasGoldenUserRoutes pins the tool schemas of

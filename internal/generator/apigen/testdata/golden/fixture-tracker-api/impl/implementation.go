@@ -16,22 +16,11 @@ import (
 // signature is the generated one, api.Constructor.
 func New(deps api.Deps) (api.Implementations, error) {
 	return api.Implementations{
-		Labels: &Labels{deps: deps},
-		Teams:  &Teams{deps: deps},
+		Teams: &Teams{deps: deps},
 	}, nil
 }
 
 var _ api.Constructor = New
-
-// Labels implements api.LabelsImplementation.
-type Labels struct {
-	deps api.Deps
-}
-
-// MergeLabel handles POST /api/labels/{id}/merge/{into}.
-func (impl *Labels) MergeLabel(ctx context.Context, id types.IdentityUUID, into types.IdentityUUID) (*types.LabelView, error) {
-	return nil, api.NotImplementedError("Labels.MergeLabel")
-}
 
 // Teams implements api.TeamsImplementation.
 type Teams struct {

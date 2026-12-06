@@ -26,8 +26,8 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 //go:embed templates/*.tmpl
@@ -758,6 +758,17 @@ func (o *ORMOutput) ReleasedRepositories() []Repository {
 func (r Repository) HasArrayRelationships() bool {
 	for _, rel := range r.Relationships {
 		if rel.IsArray {
+			return true
+		}
+	}
+	return false
+}
+
+// HasHasManyRelationships reports whether any relationship is a one-to-many
+// @hasMany relation (not a @manyToMany join table).
+func (r Repository) HasHasManyRelationships() bool {
+	for _, rel := range r.Relationships {
+		if rel.IsArray && !rel.IsManyToMany {
 			return true
 		}
 	}
@@ -1973,7 +1984,7 @@ func Generate(schema *ir.Schema, opts Options) (*ORMOutput, error) {
 		for i := range output.Repositories {
 			repo := &output.Repositories[i]
 			repo.sqliteTargets = targets
-			if repo.SQLite, err = sqliteTableOf(repo); err != nil {
+			if repo.SQLite, err = sqliteTableOf(schema, tables, repo); err != nil {
 				return nil, err
 			}
 		}

@@ -28,7 +28,7 @@ export RUSTUP_TOOLCHAIN ?= $(RUST_VERSION)
 # scripts/rules-archive.sh (make rules-archive) stages.
 export CGO_LDFLAGS := $(shell scripts/superscalar-dep.sh --print) $(shell scripts/versiongraph-archive.sh --print) $(shell scripts/rules-archive.sh --print)
 
-GO_MODULES := . ir runtime/schema/go runtime/http/go runtime/versiongraph/go runtime/rules/go runtime/migrate/go extensions/gcp extensions/cloudflare extensions/tailscale extensions/embedded extensions/resolvers extensions/keyauth extensions/pulumi extensions/topcoat cmd/superschematic cmd/superschematic-net-tailscale
+GO_MODULES := . ir runtime/schema/go runtime/http/go runtime/versiongraph/go runtime/rules/go runtime/migrate/go extensions/gcp extensions/cloudflare extensions/tailscale extensions/embedded extensions/resolvers extensions/keyauth extensions/kubernetes extensions/pulumi extensions/topcoat cmd/superschematic cmd/superschematic-net-tailscale
 
 # Two programs, one CLI (docs/stack-model.md, section 13). BIN is the binary
 # a release ships and a user installs: cmd/superschematic, a Go module of its
@@ -49,7 +49,7 @@ GO_BUILD_FLAGS := -trimpath -buildvcs=false
 .PHONY: all setup build cli test lint fmt vet go-build go-test go-vet go-fmt-check go-lint map-walk-check \
         go-goldens catalog-check schema-file-types schema-file-types-check behavior-config-types behavior-config-types-check \
         behaviors behaviors-check \
-        gcp-schemas gcp-schemas-check cloudflare-schemas cloudflare-schemas-check tailscale-schemas tailscale-schemas-check generic-schemas generic-schemas-check ts python rust rust-fast-dev rules-rust \
+        gcp-schemas gcp-schemas-check cloudflare-schemas cloudflare-schemas-check tailscale-schemas tailscale-schemas-check kubernetes-schemas kubernetes-schemas-check generic-schemas generic-schemas-check ts python rust rust-fast-dev rules-rust \
         link-check rules-archive dataplane-archive \
         versiongraph versiongraph-scenarios versiongraph-scenarios-ts versiongraph-scenarios-rust \
         versiongraph-scenarios-python docs cli-smoke example-migrations scrub versions clean
@@ -143,7 +143,7 @@ schema-file-types-check:
 
 # packages/schema/src/behavior-config-schemas.ts, each engine behavior's
 # configSchema as a TypeScript type, is written from the core's behavior
-# declarations (internal/registry/behaviors), and behavior-config.typecheck.ts
+# declarations (registry/behaviors), and behavior-config.typecheck.ts
 # holds behavior.ts's config types to it. CI fails when the committed file
 # differs.
 behavior-config-types:
@@ -183,6 +183,18 @@ tailscale-schemas:
 tailscale-schemas-check:
 	cd extensions/tailscale && go run ./internal/tools/providerschemas -check
 
+# The kubernetes target's pinned provider schemas (extensions/kubernetes/
+# schemas), from the pulumi-kubernetes release its pulumi-kubernetes.json
+# pins. The provider is native, so the pin fetches schema.json alone. Move
+# the pin with `cd extensions/kubernetes && go run
+# ./internal/tools/providerschemas -version X.Y.Z` and update
+# kubernetes.ProviderVersion to match.
+kubernetes-schemas:
+	cd extensions/kubernetes && go run ./internal/tools/providerschemas
+
+kubernetes-schemas-check:
+	cd extensions/kubernetes && go run ./internal/tools/providerschemas -check
+
 # The core's generic connector's pinned provider schema (internal/stack/
 # generic/schemas, D63), from the pulumi-tls release its pulumi-tls.json
 # pins, by the same tool, from the root module. Move the pin with
@@ -195,13 +207,13 @@ generic-schemas-check:
 	go run ./internal/tools/providerschemas -check
 
 # The core's behaviors a class declares (D103) derive their declarations
-# from it (internal/registry/behaviors/<name>.behavior.ts, read by the
+# from it (registry/behaviors/<name>.behavior.ts, read by the
 # TypeScript reader, behaviorclasses), which needs superscalar's checkout
 # in third_party, and so does acme.Rating, the acme example's declarative
 # behavior (examples/acme-schematic/ext/rating.behavior.ts, D103's step
 # 5), whose rating.behavior.json the extension embeds. Then the behaviors'
 # core (rules-behaviors) implements the core's behaviors over a copy of each
-# declaration (internal/registry/behaviors), which the core with no
+# declaration (registry/behaviors), which the core with no
 # extension linked writes into the crate, every core behavior's at once
 # (D103, #587): each behavior embeds its copy with include_str!. The
 # engine's crates, which carried their own packages' copies, are gone. CI
@@ -484,30 +496,30 @@ cli-smoke: $(CORE_BIN)
 	@for s in fixture-db fixture-api fixture-general; do \
 		$(CORE_BIN) build internal/loader/tsreader/testdata/services/$$s --out /tmp/superschematic-cli-smoke || exit 1; done
 	@for s in fixture-db-json fixture-general-yaml fixture-behaviors-json; do \
-		$(CORE_BIN) build internal/loader/testdata/services/$$s --out /tmp/superschematic-cli-smoke || exit 1; done
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-behaviors-json --emit-ir --out /tmp/superschematic-cli-smoke \
+		$(CORE_BIN) build loader/testdata/services/$$s --out /tmp/superschematic-cli-smoke || exit 1; done
+	@$(CORE_BIN) build loader/testdata/services/fixture-behaviors-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-cross-instance-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-cross-instance-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-rollups-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-rollups-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-reactions-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-reactions-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-variants-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-variants-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-staterules-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-staterules-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-approvals-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-approvals-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-numbering-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-numbering-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-timers-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-timers-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-workqueue-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-workqueue-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-commerce-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-commerce-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-derived-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-derived-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
 	@$(CORE_BIN) build internal/loader/tsreader/testdata/services/fixture-seats-db --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
@@ -515,7 +527,7 @@ cli-smoke: $(CORE_BIN)
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
 	@$(CORE_BIN) build internal/loader/tsreader/testdata/services/fixture-pool-db --emit-ir --out /tmp/superschematic-cli-smoke \
 		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/testdata/services/fixture-commerce-currency-json --emit-ir --out /tmp/superschematic-cli-smoke \
+	@$(CORE_BIN) build loader/testdata/services/fixture-commerce-currency-json --emit-ir --out /tmp/superschematic-cli-smoke \
 		>/tmp/superschematic-cli-smoke/commerce-currency-ir.json
 	@grep -q '"name": "Finance.Currency"' /tmp/superschematic-cli-smoke/commerce-currency-ir.json \
 		|| { echo "cli-smoke: the commerce currency fixture's IR names no Finance.Currency"; exit 1; }

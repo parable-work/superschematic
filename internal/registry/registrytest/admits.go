@@ -3,8 +3,8 @@ package registrytest
 import (
 	"encoding/json"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // Admits is a second fixture extension, for the tests of schema references

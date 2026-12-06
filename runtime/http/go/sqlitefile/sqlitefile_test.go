@@ -72,3 +72,57 @@ func TestOpenRefusesAMissingFileAndOpensOneInWAL(t *testing.T) {
 		t.Error("a row whose foreign key names no row was written")
 	}
 }
+
+// TestUnicodeLikeOnSQLite verifies that LIKE on modernc.org/sqlite connections
+// folds Unicode characters (not just ASCII), honours ESCAPE, handles NULLs,
+// and rejects invalid multi-character ESCAPE expressions.
+func TestUnicodeLikeOnSQLite(t *testing.T) {
+	db, err := sql.Open(Driver, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	cases := []struct {
+		name    string
+		text    string
+		pattern string
+		escape  string
+		want    bool
+	}{
+		{"ascii", "Hello World", "%world%", "", true},
+		{"latin_accent", "CAF\u00c9 LATTE", "%caf\u00e9%", "", true},
+		{"latin_umlaut", "\u00dcBER", "\u00fcber", "", true},
+		{"greek", "\u0391\u0398\u0397\u039d\u0391", "%\u03b1\u03b8\u03b7\u03bd\u03b1%", "", true},
+		{"cyrillic", "\u041c\u041e\u0421\u041a\u0412\u0410", "%\u043c\u043e\u0441\u043a\u0432\u0430%", "", true},
+		{"single_char_wildcard", "caf\u00e9", "caf_", "", true},
+		{"escape_percent_and_underscore", "50%_off\\deal", `%50\%\_off\\%`, `\`, true},
+		{"escape_rejects_wildcard_match", "5000off\\deal", `%50\%\_off\\%`, `\`, false},
+		{"mismatch", "CAF\u00c9", "%tea%", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got int
+			var qErr error
+			if tc.escape == "" {
+				qErr = db.QueryRow("SELECT ?1 LIKE ?2", tc.text, tc.pattern).Scan(&got)
+			} else {
+				qErr = db.QueryRow("SELECT ?1 LIKE ?2 ESCAPE ?3", tc.text, tc.pattern, tc.escape).Scan(&got)
+			}
+			if qErr != nil {
+				t.Fatalf("query failed: %v", qErr)
+			}
+			if (got != 0) != tc.want {
+				t.Errorf("(%q LIKE %q ESCAPE %q) = %v, want %v", tc.text, tc.pattern, tc.escape, got != 0, tc.want)
+			}
+		})
+	}
+
+	var nullRes sql.NullInt64
+	if err := db.QueryRow("SELECT NULL LIKE '%a%'").Scan(&nullRes); err != nil || nullRes.Valid {
+		t.Errorf("NULL LIKE = (%v, %v), want SQL NULL", nullRes, err)
+	}
+	if err := db.QueryRow("SELECT 'abc' LIKE '%a%' ESCAPE 'ab'").Scan(&nullRes); err == nil {
+		t.Error("multi-character ESCAPE should fail")
+	}
+}

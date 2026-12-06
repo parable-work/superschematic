@@ -19,13 +19,12 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
-	publicregistry "github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/loader"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // The embedded fixture (D116): fixture-tracker-api built as a Rust API
@@ -47,31 +46,31 @@ type binaryTarget struct{}
 
 func (binaryTarget) Name() string { return "binary-target" }
 
-func (binaryTarget) Register(r *publicregistry.Registry) error {
-	none := func(publicregistry.PlatformContext) any { return nil }
-	origin := func(publicregistry.PlatformContext) any { return "http://127.0.0.1:4170" }
+func (binaryTarget) Register(r *registry.Registry) error {
+	none := func(registry.PlatformContext) any { return nil }
+	origin := func(registry.PlatformContext) any { return "http://127.0.0.1:4170" }
 	file := func(service string) string {
 		return "databases/" + strings.ReplaceAll(service, "-", "_") + ".sqlite"
 	}
-	for _, spec := range []publicregistry.PlatformSpec{
+	for _, spec := range []registry.PlatformSpec{
 		{
-			Name: "embedded.process", Kind: ir.DeployableServer, Languages: []string{publicregistry.APILanguageRust},
+			Name: "embedded.process", Kind: ir.DeployableServer, Languages: []string{registry.APILanguageRust},
 			Artifact: ir.ArtifactBinary,
 			// The binary serves plain HTTP on loopback, as the extension's
 			// platform says.
 			IdentityConfig: `{"cookie":{"secure":false}}`,
-			NameOf:         func(ctx publicregistry.PlatformContext) any { return ctx.Deployable.Name },
+			NameOf:         func(ctx registry.PlatformContext) any { return ctx.Deployable.Name },
 			AddressOf:      origin, PublicAddressOf: origin,
-			Lower: func(publicregistry.PlatformContext) (publicregistry.Lowered, error) {
-				return publicregistry.Lowered{}, nil
+			Lower: func(registry.PlatformContext) (registry.Lowered, error) {
+				return registry.Lowered{}, nil
 			},
 		},
 		{
-			Name: "embedded.sqlite", Kind: ir.DeployableDatabase, Dialects: []string{publicregistry.SQLDialectSQLite},
-			NameOf:    func(ctx publicregistry.PlatformContext) any { return ctx.Deployable.Name },
+			Name: "embedded.sqlite", Kind: ir.DeployableDatabase, Dialects: []string{registry.SQLDialectSQLite},
+			NameOf:    func(ctx registry.PlatformContext) any { return ctx.Deployable.Name },
 			AddressOf: none,
-			Lower: func(ctx publicregistry.PlatformContext) (publicregistry.Lowered, error) {
-				var out publicregistry.Lowered
+			Lower: func(ctx registry.PlatformContext) (registry.Lowered, error) {
+				var out registry.Lowered
 				for _, svc := range ctx.Deployable.Services {
 					out.Resources = append(out.Resources, &ir.Resource{
 						ID:         ctx.Deployable.Name + ".database." + svc.Name,
@@ -88,16 +87,16 @@ func (binaryTarget) Register(r *publicregistry.Registry) error {
 			return err
 		}
 	}
-	if err := r.RegisterConnector(publicregistry.ConnectorSpec{
+	if err := r.RegisterConnector(registry.ConnectorSpec{
 		Name: "embedded.process-sqlite", Extension: "binary-target", Edge: ir.EdgeSQL,
 		From: "embedded.process", To: "embedded.sqlite",
-		Connect: func(ctx publicregistry.ConnectorContext) (publicregistry.Connected, error) {
-			return publicregistry.Connected{Value: ir.DatabaseConnection{URL: "sqlite:" + file(ctx.Edge.Service.Name)}}, nil
+		Connect: func(ctx registry.ConnectorContext) (registry.Connected, error) {
+			return registry.Connected{Value: ir.DatabaseConnection{URL: "sqlite:" + file(ctx.Edge.Service.Name)}}, nil
 		},
 	}); err != nil {
 		return err
 	}
-	return r.RegisterTarget(publicregistry.TargetSpec{
+	return r.RegisterTarget(registry.TargetSpec{
 		Name:      "embedded",
 		Extension: "binary-target",
 		Platforms: map[ir.DeployableKind]string{
@@ -115,7 +114,7 @@ func (binaryTarget) Register(r *publicregistry.Registry) error {
 // stand-in target.
 func loadEmbeddedFixture(t *testing.T) fixture {
 	t.Helper()
-	reg, err := publicregistry.Assemble(publicregistry.DefaultNaming(), binaryTarget{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), binaryTarget{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -522,7 +521,7 @@ var embeddedIdentityOrder = []string{"users-db", "users-api", "users-admin", emb
 // and the embedded target refuses an environment with one.
 func loadEmbeddedIdentityFixture(t *testing.T) fixture {
 	t.Helper()
-	reg, err := publicregistry.Assemble(publicregistry.DefaultNaming(), binaryTarget{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), binaryTarget{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -916,7 +915,7 @@ func TestEmbeddedBinaryServesTheUserModel(t *testing.T) {
 // directory, enables apiKeys on Account and adds two @bodyLimit operations
 // (1 MiB and 3 MiB), and loads users-api through the schema loader so route
 // expansion and verification run in full without modifying shared fixtures.
-func loadUsersAPIForEmbeddedBinaryTest(t *testing.T, reg *publicregistry.Registry) *ir.Schema {
+func loadUsersAPIForEmbeddedBinaryTest(t *testing.T, reg *registry.Registry) *ir.Schema {
 	t.Helper()
 	tmp := t.TempDir()
 	for _, svc := range []string{"users-db", "users-api"} {

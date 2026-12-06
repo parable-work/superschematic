@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 func writeDerivedService(t *testing.T, doc map[string]any, kind string) string {

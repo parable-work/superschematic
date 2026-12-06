@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/extensions/pulumi"
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -256,7 +257,7 @@ func TestDeployRandom(t *testing.T) {
 		migrations: &recordingRunner{out: progress},
 		progress:   progress,
 	}
-	reg, err := registry.Assemble(registry.DefaultNaming(), ext)
+	reg, err := generator.Assemble(registry.DefaultNaming(), ext)
 	if err != nil {
 		t.Fatal(err)
 	}

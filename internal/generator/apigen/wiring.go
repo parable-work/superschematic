@@ -84,8 +84,8 @@ type DepsWiring struct {
 
 	// AudienceQueues are the @audience declarations' queues (#734),
 	// sorted: a @worker of one resolves each message's rows through the
-	// ORM's ResolveAudience. The loader refuses a queue on a database
-	// that lists sqlite, so these are a Postgres database's.
+	// ORM's ResolveAudience, on Postgres or, for a database that lists
+	// sqlite first, on its SQLite file.
 	AudienceQueues []string
 
 	// Grants reports whether the database keeps @accessGrants, whose

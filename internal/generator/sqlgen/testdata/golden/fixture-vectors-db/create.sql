@@ -53,6 +53,17 @@ COMMENT ON TABLE passage IS 'A document a nearest-neighbour search finds, by a s
 cosine distance through an HNSW index, and by Euclidean distance through
 an IVFFlat one, which a migration builds inside its step.';
 
+CREATE TABLE summary (
+  id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
+  text TEXT NOT NULL,
+  embedding halfvec(3) NOT NULL,
+  chunks halfvec(3)[]
+);
+
+COMMENT ON TABLE summary IS 'A summary and its embedding stored at half precision (@halfvec, #662):
+halfvec(3), indexed by cosine distance with the halfvec operator class,
+and a list of its sections'' embeddings, halfvec(3)[].';
+
 CREATE TABLE text_embedding (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
   text TEXT NOT NULL,
@@ -70,5 +81,7 @@ CREATE INDEX "idx_NoteChunk_by_vector" ON "NoteChunk" USING HNSW ("chunkVector" 
 CREATE INDEX idx_passage_embedding ON passage USING HNSW (embedding vector_cosine_ops);
 
 CREATE INDEX idx_passage_embedding_l2 ON passage USING IVFFLAT (embedding vector_l2_ops) WITH (lists = 4);
+
+CREATE INDEX idx_summary_embedding ON summary USING HNSW (embedding halfvec_cosine_ops);
 
 CREATE INDEX idx_text_embedding_embedding ON text_embedding USING HNSW (embedding vector_cosine_ops) WITH (m = 16, ef_construction = 64);

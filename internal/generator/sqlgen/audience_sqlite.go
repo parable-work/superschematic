@@ -34,7 +34,14 @@ import (
 //     since its cascade is the one running: its cascade sets every inheriting
 //     row below the parent at once, through a recursive CTE, each the
 //     parent's audience and the least open agent access on its way down,
-//     and then each other child table's rows below any of them.
+//     and then each other child table's rows below any of them. A child
+//     table whose @audience names a queue (#734) has none of its rows set:
+//     the parent is enqueued for it, as on Postgres, and below a table that
+//     inherits from itself so is each inheriting row the cascade set, whose
+//     own cascade does not fire. The queue's worker resolves the rows after
+//     the commit (sqlutil.AudienceModel's SQLiteResolve), each updated with
+//     no change, which the update's trigger resolves, and whose own
+//     cascade then fires, as it does for a write of the row.
 //
 // The resolved audience is a JSON array of UUIDs in TEXT, as SQLite holds a
 // UUID[] column (sqlmigrate's sqliteType), which a read compares the caller
@@ -196,9 +203,11 @@ func (c AudienceCascade) SQLiteTrigger(triggers []AudienceTrigger, quote func(st
 	p := parent.sqlite(quote)
 	var self *sqliteAudience
 	var others []sqliteAudience
+	var queued []AudienceChild
 	for _, child := range c.Children {
 		if child.Queue != nil {
-			return SQLiteTrigger{}, fmt.Errorf("sqlgen: @audience on %s names a queue, which SQLite has no form of yet; resolve its rows in the writer's transaction (#734)", child.Origin)
+			queued = append(queued, child)
+			continue
 		}
 		t, ok := byTable[child.Table]
 		if !ok {
@@ -216,8 +225,10 @@ func (c AudienceCascade) SQLiteTrigger(triggers []AudienceTrigger, quote func(st
 		quote(c.TriggerName), p.table, p.effective, p.effective, p.effectiveAgents, p.effectiveAgents)
 	fmt.Fprintf(&b, "  -- The children that inherit the audience of %s (D156, D182), resolved\n  -- again when its own resolved audience changes.\n", c.Origin)
 	// below is the condition on a child table's foreign key column fk: a
-	// child of the parent, or of an inheriting row below it.
+	// child of the parent, or of an inheriting row below it; parents are the
+	// keys of the parent and of each such row, as the column k.
 	below := func(fk string) string { return fmt.Sprintf("%s = NEW.%s", fk, p.key) }
+	parents := ""
 	if self != nil {
 		// Every inheriting row below the parent, with the least open agent
 		// access on its way down; UNION stops at a cycle.
@@ -237,6 +248,7 @@ func (c AudienceCascade) SQLiteTrigger(triggers []AudienceTrigger, quote func(st
 		below = func(fk string) string {
 			return fmt.Sprintf("(%s = NEW.%s OR %s IN (%s SELECT k FROM audience_tree))", fk, p.key, fk, tree)
 		}
+		parents = fmt.Sprintf("SELECT NEW.%s AS k UNION SELECT k FROM (%s SELECT k FROM audience_tree)", p.key, tree)
 	}
 	for _, a := range others {
 		tenantWhere := ""
@@ -245,6 +257,22 @@ func (c AudienceCascade) SQLiteTrigger(triggers []AudienceTrigger, quote func(st
 		}
 		fmt.Fprintf(&b, "  UPDATE %s SET %s = %s,\n    %s = %s\n    WHERE %s%s.%s = 'inherit' AND %s;\n",
 			a.table, a.effective, a.resolved(a.table), a.effectiveAgents, a.resolvedAgents(a.table), tenantWhere, a.table, a.audience, below(a.table+"."+a.parentColumn))
+	}
+	// A child table whose @audience names a queue (#734): the parent is
+	// enqueued for it, and its rows wait for the queue's worker. Below a
+	// table that inherits from itself, each inheriting row this cascade
+	// resolved is a parent too, whose own cascade will not fire for it.
+	for _, child := range queued {
+		fmt.Fprintf(&b, "  -- %s's rows are resolved by its queue's worker, after the commit.\n", child.Origin)
+		tenantExpr := ""
+		if p.tenantScoped && child.Queue.TenantScoped {
+			tenantExpr = "NEW." + p.tenantCol
+		}
+		if parents == "" {
+			b.WriteString(child.Queue.sqliteEnqueue(quote, child.Origin, "NEW."+p.key, tenantExpr, nil))
+			continue
+		}
+		b.WriteString(child.Queue.sqliteEnqueueEach(quote, child.Origin, "audience_parent.k", tenantExpr, "("+parents+") AS audience_parent"))
 	}
 	b.WriteString("END")
 	return SQLiteTrigger{Name: c.TriggerName, Table: c.Table, Definition: b.String()}, nil

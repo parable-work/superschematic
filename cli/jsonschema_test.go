@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const loaderTestdata = "../internal/loader/testdata/services"
+const loaderTestdata = "../loader/testdata/services"
 
 // compileSchema asserts the emitted bytes are a JSON Schema the validator
 // can compile.

@@ -10,8 +10,7 @@ use api::runtime::orm::sqlite::{rusqlite, Database};
 use api::runtime::orm::{FieldCell, FieldKeyring};
 use api::runtime::{ApiError, Authenticator, Principal, RequestContext};
 use api::{
-    build_router, Handlers, Implementations, LabelsImplementation, LabelsMergeLabelArgs,
-    TeamsImplementation, TeamsSummarizeTeamArgs,
+    build_router, Handlers, Implementations, TeamsImplementation, TeamsSummarizeTeamArgs,
 };
 use async_trait::async_trait;
 use axum::body::Body;
@@ -42,20 +41,6 @@ impl Authenticator for Bearer {
             let permissions: Vec<&str> = held.split(',').filter(|p| !p.is_empty()).collect();
             Principal::new(subject, permissions)
         }))
-    }
-}
-
-/// Stub for mergeLabel, which Rust leaves to the implementation (D147).
-struct Labels;
-
-#[async_trait]
-impl LabelsImplementation for Labels {
-    async fn merge_label(
-        &self,
-        _ctx: RequestContext,
-        _args: LabelsMergeLabelArgs,
-    ) -> Result<api::types::LabelView, ApiError> {
-        Err(ApiError::not_implemented("labels.merge_label is not implemented"))
     }
 }
 
@@ -115,7 +100,6 @@ async fn a_table_operation_seals_and_opens_an_encrypted_column() {
     let config = api::config::load_env_config().expect("the API's config");
     let keys = api::tables::field_keys(&config).expect("the keyring of the config's secret");
     let handlers = Handlers {
-        labels: Arc::new(Labels),
         teams: Arc::new(Teams),
         authenticator: Arc::new(Bearer),
     };

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // writeBehaviorClasses writes files into a directory of their own beside a

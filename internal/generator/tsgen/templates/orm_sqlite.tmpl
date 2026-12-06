@@ -105,8 +105,28 @@ export const {{.Const}}: TableDefinition = {
 {{- end}}
   },
 {{- end}}
+{{- if .HasVersion}}
+  hasVersion: true,
+{{- end}}
 {{- if .HistoryActor}}
   historyActor: true,
+{{- end}}
+{{- with .History}}
+  history: {
+    table: {{jsonString .Table}},
+    operation: {{jsonString .OperationCol}},
+    data: {{jsonString .DataCol}},
+    recordedAt: {{jsonString .RecordedAtCol}},
+{{- if .KeySQLType}}
+    keySqlType: {{jsonString .KeySQLType}},
+{{- end}}
+{{- if .DeletedAtCol}}
+    deletedAt: {{jsonString .DeletedAtCol}},
+{{- end}}
+{{- if .PruneFunction}}
+    pruneFunction: {{jsonString .PruneFunction}},
+{{- end}}
+  },
 {{- end}}
 {{- with .Merge}}
   merge: {

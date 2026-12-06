@@ -3,8 +3,8 @@ package verify
 import (
 	"encoding/json"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // commentsBehavior is the conversation a table implements (D77, D103's

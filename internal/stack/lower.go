@@ -10,8 +10,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // produced is a resource some producer returned, before resources are

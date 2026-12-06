@@ -1299,6 +1299,58 @@ func (u *{{ .TypeName }}Update) ApplyTo(row *types.{{ .TypeName }}) {
 	{{- end }}
 	{{- end }}
 }
+{{- if .HasRequiredDefaults }}
+
+// {{ .TypeName }}CreateInput holds the fields to create a {{ .TypeName }} row,
+// using pointer fields for required members that declare Default<T, V> so an
+// unset field (nil) takes its schema default while an explicit zero value
+// (false, 0, "") is preserved (D79). Call Row() to build a *types.{{ .TypeName }}
+// for CreateOne, CreateMany, UpsertOne, or UpsertMany.
+type {{ .TypeName }}CreateInput struct {
+	{{- range .OrderedMembers }}
+	{{- if .IsRelationship }}
+	{{- if not .Relationship.IsArray }}
+	{{ toGoName .Relationship.FieldName }} {{ .Relationship.MemberGoType }}
+	{{- end }}
+	{{- else if and (not .Field.IsAuditField) (not .Field.IsInternalMetadata) }}
+	{{- if .Field.IsDefaultedRequired }}
+	{{ toGoName .Field.Name }} *{{ .Field.ValueGoType }}
+	{{- else }}
+	{{ toGoName .Field.Name }} {{ .Field.MemberGoType }}
+	{{- end }}
+	{{- end }}
+	{{- end }}
+}
+
+// Row converts input into a *types.{{ .TypeName }}, applying each required
+// field's schema Default<T, V> where its pointer is nil and preserving explicit
+// zero values where set.
+func (input *{{ .TypeName }}CreateInput) Row() *types.{{ .TypeName }} {
+	row := &types.{{ .TypeName }}{}
+	{{- range .OrderedMembers }}
+	{{- if .IsRelationship }}
+	{{- if not .Relationship.IsArray }}
+	if input != nil {
+		row.{{ toGoName .Relationship.FieldName }} = input.{{ toGoName .Relationship.FieldName }}
+	}
+	{{- end }}
+	{{- else if and (not .Field.IsAuditField) (not .Field.IsInternalMetadata) }}
+	{{- if .Field.IsDefaultedRequired }}
+	if input != nil && input.{{ toGoName .Field.Name }} != nil {
+		row.{{ toGoName .Field.Name }} = *input.{{ toGoName .Field.Name }}
+	} else {
+		row.{{ toGoName .Field.Name }} = {{ .Field.UpsertDefault }}
+	}
+	{{- else }}
+	if input != nil {
+		row.{{ toGoName .Field.Name }} = input.{{ toGoName .Field.Name }}
+	}
+	{{- end }}
+	{{- end }}
+	{{- end }}
+	return row
+}
+{{- end }}
 {{- end }}
 
 // {{ .TypeName }}FilterConditions are the filter's conditions for a query of

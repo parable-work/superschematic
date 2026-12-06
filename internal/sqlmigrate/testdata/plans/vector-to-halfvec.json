@@ -1,0 +1,70 @@
+{
+  "dialect": "postgres",
+  "from": "83d513a65f50880a3c1f199b003c73b6513cd66a962548e7a3d9d5976210d97c",
+  "hash": "4a0e88f1d50e822f7af14e0d31585cf7f84740c9063a25ffa3db6bdfb8e8bb8f",
+  "service": "shop-db",
+  "steps": [
+    {
+      "index": 1,
+      "op": "dropIndex",
+      "phase": "expand",
+      "statements": [
+        "DROP INDEX idx_product_embedding"
+      ],
+      "subject": "table/product/index/idx_product_embedding",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "destructive",
+          "id": "destructive:table/product/column/embedding",
+          "reason": "Product.embedding changes from vector(3) to halfvec(3): each stored number is rounded to half precision, about three significant digits, so a nearest search orders the rows a little otherwise, and the cast fails on every row that holds a number past ±65504, which halfvec(3) refuses.",
+          "subject": "table/product/column/embedding"
+        },
+        {
+          "class": "blocking",
+          "id": "blocking:table/product/column/embedding",
+          "reason": "The change rewrites product and rebuilds its indexes under an ACCESS EXCLUSIVE lock.",
+          "subject": "table/product/column/embedding"
+        },
+        {
+          "class": "compat",
+          "id": "compat:table/product/column/embedding",
+          "reason": "Product.embedding changes from vector(3) to halfvec(3): servers built from the previous version still read and write vector(3).",
+          "subject": "table/product/column/embedding"
+        },
+        {
+          "class": "data-dependent",
+          "id": "data-dependent:table/product/column/embedding",
+          "reason": "Product.embedding changes from vector(3) to halfvec(3): the cast fails on a value halfvec(3) cannot hold.",
+          "subject": "table/product/column/embedding"
+        }
+      ],
+      "index": 2,
+      "op": "alterColumnType",
+      "phase": "expand",
+      "statements": [
+        "ALTER TABLE product\n  ALTER COLUMN embedding TYPE halfvec(3) USING embedding::halfvec(3)"
+      ],
+      "subject": "table/product/column/embedding",
+      "transactional": true
+    },
+    {
+      "index": 3,
+      "op": "createIndex",
+      "phase": "expand",
+      "recovery": [
+        "DROP INDEX CONCURRENTLY IF EXISTS idx_product_embedding"
+      ],
+      "statements": [
+        "CREATE INDEX CONCURRENTLY idx_product_embedding ON product USING HNSW (embedding halfvec_cosine_ops) WITH (m = 16, ef_construction = 64)"
+      ],
+      "subject": "table/product/index/idx_product_embedding",
+      "transactional": false
+    }
+  ],
+  "to": "9c8f69246cc4ccb086288ed0174930efd10bb1050eb4a7ef36757c5b49ed9da2",
+  "toModel": null,
+  "version": 1
+}

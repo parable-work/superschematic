@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parable-work/superschematic/generator"
+
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
 
@@ -160,7 +162,7 @@ func TestStateLockAfterAWriteInFlight(t *testing.T) {
 	}
 	run := storefrontRun(t, f)
 	cloud := &inFlightCloud{fakeCloud: f.cloud}
-	reg, err := registry.Assemble(registry.DefaultNaming(), cloudflare.Extension{Cloud: cloud, Getenv: f.shell.getenv}, pulumiStub{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), cloudflare.Extension{Cloud: cloud, Getenv: f.shell.getenv}, pulumiStub{})
 	if err != nil {
 		t.Fatal(err)
 	}

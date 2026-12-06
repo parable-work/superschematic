@@ -219,7 +219,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ hashFiles('go.sum', 'ir/go.sum', 'runtime/schema/go/go.sum', 'runtime/http/go/go.sum', 'runtime/migrate/go/go.sum', 'extensions/gcp/go.sum', 'extensions/cloudflare/go.sum', 'extensions/embedded/go.sum', 'extensions/resolvers/go.sum', 'extensions/keyauth/go.sum', 'extensions/pulumi/go.sum', 'extensions/topcoat/go.sum', 'cmd/superschematic/go.sum') }}
+          key: go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ hashFiles('go.sum', 'ir/go.sum', 'runtime/schema/go/go.sum', 'runtime/http/go/go.sum', 'runtime/migrate/go/go.sum', 'extensions/gcp/go.sum', 'extensions/cloudflare/go.sum', 'extensions/embedded/go.sum', 'extensions/resolvers/go.sum', 'extensions/keyauth/go.sum', 'extensions/kubernetes/go.sum', 'extensions/pulumi/go.sum', 'extensions/topcoat/go.sum', 'cmd/superschematic/go.sum') }}
           restore-keys: |
             go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-
 
@@ -592,7 +592,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ hashFiles('go.sum', 'ir/go.sum', 'runtime/schema/go/go.sum', 'runtime/http/go/go.sum', 'runtime/migrate/go/go.sum', 'extensions/gcp/go.sum', 'extensions/cloudflare/go.sum', 'extensions/embedded/go.sum', 'extensions/resolvers/go.sum', 'extensions/keyauth/go.sum', 'extensions/pulumi/go.sum', 'extensions/topcoat/go.sum', 'cmd/superschematic/go.sum') }}
+          key: go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ hashFiles('go.sum', 'ir/go.sum', 'runtime/schema/go/go.sum', 'runtime/http/go/go.sum', 'runtime/migrate/go/go.sum', 'extensions/gcp/go.sum', 'extensions/cloudflare/go.sum', 'extensions/embedded/go.sum', 'extensions/resolvers/go.sum', 'extensions/keyauth/go.sum', 'extensions/kubernetes/go.sum', 'extensions/pulumi/go.sum', 'extensions/topcoat/go.sum', 'cmd/superschematic/go.sum') }}
           restore-keys: |
             go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-
 
@@ -637,14 +637,14 @@ jobs:
           export CGO_LDFLAGS="$(scripts/superscalar-dep.sh --print)"
           go run ./internal/tools/behaviorconfigtypes -check
 
-      - name: Cache the pulumi-gcp, pulumi-cloudflare and pulumi-tls files the extensions and the core pin
+      - name: Cache the pulumi-gcp, pulumi-cloudflare, pulumi-kubernetes and pulumi-tls files the extensions and the core pin
         # pulumi-gcp's schema.json is about 90 MB; the tool reads each file
         # from the user cache and checks its digest against the pin either
         # way.
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/superschematic/providerschemas
-          key: providerschemas-${{ hashFiles('extensions/gcp/schemas/pulumi-gcp.json', 'extensions/cloudflare/schemas/pulumi-cloudflare.json', 'internal/stack/generic/schemas/pulumi-tls.json') }}
+          key: providerschemas-${{ hashFiles('extensions/gcp/schemas/pulumi-gcp.json', 'extensions/cloudflare/schemas/pulumi-cloudflare.json', 'extensions/kubernetes/schemas/pulumi-kubernetes.json', 'internal/stack/generic/schemas/pulumi-tls.json') }}
 
       - name: Pinned gcp provider schemas drift (extensions/gcp/schemas match the pinned pulumi-gcp release)
         env:
@@ -656,6 +656,12 @@ jobs:
         env:
           GOTOOLCHAIN: go${{ env.GO_VERSION }}
         working-directory: extensions/cloudflare
+        run: go run ./internal/tools/providerschemas -check
+
+      - name: Pinned kubernetes provider schemas drift (extensions/kubernetes/schemas match the pinned pulumi-kubernetes release)
+        env:
+          GOTOOLCHAIN: go${{ env.GO_VERSION }}
+        working-directory: extensions/kubernetes
         run: go run ./internal/tools/providerschemas -check
 
       - name: Pinned tls provider schema drift (the generic connector's internal/stack/generic/schemas match the pinned pulumi-tls release)
@@ -764,6 +770,15 @@ jobs:
         with:
           version: v${{ env.GOLANGCI_LINT_VERSION }}
           working-directory: extensions/keyauth
+          install-mode: none
+
+      - name: golangci-lint (extensions/kubernetes)
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        env:
+          GOTOOLCHAIN: go${{ env.GO_VERSION }}
+        with:
+          version: v${{ env.GOLANGCI_LINT_VERSION }}
+          working-directory: extensions/kubernetes
           install-mode: none
 
       - name: golangci-lint (extensions/pulumi)
@@ -1466,7 +1481,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ hashFiles('go.sum', 'ir/go.sum', 'runtime/schema/go/go.sum', 'runtime/http/go/go.sum', 'runtime/migrate/go/go.sum', 'extensions/gcp/go.sum', 'extensions/cloudflare/go.sum', 'extensions/embedded/go.sum', 'extensions/resolvers/go.sum', 'extensions/keyauth/go.sum', 'extensions/pulumi/go.sum', 'extensions/topcoat/go.sum', 'cmd/superschematic/go.sum') }}
+          key: go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-${{ hashFiles('go.sum', 'ir/go.sum', 'runtime/schema/go/go.sum', 'runtime/http/go/go.sum', 'runtime/migrate/go/go.sum', 'extensions/gcp/go.sum', 'extensions/cloudflare/go.sum', 'extensions/embedded/go.sum', 'extensions/resolvers/go.sum', 'extensions/keyauth/go.sum', 'extensions/kubernetes/go.sum', 'extensions/pulumi/go.sum', 'extensions/topcoat/go.sum', 'cmd/superschematic/go.sum') }}
           restore-keys: |
             go-build-${{ runner.os }}-go${{ env.GO_VERSION }}-
 

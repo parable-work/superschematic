@@ -49,7 +49,7 @@ column or a sub-table row is never refused, and arms or clears no deadline.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { DateTimeFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter } from '@superschematic/http-runtime/postgres';
+import type { DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -144,7 +144,7 @@ export type OrderRepository = Repository<
   T.IdentityUUID,
   OrderPageKey,
   OrderRelations
-> & OrderUses;
+> & OptimisticRepository<OrderRow, OrderUpdate, T.IdentityUUID> & OrderUses;
 
 /** The "order" table, as the runtime reads and writes it. */
 export const orderTable: TableDefinition = {
@@ -196,6 +196,7 @@ export const orderTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM \"order\" WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = \"order\".id", rows: "SELECT \"id\", \"title\", \"placed_at\", \"status\", \"status_entered_at\", \"_version\" FROM \"order\" WHERE (id) IN (%s)" },
   },
@@ -307,7 +308,7 @@ export type ShipmentRepository = Repository<
   T.IdentityUUID,
   ShipmentPageKey,
   ShipmentRelations
-> & ShipmentUses;
+> & OptimisticRepository<ShipmentRow, ShipmentUpdate, T.IdentityUUID> & ShipmentUses;
 
 /** The shipment table, as the runtime reads and writes it. */
 export const shipmentTable: TableDefinition = {
@@ -360,6 +361,7 @@ export const shipmentTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM shipment WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = shipment.id", rows: "SELECT \"id\", \"reference\", \"status\", \"status_entered_at\", \"payment_status\", \"payment_status_entered_at\", \"_version\" FROM shipment WHERE (id) IN (%s)" },
     "reference": { conflict: "(reference)", keep: "reference = shipment.reference", rows: "SELECT \"id\", \"reference\", \"status\", \"status_entered_at\", \"payment_status\", \"payment_status_entered_at\", \"_version\" FROM shipment WHERE (reference) IN (%s)" },

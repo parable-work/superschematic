@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestBehaviorFieldsRoundTrip (D103): a table whose behaviors sit on its

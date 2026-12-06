@@ -138,6 +138,26 @@ naming file undecoded. The core does not know the keys; the extension
 validates them. A typo in the toml fails the build instead of being
 ignored.
 
+An extension says which keys of the naming file its code reads by
+implementing `registry.NamingReader` beside `Extension`:
+
+```go
+// NamingKeys lists the top-level keys and tables any generator, check,
+// decorator, document, section or renderer it registers reads, through
+// GenerateContext.Options.Naming or Registry.Naming. Its own
+// [extension.acme] table needs no listing.
+func (Extension) NamingKeys() []string { return []string{} }
+```
+
+A schema input of a [Tasks schema](/superschematic/guides/tasks/) holds
+the keys of the naming file a build of its service reads, so an edit to
+another key reuses a pass. When an extension's code runs in a build of a
+service of a kind, by a generator, check, decorator, document or scalar
+catalog that kind admits, or a task section with a `Verify` or a CI
+renderer of a Tasks service, the input holds the keys the extension
+lists too. An extension that does not implement `NamingReader` may read
+any key, and every such input holds the whole file.
+
 Import the public packages only: `registry`, `cli` and `ir`, plus
 `loader` and `schemadeps` when a command needs them. Nothing under
 `internal/` is reachable from outside the core module.
@@ -170,7 +190,7 @@ the file with `unknown kind "Catalog"`.
 `KindSpec.Verify` runs after load. `KindSpec.NoSentinel` skips the
 `service.generated.ts` file when the kind is not something other services
 import. The core's Stack kind registers through the same `KindSpec` and
-sets both (`internal/registry/core_stack.go`): its `Verify` checks that
+sets both (`registry/core_stack.go`): its `Verify` checks that
 every class declares exactly one of `@stack`, `@server`, `@database` and
 `@environment`, and no service imports a stack, so it gets no sentinel.
 
@@ -1040,7 +1060,7 @@ language (D103). The build derives from the class the declaration the
 behaviors' core reads, the same JSON document as above. The class
 declares and never implements: a method body would run in one language.
 The core's own behaviors are classes of this form, in
-`internal/registry/behaviors/<name>.behavior.ts`, and `make behaviors`
+`registry/behaviors/<name>.behavior.ts`, and `make behaviors`
 writes each one's `<name>.behavior.json` from it.
 
 ### The class

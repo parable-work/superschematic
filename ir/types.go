@@ -804,6 +804,13 @@ type FieldDef struct {
 	// Empty means the field's name in snake case (with _id for a relation).
 	SQLName string `json:"sqlName,omitempty" yaml:"sqlName,omitempty"`
 
+	// Halfvec stores a DB table's or queue's Embedding.Vector field with
+	// dimensions in pgvector's halfvec(n), half-precision floats, in place
+	// of vector(n) (@halfvec, #662): half the storage, and a vector index
+	// over it takes up to 4000 dimensions, with the halfvec_*_ops operator
+	// classes. A list of such vectors is halfvec(n)[].
+	Halfvec bool `json:"halfvec,omitempty" yaml:"halfvec,omitempty"`
+
 	// Filter is FilterBy (D106): the filters the operation's list takes,
 	// its argument's name and the fields a caller may filter by. Nil for
 	// every other operation and for data fields. See [OperationFilter].

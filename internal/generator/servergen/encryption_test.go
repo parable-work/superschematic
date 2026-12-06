@@ -37,15 +37,25 @@ func TestAnEntrypointOpensTheORMWithItsFieldKeys(t *testing.T) {
 		},
 		Implementation: servergen.Implementation{Import: "example.com/schemas/implementation/vault-api"},
 	}
+	// A database that lists sqlite first opens its file with the same keys
+	// (D116, D180).
+	goSQLiteAPI := goAPI
+	goSQLiteOutput := *goAPI.Output
+	goSQLiteOutput.Deps.SQLite = true
+	goSQLiteAPI.Output = &goSQLiteOutput
 	for _, tc := range []struct {
 		name string
+		api  servergen.APIInput
 		in   func(in *servergen.Input)
+		want string
 	}{
-		{"server", func(*servergen.Input) {}},
-		{"job", func(in *servergen.Input) { in.Job = &servergen.JobInput{Name: "SyncItems"} }},
+		{"server", goAPI, func(*servergen.Input) {}, "vaultDb, err := vaultdborm.ConnectWithPool(vaultDbPool, vaultdborm.WithFieldKeys(vaultApiConfig.VaultDbFieldKeys))"},
+		{"job", goAPI, func(in *servergen.Input) { in.Job = &servergen.JobInput{Name: "SyncItems"} }, "vaultDb, err := vaultdborm.ConnectWithPool(vaultDbPool, vaultdborm.WithFieldKeys(vaultApiConfig.VaultDbFieldKeys))"},
+		{"server on sqlite", goSQLiteAPI, func(*servergen.Input) {}, "vaultDb, err := vaultdborm.OpenSQLite(ctx, vaultDbSQL, vaultdborm.WithFieldKeys(vaultApiConfig.VaultDbFieldKeys))"},
+		{"job on sqlite", goSQLiteAPI, func(in *servergen.Input) { in.Job = &servergen.JobInput{Name: "SyncItems"} }, "vaultDb, err := vaultdborm.OpenSQLite(ctx, vaultDbSQL, vaultdborm.WithFieldKeys(vaultApiConfig.VaultDbFieldKeys))"},
 	} {
 		t.Run("go/"+tc.name, func(t *testing.T) {
-			in := servergen.Input{Stack: "vault-stack", Server: "vault-api", Dir: t.TempDir(), APIs: []servergen.APIInput{goAPI}, Naming: naming.Default()}
+			in := servergen.Input{Stack: "vault-stack", Server: "vault-api", Dir: t.TempDir(), APIs: []servergen.APIInput{tc.api}, Naming: naming.Default()}
 			tc.in(&in)
 			s, err := servergen.Plan(in)
 			if err != nil {
@@ -58,8 +68,8 @@ func TestAnEntrypointOpensTheORMWithItsFieldKeys(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := "vaultDb, err := vaultdborm.ConnectWithPool(vaultDbPool, vaultdborm.WithFieldKeys(vaultApiConfig.VaultDbFieldKeys))"; !strings.Contains(string(main), want) {
-				t.Errorf("main.go does not hold %q:\n%s", want, main)
+			if !strings.Contains(string(main), tc.want) {
+				t.Errorf("main.go does not hold %q:\n%s", tc.want, main)
 			}
 		})
 	}

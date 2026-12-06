@@ -151,9 +151,9 @@ type originUse struct {
 	// that read through the config, where a queue operation does not.
 	caching bool
 
-	// ci says the generated CI's deploy job reads the variable from a
-	// secret.
-	ci bool
+	// ci is the generated CI's job that reads the variable from a secret:
+	// the deploy job, or the queue workflow's queue job (#673).
+	ci string
 }
 
 // The uses of a database's origin from the deploying machine.
@@ -162,11 +162,12 @@ var (
 		runs:    "its migrations run",
 		across:  "a deploy would migrate one database while its Workers read another",
 		caching: true,
-		ci:      true,
+		ci:      "the deploy job",
 	}
 	queuesOnTheOrigin = originUse{
 		runs:   "stack queue runs",
 		across: "stack queue would read and change the queues of one database while its Workers drain another's",
+		ci:     "the queue job",
 	}
 )
 
@@ -182,8 +183,8 @@ func errNoOrigin(d ir.ResolvedDeployable, use originUse) error {
 	}
 	msg := fmt.Sprintf("cloudflare: database %s is on %s, and %s from this machine on its origin: set %s to the origin's connection string, postgres://<user>:<password>@<host>:<port>/<database>, with the host, port and database of %s",
 		d.Name, HyperdrivePlatform, use.runs, env, which)
-	if use.ci {
-		msg += fmt.Sprintf(" (in CI, the deploy job reads it from the secret %s_<STACK>_<ENV>)", env)
+	if use.ci != "" {
+		msg += fmt.Sprintf(" (in CI, %s reads it from the secret %s_<STACK>_<ENV>)", use.ci, env)
 	}
 	return errors.New(msg)
 }

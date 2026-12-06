@@ -10,8 +10,8 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustsdkgen"
 	"github.com/parable-work/superschematic/internal/generator/sdkgen/sdktest"
-	"github.com/parable-work/superschematic/internal/loader"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // cargoTestRoundtrip runs cargo test on the Rust API crate of schema with

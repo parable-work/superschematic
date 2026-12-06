@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -91,7 +92,7 @@ func (sidecarTargetExtension) Register(r *registry.Registry) error {
 }
 
 func TestTailscaleResolveSingleAndDualNetworks(t *testing.T) {
-	reg, err := registry.Assemble(registry.DefaultNaming(), sidecarTargetExtension{}, Extension{
+	reg, err := generator.Assemble(registry.DefaultNaming(), sidecarTargetExtension{}, Extension{
 		SidecarImage: "ghcr.io/parable-work/superschematic-net-tailscale@sha256:deadbeef",
 	})
 	if err != nil {

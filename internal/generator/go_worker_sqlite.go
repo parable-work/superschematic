@@ -5,9 +5,9 @@ import (
 	"slices"
 
 	"github.com/parable-work/superschematic/internal/generator/rustgen"
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/stack"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // checkGoQueue refuses a Go worker of a sqlite-first database whose queue

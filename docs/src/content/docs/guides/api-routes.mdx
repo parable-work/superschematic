@@ -1479,16 +1479,16 @@ A merge (`@rest(HttpMethod.POST, "labels/{id}/merge/{into}")`, `mergeLabel(id:
 Identity.UUID, into: Identity.UUID): LabelView`) reads both live rows, 404
 for either that holds none, and runs [the
 merge](/superschematic/guides/database-tables/#merging-rows) in the route's
-transaction. A merge of a row into itself, or into a row that references
-it through a relation of the table to itself, is 409, and one that would
+transaction. A merge of a row into itself, or into a row that sits under
+it, at any depth, through a relation of the table to itself, is 409, and one that would
 repoint or delete a row of another table its caller may not write is 403
 (`out_of_reach`), naming the table and nothing of the row. It takes no row rule
 and no parent in its path, since it reaches both rows by their keys. The
-TypeScript server serves it; the Go and Rust servers write no handler of
-it yet, so the operation stays in the implementation's interface, to write
-over `MergeInto` and `merge_into`. A TypeScript server whose database
-lists sqlite first opens it on SQLite, where its repositories merge no
-rows yet, so the build refuses the merge there (D182). The route reads
+TypeScript, Go and Rust servers each serve it, over their repositories'
+`mergeInto`, `MergeInto` and `merge_into`. A server whose database lists
+sqlite first opens it on SQLite, where its repositories merge as on
+Postgres (D186); on Cloudflare Workers, whose D1 holds no transaction open,
+the build refuses the merge (D182). The route reads
 both rows as its caller, and the TypeScript, Go and Rust repositories'
 merges find only the two rows their caller may write, and write no row of
 another table their caller may not
@@ -2646,6 +2646,20 @@ operation's transaction. A route of an API whose database has an
 there is no option to pass. A revealed field holds text, and the database
 needs an `@accessLog` table, or the build is refused.
 
+A Go table operation reads and writes `audienceNamed` as a list of ids,
+as the TypeScript one does: a create or an update that names it sets it
+whole, and one that leaves it out keeps it.
+
+The history readers of a `@versioned` table keep to the caller too.
+`GetVersion`, `ListVersions` and `GetAsOf` of a row the caller does not
+see are `orm.ErrNotFound`; `GetVersions` and `GetVersionsWithFields`
+answer nil for its entries, and `ListAsOfBy<Field>ID` leaves it out. A
+row deleted since is one the caller does not see, so its history is the
+system's alone. A party's or an agent run's create of a row its grants do
+not reach is `orm.ErrAccessRefused`, and writes nothing: outside a
+transaction the create runs in one of its own, which the refusal rolls
+back.
+
 A Go create that leaves `Audience` or `AgentAccess` at `""` takes the
 table's default, `@audience`'s `default` and `agents`, as a create
 through a route does, whose body takes the schema's defaults. A table
@@ -2828,7 +2842,8 @@ too (D191), through the runtime's `orm::notify`.
 
 | Not built | Until then |
 | --- | --- |
-| a Go table operation that writes `audienceNamed`, a list | set it through the ORM |
+| the history of a row deleted since, to a Go caller the reads keep to | read it as the system, `orm.AsSystem(ctx)`, and hold it to the caller yourself |
+| an `Encrypted<T>` field in the Go repositories on SQLite, and so a reveal there | serve the database on Postgres, or the API in TypeScript |
 | an audience in raw SQL, and a party's grants in a declared query (#735) | apply `audienceConditions` or `orm.AccessConditions` yourself; a declared query's mark holds the audience alone |
 | an `@audience` queue on SQLite (#734) | resolve in the writer's transaction on SQLite |
 

@@ -1,7 +1,7 @@
 // Package generator owns the superschematic code-generation surface: the shadow
 // output layout and the dispatch that runs each generator against the
 // Schema IR. The typed interpretation of the schema.config outputs block
-// lives in internal/registry and is aliased here.
+// lives in the registry package and is aliased here.
 package generator
 
 import (
@@ -12,7 +12,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // Target languages accepted in the outputs block (the TargetLanguage enum in
@@ -32,7 +32,7 @@ const (
 	APIProtocolREST       = registry.APIProtocolREST
 )
 
-// The outputs block types, aliased from internal/registry.
+// The outputs block types, aliased from the registry package.
 type (
 	Outputs            = registry.Outputs
 	TargetOutputConfig = registry.TargetOutputConfig

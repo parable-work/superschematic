@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 
@@ -70,7 +71,7 @@ func TestManifests(t *testing.T) {
 	cloud.buckets[cloudflare.StateBucket] = true
 	at := time.Date(2026, 10, 19, 13, 28, 0, 123e6, time.FixedZone("x", 3600))
 	ext := cloudflare.Extension{Cloud: cloud, Getenv: shell{cloudflare.TokenEnv: engineerToken}.getenv, Now: func() time.Time { return at }}
-	reg, err := registry.Assemble(registry.DefaultNaming(), ext, pulumiStub{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), ext, pulumiStub{})
 	if err != nil {
 		t.Fatal(err)
 	}

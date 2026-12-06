@@ -5312,6 +5312,40 @@ func (u *LabelNoteUpdate) ApplyTo(row *types.LabelNote) {
 	}
 }
 
+// LabelNoteCreateInput holds the fields to create a LabelNote row,
+// using pointer fields for required members that declare Default<T, V> so an
+// unset field (nil) takes its schema default while an explicit zero value
+// (false, 0, "") is preserved (D79). Call Row() to build a *types.LabelNote
+// for CreateOne, CreateMany, UpsertOne, or UpsertMany.
+type LabelNoteCreateInput struct {
+	Id       *types.IdentityUUID
+	Label    types.Label
+	Text     string
+	Revision *types.GenericInt64
+}
+
+// Row converts input into a *types.LabelNote, applying each required
+// field's schema Default<T, V> where its pointer is nil and preserving explicit
+// zero values where set.
+func (input *LabelNoteCreateInput) Row() *types.LabelNote {
+	row := &types.LabelNote{}
+	if input != nil {
+		row.Id = input.Id
+	}
+	if input != nil {
+		row.Label = input.Label
+	}
+	if input != nil {
+		row.Text = input.Text
+	}
+	if input != nil && input.Revision != nil {
+		row.Revision = *input.Revision
+	} else {
+		row.Revision = types.GenericInt64(0)
+	}
+	return row
+}
+
 // LabelNoteFilterConditions are the filter's conditions for a query of
 // the caller's own, each column qualified by its table: each value is
 // appended to args, its placeholder numbered after those already there.

@@ -157,6 +157,10 @@ func rankOf(c *change) int {
 	switch {
 	case c.op == opDropTrigger && c.phase == Expand:
 		return rank[opRenameTrigger]*10 + 5
+	case c.op == opDropIndex && c.phase == Expand:
+		// A vector index whose column changes type goes before the
+		// change (#662).
+		return rank[opAlterColumnType]*10 - 5
 	case c.op == opEnableRLS && c.phase == Contract:
 		return rank[opSetNotNull]*10 + 10
 	case c.op == opRunRawSQL && c.raw.Position == ir.RawSQLAfterTables:

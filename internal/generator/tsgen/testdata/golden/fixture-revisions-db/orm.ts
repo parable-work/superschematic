@@ -49,7 +49,7 @@ column or a sub-table row is never refused, and arms or clears no deadline.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { DateTimeFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -226,7 +226,7 @@ export type NoteRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   NotePageKey,
   NoteRelations
->> & NoteUses;
+>> & OptimisticRepository<NoteRow, NoteUpdate, T.IdentityUUID> & NoteUses;
 
 /** The note table, as the runtime reads and writes it. */
 export const noteTable: TableDefinition = {
@@ -276,6 +276,7 @@ export const noteTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM note WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = note.id", rows: "SELECT \"id\", \"text\", \"revisions_revision\", \"_version\" FROM note WHERE (id) IN (%s)" },
   },
@@ -464,7 +465,7 @@ export type PolicyRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   PolicyPageKey,
   PolicyRelations
->> & PolicyUses;
+>> & OptimisticRepository<PolicyRow, PolicyUpdate, T.IdentityUUID> & PolicyUses;
 
 /** The policy table, as the runtime reads and writes it. */
 export const policyTable: TableDefinition = {
@@ -516,6 +517,7 @@ export const policyTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM policy WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = policy.id", rows: "SELECT \"id\", \"title\", \"body\", \"updated_at\", \"revisions_revision\", \"_version\" FROM policy WHERE (id) IN (%s)" },
   },

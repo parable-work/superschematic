@@ -1140,7 +1140,23 @@ superschematic stack dev ./schemas/services/shop-stack --environment Dev --remov
 | `--out` | `<schemas-root>/dist` | output root for generated artifacts; the provisioner renders its program to `<out>/program/<stack>/<environment>` |
 | `--remove-data` | false | on exit, remove the checkout's containers of the environment and their data, the Postgres databases and the buckets' objects, and the SQLite files, instead of stopping them (a memory store keeps no data either way); `--remove-database` is its earlier name |
 | `--build-sites` | false | build each site once and serve its files, a site with a dev server too, as a deploy does, in place of running its dev server |
+| `--console-port` | 0 | serve the console's API over the environment on `127.0.0.1` at this port, read-only; 0 serves none (below) |
 | `--naming` | `<stack-service-dir>/../../superschematic.toml` | naming config file |
+
+With `--console-port`, dev serves the console's API over the environment
+it runs (#700). It only reads, and it answers only a request addressed to
+a loopback host. `GET /api/environment` answers what the environment
+places: its deployables; each database with each DB service's tables in
+the database's types, a column of an `Encrypted<T>` or `@secret` field
+marked `masked` (and a history table's row image naming them in
+`maskedKeys`); its queues and the workers that drain each; and its jobs
+and their schedules. `/api/deployables`, `/api/databases`, `/api/queues`
+and `/api/jobs` answer each list, and `/api/deployables/<name>` and
+`/api/databases/<name>` one of it. `GET /api/databases/<name>/migrations`
+reads each DB service's migration status from the running database with
+`superschematic-migrate status --json`, and says whether the applied
+model is the one this build migrates to. The console's pages are not
+built yet.
 
 A local environment sets each container's image and host port with its
 values, Postgres's, the storage emulator's and the memory store's
@@ -1289,6 +1305,13 @@ deploy's migrations do.
 
 It refuses a queue no DB service of the stack declares.
 
+A stack whose `outputs.ci` names `github` also gets a workflow that runs
+these commands when someone dispatches it, `<stack>-queue.yml`
+([Queue operations from CI](/superschematic/guides/stacks/#queue-operations-from-ci)).
+It runs them with the flags below that a CI job needs: `--check` in a job
+with no credentials, then `--prepared`, `--redact` and `--ids` in the
+job that signs in.
+
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `--stack` | the working directory when it is a Stack service, else the one Stack service under `./services` when the working directory holds `superschematic.toml`, else under `./schemas/services` | the Stack service directory |
@@ -1296,8 +1319,12 @@ It refuses a queue no DB service of the stack declares.
 | `--format` | `text` | `text`, or `json` for the runner's result: the operation, and the `total` and `messages` it listed or the `ids` it changed |
 | `--param` | none | `<name>=<value>`, repeatable: a parameter's value, for a member of a parameterized environment on a cloud target |
 | `--timeout` | `30m` | give up waiting for the operation after this long; on gcp an execution it stops waiting for may still finish, and its result is deleted a day later |
+| `--check` | off | resolve the environment, check the queue, the operation and the IDs, say what would run, and run nothing: it reads no state and needs no credentials |
+| `--prepared` | none | the directory `stack prepare` wrote: read the sidecar documents from it and run no project code, as the other stack commands do in CI |
 | `--limit` | `100` | `dead`: list at most this many |
+| `--redact` | off | `dead`: print each message's ID, attempts and death and the total, never the message or its last error, which may hold personal data; with `--format json`, the same members and `"redacted": true` |
 | `--all` | off | `retry` and `drop`: every dead message, in place of IDs |
+| `--ids` | none | `retry` and `drop`: IDs separated by commas or white space, beside or in place of the arguments |
 | `--yes` | off | `drop`: confirm `--all` |
 
 ## `stack bootstrap`, `secrets set`, `prepare`, `plan`, `build`, `deploy`, `destroy`, `outputs` and `unlock`
@@ -1987,7 +2014,10 @@ a `schema` entry in `inputs`), it gathers what the last build read: the
 services the config names, the services its schema files reference and
 the files its documents import, which the build records under
 `<schemas-root>/dist`, and the same of each service those reach. It
-fails with each service or file the input's set at `HEAD` lacks.
+fails with each service or file the input's set at `HEAD` lacks, and
+when the input holds keys of the naming file, which the config's text
+gave, that leave out a key a build of the kind the config loads to
+reads.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
@@ -2007,8 +2037,10 @@ It walks the commits that changed the schemas root, back from `--rev`
 along first parents, and compares every service's schema input at each
 commit with its parent's. It prints how many commits changed every
 schema input, some of them and none, and how many changed a file of the
-root that belongs to no service. It reads commits through git and
-nothing of the working tree, loads no schema and runs no build.
+root that belongs to no service. Each input holds the keys of the naming
+file the binary's registry says a build of its service reads, as the
+plan's does. It reads commits through git and nothing of the working
+tree, loads no schema and runs no build.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |

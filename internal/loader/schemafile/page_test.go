@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // The schema-file JSON Schema holds an operation's page to the registered

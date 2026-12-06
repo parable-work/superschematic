@@ -29,7 +29,7 @@ decodeRow, so a raw query of its columns reads back as its row type:
 query(text, values, { decode: <table>Table }) reads them so (D89).
 */
 import { ormOf } from '@superschematic/http-runtime/postgres';
-import type { BoolFilter, DateTimeFilter, JsonFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, SoftDeleteRepository, StringFilter, TableDefinition, UuidFilter } from '@superschematic/http-runtime/postgres';
+import type { BoolFilter, DateTimeFilter, JsonFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, SoftDeleteRepository, StringFilter, TableDefinition, UuidFilter, VersionedRepository } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -128,7 +128,7 @@ export type TenantRepository = Repository<
   T.IdentityUUID,
   TenantPageKey,
   TenantRelations
->;
+> & OptimisticRepository<TenantRow, TenantUpdate, T.IdentityUUID> & VersionedRepository<TenantRow, T.IdentityUUID>;
 
 /** The tenant table, as the runtime reads and writes it. */
 export const tenantTable: TableDefinition = {
@@ -184,6 +184,14 @@ export const tenantTable: TableDefinition = {
     version: "SELECT _version FROM tenant WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM tenant WHERE id = $1 AND _version = $2",
+  },
+  hasVersion: true,
+  history: {
+    table: "tenant_history",
+    operation: "operation",
+    data: "data",
+    recordedAt: "recorded_at",
+    keySqlType: "UUID",
   },
   search: "tenant.search_text",
   uniqueKeys: {
@@ -274,7 +282,7 @@ export type TenantUserRepository = SoftDeleteRepository<
   T.IdentityUUID,
   TenantUserPageKey,
   TenantUserRelations
->;
+> & OptimisticRepository<TenantUserRow, TenantUserUpdate, T.IdentityUUID> & VersionedRepository<TenantUserRow, T.IdentityUUID>;
 
 /** The tenant_user table, as the runtime reads and writes it. */
 export const tenantUserTable: TableDefinition = {
@@ -330,7 +338,16 @@ export const tenantUserTable: TableDefinition = {
     deleteIfVersion: "DELETE FROM tenant_user USING history_actor WHERE id = $2 AND _version = $3",
   },
   softDelete: true,
+  hasVersion: true,
   historyActor: true,
+  history: {
+    table: "tenant_user_history",
+    operation: "operation",
+    data: "data",
+    recordedAt: "recorded_at",
+    keySqlType: "UUID",
+    deletedAt: "deleted_at",
+  },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = tenant_user.id", rows: "SELECT \"created_at\", \"updated_at\", \"id\", \"tenant_id\", \"display_name\", \"deleted_at\", \"deleted_by\", \"_version\" FROM tenant_user WHERE (id) IN (%s)" },
     "tenant,displayName": { conflict: "(tenant_id, display_name) WHERE deleted_at IS NULL", keep: "tenant_id = tenant_user.tenant_id", rows: "SELECT \"created_at\", \"updated_at\", \"id\", \"tenant_id\", \"display_name\", \"deleted_at\", \"deleted_by\", \"_version\" FROM tenant_user WHERE (tenant_id, display_name) IN (%s) AND (deleted_at IS NULL)" },

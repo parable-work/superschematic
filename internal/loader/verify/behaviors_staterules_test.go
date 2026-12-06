@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/loader/verify"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestStateRulesConfigIsHeldToTheTable (D104): a table's StateRules reads

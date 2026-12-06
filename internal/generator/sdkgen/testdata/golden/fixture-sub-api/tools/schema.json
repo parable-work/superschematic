@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FixtureSubApiSDK Tool Definitions",
+  "description": "LLM tool calling bindings for fixture-sub-api API",
+  "tools": [
+    {
+      "name": "orders.orderFeed",
+      "operationId": "OrdersOrderFeedHandler",
+      "title": "",
+      "capability": "",
+      "lifecycle": "",
+      "visibility": "",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "orderFeed endpoint (Requires authentication)",
+      "namespace": "orders",
+      "methodName": "orderFeed",
+      "httpMethod": "GET",
+      "httpPath": "/api/order-feed",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:7285a8c98e1a56fb38ed499efe3e245831c559552045d67d08c4666078d9236c",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "status": {"description":"A string value","type":"string"}
+        }
+      },
+      "returns": {
+        "type": "array",
+        "description": "Array of OrderView",
+        "items": {
+          "type": "object",
+          "description": "OrderView object"
+        }
+      }
+    },
+    {
+      "name": "orders.listOrders",
+      "operationId": "OrdersListOrdersHandler",
+      "title": "",
+      "capability": "",
+      "lifecycle": "",
+      "visibility": "",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "listOrders endpoint (Requires authentication)",
+      "namespace": "orders",
+      "methodName": "listOrders",
+      "httpMethod": "GET",
+      "httpPath": "/api/orders",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:c891cf2445087af59e0336855a83add164516ad33268063fa9d09110dd47ace7",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+        }
+      },
+      "returns": {
+        "type": "array",
+        "description": "Array of OrderView",
+        "items": {
+          "type": "object",
+          "description": "OrderView object"
+        }
+      }
+    },
+    {
+      "name": "orders.placeOrder",
+      "operationId": "OrdersPlaceOrderHandler",
+      "title": "",
+      "capability": "",
+      "lifecycle": "",
+      "visibility": "",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "placeOrder endpoint (Requires authentication)",
+      "namespace": "orders",
+      "methodName": "placeOrder",
+      "httpMethod": "POST",
+      "httpPath": "/api/orders",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:0febeab6aa71080a728bcf5d57f9e45d899224064265575a51c6e2ca46f864c4",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "total": {"description":"A numeric value","type":"number"}
+        },
+        "required": ["total"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "OrderView object"
+      }
+    },
+    {
+      "name": "orders.getOrder",
+      "operationId": "OrdersGetOrderHandler",
+      "title": "",
+      "capability": "",
+      "lifecycle": "",
+      "visibility": "",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "getOrder endpoint (Requires authentication)",
+      "namespace": "orders",
+      "methodName": "getOrder",
+      "httpMethod": "GET",
+      "httpPath": "/api/orders/{id}",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:8ded2d8faa3d6e06bea67f0f23a3d8c5798ee8a66397486ae290c977c2b73b19",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"id parameter","type":"string"}
+        },
+        "required": ["id"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "OrderView object"
+      }
+    },
+    {
+      "name": "orders.updateOrderStatus",
+      "operationId": "OrdersUpdateOrderStatusHandler",
+      "title": "",
+      "capability": "",
+      "lifecycle": "",
+      "visibility": "",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "updateOrderStatus endpoint (Requires authentication)",
+      "namespace": "orders",
+      "methodName": "updateOrderStatus",
+      "httpMethod": "PATCH",
+      "httpPath": "/api/orders/{id}",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:afd832b858c229edde7fcd05ecefed4a4a6ef8902b0f530865250a3c9b5d4d00",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {"description":"id parameter","type":"string"},
+          "status": {"description":"A string value","type":"string"}
+        },
+        "required": ["id", "status"]
+      },
+      "returns": {
+        "type": "object",
+        "description": "OrderView object"
+      }
+    }
+  ]
+}

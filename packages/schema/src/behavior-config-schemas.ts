@@ -1,6 +1,6 @@
 // @generated; do not edit
 // The config schema of each behavior an engine runs, as TypeScript: the
-// configSchema of its declaration (internal/registry/behaviors in the
+// configSchema of its declaration (registry/behaviors in the
 // superschematic repository), every member it accepts, a table's alone
 // among them. behavior.ts holds the types an engine type's author writes
 // against, and behavior-config.typecheck.ts holds them to these.

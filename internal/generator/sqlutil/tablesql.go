@@ -867,14 +867,42 @@ var sqliteReserved = map[string]bool{
 	"escape": true, "exists": true, "insert": true, "raise": true,
 }
 
+// SQLiteDurationNanoseconds returns a pure SQLite SQL expression that parses
+// a canonical duration text column (e.g. "500ns", "100us", "250ms", "30s",
+// "2m0s", "1h30m0.5s", "-10s") into exact signed integer nanoseconds, or NULL
+// when expr is NULL. This lets SQLite range filters (gt, gte, lt, lte, between)
+// compare durations numerically rather than lexicographically without requiring
+// custom SQLite UDFs.
+func SQLiteDurationNanoseconds(expr string) string {
+	// abs strips a leading '-' sign.
+	abs := "ltrim(" + expr + ", '-')"
+	// afterH is the substring after 'h' when present, otherwise abs.
+	afterH := "CASE WHEN instr(" + abs + ", 'h') > 0 THEN substr(" + abs + ", instr(" + abs + ", 'h') + 1) ELSE " + abs + " END"
+	// afterM is the substring after 'm' when present, otherwise afterH.
+	afterM := "CASE WHEN instr(" + afterH + ", 'm') > 0 THEN substr(" + afterH + ", instr(" + afterH + ", 'm') + 1) ELSE " + afterH + " END"
+	hours := "(CASE WHEN instr(" + abs + ", 'h') > 0 THEN CAST(substr(" + abs + ", 1, instr(" + abs + ", 'h') - 1) AS INTEGER) * 3600000000000 ELSE 0 END)"
+	mins := "(CASE WHEN instr(" + afterH + ", 'm') > 0 THEN CAST(substr(" + afterH + ", 1, instr(" + afterH + ", 'm') - 1) AS INTEGER) * 60000000000 ELSE 0 END)"
+	// secBody is afterM without its trailing 's'.
+	secBody := "substr(" + afterM + ", 1, length(" + afterM + ") - 1)"
+	secs := "(CASE WHEN substr(" + afterM + ", -1) = 's' THEN " +
+		"(CASE WHEN instr(" + secBody + ", '.') > 0 THEN " +
+		"CAST(substr(" + secBody + ", 1, instr(" + secBody + ", '.') - 1) AS INTEGER) * 1000000000 + " +
+		"CAST(substr(substr(" + secBody + ", instr(" + secBody + ", '.') + 1) || '000000000', 1, 9) AS INTEGER) " +
+		"ELSE CAST(" + secBody + " AS INTEGER) * 1000000000 END) " +
+		"ELSE 0 END)"
+	return "(CASE WHEN " + expr + " IS NULL THEN NULL " +
+		"WHEN substr(" + expr + ", -2) = 'ns' THEN CAST(substr(" + expr + ", 1, length(" + expr + ") - 2) AS INTEGER) " +
+		"WHEN substr(" + expr + ", -2) = 'us' THEN CAST(substr(" + expr + ", 1, length(" + expr + ") - 2) AS INTEGER) * 1000 " +
+		"WHEN substr(" + expr + ", -2) = 'ms' THEN CAST(substr(" + expr + ", 1, length(" + expr + ") - 2) AS INTEGER) * 1000000 " +
+		"ELSE (CASE WHEN substr(" + expr + ", 1, 1) = '-' THEN -1 ELSE 1 END) * (" + hours + " + " + mins + " + " + secs + ") END)"
+}
+
 // SQLiteTableRefusal says why table has no repository on SQLite (D116), or
 // is "" when it has one. The SQLite DDL refuses, for the whole service, a
-// @versioned table, a projection, a vector and a column SQLite has no
-// storage for (sqlmigrate), so a table that reaches here is one its DDL
-// holds; what is left is a column of bytes, a BLOB there, which the
-// repositories' values have no one form for, as a queue's have none
-// (SQLiteQueueRefusal), and a name SQLite reserves and the statements
-// leave bare.
+// projection, a vector and a column SQLite has no storage for (sqlmigrate),
+// so a table that reaches here is one its DDL holds; what is left is a name
+// SQLite reserves and the statements leave bare, or a type SQLite has no
+// storage for.
 func SQLiteTableRefusal(table *TableModel) string {
 	if sqliteReserved[strings.ToLower(table.Name)] && QuoteIdentifier(table.Name) == table.Name {
 		return fmt.Sprintf("its table is named %s, a word SQLite reserves, which the repository's statements leave unquoted", table.Name)
@@ -884,7 +912,7 @@ func SQLiteTableRefusal(table *TableModel) string {
 			return fmt.Sprintf("its column %s is named for a word SQLite reserves, which the repository's statements leave unquoted", c.Name)
 		}
 		if IsBinaryType(c.SQLType()) {
-			return fmt.Sprintf("its column %s is a BYTEA column, a BLOB on SQLite, which the SQLite repositories do not hold yet", c.Name)
+			continue
 		}
 		if reason := SQLiteQueueRefusal(c.SQLType()); reason != "" {
 			return fmt.Sprintf("its column %s %s", c.Name, reason)

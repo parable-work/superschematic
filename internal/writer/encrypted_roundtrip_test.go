@@ -3,7 +3,7 @@ package writer
 import (
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestEncryptedAndNamedFieldsRoundTrip: fixture-vault-db's Encrypted<T>

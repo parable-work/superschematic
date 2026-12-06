@@ -49,7 +49,7 @@ column or a sub-table row is never refused, and arms or clears no deadline.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { DateTimeFilter, ListFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UseView, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { DateTimeFilter, ListFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UseView, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -157,7 +157,7 @@ export type BatchRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   BatchPageKey,
   BatchRelations
->> & BatchUses;
+>> & OptimisticRepository<BatchRow, BatchUpdate, T.IdentityUUID> & BatchUses;
 
 /** The batch table, as the runtime reads and writes it. */
 export const batchTable: TableDefinition = {
@@ -210,6 +210,7 @@ export const batchTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM batch WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = batch.id", rows: "SELECT \"id\", \"title\", \"topic\", \"flags\", \"status\", \"status_entered_at\", \"_version\" FROM batch WHERE (id) IN (%s)" },
   },
@@ -355,7 +356,7 @@ export type JobRepository = WithoutUpserts<Repository<
   JobRelations,
   Readonly<Record<string, unknown>>,
   JobCreateBehaviors
->> & JobUses;
+>> & OptimisticRepository<JobRow, JobUpdate, T.IdentityUUID> & JobUses;
 
 /** The job table, as the runtime reads and writes it. */
 export const jobTable: TableDefinition = {
@@ -409,6 +410,7 @@ export const jobTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM job WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = job.id", rows: "SELECT \"id\", \"title\", \"step\", \"topic\", \"batch_id\", \"status\", \"status_entered_at\", \"_version\" FROM job WHERE (id) IN (%s)" },
   },

@@ -297,13 +297,21 @@ compiled server reads it, and no plan of a build drops it.
 ## `status`
 
 ```
-superschematic-migrate status --service NAME [--model] [--database-url URL]
+superschematic-migrate status --service NAME [--model | --json] [--database-url URL]
 ```
 
 Prints the applied model's hash, the plan in progress and its phase, and
 the steps logged for it. With `--model` it prints only the applied model's
 canonical JSON, which `superschematic migrate plan --from` takes, and fails
-when no model is applied. Between a plan's phases the applied model is the
+when no model is applied. With `--json` it prints the same status as one
+JSON object, which a stack's console reads for each database (#700):
+`version` (`1`), `service`, `recorded` (false, and nothing else, for a
+database with no state for the service), `dialect`, `modelHash` (absent
+while no model is applied), `planHash` (absent with no plan in progress)
+and `planPhase` (`expand` or `expanded` once the plan's expand steps are
+done, as above, and absent before), `updatedAt`, and `steps`, the plan in
+progress's logged steps, each a `step`, `phase`, `subject`, `startedAt`
+and, once it finished, `finishedAt`. Between a plan's phases the applied model is the
 plan's `expandedModel`, the schema the database holds. `status` only reads: it creates no table, and a
 database the runner never touched has no state.
 

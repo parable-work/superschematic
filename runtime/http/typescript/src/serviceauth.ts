@@ -80,6 +80,12 @@ export interface ServiceAuthIssuer {
   readonly jwksUrl?: string;
   /** With jwksUrl: a file whose trimmed contents the fetch sends as `Authorization: Bearer` (Kubernetes). */
   readonly jwksBearerTokenFile?: string;
+  /**
+   * With jwksUrl: a file of PEM certificates the fetch trusts for the URL's
+   * TLS in place of the system's roots, read again at each fetch: the
+   * Kubernetes cluster's CA, which the kubelet mounts beside the pod's token.
+   */
+  readonly jwksCaFile?: string;
   /** The issuer's public keys, when they are not fetched; each with its own kid. */
   readonly keys?: readonly PublicJwk[];
   /** The claim that names the caller; `sub` by default. */
@@ -102,10 +108,12 @@ export interface ServiceAuthenticatorOptions {
   readonly now?: () => number;
   /**
    * Fetches a JWKS and resolves its parsed JSON, sending `bearer` as
-   * `Authorization: Bearer` when given; rejects when it cannot. By default
-   * fetchKeySet: the global fetch, within 10 seconds and at most 1 MiB.
+   * `Authorization: Bearer` when given and trusting `ca`, the PEM of the
+   * issuer's jwksCaFile, in place of the system's roots when given;
+   * rejects when it cannot. By default fetchKeySet: the global fetch,
+   * within 10 seconds and at most 1 MiB, with Bun's `tls.ca` for a CA.
    */
-  readonly fetchKeys?: (url: string, bearer?: string) => Promise<unknown>;
+  readonly fetchKeys?: (url: string, bearer?: string, ca?: string) => Promise<unknown>;
   /**
    * Reads a jwksBearerTokenFile. By default node:fs/promises, reached
    * through process.getBuiltinModule so the module imports nothing from
@@ -336,7 +344,7 @@ class KeySource {
   private readonly remotes = new Map<string, RemoteKeys>();
 
   constructor(
-    private readonly fetchKeys: (url: string, bearer?: string) => Promise<unknown>,
+    private readonly fetchKeys: (url: string, bearer?: string, ca?: string) => Promise<unknown>,
     private readonly readFile: (path: string) => Promise<string>,
     private readonly now: () => number
   ) {}
@@ -386,7 +394,10 @@ class KeySource {
   private async fetch(remote: RemoteKeys, issuer: ServiceAuthIssuer, now: number): Promise<void> {
     try {
       const bearer = issuer.jwksBearerTokenFile ? (await this.readFile(issuer.jwksBearerTokenFile)).trim() : '';
-      remote.keys = fetchedKeys(await this.fetchKeys(issuer.jwksUrl!, bearer || undefined));
+      // Read again at each fetch, so a CA the cluster rotates is trusted
+      // at the next one.
+      const ca = issuer.jwksCaFile ? await this.readFile(issuer.jwksCaFile) : undefined;
+      remote.keys = fetchedKeys(await this.fetchKeys(issuer.jwksUrl!, bearer || undefined, ca));
       remote.fetchedAt = now;
       remote.error = undefined;
     } catch (error) {
@@ -470,20 +481,32 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-async function fetchJwks(url: string, bearer?: string): Promise<unknown> {
+async function fetchJwks(url: string, bearer?: string, ca?: string): Promise<unknown> {
   const headers: Record<string, string> = { accept: 'application/json' };
   if (bearer) headers.authorization = `Bearer ${bearer}`;
-  return fetchKeySet(url, headers);
+  return fetchKeySet(url, headers, ca);
 }
 
 /**
  * GETs the key set at url and resolves its parsed JSON, within 10 seconds
  * and of at most MAX_KEY_SET_BYTES, as Go's serviceauth.HTTPFetcher and
  * Rust's http_client fetch one; it rejects past either, and on a status
- * other than 2xx.
+ * other than 2xx. With ca, the PEM of a CA bundle such as a Kubernetes
+ * cluster's, it trusts that bundle in place of the system's roots, through
+ * Bun's `tls.ca` fetch option; a runtime whose fetch takes no CA, Node.js
+ * among them, is refused rather than let fall back to the system's roots,
+ * and a deployment there passes fetchKeys.
  */
-export async function fetchKeySet(url: string, headers: Record<string, string> = { accept: 'application/json' }): Promise<unknown> {
-  const response = await fetch(url, { headers, signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS) });
+export async function fetchKeySet(url: string, headers: Record<string, string> = { accept: 'application/json' }, ca?: string): Promise<unknown> {
+  const init: RequestInit & { tls?: { ca: string } } = { headers, signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS) };
+  if (ca !== undefined) {
+    if (!certificatePem.test(ca)) throw new Error(`GET ${url}: the CA file holds no PEM certificate`);
+    if ((globalThis as { Bun?: unknown }).Bun === undefined) {
+      throw new Error(`GET ${url}: this runtime's fetch takes no CA; pass fetchKeys a fetch that trusts the CA file`);
+    }
+    init.tls = { ca };
+  }
+  const response = await fetch(url, init);
   if (!response.ok) {
     await response.body?.cancel();
     throw new Error(`GET ${url}: status ${response.status}`);
@@ -498,6 +521,9 @@ export async function fetchKeySet(url: string, headers: Record<string, string> =
   if (!bytes) throw tooLarge();
   return JSON.parse(new TextDecoder().decode(bytes));
 }
+
+/** A PEM certificate block, which a CA file must hold at least one of. */
+const certificatePem = /-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/u;
 
 interface FsPromisesLike {
   readFile(path: string, encoding: 'utf8'): Promise<string>;
@@ -678,6 +704,7 @@ function issuersOf(config: ServiceAuthConfig): Map<string, Issuer> {
     const listed = entry.keys !== undefined && entry.keys.length > 0;
     if (fetched === listed) configError(`${at} needs jwksUrl or keys, not both`);
     if (entry.jwksBearerTokenFile && !fetched) configError(`${at}.jwksBearerTokenFile is read with jwksUrl only`);
+    if (entry.jwksCaFile && !fetched) configError(`${at}.jwksCaFile is read with jwksUrl only`);
     if (entry.subjectClaim !== undefined && typeof entry.subjectClaim !== 'string') configError(`${at}.subjectClaim must be a claim name`);
     const max = entry.maxLifetimeSeconds;
     if (max !== undefined && !(typeof max === 'number' && max >= 0)) configError(`${at}.maxLifetimeSeconds must be a number, 0 or more`);

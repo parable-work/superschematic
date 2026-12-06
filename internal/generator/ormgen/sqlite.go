@@ -6,6 +6,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // The Go ORM's repositories on SQLite (D116), for a database whose DB
@@ -33,6 +34,10 @@ type SQLiteTable struct {
 	// Statements are the table's statements on SQLite.
 	Statements sqlutil.TableStatements
 
+	// Merge is what MergeInto runs on SQLite (sqlutil.SQLiteMergePlanOf, D147);
+	// nil for a table that does not implement Mergeable.
+	Merge *sqlutil.MergePlan
+
 	// Clauses are sqlutil.SQLiteClauses, used for list-update clauses (#814).
 	Clauses sqlutil.Clauses
 
@@ -55,6 +60,13 @@ type SQLiteTable struct {
 	// Relations are the to-one relations a read hydrates when its fields
 	// select them.
 	Relations []SQLiteRelation
+
+	// BlindIndexes are the filter's @blindIndex Encrypted<T> members
+	// (#661), whose eq and in compare the companion column's tokens, and
+	// StaleTenant is Statements.Stale kept to the tenant's rows, its id
+	// ?3, for a @tenantScoped table with an Encrypted<T> field (D85).
+	BlindIndexes []SQLiteBlindIndex
+	StaleTenant  string
 
 	// CreatedBy and UpdatedBy are the table's audit fields of who wrote a
 	// row, nil without one, and UpdatedByColumn and DeletedByColumn the
@@ -104,6 +116,7 @@ type SQLiteColumn struct {
 	Boolean   bool
 	Interval  bool
 	Numeric   bool
+	Binary    bool
 	JSON      bool
 	JSONNull  bool
 	List      bool
@@ -117,6 +130,27 @@ type SQLiteColumn struct {
 	Auto        bool
 	ZeroUnset   bool
 	EnumDefault string
+
+	// Encrypted is an Encrypted<T> field's column (D85), which holds its
+	// envelope as text: TypeTag is its v2 type tag, "" for a string's v1
+	// one, and BlindIndex its @blindIndex companion column, quoted, or ""
+	// (#661).
+	Encrypted  bool
+	TypeTag    string
+	BlindIndex string
+}
+
+// SQLiteBlindIndex is a @blindIndex Encrypted<T> member of a table's filter
+// (#661): GoField its member, Field the schema's field, TypeTag its v2 type
+// tag, Qualified its companion column qualified by its table, and IsNull and
+// IsNotNull the conditions on its own column.
+type SQLiteBlindIndex struct {
+	GoField   string
+	Field     string
+	TypeTag   string
+	Qualified string
+	IsNull    string
+	IsNotNull string
 }
 
 // SQLiteFilter is a member of a table's filter, Field (f.Name, or
@@ -177,6 +211,14 @@ type SQLiteUpdate struct {
 	Nullable  bool
 	IsIDList  bool
 	GoType    string
+
+	// Encrypted is an Encrypted<T> member, and BlindIndex its @blindIndex
+	// companion column, quoted, or "": in a table that carries its sealed
+	// values beside the row (UseSealedValues, #661), an update seals its
+	// value under its row's key (sealedSets), and its null clears the
+	// companion too.
+	Encrypted  bool
+	BlindIndex string
 }
 
 // UpdatableIDLists returns the mutable ID-list updates on this SQLite table (#814).
@@ -212,9 +254,17 @@ type SQLiteRelation struct {
 }
 
 // sqliteTableOf is repo's table on SQLite.
-func sqliteTableOf(repo *Repository) (*SQLiteTable, error) {
+func sqliteTableOf(schema *ir.Schema, tables []sqlutil.TableModel, repo *Repository) (*SQLiteTable, error) {
 	table := repo.Table
 	out := &SQLiteTable{Refusal: sqliteRefusal(repo), DefaultLimit: sqlutil.DefaultLimit, BatchRows: table.BatchRowsOf(sqlutil.SQLiteMaxParameters)}
+	if out.Refusal == "" && repo.Merge != nil {
+		plan, err := sqlutil.SQLiteMergePlanOf(schema, tables, repo.TypeName)
+		if err != nil {
+			out.Refusal = err.Error()
+		} else {
+			out.Merge = plan
+		}
+	}
 	if out.Refusal == "" {
 		out.Statements = sqlutil.SQLiteTableStatementsOf(table)
 		if err := out.Statements.CheckFormats(); err != nil {
@@ -240,6 +290,7 @@ func sqliteTableOf(repo *Repository) (*SQLiteTable, error) {
 			Boolean:     c.Class.BoolLike,
 			Interval:    c.Class.Interval,
 			Numeric:     c.Class.Decimal,
+			Binary:      c.Class.Binary || sqlutil.IsBinaryType(c.SQLType()),
 		}
 		member := repo.OrderedMembers[i]
 		switch {
@@ -284,7 +335,22 @@ func sqliteTableOf(repo *Repository) (*SQLiteTable, error) {
 			column.Auto = f.IsAuditTimestamp || f.IsInternalMetadata
 			column.ZeroUnset = f.DefaultsToNow
 			column.JSONNull = f.PreservesExplicitJSONNull && f.IsRequired
-			if f.FilterKind != "" {
+			if c.Encrypted {
+				// The column holds the envelope's text, whatever T is.
+				column.Encrypted, column.TypeTag, column.BlindIndex = true, c.EncryptedTypeTag, c.BlindIndexQuoted
+				column.JSON, column.List, column.UUID, column.Timestamp, column.Binary = false, false, false, false, false
+				column.Boolean, column.Interval, column.Numeric, column.JSONNull = false, false, false, false
+			}
+			if f.FilterKind == sqlutil.FilterBlindIndex {
+				out.BlindIndexes = append(out.BlindIndexes, SQLiteBlindIndex{
+					GoField:   codegen.ToPascalCase(f.Name),
+					Field:     f.Name,
+					TypeTag:   c.EncryptedTypeTag,
+					Qualified: c.BlindIndexQualified,
+					IsNull:    strings.Replace(clauses.IsNull, "%s", c.Qualified, 1),
+					IsNotNull: strings.Replace(clauses.IsNotNull, "%s", c.Qualified, 1),
+				})
+			} else if f.FilterKind != "" {
 				out.Filters = append(out.Filters, SQLiteFilter{
 					Field:      "f." + codegen.ToPascalCase(f.Name),
 					Conditions: sqliteConditions("f."+codegen.ToPascalCase(f.Name), f.FilterKind, c.Qualified, c.Filter == sqlutil.FilterJSON, f.StateEnum != "", clauses),
@@ -292,15 +358,17 @@ func sqliteTableOf(repo *Repository) (*SQLiteTable, error) {
 			}
 			if !f.IsPrimaryKey && !f.IsAuditField && !f.IsInternalMetadata && !f.IsOwned {
 				out.Updates = append(out.Updates, SQLiteUpdate{
-					GoField:   codegen.ToPascalCase(f.Name),
-					Column:    i,
-					Name:      c.Name,
-					FieldName: f.Name,
-					Quoted:    c.Quoted,
-					Qualified: c.Qualified,
-					Nullable:  !f.IsRequired,
-					IsIDList:  f.IsIDList,
-					GoType:    f.GoType,
+					GoField:    codegen.ToPascalCase(f.Name),
+					Column:     i,
+					Name:       c.Name,
+					FieldName:  f.Name,
+					Quoted:     c.Quoted,
+					Qualified:  c.Qualified,
+					Nullable:   !f.IsRequired,
+					IsIDList:   f.IsIDList,
+					GoType:     f.GoType,
+					Encrypted:  c.Encrypted,
+					BlindIndex: c.BlindIndexQuoted,
 				})
 			}
 			switch f.Name {
@@ -323,6 +391,20 @@ func sqliteTableOf(repo *Repository) (*SQLiteTable, error) {
 	}
 	if table.Search {
 		out.Search = strings.Replace(clauses.Search, "%s", table.SearchColumn, 1)
+	}
+	if bidx := len(out.BlindIndexes); bidx > 0 {
+		// A row's insert binds each @blindIndex token beside its columns.
+		out.BatchRows = max(1, (sqlutil.SQLiteMaxParameters-sqlutil.UpsertStamps)/(len(table.InsertColumns())+bidx))
+	}
+	if out.Refusal == "" && table.TenantScoped && out.Statements.Stale != "" {
+		// Reencrypt reads the stale rows of the caller's tenant alone, as
+		// Postgres's row-level security keeps it to them.
+		tenant := table.TenantColumn
+		if tenant == "" {
+			tenant = ir.TenantIDColumn
+		}
+		stale := strings.Replace(out.Statements.Stale, " WHERE ", " WHERE (", 1)
+		out.StaleTenant = strings.Replace(stale, " ORDER BY ", `) AND "`+tenant+`" = ?3 ORDER BY `, 1)
 	}
 	for i, key := range table.UniqueKeys {
 		k := key.SQLite()
@@ -372,10 +454,11 @@ func sqliteRefusal(repo *Repository) string {
 		return "it is @versioned with a history kept for some days (retentionDays), which SQLite has no prune of"
 	case len(repo.VectorFields) > 0:
 		return "it has a vector column, which SQLite has no storage for"
-	case len(repo.EncryptedFields) > 0:
-		return "it has an Encrypted<T> field, which the Go repositories do not seal on SQLite yet"
-	case repo.Merge != nil:
-		return "it implements Mergeable, whose MergeInto the Go repositories run on Postgres alone"
+	case repo.UseSealedValues() && repo.HasBehaviors:
+		// The SQLite repository seals typed Encrypted<T> envelopes and
+		// @blindIndex tokens beside the row (#661, D180); the behaviors'
+		// core writes a row whose sealed fields it carries in the row alone.
+		return "it composes behaviors and has a typed Encrypted<T> or @blindIndex field, which the behaviors' core does not seal on SQLite yet"
 	case repo.Released:
 		return "it holds a version graph's released rows, which the version graph keeps on Postgres alone"
 	}
@@ -394,12 +477,28 @@ func sqliteRefusal(repo *Repository) string {
 // string when binding SQLite args.
 func sqliteConditions(field string, kind sqlutil.FilterKind, qualified string, json, asString bool, clauses sqlutil.Clauses) []SQLiteCondition {
 	on := func(clause string) string { return strings.Replace(clause, "%s", qualified, 1) }
+	rangeOn := on
+	rangeValue := func(expr string) string { return "" }
 	placeholder := clauses.Placeholder
 	eq, ne, in, noneOf := on(clauses.Eq), on(clauses.Ne), on(clauses.In), on(clauses.NoneOf)
 	if json {
 		j := sqlutil.SQLiteJSONClauses()
 		eq, ne, in, noneOf = on(j.Eq), on(j.Ne), on(j.In), on(j.NoneOf)
 		placeholder = j.Value
+	}
+	if kind == sqlutil.FilterDuration {
+		nsExpr := sqlutil.SQLiteDurationNanoseconds(qualified)
+		rangeOn = func(clause string) string { return strings.Replace(clause, "%s", nsExpr, 1) }
+		rangeValue = func(expr string) string { return "int64(" + expr + ")" }
+	}
+	if kind == sqlutil.FilterDecimal {
+		numCol := "CAST(" + qualified + " AS NUMERIC)"
+		numOn := func(clause string) string {
+			s := strings.Replace(clause, "%s", numCol, 1)
+			return strings.Replace(s, "?%d", "CAST(?%d AS NUMERIC)", 1)
+		}
+		eq, ne = numOn(clauses.Eq), numOn(clauses.Ne)
+		rangeOn = numOn
 	}
 	value := func(expr string) string {
 		if asString {
@@ -426,6 +525,12 @@ func sqliteConditions(field string, kind sqlutil.FilterKind, qualified string, j
 		}
 		return expr
 	}
+	valForRange := func(expr string) string {
+		if v := rangeValue(expr); v != "" {
+			return v
+		}
+		return value(expr)
+	}
 	min, max := "Min", "Max"
 	if kind == sqlutil.FilterDateTime || kind == sqlutil.FilterDate {
 		min, max = "Start", "End"
@@ -447,13 +552,13 @@ func sqliteConditions(field string, kind sqlutil.FilterKind, qualified string, j
 		case sqlutil.FilterNe:
 			c.Member, c.SQL, c.Value = "Ne", ne, value("*"+field+".Ne")
 		case sqlutil.FilterGt:
-			c.Member, c.SQL, c.Value = "Gt", on(clauses.Gt), value("*"+field+".Gt")
+			c.Member, c.SQL, c.Value = "Gt", rangeOn(clauses.Gt), valForRange("*"+field+".Gt")
 		case sqlutil.FilterGte:
-			c.Member, c.SQL, c.Value = "Gte", on(clauses.Gte), value("*"+field+".Gte")
+			c.Member, c.SQL, c.Value = "Gte", rangeOn(clauses.Gte), valForRange("*"+field+".Gte")
 		case sqlutil.FilterLt:
-			c.Member, c.SQL, c.Value = "Lt", on(clauses.Lt), value("*"+field+".Lt")
+			c.Member, c.SQL, c.Value = "Lt", rangeOn(clauses.Lt), valForRange("*"+field+".Lt")
 		case sqlutil.FilterLte:
-			c.Member, c.SQL, c.Value = "Lte", on(clauses.Lte), value("*"+field+".Lte")
+			c.Member, c.SQL, c.Value = "Lte", rangeOn(clauses.Lte), valForRange("*"+field+".Lte")
 		case sqlutil.FilterILike:
 			c.Member, c.SQL, c.Value = "ILike", on(clauses.ILike), `"%"+*`+field+`.ILike+"%"`
 		case sqlutil.FilterIn:
@@ -461,8 +566,8 @@ func sqliteConditions(field string, kind sqlutil.FilterKind, qualified string, j
 		case sqlutil.FilterNotIn:
 			c.Op, c.Member, c.SQL, c.Loop, c.Value = sqlutil.FilterIn, "NotIn", noneOf, "value", value("value")
 		case sqlutil.FilterBetween:
-			c.Member, c.SQL, c.SQL2 = "Between", on(clauses.Gte), on(clauses.Lte)
-			c.MinValue, c.MaxValue = value(field+".Between."+min), value(field+".Between."+max)
+			c.Member, c.SQL, c.SQL2 = "Between", rangeOn(clauses.Gte), rangeOn(clauses.Lte)
+			c.MinValue, c.MaxValue = valForRange(field+".Between."+min), valForRange(field+".Between."+max)
 		case sqlutil.FilterIsNull:
 			c.Member, c.SQL, c.SQL2 = "IsNull", on(clauses.IsNull), on(clauses.IsNotNull)
 		}

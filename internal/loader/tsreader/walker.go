@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/loader/verify"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // walker converts the AST of a service's schema files into the v2 Schema IR.
@@ -594,7 +594,7 @@ func (w *walker) versionGraphScalars(d decoratorRef, out *ir.VersionGraphConfig,
 // singleton?, released? }). graph and parent.of name schema classes as values. The
 // object literal is walked here rather than evaluated whole, so each bad
 // property is reported at its value; see the registration in
-// internal/registry/core_decorators.go for why the decorator has no Apply.
+// registry/core_decorators.go for why the decorator has no Apply.
 func (w *walker) graphMemberFromDecorator(d decoratorRef) (*ir.GraphMemberConfig, *SchemaError) {
 	if len(d.args) != 1 || d.args[0].Kind != kindObjectLiteralExpression {
 		return nil, errorAtNode(d.node, "@graphMember takes one config object literal")

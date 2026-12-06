@@ -17,8 +17,8 @@ import (
 	"slices"
 	"sort"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // Package is the npm authoring package the fixture's TypeScript decorators

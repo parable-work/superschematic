@@ -6,10 +6,10 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
+	"github.com/parable-work/superschematic/registry"
 )
 
 const dbWithoutGoTypesError = "schema config for fixture-db: kind DB needs outputs.types.go: the Go ORM, which the DB kind always generates, imports the Go types"

@@ -5,7 +5,7 @@
 package tasks
 
 import (
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/tasks"
 )
 

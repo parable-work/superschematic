@@ -22,12 +22,12 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
 	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/stackdeploy"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
-	publicregistry "github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/loader"
+	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack/stacktest"
 )
 
@@ -72,7 +72,7 @@ var tsAPIs = tsOrder[3 : len(tsOrder)-1]
 // loadFixture loads the Go one.
 func loadTypeScriptFixture(t *testing.T) fixture {
 	t.Helper()
-	reg, err := publicregistry.Assemble(publicregistry.DefaultNaming(), &stacktest.Extension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), &stacktest.Extension{})
 	if err != nil {
 		t.Fatal(err)
 	}

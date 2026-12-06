@@ -4,7 +4,7 @@
 //
 // links the core alone; cli.New(cli.Config{}, ext.Extension{}) links an
 // extension. Every command assembles its registry per invocation from the
-// naming file it resolves (registry.Assemble with the extensions given
+// naming file it resolves (generator.Assemble with the extensions given
 // here), so the same command tree serves a core-only binary and one that
 // carries extensions. A binary hands the error Execute returns to Exit.
 //
@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/parable-work/superschematic/internal/buildcache"
+	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/release"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -153,5 +154,5 @@ func Exit(err error) {
 // binary carries, then Finalize (which rejects a naming file whose
 // auth_provider names a provider no linked extension registered).
 func (a *app) resolveRegistry(names registry.Naming) (*registry.Registry, error) {
-	return registry.Assemble(names, a.exts...)
+	return generator.Assemble(names, a.exts...)
 }

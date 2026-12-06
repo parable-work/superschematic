@@ -12,7 +12,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/cigen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
 	ir "github.com/parable-work/superschematic/ir"
-	publicregistry "github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // rustGolden is the workflow of a stack whose Rust servers, job and worker
@@ -22,18 +22,18 @@ const rustGolden = "testdata/golden/stock-stack.yml"
 // stockRequest is storefrontRequest's stack with a Go server and two Rust
 // ones in place of the TypeScript servers (D57), and a Rust job and a Rust
 // worker of shop-stock (D65).
-func stockRequest() publicregistry.CIRequest {
+func stockRequest() registry.CIRequest {
 	req := storefrontRequest()
 	req.Stack.Name, req.Stack.Dir = "stock-stack", "schemas/services/stock-stack"
 	req.Stack.TypeScriptImplementations = nil
 	env := *req.Environments[0].Environment
 	env.Stack = "stock-stack"
 	env.Deployables = []*ir.ResolvedDeployable{
-		{Name: "Orders", Kind: ir.DeployableServer, Language: publicregistry.APILanguageGo, Services: []ir.ServiceRef{{Name: "shop-orders", Kind: ir.SchemaKindAPI}}},
-		{Name: "pricing", Kind: ir.DeployableServer, Language: publicregistry.APILanguageRust, Services: []ir.ServiceRef{{Name: "shop-pricing", Kind: ir.SchemaKindAPI}}},
-		{Name: "stock", Kind: ir.DeployableServer, Language: publicregistry.APILanguageRust, Services: []ir.ServiceRef{{Name: "shop-stock", Kind: ir.SchemaKindAPI}}},
-		{Name: "shop-stock-reorder-stock", Kind: ir.DeployableWorker, Language: publicregistry.APILanguageRust, Services: []ir.ServiceRef{{Name: "shop-stock", Kind: ir.SchemaKindAPI}}},
-		{Name: "shop-stock-place-restock-orders", Kind: ir.DeployableJob, Language: publicregistry.APILanguageRust, Services: []ir.ServiceRef{{Name: "shop-stock", Kind: ir.SchemaKindAPI}}},
+		{Name: "Orders", Kind: ir.DeployableServer, Language: registry.APILanguageGo, Services: []ir.ServiceRef{{Name: "shop-orders", Kind: ir.SchemaKindAPI}}},
+		{Name: "pricing", Kind: ir.DeployableServer, Language: registry.APILanguageRust, Services: []ir.ServiceRef{{Name: "shop-pricing", Kind: ir.SchemaKindAPI}}},
+		{Name: "stock", Kind: ir.DeployableServer, Language: registry.APILanguageRust, Services: []ir.ServiceRef{{Name: "shop-stock", Kind: ir.SchemaKindAPI}}},
+		{Name: "shop-stock-reorder-stock", Kind: ir.DeployableWorker, Language: registry.APILanguageRust, Services: []ir.ServiceRef{{Name: "shop-stock", Kind: ir.SchemaKindAPI}}},
+		{Name: "shop-stock-place-restock-orders", Kind: ir.DeployableJob, Language: registry.APILanguageRust, Services: []ir.ServiceRef{{Name: "shop-stock", Kind: ir.SchemaKindAPI}}},
 	}
 	req.Environments[0].Environment = &env
 	return req
@@ -127,7 +127,7 @@ func TestRustServersWithCraneliftCodegen(t *testing.T) {
 		t.Fatal(err)
 	}
 	llvmReq := stockRequest()
-	llvmReq.Options.RustCodegen = publicregistry.CIRustCodegenLLVM
+	llvmReq.Options.RustCodegen = registry.CIRustCodegenLLVM
 	llvmFiles, err := cigen.GitHub().Render(llvmReq)
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +137,7 @@ func TestRustServersWithCraneliftCodegen(t *testing.T) {
 	}
 
 	req := stockRequest()
-	req.Options.RustCodegen = publicregistry.CIRustCodegenCranelift
+	req.Options.RustCodegen = registry.CIRustCodegenCranelift
 	files, err := cigen.GitHub().Render(req)
 	if err != nil {
 		t.Fatal(err)

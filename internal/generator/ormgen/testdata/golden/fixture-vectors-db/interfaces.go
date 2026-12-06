@@ -104,6 +104,37 @@ type PassageRepositoryInterface interface {
 	Nearest(ctx context.Context, field PassageVectorField, vector types.EmbeddingVector, opts *PassageNearestOptions) ([]PassageNeighbour, error)
 }
 
+// ReadOnlySummaryRepositoryInterface is the reads of SummaryRepositoryInterface (D150).
+type ReadOnlySummaryRepositoryInterface interface {
+	GetOne(ctx context.Context, id types.IdentityUUID, opts *SummaryGetOptions) (*types.Summary, error)
+	GetManyByIDs(ctx context.Context, ids []types.IdentityUUID) (map[types.IdentityUUID]*types.Summary, error)
+	FindOne(ctx context.Context, filter *SummaryFilter, opts *SummaryFindOptions) (*types.Summary, error)
+	FindMany(ctx context.Context, filter *SummaryFilter, opts *SummaryFindOptions) ([]*types.Summary, int, error)
+	FindPage(ctx context.Context, filter *SummaryFilter, opts *SummaryPageOptions) (*SummaryPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Summary, error)
+	Nearest(ctx context.Context, field SummaryVectorField, vector types.EmbeddingVector, opts *SummaryNearestOptions) ([]SummaryNeighbour, error)
+}
+
+// SummaryRepositoryInterface defines the contract for Summary data access.
+type SummaryRepositoryInterface interface {
+	GetOne(ctx context.Context, id types.IdentityUUID, opts *SummaryGetOptions) (*types.Summary, error)
+	GetManyByIDs(ctx context.Context, ids []types.IdentityUUID) (map[types.IdentityUUID]*types.Summary, error)
+	FindOne(ctx context.Context, filter *SummaryFilter, opts *SummaryFindOptions) (*types.Summary, error)
+	FindMany(ctx context.Context, filter *SummaryFilter, opts *SummaryFindOptions) ([]*types.Summary, int, error)
+	FindPage(ctx context.Context, filter *SummaryFilter, opts *SummaryPageOptions) (*SummaryPage, error)
+	QueryRows(ctx context.Context, sql string, args ...any) ([]*types.Summary, error)
+	CreateOne(ctx context.Context, input *types.Summary) (*types.Summary, error)
+	CreateMany(ctx context.Context, inputs []*types.Summary) ([]*types.Summary, error)
+	UpsertOne(ctx context.Context, input *types.Summary, on SummaryUniqueKey, update *SummaryUpdate) (*types.Summary, error)
+	UpsertOneResult(ctx context.Context, input *types.Summary, on SummaryUniqueKey, update *SummaryUpdate, opts *UpsertOptions) (UpsertResult[*types.Summary], error)
+	UpsertMany(ctx context.Context, inputs []*types.Summary, on SummaryUniqueKey, update SummaryFields, opts *UpsertOptions) ([]UpsertResult[*types.Summary], error)
+	UpdateOne(ctx context.Context, id types.IdentityUUID, update *SummaryUpdate) (*types.Summary, error)
+	UpdateMany(ctx context.Context, filter *SummaryFilter, update *SummaryUpdate) (int, error)
+	DeleteOne(ctx context.Context, id types.IdentityUUID) error
+	DeleteMany(ctx context.Context, filter *SummaryFilter) (int, error)
+	Nearest(ctx context.Context, field SummaryVectorField, vector types.EmbeddingVector, opts *SummaryNearestOptions) ([]SummaryNeighbour, error)
+}
+
 // ReadOnlyTextEmbeddingRepositoryInterface is the reads of TextEmbeddingRepositoryInterface (D150).
 type ReadOnlyTextEmbeddingRepositoryInterface interface {
 	GetOne(ctx context.Context, id types.IdentityUUID, opts *TextEmbeddingGetOptions) (*types.TextEmbedding, error)
@@ -142,6 +173,7 @@ type ReadOnlyDatabaseInterface interface {
 	GetChunkReadOnlyRepository() ReadOnlyChunkRepositoryInterface
 	GetLedgerLineReadOnlyRepository() ReadOnlyLedgerLineRepositoryInterface
 	GetPassageReadOnlyRepository() ReadOnlyPassageRepositoryInterface
+	GetSummaryReadOnlyRepository() ReadOnlySummaryRepositoryInterface
 	GetTextEmbeddingReadOnlyRepository() ReadOnlyTextEmbeddingRepositoryInterface
 	ReadOnlyTransaction(ctx context.Context, fn func(ReadOnlyTxInterface) error) error
 	Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error)
@@ -155,6 +187,7 @@ type ReadOnlyTxInterface interface {
 	GetChunkReadOnlyRepository() ReadOnlyChunkRepositoryInterface
 	GetLedgerLineReadOnlyRepository() ReadOnlyLedgerLineRepositoryInterface
 	GetPassageReadOnlyRepository() ReadOnlyPassageRepositoryInterface
+	GetSummaryReadOnlyRepository() ReadOnlySummaryRepositoryInterface
 	GetTextEmbeddingReadOnlyRepository() ReadOnlyTextEmbeddingRepositoryInterface
 	Query(ctx context.Context, sql string, arguments ...any) (pgx.Rows, error)
 }
@@ -175,6 +208,8 @@ type DatabaseInterface interface {
 	GetLedgerLineReadOnlyRepository() ReadOnlyLedgerLineRepositoryInterface
 	GetPassageRepository() PassageRepositoryInterface
 	GetPassageReadOnlyRepository() ReadOnlyPassageRepositoryInterface
+	GetSummaryRepository() SummaryRepositoryInterface
+	GetSummaryReadOnlyRepository() ReadOnlySummaryRepositoryInterface
 	GetTextEmbeddingRepository() TextEmbeddingRepositoryInterface
 	GetTextEmbeddingReadOnlyRepository() ReadOnlyTextEmbeddingRepositoryInterface
 }
@@ -190,6 +225,8 @@ type TxInterface interface {
 	GetLedgerLineReadOnlyRepository() ReadOnlyLedgerLineRepositoryInterface
 	GetPassageRepository() PassageRepositoryInterface
 	GetPassageReadOnlyRepository() ReadOnlyPassageRepositoryInterface
+	GetSummaryRepository() SummaryRepositoryInterface
+	GetSummaryReadOnlyRepository() ReadOnlySummaryRepositoryInterface
 	GetTextEmbeddingRepository() TextEmbeddingRepositoryInterface
 	GetTextEmbeddingReadOnlyRepository() ReadOnlyTextEmbeddingRepositoryInterface
 }
@@ -200,6 +237,7 @@ type NoOpDatabase struct {
 	Chunk         *NoOpChunkRepository
 	LedgerLine    *NoOpLedgerLineRepository
 	Passage       *NoOpPassageRepository
+	Summary       *NoOpSummaryRepository
 	TextEmbedding *NoOpTextEmbeddingRepository
 }
 
@@ -208,6 +246,7 @@ type NoOpTx struct {
 	Chunk         *NoOpChunkRepository
 	LedgerLine    *NoOpLedgerLineRepository
 	Passage       *NoOpPassageRepository
+	Summary       *NoOpSummaryRepository
 	TextEmbedding *NoOpTextEmbeddingRepository
 }
 
@@ -221,6 +260,8 @@ func NewNoOpDatabase() *NoOpDatabase {
 	tx.LedgerLine = db.LedgerLine
 	db.Passage = &NoOpPassageRepository{}
 	tx.Passage = db.Passage
+	db.Summary = &NoOpSummaryRepository{}
+	tx.Summary = db.Summary
 	db.TextEmbedding = &NoOpTextEmbeddingRepository{}
 	tx.TextEmbedding = db.TextEmbedding
 	return db
@@ -584,6 +625,96 @@ func (r *NoOpPassageRepository) Nearest(_ context.Context, _ PassageVectorField,
 	return nil, nil
 }
 
+func (db *NoOpDatabase) GetSummaryRepository() SummaryRepositoryInterface {
+	return db.Summary
+}
+
+func (db *NoOpDatabase) GetSummaryReadOnlyRepository() ReadOnlySummaryRepositoryInterface {
+	return db.Summary
+}
+
+func (tx *NoOpTx) GetSummaryRepository() SummaryRepositoryInterface {
+	return tx.Summary
+}
+
+func (tx *NoOpTx) GetSummaryReadOnlyRepository() ReadOnlySummaryRepositoryInterface {
+	return tx.Summary
+}
+
+// NoOpSummaryRepository provides deterministic no-op repository behavior.
+type NoOpSummaryRepository struct{}
+
+func (r *NoOpSummaryRepository) GetOne(_ context.Context, _ types.IdentityUUID, _ *SummaryGetOptions) (*types.Summary, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpSummaryRepository) GetManyByIDs(_ context.Context, _ []types.IdentityUUID) (map[types.IdentityUUID]*types.Summary, error) {
+	return map[types.IdentityUUID]*types.Summary{}, nil
+}
+
+func (r *NoOpSummaryRepository) FindOne(_ context.Context, _ *SummaryFilter, _ *SummaryFindOptions) (*types.Summary, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpSummaryRepository) FindMany(_ context.Context, _ *SummaryFilter, _ *SummaryFindOptions) ([]*types.Summary, int, error) {
+	return []*types.Summary{}, 0, nil
+}
+
+func (r *NoOpSummaryRepository) FindPage(_ context.Context, _ *SummaryFilter, _ *SummaryPageOptions) (*SummaryPage, error) {
+	return &SummaryPage{Rows: []*types.Summary{}}, nil
+}
+
+func (r *NoOpSummaryRepository) QueryRows(_ context.Context, _ string, _ ...any) ([]*types.Summary, error) {
+	return []*types.Summary{}, nil
+}
+
+func (r *NoOpSummaryRepository) CreateOne(_ context.Context, input *types.Summary) (*types.Summary, error) {
+	return input, nil
+}
+
+func (r *NoOpSummaryRepository) CreateMany(_ context.Context, inputs []*types.Summary) ([]*types.Summary, error) {
+	if inputs == nil {
+		return []*types.Summary{}, nil
+	}
+	return inputs, nil
+}
+
+func (r *NoOpSummaryRepository) UpsertOne(_ context.Context, input *types.Summary, _ SummaryUniqueKey, _ *SummaryUpdate) (*types.Summary, error) {
+	return input, nil
+}
+
+func (r *NoOpSummaryRepository) UpsertOneResult(_ context.Context, input *types.Summary, _ SummaryUniqueKey, _ *SummaryUpdate, _ *UpsertOptions) (UpsertResult[*types.Summary], error) {
+	return UpsertResult[*types.Summary]{Row: input, Status: UpsertInserted}, nil
+}
+
+func (r *NoOpSummaryRepository) UpsertMany(_ context.Context, inputs []*types.Summary, _ SummaryUniqueKey, _ SummaryFields, _ *UpsertOptions) ([]UpsertResult[*types.Summary], error) {
+	results := make([]UpsertResult[*types.Summary], len(inputs))
+	for i, input := range inputs {
+		results[i] = UpsertResult[*types.Summary]{Row: input, Status: UpsertInserted}
+	}
+	return results, nil
+}
+
+func (r *NoOpSummaryRepository) UpdateOne(_ context.Context, _ types.IdentityUUID, _ *SummaryUpdate) (*types.Summary, error) {
+	return nil, ErrNotFound
+}
+
+func (r *NoOpSummaryRepository) UpdateMany(_ context.Context, _ *SummaryFilter, _ *SummaryUpdate) (int, error) {
+	return 0, nil
+}
+
+func (r *NoOpSummaryRepository) DeleteOne(_ context.Context, _ types.IdentityUUID) error {
+	return nil
+}
+
+func (r *NoOpSummaryRepository) DeleteMany(_ context.Context, _ *SummaryFilter) (int, error) {
+	return 0, nil
+}
+
+func (r *NoOpSummaryRepository) Nearest(_ context.Context, _ SummaryVectorField, _ types.EmbeddingVector, _ *SummaryNearestOptions) ([]SummaryNeighbour, error) {
+	return nil, nil
+}
+
 func (db *NoOpDatabase) GetTextEmbeddingRepository() TextEmbeddingRepositoryInterface {
 	return db.TextEmbedding
 }
@@ -695,6 +826,10 @@ var (
 	_ PassageRepositoryInterface               = (*NoOpPassageRepository)(nil)
 	_ ReadOnlyPassageRepositoryInterface       = (*PassageRepository)(nil)
 	_ ReadOnlyPassageRepositoryInterface       = (*NoOpPassageRepository)(nil)
+	_ SummaryRepositoryInterface               = (*SummaryRepository)(nil)
+	_ SummaryRepositoryInterface               = (*NoOpSummaryRepository)(nil)
+	_ ReadOnlySummaryRepositoryInterface       = (*SummaryRepository)(nil)
+	_ ReadOnlySummaryRepositoryInterface       = (*NoOpSummaryRepository)(nil)
 	_ TextEmbeddingRepositoryInterface         = (*TextEmbeddingRepository)(nil)
 	_ TextEmbeddingRepositoryInterface         = (*NoOpTextEmbeddingRepository)(nil)
 	_ ReadOnlyTextEmbeddingRepositoryInterface = (*TextEmbeddingRepository)(nil)

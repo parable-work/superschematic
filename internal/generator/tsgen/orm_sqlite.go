@@ -65,6 +65,12 @@ func sqliteORMTable(schema *ir.Schema, models []sqlutil.TableModel, t *sqlutil.T
 	}
 	out := table
 	out.Merge, out.HistoryActor = nil, false
+	if table.History != nil {
+		history := *table.History
+		history.KeySQLType = ""
+		history.PruneFunction = ""
+		out.History = &history
+	}
 	if td := schema.Types[t.Type]; td != nil && td.Mergeable {
 		plan, err := sqlutil.SQLiteMergePlanOf(schema, models, t.Type)
 		if err != nil {
@@ -102,6 +108,8 @@ func sqliteORMTable(schema *ir.Schema, models []sqlutil.TableModel, t *sqlutil.T
 	if table.Audience != nil {
 		audience := *table.Audience
 		audience.Probe = ""
+		// resolveAudience runs the statement in SQLite's words (#734).
+		audience.Resolve, audience.SQLiteResolve = audience.SQLiteResolve, ""
 		out.Audience = &audience
 	}
 	if table.Teams != "" {

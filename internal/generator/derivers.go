@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // The derivers of an API (D146): each `@deriver` fills the Derived fields

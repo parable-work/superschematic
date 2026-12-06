@@ -56,3 +56,58 @@ func VersionedHistory(td *ir.TypeDef, hasColumn func(column string) bool) Histor
 	}
 	return history
 }
+
+// HistoryModel is the SQL layout of a @versioned table's history table, for
+// the ORM generators that read and prune history (D17, D32, D79).
+type HistoryModel struct {
+	// Table is the history table, quoted for SQL where it must be.
+	Table string
+	// OperationCol, DataCol, and RecordedAtCol are the history table's
+	// operation, JSON/JSONB image, and recorded-at timestamp columns.
+	OperationCol  string
+	DataCol       string
+	RecordedAtCol string
+	// KeySQLType is the primary key's Postgres SQL type (e.g. "UUID", "TEXT",
+	// "BIGINT"), used by unnest in batch history reads.
+	KeySQLType string
+	// DeletedAtCol is the unquoted soft-delete column name inside data when
+	// the table is soft-deletable; empty otherwise.
+	DeletedAtCol string
+	// PruneFunction is the generated Postgres prune function name when
+	// retentionDays is declared; empty otherwise.
+	PruneFunction string
+}
+
+// HistoryModelOf returns the history layout of table, or nil if table is not
+// @versioned.
+func HistoryModelOf(table *TableModel, td *ir.TypeDef) *HistoryModel {
+	if table == nil || !table.Versioned {
+		return nil
+	}
+	h := VersionedHistory(td, func(column string) bool { return table.Column(column) != nil })
+	keyCol := table.KeyColumn()
+	keySQLType := "TEXT"
+	if keyCol != nil {
+		if t := keyCol.SQLType(); t != "" {
+			keySQLType = t
+		}
+	}
+	model := &HistoryModel{
+		Table:         QuoteIdentifier(table.Name + "_history"),
+		OperationCol:  "operation",
+		DataCol:       "data",
+		RecordedAtCol: "recorded_at",
+		KeySQLType:    keySQLType,
+	}
+	if table.SoftDelete {
+		if c := table.AuditColumn(AuditDeletedAt); c != nil {
+			model.DeletedAtCol = c.Name
+		} else {
+			model.DeletedAtCol = ColumnNameOf(AuditDeletedAt)
+		}
+	}
+	if h.RetentionDays > 0 {
+		model.PruneFunction = table.Name + "_prune_history"
+	}
+	return model
+}

@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
-	"github.com/parable-work/superschematic/internal/loader"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
 )
 
 func withSubscribableGetTenant(schema *ir.Schema) {

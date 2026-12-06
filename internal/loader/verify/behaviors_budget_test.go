@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/loader/verify"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // budgetSource is the core's Budget, whose INTEGER_SEGMENTS the build's are.

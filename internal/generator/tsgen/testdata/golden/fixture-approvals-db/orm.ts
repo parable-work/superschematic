@@ -49,7 +49,7 @@ column or a sub-table row is never refused, and arms or clears no deadline.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { BoolFilter, DateTimeFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, SoftDeleteRepository, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { BoolFilter, DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, SoftDeleteRepository, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -164,7 +164,7 @@ export type NoteRepository = SoftDeleteRepository<
   T.IdentityUUID,
   NotePageKey,
   NoteRelations
-> & NoteUses;
+> & OptimisticRepository<NoteRow, NoteUpdate, T.IdentityUUID> & NoteUses;
 
 /** The note table, as the runtime reads and writes it. */
 export const noteTable: TableDefinition = {
@@ -224,6 +224,7 @@ export const noteTable: TableDefinition = {
     deleteIfVersion: "DELETE FROM note WHERE id = $1 AND _version = $2",
   },
   softDelete: true,
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = note.id", rows: "SELECT \"id\", \"slug\", \"title\", \"body\", \"author\", \"pinned\", \"views\", \"created_by\", \"deleted_at\", \"status\", \"status_entered_at\", \"_version\" FROM note WHERE (id) IN (%s)" },
     "slug": { conflict: "(slug)", keep: "slug = note.slug", rows: "SELECT \"id\", \"slug\", \"title\", \"body\", \"author\", \"pinned\", \"views\", \"created_by\", \"deleted_at\", \"status\", \"status_entered_at\", \"_version\" FROM note WHERE (slug) IN (%s)" },
@@ -392,7 +393,7 @@ export type TaskRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   TaskPageKey,
   TaskRelations
->> & TaskUses;
+>> & OptimisticRepository<TaskRow, TaskUpdate, T.IdentityUUID> & TaskUses;
 
 /** The task table, as the runtime reads and writes it. */
 export const taskTable: TableDefinition = {
@@ -450,6 +451,7 @@ export const taskTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM task WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = task.id", rows: "SELECT \"id\", \"title\", \"owner\", \"reviewer\", \"plan\", \"proof\", \"urgent\", \"attempts\", \"created_by\", \"status\", \"status_entered_at\", \"_version\" FROM task WHERE (id) IN (%s)" },
   },

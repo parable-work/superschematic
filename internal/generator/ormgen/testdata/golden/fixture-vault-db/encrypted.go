@@ -103,6 +103,10 @@ func apiCredentialCell(field, row string) fieldcrypt.Cell {
 
 // seal returns a copy of input with its key, generated when it is unset, and each encrypted field sealed under it.
 func (r *ApiCredentialRepository) seal(input *types.ApiCredential) (*types.ApiCredential, error) {
+	return sealApiCredential(r.keyring(), input)
+}
+
+func sealApiCredential(keys *fieldcrypt.Keyring, input *types.ApiCredential) (*types.ApiCredential, error) {
 	if input == nil {
 		return nil, nil
 	}
@@ -112,7 +116,6 @@ func (r *ApiCredentialRepository) seal(input *types.ApiCredential) (*types.ApiCr
 		sealed.Id = key
 	}
 	row, hasKey := apiCredentialKeyText(sealed.Id)
-	keys := r.keyring()
 	{
 		if !hasKey {
 			return nil, fmt.Errorf("ApiCredential.secret: its envelope is bound to the row's id, which the write leaves unset")
@@ -129,6 +132,10 @@ func (r *ApiCredentialRepository) seal(input *types.ApiCredential) (*types.ApiCr
 // sealUpdate returns a copy of update with each encrypted field it sets
 // sealed for the row whose key is id.
 func (r *ApiCredentialRepository) sealUpdate(id any, update *ApiCredentialUpdate) (*ApiCredentialUpdate, error) {
+	return sealApiCredentialUpdate(r.keyring(), id, update)
+}
+
+func sealApiCredentialUpdate(keys *fieldcrypt.Keyring, id any, update *ApiCredentialUpdate) (*ApiCredentialUpdate, error) {
 	if update == nil || apiCredentialSetsEncrypted(update) == "" {
 		return update, nil
 	}
@@ -137,7 +144,6 @@ func (r *ApiCredentialRepository) sealUpdate(id any, update *ApiCredentialUpdate
 		return nil, fmt.Errorf("ApiCredential: an update of an encrypted field names no row's id")
 	}
 	sealed := *update
-	keys := r.keyring()
 	if sealed.Secret != nil {
 		envelope, err := keys.Seal(apiCredentialCell("secret", row), *sealed.Secret)
 		if err != nil {
@@ -163,11 +169,14 @@ func apiCredentialSetsEncrypted(update *ApiCredentialUpdate) string {
 // open decrypts each encrypted field of row in place, under its key. A
 // field the read did not select is empty, and stays so.
 func (r *ApiCredentialRepository) open(row *types.ApiCredential) error {
+	return openApiCredential(r.keyring(), row)
+}
+
+func openApiCredential(keys *fieldcrypt.Keyring, row *types.ApiCredential) error {
 	if row == nil {
 		return nil
 	}
 	key, hasKey := apiCredentialKeyText(row.Id)
-	keys := r.keyring()
 	if row.Secret != "" {
 		if !hasKey {
 			return fmt.Errorf("ApiCredential.secret: its envelope is bound to the row's id, which the read did not select")
@@ -300,6 +309,10 @@ func plaidItemCell(field, row string) fieldcrypt.Cell {
 
 // seal returns a copy of input with its key, generated when it is unset, and each encrypted field sealed under it.
 func (r *PlaidItemRepository) seal(input *types.PlaidItem) (*types.PlaidItem, error) {
+	return sealPlaidItem(r.keyring(), input)
+}
+
+func sealPlaidItem(keys *fieldcrypt.Keyring, input *types.PlaidItem) (*types.PlaidItem, error) {
 	if input == nil {
 		return nil, nil
 	}
@@ -309,7 +322,6 @@ func (r *PlaidItemRepository) seal(input *types.PlaidItem) (*types.PlaidItem, er
 		sealed.Id = &key
 	}
 	row, hasKey := plaidItemKeyText(sealed.Id)
-	keys := r.keyring()
 	{
 		if !hasKey {
 			return nil, fmt.Errorf("PlaidItem.accessToken: its envelope is bound to the row's id, which the write leaves unset")
@@ -336,6 +348,10 @@ func (r *PlaidItemRepository) seal(input *types.PlaidItem) (*types.PlaidItem, er
 // sealUpdate returns a copy of update with each encrypted field it sets
 // sealed for the row whose key is id.
 func (r *PlaidItemRepository) sealUpdate(id any, update *PlaidItemUpdate) (*PlaidItemUpdate, error) {
+	return sealPlaidItemUpdate(r.keyring(), id, update)
+}
+
+func sealPlaidItemUpdate(keys *fieldcrypt.Keyring, id any, update *PlaidItemUpdate) (*PlaidItemUpdate, error) {
 	if update == nil || plaidItemSetsEncrypted(update) == "" {
 		return update, nil
 	}
@@ -344,7 +360,6 @@ func (r *PlaidItemRepository) sealUpdate(id any, update *PlaidItemUpdate) (*Plai
 		return nil, fmt.Errorf("PlaidItem: an update of an encrypted field names no row's id")
 	}
 	sealed := *update
-	keys := r.keyring()
 	if sealed.AccessToken != nil {
 		envelope, err := keys.Seal(plaidItemCell("accessToken", row), *sealed.AccessToken)
 		if err != nil {
@@ -380,11 +395,14 @@ func plaidItemSetsEncrypted(update *PlaidItemUpdate) string {
 // open decrypts each encrypted field of row in place, under its key. A
 // field the read did not select is empty, and stays so.
 func (r *PlaidItemRepository) open(row *types.PlaidItem) error {
+	return openPlaidItem(r.keyring(), row)
+}
+
+func openPlaidItem(keys *fieldcrypt.Keyring, row *types.PlaidItem) error {
 	if row == nil {
 		return nil
 	}
 	key, hasKey := plaidItemKeyText(row.Id)
-	keys := r.keyring()
 	if row.AccessToken != "" {
 		if !hasKey {
 			return fmt.Errorf("PlaidItem.accessToken: its envelope is bound to the row's id, which the read did not select")

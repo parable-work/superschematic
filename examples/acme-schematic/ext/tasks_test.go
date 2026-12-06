@@ -288,6 +288,21 @@ func appendTo(t *testing.T, path, text string) {
 	}
 }
 
+// replaceIn replaces the one occurrence of old in the file at path.
+func replaceIn(t *testing.T, path, old, replacement string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(data), old) != 1 {
+		t.Fatalf("%s holds %q %d times, want once", path, old, strings.Count(string(data), old))
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(data), old, replacement, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func commit(t *testing.T, repo, message string) string {
 	t.Helper()
 	gitIn(t, repo, "add", "-A")
@@ -379,6 +394,26 @@ func TestAForgeReusesWorkByKeyAcrossCommits(t *testing.T) {
 	ran, reused = f.run(file, fourth, "pr")
 	expect(t, "after an edit no task reads, ran", ran, nil)
 	expect(t, "after an edit no task reads, reused", reused, hermetic)
+
+	// An edit to a key of the naming file a build of a Tasks service does
+	// not read. A schema input of an API holds the whole file, since the
+	// registry bounds no key an API's build reads, so schema-build runs
+	// and api-build follows through uses. shop-tasks' input holds the keys
+	// a Tasks build reads alone, so task-file is reused (D203).
+	naming := filepath.Join(example, "schemas", "superschematic.toml")
+	replaceIn(t, naming, `python_sdk_module_suffix = "_sdk"`, `python_sdk_module_suffix = "_client"`)
+	fifth := planAt(t, repo, commit(t, repo, "a naming key a Tasks build does not read"))
+	ran, reused = f.run(file, fifth, "pr")
+	expect(t, "after an edit to a naming key a Tasks build does not read, ran", ran, []string{"api-build", "schema-build"})
+	expect(t, "after an edit to a naming key a Tasks build does not read, reused", reused, []string{"task-file", "vet"})
+
+	// An edit to a key every build reads: acme's own table, which acme
+	// reads when it registers. task-file runs too.
+	replaceIn(t, naming, `region = "eu"`, `region = "us"`)
+	sixth := planAt(t, repo, commit(t, repo, "a naming key every build reads"))
+	ran, reused = f.run(file, sixth, "pr")
+	expect(t, "after an edit to a naming key every build reads, ran", ran, []string{"api-build", "schema-build", "task-file"})
+	expect(t, "after an edit to a naming key every build reads, reused", reused, []string{"vet"})
 
 	// A change that edits a task. Planned on its base, vet is keyed on
 	// both definitions, so no pass of the task it replaces is reused;

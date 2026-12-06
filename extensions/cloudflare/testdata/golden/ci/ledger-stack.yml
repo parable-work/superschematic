@@ -79,6 +79,20 @@ jobs:
           diff -u -- .github/workflows/ledger-stack.yml schemas/dist/ci/ledger-stack/github/ledger-stack.yml || {
             echo "::error file=.github/workflows/ledger-stack.yml::.github/workflows/ledger-stack.yml does not match schemas/dist/ci/ledger-stack/github/ledger-stack.yml; if outputs.ci.github.install moved, remove .github/workflows/ledger-stack.yml and commit the new workflow, or build every service (superschematic build-all schemas/services), which writes .github/workflows/ledger-stack.yml, and commit it" && exit 1
           }
+      - name: Check the workflow .github/workflows/ledger-stack-queue.yml
+        run: |
+          if ! git ls-files --error-unmatch -- .github/workflows/ledger-stack-queue.yml >/dev/null 2>&1; then
+            echo "::error file=.github/workflows/ledger-stack-queue.yml::.github/workflows/ledger-stack-queue.yml is not committed; build every service (superschematic build-all schemas/services), which writes .github/workflows/ledger-stack-queue.yml, and commit it" && exit 1
+          fi
+          git diff --quiet -- .github/workflows/ledger-stack-queue.yml || {
+            echo "::error file=.github/workflows/ledger-stack-queue.yml::.github/workflows/ledger-stack-queue.yml does not match what the build wrote; build every service (superschematic build-all schemas/services), which writes .github/workflows/ledger-stack-queue.yml, and commit it" && git --no-pager diff -- .github/workflows/ledger-stack-queue.yml && exit 1
+          }
+          if [ ! -f schemas/dist/ci/ledger-stack/github/ledger-stack-queue.yml ]; then
+            echo "::error file=.github/workflows/ledger-stack-queue.yml::the build did not write schemas/dist/ci/ledger-stack/github/ledger-stack-queue.yml; if outputs.ci.github was removed, remove .github/workflows/ledger-stack-queue.yml, or build every service (superschematic build-all schemas/services), which writes .github/workflows/ledger-stack-queue.yml, and commit it" && exit 1
+          fi
+          diff -u -- .github/workflows/ledger-stack-queue.yml schemas/dist/ci/ledger-stack/github/ledger-stack-queue.yml || {
+            echo "::error file=.github/workflows/ledger-stack-queue.yml::.github/workflows/ledger-stack-queue.yml does not match schemas/dist/ci/ledger-stack/github/ledger-stack-queue.yml; if outputs.ci.github.install moved, remove .github/workflows/ledger-stack-queue.yml and commit the new workflow, or build every service (superschematic build-all schemas/services), which writes .github/workflows/ledger-stack-queue.yml, and commit it" && exit 1
+          }
       - name: Install the TypeScript workspace from schemas/dist/bun.lock
         working-directory: schemas/dist
         run: |

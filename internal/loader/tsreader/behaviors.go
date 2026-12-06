@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // behaviorFieldPackage is the authoring package whose exports a field

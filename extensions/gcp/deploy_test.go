@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -518,7 +519,7 @@ func newDeployFixture(t *testing.T, withRunner bool) *deployFixture {
 	if withRunner {
 		ext.Migrations = fakeRunner{log: f.prov}
 	}
-	reg, err := registry.Assemble(registry.DefaultNaming(), ext, provisionerStub{prov: f.prov})
+	reg, err := generator.Assemble(registry.DefaultNaming(), ext, provisionerStub{prov: f.prov})
 	if err != nil {
 		t.Fatal(err)
 	}

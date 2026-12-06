@@ -1,0 +1,1545 @@
+{
+  "version": 1,
+  "stack": "Mesh",
+  "environment": "Preview",
+  "extends": "Staging",
+  "target": "kubernetes",
+  "provisioner": "pulumi",
+  "values": {
+    "imageRepository": "ghcr.io/acme",
+    "namespace": "mesh-staging",
+    "serviceAccountIssuer": "https://kubernetes.default.svc.cluster.local"
+  },
+  "parameters": [
+    "pr"
+  ],
+  "deployables": [
+    {
+      "name": "catalog-api",
+      "kind": "server",
+      "platform": "kubernetes.deployment",
+      "services": [
+        {
+          "name": "catalog-api",
+          "kind": "API"
+        }
+      ],
+      "language": "GO",
+      "artifact": "image",
+      "resourceName": {
+        "$concat": [
+          "catalog-api-pr",
+          {
+            "$parameter": "pr"
+          }
+        ]
+      },
+      "address": {
+        "$concat": [
+          "http://catalog-api-pr",
+          {
+            "$parameter": "pr"
+          },
+          ".mesh-staging.svc.cluster.local"
+        ]
+      },
+      "bindings": [
+        {
+          "field": "CATALOG_API_CALLERS",
+          "source": "derived",
+          "value": {
+            "issuers": [
+              {
+                "algorithms": [
+                  "RS256",
+                  "ES256"
+                ],
+                "audience": {
+                  "$concat": [
+                    "http://catalog-api-pr",
+                    {
+                      "$parameter": "pr"
+                    },
+                    ".mesh-staging.svc.cluster.local"
+                  ]
+                },
+                "callers": [
+                  {
+                    "deployable": "orders-api",
+                    "serves": [
+                      "orders-api"
+                    ],
+                    "subject": {
+                      "$concat": [
+                        "system:serviceaccount:mesh-staging:orders-api-pr",
+                        {
+                          "$parameter": "pr"
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "issuer": "https://kubernetes.default.svc.cluster.local",
+                "jwksBearerTokenFile": "/var/run/secrets/kubernetes.io/serviceaccount/token",
+                "jwksCaFile": "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+                "jwksUrl": "https://kubernetes.default.svc/openid/v1/jwks",
+                "maxLifetimeSeconds": 600
+              }
+            ]
+          },
+          "callersOf": "catalog-api",
+          "edges": [
+            "http:orders-api->catalog-api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "orders-api",
+      "kind": "server",
+      "platform": "kubernetes.deployment",
+      "services": [
+        {
+          "name": "orders-api",
+          "kind": "API"
+        }
+      ],
+      "calls": [
+        {
+          "name": "catalog-api",
+          "kind": "API"
+        },
+        {
+          "name": "pricing-api",
+          "kind": "API"
+        }
+      ],
+      "language": "TYPESCRIPT",
+      "artifact": "image",
+      "exposed": true,
+      "resourceName": {
+        "$concat": [
+          "orders-api-pr",
+          {
+            "$parameter": "pr"
+          }
+        ]
+      },
+      "address": {
+        "$concat": [
+          "http://orders-api-pr",
+          {
+            "$parameter": "pr"
+          },
+          ".mesh-staging.svc.cluster.local"
+        ]
+      },
+      "bindings": [
+        {
+          "field": "CATALOG_API_SERVICE",
+          "source": "derived",
+          "value": {
+            "credential": {
+              "source": "token-file",
+              "tokenFile": "/var/run/secrets/superschematic.dev/calls/catalog-api/token"
+            },
+            "url": {
+              "$concat": [
+                "http://catalog-api-pr",
+                {
+                  "$parameter": "pr"
+                },
+                ".mesh-staging.svc.cluster.local"
+              ]
+            }
+          },
+          "edge": "http:orders-api->catalog-api"
+        },
+        {
+          "field": "LOG_LEVEL",
+          "source": "literal",
+          "value": "info",
+          "default": true
+        },
+        {
+          "field": "PRICING_API_SERVICE",
+          "source": "derived",
+          "value": {
+            "credential": {
+              "source": "token-file",
+              "tokenFile": "/var/run/secrets/superschematic.dev/calls/pricing-api/token"
+            },
+            "url": {
+              "$concat": [
+                "http://pricing-api-pr",
+                {
+                  "$parameter": "pr"
+                },
+                ".mesh-staging.svc.cluster.local"
+              ]
+            }
+          },
+          "edge": "http:orders-api->pricing-api"
+        },
+        {
+          "field": "STRIPE_KEY",
+          "source": "secret",
+          "secret": "PaymentsSecrets.STRIPE_KEY"
+        }
+      ]
+    },
+    {
+      "name": "pricing-api",
+      "kind": "server",
+      "platform": "kubernetes.deployment",
+      "services": [
+        {
+          "name": "pricing-api",
+          "kind": "API"
+        }
+      ],
+      "language": "RUST",
+      "artifact": "image",
+      "resourceName": {
+        "$concat": [
+          "pricing-api-pr",
+          {
+            "$parameter": "pr"
+          }
+        ]
+      },
+      "address": {
+        "$concat": [
+          "http://pricing-api-pr",
+          {
+            "$parameter": "pr"
+          },
+          ".mesh-staging.svc.cluster.local"
+        ]
+      },
+      "bindings": [
+        {
+          "field": "PRICING_API_CALLERS",
+          "source": "derived",
+          "value": {
+            "issuers": [
+              {
+                "algorithms": [
+                  "RS256",
+                  "ES256"
+                ],
+                "audience": {
+                  "$concat": [
+                    "http://pricing-api-pr",
+                    {
+                      "$parameter": "pr"
+                    },
+                    ".mesh-staging.svc.cluster.local"
+                  ]
+                },
+                "callers": [
+                  {
+                    "deployable": "orders-api",
+                    "serves": [
+                      "orders-api"
+                    ],
+                    "subject": {
+                      "$concat": [
+                        "system:serviceaccount:mesh-staging:orders-api-pr",
+                        {
+                          "$parameter": "pr"
+                        }
+                      ]
+                    }
+                  }
+                ],
+                "issuer": "https://kubernetes.default.svc.cluster.local",
+                "jwksBearerTokenFile": "/var/run/secrets/kubernetes.io/serviceaccount/token",
+                "jwksCaFile": "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+                "jwksUrl": "https://kubernetes.default.svc/openid/v1/jwks",
+                "maxLifetimeSeconds": 600
+              }
+            ]
+          },
+          "callersOf": "pricing-api",
+          "edges": [
+            "http:orders-api->pricing-api"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "http:orders-api->catalog-api",
+      "kind": "http",
+      "from": "orders-api",
+      "to": "catalog-api",
+      "service": {
+        "name": "catalog-api",
+        "kind": "API"
+      },
+      "connector": "kubernetes.deployment-deployment",
+      "field": "CATALOG_API_SERVICE"
+    },
+    {
+      "id": "http:orders-api->pricing-api",
+      "kind": "http",
+      "from": "orders-api",
+      "to": "pricing-api",
+      "service": {
+        "name": "pricing-api",
+        "kind": "API"
+      },
+      "connector": "kubernetes.deployment-deployment",
+      "field": "PRICING_API_SERVICE"
+    }
+  ],
+  "secrets": [
+    {
+      "id": "PaymentsSecrets.STRIPE_KEY",
+      "type": "PaymentsSecrets",
+      "field": "STRIPE_KEY",
+      "readers": [
+        "orders-api"
+      ]
+    }
+  ],
+  "resources": {
+    "parameters": [
+      "pr"
+    ],
+    "resources": [
+      {
+        "id": "catalog-api.account",
+        "type": "kubernetes:core/v1:ServiceAccount",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": {
+                "$concat": [
+                  "catalog-api-pr",
+                  {
+                    "$parameter": "pr"
+                  }
+                ]
+              },
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": {
+              "$concat": [
+                "catalog-api-pr",
+                {
+                  "$parameter": "pr"
+                }
+              ]
+            },
+            "namespace": "mesh-staging"
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "catalog-api"
+        ]
+      },
+      {
+        "id": "catalog-api.deployment",
+        "type": "kubernetes:apps/v1:Deployment",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": {
+                "$concat": [
+                  "catalog-api-pr",
+                  {
+                    "$parameter": "pr"
+                  }
+                ]
+              },
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": {
+              "$concat": [
+                "catalog-api-pr",
+                {
+                  "$parameter": "pr"
+                }
+              ]
+            },
+            "namespace": "mesh-staging"
+          },
+          "spec": {
+            "replicas": 1,
+            "selector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": {
+                  "$concat": [
+                    "catalog-api-pr",
+                    {
+                      "$parameter": "pr"
+                    }
+                  ]
+                }
+              }
+            },
+            "template": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/managed-by": "superschematic",
+                  "app.kubernetes.io/name": {
+                    "$concat": [
+                      "catalog-api-pr",
+                      {
+                        "$parameter": "pr"
+                      }
+                    ]
+                  },
+                  "app.kubernetes.io/part-of": "mesh"
+                }
+              },
+              "spec": {
+                "automountServiceAccountToken": true,
+                "containers": [
+                  {
+                    "env": [
+                      {
+                        "name": "PORT",
+                        "value": "8080"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS",
+                        "value": "1"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_ALGORITHMS",
+                        "value": "RS256,ES256"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_AUDIENCE",
+                        "value": {
+                          "$concat": [
+                            "http://catalog-api-pr",
+                            {
+                              "$parameter": "pr"
+                            },
+                            ".mesh-staging.svc.cluster.local"
+                          ]
+                        }
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS",
+                        "value": "1"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_0_DEPLOYABLE",
+                        "value": "orders-api"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_0_SERVES",
+                        "value": "orders-api"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_0_SUBJECT",
+                        "value": {
+                          "$concat": [
+                            "system:serviceaccount:mesh-staging:orders-api-pr",
+                            {
+                              "$parameter": "pr"
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_ISSUER",
+                        "value": "https://kubernetes.default.svc.cluster.local"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_JWKS_BEARER_TOKEN_FILE",
+                        "value": "/var/run/secrets/kubernetes.io/serviceaccount/token"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_JWKS_CA_FILE",
+                        "value": "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_JWKS_URL",
+                        "value": "https://kubernetes.default.svc/openid/v1/jwks"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_MAX_LIFETIME_SECONDS",
+                        "value": "600"
+                      }
+                    ],
+                    "image": "ghcr.io/acme/mesh/catalog-api",
+                    "livenessProbe": {
+                      "failureThreshold": 3,
+                      "httpGet": {
+                        "path": "/healthz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 15,
+                      "timeoutSeconds": 4
+                    },
+                    "name": "server",
+                    "ports": [
+                      {
+                        "containerPort": 8080,
+                        "name": "http",
+                        "protocol": "TCP"
+                      }
+                    ],
+                    "readinessProbe": {
+                      "failureThreshold": 2,
+                      "httpGet": {
+                        "path": "/readyz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 5,
+                      "timeoutSeconds": 4
+                    },
+                    "resources": {
+                      "limits": {
+                        "memory": "512Mi"
+                      },
+                      "requests": {
+                        "cpu": "500m",
+                        "memory": "512Mi"
+                      }
+                    },
+                    "startupProbe": {
+                      "failureThreshold": 24,
+                      "httpGet": {
+                        "path": "/readyz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 5,
+                      "timeoutSeconds": 4
+                    }
+                  }
+                ],
+                "serviceAccountName": {
+                  "$output": {
+                    "resource": "catalog-api.account",
+                    "name": "metadata.name"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "dependsOn": [
+          "catalog-api.account"
+        ],
+        "phase": "rollout",
+        "owners": [
+          "catalog-api"
+        ]
+      },
+      {
+        "id": "catalog-api.ingress",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": {
+                "$concat": [
+                  "catalog-api-pr",
+                  {
+                    "$parameter": "pr"
+                  }
+                ]
+              },
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": {
+              "$concat": [
+                "catalog-api-pr",
+                {
+                  "$parameter": "pr"
+                },
+                "-ingress"
+              ]
+            },
+            "namespace": "mesh-staging"
+          },
+          "spec": {
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": {
+                  "$concat": [
+                    "catalog-api-pr",
+                    {
+                      "$parameter": "pr"
+                    }
+                  ]
+                }
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "catalog-api"
+        ]
+      },
+      {
+        "id": "catalog-api.service",
+        "type": "kubernetes:core/v1:Service",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": {
+                "$concat": [
+                  "catalog-api-pr",
+                  {
+                    "$parameter": "pr"
+                  }
+                ]
+              },
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": {
+              "$concat": [
+                "catalog-api-pr",
+                {
+                  "$parameter": "pr"
+                }
+              ]
+            },
+            "namespace": "mesh-staging"
+          },
+          "spec": {
+            "ports": [
+              {
+                "name": "http",
+                "port": 80,
+                "protocol": "TCP",
+                "targetPort": "http"
+              }
+            ],
+            "selector": {
+              "app.kubernetes.io/name": {
+                "$concat": [
+                  "catalog-api-pr",
+                  {
+                    "$parameter": "pr"
+                  }
+                ]
+              }
+            },
+            "type": "ClusterIP"
+          }
+        },
+        "phase": "rollout",
+        "owners": [
+          "catalog-api"
+        ]
+      },
+      {
+        "id": "orders-api.account",
+        "type": "kubernetes:core/v1:ServiceAccount",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": {
+                "$concat": [
+                  "orders-api-pr",
+                  {
+                    "$parameter": "pr"
+                  }
+                ]
+              },
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": {
+              "$concat": [
+                "orders-api-pr",
+                {
+                  "$parameter": "pr"
+                }
+              ]
+            },
+            "namespace": "mesh-staging"
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "orders-api"
+        ]
+      },
+      {
+        "id": "orders-api.calls.catalog-api",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": {
+              "$concat": [
+                "orders-api-pr",
+                {
+                  "$parameter": "pr"
+                },
+                "-calls-catalog-api-pr",
+                {
+                  "$parameter": "pr"
+                }
+              ]
+            },
+            "namespace": "mesh-staging"
+          },
+          "spec": {
+            "ingress": [
+              {
+                "from": [
+                  {
+                    "podSelector": {
+                      "matchLabels": {
+                        "app.kubernetes.io/name": {
+                          "$concat": [
+                            "orders-api-pr",
+                            {
+                              "$parameter": "pr"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ],
+                "ports": [
+                  {
+                    "port": 8080,
+                    "protocol": "TCP"
+                  }
+                ]
+              }
+            ],
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": {
+                  "$concat": [
+                    "catalog-api-pr",
+                    {
+                      "$parameter": "pr"
+                    }
+                  ]
+                }
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "http:orders-api->catalog-api"
+        ]
+      },
+      {
+        "id": "orders-api.calls.pricing-api",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": {
+              "$concat": [
+                "orders-api-pr",
+                {
+                  "$parameter": "pr"
+                },
+                "-calls-pricing-api-pr",
+                {
+                  "$parameter": "pr"
+                }
+              ]
+            },
+            "namespace": "mesh-staging"
+          },
+          "spec": {
+            "ingress": [
+              {
+                "from": [
+                  {
+                    "podSelector": {
+                      "matchLabels": {
+                        "app.kubernetes.io/name": {
+                          "$concat": [
+                            "orders-api-pr",
+                            {
+                              "$parameter": "pr"
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ],
+                "ports": [
+                  {
+                    "port": 8080,
+                    "protocol": "TCP"
+                  }
+                ]
+              }
+            ],
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": {
+                  "$concat": [
+                    "pricing-api-pr",
+                    {
+                      "$parameter": "pr"
+                    }
+                  ]
+                }
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "http:orders-api->pricing-api"
+        ]
+      },
+      {
+        "id": "orders-api.deployment",
+        "type": "kubernetes:apps/v1:Deployment",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": {
+                "$concat": [
+                  "orders-api-pr",
+                  {
+                    "$parameter": "pr"
+                  }
+                ]
+              },
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": {
+              "$concat": [
+                "orders-api-pr",
+                {
+                  "$parameter": "pr"
+                }
+              ]
+            },
+            "namespace": "mesh-staging"
+          },
+          "spec": {
+            "replicas": 1,
+            "selector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": {
+                  "$concat": [
+                    "orders-api-pr",
+                    {
+                      "$parameter": "pr"
+                    }
+                  ]
+                }
+              }
+            },
+            "template": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/managed-by": "superschematic",
+                  "app.kubernetes.io/name": {
+                    "$concat": [
+                      "orders-api-pr",
+                      {
+                        "$parameter": "pr"
+                      }
+                    ]
+                  },
+                  "app.kubernetes.io/part-of": "mesh"
+                }
+              },
+              "spec": {
+                "containers": [
+                  {
+                    "env": [
+                      {
+                        "name": "PORT",
+                        "value": "8080"
+                      },
+                      {
+                        "name": "CATALOG_API_SERVICE_CREDENTIAL_SOURCE",
+                        "value": "token-file"
+                      },
+                      {
+                        "name": "CATALOG_API_SERVICE_CREDENTIAL_TOKEN_FILE",
+                        "value": "/var/run/secrets/superschematic.dev/calls/catalog-api/token"
+                      },
+                      {
+                        "name": "CATALOG_API_SERVICE_URL",
+                        "value": {
+                          "$concat": [
+                            "http://catalog-api-pr",
+                            {
+                              "$parameter": "pr"
+                            },
+                            ".mesh-staging.svc.cluster.local"
+                          ]
+                        }
+                      },
+                      {
+                        "name": "LOG_LEVEL",
+                        "value": "info"
+                      },
+                      {
+                        "name": "PRICING_API_SERVICE_CREDENTIAL_SOURCE",
+                        "value": "token-file"
+                      },
+                      {
+                        "name": "PRICING_API_SERVICE_CREDENTIAL_TOKEN_FILE",
+                        "value": "/var/run/secrets/superschematic.dev/calls/pricing-api/token"
+                      },
+                      {
+                        "name": "PRICING_API_SERVICE_URL",
+                        "value": {
+                          "$concat": [
+                            "http://pricing-api-pr",
+                            {
+                              "$parameter": "pr"
+                            },
+                            ".mesh-staging.svc.cluster.local"
+                          ]
+                        }
+                      },
+                      {
+                        "name": "STRIPE_KEY",
+                        "valueFrom": {
+                          "secretKeyRef": {
+                            "key": "value",
+                            "name": "mesh-payments-secrets-stripe-key"
+                          }
+                        }
+                      }
+                    ],
+                    "image": "ghcr.io/acme/mesh/orders-api",
+                    "livenessProbe": {
+                      "failureThreshold": 3,
+                      "httpGet": {
+                        "path": "/healthz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 15,
+                      "timeoutSeconds": 4
+                    },
+                    "name": "server",
+                    "ports": [
+                      {
+                        "containerPort": 8080,
+                        "name": "http",
+                        "protocol": "TCP"
+                      }
+                    ],
+                    "readinessProbe": {
+                      "failureThreshold": 2,
+                      "httpGet": {
+                        "path": "/readyz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 5,
+                      "timeoutSeconds": 4
+                    },
+                    "resources": {
+                      "limits": {
+                        "memory": "512Mi"
+                      },
+                      "requests": {
+                        "cpu": "500m",
+                        "memory": "512Mi"
+                      }
+                    },
+                    "startupProbe": {
+                      "failureThreshold": 24,
+                      "httpGet": {
+                        "path": "/readyz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 5,
+                      "timeoutSeconds": 4
+                    },
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/var/run/secrets/superschematic.dev/calls/catalog-api",
+                        "name": "calls-catalog-api",
+                        "readOnly": true
+                      },
+                      {
+                        "mountPath": "/var/run/secrets/superschematic.dev/calls/pricing-api",
+                        "name": "calls-pricing-api",
+                        "readOnly": true
+                      }
+                    ]
+                  }
+                ],
+                "serviceAccountName": {
+                  "$output": {
+                    "resource": "orders-api.account",
+                    "name": "metadata.name"
+                  }
+                },
+                "volumes": [
+                  {
+                    "name": "calls-catalog-api",
+                    "projected": {
+                      "sources": [
+                        {
+                          "serviceAccountToken": {
+                            "audience": {
+                              "$concat": [
+                                "http://catalog-api-pr",
+                                {
+                                  "$parameter": "pr"
+                                },
+                                ".mesh-staging.svc.cluster.local"
+                              ]
+                            },
+                            "expirationSeconds": 600,
+                            "path": "token"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "name": "calls-pricing-api",
+                    "projected": {
+                      "sources": [
+                        {
+                          "serviceAccountToken": {
+                            "audience": {
+                              "$concat": [
+                                "http://pricing-api-pr",
+                                {
+                                  "$parameter": "pr"
+                                },
+                                ".mesh-staging.svc.cluster.local"
+                              ]
+                            },
+                            "expirationSeconds": 600,
+                            "path": "token"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "dependsOn": [
+          "orders-api.account"
+        ],
+        "phase": "rollout",
+        "owners": [
+          "orders-api"
+        ]
+      },
+      {
+        "id": "orders-api.ingress",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": {
+                "$concat": [
+                  "orders-api-pr",
+                  {
+                    "$parameter": "pr"
+                  }
+                ]
+              },
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": {
+              "$concat": [
+                "orders-api-pr",
+                {
+                  "$parameter": "pr"
+                },
+                "-ingress"
+              ]
+            },
+            "namespace": "mesh-staging"
+          },
+          "spec": {
+            "ingress": [
+              {}
+            ],
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": {
+                  "$concat": [
+                    "orders-api-pr",
+                    {
+                      "$parameter": "pr"
+                    }
+                  ]
+                }
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "orders-api"
+        ]
+      },
+      {
+        "id": "orders-api.service",
+        "type": "kubernetes:core/v1:Service",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": {
+                "$concat": [
+                  "orders-api-pr",
+                  {
+                    "$parameter": "pr"
+                  }
+                ]
+              },
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": {
+              "$concat": [
+                "orders-api-pr",
+                {
+                  "$parameter": "pr"
+                }
+              ]
+            },
+            "namespace": "mesh-staging"
+          },
+          "spec": {
+            "ports": [
+              {
+                "name": "http",
+                "port": 80,
+                "protocol": "TCP",
+                "targetPort": "http"
+              }
+            ],
+            "selector": {
+              "app.kubernetes.io/name": {
+                "$concat": [
+                  "orders-api-pr",
+                  {
+                    "$parameter": "pr"
+                  }
+                ]
+              }
+            },
+            "type": "LoadBalancer"
+          }
+        },
+        "phase": "rollout",
+        "owners": [
+          "orders-api"
+        ]
+      },
+      {
+        "id": "pricing-api.account",
+        "type": "kubernetes:core/v1:ServiceAccount",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": {
+                "$concat": [
+                  "pricing-api-pr",
+                  {
+                    "$parameter": "pr"
+                  }
+                ]
+              },
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": {
+              "$concat": [
+                "pricing-api-pr",
+                {
+                  "$parameter": "pr"
+                }
+              ]
+            },
+            "namespace": "mesh-staging"
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "pricing-api"
+        ]
+      },
+      {
+        "id": "pricing-api.deployment",
+        "type": "kubernetes:apps/v1:Deployment",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": {
+                "$concat": [
+                  "pricing-api-pr",
+                  {
+                    "$parameter": "pr"
+                  }
+                ]
+              },
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": {
+              "$concat": [
+                "pricing-api-pr",
+                {
+                  "$parameter": "pr"
+                }
+              ]
+            },
+            "namespace": "mesh-staging"
+          },
+          "spec": {
+            "replicas": 1,
+            "selector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": {
+                  "$concat": [
+                    "pricing-api-pr",
+                    {
+                      "$parameter": "pr"
+                    }
+                  ]
+                }
+              }
+            },
+            "template": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/managed-by": "superschematic",
+                  "app.kubernetes.io/name": {
+                    "$concat": [
+                      "pricing-api-pr",
+                      {
+                        "$parameter": "pr"
+                      }
+                    ]
+                  },
+                  "app.kubernetes.io/part-of": "mesh"
+                }
+              },
+              "spec": {
+                "automountServiceAccountToken": true,
+                "containers": [
+                  {
+                    "env": [
+                      {
+                        "name": "PORT",
+                        "value": "8080"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS",
+                        "value": "1"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_ALGORITHMS",
+                        "value": "RS256,ES256"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_AUDIENCE",
+                        "value": {
+                          "$concat": [
+                            "http://pricing-api-pr",
+                            {
+                              "$parameter": "pr"
+                            },
+                            ".mesh-staging.svc.cluster.local"
+                          ]
+                        }
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_CALLERS",
+                        "value": "1"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_CALLERS_0_DEPLOYABLE",
+                        "value": "orders-api"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_CALLERS_0_SERVES",
+                        "value": "orders-api"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_CALLERS_0_SUBJECT",
+                        "value": {
+                          "$concat": [
+                            "system:serviceaccount:mesh-staging:orders-api-pr",
+                            {
+                              "$parameter": "pr"
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_ISSUER",
+                        "value": "https://kubernetes.default.svc.cluster.local"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_JWKS_BEARER_TOKEN_FILE",
+                        "value": "/var/run/secrets/kubernetes.io/serviceaccount/token"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_JWKS_CA_FILE",
+                        "value": "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_JWKS_URL",
+                        "value": "https://kubernetes.default.svc/openid/v1/jwks"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_MAX_LIFETIME_SECONDS",
+                        "value": "600"
+                      }
+                    ],
+                    "image": "ghcr.io/acme/mesh/pricing-api",
+                    "livenessProbe": {
+                      "failureThreshold": 3,
+                      "httpGet": {
+                        "path": "/healthz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 15,
+                      "timeoutSeconds": 4
+                    },
+                    "name": "server",
+                    "ports": [
+                      {
+                        "containerPort": 8080,
+                        "name": "http",
+                        "protocol": "TCP"
+                      }
+                    ],
+                    "readinessProbe": {
+                      "failureThreshold": 2,
+                      "httpGet": {
+                        "path": "/readyz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 5,
+                      "timeoutSeconds": 4
+                    },
+                    "resources": {
+                      "limits": {
+                        "memory": "512Mi"
+                      },
+                      "requests": {
+                        "cpu": "500m",
+                        "memory": "512Mi"
+                      }
+                    },
+                    "startupProbe": {
+                      "failureThreshold": 24,
+                      "httpGet": {
+                        "path": "/readyz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 5,
+                      "timeoutSeconds": 4
+                    }
+                  }
+                ],
+                "serviceAccountName": {
+                  "$output": {
+                    "resource": "pricing-api.account",
+                    "name": "metadata.name"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "dependsOn": [
+          "pricing-api.account"
+        ],
+        "phase": "rollout",
+        "owners": [
+          "pricing-api"
+        ]
+      },
+      {
+        "id": "pricing-api.ingress",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": {
+                "$concat": [
+                  "pricing-api-pr",
+                  {
+                    "$parameter": "pr"
+                  }
+                ]
+              },
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": {
+              "$concat": [
+                "pricing-api-pr",
+                {
+                  "$parameter": "pr"
+                },
+                "-ingress"
+              ]
+            },
+            "namespace": "mesh-staging"
+          },
+          "spec": {
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": {
+                  "$concat": [
+                    "pricing-api-pr",
+                    {
+                      "$parameter": "pr"
+                    }
+                  ]
+                }
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "pricing-api"
+        ]
+      },
+      {
+        "id": "pricing-api.service",
+        "type": "kubernetes:core/v1:Service",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": {
+                "$concat": [
+                  "pricing-api-pr",
+                  {
+                    "$parameter": "pr"
+                  }
+                ]
+              },
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": {
+              "$concat": [
+                "pricing-api-pr",
+                {
+                  "$parameter": "pr"
+                }
+              ]
+            },
+            "namespace": "mesh-staging"
+          },
+          "spec": {
+            "ports": [
+              {
+                "name": "http",
+                "port": 80,
+                "protocol": "TCP",
+                "targetPort": "http"
+              }
+            ],
+            "selector": {
+              "app.kubernetes.io/name": {
+                "$concat": [
+                  "pricing-api-pr",
+                  {
+                    "$parameter": "pr"
+                  }
+                ]
+              }
+            },
+            "type": "ClusterIP"
+          }
+        },
+        "phase": "rollout",
+        "owners": [
+          "pricing-api"
+        ]
+      }
+    ]
+  },
+  "deployOrder": [
+    {
+      "step": "infrastructure",
+      "resources": [
+        "catalog-api.account",
+        "catalog-api.ingress",
+        "orders-api.account",
+        "orders-api.calls.catalog-api",
+        "orders-api.calls.pricing-api",
+        "orders-api.ingress",
+        "pricing-api.account",
+        "pricing-api.ingress"
+      ]
+    },
+    {
+      "step": "rollout",
+      "wave": 1,
+      "deployables": [
+        "catalog-api",
+        "pricing-api"
+      ],
+      "resources": [
+        "catalog-api.deployment",
+        "catalog-api.service",
+        "pricing-api.deployment",
+        "pricing-api.service"
+      ]
+    },
+    {
+      "step": "rollout",
+      "wave": 2,
+      "deployables": [
+        "orders-api"
+      ],
+      "resources": [
+        "orders-api.deployment",
+        "orders-api.service"
+      ]
+    }
+  ]
+}

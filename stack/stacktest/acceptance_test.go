@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator"
+
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
 	"github.com/parable-work/superschematic/stack/stacktest"
@@ -26,7 +28,7 @@ const goldenRoot = "testdata/golden"
 func assemble(t *testing.T) (*registry.Registry, *stacktest.Extension) {
 	t.Helper()
 	ext := &stacktest.Extension{}
-	reg, err := registry.Assemble(registry.DefaultNaming(), ext)
+	reg, err := generator.Assemble(registry.DefaultNaming(), ext)
 	if err != nil {
 		t.Fatalf("assemble: %v", err)
 	}

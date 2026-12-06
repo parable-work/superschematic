@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // Each core narrowing types only fields its behavior declares, so a field a

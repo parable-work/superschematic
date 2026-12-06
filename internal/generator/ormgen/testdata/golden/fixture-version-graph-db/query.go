@@ -4383,6 +4383,48 @@ func (u *CoverUpdate) ApplyTo(row *types.Cover) {
 	}
 }
 
+// CoverCreateInput holds the fields to create a Cover row,
+// using pointer fields for required members that declare Default<T, V> so an
+// unset field (nil) takes its schema default while an explicit zero value
+// (false, 0, "") is preserved (D79). Call Row() to build a *types.Cover
+// for CreateOne, CreateMany, UpsertOne, or UpsertMany.
+type CoverCreateInput struct {
+	Id           *types.IdentityUUID
+	Recipe       types.Recipe
+	PhotoUrl     string
+	EntityKey    *types.IdentityUUID
+	Ref          types.RecipeRef
+	DeletedOnRef *bool
+}
+
+// Row converts input into a *types.Cover, applying each required
+// field's schema Default<T, V> where its pointer is nil and preserving explicit
+// zero values where set.
+func (input *CoverCreateInput) Row() *types.Cover {
+	row := &types.Cover{}
+	if input != nil {
+		row.Id = input.Id
+	}
+	if input != nil {
+		row.Recipe = input.Recipe
+	}
+	if input != nil {
+		row.PhotoUrl = input.PhotoUrl
+	}
+	if input != nil {
+		row.EntityKey = input.EntityKey
+	}
+	if input != nil {
+		row.Ref = input.Ref
+	}
+	if input != nil && input.DeletedOnRef != nil {
+		row.DeletedOnRef = *input.DeletedOnRef
+	} else {
+		row.DeletedOnRef = bool(false)
+	}
+	return row
+}
+
 // CoverFilterConditions are the filter's conditions for a query of
 // the caller's own, each column qualified by its table: each value is
 // appended to args, its placeholder numbered after those already there.
@@ -4716,6 +4758,56 @@ func (u *IngredientUpdate) ApplyTo(row *types.Ingredient) {
 	if u.RefID != nil {
 		row.Ref.Id = u.RefID
 	}
+}
+
+// IngredientCreateInput holds the fields to create a Ingredient row,
+// using pointer fields for required members that declare Default<T, V> so an
+// unset field (nil) takes its schema default while an explicit zero value
+// (false, 0, "") is preserved (D79). Call Row() to build a *types.Ingredient
+// for CreateOne, CreateMany, UpsertOne, or UpsertMany.
+type IngredientCreateInput struct {
+	Id           *types.IdentityUUID
+	Recipe       types.Recipe
+	StepKey      types.IdentityUUID
+	Quantity     string
+	Substitutes  types.GenericJSON
+	EntityKey    *types.IdentityUUID
+	Ref          types.RecipeRef
+	DeletedOnRef *bool
+}
+
+// Row converts input into a *types.Ingredient, applying each required
+// field's schema Default<T, V> where its pointer is nil and preserving explicit
+// zero values where set.
+func (input *IngredientCreateInput) Row() *types.Ingredient {
+	row := &types.Ingredient{}
+	if input != nil {
+		row.Id = input.Id
+	}
+	if input != nil {
+		row.Recipe = input.Recipe
+	}
+	if input != nil {
+		row.StepKey = input.StepKey
+	}
+	if input != nil {
+		row.Quantity = input.Quantity
+	}
+	if input != nil {
+		row.Substitutes = input.Substitutes
+	}
+	if input != nil {
+		row.EntityKey = input.EntityKey
+	}
+	if input != nil {
+		row.Ref = input.Ref
+	}
+	if input != nil && input.DeletedOnRef != nil {
+		row.DeletedOnRef = *input.DeletedOnRef
+	} else {
+		row.DeletedOnRef = bool(false)
+	}
+	return row
 }
 
 // IngredientFilterConditions are the filter's conditions for a query of
@@ -5091,6 +5183,52 @@ func (u *NoteUpdate) ApplyTo(row *types.Note) {
 	}
 }
 
+// NoteCreateInput holds the fields to create a Note row,
+// using pointer fields for required members that declare Default<T, V> so an
+// unset field (nil) takes its schema default while an explicit zero value
+// (false, 0, "") is preserved (D79). Call Row() to build a *types.Note
+// for CreateOne, CreateMany, UpsertOne, or UpsertMany.
+type NoteCreateInput struct {
+	Id           *types.IdentityUUID
+	Recipe       types.Recipe
+	ReplyTo      *types.IdentityUUID
+	Body         string
+	EntityKey    *types.IdentityUUID
+	Ref          types.RecipeRef
+	DeletedOnRef *bool
+}
+
+// Row converts input into a *types.Note, applying each required
+// field's schema Default<T, V> where its pointer is nil and preserving explicit
+// zero values where set.
+func (input *NoteCreateInput) Row() *types.Note {
+	row := &types.Note{}
+	if input != nil {
+		row.Id = input.Id
+	}
+	if input != nil {
+		row.Recipe = input.Recipe
+	}
+	if input != nil {
+		row.ReplyTo = input.ReplyTo
+	}
+	if input != nil {
+		row.Body = input.Body
+	}
+	if input != nil {
+		row.EntityKey = input.EntityKey
+	}
+	if input != nil {
+		row.Ref = input.Ref
+	}
+	if input != nil && input.DeletedOnRef != nil {
+		row.DeletedOnRef = *input.DeletedOnRef
+	} else {
+		row.DeletedOnRef = bool(false)
+	}
+	return row
+}
+
 // NoteFilterConditions are the filter's conditions for a query of
 // the caller's own, each column qualified by its table: each value is
 // appended to args, its placeholder numbered after those already there.
@@ -5458,6 +5596,56 @@ func (u *PartUpdate) ApplyTo(row *types.Part) {
 	if u.RefID != nil {
 		row.Ref.Id = u.RefID
 	}
+}
+
+// PartCreateInput holds the fields to create a Part row,
+// using pointer fields for required members that declare Default<T, V> so an
+// unset field (nil) takes its schema default while an explicit zero value
+// (false, 0, "") is preserved (D79). Call Row() to build a *types.Part
+// for CreateOne, CreateMany, UpsertOne, or UpsertMany.
+type PartCreateInput struct {
+	Id           *types.IdentityUUID
+	Recipe       types.Recipe
+	ParentKey    *types.IdentityUUID
+	Rank         string
+	Heading      string
+	EntityKey    *types.IdentityUUID
+	Ref          types.RecipeRef
+	DeletedOnRef *bool
+}
+
+// Row converts input into a *types.Part, applying each required
+// field's schema Default<T, V> where its pointer is nil and preserving explicit
+// zero values where set.
+func (input *PartCreateInput) Row() *types.Part {
+	row := &types.Part{}
+	if input != nil {
+		row.Id = input.Id
+	}
+	if input != nil {
+		row.Recipe = input.Recipe
+	}
+	if input != nil {
+		row.ParentKey = input.ParentKey
+	}
+	if input != nil {
+		row.Rank = input.Rank
+	}
+	if input != nil {
+		row.Heading = input.Heading
+	}
+	if input != nil {
+		row.EntityKey = input.EntityKey
+	}
+	if input != nil {
+		row.Ref = input.Ref
+	}
+	if input != nil && input.DeletedOnRef != nil {
+		row.DeletedOnRef = *input.DeletedOnRef
+	} else {
+		row.DeletedOnRef = bool(false)
+	}
+	return row
 }
 
 // PartFilterConditions are the filter's conditions for a query of
@@ -8960,6 +9148,60 @@ func (u *StepUpdate) ApplyTo(row *types.Step) {
 	}
 }
 
+// StepCreateInput holds the fields to create a Step row,
+// using pointer fields for required members that declare Default<T, V> so an
+// unset field (nil) takes its schema default while an explicit zero value
+// (false, 0, "") is preserved (D79). Call Row() to build a *types.Step
+// for CreateOne, CreateMany, UpsertOne, or UpsertMany.
+type StepCreateInput struct {
+	Id           *types.IdentityUUID
+	Recipe       types.Recipe
+	Position     types.GenericInt64
+	Instruction  string
+	Timings      types.GenericJSON
+	Scratch      string
+	EntityKey    *types.IdentityUUID
+	Ref          types.RecipeRef
+	DeletedOnRef *bool
+}
+
+// Row converts input into a *types.Step, applying each required
+// field's schema Default<T, V> where its pointer is nil and preserving explicit
+// zero values where set.
+func (input *StepCreateInput) Row() *types.Step {
+	row := &types.Step{}
+	if input != nil {
+		row.Id = input.Id
+	}
+	if input != nil {
+		row.Recipe = input.Recipe
+	}
+	if input != nil {
+		row.Position = input.Position
+	}
+	if input != nil {
+		row.Instruction = input.Instruction
+	}
+	if input != nil {
+		row.Timings = input.Timings
+	}
+	if input != nil {
+		row.Scratch = input.Scratch
+	}
+	if input != nil {
+		row.EntityKey = input.EntityKey
+	}
+	if input != nil {
+		row.Ref = input.Ref
+	}
+	if input != nil && input.DeletedOnRef != nil {
+		row.DeletedOnRef = *input.DeletedOnRef
+	} else {
+		row.DeletedOnRef = bool(false)
+	}
+	return row
+}
+
 // StepFilterConditions are the filter's conditions for a query of
 // the caller's own, each column qualified by its table: each value is
 // appended to args, its placeholder numbered after those already there.
@@ -9483,6 +9725,96 @@ func (u *TastingUpdate) ApplyTo(row *types.Tasting) {
 	}
 }
 
+// TastingCreateInput holds the fields to create a Tasting row,
+// using pointer fields for required members that declare Default<T, V> so an
+// unset field (nil) takes its schema default while an explicit zero value
+// (false, 0, "") is preserved (D79). Call Row() to build a *types.Tasting
+// for CreateOne, CreateMany, UpsertOne, or UpsertMany.
+type TastingCreateInput struct {
+	Id           *types.IdentityUUID
+	Recipe       types.Recipe
+	Taster       types.IdentityUserID
+	Salty        bool
+	Score        float64
+	Servings     types.GenericInt64
+	TastedOn     types.TemporalDate
+	TastedAt     types.TemporalDateTime
+	ServedAt     types.TemporalTime
+	Rested       types.TemporalDuration
+	Verdict      types.Verdict
+	Remarks      types.GenericJSON
+	Tags         []string
+	Helpers      []types.IdentityUUID
+	Bites        [][]types.GenericInt64
+	EntityKey    *types.IdentityUUID
+	Ref          types.RecipeRef
+	DeletedOnRef *bool
+}
+
+// Row converts input into a *types.Tasting, applying each required
+// field's schema Default<T, V> where its pointer is nil and preserving explicit
+// zero values where set.
+func (input *TastingCreateInput) Row() *types.Tasting {
+	row := &types.Tasting{}
+	if input != nil {
+		row.Id = input.Id
+	}
+	if input != nil {
+		row.Recipe = input.Recipe
+	}
+	if input != nil {
+		row.Taster = input.Taster
+	}
+	if input != nil {
+		row.Salty = input.Salty
+	}
+	if input != nil {
+		row.Score = input.Score
+	}
+	if input != nil {
+		row.Servings = input.Servings
+	}
+	if input != nil {
+		row.TastedOn = input.TastedOn
+	}
+	if input != nil {
+		row.TastedAt = input.TastedAt
+	}
+	if input != nil {
+		row.ServedAt = input.ServedAt
+	}
+	if input != nil {
+		row.Rested = input.Rested
+	}
+	if input != nil {
+		row.Verdict = input.Verdict
+	}
+	if input != nil {
+		row.Remarks = input.Remarks
+	}
+	if input != nil {
+		row.Tags = input.Tags
+	}
+	if input != nil {
+		row.Helpers = input.Helpers
+	}
+	if input != nil {
+		row.Bites = input.Bites
+	}
+	if input != nil {
+		row.EntityKey = input.EntityKey
+	}
+	if input != nil {
+		row.Ref = input.Ref
+	}
+	if input != nil && input.DeletedOnRef != nil {
+		row.DeletedOnRef = *input.DeletedOnRef
+	} else {
+		row.DeletedOnRef = bool(false)
+	}
+	return row
+}
+
 // TastingFilterConditions are the filter's conditions for a query of
 // the caller's own, each column qualified by its table: each value is
 // appended to args, its placeholder numbered after those already there.
@@ -9955,6 +10287,48 @@ func (u *UtensilUpdate) ApplyTo(row *types.Utensil) {
 	if u.RefID != nil {
 		row.Ref.Id = u.RefID
 	}
+}
+
+// UtensilCreateInput holds the fields to create a Utensil row,
+// using pointer fields for required members that declare Default<T, V> so an
+// unset field (nil) takes its schema default while an explicit zero value
+// (false, 0, "") is preserved (D79). Call Row() to build a *types.Utensil
+// for CreateOne, CreateMany, UpsertOne, or UpsertMany.
+type UtensilCreateInput struct {
+	Id           types.IdentityUUID
+	Recipe       types.Recipe
+	Name         string
+	EntityKey    *types.IdentityUUID
+	Ref          types.RecipeRef
+	DeletedOnRef *bool
+}
+
+// Row converts input into a *types.Utensil, applying each required
+// field's schema Default<T, V> where its pointer is nil and preserving explicit
+// zero values where set.
+func (input *UtensilCreateInput) Row() *types.Utensil {
+	row := &types.Utensil{}
+	if input != nil {
+		row.Id = input.Id
+	}
+	if input != nil {
+		row.Recipe = input.Recipe
+	}
+	if input != nil {
+		row.Name = input.Name
+	}
+	if input != nil {
+		row.EntityKey = input.EntityKey
+	}
+	if input != nil {
+		row.Ref = input.Ref
+	}
+	if input != nil && input.DeletedOnRef != nil {
+		row.DeletedOnRef = *input.DeletedOnRef
+	} else {
+		row.DeletedOnRef = bool(false)
+	}
+	return row
 }
 
 // UtensilFilterConditions are the filter's conditions for a query of

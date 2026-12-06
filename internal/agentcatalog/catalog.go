@@ -34,7 +34,7 @@ import (
 
 	scalars "github.com/parable-work/superscalar/go"
 
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // The names `superschematic catalog` takes, in the order its help lists

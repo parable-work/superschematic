@@ -1,0 +1,1078 @@
+{
+  "version": 1,
+  "stack": "Mesh",
+  "environment": "Production",
+  "target": "kubernetes",
+  "provisioner": "pulumi",
+  "values": {
+    "imageRepository": "us-docker.pkg.dev/acme-prod/images",
+    "jwksUrl": "https://container.googleapis.com/v1/projects/acme-prod/locations/us-east1/clusters/mesh/jwks",
+    "namespace": "mesh",
+    "serviceAccountIssuer": "https://container.googleapis.com/v1/projects/acme-prod/locations/us-east1/clusters/mesh"
+  },
+  "deployables": [
+    {
+      "name": "catalog-api",
+      "kind": "server",
+      "platform": "kubernetes.deployment",
+      "services": [
+        {
+          "name": "catalog-api",
+          "kind": "API"
+        }
+      ],
+      "language": "GO",
+      "artifact": "image",
+      "settings": {
+        "cpu": "1",
+        "memory": "1Gi",
+        "replicas": 2,
+        "serviceAccountAnnotations": {
+          "iam.gke.io/gcp-service-account": "catalog@acme-prod.iam.gserviceaccount.com"
+        }
+      },
+      "resourceName": "catalog-api",
+      "address": "http://catalog-api.mesh.svc.cluster.local",
+      "bindings": [
+        {
+          "field": "CATALOG_API_CALLERS",
+          "source": "derived",
+          "value": {
+            "issuers": [
+              {
+                "algorithms": [
+                  "RS256",
+                  "ES256"
+                ],
+                "audience": "http://catalog-api.mesh.svc.cluster.local",
+                "callers": [
+                  {
+                    "deployable": "orders-api",
+                    "serves": [
+                      "orders-api"
+                    ],
+                    "subject": "system:serviceaccount:mesh:orders-api"
+                  }
+                ],
+                "issuer": "https://container.googleapis.com/v1/projects/acme-prod/locations/us-east1/clusters/mesh",
+                "jwksUrl": "https://container.googleapis.com/v1/projects/acme-prod/locations/us-east1/clusters/mesh/jwks",
+                "maxLifetimeSeconds": 600
+              }
+            ]
+          },
+          "callersOf": "catalog-api",
+          "edges": [
+            "http:orders-api->catalog-api"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "orders-api",
+      "kind": "server",
+      "platform": "kubernetes.deployment",
+      "services": [
+        {
+          "name": "orders-api",
+          "kind": "API"
+        }
+      ],
+      "calls": [
+        {
+          "name": "catalog-api",
+          "kind": "API"
+        },
+        {
+          "name": "pricing-api",
+          "kind": "API"
+        }
+      ],
+      "language": "TYPESCRIPT",
+      "artifact": "image",
+      "exposed": true,
+      "settings": {
+        "replicas": 2
+      },
+      "resourceName": "orders-api",
+      "address": "http://orders-api.mesh.svc.cluster.local",
+      "bindings": [
+        {
+          "field": "CATALOG_API_SERVICE",
+          "source": "derived",
+          "value": {
+            "credential": {
+              "source": "token-file",
+              "tokenFile": "/var/run/secrets/superschematic.dev/calls/catalog-api/token"
+            },
+            "url": "http://catalog-api.mesh.svc.cluster.local"
+          },
+          "edge": "http:orders-api->catalog-api"
+        },
+        {
+          "field": "LOG_LEVEL",
+          "source": "literal",
+          "value": "info",
+          "default": true
+        },
+        {
+          "field": "PRICING_API_SERVICE",
+          "source": "derived",
+          "value": {
+            "credential": {
+              "source": "token-file",
+              "tokenFile": "/var/run/secrets/superschematic.dev/calls/pricing-api/token"
+            },
+            "url": "http://pricing-api.mesh.svc.cluster.local"
+          },
+          "edge": "http:orders-api->pricing-api"
+        },
+        {
+          "field": "STRIPE_KEY",
+          "source": "secret",
+          "secret": "PaymentsSecrets.STRIPE_KEY"
+        }
+      ]
+    },
+    {
+      "name": "pricing-api",
+      "kind": "server",
+      "platform": "kubernetes.deployment",
+      "services": [
+        {
+          "name": "pricing-api",
+          "kind": "API"
+        }
+      ],
+      "language": "RUST",
+      "artifact": "image",
+      "settings": {
+        "replicas": 2
+      },
+      "resourceName": "pricing-api",
+      "address": "http://pricing-api.mesh.svc.cluster.local",
+      "bindings": [
+        {
+          "field": "PRICING_API_CALLERS",
+          "source": "derived",
+          "value": {
+            "issuers": [
+              {
+                "algorithms": [
+                  "RS256",
+                  "ES256"
+                ],
+                "audience": "http://pricing-api.mesh.svc.cluster.local",
+                "callers": [
+                  {
+                    "deployable": "orders-api",
+                    "serves": [
+                      "orders-api"
+                    ],
+                    "subject": "system:serviceaccount:mesh:orders-api"
+                  }
+                ],
+                "issuer": "https://container.googleapis.com/v1/projects/acme-prod/locations/us-east1/clusters/mesh",
+                "jwksUrl": "https://container.googleapis.com/v1/projects/acme-prod/locations/us-east1/clusters/mesh/jwks",
+                "maxLifetimeSeconds": 600
+              }
+            ]
+          },
+          "callersOf": "pricing-api",
+          "edges": [
+            "http:orders-api->pricing-api"
+          ]
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "id": "http:orders-api->catalog-api",
+      "kind": "http",
+      "from": "orders-api",
+      "to": "catalog-api",
+      "service": {
+        "name": "catalog-api",
+        "kind": "API"
+      },
+      "connector": "kubernetes.deployment-deployment",
+      "field": "CATALOG_API_SERVICE"
+    },
+    {
+      "id": "http:orders-api->pricing-api",
+      "kind": "http",
+      "from": "orders-api",
+      "to": "pricing-api",
+      "service": {
+        "name": "pricing-api",
+        "kind": "API"
+      },
+      "connector": "kubernetes.deployment-deployment",
+      "field": "PRICING_API_SERVICE"
+    }
+  ],
+  "secrets": [
+    {
+      "id": "PaymentsSecrets.STRIPE_KEY",
+      "type": "PaymentsSecrets",
+      "field": "STRIPE_KEY",
+      "readers": [
+        "orders-api"
+      ]
+    }
+  ],
+  "resources": {
+    "resources": [
+      {
+        "id": "catalog-api.account",
+        "type": "kubernetes:core/v1:ServiceAccount",
+        "properties": {
+          "metadata": {
+            "annotations": {
+              "iam.gke.io/gcp-service-account": "catalog@acme-prod.iam.gserviceaccount.com"
+            },
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "catalog-api",
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": "catalog-api",
+            "namespace": "mesh"
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "catalog-api"
+        ]
+      },
+      {
+        "id": "catalog-api.deployment",
+        "type": "kubernetes:apps/v1:Deployment",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "catalog-api",
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": "catalog-api",
+            "namespace": "mesh"
+          },
+          "spec": {
+            "replicas": 2,
+            "selector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "catalog-api"
+              }
+            },
+            "template": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/managed-by": "superschematic",
+                  "app.kubernetes.io/name": "catalog-api",
+                  "app.kubernetes.io/part-of": "mesh"
+                }
+              },
+              "spec": {
+                "automountServiceAccountToken": true,
+                "containers": [
+                  {
+                    "env": [
+                      {
+                        "name": "PORT",
+                        "value": "8080"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS",
+                        "value": "1"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_ALGORITHMS",
+                        "value": "RS256,ES256"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_AUDIENCE",
+                        "value": "http://catalog-api.mesh.svc.cluster.local"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS",
+                        "value": "1"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_0_DEPLOYABLE",
+                        "value": "orders-api"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_0_SERVES",
+                        "value": "orders-api"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_CALLERS_0_SUBJECT",
+                        "value": "system:serviceaccount:mesh:orders-api"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_ISSUER",
+                        "value": "https://container.googleapis.com/v1/projects/acme-prod/locations/us-east1/clusters/mesh"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_JWKS_URL",
+                        "value": "https://container.googleapis.com/v1/projects/acme-prod/locations/us-east1/clusters/mesh/jwks"
+                      },
+                      {
+                        "name": "CATALOG_API_CALLERS_ISSUERS_0_MAX_LIFETIME_SECONDS",
+                        "value": "600"
+                      }
+                    ],
+                    "image": "us-docker.pkg.dev/acme-prod/images/mesh/catalog-api",
+                    "livenessProbe": {
+                      "failureThreshold": 3,
+                      "httpGet": {
+                        "path": "/healthz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 15,
+                      "timeoutSeconds": 4
+                    },
+                    "name": "server",
+                    "ports": [
+                      {
+                        "containerPort": 8080,
+                        "name": "http",
+                        "protocol": "TCP"
+                      }
+                    ],
+                    "readinessProbe": {
+                      "failureThreshold": 2,
+                      "httpGet": {
+                        "path": "/readyz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 5,
+                      "timeoutSeconds": 4
+                    },
+                    "resources": {
+                      "limits": {
+                        "memory": "1Gi"
+                      },
+                      "requests": {
+                        "cpu": "1",
+                        "memory": "1Gi"
+                      }
+                    },
+                    "startupProbe": {
+                      "failureThreshold": 24,
+                      "httpGet": {
+                        "path": "/readyz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 5,
+                      "timeoutSeconds": 4
+                    }
+                  }
+                ],
+                "serviceAccountName": {
+                  "$output": {
+                    "resource": "catalog-api.account",
+                    "name": "metadata.name"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "dependsOn": [
+          "catalog-api.account"
+        ],
+        "phase": "rollout",
+        "owners": [
+          "catalog-api"
+        ]
+      },
+      {
+        "id": "catalog-api.ingress",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "catalog-api",
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": "catalog-api-ingress",
+            "namespace": "mesh"
+          },
+          "spec": {
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "catalog-api"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "catalog-api"
+        ]
+      },
+      {
+        "id": "catalog-api.service",
+        "type": "kubernetes:core/v1:Service",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "catalog-api",
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": "catalog-api",
+            "namespace": "mesh"
+          },
+          "spec": {
+            "ports": [
+              {
+                "name": "http",
+                "port": 80,
+                "protocol": "TCP",
+                "targetPort": "http"
+              }
+            ],
+            "selector": {
+              "app.kubernetes.io/name": "catalog-api"
+            },
+            "type": "ClusterIP"
+          }
+        },
+        "phase": "rollout",
+        "owners": [
+          "catalog-api"
+        ]
+      },
+      {
+        "id": "orders-api.account",
+        "type": "kubernetes:core/v1:ServiceAccount",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api",
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": "orders-api",
+            "namespace": "mesh"
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "orders-api"
+        ]
+      },
+      {
+        "id": "orders-api.calls.catalog-api",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": "orders-api-calls-catalog-api",
+            "namespace": "mesh"
+          },
+          "spec": {
+            "ingress": [
+              {
+                "from": [
+                  {
+                    "podSelector": {
+                      "matchLabels": {
+                        "app.kubernetes.io/name": "orders-api"
+                      }
+                    }
+                  }
+                ],
+                "ports": [
+                  {
+                    "port": 8080,
+                    "protocol": "TCP"
+                  }
+                ]
+              }
+            ],
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "catalog-api"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "http:orders-api->catalog-api"
+        ]
+      },
+      {
+        "id": "orders-api.calls.pricing-api",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": "orders-api-calls-pricing-api",
+            "namespace": "mesh"
+          },
+          "spec": {
+            "ingress": [
+              {
+                "from": [
+                  {
+                    "podSelector": {
+                      "matchLabels": {
+                        "app.kubernetes.io/name": "orders-api"
+                      }
+                    }
+                  }
+                ],
+                "ports": [
+                  {
+                    "port": 8080,
+                    "protocol": "TCP"
+                  }
+                ]
+              }
+            ],
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "pricing-api"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "http:orders-api->pricing-api"
+        ]
+      },
+      {
+        "id": "orders-api.deployment",
+        "type": "kubernetes:apps/v1:Deployment",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api",
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": "orders-api",
+            "namespace": "mesh"
+          },
+          "spec": {
+            "replicas": 2,
+            "selector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "orders-api"
+              }
+            },
+            "template": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/managed-by": "superschematic",
+                  "app.kubernetes.io/name": "orders-api",
+                  "app.kubernetes.io/part-of": "mesh"
+                }
+              },
+              "spec": {
+                "containers": [
+                  {
+                    "env": [
+                      {
+                        "name": "PORT",
+                        "value": "8080"
+                      },
+                      {
+                        "name": "CATALOG_API_SERVICE_CREDENTIAL_SOURCE",
+                        "value": "token-file"
+                      },
+                      {
+                        "name": "CATALOG_API_SERVICE_CREDENTIAL_TOKEN_FILE",
+                        "value": "/var/run/secrets/superschematic.dev/calls/catalog-api/token"
+                      },
+                      {
+                        "name": "CATALOG_API_SERVICE_URL",
+                        "value": "http://catalog-api.mesh.svc.cluster.local"
+                      },
+                      {
+                        "name": "LOG_LEVEL",
+                        "value": "info"
+                      },
+                      {
+                        "name": "PRICING_API_SERVICE_CREDENTIAL_SOURCE",
+                        "value": "token-file"
+                      },
+                      {
+                        "name": "PRICING_API_SERVICE_CREDENTIAL_TOKEN_FILE",
+                        "value": "/var/run/secrets/superschematic.dev/calls/pricing-api/token"
+                      },
+                      {
+                        "name": "PRICING_API_SERVICE_URL",
+                        "value": "http://pricing-api.mesh.svc.cluster.local"
+                      },
+                      {
+                        "name": "STRIPE_KEY",
+                        "valueFrom": {
+                          "secretKeyRef": {
+                            "key": "value",
+                            "name": "mesh-payments-secrets-stripe-key"
+                          }
+                        }
+                      }
+                    ],
+                    "image": "us-docker.pkg.dev/acme-prod/images/mesh/orders-api",
+                    "livenessProbe": {
+                      "failureThreshold": 3,
+                      "httpGet": {
+                        "path": "/healthz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 15,
+                      "timeoutSeconds": 4
+                    },
+                    "name": "server",
+                    "ports": [
+                      {
+                        "containerPort": 8080,
+                        "name": "http",
+                        "protocol": "TCP"
+                      }
+                    ],
+                    "readinessProbe": {
+                      "failureThreshold": 2,
+                      "httpGet": {
+                        "path": "/readyz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 5,
+                      "timeoutSeconds": 4
+                    },
+                    "resources": {
+                      "limits": {
+                        "memory": "512Mi"
+                      },
+                      "requests": {
+                        "cpu": "500m",
+                        "memory": "512Mi"
+                      }
+                    },
+                    "startupProbe": {
+                      "failureThreshold": 24,
+                      "httpGet": {
+                        "path": "/readyz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 5,
+                      "timeoutSeconds": 4
+                    },
+                    "volumeMounts": [
+                      {
+                        "mountPath": "/var/run/secrets/superschematic.dev/calls/catalog-api",
+                        "name": "calls-catalog-api",
+                        "readOnly": true
+                      },
+                      {
+                        "mountPath": "/var/run/secrets/superschematic.dev/calls/pricing-api",
+                        "name": "calls-pricing-api",
+                        "readOnly": true
+                      }
+                    ]
+                  }
+                ],
+                "serviceAccountName": {
+                  "$output": {
+                    "resource": "orders-api.account",
+                    "name": "metadata.name"
+                  }
+                },
+                "volumes": [
+                  {
+                    "name": "calls-catalog-api",
+                    "projected": {
+                      "sources": [
+                        {
+                          "serviceAccountToken": {
+                            "audience": "http://catalog-api.mesh.svc.cluster.local",
+                            "expirationSeconds": 600,
+                            "path": "token"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "name": "calls-pricing-api",
+                    "projected": {
+                      "sources": [
+                        {
+                          "serviceAccountToken": {
+                            "audience": "http://pricing-api.mesh.svc.cluster.local",
+                            "expirationSeconds": 600,
+                            "path": "token"
+                          }
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "dependsOn": [
+          "orders-api.account"
+        ],
+        "phase": "rollout",
+        "owners": [
+          "orders-api"
+        ]
+      },
+      {
+        "id": "orders-api.ingress",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api",
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": "orders-api-ingress",
+            "namespace": "mesh"
+          },
+          "spec": {
+            "ingress": [
+              {}
+            ],
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "orders-api"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "orders-api"
+        ]
+      },
+      {
+        "id": "orders-api.service",
+        "type": "kubernetes:core/v1:Service",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "orders-api",
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": "orders-api",
+            "namespace": "mesh"
+          },
+          "spec": {
+            "ports": [
+              {
+                "name": "http",
+                "port": 80,
+                "protocol": "TCP",
+                "targetPort": "http"
+              }
+            ],
+            "selector": {
+              "app.kubernetes.io/name": "orders-api"
+            },
+            "type": "LoadBalancer"
+          }
+        },
+        "phase": "rollout",
+        "owners": [
+          "orders-api"
+        ]
+      },
+      {
+        "id": "pricing-api.account",
+        "type": "kubernetes:core/v1:ServiceAccount",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "pricing-api",
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": "pricing-api",
+            "namespace": "mesh"
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "pricing-api"
+        ]
+      },
+      {
+        "id": "pricing-api.deployment",
+        "type": "kubernetes:apps/v1:Deployment",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "pricing-api",
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": "pricing-api",
+            "namespace": "mesh"
+          },
+          "spec": {
+            "replicas": 2,
+            "selector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "pricing-api"
+              }
+            },
+            "template": {
+              "metadata": {
+                "labels": {
+                  "app.kubernetes.io/managed-by": "superschematic",
+                  "app.kubernetes.io/name": "pricing-api",
+                  "app.kubernetes.io/part-of": "mesh"
+                }
+              },
+              "spec": {
+                "automountServiceAccountToken": true,
+                "containers": [
+                  {
+                    "env": [
+                      {
+                        "name": "PORT",
+                        "value": "8080"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS",
+                        "value": "1"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_ALGORITHMS",
+                        "value": "RS256,ES256"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_AUDIENCE",
+                        "value": "http://pricing-api.mesh.svc.cluster.local"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_CALLERS",
+                        "value": "1"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_CALLERS_0_DEPLOYABLE",
+                        "value": "orders-api"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_CALLERS_0_SERVES",
+                        "value": "orders-api"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_CALLERS_0_SUBJECT",
+                        "value": "system:serviceaccount:mesh:orders-api"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_ISSUER",
+                        "value": "https://container.googleapis.com/v1/projects/acme-prod/locations/us-east1/clusters/mesh"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_JWKS_URL",
+                        "value": "https://container.googleapis.com/v1/projects/acme-prod/locations/us-east1/clusters/mesh/jwks"
+                      },
+                      {
+                        "name": "PRICING_API_CALLERS_ISSUERS_0_MAX_LIFETIME_SECONDS",
+                        "value": "600"
+                      }
+                    ],
+                    "image": "us-docker.pkg.dev/acme-prod/images/mesh/pricing-api",
+                    "livenessProbe": {
+                      "failureThreshold": 3,
+                      "httpGet": {
+                        "path": "/healthz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 15,
+                      "timeoutSeconds": 4
+                    },
+                    "name": "server",
+                    "ports": [
+                      {
+                        "containerPort": 8080,
+                        "name": "http",
+                        "protocol": "TCP"
+                      }
+                    ],
+                    "readinessProbe": {
+                      "failureThreshold": 2,
+                      "httpGet": {
+                        "path": "/readyz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 5,
+                      "timeoutSeconds": 4
+                    },
+                    "resources": {
+                      "limits": {
+                        "memory": "512Mi"
+                      },
+                      "requests": {
+                        "cpu": "500m",
+                        "memory": "512Mi"
+                      }
+                    },
+                    "startupProbe": {
+                      "failureThreshold": 24,
+                      "httpGet": {
+                        "path": "/readyz",
+                        "port": "http"
+                      },
+                      "periodSeconds": 5,
+                      "timeoutSeconds": 4
+                    }
+                  }
+                ],
+                "serviceAccountName": {
+                  "$output": {
+                    "resource": "pricing-api.account",
+                    "name": "metadata.name"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "dependsOn": [
+          "pricing-api.account"
+        ],
+        "phase": "rollout",
+        "owners": [
+          "pricing-api"
+        ]
+      },
+      {
+        "id": "pricing-api.ingress",
+        "type": "kubernetes:networking.k8s.io/v1:NetworkPolicy",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "pricing-api",
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": "pricing-api-ingress",
+            "namespace": "mesh"
+          },
+          "spec": {
+            "podSelector": {
+              "matchLabels": {
+                "app.kubernetes.io/name": "pricing-api"
+              }
+            },
+            "policyTypes": [
+              "Ingress"
+            ]
+          }
+        },
+        "phase": "infrastructure",
+        "owners": [
+          "pricing-api"
+        ]
+      },
+      {
+        "id": "pricing-api.service",
+        "type": "kubernetes:core/v1:Service",
+        "properties": {
+          "metadata": {
+            "labels": {
+              "app.kubernetes.io/managed-by": "superschematic",
+              "app.kubernetes.io/name": "pricing-api",
+              "app.kubernetes.io/part-of": "mesh"
+            },
+            "name": "pricing-api",
+            "namespace": "mesh"
+          },
+          "spec": {
+            "ports": [
+              {
+                "name": "http",
+                "port": 80,
+                "protocol": "TCP",
+                "targetPort": "http"
+              }
+            ],
+            "selector": {
+              "app.kubernetes.io/name": "pricing-api"
+            },
+            "type": "ClusterIP"
+          }
+        },
+        "phase": "rollout",
+        "owners": [
+          "pricing-api"
+        ]
+      }
+    ]
+  },
+  "deployOrder": [
+    {
+      "step": "infrastructure",
+      "resources": [
+        "catalog-api.account",
+        "catalog-api.ingress",
+        "orders-api.account",
+        "orders-api.calls.catalog-api",
+        "orders-api.calls.pricing-api",
+        "orders-api.ingress",
+        "pricing-api.account",
+        "pricing-api.ingress"
+      ]
+    },
+    {
+      "step": "rollout",
+      "wave": 1,
+      "deployables": [
+        "catalog-api",
+        "pricing-api"
+      ],
+      "resources": [
+        "catalog-api.deployment",
+        "catalog-api.service",
+        "pricing-api.deployment",
+        "pricing-api.service"
+      ]
+    },
+    {
+      "step": "rollout",
+      "wave": 2,
+      "deployables": [
+        "orders-api"
+      ],
+      "resources": [
+        "orders-api.deployment",
+        "orders-api.service"
+      ]
+    }
+  ]
+}

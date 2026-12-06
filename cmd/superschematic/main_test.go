@@ -6,11 +6,14 @@ import (
 	"regexp"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
+
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
 
 	"github.com/parable-work/superschematic/extensions/cloudflare"
 	"github.com/parable-work/superschematic/extensions/gcp"
+	"github.com/parable-work/superschematic/extensions/kubernetes"
 	"github.com/parable-work/superschematic/extensions/pulumi"
 )
 
@@ -22,7 +25,7 @@ import (
 // the release the Cloudflare DNS platform checks its records against, so
 // that what resolution validated is what applies.
 func TestEveryTargetApplies(t *testing.T) {
-	reg, err := registry.Assemble(registry.DefaultNaming(), extensions()...)
+	reg, err := generator.Assemble(registry.DefaultNaming(), extensions()...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,6 +60,13 @@ func TestEveryTargetApplies(t *testing.T) {
 	if got := p.ProviderVersions[cloudflare.Package]; got != cloudflare.ProviderVersion {
 		t.Errorf("pulumi pins the %s provider at %q; the Cloudflare DNS platform's schemas are pulumi-cloudflare %s",
 			cloudflare.Package, got, cloudflare.ProviderVersion)
+	}
+	if _, ok := reg.Target(kubernetes.Target); !ok {
+		t.Errorf("the binary does not register the %s target (targets: %v)", kubernetes.Target, reg.Targets())
+	}
+	if got := p.ProviderVersions[kubernetes.Package]; got != kubernetes.ProviderVersion {
+		t.Errorf("pulumi pins the %s provider at %q; the kubernetes target's schemas are pulumi-kubernetes %s",
+			kubernetes.Package, got, kubernetes.ProviderVersion)
 	}
 	if got := p.ProviderVersions[stack.GenericKeyPackage]; got != stack.GenericKeyProviderVersion {
 		t.Errorf("pulumi pins the %s provider at %q; the generic connector's key node is pulumi-%s %s (D63)",

@@ -6,13 +6,15 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/parable-work/superschematic/generator"
+
 	"github.com/parable-work/superschematic/registry"
 )
 
 // describeCommand is the subcommand the extension contributes through
 // cli.CommandProvider. The core assembles its registry per command from the
 // naming file each command resolves, so a subcommand that needs the
-// registry assembles its own the same way: registry.Assemble with the
+// registry assembles its own the same way: generator.Assemble with the
 // extension. describe prints what the binary knows, which is the first
 // thing to check when a schema is rejected.
 func describeCommand() *cobra.Command {
@@ -34,7 +36,7 @@ invocation policy and every behavior.`,
 				}
 				names = loaded
 			}
-			reg, err := registry.Assemble(names, Extension{})
+			reg, err := generator.Assemble(names, Extension{})
 			if err != nil {
 				return err
 			}

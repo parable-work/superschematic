@@ -7,7 +7,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/graphdesc"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // versionGraphFixtureDir holds the fixture the version-graph scenarios run

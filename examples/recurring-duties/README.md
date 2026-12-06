@@ -37,7 +37,7 @@ section covers it in full.
 
 ## Where it runs
 
-`TestRecurringDutiesExampleLoads` (`internal/loader`) loads these schemas.
+`TestRecurringDutiesExampleLoads` (`loader`) loads these schemas.
 The same scenario, under the fixture names `fixture-recurrence-db` and
 `fixture-recurrence-api`, runs end to end against Postgres in
 `TestGeneratedRecurrenceEndToEnd` (`internal/generator/tsrestgen`), and the

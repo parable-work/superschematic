@@ -23,9 +23,9 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/stack"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // serverGenerator is the name of the Stack kind's generator of server
@@ -2033,8 +2033,14 @@ func (r run) goServerModules(o *apigen.APIOutput, job bool) []servergen.Module {
 	}
 	if o.Deps.Providers != nil {
 		// The API package imports each runtime provider's Go module, which
-		// the server replaces with its directory (D159, D184).
+		// the server replaces with its directory (D159, D184), or requires
+		// at its version from the module proxy when the API's config lists
+		// it by its module path.
 		for _, m := range o.Deps.Providers.Modules {
+			if m.Version != "" {
+				modules = append(modules, servergen.Module{Path: m.Module, Version: m.Version})
+				continue
+			}
 			modules = append(modules, servergen.Module{Path: m.Module, Dir: m.Dir})
 		}
 	}

@@ -55,7 +55,7 @@ takes no preconditions.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { DateTimeFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, TableOperations, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, TableOperations, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -279,7 +279,7 @@ export type OrderRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   OrderPageKey,
   OrderRelations
->> & OrderUses;
+>> & OptimisticRepository<OrderRow, OrderUpdate, T.IdentityUUID> & OrderUses;
 
 /** The "order" table, as the runtime reads and writes it. */
 export const orderTable: TableDefinition = {
@@ -339,6 +339,7 @@ export const orderTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM \"order\" WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = \"order\".id", rows: "SELECT \"id\", \"title\", \"total_cents\", \"payments_due\", \"payments_authorized\", \"payments_captured\", \"payments_refunded\", \"payments_outstanding\", \"payments_overpaid\", \"payments_currency\", \"payments_state\", \"status\", \"status_entered_at\", \"_version\" FROM \"order\" WHERE (id) IN (%s)" },
   },
@@ -573,7 +574,7 @@ export type RefundRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   RefundPageKey,
   RefundRelations
->> & RefundUses;
+>> & OptimisticRepository<RefundRow, RefundUpdate, T.IdentityUUID> & RefundUses;
 
 /** The refund table, as the runtime reads and writes it. */
 export const refundTable: TableDefinition = {
@@ -634,6 +635,7 @@ export const refundTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM refund WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = refund.id", rows: "SELECT \"id\", \"amount_cents\", \"reason\", \"order_id\", \"payments_due\", \"payments_authorized\", \"payments_captured\", \"payments_refunded\", \"payments_outstanding\", \"payments_overpaid\", \"payments_currency\", \"payments_state\", \"status\", \"status_entered_at\", \"_version\" FROM refund WHERE (id) IN (%s)" },
   },

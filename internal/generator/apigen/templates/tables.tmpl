@@ -29,7 +29,7 @@ import (
 	"time"
 {{- end }}
 
-{{- if or .TablesWrite .TablesDelete .DBHasTenancy }}
+{{- if or .TablesWrite .TablesDelete .TablesMerge .DBHasTenancy }}
 	"github.com/jackc/pgx/v5/pgconn"
 {{- end }}
 	"{{ $.Naming.HTTPRuntimeGoModule }}/bodyargs"
@@ -356,6 +356,36 @@ func tableDeleteError(err error, rows tableRows) error {
 			return ForbiddenError(err).WithCode("forbidden")
 		{{- end }}
 		}
+	}
+	return tableReadError(err, rows)
+}
+{{- end }}
+
+{{- if .TablesMerge }}
+
+// tableMergeError is tableReadError for a merge (D147): 409 conflict for a
+// merge of a row into itself, or into a row that sits under it through a
+// relation of the table to itself, and for a row of another table that
+// still references the row merged away under a foreign key that restricts
+// its delete;
+{{- if .Deps.AccessHeld }} 403 forbidden, naming the table, for a merge that
+// would repoint or delete a row of another table the caller may not write
+// (D156);
+{{- end }} each before the transaction kept anything.
+func tableMergeError(err error, rows tableRows) error {
+	switch {
+	case errors.Is(err, orm.ErrMergeSelf):
+		return ConflictError(rows.Type+" cannot be merged into itself", err).WithCode("conflict")
+	case errors.Is(err, orm.ErrMergeSelfReference):
+		return ConflictError(rows.Type+" cannot be merged into a row that sits under it: point that row elsewhere first", err).WithCode("conflict")
+{{- if .Deps.AccessHeld }}
+	case errors.Is(err, orm.ErrMergeOutOfReach):
+		return NewAppError(ErrCodeForbidden, err.Error(), err).WithCode("forbidden")
+{{- end }}
+	}
+	var refused *pgconn.PgError
+	if errors.As(err, &refused) && refused.Code == "23503" {
+		return ConflictError(rows.Type+" is still referenced", err).WithCode("conflict")
 	}
 	return tableReadError(err, rows)
 }
@@ -707,6 +737,9 @@ func tableRevealKey[K interface{ String() string }](key *K) string {
 // adds an ID to the live row's list column, as the row's view.
 {{- else if eq .Kind "remove" }}
 // removes an ID from the live row's list column, as the row's view.
+{{- else if eq .Kind "merge" }}
+// the live row whose key is the path's folded into the live row of {into}
+// through MergeInto (D147), as the view of the row that stays.
 {{- else }}
 // the live row whose key is the path's deleted, as its view was.
 {{- end }}
@@ -725,6 +758,8 @@ func {{ .Func }}(ctx context.Context, db orm.DatabaseInterface{{ .Params }}) ({{
 		return {{ .Zero }}, tableWriteError(err, {{ .Rows }}{{ .Parents }})
 {{- else if eq .Kind "delete" }}
 		return {{ .Zero }}, tableDeleteError(err, {{ .Rows }})
+{{- else if eq .Kind "merge" }}
+		return {{ .Zero }}, tableMergeError(err, {{ .Rows }})
 {{- else }}
 		return {{ .Zero }}, tableReadError(err, {{ .Rows }})
 {{- end }}

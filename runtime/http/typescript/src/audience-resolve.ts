@@ -18,8 +18,12 @@ had: a parent made private shows its children to whom it showed them, and
 one made public hides them, until then. A message is resolved again from
 the first row on a retry, which changes nothing of a row already resolved.
 
-Postgres alone: the loader refuses the queue in a service that lists
-sqlite.
+On Postgres, SQLite and D1 alike (./postgres and ./d1 export it): a
+table's definition carries the statement in its dialect's words. On
+SQLite the statement's RETURNING answers a row for each row it resolved,
+every one the same as Postgres's one row, so the first is read. Each
+batch is a statement of its own, which D1 runs with no transaction held
+open, and between two batches SQLite's one writer takes other writes.
 */
 
 /** A message of an @audience queue (#734): the table whose rows inherit, by its type's name, and the parent row's key as text. */

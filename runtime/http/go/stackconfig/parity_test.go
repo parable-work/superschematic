@@ -489,6 +489,34 @@ func parityCorpus(t *testing.T) parityFile {
 					"orders@acme.iam.gserviceaccount.com":  map[string]any{"deployable": "Orders", "serves": []any{"shop-orders"}},
 				},
 			}}}},
+		// The kubernetes connector's (docs/stack-model.md, section 9.2):
+		// the API server's keys, fetched with the pod's own token under
+		// the cluster's CA.
+		{Name: "callers: a Kubernetes issuer with the pod's token and the cluster's CA", Reader: readerCallers, Field: "SHOP_API_CALLERS",
+			Value: map[string]any{"issuers": []any{map[string]any{
+				"issuer":              "https://kubernetes.default.svc.cluster.local",
+				"audience":            "http://shop-api.shop.svc.cluster.local",
+				"algorithms":          []any{"RS256", "ES256"},
+				"jwksUrl":             "https://kubernetes.default.svc/openid/v1/jwks",
+				"jwksBearerTokenFile": "/var/run/secrets/kubernetes.io/serviceaccount/token",
+				"jwksCaFile":          "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+				"maxLifetimeSeconds":  600,
+				"callers": []any{
+					map[string]any{"subject": "system:serviceaccount:shop:orders", "deployable": "Orders", "serves": []any{"shop-orders"}},
+				},
+			}}},
+			Want: map[string]any{"issuers": []any{map[string]any{
+				"issuer":              "https://kubernetes.default.svc.cluster.local",
+				"audience":            "http://shop-api.shop.svc.cluster.local",
+				"algorithms":          []any{"RS256", "ES256"},
+				"jwksUrl":             "https://kubernetes.default.svc/openid/v1/jwks",
+				"jwksBearerTokenFile": "/var/run/secrets/kubernetes.io/serviceaccount/token",
+				"jwksCaFile":          "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+				"maxLifetimeSeconds":  600,
+				"callers": map[string]any{
+					"system:serviceaccount:shop:orders": map[string]any{"deployable": "Orders", "serves": []any{"shop-orders"}},
+				},
+			}}}},
 		{Name: "callers: no issuers", Reader: readerCallers, Field: "SHOP_API_CALLERS",
 			Value: map[string]any{"issuers": []any{}},
 			Want:  map[string]any{"issuers": []any{}}},

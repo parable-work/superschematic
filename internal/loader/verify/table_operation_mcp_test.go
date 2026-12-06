@@ -5,8 +5,8 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // TestOperationSetMCPPolicyAppliesPerKind verifies #683: class-level @mcp on an

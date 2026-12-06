@@ -6,8 +6,8 @@ import (
 	"regexp"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/stack/local"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // TestVectorPostgresMatchesCIPin keeps the image the local target runs

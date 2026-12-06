@@ -5,8 +5,8 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // An API's MCP endpoint runs a tool whose invocation policy asks only once

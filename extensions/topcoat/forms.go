@@ -10,6 +10,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/uimodel"
 )
 
 // form is a form over an operation's input type: the struct of its fields
@@ -64,18 +65,18 @@ type formStruct struct {
 	Parse  string
 }
 
-// The kinds of field a form holds.
+// The kinds of field a form holds, the shared UI model's.
 const (
 	// kindValue is one control: an input, a select or a JSON textarea.
-	kindValue = "value"
+	kindValue = string(uimodel.KindValue)
 	// kindObject is a nested object, a fieldset of its own fields.
-	kindObject = "object"
+	kindObject = string(uimodel.KindObject)
 	// kindObjectRows is a list of objects, a fieldset per row.
-	kindObjectRows = "objectRows"
+	kindObjectRows = string(uimodel.KindObjectRows)
 	// kindValueRows is a list of single values, a control per row.
-	kindValueRows = "valueRows"
+	kindValueRows = string(uimodel.KindValueRows)
 	// kindGroup is a list of enum members, a checkbox per member.
-	kindGroup = "group"
+	kindGroup = string(uimodel.KindGroup)
 )
 
 // formField is one field of a form struct.
@@ -94,10 +95,11 @@ type formField struct {
 	// default for it.
 	Required bool
 
-	// Control is a value's or a row's control: text, longtext (a textarea
-	// of text, from a maxLength of longText or a multiline hint), email,
-	// url, tel, number, checkbox, select (an enum), password (a secret),
-	// date, time, datetime-local, or textarea (JSON text).
+	// Control is a value's or a row's control (uimodel's Control): text,
+	// longtext (a textarea of text, from a maxLength of uimodel.LongText or
+	// a multiline hint), email, url, tel, number, checkbox, select (an
+	// enum), password (a secret), date, time, datetime-local, or textarea
+	// (JSON text); an argument form's also hidden and search.
 	Control string
 	// Read is the helper that reads the control's value as the input's
 	// JSON: text, integer, number, boolean, date_time or json_text; for an
@@ -135,13 +137,6 @@ type formField struct {
 	// else the list's label. AddLabel is the add button's text.
 	RowLabel string
 	AddLabel string
-}
-
-// formOption is one member of an enum: an option of a form's select, and
-// the label a display component shows for its value.
-type formOption struct {
-	Value string
-	Label string
 }
 
 // formsOf is a form per input type an operation of inProcess takes and the
@@ -281,22 +276,17 @@ func reservedPicks(form string, fields []*formField) error {
 func (st *formStruct) Acts() bool { return st.Rows || st.Picks }
 
 // maxRows is the most rows a form holds of a list without a listMax, or
-// with one above it, the crate's MAX_ROWS.
-const maxRows = 1000
+// with one above it, the crate's MAX_ROWS (uimodel's MaxRows).
+const maxRows = uimodel.MaxRows
 
-// longText is the maxLength from which a text field or argument is long
-// text, a textarea rather than a one-line input: a reason or a review's
-// body (500, 5000), not a name or a title (120, 200, 255). A field's
-// multiline hint overrides it either way; an argument, which has no
-// display, keeps it.
-const longText = 500
-
-// formBuilder builds the struct of each object type a form holds, and
-// writes to log why it leaves a hint out.
+// formBuilder builds the struct of each object type a form holds: the
+// shared UI model's (uimodel's Forms), under its Rust names. It writes to
+// log why the model leaves a hint out.
 type formBuilder struct {
 	schemaSet
 	structs map[string]*formStruct
 	log     func(format string, args ...any)
+	model   *uimodel.Forms
 }
 
 func (b *formBuilder) sorted() []*formStruct {
@@ -309,106 +299,89 @@ func (b *formBuilder) sorted() []*formStruct {
 
 // structOf is the struct of typeDef's fields, built once per type.
 func (b *formBuilder) structOf(typeDef *ir.TypeDef) (*formStruct, error) {
+	if b.model == nil {
+		b.model = uimodel.NewForms(b.ui(), func(note string) {
+			if b.log != nil {
+				b.log("  - topcoat: %s\n", note)
+			}
+		})
+	}
+	return b.structFrom(b.model.StructOf(typeDef))
+}
+
+// structFrom is the crate's struct of model: each field under its Rust
+// name, its reader, its attributes and its default as Rust writes them.
+func (b *formBuilder) structFrom(model *uimodel.Struct) (*formStruct, error) {
+	typeDef := model.Type
 	if st, ok := b.structs[typeDef.Name]; ok {
 		return st, nil
 	}
 	st := &formStruct{Name: typeDef.Name + "Form", TypeName: typeDef.Name}
 	b.structs[typeDef.Name] = st
 	seen := map[string]string{}
-	for _, field := range typeDef.Fields {
+	for _, mf := range model.Fields {
+		field := mf.Def
 		rustName := registry.RustIdentifier(field.Name, "value")
 		if other, taken := seen[rustName]; taken {
 			return nil, fmt.Errorf("topcoat: input %s: fields %s and %s are both the form field %s", typeDef.Name, other, field.Name, rustName)
 		}
 		seen[rustName] = field.Name
 		f := &formField{
-			Name:     rustName,
-			JSONName: field.Name,
-			Label:    labelOf(field),
-			Hint:     firstLine(field.Description),
-			Hidden:   field.UIHidden,
-			Required: field.Required && field.Default == nil,
+			Name:      rustName,
+			JSONName:  field.Name,
+			Label:     mf.Label,
+			Hint:      mf.Hint,
+			Kind:      string(mf.Kind),
+			Hidden:    mf.Hidden,
+			Required:  mf.Required,
+			Control:   string(mf.Control),
+			Read:      readerOf(mf),
+			Attrs:     attrsOf(mf.Rules),
+			Options:   mf.Options,
+			enum:      mf.Enum,
+			Choosable: mf.Choosable,
+			Currency:  mf.Currency,
+			Signed:    mf.Signed,
+			Default:   rustDefault(mf),
+			Min:       mf.Min,
+			Max:       mf.Max,
+			Start:     mf.Start,
+			RowLabel:  mf.RowLabel,
+			AddLabel:  mf.AddLabel,
 		}
-		if err := b.kindOf(f, typeDef, field); err != nil {
-			return nil, err
+		if mf.Currency != "" {
+			// A decimal control is patterned by its currency's decimals,
+			// which money_<code> reads as minor units.
+			attrs := []string{`inputmode="decimal"`, fmt.Sprintf("pattern=(decimal_pattern(%s, %t))", rustString(mf.Currency), mf.Signed)}
+			if mf.Rules.Placeholder != "" {
+				attrs = append(attrs, "placeholder="+rustString(mf.Rules.Placeholder))
+			}
+			f.Attrs = joinAttrs(attrs)
+		}
+		if mf.Child != nil {
+			child, err := b.structFrom(mf.Child)
+			if err != nil {
+				return nil, err
+			}
+			f.Child = child
 		}
 		st.Fields = append(st.Fields, f)
 	}
 	return st, nil
 }
 
-// kindOf sets how the form holds field of owner: a nested object or rows
-// of them, rows of values, a group of an enum's members, or one control.
-// A value a control cannot hold (a union, any JSON value, a map, a list of
-// lists, a type that nests the type holding it) is its JSON text.
-func (b *formBuilder) kindOf(f *formField, owner *ir.TypeDef, field *ir.FieldDef) error {
-	ref := field.TypeRef
-	if ref.IsMap || ref.IsArrayOfArrays || field.TemporalFormat != "" {
-		b.jsonText(f, field)
-		return nil
+// readerOf is the forms.rs helper that reads f's control: the model's
+// reader, or for an amount in a literal currency money_<code>, or
+// signed_money_<code> when it takes a sign.
+func readerOf(f *uimodel.Field) string {
+	if f.Read != uimodel.ReadMoney {
+		return string(f.Read)
 	}
-	if object := b.objectType(ref.Name); object != nil {
-		if b.reaches(ref.Name, owner.Name, map[string]bool{}) {
-			b.jsonText(f, field)
-			return nil
-		}
-		child, err := b.structOf(object)
-		if err != nil {
-			return err
-		}
-		f.Child = child
-		if !ref.IsArray {
-			f.Kind = kindObject
-			return nil
-		}
-		f.Kind = kindObjectRows
-		b.bound(f, field)
-		f.RowLabel, f.AddLabel = f.Label, "Add"
-		if display := object.Display; display != nil {
-			if display.Noun != "" {
-				f.RowLabel = display.Noun
-			}
-			if display.CreateLabel != "" {
-				f.AddLabel = display.CreateLabel
-			}
-		}
-		return nil
+	read := "money_" + strings.ToLower(f.Currency)
+	if f.Signed {
+		read = "signed_" + read
 	}
-	if enum := b.enum(ref.Name); enum != nil {
-		f.Options, f.enum = enumOptions(enum), enum
-		if ref.IsArray {
-			f.Kind = kindGroup
-			return nil
-		}
-		f.Kind, f.Control, f.Read = kindValue, "select", "text"
-		if field.Default != nil {
-			for _, value := range enum.Values {
-				if value.Name == *field.Default || value.SerializedAs == *field.Default {
-					f.Default = "Some(" + rustString(enumOptions(&ir.EnumDef{Values: []ir.EnumValueDef{value}})[0].Value) + ".to_owned())"
-				}
-			}
-		}
-		return nil
-	}
-	if !b.control(f, field) {
-		b.jsonText(f, field)
-		return nil
-	}
-	b.money(f, owner, field)
-	if multiline := multilineOf(field); multiline != nil && *multiline && f.Control != "longtext" && b.log != nil {
-		b.log("  - topcoat: %s.%s: @display multiline is ignored: its control is %s\n", owner.Name, field.Name, controlNoun(f.Control))
-	}
-	if ref.IsArray {
-		f.Kind = kindValueRows
-		b.bound(f, field)
-		f.RowLabel, f.AddLabel = f.Label, "Add"
-		return nil
-	}
-	f.Kind = kindValue
-	if !field.Secret {
-		f.Default = defaultOf(field, f)
-	}
-	return nil
+	return read
 }
 
 // HoldsForms reports whether the crate has a form of either kind, an
@@ -444,101 +417,6 @@ type formCurrency struct {
 	Code   string
 	Read   string
 	Signed bool
-}
-
-// money makes the control of an amount in a literal currency a decimal
-// one (D44, amended): text with inputmode="decimal", labeled with its code
-// and patterned by its decimals, which money_<code> reads as minor units,
-// and which takes none of the app's choices, whose values are minor units
-// as the API sends them. An amount whose currency is a field keeps its
-// whole-number input, since the field may be unset or changed in the same
-// form, and its hint names that field; minor_amount reads it as digits
-// alone, refusing the decimal a number input would take for a whole
-// number (12.00).
-func (b *formBuilder) money(f *formField, owner *ir.TypeDef, field *ir.FieldDef) {
-	if f.Read != "integer" {
-		return
-	}
-	currency := currencyOf(b.schemaSet, owner, field)
-	switch {
-	case currency.code != "":
-		minimum := field.ValidateMin
-		if scalar := b.scalar(field.TypeRef.Name); scalar != nil {
-			minimum = orFloat(minimum, scalar.Minimum)
-		}
-		signed := minimum == nil || *minimum < 0
-		f.Currency, f.Signed, f.Choosable = currency.code, signed, false
-		f.Control, f.Read = "text", "money_"+strings.ToLower(currency.code)
-		if signed {
-			f.Read = "signed_" + f.Read
-		}
-		f.Label += " (" + currency.code + ")"
-		attrs := []string{`inputmode="decimal"`, fmt.Sprintf("pattern=(decimal_pattern(%s, %t))", rustString(currency.code), signed)}
-		if field.Placeholder != "" {
-			attrs = append(attrs, "placeholder="+rustString(field.Placeholder))
-		}
-		f.Attrs = joinAttrs(attrs)
-	case currency.sibling != nil:
-		f.Read = "minor_amount"
-		hint := "In minor units of " + labelOf(currency.sibling)
-		if f.Hint == "" {
-			f.Hint = hint
-		} else {
-			f.Hint = strings.TrimSuffix(f.Hint, ".") + ". " + hint
-		}
-	}
-}
-
-// jsonText makes f a textarea holding its value's JSON text.
-func (b *formBuilder) jsonText(f *formField, field *ir.FieldDef) {
-	f.Kind, f.Control, f.Read, f.Attrs, f.Choosable = kindValue, "textarea", "json_text", "", false
-	f.Label = labelOf(field) + " (JSON)"
-	f.Default = defaultOf(field, f)
-}
-
-// bound sets a list's bounds and the rows a new form starts with:
-// listMin, or one for a required list.
-func (b *formBuilder) bound(f *formField, field *ir.FieldDef) {
-	if field.ValidateListMin != nil && *field.ValidateListMin > 0 {
-		f.Min = *field.ValidateListMin
-	}
-	if field.ValidateListMax != nil {
-		limit := *field.ValidateListMax
-		f.Max = &limit
-	}
-	f.Start = f.Min
-	if field.Required && f.Start == 0 {
-		f.Start = 1
-	}
-	if f.Max != nil && f.Start > *f.Max {
-		f.Start = *f.Max
-	}
-}
-
-// reaches reports whether the object type from nests the type to, itself
-// included, through the fields a form nests as objects or rows of them.
-func (b *formBuilder) reaches(from, to string, visited map[string]bool) bool {
-	if from == to {
-		return true
-	}
-	if visited[from] {
-		return false
-	}
-	visited[from] = true
-	typeDef := b.objectType(from)
-	if typeDef == nil {
-		return false
-	}
-	for _, field := range typeDef.Fields {
-		ref := field.TypeRef
-		if ref.IsMap || ref.IsArrayOfArrays || field.TemporalFormat != "" || b.objectType(ref.Name) == nil {
-			continue
-		}
-		if b.reaches(ref.Name, to, visited) {
-			return true
-		}
-	}
-	return false
 }
 
 // rows reports whether st, or a struct it nests, holds rows.
@@ -687,262 +565,65 @@ func (f *formField) Bounds() string {
 	return fmt.Sprintf("Bounds { min: %d, max: %s }", f.Min, f.Limit())
 }
 
-// defaultOf is the Rust expression of field's @default as its control holds
-// it, or empty: a string, a number or JSON text as written, and a true
-// boolean as a checked checkbox. An enum's is its member's serialized
-// value (kindOf).
-func defaultOf(field *ir.FieldDef, f *formField) string {
-	if field.Default == nil {
+// rustDefault is the Rust expression of f's default as its control holds
+// it, or empty: a string, a number or JSON text as written, an amount as
+// its currency's decimal, and a true boolean as a checked checkbox. An
+// enum's is its member's serialized value.
+func rustDefault(f *uimodel.Field) string {
+	d := f.Default
+	switch {
+	case d == nil:
 		return ""
-	}
-	text := *field.Default
-	if f.Currency != "" {
-		// An amount's default is minor units, which its decimal control
-		// holds as a decimal.
-		if amount, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64); err == nil {
-			return fmt.Sprintf("Some(decimal_text(%d, %s))", amount, rustString(f.Currency))
-		}
-	}
-	if f.Read != "boolean" {
-		return "Some(" + rustString(text) + ".to_owned())"
-	}
-	if strings.EqualFold(strings.TrimSpace(text), "true") {
+	case d.Minor != nil:
+		return fmt.Sprintf("Some(decimal_text(%d, %s))", *d.Minor, rustString(f.Currency))
+	case f.Read == uimodel.ReadBoolean:
 		return `Some("on".to_owned())`
 	}
-	return ""
+	return "Some(" + rustString(d.Text) + ".to_owned())"
 }
 
 // control sets a value's control, its reader and its attributes from its
-// type, its rules and its multiline hint; false for a type no control
-// holds but JSON text.
+// type, its rules and its multiline hint (uimodel's ValueControlOf);
+// false for a type no control holds but JSON text.
 func (s schemaSet) control(f *formField, field *ir.FieldDef) bool {
-	ref := field.TypeRef
-	scalar := s.scalar(ref.Name)
-	var attrs []string
-	switch s.leafOf(ref.Name) {
-	case stringLeaf:
-		f.Read = "text"
-		f.Control = textControl(scalar)
-		switch {
-		case field.Secret:
-			f.Control = "password"
-		case temporalControl(scalar) != "":
-			f.Control = temporalControl(scalar)
-			if f.Control == "datetime-local" {
-				f.Read = "date_time"
-				f.Label += " (UTC)"
-			}
-			// A date or a time input takes no length or pattern.
-			f.Attrs = ""
-			return true
-		}
-		minLength, maxLength := field.ValidateMinLength, field.ValidateMaxLength
-		if scalar != nil {
-			minLength = orInt(minLength, scalar.MinLength)
-			maxLength = orInt(maxLength, scalar.MaxLength)
-		}
-		if minLength != nil {
-			attrs = append(attrs, fmt.Sprintf("minlength=%q", strconv.Itoa(*minLength)))
-		}
-		if maxLength != nil {
-			attrs = append(attrs, fmt.Sprintf("maxlength=%q", strconv.Itoa(*maxLength)))
-		}
-		// Long text is a textarea, which takes the lengths but no pattern:
-		// its pattern is checked when the form is parsed. A field's
-		// multiline hint says so either way, whatever its maxLength (D48,
-		// amended); without one, a maxLength of longText makes text long.
-		long := maxLength != nil && *maxLength >= longText
-		if multiline := multilineOf(field); multiline != nil {
-			long = *multiline
-		}
-		if f.Control == "text" && long {
-			f.Control = "longtext"
-		}
-		pattern := field.ValidatePattern
-		if pattern == "" && scalar != nil {
-			pattern = scalar.Pattern
-		}
-		// An email or URL input checks its own syntax; the scalar's pattern
-		// is checked when the form is parsed.
-		if html, ok := htmlPattern(pattern); ok && (f.Control == "text" || f.Control == "password") {
-			attrs = append(attrs, "pattern="+rustString(html))
-		}
-	case integerLeaf, numberLeaf:
-		f.Control, f.Read = "number", "number"
-		step := "any"
-		if s.leafOf(ref.Name) == integerLeaf {
-			f.Read, step = "integer", "1"
-		}
-		attrs = append(attrs, fmt.Sprintf("step=%q", step))
-		minimum, maximum := field.ValidateMin, field.ValidateMax
-		if scalar != nil {
-			minimum = orFloat(minimum, scalar.Minimum)
-			maximum = orFloat(maximum, scalar.Maximum)
-		}
-		if minimum != nil {
-			attrs = append(attrs, fmt.Sprintf("min=%q", strconv.FormatFloat(*minimum, 'f', -1, 64)))
-		}
-		if maximum != nil {
-			attrs = append(attrs, fmt.Sprintf("max=%q", strconv.FormatFloat(*maximum, 'f', -1, 64)))
-		}
-	case booleanLeaf:
-		// A checkbox is sent only when checked, so it is never required.
-		f.Control, f.Read, f.Attrs = "checkbox", "boolean", ""
-		return true
-	default:
+	c, ok := s.ui().ValueControlOf(field)
+	if !ok {
 		return false
 	}
-	switch f.Control {
-	case "text", "longtext", "email", "url", "tel", "number":
+	f.Control, f.Read, f.Attrs = string(c.Control), string(c.Read), attrsOf(c.Rules)
+	f.Label += c.LabelSuffix
+	if c.Choosable {
 		f.Choosable = !f.Hidden
 	}
-	if field.Placeholder != "" {
-		attrs = append(attrs, "placeholder="+rustString(field.Placeholder))
-	}
-	f.Attrs = joinAttrs(attrs)
 	return true
 }
 
-// controlNoun names a control that is not text for the build log: an
-// email input.
-func controlNoun(control string) string {
-	switch control {
-	case "email":
-		return "an email input"
-	case "url":
-		return "a URL input"
-	case "tel":
-		return "a phone number input"
-	case "datetime-local":
-		return "a date-time input"
-	case "checkbox":
-		return "a checkbox"
+// attrsOf is a control's static attributes from its rules, `required`
+// aside: ` minlength="2"`.
+func attrsOf(r uimodel.Rules) string {
+	var attrs []string
+	if r.MinLength != nil {
+		attrs = append(attrs, fmt.Sprintf("minlength=%q", strconv.Itoa(*r.MinLength)))
 	}
-	return "a " + control + " input"
-}
-
-// multilineOf is a field's multiline hint, from its @display (D48,
-// amended): true for several lines, false for one, nil for neither.
-func multilineOf(field *ir.FieldDef) *bool {
-	if field.Display == nil {
-		return nil
+	if r.MaxLength != nil {
+		attrs = append(attrs, fmt.Sprintf("maxlength=%q", strconv.Itoa(*r.MaxLength)))
 	}
-	return field.Display.Multiline
-}
-
-// textControl is the input type of a string scalar: email or url by its
-// format, or else its name, tel for a phone number, text otherwise.
-func textControl(scalar *ir.ScalarDef) string {
-	if scalar == nil {
-		return "text"
+	if r.Pattern != "" {
+		attrs = append(attrs, "pattern="+rustString(r.Pattern))
 	}
-	switch strings.ToLower(scalar.Format) {
-	case "email":
-		return "email"
-	case "uri", "url":
-		return "url"
+	if r.Step != "" {
+		attrs = append(attrs, fmt.Sprintf("step=%q", r.Step))
 	}
-	name := scalar.Name
-	if i := strings.LastIndex(name, "."); i >= 0 {
-		name = name[i+1:]
+	if r.Min != nil {
+		attrs = append(attrs, fmt.Sprintf("min=%q", strconv.FormatFloat(*r.Min, 'f', -1, 64)))
 	}
-	switch strings.ToLower(name) {
-	case "email":
-		return "email"
-	case "url", "uri":
-		return "url"
-	case "phonenumber", "phone":
-		return "tel"
+	if r.Max != nil {
+		attrs = append(attrs, fmt.Sprintf("max=%q", strconv.FormatFloat(*r.Max, 'f', -1, 64)))
 	}
-	return "text"
-}
-
-// temporalControl is the input type of a date, a time or a date-time
-// scalar, by its format or its name, or empty for any other scalar.
-func temporalControl(scalar *ir.ScalarDef) string {
-	if scalar == nil {
-		return ""
+	if r.Placeholder != "" {
+		attrs = append(attrs, "placeholder="+rustString(r.Placeholder))
 	}
-	switch strings.ToLower(scalar.Format) {
-	case "date":
-		return "date"
-	case "time":
-		return "time"
-	case "date-time":
-		return "datetime-local"
-	}
-	switch scalar.Name {
-	case "Temporal.Date":
-		return "date"
-	case "Temporal.Time":
-		return "time"
-	case ir.CanonicalDateTimeScalarName, ir.LegacyDateTimeScalarName:
-		return "datetime-local"
-	}
-	return ""
-}
-
-// htmlPattern is a pattern rule as the pattern attribute of an input, which
-// a browser reads anchored and with the v flag, and ok only when the browser
-// reads it as the server does: no group syntax, no escape the v flag
-// refuses outside a class, and in a class no character the v flag reserves
-// unescaped nor a `-` that is not a range. Any other pattern is checked
-// only when the form is parsed.
-func htmlPattern(pattern string) (string, bool) {
-	if pattern == "" || strings.Contains(pattern, "(?") {
-		return "", false
-	}
-	const outsideEscapes = `dDwWsSbBntrfv0\/^$.*+?()[]{}|`
-	const classEscapes = `dDwWsSntrfv\^$.*+?()[]{}|/-&!#%,:;<=>@` + "`~"
-	inClass, classStart := false, false
-	runes := []rune(pattern)
-	for i := 0; i < len(runes); i++ {
-		r := runes[i]
-		if r == '\\' {
-			if i+1 >= len(runes) {
-				return "", false
-			}
-			next := runes[i+1]
-			allowed := outsideEscapes
-			if inClass {
-				allowed = classEscapes
-			}
-			if !strings.ContainsRune(allowed, next) {
-				return "", false
-			}
-			i++
-			classStart = false
-			continue
-		}
-		if !inClass {
-			if r == '[' {
-				inClass, classStart = true, true
-				if i+1 < len(runes) && runes[i+1] == '^' {
-					i++
-				}
-			}
-			continue
-		}
-		switch {
-		case r == ']' && !classStart:
-			inClass = false
-			continue
-		case strings.ContainsRune("()[{}/|", r):
-			return "", false
-		case r == '-':
-			// A range needs a character on each side.
-			if classStart || i+1 >= len(runes) || runes[i+1] == ']' {
-				return "", false
-			}
-		case i+1 < len(runes) && runes[i+1] == r && strings.ContainsRune("&!#$%*+,.:;<=>?@^`~", r):
-			return "", false
-		}
-		classStart = false
-	}
-	if inClass {
-		return "", false
-	}
-	return pattern, true
+	return joinAttrs(attrs)
 }
 
 // kebabCase is a name in lower-case words joined by hyphens, for an id.
@@ -956,19 +637,4 @@ func joinAttrs(attrs []string) string {
 		return ""
 	}
 	return " " + strings.Join(attrs, " ")
-}
-
-func orInt(field *int, scalar int) *int {
-	if field != nil || scalar <= 0 {
-		return field
-	}
-	return &scalar
-}
-
-func orFloat(field *float64, scalar *int64) *float64 {
-	if field != nil || scalar == nil {
-		return field
-	}
-	value := float64(*scalar)
-	return &value
 }

@@ -9,9 +9,9 @@ import (
 	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader/verify"
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/registry/registrytest"
 	"github.com/parable-work/superschematic/packages"
+	"github.com/parable-work/superschematic/registry"
 )
 
 func sources() Sources {

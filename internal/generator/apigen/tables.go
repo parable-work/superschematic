@@ -98,6 +98,14 @@ func (o *APIOutput) TablesDelete() bool {
 	})
 }
 
+// TablesMerge reports whether a table operation of the view merges one row
+// into another (D147): tables.go then reads the merge's refusals.
+func (o *APIOutput) TablesMerge() bool {
+	return slices.ContainsFunc(o.TableEndpoints, func(ep EndpointInfo) bool {
+		return ep.TableOperation().Kind == ir.TableOperationMerge
+	})
+}
+
 // TablesRequireCaller reports whether the handler factory of a table
 // operation of the view checks for a caller itself
 // (routeData.TableRequiresCaller): tables.go then holds requireTableCaller.
@@ -570,9 +578,6 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 	if to.Database != b.dbName {
 		return nil, fmt.Errorf("apigen: operation %s: its @tableOperation reads and writes a table of %s, and the API's other table operations one of %s; an API serves the tables of one database (D106)", owner, to.Database, b.dbName)
 	}
-	if to.Kind == ir.TableOperationMerge {
-		return nil, unserved("it merges one row of %s into another (D147), which the TypeScript server serves and the Go server writes no handler of yet: implement it over MergeInto", to.Type)
-	}
 	if to.Projection && to.Writes() {
 		return nil, fmt.Errorf("apigen: operation %s: its @tableOperation %s writes the projection %s, which is read-only (D90)", owner, to.Kind, to.Type)
 	}
@@ -618,6 +623,9 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 	isListMutation := to.Kind == ir.TableOperationAdd || to.Kind == ir.TableOperationRemove
 	memberParam := ""
 	memberParamIsUUID := false
+	// A merge's {into} names the row that stays (D147), by the table's key
+	// as the path's key names the row merged away.
+	intoCond := ""
 	parents := map[string]*sqlutil.ColumnModel{}
 	for _, parent := range to.Parents {
 		column := result.column(parent.Param)
@@ -652,6 +660,16 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 		case isListMutation && to.Of == "" && param.Name == ir.TableOperationMemberParam:
 			memberParam = param.GoName
 			memberParamIsUUID = param.IsUUID
+		case to.Kind == ir.TableOperationMerge && param.Name == ir.TableOperationInto:
+			column := result.model.KeyColumn()
+			if column == nil || column.Field != to.Key {
+				return nil, fmt.Errorf("apigen: operation %s: its @tableOperation's key is %s, which is not the key of %s (D106)", owner, to.Key, to.Type)
+			}
+			condition, err := b.keyCondition(column, param)
+			if err != nil {
+				return nil, err
+			}
+			intoCond = condition
 		default:
 			return nil, fmt.Errorf("apigen: operation %s: path parameter %s names neither the key of %s nor the key of one of its relations; the loader fills a @tableOperation's key and parents (D106)", owner, param.Name, to.Type)
 		}
@@ -660,10 +678,13 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 	if memberParam != "" {
 		expectedConditions--
 	}
+	if intoCond != "" {
+		expectedConditions--
+	}
 	if len(parents) != len(to.Parents) || len(conditions) != expectedConditions {
 		return nil, fmt.Errorf("apigen: operation %s: its @tableOperation's parents are not its path's parameters (D106)", owner)
 	}
-	needsKey := to.Kind == ir.TableOperationRead || to.Kind == ir.TableOperationUpdate || to.Kind == ir.TableOperationUpsert || to.Kind == ir.TableOperationDelete || isListMutation
+	needsKey := to.Kind == ir.TableOperationRead || to.Kind == ir.TableOperationUpdate || to.Kind == ir.TableOperationUpsert || to.Kind == ir.TableOperationDelete || to.Kind == ir.TableOperationMerge || isListMutation
 	if needsKey != keyed {
 		return nil, fmt.Errorf("apigen: operation %s: a %s of %s %s; the loader fills a @tableOperation's key (D106)", owner, to.Kind, to.Type, map[bool]string{true: "names its row by the table's key, and its path holds none", false: "takes no key, and its path holds one"}[needsKey])
 	}
@@ -757,6 +778,11 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 			}
 		}
 
+	case ir.TableOperationMerge:
+		if err := b.merge(owner, endpoint, h, result, to, repo, where, intoCond, findOpts, findFieldsSetup, asView); err != nil {
+			return nil, err
+		}
+
 	case ir.TableOperationAdd, ir.TableOperationRemove:
 		if err := b.noArguments(owner, endpoint, to.Kind); err != nil {
 			return nil, err
@@ -827,6 +853,50 @@ func (b *tableBuilder) handler(endpoint EndpointInfo) (*TableHandler, error) {
 		h.Params += ", " + param
 	}
 	return h, nil
+}
+
+// merge models the body of a merge (D147): the live row of the path's key
+// and the live row of {into}, each the 404 when it is not there, the one
+// folded into the other through the repository's MergeInto, in the
+// operation's transaction, and the row that stays read again as its view.
+// A merge takes no row rule and no parent: the loader refuses both.
+func (b *tableBuilder) merge(owner string, endpoint EndpointInfo, h *TableHandler, result *tableView, to *ir.TableOperation, repo, where, intoCond, findOpts string, findFieldsSetup []string, asView string) error {
+	if err := b.noArguments(owner, endpoint, to.Kind); err != nil {
+		return err
+	}
+	if intoCond == "" || len(to.By) > 0 || len(to.Parents) > 0 || to.Projection {
+		return fmt.Errorf("apigen: operation %s: a merge of %s names the row that stays by {%s} and takes no row rule, no parent and no projection; the loader holds a @tableOperation to it (D147)", owner, to.Type, ir.TableOperationInto)
+	}
+	fromKey, err := b.rowKeyOf(owner, result, "from")
+	if err != nil {
+		return err
+	}
+	intoKey, err := b.rowKeyOf(owner, result, "into")
+	if err != nil {
+		return err
+	}
+	h.Body = append(h.Body, "repo := "+repo)
+	h.Body = append(h.Body,
+		"from, err := repo.FindOne(ctx, "+where+", nil)",
+		"if err != nil {",
+		"return err",
+		"}",
+		"into, err := repo.FindOne(ctx, &orm."+to.Type+"Filter{"+intoCond+"}, nil)",
+		"if err != nil {",
+		"return err",
+		"}",
+		"if _, err := repo.MergeInto(ctx, "+fromKey+", "+intoKey+"); err != nil {",
+		"return err",
+		"}")
+	h.Body = append(h.Body, findFieldsSetup...)
+	h.Body = append(h.Body,
+		"row, err := repo.FindOne(ctx, &orm."+to.Type+"Filter{"+intoCond+"}, "+findOpts+")",
+		"if err != nil {",
+		"return err",
+		"}")
+	h.Body = append(h.Body, b.viewLines(asView, "row", "view", true)...)
+	h.Body = append(h.Body, "result = &view", "return nil")
+	return nil
 }
 
 // seatPrefix is the prefix a row-rule entry uses to name a seat of the table's

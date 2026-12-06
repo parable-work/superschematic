@@ -3,8 +3,8 @@ package verify
 import (
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // checkImports enforces the kind's ForbiddenPackages on authoring imports,

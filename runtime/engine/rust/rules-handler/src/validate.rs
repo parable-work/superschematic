@@ -44,6 +44,14 @@ pub fn own_fields(
                     model.name
                 ),
             ));
+        } else if let Some(given) = given_at_create(model, name, &data[name], mode) {
+            match given {
+                Ok(Some(stored)) => {
+                    out.insert(name.clone(), stored);
+                }
+                Ok(None) => {}
+                Err(found) => issues.extend(found),
+            }
         } else if let Some(owned) = model.owned_field(name) {
             let behavior = model
                 .use_of(&owned.use_id)
@@ -106,6 +114,49 @@ pub fn own_fields(
         }
     }
     (out, issues)
+}
+
+/// A create's member `name` when it names a use's value field that a create
+/// gives (`Owned::from_create`, D147: Aliased's name): the value in its
+/// stored form, which the core takes from the create's own fields and sets
+/// on the new row, none for a null, which leaves it to the core, or its
+/// issues. `None` for any other member, and for every member of a patch,
+/// where an owned field is refused.
+pub fn given_at_create(
+    model: &Model,
+    name: &str,
+    given: &Value,
+    mode: Mode,
+) -> Option<Result<Option<Value>, Vec<ValidationIssue>>> {
+    if mode != Mode::Create {
+        return None;
+    }
+    let owned = model
+        .owned
+        .iter()
+        .find(|owned| owned.from_create && owned.field == name)?;
+    if given.is_null() {
+        return Some(Ok(None));
+    }
+    let field = Field {
+        name: owned.field.clone(),
+        type_name: owned.type_name.clone(),
+        kind: owned.kind(),
+        list: false,
+        required: !owned.optional,
+        unique: false,
+        secret: false,
+        relation: None,
+        min_length: None,
+        max_length: None,
+        min: None,
+        max: None,
+        list_min: None,
+        list_max: None,
+        default: None,
+        description: String::new(),
+    };
+    Some(value(&field, given, &format!("/{name}")).map(Some))
 }
 
 /// A merge patch of a row's own fields held to its type's version, as an

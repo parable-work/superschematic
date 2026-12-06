@@ -9,6 +9,7 @@ import (
 
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/uimodel"
 )
 
 // view is the display components of one record: `<type>_detail` renders a
@@ -225,7 +226,7 @@ func (b *viewBuilder) view(rec record) (view, error) {
 	b.nests[rec.TypeName] = map[string]bool{}
 	byJSON := map[string]viewField{}
 	for _, rf := range rec.Fields {
-		field := fieldNamed(typeDef, rf.JSONName)
+		field := uimodel.FieldNamed(typeDef, rf.JSONName)
 		if field == nil {
 			return view{}, fmt.Errorf("no field %s", rf.JSONName)
 		}
@@ -237,7 +238,7 @@ func (b *viewBuilder) view(rec record) (view, error) {
 		b.collectNests(rec.TypeName, shape)
 		vf := viewField{
 			JSONName:  rf.JSONName,
-			Label:     labelOf(field),
+			Label:     uimodel.FieldLabel(field),
 			choices:   shape.readsChoices(),
 			detailLet: money.let("record"),
 			rowLet:    money.let("row"),
@@ -271,20 +272,14 @@ func (b *viewBuilder) view(rec record) (view, error) {
 		v.LabelAttr = " aria-label=" + rustString(display.Noun)
 	}
 	v.Caption = display.Plural
-	if len(display.SummaryFields) > 0 {
-		var columns []viewField
-		for _, name := range display.SummaryFields {
-			// A behavior's field is not the record's: a type that composes
-			// a behavior builds no record (D16).
-			if field := fieldNamed(typeDef, name); field != nil {
-				if vf, ok := byJSON[field.Name]; ok {
-					columns = append(columns, vf)
-				}
-			}
+	var columns []viewField
+	for _, field := range uimodel.SummaryFields(typeDef) {
+		if vf, ok := byJSON[field.Name]; ok {
+			columns = append(columns, vf)
 		}
-		if len(columns) > 0 {
-			v.Columns = columns
-		}
+	}
+	if len(columns) > 0 {
+		v.Columns = columns
 	}
 	// A row's link, its entry of the table's hrefs, is on its title's
 	// cell, or its first when the columns hold no title.
@@ -339,18 +334,18 @@ func (m viewMoney) let(expr string) string {
 }
 
 // moneyOf is how field, of rec's type typeDef, shows as money (D44,
-// amended), by its currency (currencyOf): a currency field must be one
+// amended), by its currency (uimodel's CurrencyOf): a currency field must be one
 // the record holds, read from the same record.
 func (b *viewBuilder) moneyOf(typeDef *ir.TypeDef, rec record, field *ir.FieldDef) viewMoney {
-	currency := currencyOf(b.schemas, typeDef, field)
+	currency := b.schemas.ui().CurrencyOf(typeDef, field)
 	switch {
-	case currency.code != "":
-		return viewMoney{currency: rustString(currency.code)}
-	case currency.sibling == nil:
-		return viewMoney{why: currency.why}
+	case currency.Code != "":
+		return viewMoney{currency: rustString(currency.Code)}
+	case currency.Field == nil:
+		return viewMoney{why: currency.Why}
 	}
 	for _, rf := range rec.Fields {
-		if rf.JSONName != currency.sibling.Name {
+		if rf.JSONName != currency.Field.Name {
 			continue
 		}
 		m := viewMoney{field: rf.Name, binding: strings.TrimPrefix(rf.Name, "r#") + "_code"}
@@ -360,7 +355,7 @@ func (b *viewBuilder) moneyOf(typeDef *ir.TypeDef, rec record, field *ir.FieldDe
 		}
 		return m
 	}
-	return viewMoney{why: "its currency field " + currency.sibling.Name + " is not in its record"}
+	return viewMoney{why: "its currency field " + currency.Field.Name + " is not in its record"}
 }
 
 // lets are the distinct currency bindings of fields, in order.
@@ -397,10 +392,7 @@ func linkLines(value []string, untitled bool) []string {
 // whole number and it is not the linked cell (`Widget 7`), as the pages'
 // trail names an item without a title.
 func untitledText(typeDef *ir.TypeDef, rec record, linked string) string {
-	noun := humanize(typeDef.Name)
-	if typeDef.Display != nil && typeDef.Display.Noun != "" {
-		noun = typeDef.Display.Noun
-	}
+	noun := uimodel.Noun(typeDef)
 	for _, field := range rec.Fields {
 		if field.JSONName == "id" && linked != "id" && (field.Type == "String" || field.Type == "i64") {
 			return "(|| format!(" + rustString(noun+" {}") + ", row." + field.Name + "))"
@@ -415,29 +407,10 @@ func componentName(typeName string) string {
 	return strings.TrimPrefix(registry.RustIdentifier(typeName, "record"), "r#")
 }
 
-// fieldNamed is the type's own field a @display names, by its name or its
-// JSON key, or nil.
-func fieldNamed(typeDef *ir.TypeDef, name string) *ir.FieldDef {
-	for _, field := range typeDef.Fields {
-		if field.Name == name {
-			return field
-		}
-	}
-	for _, field := range typeDef.Fields {
-		if field.JSONTag != "" && field.JSONTag == name {
-			return field
-		}
-	}
-	return nil
-}
-
 // titleField is the record field of the type's @display titleField, when
 // it declares one the record holds as text; else nil.
 func titleField(typeDef *ir.TypeDef, rec record) *recordField {
-	if typeDef.Display == nil || typeDef.Display.TitleField == "" {
-		return nil
-	}
-	field := fieldNamed(typeDef, typeDef.Display.TitleField)
+	field := uimodel.TitleField(typeDef)
 	if field == nil {
 		return nil
 	}
@@ -485,7 +458,7 @@ func (b *viewBuilder) element(name string) valueShape {
 			label = &enumLabel{
 				Name:    enum.Name,
 				Func:    strings.TrimPrefix(registry.RustIdentifier(enum.Name, "enum"), "r#") + "_label",
-				Options: enumOptions(enum),
+				Options: uimodel.EnumOptions(enum),
 				enum:    enum,
 			}
 			b.enums[enum.Name] = label
@@ -511,7 +484,7 @@ func (b *viewBuilder) element(name string) valueShape {
 // (date_time_text) for a reader, the <time> element's datetime attribute
 // keeping it as its JSON sends it; empty for any other scalar.
 func timeFunc(scalar *ir.ScalarDef) string {
-	switch temporalControl(scalar) {
+	switch uimodel.TemporalControl(scalar) {
 	case "date":
 		return "date_text"
 	case "time":

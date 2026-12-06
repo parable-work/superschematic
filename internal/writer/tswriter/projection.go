@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // emitProjection renders a @projection<Source>({...}) class with its @join

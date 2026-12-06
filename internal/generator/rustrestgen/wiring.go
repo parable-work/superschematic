@@ -28,8 +28,8 @@ import (
 // service lists sqlite first (D116, #725): the parts are built over the
 // file's Tables, the grants' authenticator and the access log are
 // access::sqlite's, the calendar's and the search's routes and tools are
-// their sqlite modules', and each queue is claimed on the file. An
-// @audience queue is Postgres's alone (the loader refuses it on SQLite).
+// their sqlite modules', and each queue is claimed on the file, an
+// @audience queue's resolving each batch in a write of the file (#734).
 
 // WiringFile is the module of the API crate that builds the runtime parts.
 const WiringFile = "wiring.rs"
@@ -348,9 +348,10 @@ func (o *APIOutput) WiringQueueUse() string {
 }
 
 // WiringStoreUse is src/wiring.rs's use of the runtime's orm::store on a
-// SQLite file: the PartQueue a search worker claims on the file (#725).
+// SQLite file: the PartQueue a search worker (#725) or an audience
+// worker (#734) claims on the file.
 func (o *APIOutput) WiringStoreUse() string {
-	if w := o.Wiring(); w == nil || !w.SQLite || !o.RunsRuntime(RuntimeSearch) {
+	if w := o.Wiring(); w == nil || !w.SQLite || (!o.RunsRuntime(RuntimeSearch) && !o.RunsRuntime(RuntimeAudience)) {
 		return ""
 	}
 	return "use crate::runtime::orm::store::{PartQueue, Store};"

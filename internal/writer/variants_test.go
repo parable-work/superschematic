@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestVariantFieldRoundTrip (D149): a variant union is written in every

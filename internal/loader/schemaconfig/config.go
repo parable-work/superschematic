@@ -137,9 +137,11 @@ type SchemaConfig struct {
 
 	// Providers lists the runtime provider packages an API may use (D159):
 	// each its directory relative to the service's directory, in slash
-	// form, which starts with "./" or "../", or its npm name, which
-	// resolves from the service's node_modules (#608, ResolveProvider).
-	// The package's package.json declares the provider. The loader reads
+	// form, which starts with "./" or "../", its npm name, which
+	// resolves from the service's node_modules (#608, ResolveProvider),
+	// or its Go module path, which the go command resolves from the
+	// module cache (D184). The package's package.json declares the
+	// provider, or its superschematic.json for a Go module. The loader reads
 	// each into ir.Schema.Providers. It is valid on an API config only.
 	Providers []string `json:"providers,omitempty" yaml:"providers,omitempty"`
 
@@ -438,8 +440,8 @@ func (c *SchemaConfig) ContentMaxBytes() int64 {
 
 // validateProviders checks providers (D159): an API config's list of
 // runtime provider packages, each its directory, a clean relative path in
-// slash form that starts with "./" or "../", or its npm name (#608),
-// listed once.
+// slash form that starts with "./" or "../", its npm name (#608), or its
+// Go module path (D184), listed once.
 func validateProviders(cfg *SchemaConfig) error {
 	if len(cfg.Providers) > 0 && cfg.Kind != ir.SchemaKindAPI {
 		return fmt.Errorf("schema config for %s sets providers, which only an API service may set (this service is kind %s)", cfg.Name, cfg.Kind)

@@ -7,7 +7,8 @@
 // names @table and @column give, beside a sealed note (D85). A filtered
 // nearest that an hnsw index serves finds k rows with an iterative scan,
 // where its first candidates hold none the filter keeps, and its settings
-// hold for a transaction of its own (D89).
+// hold for a transaction of its own (D89). A @halfvec vector (#662) crosses
+// as a vector does, rounded to half precision.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { decodeRow, uuidToDb } from '@superschematic/http-runtime/postgres';
 import { createOrm, ledgerLineTable, type FixtureVectorsDbOrm, type FixtureVectorsDbTx, type PassageRow } from './orm';
@@ -100,6 +101,25 @@ describe.skipIf(dsn === '')('decimals and vectors under the repositories', () =>
     const seven = await orm.textEmbedding.createOne({ text: 'seven', embedding: wide });
     expect((await orm.textEmbedding.getOne(seven.id)).embedding).toEqual(wide);
     expect((await orm.textEmbedding.nearest('embedding', wide, { k: 1 })).map(n => n.row.text)).toEqual(['seven']);
+  });
+
+  test('a @halfvec vector and list of vectors read and write as their numbers, rounded to half precision, and nearest orders by them', async () => {
+    const east = await orm.summary.createOne({ text: 'east', embedding: [1, 0, 0], chunks: [[0.5, -1, 2], [0.25, 0, -0.125]] });
+    expect([east.embedding, east.chunks]).toEqual([[1, 0, 0], [[0.5, -1, 2], [0.25, 0, -0.125]]]);
+    const { rows } = await db.pool.query(`SELECT pg_typeof(embedding)::text AS type, embedding::text AS text FROM summary WHERE id = $1`, [uuidToDb(east.id)]);
+    expect([rows[0].type, rows[0].text]).toEqual(['halfvec', '[1,0,0]']);
+    // 0.1 has no half-precision form: it reads back as the nearest one.
+    const north = await orm.summary.createOne({ text: 'north', embedding: [0.1, 1, 0] });
+    const read = await orm.summary.getOne(north.id);
+    expect(read.embedding[0]).not.toBe(0.1);
+    expect(read.embedding[0]).toBeCloseTo(0.1, 3);
+    expect(read.chunks).toBeNull();
+    // A number past ±65504 Postgres refuses.
+    await expect(orm.summary.createOne({ text: 'huge', embedding: [70000, 0, 0] })).rejects.toThrow();
+    expect((await orm.summary.nearest('embedding', [0, 1, 0], { k: 2 })).map(n => n.row.text)).toEqual(['north', 'east']);
+    const l2 = await orm.summary.nearest('embedding', [1, 0, 0], { k: 1, metric: 'l2' });
+    expect([l2[0]!.row.text, l2[0]!.distance]).toEqual(['east', 0]);
+    expect((await orm.summary.updateOne(north.id, { chunks: [[1, 2, 3]] })).chunks).toEqual([[1, 2, 3]]);
   });
 
   test('a table @table and @column name, with a sealed note beside its vector: nearest orders by the renamed column and opens each note', async () => {

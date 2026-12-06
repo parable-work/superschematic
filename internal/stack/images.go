@@ -5,8 +5,8 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // What a stack adds to its deployables' images (docs/stack-model.md,

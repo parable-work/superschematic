@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/stackdeploy"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -143,7 +144,7 @@ func TestDeployReportsAFailedJob(t *testing.T) {
 // a job on each deploy, so its deploy is refused before anything runs.
 func TestDeployRefusesAJobItCannotRun(t *testing.T) {
 	ext := &stacktest.Extension{NoJobRunner: true}
-	reg, err := registry.Assemble(registry.DefaultNaming(), ext)
+	reg, err := generator.Assemble(registry.DefaultNaming(), ext)
 	if err != nil {
 		t.Fatal(err)
 	}

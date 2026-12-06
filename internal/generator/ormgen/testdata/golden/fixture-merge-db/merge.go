@@ -34,10 +34,11 @@ type MergeResult struct {
 var ErrMergeSelf = errors.New("a row cannot be merged into itself")
 
 // ErrMergeSelfReference is returned by MergeInto when the row that stays
-// references the row merged away through a relation of the table to
-// itself: repointing it would make the row reference itself. Point it
+// sits under the row merged away through a relation of the table to
+// itself, referencing it or a row under it, at any depth: repointing it
+// would make the row reference itself, or close a cycle. Point it
 // elsewhere first.
-var ErrMergeSelfReference = errors.New("the row that stays references the row merged away")
+var ErrMergeSelfReference = errors.New("the row that stays sits under the row merged away")
 
 // mergeStatement is one statement of a merge: its SQL, which takes the key
 // of the row merged away as $1 and the key of the row that stays as $2,
@@ -111,10 +112,10 @@ var customerMergeSteps = []mergeStep{
 // It returns how many rows of each table it repointed and deleted. It returns
 // ErrMergeSelf, wrapped, when from and into are one row, ErrNotFound,
 // wrapped, when either is no row, and ErrMergeSelfReference, wrapped, when
-// into references from through a relation of Customer to itself; it checks no
-// longer cycle. A refused merge writes nothing. A relation of another
-// schema's table, or of a table outside the schema, is not repointed: its
-// foreign key decides what the delete of from does to it.
+// into sits under from, at any depth, through a relation of Customer to
+// itself. A refused merge writes nothing. A relation of another schema's
+// table, or of a table outside the schema, is not repointed: its foreign key
+// decides what the delete of from does to it.
 func (r *CustomerRepository) MergeInto(ctx context.Context, from, into types.IdentityUUID) (*MergeResult, error) {
 	if from == into {
 		return nil, fmt.Errorf("merge Customer %v: %w", from, ErrMergeSelf)
@@ -187,7 +188,7 @@ func (r *CustomerRepository) MergeInto(ctx context.Context, from, into types.Ide
 					return nil, fmt.Errorf("merge Customer: read %s.%s: %w", step.source, step.field, err)
 				}
 				if references {
-					return nil, fmt.Errorf("merge Customer: %v references %v through %s, and would reference itself: %w", into, from, step.field, ErrMergeSelfReference)
+					return nil, fmt.Errorf("merge Customer: %v sits under %v through %s, and would sit under itself: %w", into, from, step.field, ErrMergeSelfReference)
 				}
 			}
 			for _, before := range step.before {
@@ -242,7 +243,7 @@ var labelMergeSteps = []mergeStep{
 	{
 		source:        "Label",
 		field:         "parent",
-		selfReference: `SELECT 1 FROM label WHERE label.id = $2 AND label.parent_id = $1`,
+		selfReference: `WITH RECURSIVE merge_above(id) AS (SELECT label.parent_id FROM label WHERE label.id = $2 UNION SELECT label.parent_id FROM label JOIN merge_above ON label.id = merge_above.id) SELECT 1 FROM merge_above WHERE merge_above.id = $1 LIMIT 1`,
 		repoint:       mergeStatement{sql: `UPDATE label SET parent_id = $2 WHERE label.parent_id = $1`},
 	},
 	{
@@ -305,10 +306,10 @@ var labelMergeSteps = []mergeStep{
 // wrapped, when from and into are one row, ErrNoUserInContext when the
 // context names no user, since the merge stamps a row deleted, ErrNotFound,
 // wrapped, when either is no live row, and ErrMergeSelfReference, wrapped,
-// when into references from through a relation of Label to itself; it checks
-// no longer cycle. A refused merge writes nothing. A relation of another
-// schema's table, or of a table outside the schema, is not repointed: its
-// foreign key decides what the delete of from does to it.
+// when into sits under from, at any depth, through a relation of Label to
+// itself. A refused merge writes nothing. A relation of another schema's
+// table, or of a table outside the schema, is not repointed: its foreign key
+// decides what the delete of from does to it.
 func (r *LabelRepository) MergeInto(ctx context.Context, from, into types.IdentityUUID) (*MergeResult, error) {
 	if from == into {
 		return nil, fmt.Errorf("merge Label %v: %w", from, ErrMergeSelf)
@@ -386,7 +387,7 @@ func (r *LabelRepository) MergeInto(ctx context.Context, from, into types.Identi
 					return nil, fmt.Errorf("merge Label: read %s.%s: %w", step.source, step.field, err)
 				}
 				if references {
-					return nil, fmt.Errorf("merge Label: %v references %v through %s, and would reference itself: %w", into, from, step.field, ErrMergeSelfReference)
+					return nil, fmt.Errorf("merge Label: %v sits under %v through %s, and would sit under itself: %w", into, from, step.field, ErrMergeSelfReference)
 				}
 			}
 			for _, before := range step.before {

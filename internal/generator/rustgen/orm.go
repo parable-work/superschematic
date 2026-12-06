@@ -12,8 +12,8 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // The repositories of a DB schema in Rust (D79, D116). The types crate
@@ -96,6 +96,11 @@ type ORMInfo struct {
 	// agents modules read on Postgres (D193).
 	Parties bool
 	Agents  bool
+
+	// Mergeable is whether a table of the database implements Mergeable
+	// (D147), whose merge_into answers the runtime's MergeResult, which
+	// orm.rs names beside the repositories' other types.
+	Mergeable bool
 
 	// HasVariants is true when any table or projection row holds a variant
 	// field (D149), whose TryFrom calls variant_by to read the discriminator.
@@ -530,6 +535,7 @@ type ormColumn struct {
 	Point               bool            `json:"point,omitempty"`
 	Interval            bool            `json:"interval,omitempty"`
 	Boolean             bool            `json:"boolean,omitempty"`
+	Binary              bool            `json:"binary,omitempty"`
 	Key                 bool            `json:"key,omitempty"`
 	Auto                bool            `json:"auto,omitempty"`
 	Required            bool            `json:"required,omitempty"`
@@ -973,6 +979,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 		mergeable := false
 		if td := schema.Types[t.Type]; td != nil && td.Mergeable {
 			mergeable = true
+			info.Mergeable = true
 			plan, err := sqlutil.MergePlanOf(schema, tables, t.Type)
 			if err != nil {
 				return nil, err
@@ -1005,6 +1012,13 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 				info.SQLiteRefused = append(info.SQLiteRefused, ORMRefusal{Type: t.Type, Reason: reason})
 			} else {
 				onSQLite.Statements = tableStatements(sqlutil.SQLiteTableStatementsOf(t).AllStatements())
+				// resolve_audience runs the statement in SQLite's words
+				// (#734).
+				if a := onSQLite.Audience; a != nil && a.Resolve != "" {
+					audience := *a
+					audience.Resolve = t.Audience.SQLiteResolve
+					onSQLite.Audience = &audience
+				}
 				if mergeable {
 					plan, err := sqlutil.SQLiteMergePlanOf(schema, tables, t.Type)
 					if err != nil {
@@ -1381,6 +1395,7 @@ func rustORMColumn(c sqlutil.ColumnModel, info *TypeInfo, uuidType string, keyTy
 		Point:     cl.Point,
 		Interval:  cl.Interval,
 		Boolean:   cl.BoolLike && !cl.JSON,
+		Binary:    cl.Binary || sqlutil.IsBinaryType(c.SQLType()),
 		Key:       c.Key,
 		// A field with a schema default is one the database fills too: its
 		// column carries the default, which an insert that leaves the

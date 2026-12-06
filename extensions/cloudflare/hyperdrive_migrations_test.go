@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -93,7 +94,7 @@ func newOriginFixture(t *testing.T) *originFixture {
 		_, _ = cmd.Stdout.Write([]byte("service finances-db: applied 3 steps\n"))
 		return nil
 	}}
-	reg, err := registry.Assemble(registry.DefaultNaming(), ext, pulumiStub{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), ext, pulumiStub{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
-	"github.com/parable-work/superschematic/internal/loader"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestWriteTypesRemovesOnlyStaleDescriptors writes a types module over a

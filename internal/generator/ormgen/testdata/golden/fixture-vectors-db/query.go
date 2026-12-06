@@ -1176,6 +1176,222 @@ type PassagePage struct {
 	Next *PassagePageKey
 }
 
+// SummaryFields specifies which Summary fields to select
+type SummaryFields struct {
+	Id        bool
+	Text      bool
+	Embedding bool
+	Chunks    bool
+}
+
+// ToStringSlice converts SummaryFields to []string for internal use.
+// Fields are returned in OrderedMembers order to match scan order.
+func (f SummaryFields) ToStringSlice() []string {
+	var fields []string
+	if f.Id {
+		fields = append(fields, "id")
+	}
+	if f.Text {
+		fields = append(fields, "text")
+	}
+	if f.Embedding {
+		fields = append(fields, "embedding")
+	}
+	if f.Chunks {
+		fields = append(fields, "chunks")
+	}
+	return fields
+}
+
+// IsZero returns true if no fields are selected
+func (f SummaryFields) IsZero() bool {
+	if len(f.ToStringSlice()) != 0 {
+		return false
+	}
+	return true
+}
+
+// All returns a SummaryFields with all fields selected
+func (SummaryFields) All() SummaryFields {
+	return SummaryFields{
+		Id:        true,
+		Text:      true,
+		Embedding: true,
+		Chunks:    true,
+	}
+}
+
+// Minimal returns commonly needed fields (id and name-like fields)
+func (SummaryFields) Minimal() SummaryFields {
+	return SummaryFields{
+		Id: true,
+	}
+}
+
+// WithoutAudit returns all non-audit fields
+func (SummaryFields) WithoutAudit() SummaryFields {
+	return SummaryFields{
+		Id:        true,
+		Text:      true,
+		Embedding: true,
+		Chunks:    true,
+	}
+}
+
+// SummaryOrderByField represents a field that can be used for ordering
+type SummaryOrderByField string
+
+const (
+	SummaryOrderById        SummaryOrderByField = "id"
+	SummaryOrderByText      SummaryOrderByField = "text"
+	SummaryOrderByEmbedding SummaryOrderByField = "embedding"
+	SummaryOrderByChunks    SummaryOrderByField = "chunks"
+)
+
+// SummaryOrderBy specifies ordering for Summary queries.
+// Set Field to order by a column of Summary, or set a to-one relation
+// field to order through that relation (#664).
+type SummaryOrderBy struct {
+	Field SummaryOrderByField
+	Desc  bool
+}
+
+// SummaryGetOptions contains options for Summary GetOne operations
+type SummaryGetOptions struct {
+	// Fields specifies which fields to select (if zero, selects all fields)
+	Fields SummaryFields
+}
+
+// SummaryFindOptions contains options for Summary Find operations
+type SummaryFindOptions struct {
+	// Fields specifies which fields to select (if zero, selects all fields)
+	Fields SummaryFields
+	// OrderBy specifies sorting order
+	OrderBy []SummaryOrderBy
+	// Limit limits the number of results (default 100)
+	Limit int
+	// Offset skips the first N results (for pagination)
+	Offset int
+	// IncludeDeleted includes soft-deleted records in results (default false)
+	IncludeDeleted bool
+	// SkipCount reads the rows without counting them first: FindMany's
+	// total is then -1 (D89).
+	SkipCount bool
+}
+
+// SummarySortField is a field FindPage orders Summary rows by, by its
+// schema name (D60, amended): its primary key, or a column of one value of
+// text, a number or a time.
+type SummarySortField string
+
+const (
+	SummarySortById   SummarySortField = "id"
+	SummarySortByText SummarySortField = "text"
+)
+
+// SummarySort is the order FindPage reads Summary rows in: Field,
+// ascending, or descending when Desc, followed by any secondary terms in Then;
+// ties break by id in the direction of the last term when id
+// is not already named. The zero value orders by id, ascending.
+type SummarySort struct {
+	Field SummarySortField
+	Desc  bool
+	// Then holds secondary sort terms after Field when a page sorts by more
+	// than one field (D60, amended).
+	Then []SummarySort
+}
+
+// ParseSummarySort reads a sort as a page request writes it, "text",
+// "-text", or comma-separated terms: an error for empty segments,
+// duplicate fields, or any field Summary cannot be sorted by.
+func ParseSummarySort(text string) (SummarySort, error) {
+	parts := strings.Split(text, ",")
+	seen := make(map[SummarySortField]bool, len(parts))
+	terms := make([]SummarySort, 0, len(parts))
+	for _, part := range parts {
+		if part == "" {
+			return SummarySort{}, fmt.Errorf("orm: Summary sorts by id and text, not %q", text)
+		}
+		parsed := SummarySort{Field: SummarySortField(strings.TrimPrefix(part, "-")), Desc: strings.HasPrefix(part, "-")}
+		switch parsed.Field {
+		case SummarySortById, SummarySortByText:
+		default:
+			return SummarySort{}, fmt.Errorf("orm: Summary sorts by id and text, not %q", text)
+		}
+		if seen[parsed.Field] {
+			return SummarySort{}, fmt.Errorf("orm: Summary sort repeats field %q in %q", string(parsed.Field), text)
+		}
+		seen[parsed.Field] = true
+		terms = append(terms, parsed)
+	}
+	first := terms[0]
+	if len(terms) > 1 {
+		first.Then = terms[1:]
+	}
+	return first, nil
+}
+
+// SummaryUniqueKey names a unique key of Summary that UpsertOne and
+// UpsertMany are keyed by (D79, D89): its primary key, a @unique field, or a
+// unique @index, by its fields joined by ",".
+type SummaryUniqueKey string
+
+const (
+	SummaryUniqueById SummaryUniqueKey = "id"
+)
+
+// SummaryPageKey is the position of a Summary row in a FindPage order: the
+// row's id, as a cursor holds it, {"id": ...}. FindPage reads the row's
+// value of its sort field from the table, so a key is the same in every order
+// and its length is the id's, whatever the row holds (D60, amended).
+type SummaryPageKey struct {
+	Id types.IdentityUUID `json:"id"`
+}
+
+// arg is the key's id as the repository writes its column. A key without
+// one is ErrPageKey.
+func (k *SummaryPageKey) arg() (any, error) {
+	var zeroKey types.IdentityUUID
+	if k.Id == zeroKey {
+		return nil, fmt.Errorf("%w: the Summary key holds no id", ErrPageKey)
+	}
+	return k.Id.ToUUID(), nil
+}
+
+// summaryPageKeyOf is row's key: its id.
+func summaryPageKeyOf(row *types.Summary) *SummaryPageKey {
+	key := &SummaryPageKey{}
+	if row.Id != nil {
+		key.Id = *row.Id
+	}
+	return key
+}
+
+// SummaryPageOptions are FindPage's options.
+type SummaryPageOptions struct {
+	// Fields specifies which fields to select, as FindMany's do; zero is an
+	// error. A page reads the id too, which Next holds.
+	Fields SummaryFields
+	// Sort is the order the rows are read in.
+	Sort SummarySort
+	// Sorts is an ordered list of sort terms (D60, amended). When non-empty
+	// it takes precedence over Sort.
+	Sorts []SummarySort
+	// After is the key of the last row of the page before, nil for the first page.
+	After *SummaryPageKey
+	// Limit is the rows a page holds: 1 or more, 100 when 0.
+	Limit int
+	// IncludeDeleted includes soft-deleted records in results (default false)
+	IncludeDeleted bool
+}
+
+// SummaryPage is a page of Summary rows in FindPage's order: at most
+// Limit rows, and Next, the key of the last of them, when more rows follow.
+type SummaryPage struct {
+	Rows []*types.Summary
+	Next *SummaryPageKey
+}
+
 // TextEmbeddingFields specifies which TextEmbedding fields to select
 type TextEmbeddingFields struct {
 	Id        bool
@@ -2041,6 +2257,188 @@ func (f *PassageFilter) conditions(args *[]interface{}, paramOffset int) []strin
 			conditions = appendFilterArg(conditions, args, &paramNum, `passage.rates = $%d`, f.Rates.Eq)
 		}
 		conditions = appendFilterNull(conditions, f.Rates.IsNull, `passage.rates IS NULL`, `passage.rates IS NOT NULL`)
+	}
+
+	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,
+	// a null among them none.
+	if f.Not != nil {
+		before := len(*args)
+		inner := f.Not.conditions(args, paramNum)
+		paramNum += len(*args) - before
+		if len(inner) == 0 {
+			conditions = append(conditions, "FALSE")
+		} else {
+			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
+		}
+	}
+
+	// AllOf's filters' conditions are the filter's own, ANDed (D99), each
+	// one's placeholders numbered after the last.
+	for i := range f.AllOf {
+		before := len(*args)
+		conditions = append(conditions, f.AllOf[i].conditions(args, paramNum)...)
+		paramNum += len(*args) - before
+	}
+
+	if len(f.AnyOf) > 0 {
+		start := len(*args)
+		branches := make([]string, 0, len(f.AnyOf))
+		every := false
+		for i := range f.AnyOf {
+			before := len(*args)
+			branch := f.AnyOf[i].conditions(args, paramNum)
+			paramNum += len(*args) - before
+			if len(branch) == 0 {
+				every = true
+				continue
+			}
+			branches = append(branches, "("+strings.Join(branch, " AND ")+")")
+		}
+		if every {
+			// A branch of no condition keeps every row, and so does the
+			// whole: the other branches' parameters go too. AnyOf is the
+			// last condition, so no placeholder follows theirs.
+			*args = (*args)[:start]
+		} else {
+			conditions = append(conditions, "("+strings.Join(branches, " OR ")+")")
+		}
+	}
+
+	return conditions
+}
+
+// SummaryFilter provides filtering for Summary queries
+type SummaryFilter struct {
+	Id   *UUIDFilter
+	Text *StringFilter
+	// AllOf keeps the rows every one of its filters finds, beside the
+	// filter's other conditions (D99): each filter's conditions are ANDed
+	// with them, so two AnyOf groups, each in a filter of its own, must
+	// both hold. A filter of no condition adds none, and so does an empty
+	// AllOf.
+	AllOf []SummaryFilter
+	// AnyOf keeps the rows any of its filters finds, each filter's
+	// conditions ANDed and the filters ORed, beside the filter's other
+	// conditions (D90). A filter of no condition keeps every row, and so
+	// does an empty AnyOf.
+	AnyOf []SummaryFilter
+	// Not keeps the rows its filter does not find (#811), beside the
+	// filter's other conditions: each row its conditions do not all hold
+	// on, one on which they compare a null among them. A filter of no
+	// condition finds every row, so its Not keeps none.
+	Not *SummaryFilter
+}
+
+// SummaryUpdate provides fields that can be updated
+type SummaryUpdate struct {
+	Text          *string
+	Embedding     *types.EmbeddingVector
+	Chunks        *[]types.EmbeddingVector
+	ChunksSetNull bool
+	// UpdatedBy is automatically set if not provided and user is in context
+	UpdatedBy *types.IdentityUUID
+}
+
+// NewSummarySnapshotUpdate maps every mutable field from a complete
+// Summary value. It is intended for source-of-truth replacement flows;
+// nullable zero values clear their columns instead of leaving stale data.
+func NewSummarySnapshotUpdate(input *types.Summary) *SummaryUpdate {
+	update := &SummaryUpdate{}
+	if input == nil {
+		return update
+	}
+	update.Text = &input.Text
+	update.Embedding = &input.Embedding
+	if input.Chunks == nil {
+		update.ChunksSetNull = true
+	} else {
+		update.Chunks = &input.Chunks
+	}
+	return update
+}
+
+// ApplyTo writes every set and SetNull field onto row. A nil receiver or row
+// is a no-op. SetNull wins when both a value and SetNull are present.
+func (u *SummaryUpdate) ApplyTo(row *types.Summary) {
+	if u == nil || row == nil {
+		return
+	}
+	if u.Text != nil {
+		row.Text = *u.Text
+	}
+	if u.Embedding != nil {
+		row.Embedding = *u.Embedding
+	}
+	if u.ChunksSetNull {
+		row.Chunks = nil
+	} else if u.Chunks != nil {
+		row.Chunks = *u.Chunks
+	}
+}
+
+// SummaryFilterConditions are the filter's conditions for a query of
+// the caller's own, each column qualified by its table: each value is
+// appended to args, its placeholder numbered after those already there.
+// FindMany's WHERE is them joined by AND. A nil filter has none.
+func SummaryFilterConditions(filter *SummaryFilter, args *[]any) []string {
+	return filter.conditions(args, len(*args))
+}
+
+// buildWhereClause builds a WHERE clause from a SummaryFilter: its
+// conditions joined by AND, or nothing when it has none.
+func (f *SummaryFilter) buildWhereClause(args *[]interface{}, paramOffset int) string {
+	conditions := f.conditions(args, paramOffset)
+	if len(conditions) == 0 {
+		return ""
+	}
+	return " WHERE " + strings.Join(conditions, " AND ")
+}
+
+// conditions are the filter's conditions, each value appended to args, its
+// placeholder numbered from paramOffset+1.
+func (f *SummaryFilter) conditions(args *[]interface{}, paramOffset int) []string {
+	if f == nil {
+		return nil
+	}
+
+	var conditions []string
+	paramNum := paramOffset
+	if f.Id != nil {
+		if f.Id.Eq != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `summary.id = $%d`, f.Id.Eq.ToUUID())
+		}
+		if f.Id.Ne != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `summary.id IS DISTINCT FROM $%d`, f.Id.Ne.ToUUID())
+		}
+		if len(f.Id.In) > 0 {
+			placeholders := make([]string, len(f.Id.In))
+			for i, id := range f.Id.In {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, id.ToUUID())
+			}
+			conditions = append(conditions, fmt.Sprintf(`summary.id IN (%s)`, strings.Join(placeholders, ", ")))
+		}
+		if len(f.Id.NotIn) > 0 {
+			placeholders := make([]string, len(f.Id.NotIn))
+			for i, id := range f.Id.NotIn {
+				paramNum++
+				placeholders[i] = fmt.Sprintf("$%d", paramNum)
+				*args = append(*args, id.ToUUID())
+			}
+			conditions = append(conditions, fmt.Sprintf(`(summary.id IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
+		}
+		conditions = appendFilterNull(conditions, f.Id.IsNull, `summary.id IS NULL`, `summary.id IS NOT NULL`)
+	}
+	if f.Text != nil {
+		conditions = appendFilterValue(conditions, args, &paramNum, `summary.text = $%d`, f.Text.Eq)
+		conditions = appendFilterValue(conditions, args, &paramNum, `summary.text IS DISTINCT FROM $%d`, f.Text.Ne)
+		conditions = appendFilterIn(conditions, args, &paramNum, `summary.text IN (%s)`, f.Text.In)
+		conditions = appendFilterIn(conditions, args, &paramNum, `(summary.text IN (%s)) IS NOT TRUE`, f.Text.NotIn)
+		if f.Text.ILike != nil {
+			conditions = appendFilterArg(conditions, args, &paramNum, `summary.text ILIKE $%d`, "%"+*f.Text.ILike+"%")
+		}
+		conditions = appendFilterNull(conditions, f.Text.IsNull, `summary.text IS NULL`, `summary.text IS NOT NULL`)
 	}
 
 	// Not's conditions hold on no row it keeps (#811): NOT of them ANDed,

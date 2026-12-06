@@ -71,6 +71,7 @@ func (db *Database) txOf(tx pgx.Tx, depth int, commit *txCommit) *Tx {
 	wrapped.Chunk = &ChunkRepository{tx: tx, txDB: db}
 	wrapped.LedgerLine = &LedgerLineRepository{tx: tx, txDB: db}
 	wrapped.Passage = &PassageRepository{tx: tx, txDB: db}
+	wrapped.Summary = &SummaryRepository{tx: tx, txDB: db}
 	wrapped.TextEmbedding = &TextEmbeddingRepository{tx: tx, txDB: db}
 	return wrapped
 }

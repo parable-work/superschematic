@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // searchFixture is fixture-search-db (D155): six @searchable tables, one

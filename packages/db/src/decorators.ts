@@ -231,7 +231,8 @@ export function table(_name: string): ClassDecorator {
  * An index's access method. `hnsw` and `ivfflat` index an `Embedding.Vector`
  * column with `dimensions`, and name the metric its nearest-neighbour
  * queries order by in `ops`: `vector_cosine_ops`, `vector_l2_ops` or
- * `vector_ip_ops`.
+ * `vector_ip_ops`, or on a `@halfvec` column `halfvec_cosine_ops`,
+ * `halfvec_l2_ops` or `halfvec_ip_ops`.
  */
 export type IndexMethod = "btree" | "gin" | "gist" | "brin" | "hnsw" | "ivfflat";
 
@@ -254,7 +255,8 @@ export interface IndexOptions {
   /**
    * The operator class every key is indexed with, such as `gin_trgm_ops`; on
    * a vector index, the metric's: `vector_cosine_ops`, `vector_l2_ops` or
-   * `vector_ip_ops`.
+   * `vector_ip_ops`, or `halfvec_cosine_ops`, `halfvec_l2_ops` or
+   * `halfvec_ip_ops` on a `@halfvec` column.
    */
   readonly ops?: string;
   /** Makes the index partial: a raw SQL predicate over the table's columns, without WHERE. */
@@ -734,3 +736,15 @@ export const jsonField: ClassDecorator & PropertyDecorator = (() => {}) as Class
  * silent removal.
  */
 export const sourceMustProject: PropertyDecorator = noopPropertyDecorator;
+
+/**
+ * Stores an `Embedding.Vector` with `dimensions` in pgvector's
+ * `halfvec(n)`, half-precision numbers, in place of `vector(n)`: half the
+ * space, about three significant digits a number, and no number past
+ * ±65504, which Postgres refuses. A vector index over it takes up to 4000
+ * dimensions, where a `vector`'s takes 2000, and names a `halfvec_*_ops`
+ * operator class: `halfvec_cosine_ops`, `halfvec_l2_ops` or
+ * `halfvec_ip_ops`. On a list of vectors the column is `halfvec(n)[]`.
+ * Postgres alone stores it, as it does every vector.
+ */
+export const halfvec: PropertyDecorator = noopPropertyDecorator;

@@ -29,7 +29,7 @@ decodeRow, so a raw query of its columns reads back as its row type:
 query(text, values, { decode: <table>Table }) reads them so (D89).
 */
 import { ormOf } from '@superschematic/http-runtime/postgres';
-import type { DateFilter, DateTimeFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, SoftDeleteRepository, StringFilter, TableDefinition, UuidFilter } from '@superschematic/http-runtime/postgres';
+import type { DateFilter, DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, SoftDeleteRepository, StringFilter, TableDefinition, UuidFilter, VersionedRepository } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -387,7 +387,7 @@ export type NoteRepository = Repository<
   T.IdentityUUID,
   NotePageKey,
   NoteRelations
->;
+> & OptimisticRepository<NoteRow, NoteUpdate, T.IdentityUUID> & VersionedRepository<NoteRow, T.IdentityUUID>;
 
 /** The "ledgerNote" table, as the runtime reads and writes it. */
 export const noteTable: TableDefinition = {
@@ -438,7 +438,15 @@ export const noteTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM \"ledgerNote\" USING history_actor WHERE id = $2 AND _version = $3",
   },
+  hasVersion: true,
   historyActor: true,
+  history: {
+    table: "\"ledgerNote_history\"",
+    operation: "operation",
+    data: "data",
+    recordedAt: "recorded_at",
+    keySqlType: "UUID",
+  },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = \"ledgerNote\".id", rows: "SELECT \"id\", \"bodyText\", \"updatedAt\", \"updatedBy\", \"_version\" FROM \"ledgerNote\" WHERE (id) IN (%s)" },
   },

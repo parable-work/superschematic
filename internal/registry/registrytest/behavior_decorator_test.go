@@ -7,10 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	"github.com/parable-work/superschematic/internal/writer"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // tsProject writes the tsconfig.json and package.json a TypeScript service

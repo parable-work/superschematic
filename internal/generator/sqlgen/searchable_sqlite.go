@@ -115,6 +115,16 @@ func SearchFTS(index string, quote func(string) string, fold bool) (up, down []s
 // message: an INSERT ... SELECT, whose WHERE SQLite needs to read the ON
 // CONFLICT that follows as the upsert's.
 func (q SearchQueue) sqliteEnqueue(quote func(string) string, origin, key, tenantExpr string, when []string) string {
+	return q.sqliteEnqueueFrom(quote, origin, key, tenantExpr, "", when)
+}
+
+// sqliteEnqueueEach is the statement that enqueues each row of from, whose
+// key, as text, is key, unless it holds a ready message.
+func (q SearchQueue) sqliteEnqueueEach(quote func(string) string, origin, key, tenantExpr, from string) string {
+	return q.sqliteEnqueueFrom(quote, origin, key, tenantExpr, from, nil)
+}
+
+func (q SearchQueue) sqliteEnqueueFrom(quote func(string) string, origin, key, tenantExpr, from string, when []string) string {
 	columns := make([]string, 0, len(q.Columns)+1)
 	if q.TenantScoped && tenantExpr != "" {
 		columns = append(columns, quote(ir.TenantIDColumn))
@@ -130,7 +140,10 @@ func (q SearchQueue) sqliteEnqueue(quote func(string) string, origin, key, tenan
 	if q.TenantScoped && tenantExpr != "" {
 		selectPrefix = tenantExpr + ", "
 	}
-	s := fmt.Sprintf("  INSERT INTO %s (%s)\n    SELECT %s%s, CAST(%s AS TEXT) WHERE %s", quote(sqlutil.Unquote(q.Table)), strings.Join(columns, ", "), selectPrefix, sqlutil.QuoteLiteral(origin), key, where)
+	if from != "" {
+		from = " FROM " + from
+	}
+	s := fmt.Sprintf("  INSERT INTO %s (%s)\n    SELECT %s%s, CAST(%s AS TEXT)%s WHERE %s", quote(sqlutil.Unquote(q.Table)), strings.Join(columns, ", "), selectPrefix, sqlutil.QuoteLiteral(origin), key, from, where)
 	if q.SQLiteConflict != "" {
 		s += "\n    " + q.SQLiteConflict
 	}

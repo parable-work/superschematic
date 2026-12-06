@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/stack/local"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -154,7 +155,7 @@ func TestLocalStackRuns(t *testing.T) {
 			},
 		}},
 	}
-	reg, err := registry.Assemble(registry.DefaultNaming())
+	reg, err := generator.Assemble(registry.DefaultNaming())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -401,7 +402,7 @@ func TestLocalTypeScriptServerRuns(t *testing.T) {
 			Settings: []*ir.DeployableSettings{{Of: ir.DeployableRef{Service: &web}, Values: map[string]any{"port": float64(port)}}},
 		}},
 	}
-	reg, err := registry.Assemble(registry.DefaultNaming())
+	reg, err := generator.Assemble(registry.DefaultNaming())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -528,7 +529,7 @@ func TestLocalRustServerRuns(t *testing.T) {
 			Settings: []*ir.DeployableSettings{{Of: ir.DeployableRef{Service: &api}, Values: map[string]any{"port": float64(port)}}},
 		}},
 	}
-	reg, err := registry.Assemble(registry.DefaultNaming())
+	reg, err := generator.Assemble(registry.DefaultNaming())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -662,7 +663,7 @@ func deployRust(t *testing.T, stackName string, services []stack.Service, port i
 			Settings: append([]*ir.DeployableSettings{{Of: ir.DeployableRef{Service: &api}, Values: map[string]any{"port": float64(port)}}}, settings...),
 		}},
 	}
-	reg, err := registry.Assemble(registry.DefaultNaming())
+	reg, err := generator.Assemble(registry.DefaultNaming())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -11,6 +11,7 @@ import (
 	"github.com/parable-work/superschematic/extensions/cloudflare"
 	"github.com/parable-work/superschematic/extensions/gcp"
 	"github.com/parable-work/superschematic/extensions/pulumi"
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -99,6 +100,14 @@ func TestRenderGoldens(t *testing.T) {
 		// the script first for the API's path.
 		{name: "cloudflare-origin-staging", env: originWebEnvironment,
 			versions: map[string]string{cloudflare.Package: cloudflare.ProviderVersion}},
+		// The kubernetes target's mesh (#634): Deployments, Services,
+		// ServiceAccounts and NetworkPolicies under a parameter, each
+		// caller's projected token volume, audience its callee's address,
+		// and each callee's issuer fetched under the cluster's CA, with the
+		// kubernetes provider pinned as the binary pins it
+		// (kubernetes.ProviderVersion, which this module does not import).
+		{name: "kubernetes-mesh-preview", env: func(t *testing.T) *ir.ResolvedEnvironment { return kubernetesGolden(t, "Mesh", "Preview") },
+			versions: map[string]string{"kubernetes": "4.35.1"}},
 		{name: "demo-shared", env: func(*testing.T) *ir.ResolvedEnvironment { return sharedEnvironment() },
 			versions: map[string]string{"random": randomVersion}},
 		{name: "demo-preview", env: func(*testing.T) *ir.ResolvedEnvironment { return previewEnvironment(8, true) },
@@ -344,7 +353,7 @@ func TestNames(t *testing.T) {
 
 // TestRegister registers the provisioner under the name a target names.
 func TestRegister(t *testing.T) {
-	reg, err := registry.Assemble(registry.DefaultNaming(), pulumi.Extension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), pulumi.Extension{})
 	if err != nil {
 		t.Fatal(err)
 	}

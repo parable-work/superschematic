@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
+
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
 	"github.com/parable-work/superschematic/stack/stacktest"
@@ -39,7 +41,7 @@ func (t *terminal) Secret(prompt string) ([]byte, error) {
 // the provisioner in CLOUDFLARE_API_TOKEN, and never logs it.
 func TestBootstrapAndDeployReadTheToken(t *testing.T) {
 	ext := &stacktest.Extension{}
-	reg, err := registry.Assemble(registry.DefaultNaming(), ext, cloudflare.Extension{}, pulumiStub{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), ext, cloudflare.Extension{}, pulumiStub{})
 	if err != nil {
 		t.Fatal(err)
 	}

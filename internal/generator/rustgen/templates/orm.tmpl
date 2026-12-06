@@ -84,6 +84,9 @@ pub use orm::{
     Refusal, RowPage, Text, UpsertManyOptions, UpsertOptions, UpsertStatus, Upserted, Values,
     WriteOptions,
 };
+{{- if .ORM.Mergeable}}
+pub use orm::MergeResult;
+{{- end}}
 {{- if .ORM.Queries}}
 pub use orm::queries::{QueryPage, QueryPageOptions};
 {{- end}}

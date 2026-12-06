@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	"github.com/parable-work/superschematic/internal/sqlmigrate"
 	"github.com/parable-work/superschematic/internal/stackdeploy"
 	ir "github.com/parable-work/superschematic/ir"
@@ -34,7 +35,7 @@ type guestFixture struct {
 func newGuestFixture(t *testing.T) *guestFixture {
 	t.Helper()
 	ext, guest := &stacktest.Extension{}, &stacktest.GuestExtension{}
-	reg, err := registry.Assemble(registry.DefaultNaming(), ext, guest)
+	reg, err := generator.Assemble(registry.DefaultNaming(), ext, guest)
 	if err != nil {
 		t.Fatal(err)
 	}

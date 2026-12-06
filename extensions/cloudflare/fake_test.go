@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack/stacktest"
@@ -590,7 +591,7 @@ func newFixture(t *testing.T) *fixture {
 	// salt; then the bootstrap's passphrase's, then its check's salt.
 	f.random = strings.NewReader(strings.Repeat("\x01", 32) + strings.Repeat("\x02", 32) + strings.Repeat("\x03", 32) + strings.Repeat("\x04", 32) + strings.Repeat("\x05", 64))
 	ext := cloudflare.Extension{Cloud: f.cloud, GitHub: f.gh, Getenv: f.shell.getenv, Rand: f.random}
-	reg, err := registry.Assemble(registry.DefaultNaming(), &stacktest.Extension{}, ext, pulumiStub{prov: f.prov})
+	reg, err := generator.Assemble(registry.DefaultNaming(), &stacktest.Extension{}, ext, pulumiStub{prov: f.prov})
 	if err != nil {
 		t.Fatal(err)
 	}

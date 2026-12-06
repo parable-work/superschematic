@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/cli"
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -237,7 +238,7 @@ INSERT INTO embed_line_item_queue (id, line_item_id, attempts, last_error, due_a
 	}
 
 	// The deploy's manifest, which stack queue reads before it runs.
-	reg, err := registry.Assemble(registry.DefaultNaming(), ext, pulumiStub{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), ext, pulumiStub{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +290,8 @@ INSERT INTO embed_line_item_queue (id, line_item_id, attempts, last_error, due_a
 	}{
 		"no origin": {
 			edit: func(*cloudflare.HyperdriveConfig) { delete(sh, cloudflare.OriginEnv("finances-db")) },
-			want: "cloudflare: database finances-db is on cloudflare.hyperdrive, and stack queue runs from this machine on its origin: set HYPERDRIVE_ORIGIN_FINANCES_DB to the origin's connection string, postgres://<user>:<password>@<host>:<port>/<database>, with the host, port, database and user of its Hyperdrive config, " + stagingHyperdrive,
+			want: "cloudflare: database finances-db is on cloudflare.hyperdrive, and stack queue runs from this machine on its origin: set HYPERDRIVE_ORIGIN_FINANCES_DB to the origin's connection string, postgres://<user>:<password>@<host>:<port>/<database>, with the host, port, database and user of its Hyperdrive config, " + stagingHyperdrive +
+				" (in CI, the queue job reads it from the secret HYPERDRIVE_ORIGIN_FINANCES_DB_<STACK>_<ENV>)",
 		},
 		"another database": {
 			edit: func(c *cloudflare.HyperdriveConfig) { c.Origin.Database = "finances" },

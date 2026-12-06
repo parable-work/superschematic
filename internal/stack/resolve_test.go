@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/stack"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -17,7 +18,7 @@ import (
 
 func assemble(t *testing.T, exts ...registry.Extension) *registry.Registry {
 	t.Helper()
-	reg, err := registry.Assemble(registry.DefaultNaming(), append([]registry.Extension{&stacktest.Extension{}}, exts...)...)
+	reg, err := generator.Assemble(registry.DefaultNaming(), append([]registry.Extension{&stacktest.Extension{}}, exts...)...)
 	if err != nil {
 		t.Fatalf("assemble: %v", err)
 	}

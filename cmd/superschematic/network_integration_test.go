@@ -10,6 +10,7 @@ import (
 	"github.com/parable-work/superschematic/extensions/gcp"
 	"github.com/parable-work/superschematic/extensions/pulumi"
 	"github.com/parable-work/superschematic/extensions/tailscale"
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -17,7 +18,7 @@ import (
 )
 
 func TestPrivateNetworksEndToEndAcrossOfficialExtensions(t *testing.T) {
-	reg, err := registry.Assemble(registry.DefaultNaming(), extensions()...)
+	reg, err := generator.Assemble(registry.DefaultNaming(), extensions()...)
 	if err != nil {
 		t.Fatalf("assemble official extensions: %v", err)
 	}
@@ -303,7 +304,7 @@ func TestPrivateNetworksEndToEndAcrossOfficialExtensions(t *testing.T) {
 }
 
 func TestManagedBYOHostAndPrivateHTTPEndToEnd(t *testing.T) {
-	reg, err := registry.Assemble(registry.DefaultNaming(), extensions()...)
+	reg, err := generator.Assemble(registry.DefaultNaming(), extensions()...)
 	if err != nil {
 		t.Fatalf("assemble official extensions: %v", err)
 	}

@@ -7,8 +7,8 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader/behaviorops"
 	"github.com/parable-work/superschematic/internal/loader/verify"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 func testCommentsAndWorkflowSchemas(mcp *ir.BehaviorOperationsMCP, serviceOnly bool) (api *ir.Schema, db *ir.Schema, reg *registry.Registry) {

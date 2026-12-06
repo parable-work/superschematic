@@ -1320,6 +1320,68 @@ func (u *LineItemUpdate) ApplyTo(row *types.LineItem) {
 	}
 }
 
+// LineItemCreateInput holds the fields to create a LineItem row,
+// using pointer fields for required members that declare Default<T, V> so an
+// unset field (nil) takes its schema default while an explicit zero value
+// (false, 0, "") is preserved (D79). Call Row() to build a *types.LineItem
+// for CreateOne, CreateMany, UpsertOne, or UpsertMany.
+type LineItemCreateInput struct {
+	Id                 *types.IdentityUUID
+	PlaidTransactionId string
+	Account            types.BankAccount
+	Reference          string
+	Name               string
+	Amount             types.FinanceSignedMoney
+	PostedAt           types.TemporalDateTime
+	Pending            *bool
+	Location           *types.GeoLocation
+	Details            *types.GenericJSON
+	Tags               []string
+}
+
+// Row converts input into a *types.LineItem, applying each required
+// field's schema Default<T, V> where its pointer is nil and preserving explicit
+// zero values where set.
+func (input *LineItemCreateInput) Row() *types.LineItem {
+	row := &types.LineItem{}
+	if input != nil {
+		row.Id = input.Id
+	}
+	if input != nil {
+		row.PlaidTransactionId = input.PlaidTransactionId
+	}
+	if input != nil {
+		row.Account = input.Account
+	}
+	if input != nil {
+		row.Reference = input.Reference
+	}
+	if input != nil {
+		row.Name = input.Name
+	}
+	if input != nil {
+		row.Amount = input.Amount
+	}
+	if input != nil {
+		row.PostedAt = input.PostedAt
+	}
+	if input != nil && input.Pending != nil {
+		row.Pending = *input.Pending
+	} else {
+		row.Pending = bool(false)
+	}
+	if input != nil {
+		row.Location = input.Location
+	}
+	if input != nil {
+		row.Details = input.Details
+	}
+	if input != nil {
+		row.Tags = input.Tags
+	}
+	return row
+}
+
 // LineItemFilterConditions are the filter's conditions for a query of
 // the caller's own, each column qualified by its table: each value is
 // appended to args, its placeholder numbered after those already there.

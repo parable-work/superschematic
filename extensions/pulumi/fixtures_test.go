@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -18,7 +19,7 @@ import (
 // are made.
 func shopEnvironment(t *testing.T, name string) *ir.ResolvedEnvironment {
 	t.Helper()
-	reg, err := registry.Assemble(registry.DefaultNaming(), &stacktest.Extension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), &stacktest.Extension{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,6 +50,23 @@ func gcpEnvironment(t *testing.T, name string) *ir.ResolvedEnvironment {
 func gcpGolden(t *testing.T, stackName, name string) *ir.ResolvedEnvironment {
 	t.Helper()
 	data, err := os.ReadFile(stack.EnvironmentPath(gcpGoldenRoot, stackName, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := stack.Unmarshal(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return env
+}
+
+// kubernetesGolden reads extensions/kubernetes's golden environment of a
+// stack, beside this module as gcpGoldenRoot is: the module's tests
+// resolve and check it, every node against the pinned pulumi-kubernetes
+// schemas.
+func kubernetesGolden(t *testing.T, stackName, name string) *ir.ResolvedEnvironment {
+	t.Helper()
+	data, err := os.ReadFile(stack.EnvironmentPath(filepath.Join("..", "kubernetes", "testdata", "golden"), stackName, name))
 	if err != nil {
 		t.Fatal(err)
 	}

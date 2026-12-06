@@ -49,7 +49,7 @@ column or a sub-table row is never refused, and arms or clears no deadline.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { DateTimeFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter } from '@superschematic/http-runtime/postgres';
+import type { DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -165,7 +165,7 @@ export type QuestionRepository = Repository<
   T.IdentityUUID,
   QuestionPageKey,
   QuestionRelations
-> & QuestionUses;
+> & OptimisticRepository<QuestionRow, QuestionUpdate, T.IdentityUUID> & QuestionUses;
 
 /** The question table, as the runtime reads and writes it. */
 export const questionTable: TableDefinition = {
@@ -220,6 +220,7 @@ export const questionTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM question WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = question.id", rows: "SELECT \"id\", \"prompt\", \"asked_of\", \"created_by\", \"status\", \"status_entered_at\", \"review\", \"review_entered_at\", \"_version\" FROM question WHERE (id) IN (%s)" },
   },

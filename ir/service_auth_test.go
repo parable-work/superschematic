@@ -58,6 +58,17 @@ func TestServiceAuthMeetsItsContract(t *testing.T) {
 			Keys:    []ServiceAuthKey{{JWK: `{"kty":"OKP","crv":"Ed25519","kid":"k1","x":"AAAA"}`}},
 			Callers: []ServiceAuthCaller{{Subject: "Orders", Deployable: "Orders", Serves: []string{"shop-orders"}}},
 		},
+		// The kubernetes connector's: the cluster's issuer, its keys from
+		// the API server, fetched with the pod's token under the cluster's
+		// CA.
+		"kubernetes": {
+			Issuer: "https://kubernetes.default.svc.cluster.local", Audience: "http://shop-api.shop.svc.cluster.local",
+			Algorithms: []string{AlgorithmRS256, AlgorithmES256}, JWKSURL: "https://kubernetes.default.svc/openid/v1/jwks",
+			JWKSBearerTokenFile: "/var/run/secrets/kubernetes.io/serviceaccount/token",
+			JWKSCAFile:          "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt",
+			MaxLifetimeSeconds:  600,
+			Callers:             []ServiceAuthCaller{{Subject: "system:serviceaccount:shop:orders", Deployable: "Orders", Serves: []string{"shop-orders"}}},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := CheckServiceAuthIssuer(issuer); err != nil {
@@ -100,6 +111,11 @@ func TestServiceAuthThatBreaksItsContract(t *testing.T) {
 		{"an algorithm the verifier lacks", edit(func(i *ServiceAuthIssuer) { i.Algorithms = []string{"HS256"} }), "algorithms[0] is HS256; want RS256, ES256, EdDSA"},
 		{"keys and a key set", edit(func(i *ServiceAuthIssuer) { i.JWKSURL = "https://keys" }), "jwksUrl or keys, not both"},
 		{"neither keys nor a key set", edit(func(i *ServiceAuthIssuer) { i.Keys = nil }), "sets jwksUrl or keys"},
+		{"a bearer token file without a key set", edit(func(i *ServiceAuthIssuer) { i.JWKSBearerTokenFile = "/token" }), "jwksBearerTokenFile is set without jwksUrl"},
+		{"a CA file without a key set", edit(func(i *ServiceAuthIssuer) { i.JWKSCAFile = "/ca.crt" }), "jwksCaFile is set without jwksUrl"},
+		{"a relative CA file", edit(func(i *ServiceAuthIssuer) {
+			i.Keys, i.JWKSURL, i.JWKSCAFile = nil, "https://keys", "ca.crt"
+		}), `jwksCaFile is "ca.crt"; want an absolute path`},
 		{"a private key", edit(func(i *ServiceAuthIssuer) {
 			i.Keys = []ServiceAuthKey{{JWK: `{"kty":"OKP","kid":"k","x":"AA","d":"BB"}`}}
 		}), "keys[0].jwk holds the private member d"},

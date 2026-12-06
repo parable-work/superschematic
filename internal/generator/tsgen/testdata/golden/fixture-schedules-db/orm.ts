@@ -62,7 +62,7 @@ together or not at all.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { BehaviorChanges, BehaviorDeadlines, BehaviorEvents, DateTimeFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { BehaviorChanges, BehaviorDeadlines, BehaviorEvents, DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -288,7 +288,7 @@ export type ProblemRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   ProblemPageKey,
   ProblemRelations
->> & ProblemUses & BehaviorDeadlines<T.IdentityUUID> & BehaviorChanges<T.IdentityUUID> & BehaviorEvents<T.IdentityUUID>;
+>> & OptimisticRepository<ProblemRow, ProblemUpdate, T.IdentityUUID> & ProblemUses & BehaviorDeadlines<T.IdentityUUID> & BehaviorChanges<T.IdentityUUID> & BehaviorEvents<T.IdentityUUID>;
 
 /** The problem table, as the runtime reads and writes it. */
 export const problemTable: TableDefinition = {
@@ -339,6 +339,7 @@ export const problemTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM problem WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = problem.id", rows: "SELECT \"id\", \"title\", \"status\", \"status_entered_at\", \"_version\" FROM problem WHERE (id) IN (%s)" },
   },

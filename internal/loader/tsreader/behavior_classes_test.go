@@ -9,12 +9,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // coreBehaviorsDir holds the core's declarations and the classes they are
 // derived from (D103).
-const coreBehaviorsDir = "../../registry/behaviors"
+const coreBehaviorsDir = "../../../registry/behaviors"
 
 // crateDeclarationDirs are the directories `make behaviors` writes the
 // canonical copies into, the files the core embeds: the behaviors' crate's
@@ -24,7 +24,7 @@ var crateDeclarationDirs = []string{
 }
 
 // TestCoreBehaviorClassesDeriveTheirCommittedDeclarations reads each core
-// behavior's class (internal/registry/behaviors/<name>.behavior.ts) and
+// behavior's class (registry/behaviors/<name>.behavior.ts) and
 // holds the declaration derived from it, in its canonical form, byte for
 // byte to the copy `make behaviors` wrote from the committed declaration
 // and the core embeds, and to the committed declaration itself.
@@ -35,7 +35,7 @@ func TestCoreBehaviorClassesDeriveTheirCommittedDeclarations(t *testing.T) {
 		t.Fatalf("ReadBehaviorClasses: %v", err)
 	}
 	if len(classes) == 0 {
-		t.Fatal("no behavior class in internal/registry/behaviors")
+		t.Fatal("no behavior class in registry/behaviors")
 	}
 	for _, class := range classes {
 		t.Run(class.Class, func(t *testing.T) {

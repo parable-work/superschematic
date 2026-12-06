@@ -1679,6 +1679,60 @@ func (u *DeliveryUpdate) ApplyTo(row *types.Delivery) {
 	}
 }
 
+// DeliveryCreateInput holds the fields to create a Delivery row,
+// using pointer fields for required members that declare Default<T, V> so an
+// unset field (nil) takes its schema default while an explicit zero value
+// (false, 0, "") is preserved (D79). Call Row() to build a *types.Delivery
+// for CreateOne, CreateMany, UpsertOne, or UpsertMany.
+type DeliveryCreateInput struct {
+	Id          *types.IdentityUUID
+	Address     string
+	Courier     *types.Courier
+	PlanVersion *types.GenericInt64
+	Attempts    *types.GenericInt64
+	Proof       string
+	RunVersion  *types.GenericInt64
+	Note        string
+}
+
+// Row converts input into a *types.Delivery, applying each required
+// field's schema Default<T, V> where its pointer is nil and preserving explicit
+// zero values where set.
+func (input *DeliveryCreateInput) Row() *types.Delivery {
+	row := &types.Delivery{}
+	if input != nil {
+		row.Id = input.Id
+	}
+	if input != nil {
+		row.Address = input.Address
+	}
+	if input != nil {
+		row.Courier = input.Courier
+	}
+	if input != nil && input.PlanVersion != nil {
+		row.PlanVersion = *input.PlanVersion
+	} else {
+		row.PlanVersion = types.GenericInt64(0)
+	}
+	if input != nil && input.Attempts != nil {
+		row.Attempts = *input.Attempts
+	} else {
+		row.Attempts = types.GenericInt64(0)
+	}
+	if input != nil {
+		row.Proof = input.Proof
+	}
+	if input != nil && input.RunVersion != nil {
+		row.RunVersion = *input.RunVersion
+	} else {
+		row.RunVersion = types.GenericInt64(0)
+	}
+	if input != nil {
+		row.Note = input.Note
+	}
+	return row
+}
+
 // DeliveryFilterConditions are the filter's conditions for a query of
 // the caller's own, each column qualified by its table: each value is
 // appended to args, its placeholder numbered after those already there.
@@ -1969,6 +2023,40 @@ func (u *DepotUpdate) ApplyTo(row *types.Depot) {
 	}
 }
 
+// DepotCreateInput holds the fields to create a Depot row,
+// using pointer fields for required members that declare Default<T, V> so an
+// unset field (nil) takes its schema default while an explicit zero value
+// (false, 0, "") is preserved (D79). Call Row() to build a *types.Depot
+// for CreateOne, CreateMany, UpsertOne, or UpsertMany.
+type DepotCreateInput struct {
+	Id       *types.IdentityUUID
+	Name     string
+	Capacity types.GenericInt64
+	Revision *types.GenericInt64
+}
+
+// Row converts input into a *types.Depot, applying each required
+// field's schema Default<T, V> where its pointer is nil and preserving explicit
+// zero values where set.
+func (input *DepotCreateInput) Row() *types.Depot {
+	row := &types.Depot{}
+	if input != nil {
+		row.Id = input.Id
+	}
+	if input != nil {
+		row.Name = input.Name
+	}
+	if input != nil {
+		row.Capacity = input.Capacity
+	}
+	if input != nil && input.Revision != nil {
+		row.Revision = *input.Revision
+	} else {
+		row.Revision = types.GenericInt64(0)
+	}
+	return row
+}
+
 // DepotFilterConditions are the filter's conditions for a query of
 // the caller's own, each column qualified by its table: each value is
 // appended to args, its placeholder numbered after those already there.
@@ -2190,6 +2278,44 @@ func (u *ParcelUpdate) ApplyTo(row *types.Parcel) {
 	if u.Version != nil {
 		row.Version = *u.Version
 	}
+}
+
+// ParcelCreateInput holds the fields to create a Parcel row,
+// using pointer fields for required members that declare Default<T, V> so an
+// unset field (nil) takes its schema default while an explicit zero value
+// (false, 0, "") is preserved (D79). Call Row() to build a *types.Parcel
+// for CreateOne, CreateMany, UpsertOne, or UpsertMany.
+type ParcelCreateInput struct {
+	Id           *types.IdentityUUID
+	TrackingCode string
+	WeightGrams  types.GenericInt64
+	Note         string
+	Version      *types.GenericInt64
+}
+
+// Row converts input into a *types.Parcel, applying each required
+// field's schema Default<T, V> where its pointer is nil and preserving explicit
+// zero values where set.
+func (input *ParcelCreateInput) Row() *types.Parcel {
+	row := &types.Parcel{}
+	if input != nil {
+		row.Id = input.Id
+	}
+	if input != nil {
+		row.TrackingCode = input.TrackingCode
+	}
+	if input != nil {
+		row.WeightGrams = input.WeightGrams
+	}
+	if input != nil {
+		row.Note = input.Note
+	}
+	if input != nil && input.Version != nil {
+		row.Version = *input.Version
+	} else {
+		row.Version = types.GenericInt64(0)
+	}
+	return row
 }
 
 // ParcelFilterConditions are the filter's conditions for a query of

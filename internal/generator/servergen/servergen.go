@@ -1247,8 +1247,9 @@ func Plan(in Input) (*Server, error) {
 				d.Queues = o.Deps.Queues
 				if o.Deps.SQLite {
 					// A Go server, job and worker open the SQLite file
-					// (D116), and a worker claims its queue there (#717).
-					d.SQLite, d.FieldKeys = true, ""
+					// (D116), and a worker claims its queue there (#717),
+					// with the keys of its Encrypted<T> fields (D85, D180).
+					d.SQLite = true
 				}
 				databases[db] = d
 				s.Databases = append(s.Databases, d)

@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // TableOperations are the operations of the uses of one table that

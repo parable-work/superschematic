@@ -49,7 +49,7 @@ column or a sub-table row is never refused, and arms or clears no deadline.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { DateTimeFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UseView, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UseView, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -154,7 +154,7 @@ export type BatchRepository = Repository<
   T.IdentityUUID,
   BatchPageKey,
   BatchRelations
-> & BatchUses;
+> & OptimisticRepository<BatchRow, BatchUpdate, T.IdentityUUID> & BatchUses;
 
 /** The batch table, as the runtime reads and writes it. */
 export const batchTable: TableDefinition = {
@@ -205,6 +205,7 @@ export const batchTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM batch WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = batch.id", rows: "SELECT \"id\", \"title\", \"status\", \"status_entered_at\", \"_version\" FROM batch WHERE (id) IN (%s)" },
   },
@@ -346,7 +347,7 @@ export type StepRepository = WithoutUpserts<Repository<
   StepRelations,
   Readonly<Record<string, unknown>>,
   StepCreateBehaviors
->> & StepUses;
+>> & OptimisticRepository<StepRow, StepUpdate, T.IdentityUUID> & StepUses;
 
 /** The step table, as the runtime reads and writes it. */
 export const stepTable: TableDefinition = {
@@ -399,6 +400,7 @@ export const stepTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM step WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = step.id", rows: "SELECT \"id\", \"title\", \"estimate\", \"batch_id\", \"status\", \"status_entered_at\", \"_version\" FROM step WHERE (id) IN (%s)" },
   },

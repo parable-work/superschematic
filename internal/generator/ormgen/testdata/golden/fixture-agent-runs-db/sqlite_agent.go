@@ -1474,6 +1474,21 @@ func (r *AgentSQLiteRepository) requireReach(ctx context.Context, key any, write
 	return sqliteRequireReach(ctx, r.q(), "Agent", agentSQLite.quoted, key, write)
 }
 
+// reached is the condition, " AND " and all, that keeps the history rows
+// whose key column holds to the rows of the table the operation's caller
+// sees now (D156), each value appended to args, its placeholder numbered
+// by its place there: nothing outside an operation and for the system
+// actor. A row deleted since is not one the caller sees.
+func (r *AgentSQLiteRepository) reached(ctx context.Context) sqliteReach {
+	return func(column string, args *[]any) string {
+		conditions := sqliteAccessConditions(ctx, "Agent", args, false)
+		if len(conditions) == 0 {
+			return ""
+		}
+		return " AND " + column + " IN (SELECT " + accessTables["Agent"].key + " FROM " + agentSQLite.quoted + " WHERE " + strings.Join(conditions, " AND ") + ")"
+	}
+}
+
 // requireCreated returns ErrAccessRefused unless a party's or an agent
 // run's grants reach every one of rows, the rows a create made (D156).
 func (r *AgentSQLiteRepository) requireCreated(ctx context.Context, q sqliteQuerier, rows []*types.Agent) error {
@@ -1719,7 +1734,8 @@ func (r *AgentSQLiteRepository) GetVersion(ctx context.Context, id types.Identit
 // GetVersions retrieves many historical Agent values in chunked queries
 // (D166). Entry i of the result is the value GetVersion(ctx, keys[i].ID,
 // keys[i].Version) returns, or nil where GetVersion returns ErrNotFound: no
-// such version, or a delete tombstone. A key named twice fills both entries.
+// such version, or a delete tombstone, or a row the operation's caller does
+// not see. A key named twice fills both entries.
 func (r *AgentSQLiteRepository) GetVersions(ctx context.Context, keys []VersionKey[types.IdentityUUID]) ([]*types.Agent, error) {
 	if len(keys) == 0 {
 		return make([]*types.Agent, 0), nil
@@ -1732,7 +1748,7 @@ func (r *AgentSQLiteRepository) GetVersions(ctx context.Context, keys []VersionK
 		}
 		bound[i] = sqliteVersionKey{key: key, version: k.Version}
 	}
-	return sqliteReadVersions[types.Agent](ctx, r.q(), agentSQLite, `agent_history`, `id`, `operation`, `data`, bound, nil)
+	return sqliteReadVersions[types.Agent](ctx, r.q(), agentSQLite, `agent_history`, `id`, `operation`, `data`, bound, nil, r.reached(ctx))
 }
 
 // GetVersionsWithFields is GetVersions reading only the selected fields of
@@ -1755,7 +1771,7 @@ func (r *AgentSQLiteRepository) GetVersionsWithFields(ctx context.Context, keys 
 		}
 		bound[i] = sqliteVersionKey{key: key, version: k.Version}
 	}
-	return sqliteReadVersions[types.Agent](ctx, r.q(), agentSQLite, `agent_history`, `id`, `operation`, `data`, bound, agentSQLiteMembers(fields))
+	return sqliteReadVersions[types.Agent](ctx, r.q(), agentSQLite, `agent_history`, `id`, `operation`, `data`, bound, agentSQLiteMembers(fields), r.reached(ctx))
 }
 
 // ListVersions retrieves historical Agent values ordered by version.
@@ -1806,7 +1822,9 @@ func (r *AgentSQLiteRepository) stampCreate(ctx context.Context, input *types.Ag
 	return nil
 }
 
-// CreateOne inserts a new Agent record
+// CreateOne inserts a new Agent record: a party's or an agent run's in a
+// transaction of its own when none is open, so a create its grants do not
+// reach writes nothing (D156)
 func (r *AgentSQLiteRepository) CreateOne(ctx context.Context, input *types.Agent) (*types.Agent, error) {
 	if err := r.stampCreate(ctx, input); err != nil {
 		return nil, err
@@ -1815,15 +1833,23 @@ func (r *AgentSQLiteRepository) CreateOne(ctx context.Context, input *types.Agen
 	if err != nil {
 		return nil, fmt.Errorf("create Agent: %w", err)
 	}
-	written, err := agentSQLite.insert(ctx, r.q(), record)
-	if err != nil {
-		return nil, err
+	var rows []*types.Agent
+	create := func(q sqliteQuerier) error {
+		written, err := agentSQLite.insert(ctx, q, record)
+		if err != nil {
+			return err
+		}
+		if rows, err = r.decode(ctx, []sqliteRecord{written}, AgentFields{}, false); err != nil {
+			return err
+		}
+		return r.requireCreated(ctx, q, rows)
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{written}, AgentFields{}, false)
-	if err != nil {
-		return nil, err
+	if accessGranted(ctx) {
+		err = r.within(ctx, create)
+	} else {
+		err = create(r.q())
 	}
-	if err := r.requireCreated(ctx, r.q(), rows); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	return rows[0], nil
@@ -2353,17 +2379,18 @@ func (r *AgentSQLiteRepository) UpsertOneResult(ctx context.Context, input *type
 		if err := r.stampCreate(ctx, input); err != nil {
 			return err
 		}
+		plainUpdate := update
 		record, err := sqliteMembersOf(input)
 		if err != nil {
 			return fmt.Errorf("upsert Agent: %w", err)
 		}
 		var args []any
-		sets, compare, next, err := r.sets(update, &args)
+		sets, compare, next, err := r.sets(plainUpdate, &args)
 		if err != nil {
 			return err
 		}
 		if len(sets) > 0 {
-			if sets, args, err = r.stamped(ctx, update, sets, args); err != nil {
+			if sets, args, err = r.stamped(ctx, plainUpdate, sets, args); err != nil {
 				return err
 			}
 		}
@@ -2375,7 +2402,8 @@ func (r *AgentSQLiteRepository) UpsertOneResult(ctx context.Context, input *type
 		if err != nil {
 			return err
 		}
-		out = UpsertResult[*types.Agent]{Row: rows[0], Status: upserted.status}
+		row, status := rows[0], upserted.status
+		out = UpsertResult[*types.Agent]{Row: row, Status: status}
 		return nil
 	})
 	return out, err
@@ -2453,7 +2481,8 @@ func (r *AgentSQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.
 			return err
 		}
 		for i, row := range rows {
-			out = append(out, UpsertResult[*types.Agent]{Row: row, Status: upserted[i].status})
+			status := upserted[i].status
+			out = append(out, UpsertResult[*types.Agent]{Row: row, Status: status})
 		}
 		return nil
 	})

@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/parable-work/superschematic/internal/registry"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // The deploy lock (D46, amended). A deploy and a destroy take the run's lock

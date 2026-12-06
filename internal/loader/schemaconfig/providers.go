@@ -11,12 +11,17 @@ import (
 	"strings"
 )
 
-// A runtime provider an API's config lists (D159) is a directory or an
-// npm name (#608). A directory starts with "." or "/", as Node.js tells a
-// path from a package: "./providers/sms-relay", "../relays/sms". Anything
-// else is a package's npm name, "@scope/sms-relay" or "sms-relay", which
-// resolves from the service's node_modules as Node.js resolves it: the
-// first node_modules/<name> in the service's directory or one above it.
+// A runtime provider an API's config lists (D159) is a directory, an npm
+// name (#608) or a Go module path (D184). A directory starts with "." or
+// "/", as Node.js tells a path from a package: "./providers/sms-relay",
+// "../relays/sms". A Go module path has a slash and a first element with a
+// dot, a host name, "example.com/acme/sms-relay", which no npm name has:
+// an npm name's one slash follows its "@scope". It resolves as the go
+// command resolves it in the service's directory, from the module cache
+// (resolveProviderModule). Anything else is a package's npm name,
+// "@scope/sms-relay" or "sms-relay", which resolves from the service's
+// node_modules as Node.js resolves it: the first node_modules/<name> in
+// the service's directory or one above it.
 
 // npmName is the form of a package name npm takes for a new package: an
 // optional scope, and a name of lower-case URL-safe characters.
@@ -25,20 +30,53 @@ var npmName = regexp.MustCompile(`^(@[a-z0-9-~][a-z0-9-._~]*/)?[a-z0-9-~][a-z0-9
 // maxNpmName is the longest package name npm takes.
 const maxNpmName = 214
 
+// goModulePath is the form of a Go module path a config lists a provider
+// by (D184): a host name of lower-case letters, digits and dashes with a
+// dot in it, then one element or more of the characters the go command
+// takes in a module path, none starting or ending with a dot. The go
+// command checks the rest when it resolves it.
+var goModulePath = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)+(/[A-Za-z0-9_~-]([A-Za-z0-9._~-]*[A-Za-z0-9_~-])?)+$`)
+
+// isProviderDirectory reports whether entry names a provider by its
+// directory: it starts with "." or "/".
+func isProviderDirectory(entry string) bool {
+	return strings.HasPrefix(entry, ".") || strings.HasPrefix(entry, "/")
+}
+
+// IsProviderModulePath reports whether entry, one of a config's
+// providers, names the provider by its Go module path (D184): it is no
+// directory, does not start with "@" as a scoped npm name does, and has a
+// slash after a first element with a dot in it, a host name. A config's
+// check refuses one whose form is no module path's.
+func IsProviderModulePath(entry string) bool {
+	if entry == "" || isProviderDirectory(entry) || strings.HasPrefix(entry, "@") {
+		return false
+	}
+	host, _, ok := strings.Cut(entry, "/")
+	return ok && strings.Contains(host, ".")
+}
+
 // IsProviderPackageName reports whether entry, one of a config's
-// providers, names the package by its npm name rather than its directory:
-// it starts with neither "." nor "/" (#608).
+// providers, names the package by its npm name rather than its directory
+// or its Go module path: it starts with neither "." nor "/" (#608), and
+// is no module path (IsProviderModulePath).
 func IsProviderPackageName(entry string) bool {
-	return entry != "" && !strings.HasPrefix(entry, ".") && !strings.HasPrefix(entry, "/")
+	return entry != "" && !isProviderDirectory(entry) && !IsProviderModulePath(entry)
 }
 
 // checkProviderEntry checks one entry of a config's providers: a clean
-// relative directory in slash form that starts with "./" or "../", or a
-// valid npm name.
+// relative directory in slash form that starts with "./" or "../", a
+// valid npm name, or a Go module path.
 func checkProviderEntry(entry string) error {
+	if IsProviderModulePath(entry) {
+		if !goModulePath.MatchString(entry) {
+			return fmt.Errorf("%q is no Go module path; a provider listed by its module path is the path its go.mod names, a host name and its elements, example.com/acme/sms-relay (D184)", entry)
+		}
+		return nil
+	}
 	if IsProviderPackageName(entry) {
 		if len(entry) > maxNpmName || !npmName.MatchString(entry) {
-			return fmt.Errorf("%q is no npm name; a provider is its package's npm name (@scope/name or name, lower-case) or its directory, which starts with \"./\" or \"../\" (#608)", entry)
+			return fmt.Errorf("%q is no npm name; a provider is its package's npm name (@scope/name or name, lower-case), its Go module path (example.com/acme/name) or its directory, which starts with \"./\" or \"../\" (#608, D184)", entry)
 		}
 		return nil
 	}
@@ -79,14 +117,23 @@ type ResolvedProvider struct {
 	// ModuleRoot is the absolute directory containing the node_modules
 	// where an npm-named provider resolved.
 	ModuleRoot string
+	// ModuleVersion is the version the go command selects in the
+	// service's directory of a provider listed by its Go module path, whose
+	// directory in the module cache Dir is (D184). It is empty for every
+	// other entry, and for a module the go command finds in a directory
+	// of the project's: a replace onto a directory, or a module of a
+	// go.work.
+	ModuleVersion string
 }
 
 // ResolveProvider returns the directory of the provider entry names, one
 // of the providers the config of the service in serviceDir lists: the
-// directory itself, relative to serviceDir, or the first
+// directory itself, relative to serviceDir, the first
 // node_modules/<entry> in serviceDir or a directory above it for an npm
-// name (#608). A package that no node_modules holds is refused, naming
-// every place looked in. The directory is absolute when serviceDir is.
+// name (#608), or the directory the go command finds the module in for a
+// Go module path (D184). A package that no node_modules holds is refused,
+// naming every place looked in, and so is a module the go command does
+// not find. The directory is absolute when serviceDir is.
 func ResolveProvider(serviceDir, entry string) (string, error) {
 	resolved, err := ResolveProviderPackage(serviceDir, entry)
 	if err != nil {
@@ -100,6 +147,9 @@ func ResolveProvider(serviceDir, entry string) (string, error) {
 // nearest enclosing package.json up to the directory whose node_modules
 // holds it (#608).
 func ResolveProviderPackage(serviceDir, entry string) (ResolvedProvider, error) {
+	if IsProviderModulePath(entry) {
+		return resolveProviderModule(serviceDir, entry)
+	}
 	if !IsProviderPackageName(entry) {
 		return ResolvedProvider{Dir: filepath.Join(serviceDir, filepath.FromSlash(entry))}, nil
 	}

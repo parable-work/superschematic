@@ -67,9 +67,10 @@ type AccessModel struct {
 }
 
 // AudienceResolve is a table whose @audience names a queue, by its type,
-// and its resolve statement (sqlutil.AudienceModel's Resolve).
+// and its resolve statement on Postgres and on SQLite
+// (sqlutil.AudienceModel's Resolve and SQLiteResolve).
 type AudienceResolve struct {
-	Type, Statement string
+	Type, Statement, SQLiteStatement string
 }
 
 // AccessTable is one table as access reads it.
@@ -172,7 +173,7 @@ func accessOf(schema *ir.Schema, tables []sqlutil.TableModel, repositories []Rep
 		if table.Audience != nil {
 			at.Effective, at.Agents = table.Audience.Effective, table.Audience.Agents
 			if table.Audience.Resolve != "" {
-				model.Resolves = append(model.Resolves, AudienceResolve{Type: table.Type, Statement: table.Audience.Resolve})
+				model.Resolves = append(model.Resolves, AudienceResolve{Type: table.Type, Statement: table.Audience.Resolve, SQLiteStatement: table.Audience.SQLiteResolve})
 			}
 		}
 		for _, rel := range table.ToOne {

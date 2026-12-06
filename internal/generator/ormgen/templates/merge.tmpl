@@ -39,10 +39,11 @@ type MergeResult struct {
 var ErrMergeSelf = errors.New("a row cannot be merged into itself")
 
 // ErrMergeSelfReference is returned by MergeInto when the row that stays
-// references the row merged away through a relation of the table to
-// itself: repointing it would make the row reference itself. Point it
+// sits under the row merged away through a relation of the table to
+// itself, referencing it or a row under it, at any depth: repointing it
+// would make the row reference itself, or close a cycle. Point it
 // elsewhere first.
-var ErrMergeSelfReference = errors.New("the row that stays references the row merged away")
+var ErrMergeSelfReference = errors.New("the row that stays sits under the row merged away")
 {{- if .HeldByAccess }}
 
 // ErrMergeOutOfReach is returned by MergeInto, before it writes, when a
@@ -143,7 +144,7 @@ var {{ lowerFirst .TypeName }}MergeSteps = []mergeStep{
 {{- end }}
 }
 
-{{ docComment "" (printf "MergeInto folds the %s row from into the row into (D147), in one transaction, the repository's own when it runs in one. It locks both rows, and for each relation of the schema that references %s it deletes the rows that reference from and that a unique index of their table would refuse once they referenced into, stamping one deleted where its table deletes softly and the index holds live rows alone, then repoints every other row that references from to into, deleted rows among them; the rows of a @manyToMany's join table and a @hasMany's back-reference are relations too. Then it deletes from as DeleteOne does%s%s. It returns how many rows of each table it repointed and deleted. It returns ErrMergeSelf, wrapped, when from and into are one row,%s ErrNotFound, wrapped, when either is no%s row, and ErrMergeSelfReference, wrapped, when into references from through a relation of %s to itself; it checks no longer cycle.%s A refused merge writes nothing. A relation of another schema's table, or of a table outside the schema, is not repointed: its foreign key decides what the delete of from does to it." .TypeName .TypeName (or (and .HasSoftDelete ", softly") "") (or (and .HasBehaviors ", through the behaviors' core") "") (or (and .Merge.RequiresUser " ErrNoUserInContext when the context names no user, since the merge stamps a row deleted,") "") (or (and .HasSoftDelete " live") "") .TypeName (or (and $.HeldByAccess " Under WithPrincipal (D156, D180) it keeps to the caller: either row the caller may not write is ErrNotFound, and a row of another table it would repoint or delete that the caller may not write is ErrMergeOutOfReach, wrapped, naming the table, each before it writes.") "")) }}
+{{ docComment "" (printf "MergeInto folds the %s row from into the row into (D147), in one transaction, the repository's own when it runs in one. It locks both rows, and for each relation of the schema that references %s it deletes the rows that reference from and that a unique index of their table would refuse once they referenced into, stamping one deleted where its table deletes softly and the index holds live rows alone, then repoints every other row that references from to into, deleted rows among them; the rows of a @manyToMany's join table and a @hasMany's back-reference are relations too. Then it deletes from as DeleteOne does%s%s. It returns how many rows of each table it repointed and deleted. It returns ErrMergeSelf, wrapped, when from and into are one row,%s ErrNotFound, wrapped, when either is no%s row, and ErrMergeSelfReference, wrapped, when into sits under from, at any depth, through a relation of %s to itself.%s A refused merge writes nothing. A relation of another schema's table, or of a table outside the schema, is not repointed: its foreign key decides what the delete of from does to it." .TypeName .TypeName (or (and .HasSoftDelete ", softly") "") (or (and .HasBehaviors ", through the behaviors' core") "") (or (and .Merge.RequiresUser " ErrNoUserInContext when the context names no user, since the merge stamps a row deleted,") "") (or (and .HasSoftDelete " live") "") .TypeName (or (and $.HeldByAccess " Under WithPrincipal (D156, D180) it keeps to the caller: either row the caller may not write is ErrNotFound, and a row of another table it would repoint or delete that the caller may not write is ErrMergeOutOfReach, wrapped, naming the table, each before it writes.") "")) }}
 func (r *{{ .Name }}) MergeInto(ctx context.Context, from, into {{ .PrimaryKeyType }}) (*MergeResult, error) {
 	if from == into {
 		return nil, fmt.Errorf("merge {{ .TypeName }} %v: %w", from, ErrMergeSelf)
@@ -267,7 +268,7 @@ func (r *{{ .Name }}) MergeInto(ctx context.Context, from, into {{ .PrimaryKeyTy
 					return nil, fmt.Errorf("merge {{ .TypeName }}: read %s.%s: %w", step.source, step.field, err)
 				}
 				if references {
-					return nil, fmt.Errorf("merge {{ .TypeName }}: %v references %v through %s, and would reference itself: %w", into, from, step.field, ErrMergeSelfReference)
+					return nil, fmt.Errorf("merge {{ .TypeName }}: %v sits under %v through %s, and would sit under itself: %w", into, from, step.field, ErrMergeSelfReference)
 				}
 			}
 			for _, before := range step.before {

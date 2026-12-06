@@ -4,6 +4,7 @@ export {
   conflictUnit,
   enqueueOnChange,
   graphMember,
+  halfvec,
   index,
   join,
   jsonField,

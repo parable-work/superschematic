@@ -9,6 +9,11 @@
 //     the Terraform resource type each token is the current name of, and
 //     the Terraform name of every list and block property.
 //
+// A native provider (providerschema.Pin.Native), such as `kubernetes`,
+// has no bridge: its pin fetches schema.json alone, and its types record
+// no Terraform mapping, since a Kubernetes token is an apiVersion and a
+// kind.
+//
 // Both are fetched from the provider's repository at the pinned tag
 // (pulumi/pulumi-<package>, or the pin's repository) and checked against the digests the pin
 // records, through a cache under the user cache directory, since
@@ -126,7 +131,12 @@ func Run(dir, pinFile, version string, check bool, fetch Fetcher) error {
 
 	contents := map[string][]byte{}
 	var sources []providerschema.Source
-	for _, name := range []string{schemaFile, metadataFile} {
+	files := []string{schemaFile, metadataFile}
+	if pin.Native {
+		// A native provider has no bridge, so no mapping to fetch.
+		files = files[:1]
+	}
+	for _, name := range files {
 		url := fmt.Sprintf(sourceURL, repository(pin), pin.Version, pin.Package, name)
 		body, err := fetch(url)
 		if err != nil {
@@ -144,7 +154,7 @@ func Run(dir, pinFile, version string, check bool, fetch Fetcher) error {
 	}
 	pin.Sources = sources
 
-	upstream, err := parseUpstream(pin.Package, contents[schemaFile], contents[metadataFile])
+	upstream, err := parseUpstream(pin.Package, contents[schemaFile], contents[metadataFile], pin.Native)
 	if err != nil {
 		return err
 	}
@@ -227,6 +237,10 @@ type upstream struct {
 	// pkg is the Pulumi package.
 	pkg string
 
+	// native is set for a provider with no Terraform bridge, whose types
+	// record no Terraform mapping.
+	native bool
+
 	resources map[string]json.RawMessage
 	types     map[string]json.RawMessage
 
@@ -289,7 +303,7 @@ func (f *aliasField) elemFields() map[string]*aliasField {
 	return f.Fields
 }
 
-func parseUpstream(pkg string, schemaJSON, metadataJSON []byte) (*upstream, error) {
+func parseUpstream(pkg string, schemaJSON, metadataJSON []byte, native bool) (*upstream, error) {
 	var schema struct {
 		Resources map[string]json.RawMessage `json:"resources"`
 		Types     map[string]json.RawMessage `json:"types"`
@@ -297,16 +311,20 @@ func parseUpstream(pkg string, schemaJSON, metadataJSON []byte) (*upstream, erro
 	if err := json.Unmarshal(schemaJSON, &schema); err != nil {
 		return nil, fmt.Errorf("%s: %w", schemaFile, err)
 	}
-	var meta bridgeMetadata
-	if err := json.Unmarshal(metadataJSON, &meta); err != nil {
-		return nil, fmt.Errorf("%s: %w", metadataFile, err)
-	}
 	u := &upstream{
 		pkg:       pkg,
+		native:    native,
 		resources: schema.Resources,
 		types:     schema.Types,
 		terraform: map[string]string{},
 		fields:    map[string]map[string]*aliasField{},
+	}
+	if native {
+		return u, nil
+	}
+	var meta bridgeMetadata
+	if err := json.Unmarshal(metadataJSON, &meta); err != nil {
+		return nil, fmt.Errorf("%s: %w", metadataFile, err)
 	}
 	for _, tf := range slices.Sorted(maps.Keys(meta.AutoAliasing.Resources)) {
 		res := meta.AutoAliasing.Resources[tf]
@@ -342,12 +360,11 @@ func (u *upstream) extract(token string) (*providerschema.Schema, error) {
 		return nil, fmt.Errorf("%s: %w", token, err)
 	}
 	tf, ok := u.terraform[token]
-	if !ok {
+	if !ok && !u.native {
 		return nil, fmt.Errorf("%s names no Terraform resource whose current name is %s", metadataFile, token)
 	}
 	s := &providerschema.Schema{
 		Token:           token,
-		Terraform:       providerschema.Terraform{Type: tf, Renames: map[string]string{}},
 		InputProperties: res.InputProperties,
 		RequiredInputs:  res.RequiredInputs,
 		Types:           map[string]*providerschema.ObjectType{},
@@ -359,8 +376,11 @@ func (u *upstream) extract(token string) (*providerschema.Schema, error) {
 	if err := u.collectTypes(s, s.InputProperties); err != nil {
 		return nil, fmt.Errorf("%s: %w", token, err)
 	}
-	if err := renames(s, "", s.InputProperties, u.fields[tf]); err != nil {
-		return nil, fmt.Errorf("%s: %w", token, err)
+	if !u.native {
+		s.Terraform = providerschema.Terraform{Type: tf, Renames: map[string]string{}}
+		if err := renames(s, "", s.InputProperties, u.fields[tf]); err != nil {
+			return nil, fmt.Errorf("%s: %w", token, err)
+		}
 	}
 	if len(s.Terraform.Renames) == 0 {
 		s.Terraform.Renames = nil

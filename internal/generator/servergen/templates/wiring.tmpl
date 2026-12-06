@@ -122,7 +122,7 @@ exactly as a server does.
 		return fmt.Errorf("database {{ .Service }}: %s_URL: %w", {{ quote .Field }}, err)
 	}
 	defer {{ .Var }}SQL.Close()
-	{{ .Var }}, err := {{ .Package }}.OpenSQLite(ctx, {{ .Var }}SQL)
+	{{ .Var }}, err := {{ .Package }}.OpenSQLite(ctx, {{ .Var }}SQL{{ if .FieldKeys }}, {{ .Package }}.WithFieldKeys({{ .FieldKeys }}){{ end }})
 	if err != nil {
 		return fmt.Errorf("database {{ .Service }}: %w", err)
 	}

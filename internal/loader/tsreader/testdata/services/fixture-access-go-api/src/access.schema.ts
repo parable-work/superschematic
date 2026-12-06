@@ -15,10 +15,9 @@ import {
 } from "@superschematic/api";
 import { Contract, Document, Folder, Request, TeamMember, Unit } from "@schemas/fixture-access-go-db";
 
-// fixture-access-api's operations as a Go server serves them (D180). Its
-// views leave out audienceNamed, a list, which the Go server's table
-// operations do not write yet (D106): a named audience is set through the
-// ORM.
+// fixture-access-api's operations as a Go server serves them (D180),
+// audienceNamed, a list, among the members its table operations read and
+// write (D106).
 
 // A folder, with who may see it.
 @source(Folder)
@@ -27,6 +26,7 @@ export abstract class FolderView {
   name: string;
   owner: Identity.UUID;
   audience: string;
+  audienceNamed: Nullable<Identity.UUID[]>;
 }
 
 // What a caller sets to make a folder: it owns it.
@@ -35,6 +35,7 @@ export abstract class CreateFolderInput {
   name: string;
   owner: Identity.UUID;
   audience: Nullable<string>;
+  audienceNamed: Nullable<Identity.UUID[]>;
 }
 
 // What a caller may change of a folder: its name and who may see it.
@@ -42,6 +43,7 @@ export abstract class CreateFolderInput {
 export abstract class UpdateFolderInput {
   name: Nullable<string>;
   audience: Nullable<string>;
+  audienceNamed: Nullable<Identity.UUID[]>;
 }
 
 // A document, with who may see it and what an agent run may do with it.
@@ -61,6 +63,7 @@ export abstract class CreateDocumentInput {
   folderId: Nullable<Identity.UUID>;
   title: string;
   audience: Nullable<string>;
+  audienceNamed: Nullable<Identity.UUID[]>;
   agentAccess: Nullable<string>;
 }
 

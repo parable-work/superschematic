@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/stack/local"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -31,7 +32,7 @@ const goldenRoot = "testdata/golden"
 // local target.
 func assemble(t *testing.T) *registry.Registry {
 	t.Helper()
-	reg, err := registry.Assemble(registry.DefaultNaming())
+	reg, err := generator.Assemble(registry.DefaultNaming())
 	if err != nil {
 		t.Fatalf("assemble: %v", err)
 	}

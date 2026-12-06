@@ -68,10 +68,13 @@ type MergeStep struct {
 	Source string
 	Field  string
 
-	// SelfReference reads whether the row `into` references `from` through
-	// this relation, on a relation of the table to itself: repointing it
-	// would make `into` reference itself, so the merge refuses. Empty for
-	// a relation of another table.
+	// SelfReference reads whether the row `into` sits under `from` through
+	// this relation, on a relation of the table to itself: whether `from`
+	// is the row `into` references, or the row that one references, and so
+	// on up. Repointing it would make `into` reference itself, or close a
+	// cycle through the rows between, so the merge refuses. The walk
+	// visits each row once, so a cycle the rows already hold ends it.
+	// Empty for a relation of another table.
 	SelfReference string
 
 	// Collisions each delete the rows that reference `from` and that one
@@ -218,7 +221,11 @@ func mergeStep(td *ir.TypeDef, source *TableModel, column *ColumnModel, name str
 	ref := column.Qualified
 	step := MergeStep{Source: source.Type, Field: column.Field}
 	if source.Type == name {
-		step.SelfReference = "SELECT 1 FROM " + t + " WHERE " + pk + " = $2 AND " + ref + " = $1"
+		// UNION, not UNION ALL: a row the walk reached once is not walked
+		// again, on Postgres and on SQLite alike.
+		step.SelfReference = "WITH RECURSIVE merge_above(id) AS (SELECT " + ref + " FROM " + t + " WHERE " + pk + " = $2" +
+			" UNION SELECT " + ref + " FROM " + t + " JOIN merge_above ON " + pk + " = merge_above.id)" +
+			" SELECT 1 FROM merge_above WHERE merge_above.id = $1 LIMIT 1"
 	}
 
 	// The keys that hold the relation's column: the primary key, a @unique

@@ -5608,6 +5608,10 @@
         "filter": {
           "$ref": "#/$defs/OperationFilter"
         },
+        "halfvec": {
+          "default": false,
+          "type": "boolean"
+        },
         "hasMany": {
           "default": false,
           "type": "boolean"

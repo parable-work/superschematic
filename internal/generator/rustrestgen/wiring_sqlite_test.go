@@ -189,3 +189,43 @@ func TestWriteRustAPIGoldenAudienceWiring(t *testing.T) {
 		t.Errorf("Workers has a method for the audience queue's worker:\n%s", generated["src/deps.rs"])
 	}
 }
+
+// TestWriteRustAPIGoldenAudienceWiringOnSQLite pins the wiring of
+// fixture-audience-queue-api over fixture-audience-queue-db listing sqlite
+// first (#734): the @worker of the pages' @audience queue claims it as a
+// PartQueue on the file and resolves each message through
+// audience_resolve::sqlite::resolve_audience, a batch a write of the file.
+// Regenerate with:
+//
+//	go test ./internal/generator/rustrestgen -run TestWriteRustAPIGoldenAudienceWiringOnSQLite -update
+func TestWriteRustAPIGoldenAudienceWiringOnSQLite(t *testing.T) {
+	const api, db = "fixture-audience-queue-api", "fixture-audience-queue-db"
+	f := behaviorFixture{api: api, db: db}
+	_, schema, _ := f.load(t)
+	output := f.generate(t, schema)
+	if err := output.SetDeps(DepsInfo{Database: db, SQLite: true, DatabaseTypesCrate: naming.Default().RustTypesCrate(db), DatabaseTypesPath: "../../types/rust/" + db}); err != nil {
+		t.Fatalf("set deps: %v", err)
+	}
+	if w := output.Wiring(); w == nil || len(w.Audience) != 1 || !w.SQLite {
+		t.Fatalf("wiring = %+v, want the audience queue on SQLite", w)
+	}
+	if len(output.RuntimeWorkers) != 1 || output.RuntimeWorkers[0].Runtime != RuntimeAudience || len(output.Workers) != 0 {
+		t.Fatalf("runtime workers %+v, workers %+v, want ResolveAudience the runtime's", output.RuntimeWorkers, output.Workers)
+	}
+	generated := writeWiringGolden(t, wiringSQLiteGoldenRoot, api, output, "src/wiring.rs")
+	for _, want := range []string{
+		"use crate::runtime::orm::{audience_resolve::sqlite::resolve_audience, AudienceResolving};",
+		"use crate::runtime::orm::store::{PartQueue, Store};",
+		"PartQueue::<AudienceResolving>::of(&Store::from(self.tables.clone()), definition)?;",
+		"resolve_audience(&database, definition, &message).await?;",
+	} {
+		if !strings.Contains(generated["src/wiring.rs"], want) {
+			t.Errorf("src/wiring.rs does not contain %q:\n%s", want, generated["src/wiring.rs"])
+		}
+	}
+	for _, postgres := range []string{"postgres::Pool", "orm::postgres::Tables", "PostgresQueue", ".pool()"} {
+		if strings.Contains(generated["src/wiring.rs"], postgres) {
+			t.Errorf("src/wiring.rs on SQLite holds %s:\n%s", postgres, generated["src/wiring.rs"])
+		}
+	}
+}

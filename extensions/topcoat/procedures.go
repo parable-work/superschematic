@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -69,7 +70,7 @@ func (p routeControls) LimiterFrom() string {
 	return "|cx: &Cx| try_context::<" + p.Crate + "::Setup>(cx)?.rate_limits.of(&" + p.Crate + "::api::operations::" + p.Const + ")"
 }
 
-func controlsOf(e registry.RustEndpoint) routeControls {
+func controlsOf(e generator.RustEndpoint) routeControls {
 	return routeControls{RateLimit: e.RateLimit, BodyLimit: e.BodyLimit, Timeout: e.Timeout, Const: e.ConstName()}
 }
 
@@ -173,7 +174,7 @@ func proceduresOf(records *recordBuilder, ops []declared, service string) ([]pro
 // procedureArgs are the fields of an operation's Args record: its path,
 // query and body arguments, each by its IR type, and its input as the input
 // type's record. A field is optional when the Args field is.
-func (b *recordBuilder) procedureArgs(endpoint registry.RustEndpoint, op *ir.FieldDef) ([]procedureArg, error) {
+func (b *recordBuilder) procedureArgs(endpoint generator.RustEndpoint, op *ir.FieldDef) ([]procedureArg, error) {
 	argTypes := map[string]ir.TypeRef{}
 	for _, arg := range op.Arguments {
 		argTypes[arg.Name] = arg.TypeRef
@@ -189,7 +190,7 @@ func (b *recordBuilder) procedureArgs(endpoint registry.RustEndpoint, op *ir.Fie
 		out = append(out, procedureArg{Field: field, RecordField: recordField, Name: name, Type: s.rustType, Optional: optional, Put: s.put})
 		return nil
 	}
-	params := append(append(append([]registry.RustParam{}, endpoint.PathArgs...), endpoint.QueryArgs...), endpoint.BodyArgs...)
+	params := append(append(append([]generator.RustParam{}, endpoint.PathArgs...), endpoint.QueryArgs...), endpoint.BodyArgs...)
 	if input := endpoint.Input; input != nil {
 		name := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(input.RustType, "Option<"), "types::"), ">")
 		if err := add("input", "input", input.RustType, ir.TypeRef{Name: name}); err != nil {
@@ -219,7 +220,7 @@ func recordFieldName(field string) string {
 
 // operation is the service's operation endpoint serves: the one of its
 // name, and, when two sets share the name, of its method and path.
-func (s schemaSet) operation(endpoint registry.RustEndpoint) (*ir.FieldDef, error) {
+func (s schemaSet) operation(endpoint generator.RustEndpoint) (*ir.FieldDef, error) {
 	var named []*ir.FieldDef
 	for _, set := range s[0].OperationSets {
 		for _, op := range set.Operations {

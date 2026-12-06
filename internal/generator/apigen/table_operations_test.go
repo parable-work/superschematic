@@ -112,16 +112,15 @@ func TestTableOperationEndpoints(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Go leaves mergeLabel to the implementation (D147), so the implemented
-	// view holds labels (mergeLabel) beside teams (summarizeTeam), and
-	// tables.go serves every other table operation.
-	served := len(want) - 1
+	// tables.go serves every table operation, mergeLabel's (D147) among
+	// them, so the implemented view holds teams (summarizeTeam) alone.
+	served := len(want)
 	var implNames []string
 	for _, ep := range view.Endpoints {
 		implNames = append(implNames, ep.Name)
 	}
-	if !slices.Equal(view.Namespaces, []string{"labels", "teams"}) || !slices.Equal(implNames, []string{"mergeLabel", "summarizeTeam"}) || len(view.TableEndpoints) != served {
-		t.Fatalf("the implemented view has namespaces %v, endpoints %v and %d table endpoints, want [labels teams], [mergeLabel summarizeTeam] and %d", view.Namespaces, implNames, len(view.TableEndpoints), served)
+	if !slices.Equal(view.Namespaces, []string{"teams"}) || !slices.Equal(implNames, []string{"summarizeTeam"}) || len(view.TableEndpoints) != served {
+		t.Fatalf("the implemented view has namespaces %v, endpoints %v and %d table endpoints, want [teams], [summarizeTeam] and %d", view.Namespaces, implNames, len(view.TableEndpoints), served)
 	}
 	if len(view.HandlerEndpoints()) != len(want)+1 || len(view.RoutedEndpoints()) != len(want)+1 {
 		t.Errorf("the router has %d handlers and %d routes, want %d of each", len(view.HandlerEndpoints()), len(view.RoutedEndpoints()), len(want)+1)
@@ -182,14 +181,14 @@ func TestTableOperationEndpoints(t *testing.T) {
 		return names
 	}
 	interfaces := read("interfaces.go")
-	if got := methods(interfaces, ""); !slices.Equal(got, []string{"MergeLabel", "SummarizeTeam"}) || strings.Count(interfaces, "Implementation interface {") != 2 || strings.Contains(interfaces, "Filter struct") {
+	if got := methods(interfaces, ""); !slices.Equal(got, []string{"SummarizeTeam"}) || strings.Count(interfaces, "Implementation interface {") != 1 || strings.Contains(interfaces, "Filter struct") {
 		t.Errorf("interfaces.go declares the methods %v:\n%s", got, interfaces)
 	}
 	implSource := read("impl/implementation.go")
 	if got := methods(implSource, "func (impl *Teams) "); !slices.Equal(got, []string{"SummarizeTeam"}) || strings.Contains(implSource, "Issues") {
 		t.Errorf("the implementation scaffold declares the Teams methods %v", got)
 	}
-	if got := methods(implSource, "func (impl *Labels) "); !slices.Equal(got, []string{"MergeLabel"}) {
+	if got := methods(implSource, "func (impl *Labels) "); len(got) > 0 {
 		t.Errorf("the implementation scaffold declares the Labels methods %v", got)
 	}
 	var scaffolds []string
@@ -203,10 +202,10 @@ func TestTableOperationEndpoints(t *testing.T) {
 		t.Fatal(err)
 	}
 	slices.Sort(scaffolds)
-	if !slices.Contains(scaffolds, "teams/summarize_team.go") || !slices.Contains(scaffolds, "labels/merge_label.go") || slices.ContainsFunc(scaffolds, func(name string) bool {
-		return strings.HasPrefix(name, "issues/") || strings.HasPrefix(name, "members/") || strings.HasPrefix(name, "comments/") || strings.Contains(name, "list_teams") || strings.Contains(name, "create_team") || strings.Contains(name, "get_team") || strings.Contains(name, "create_label") || strings.Contains(name, "get_label")
+	if !slices.Contains(scaffolds, "teams/summarize_team.go") || slices.ContainsFunc(scaffolds, func(name string) bool {
+		return strings.HasPrefix(name, "issues/") || strings.HasPrefix(name, "members/") || strings.HasPrefix(name, "comments/") || strings.HasPrefix(name, "labels/") || strings.Contains(name, "list_teams") || strings.Contains(name, "create_team") || strings.Contains(name, "get_team")
 	}) {
-		t.Errorf("the scaffolds are %v, want summarizeTeam's and mergeLabel's alone", scaffolds)
+		t.Errorf("the scaffolds are %v, want summarizeTeam's alone", scaffolds)
 	}
 	routes := read("routes.go")
 	for _, want := range []string{
@@ -220,7 +219,8 @@ func TestTableOperationEndpoints(t *testing.T) {
 		"Handler: requireTableCaller(createTeamsListTeamsHandler(cfg.DB)),",
 		"Handler: createTeamsCreateTeamHandler(cfg.DB),",
 		"Handler: createTeamsSummarizeTeamHandler(cfg.Implementations.Teams),",
-		"Handler: createLabelsMergeLabelHandler(cfg.Implementations.Labels),",
+		"Handler: createLabelsMergeLabelHandler(cfg.DB),",
+		"result, err := tableLabelsMergeLabel(r.Context(), db, Id, Into)",
 		`return fmt.Errorf("Config.DB is required: it serves the table operations of fixture-tracker-api (D106)")`,
 	} {
 		if !strings.Contains(routes, want) {
@@ -393,13 +393,7 @@ func TestTableOperationsBesideUnservedOnesCompile(t *testing.T) {
 	}
 
 	api, db = loadFixturePair(t, trackerFixtures)
-	for _, set := range api.OperationSets {
-		for _, op := range set.Operations {
-			if op.TableOperation != nil {
-				op.TableOperation.Kind = ir.TableOperationMerge
-			}
-		}
-	}
+	withEveryViewComputed(api, db)
 	apiDir = build(t, api, db)
 	if _, err := os.Stat(filepath.Join(apiDir, "tables.go")); err == nil {
 		t.Error("an API that serves no table operation holds tables.go")
@@ -436,6 +430,21 @@ func tableOperation(t *testing.T, api *ir.Schema, name string) *ir.FieldDef {
 	return nil
 }
 
+// withEveryViewComputed gives every @source view of fixture-tracker-api a
+// @computed field, so the Go handlers leave every table operation to the
+// implementation (#812).
+func withEveryViewComputed(api, _ *ir.Schema) {
+	for _, def := range api.Types {
+		if def.Source != nil {
+			def.Fields = append(def.Fields, &ir.FieldDef{
+				Name:     "commentCount",
+				TypeRef:  ir.TypeRef{Name: "Generic.Int64"},
+				Computed: "rollups.commentCount",
+			})
+		}
+	}
+}
+
 // withUnservedField gives fixture-tracker-api's IssueView a @computed field,
 // which the Go handlers leave to the implementation so far (#812).
 func withUnservedField(api, _ *ir.Schema) {
@@ -448,8 +457,8 @@ func withUnservedField(api, _ *ir.Schema) {
 
 // TestATableOperationTheGoServerDoesNotServeYetStaysImplemented: a table
 // operation the loader filled and the Go handlers cannot serve yet -- a view
-// with a @computed field, a create that leaves a column to a default no Go
-// literal writes, or a merge -- is no error (D106's last rule): it stays an
+// with a @computed field, or a create that leaves a column to a default no Go
+// literal writes -- is no error (D106's last rule): it stays an
 // operation the project implements, in the interface, the scaffold and the
 // routes, with no handler in tables.go, and UnservedTableOperations names it
 // and says why, for the build's warning. The table operations beside it are
@@ -458,9 +467,7 @@ func TestATableOperationTheGoServerDoesNotServeYetStaysImplemented(t *testing.T)
 	const (
 		computed = `its view IssueView holds commentCount, @computed("rollups.commentCount"), a value a behavior of Issue computes at a read, and the Go server writes handlers for a view of columns so far: read it with the repository's Rollups().View`
 		owner    = "a create of Issue leaves ownerId to its default, 00000000-0000-4000-8000-000000000000, which the Go server cannot write as a value of Identity.UUID"
-		merge    = "it merges one row of Label into another (D147), which the TypeScript server serves and the Go server writes no handler of yet: implement it over MergeInto"
 	)
-	mergeUnserved := apigen.UnservedTableOperation{Operation: "Labels.mergeLabel", Reason: merge}
 	for name, tc := range map[string]struct {
 		edit func(api, db *ir.Schema)
 		want []apigen.UnservedTableOperation
@@ -473,31 +480,19 @@ func TestATableOperationTheGoServerDoesNotServeYetStaysImplemented(t *testing.T)
 			withUnservedField,
 			[]apigen.UnservedTableOperation{
 				{Operation: "Issues.deleteIssue", Reason: computed}, {Operation: "Issues.getIssue", Reason: computed}, {Operation: "Issues.updateIssue", Reason: computed},
-				mergeUnserved,
 				{Operation: "Issues.listIssues", Reason: computed}, {Operation: "Issues.createIssue", Reason: computed},
 			},
-			[]string{"DeleteIssue", "GetIssue", "UpdateIssue", "ListIssues", "CreateIssue", "MergeLabel", "SummarizeTeam"}, 25,
+			[]string{"DeleteIssue", "GetIssue", "UpdateIssue", "ListIssues", "CreateIssue", "SummarizeTeam"}, 26,
 		},
 		"a default no literal writes": {
 			func(_, db *ir.Schema) {
 				zero := "00000000-0000-4000-8000-000000000000"
 				db.Types["Issue"].Fields = append(db.Types["Issue"].Fields, &ir.FieldDef{Name: "ownerId", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true, Default: &zero})
 			},
-			[]apigen.UnservedTableOperation{mergeUnserved, {Operation: "Issues.createIssue", Reason: owner}, {Operation: "Watching.createWatchedIssue", Reason: owner}},
-			[]string{"CreateIssue", "CreateWatchedIssue", "MergeLabel", "SummarizeTeam"}, 28,
+			[]apigen.UnservedTableOperation{{Operation: "Issues.createIssue", Reason: owner}, {Operation: "Watching.createWatchedIssue", Reason: owner}},
+			[]string{"CreateIssue", "CreateWatchedIssue", "SummarizeTeam"}, 29,
 		},
-		"every operation": {
-			func(api, _ *ir.Schema) {
-				for _, set := range api.OperationSets {
-					for _, op := range set.Operations {
-						if op.TableOperation != nil {
-							op.TableOperation.Kind = ir.TableOperationMerge
-						}
-					}
-				}
-			},
-			nil, nil, 0,
-		},
+		"every operation": {withEveryViewComputed, nil, nil, 0},
 	} {
 		t.Run(name, func(t *testing.T) {
 			api, db := loadFixturePair(t, trackerFixtures)
@@ -558,15 +553,6 @@ func TestATableOperationTheGoServerDoesNotServeYetStaysImplemented(t *testing.T)
 					t.Errorf("interfaces.go has no method %s", method)
 				}
 				if method == "SummarizeTeam" {
-					continue
-				}
-				if method == "MergeLabel" {
-					if !strings.Contains(string(routes), "impl.MergeLabel(") || !strings.Contains(string(routes), "Handler(impl LabelsImplementation) gohttp.HandlerFunc {") {
-						t.Errorf("routes.go does not call the implementation's %s", method)
-					}
-					if strings.Contains(string(tables), "func tableLabelsMergeLabel(") || strings.Contains(string(routes), "tableLabelsMergeLabel(") {
-						t.Errorf("tables.go serves %s, which the implementation does", method)
-					}
 					continue
 				}
 				if !strings.Contains(string(routes), "impl."+method+"(") || !strings.Contains(string(routes), "Handler(impl IssuesImplementation) gohttp.HandlerFunc {") {
@@ -852,9 +838,8 @@ func TestTableOperationsStartState(t *testing.T) {
 // TestTableOperationKindsCompleteness walks every kind in
 // ir.TableOperationKinds and verifies apigen handles every one: either
 // serving it in tables.go or explicitly leaving it to the implementation
-// by name in UnservedTableOperations (merge is left to the implementation
-// on purpose, D147). Adding a new TableOperationKind without wiring it into
-// apigen fails this test.
+// by name in UnservedTableOperations. Adding a new TableOperationKind
+// without wiring it into apigen fails this test.
 func TestTableOperationKindsCompleteness(t *testing.T) {
 	api, db := loadFixturePair(t, trackerFixtures)
 	// Add a PUT upsert operation on Teams so ir.TableOperationUpsert is covered (#679).
@@ -912,9 +897,8 @@ func TestTableOperationKindsCompleteness(t *testing.T) {
 
 	// Kinds apigen intentionally leaves to the implementation by name, with
 	// a substring its unserved reason names.
-	expectedUnserved := map[string]string{
-		ir.TableOperationMerge: "MergeInto",
-	}
+	// None today: a merge (D147) is served over MergeInto.
+	expectedUnserved := map[string]string{}
 
 	for _, kind := range ir.TableOperationKinds {
 		isServed := served[kind]
@@ -1487,9 +1471,7 @@ func TestGoTableOperationIssue679Features(t *testing.T) {
 		t.Fatalf("UnservedTableOperations: %v", err)
 	}
 	for _, u := range unserved {
-		if u.Operation != "Labels.mergeLabel" {
-			t.Errorf("unexpected unserved operation: %+v", u)
-		}
+		t.Errorf("unexpected unserved operation: %+v", u)
 	}
 	outDir := t.TempDir()
 	if err := apigen.WriteAPI(output, outDir); err != nil {
@@ -1662,9 +1644,7 @@ func TestGoTableOperationIssue679Features(t *testing.T) {
 		t.Fatalf("UnservedTableOperations (keys): %v", err)
 	}
 	for _, u := range unserved2 {
-		if u.Operation != "Labels.mergeLabel" {
-			t.Errorf("unexpected unserved operation (keys): %+v", u)
-		}
+		t.Errorf("unexpected unserved operation (keys): %+v", u)
 	}
 	outDir2 := t.TempDir()
 	if err := apigen.WriteAPI(output2, outDir2); err != nil {

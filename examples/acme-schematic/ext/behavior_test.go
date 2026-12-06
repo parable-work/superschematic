@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
@@ -62,7 +63,7 @@ func TestRatingBehavior(t *testing.T) {
 	}
 
 	out := t.TempDir()
-	if _, err := registry.Generate(schema, cfg, registry.Options{OutputRoot: out, ServicePath: shopRatings, Naming: names, Registry: reg}); err != nil {
+	if _, err := generator.Run(schema, cfg, registry.Options{OutputRoot: out, ServicePath: shopRatings, Naming: names, Registry: reg}); err != nil {
 		t.Fatalf("Generate: %v", err)
 	}
 	behaviorsTS, err := os.ReadFile(filepath.Join(out, "types", "typescript", "shop-ratings", "types", "behaviors.ts"))
@@ -96,7 +97,7 @@ func TestRatingBehavior(t *testing.T) {
 		t.Fatalf("maxStars 20: err = %v", err)
 	}
 
-	core, err := registry.Assemble(registry.DefaultNaming())
+	core, err := generator.Assemble(registry.DefaultNaming())
 	if err != nil {
 		t.Fatal(err)
 	}

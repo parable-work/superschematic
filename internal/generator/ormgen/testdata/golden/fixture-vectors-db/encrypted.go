@@ -103,6 +103,10 @@ func chunkCell(field, row string) fieldcrypt.Cell {
 
 // seal returns a copy of input with its key, generated when it is unset, and each encrypted field sealed under it.
 func (r *ChunkRepository) seal(input *types.Chunk) (*types.Chunk, error) {
+	return sealChunk(r.keyring(), input)
+}
+
+func sealChunk(keys *fieldcrypt.Keyring, input *types.Chunk) (*types.Chunk, error) {
 	if input == nil {
 		return nil, nil
 	}
@@ -112,7 +116,6 @@ func (r *ChunkRepository) seal(input *types.Chunk) (*types.Chunk, error) {
 		sealed.Id = &key
 	}
 	row, hasKey := chunkKeyText(sealed.Id)
-	keys := r.keyring()
 	if sealed.Note != "" {
 		if !hasKey {
 			return nil, fmt.Errorf("Chunk.note: its envelope is bound to the row's id, which the write leaves unset")
@@ -129,6 +132,10 @@ func (r *ChunkRepository) seal(input *types.Chunk) (*types.Chunk, error) {
 // sealUpdate returns a copy of update with each encrypted field it sets
 // sealed for the row whose key is id.
 func (r *ChunkRepository) sealUpdate(id any, update *ChunkUpdate) (*ChunkUpdate, error) {
+	return sealChunkUpdate(r.keyring(), id, update)
+}
+
+func sealChunkUpdate(keys *fieldcrypt.Keyring, id any, update *ChunkUpdate) (*ChunkUpdate, error) {
 	if update == nil || chunkSetsEncrypted(update) == "" {
 		return update, nil
 	}
@@ -137,7 +144,6 @@ func (r *ChunkRepository) sealUpdate(id any, update *ChunkUpdate) (*ChunkUpdate,
 		return nil, fmt.Errorf("Chunk: an update of an encrypted field names no row's id")
 	}
 	sealed := *update
-	keys := r.keyring()
 	if sealed.Note != nil {
 		envelope, err := keys.Seal(chunkCell("note", row), *sealed.Note)
 		if err != nil {
@@ -163,11 +169,14 @@ func chunkSetsEncrypted(update *ChunkUpdate) string {
 // open decrypts each encrypted field of row in place, under its key. A
 // field the read did not select is empty, and stays so.
 func (r *ChunkRepository) open(row *types.Chunk) error {
+	return openChunk(r.keyring(), row)
+}
+
+func openChunk(keys *fieldcrypt.Keyring, row *types.Chunk) error {
 	if row == nil {
 		return nil
 	}
 	key, hasKey := chunkKeyText(row.Id)
-	keys := r.keyring()
 	if row.Note != "" {
 		if !hasKey {
 			return fmt.Errorf("Chunk.note: its envelope is bound to the row's id, which the read did not select")

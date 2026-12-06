@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
@@ -91,7 +92,7 @@ func TestUnclassifiedShopOperationFailsTheLoad(t *testing.T) {
 	if _, err := loader.LoadService(writeToolsService(t, "notes-api", "", ""), loader.WithRegistry(reg), loader.WithNaming(names)); err != nil {
 		t.Fatalf("the check applied outside the shop API: %v", err)
 	}
-	core, err := registry.Assemble(registry.DefaultNaming())
+	core, err := generator.Assemble(registry.DefaultNaming())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +119,7 @@ func TestShopAPIToolsCarryAcmeKeys(t *testing.T) {
 	acmeOut := generateService(t, reg, names, "shop-api")
 	coreNames := names
 	coreNames.AuthProvider = "session"
-	core, err := registry.Assemble(coreNames)
+	core, err := generator.Assemble(coreNames)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +241,7 @@ func TestConfirmReplacesTheCoreInvocationPolicy(t *testing.T) {
 		t.Fatalf("policies = %+v, want %+v", policies, want)
 	}
 
-	core, err := registry.Assemble(registry.DefaultNaming())
+	core, err := generator.Assemble(registry.DefaultNaming())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +285,7 @@ func TestReturnsAPIToolsCarryConfirm(t *testing.T) {
 		t.Fatalf("LoadServiceWithConfig: %v", err)
 	}
 	out := t.TempDir()
-	if _, err := registry.Generate(schema, cfg, registry.Options{
+	if _, err := generator.Run(schema, cfg, registry.Options{
 		OutputRoot:  out,
 		ServicePath: returnsAPI,
 		Naming:      names,
@@ -337,7 +338,7 @@ func generateService(t *testing.T, reg *registry.Registry, names registry.Naming
 		t.Fatalf("LoadServiceWithConfig: %v", err)
 	}
 	out := t.TempDir()
-	if _, err := registry.Generate(schema, cfg, registry.Options{
+	if _, err := generator.Run(schema, cfg, registry.Options{
 		OutputRoot:     out,
 		ServicePath:    servicePath,
 		Naming:         names,

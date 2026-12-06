@@ -61,7 +61,7 @@ use's guard holds the write to.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { BehaviorDeadlines, BoolFilter, DateTimeFilter, JsonFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, TableOperations, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { BehaviorDeadlines, BoolFilter, DateTimeFilter, JsonFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, TableOperations, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -262,7 +262,7 @@ export type AccountRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   AccountPageKey,
   AccountRelations
->> & AccountUses;
+>> & OptimisticRepository<AccountRow, AccountUpdate, T.IdentityUUID> & AccountUses;
 
 /** The account table, as the runtime reads and writes it. */
 export const accountTable: TableDefinition = {
@@ -314,6 +314,7 @@ export const accountTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM account WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = account.id", rows: "SELECT \"id\", \"name\", \"workspace_id\", \"status\", \"status_entered_at\", \"_version\" FROM account WHERE (id) IN (%s)" },
   },
@@ -526,7 +527,7 @@ export type JobRepository = WithoutUpserts<Repository<
   JobPageKey,
   JobRelations,
   JobPreconditions
->> & JobUses & BehaviorDeadlines<T.IdentityUUID>;
+>> & OptimisticRepository<JobRow, JobUpdate, T.IdentityUUID, JobPreconditions> & JobUses & BehaviorDeadlines<T.IdentityUUID>;
 
 /** The job table, as the runtime reads and writes it. */
 export const jobTable: TableDefinition = {
@@ -594,6 +595,7 @@ export const jobTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM job WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = job.id", rows: "SELECT \"id\", \"title\", \"revision\", \"lease_holder\", \"lease_token\", \"lease_acquired_at\", \"lease_renewed_at\", \"lease_expires_at\", \"lease_ttl_ms\", \"lease_expiries\", \"lease_ended\", \"retries_total\", \"retries_class_attempts\", \"retries_best_score\", \"retries_exhausted\", \"retries_stuck\", \"retries_retry_at\", \"retries_failing_since\", \"retries_keyed_by\", \"status\", \"status_entered_at\", \"_version\" FROM job WHERE (id) IN (%s)" },
   },
@@ -715,7 +717,7 @@ export type SessionRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   SessionPageKey,
   SessionRelations
->> & SessionUses & BehaviorDeadlines<T.IdentityUUID>;
+>> & OptimisticRepository<SessionRow, SessionUpdate, T.IdentityUUID> & SessionUses & BehaviorDeadlines<T.IdentityUUID>;
 
 /** The "session" table, as the runtime reads and writes it. */
 export const sessionTable: TableDefinition = {
@@ -771,6 +773,7 @@ export const sessionTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM \"session\" WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = \"session\".id", rows: "SELECT \"id\", \"device\", \"agent\", \"presence_deadline\", \"presence_last_beat_at\", \"presence_missed\", \"presence_released\", \"status\", \"status_entered_at\", \"_version\" FROM \"session\" WHERE (id) IN (%s)" },
   },
@@ -954,7 +957,7 @@ export type WorkspaceRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   WorkspacePageKey,
   WorkspaceRelations
->> & WorkspaceUses;
+>> & OptimisticRepository<WorkspaceRow, WorkspaceUpdate, T.IdentityUUID> & WorkspaceUses;
 
 /** The workspace table, as the runtime reads and writes it. */
 export const workspaceTable: TableDefinition = {
@@ -1003,6 +1006,7 @@ export const workspaceTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM workspace WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = workspace.id", rows: "SELECT \"id\", \"name\", \"_version\" FROM workspace WHERE (id) IN (%s)" },
   },

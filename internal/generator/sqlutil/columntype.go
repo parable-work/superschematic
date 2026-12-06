@@ -77,8 +77,9 @@ func ElementType(typeName string, scalarTypes map[string]string) string {
 //
 // A field's Validate rules narrow its element's type (D84): a decimal with
 // a precision is NUMERIC(p,s), and an Embedding.Vector with dimensions is
-// pgvector's vector(n). An Embedding.Vector without dimensions keeps the
-// TEXT its scalar's missing SQL type falls back to.
+// pgvector's vector(n), or its halfvec(n) under @halfvec (#662). An
+// Embedding.Vector without dimensions keeps the TEXT its scalar's missing
+// SQL type falls back to.
 func ColumnType(schema *ir.Schema, field *ir.FieldDef, scalarTypes map[string]string) string {
 	if field.EncryptedAtRest {
 		return "TEXT"
@@ -90,6 +91,8 @@ func ColumnType(schema *ir.Schema, field *ir.FieldDef, scalarTypes map[string]st
 	switch {
 	case field.ValidatePrecision != nil && strings.EqualFold(element, "NUMERIC"):
 		element = fmt.Sprintf("NUMERIC(%d,%d)", *field.ValidatePrecision, field.DecimalScale())
+	case field.ValidateDimensions != nil && field.TypeRef.Name == ir.VectorScalarName && field.Halfvec:
+		element = HalfvecType(*field.ValidateDimensions)
 	case field.ValidateDimensions != nil && field.TypeRef.Name == ir.VectorScalarName:
 		element = VectorType(*field.ValidateDimensions)
 	}
@@ -105,28 +108,78 @@ func VectorType(dimensions int) string {
 	return fmt.Sprintf("vector(%d)", dimensions)
 }
 
-// IsVectorType reports whether a column type is pgvector's vector(n), a
-// single vector: the type the vector index methods and nearest read.
+// HalfvecType is the column type of a vector of dimensions half-precision
+// numbers, pgvector's halfvec(n) (@halfvec, #662).
+func HalfvecType(dimensions int) string {
+	return fmt.Sprintf("halfvec(%d)", dimensions)
+}
+
+// vectorBases are the pgvector types an Embedding.Vector's column may be,
+// each a list of numbers of fixed dimensions that crosses as the same
+// text, [0.5,-1].
+var vectorBases = []string{"vector", "halfvec"}
+
+// vectorBase is the pgvector base of a vector(n), halfvec(n) or a list of
+// either, and whether the column type is a list; "" for another type.
+func vectorBase(columnType string) (base string, list bool) {
+	lower := strings.ToLower(strings.TrimSpace(columnType))
+	for _, b := range vectorBases {
+		if !strings.HasPrefix(lower, b+"(") {
+			continue
+		}
+		switch {
+		case strings.HasSuffix(lower, ")[]"):
+			return b, true
+		case strings.HasSuffix(lower, ")"):
+			return b, false
+		}
+	}
+	return "", false
+}
+
+// IsVectorType reports whether a column type is a single pgvector vector,
+// vector(n) or halfvec(n): the type the vector index methods and nearest
+// read.
 func IsVectorType(columnType string) bool {
-	lower := strings.ToLower(columnType)
-	return strings.HasPrefix(lower, "vector(") && strings.HasSuffix(lower, ")")
+	base, list := vectorBase(columnType)
+	return base != "" && !list
 }
 
-// IsVectorArrayType reports whether a column type is pgvector's vector(n)[],
-// a 1D list of vectors of fixed dimensions (D84).
+// IsVectorArrayType reports whether a column type is a 1D list of pgvector
+// vectors of fixed dimensions, vector(n)[] or halfvec(n)[] (D84).
 func IsVectorArrayType(columnType string) bool {
-	lower := strings.ToLower(columnType)
-	return strings.HasPrefix(lower, "vector(") && strings.HasSuffix(lower, ")[]")
+	base, list := vectorBase(columnType)
+	return base != "" && list
 }
 
-// VectorDimensions is n of a vector(n) or vector(n)[] column type, or 0 for
-// another type.
+// IsHalfvecType reports whether a column type is pgvector's halfvec(n) or
+// halfvec(n)[] (#662).
+func IsHalfvecType(columnType string) bool {
+	base, _ := vectorBase(columnType)
+	return base == "halfvec"
+}
+
+// VectorOpclassPrefix is the prefix of the operator classes a vector index
+// over a column of columnType takes, "vector" or "halfvec", which a
+// metric's suffix completes (_cosine_ops, _l2_ops, _ip_ops); "" for a type
+// no vector index reads.
+func VectorOpclassPrefix(columnType string) string {
+	base, list := vectorBase(columnType)
+	if list {
+		return ""
+	}
+	return base
+}
+
+// VectorDimensions is n of a vector(n), halfvec(n) or a list of either, or
+// 0 for another type.
 func VectorDimensions(columnType string) int {
-	if !IsVectorType(columnType) && !IsVectorArrayType(columnType) {
+	base, _ := vectorBase(columnType)
+	if base == "" {
 		return 0
 	}
 	var n int
-	if _, err := fmt.Sscanf(strings.ToLower(columnType), "vector(%d)", &n); err != nil {
+	if _, err := fmt.Sscanf(strings.ToLower(strings.TrimSpace(columnType)), base+"(%d)", &n); err != nil {
 		return 0
 	}
 	return n

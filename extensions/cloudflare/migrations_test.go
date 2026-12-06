@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -109,7 +110,7 @@ func newMigrateFixture(t *testing.T) *migrateFixture {
 		f.calls = append(f.calls, call)
 		return f.fail
 	}}
-	reg, err := registry.Assemble(registry.DefaultNaming(), ext, pulumiStub{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), ext, pulumiStub{})
 	if err != nil {
 		t.Fatal(err)
 	}

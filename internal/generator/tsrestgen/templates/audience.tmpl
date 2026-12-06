@@ -5,7 +5,7 @@
 // resolveAudienceMessage, which resolves again, after the parent's write,
 // the rows that inherit their audience from the parent it names.
 
-import { resolveAudience, type AudienceResolving } from '{{ .RuntimePackage }}/postgres';
+import { resolveAudience, type AudienceResolving } from '{{ .RuntimePackage }}{{ .RuntimeEntry }}';
 import type { Deps } from './deps';
 
 /** Resolves again the rows a message of {{ join .Deps.Routes.AudienceQueues " or " }} names: what a worker of it runs. */

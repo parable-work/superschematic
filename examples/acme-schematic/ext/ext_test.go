@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/cli"
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
@@ -26,7 +27,7 @@ func assemble(t *testing.T) (*registry.Registry, registry.Naming) {
 	if err != nil {
 		t.Fatalf("LoadNaming: %v", err)
 	}
-	reg, err := registry.Assemble(names, ext.Extension{})
+	reg, err := generator.Assemble(names, ext.Extension{})
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
@@ -158,7 +159,7 @@ func TestInventoryHookReadsOutputDirs(t *testing.T) {
 }
 
 func TestCoreRegistryHasNoAcmeSurface(t *testing.T) {
-	reg, err := registry.Assemble(registry.DefaultNaming())
+	reg, err := generator.Assemble(registry.DefaultNaming())
 	if err != nil {
 		t.Fatalf("Assemble core: %v", err)
 	}
@@ -181,7 +182,7 @@ func TestUnknownExtensionConfigKeyFailsAssembly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseNaming: %v", err)
 	}
-	_, err = registry.Assemble(names, ext.Extension{})
+	_, err = generator.Assemble(names, ext.Extension{})
 	if err == nil || !strings.Contains(err.Error(), `unknown key "shelves"`) {
 		t.Fatalf("Assemble err = %v, want the unknown key named", err)
 	}
@@ -253,7 +254,7 @@ func TestCatalogServiceLoadsAndGenerates(t *testing.T) {
 
 	out := t.TempDir()
 	var log bytes.Buffer
-	result, err := registry.Generate(schema, cfg, registry.Options{
+	result, err := generator.Run(schema, cfg, registry.Options{
 		OutputRoot:  out,
 		ServicePath: servicePath,
 		Naming:      names,
@@ -596,7 +597,7 @@ func TestProjectionPolicyRequiresTheShopScope(t *testing.T) {
 		t.Fatalf("an optional scope binding passed acme's policy: %v", err)
 	}
 
-	core, err := registry.Assemble(registry.DefaultNaming())
+	core, err := generator.Assemble(registry.DefaultNaming())
 	if err != nil {
 		t.Fatal(err)
 	}

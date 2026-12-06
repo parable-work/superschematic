@@ -1600,6 +1600,72 @@ func (u *EntryUpdate) ApplyTo(row *types.Entry) {
 	}
 }
 
+// EntryCreateInput holds the fields to create a Entry row,
+// using pointer fields for required members that declare Default<T, V> so an
+// unset field (nil) takes its schema default while an explicit zero value
+// (false, 0, "") is preserved (D79). Call Row() to build a *types.Entry
+// for CreateOne, CreateMany, UpsertOne, or UpsertMany.
+type EntryCreateInput struct {
+	Id          *types.IdentityUUID
+	Account     types.Account
+	Transfer    *types.Account
+	AmountCents types.GenericInt64
+	BookedOn    types.TemporalDate
+	Kind        *types.EntryKind
+	Memo        string
+	ExternalId  string
+	Tags        []string
+	Metadata    *types.GenericJSON
+	ReviewedAt  *types.TemporalDateTime
+	SettlesAt   *types.TemporalLocalDateTime
+}
+
+// Row converts input into a *types.Entry, applying each required
+// field's schema Default<T, V> where its pointer is nil and preserving explicit
+// zero values where set.
+func (input *EntryCreateInput) Row() *types.Entry {
+	row := &types.Entry{}
+	if input != nil {
+		row.Id = input.Id
+	}
+	if input != nil {
+		row.Account = input.Account
+	}
+	if input != nil {
+		row.Transfer = input.Transfer
+	}
+	if input != nil {
+		row.AmountCents = input.AmountCents
+	}
+	if input != nil {
+		row.BookedOn = input.BookedOn
+	}
+	if input != nil && input.Kind != nil {
+		row.Kind = *input.Kind
+	} else {
+		row.Kind = types.EntryKind("debit")
+	}
+	if input != nil {
+		row.Memo = input.Memo
+	}
+	if input != nil {
+		row.ExternalId = input.ExternalId
+	}
+	if input != nil {
+		row.Tags = input.Tags
+	}
+	if input != nil {
+		row.Metadata = input.Metadata
+	}
+	if input != nil {
+		row.ReviewedAt = input.ReviewedAt
+	}
+	if input != nil {
+		row.SettlesAt = input.SettlesAt
+	}
+	return row
+}
+
 // EntryFilterConditions are the filter's conditions for a query of
 // the caller's own, each column qualified by its table: each value is
 // appended to args, its placeholder numbered after those already there.

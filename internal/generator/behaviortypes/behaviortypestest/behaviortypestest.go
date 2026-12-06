@@ -1,6 +1,6 @@
 // Package behaviortypestest loads, for the types generators' tests, the
 // fixture whose types compose behaviors (D58):
-// internal/loader/testdata/services/fixture-behavior-types-json. Its types
+// loader/testdata/services/fixture-behavior-types-json. Its types
 // compose the core's behaviors, each narrowed by its config, and
 // acme.Rating, an extension's behavior with no narrowing, which Registry
 // declares as the acme example's extension does.
@@ -12,10 +12,10 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
-	"github.com/parable-work/superschematic/internal/loader"
-	"github.com/parable-work/superschematic/internal/registry"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // Service is the name the tests generate the fixture's packages under.
@@ -55,7 +55,7 @@ func Registry(t *testing.T) *registry.Registry {
 // Dir is the fixture's service directory.
 func Dir(t *testing.T) string {
 	t.Helper()
-	return filepath.Join(testpaths.RepoRoot(t), "internal", "loader", "testdata", "services", "fixture-behavior-types-json")
+	return filepath.Join(testpaths.RepoRoot(t), "loader", "testdata", "services", "fixture-behavior-types-json")
 }
 
 // Schema loads the fixture with reg, which must declare acme.Rating.

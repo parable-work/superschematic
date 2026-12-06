@@ -36,7 +36,7 @@ delete, and the table no create, update or unique key type. A raw SQL
 write of its rows is never refused.
 */
 import { ormOf } from '@superschematic/http-runtime/postgres';
-import type { BoolFilter, DateFilter, DateTimeFilter, DurationFilter, IdListUpdate, JsonFilter, ListFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReadRepository, ReferencedByFilter, Related, Repository, SoftDeleteRepository, StringFilter, TableDefinition, UuidFilter } from '@superschematic/http-runtime/postgres';
+import type { BoolFilter, DateFilter, DateTimeFilter, DurationFilter, IdListUpdate, JsonFilter, ListFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReadRepository, ReferencedByFilter, Related, Repository, SoftDeleteRepository, StringFilter, TableDefinition, UuidFilter, VersionedRepository } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -124,7 +124,7 @@ export type CoverRepository = Repository<
   T.IdentityUUID,
   CoverPageKey,
   CoverRelations
->;
+> & OptimisticRepository<CoverRow, CoverUpdate, T.IdentityUUID> & VersionedRepository<CoverRow, T.IdentityUUID>;
 
 /** The cover table, as the runtime reads and writes it. */
 export const coverTable: TableDefinition = {
@@ -176,6 +176,14 @@ export const coverTable: TableDefinition = {
     version: "SELECT _version FROM cover WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM cover WHERE id = $1 AND _version = $2",
+  },
+  hasVersion: true,
+  history: {
+    table: "cover_history",
+    operation: "operation",
+    data: "data",
+    recordedAt: "recorded_at",
+    keySqlType: "UUID",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = cover.id", rows: "SELECT \"id\", \"recipe_id\", \"photo_url\", \"entity_key\", \"ref_id\", \"deleted_on_ref\", \"_version\" FROM cover WHERE (id) IN (%s)" },
@@ -280,7 +288,7 @@ export type IngredientRepository = Repository<
   T.IdentityUUID,
   IngredientPageKey,
   IngredientRelations
->;
+> & OptimisticRepository<IngredientRow, IngredientUpdate, T.IdentityUUID> & VersionedRepository<IngredientRow, T.IdentityUUID>;
 
 /** The ingredient table, as the runtime reads and writes it. */
 export const ingredientTable: TableDefinition = {
@@ -334,6 +342,15 @@ export const ingredientTable: TableDefinition = {
     version: "SELECT _version FROM ingredient WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM ingredient WHERE id = $1 AND _version = $2",
+  },
+  hasVersion: true,
+  history: {
+    table: "ingredient_history",
+    operation: "operation",
+    data: "data",
+    recordedAt: "recorded_at",
+    keySqlType: "UUID",
+    pruneFunction: "ingredient_prune_history",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = ingredient.id", rows: "SELECT \"id\", \"recipe_id\", \"step_key\", \"quantity\", \"substitutes\", \"entity_key\", \"ref_id\", \"deleted_on_ref\", \"_version\" FROM ingredient WHERE (id) IN (%s)" },
@@ -434,7 +451,7 @@ export type NoteRepository = Repository<
   T.IdentityUUID,
   NotePageKey,
   NoteRelations
->;
+> & OptimisticRepository<NoteRow, NoteUpdate, T.IdentityUUID> & VersionedRepository<NoteRow, T.IdentityUUID>;
 
 /** The note table, as the runtime reads and writes it. */
 export const noteTable: TableDefinition = {
@@ -487,6 +504,14 @@ export const noteTable: TableDefinition = {
     version: "SELECT _version FROM note WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM note WHERE id = $1 AND _version = $2",
+  },
+  hasVersion: true,
+  history: {
+    table: "note_history",
+    operation: "operation",
+    data: "data",
+    recordedAt: "recorded_at",
+    keySqlType: "UUID",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = note.id", rows: "SELECT \"id\", \"recipe_id\", \"reply_to\", \"body\", \"entity_key\", \"ref_id\", \"deleted_on_ref\", \"_version\" FROM note WHERE (id) IN (%s)" },
@@ -594,7 +619,7 @@ export type PartRepository = Repository<
   T.IdentityUUID,
   PartPageKey,
   PartRelations
->;
+> & OptimisticRepository<PartRow, PartUpdate, T.IdentityUUID> & VersionedRepository<PartRow, T.IdentityUUID>;
 
 /** The part table, as the runtime reads and writes it. */
 export const partTable: TableDefinition = {
@@ -648,6 +673,14 @@ export const partTable: TableDefinition = {
     version: "SELECT _version FROM part WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM part WHERE id = $1 AND _version = $2",
+  },
+  hasVersion: true,
+  history: {
+    table: "part_history",
+    operation: "operation",
+    data: "data",
+    recordedAt: "recorded_at",
+    keySqlType: "UUID",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = part.id", rows: "SELECT \"id\", \"recipe_id\", \"parent_key\", \"rank\", \"heading\", \"entity_key\", \"ref_id\", \"deleted_on_ref\", \"_version\" FROM part WHERE (id) IN (%s)" },
@@ -1430,7 +1463,7 @@ export type RecipeRefRepository = SoftDeleteRepository<
   T.IdentityUUID,
   RecipeRefPageKey,
   RecipeRefRelations
->;
+> & OptimisticRepository<RecipeRefRow, RecipeRefUpdate, T.IdentityUUID> & VersionedRepository<RecipeRefRow, T.IdentityUUID>;
 
 /** The recipe_ref table, as the runtime reads and writes it. */
 export const recipeRefTable: TableDefinition = {
@@ -1492,7 +1525,16 @@ export const recipeRefTable: TableDefinition = {
     deleteIfVersion: "DELETE FROM recipe_ref USING history_actor WHERE id = $2 AND _version = $3",
   },
   softDelete: true,
+  hasVersion: true,
   historyActor: true,
+  history: {
+    table: "recipe_ref_history",
+    operation: "operation",
+    data: "data",
+    recordedAt: "recorded_at",
+    keySqlType: "UUID",
+    deletedAt: "deleted_at",
+  },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = recipe_ref.id", rows: "SELECT \"id\", \"root_id\", \"parent_ref_id\", \"base_commit_id\", \"head_commit_id\", \"name\", \"sealed_at\", \"created_at\", \"created_by\", \"updated_at\", \"updated_by\", \"deleted_at\", \"deleted_by\", \"_version\" FROM recipe_ref WHERE (id) IN (%s)" },
     "root,name": { conflict: "(root_id, \"name\") WHERE deleted_at IS NULL", keep: "root_id = recipe_ref.root_id", rows: "SELECT \"id\", \"root_id\", \"parent_ref_id\", \"base_commit_id\", \"head_commit_id\", \"name\", \"sealed_at\", \"created_at\", \"created_by\", \"updated_at\", \"updated_by\", \"deleted_at\", \"deleted_by\", \"_version\" FROM recipe_ref WHERE (root_id, \"name\") IN (%s) AND (deleted_at IS NULL)" },
@@ -1610,7 +1652,7 @@ export type RecipeReleaseRepository = Repository<
   T.IdentityUUID,
   RecipeReleasePageKey,
   RecipeReleaseRelations
->;
+> & OptimisticRepository<RecipeReleaseRow, RecipeReleaseUpdate, T.IdentityUUID> & VersionedRepository<RecipeReleaseRow, T.IdentityUUID>;
 
 /** The recipe_release table, as the runtime reads and writes it. */
 export const recipeReleaseTable: TableDefinition = {
@@ -1664,7 +1706,15 @@ export const recipeReleaseTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM recipe_release USING history_actor WHERE id = $2 AND _version = $3",
   },
+  hasVersion: true,
   historyActor: true,
+  history: {
+    table: "recipe_release_history",
+    operation: "operation",
+    data: "data",
+    recordedAt: "recorded_at",
+    keySqlType: "UUID",
+  },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = recipe_release.id", rows: "SELECT \"id\", \"root_id\", \"commit_id\", \"created_at\", \"created_by\", \"updated_at\", \"updated_by\", \"_version\" FROM recipe_release WHERE (id) IN (%s)" },
     "root": { conflict: "(root_id)", keep: "root_id = recipe_release.root_id", rows: "SELECT \"id\", \"root_id\", \"commit_id\", \"created_at\", \"created_by\", \"updated_at\", \"updated_by\", \"_version\" FROM recipe_release WHERE (root_id) IN (%s)" },
@@ -1920,7 +1970,7 @@ export type StepRepository = Repository<
   T.IdentityUUID,
   StepPageKey,
   StepRelations
->;
+> & OptimisticRepository<StepRow, StepUpdate, T.IdentityUUID> & VersionedRepository<StepRow, T.IdentityUUID>;
 
 /** The step table, as the runtime reads and writes it. */
 export const stepTable: TableDefinition = {
@@ -1980,7 +2030,16 @@ export const stepTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM step USING history_actor WHERE id = $2 AND _version = $3",
   },
+  hasVersion: true,
   historyActor: true,
+  history: {
+    table: "step_history",
+    operation: "operation",
+    data: "data",
+    recordedAt: "recorded_at",
+    keySqlType: "UUID",
+    pruneFunction: "step_prune_history",
+  },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = step.id", rows: "SELECT \"id\", \"recipe_id\", \"position\", \"instruction\", \"timings\", \"scratch\", \"created_at\", \"created_by\", \"updated_at\", \"updated_by\", \"entity_key\", \"ref_id\", \"deleted_on_ref\", \"_version\" FROM step WHERE (id) IN (%s)" },
     "entityKey,ref": { conflict: "(entity_key, ref_id)", keep: "entity_key = step.entity_key", rows: "SELECT \"id\", \"recipe_id\", \"position\", \"instruction\", \"timings\", \"scratch\", \"created_at\", \"created_by\", \"updated_at\", \"updated_by\", \"entity_key\", \"ref_id\", \"deleted_on_ref\", \"_version\" FROM step WHERE (entity_key, ref_id) IN (%s)" },
@@ -2124,7 +2183,7 @@ export type TastingRepository = Repository<
   T.IdentityUUID,
   TastingPageKey,
   TastingRelations
->;
+> & OptimisticRepository<TastingRow, TastingUpdate, T.IdentityUUID> & VersionedRepository<TastingRow, T.IdentityUUID>;
 
 /** The tasting table, as the runtime reads and writes it. */
 export const tastingTable: TableDefinition = {
@@ -2188,6 +2247,14 @@ export const tastingTable: TableDefinition = {
     version: "SELECT _version FROM tasting WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM tasting WHERE id = $1 AND _version = $2",
+  },
+  hasVersion: true,
+  history: {
+    table: "tasting_history",
+    operation: "operation",
+    data: "data",
+    recordedAt: "recorded_at",
+    keySqlType: "UUID",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = tasting.id", rows: "SELECT \"id\", \"recipe_id\", \"taster\", \"salty\", \"score\", \"servings\", \"tasted_on\", \"tasted_at\", \"served_at\", \"rested\", \"verdict\", \"remarks\", \"tags\", \"helpers\", \"bites\", \"entity_key\", \"ref_id\", \"deleted_on_ref\", \"_version\" FROM tasting WHERE (id) IN (%s)" },
@@ -2285,7 +2352,7 @@ export type UtensilRepository = Repository<
   T.IdentityUUID,
   UtensilPageKey,
   UtensilRelations
->;
+> & OptimisticRepository<UtensilRow, UtensilUpdate, T.IdentityUUID> & VersionedRepository<UtensilRow, T.IdentityUUID>;
 
 /** The utensil table, as the runtime reads and writes it. */
 export const utensilTable: TableDefinition = {
@@ -2337,6 +2404,14 @@ export const utensilTable: TableDefinition = {
     version: "SELECT _version FROM utensil WHERE id = $1",
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM utensil WHERE id = $1 AND _version = $2",
+  },
+  hasVersion: true,
+  history: {
+    table: "utensil_history",
+    operation: "operation",
+    data: "data",
+    recordedAt: "recorded_at",
+    keySqlType: "UUID",
   },
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = utensil.id", rows: "SELECT \"id\", \"recipe_id\", \"name\", \"entity_key\", \"ref_id\", \"deleted_on_ref\", \"_version\" FROM utensil WHERE (id) IN (%s)" },

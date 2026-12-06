@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
-	"github.com/parable-work/superschematic/registry"
 )
 
 // shapes is a schema of records, and an operation builder, for the
@@ -40,7 +40,7 @@ type opShape struct {
 }
 
 func (s *shapes) add(name string, shape opShape) {
-	e := registry.RustEndpoint{
+	e := generator.RustEndpoint{
 		Namespace: "thing",
 		Name:      name,
 		Method:    strings.ToLower(shape.method),
@@ -51,12 +51,12 @@ func (s *shapes) add(name string, shape opShape) {
 	for _, part := range strings.Split(shape.path, "/") {
 		if strings.HasPrefix(part, "{") {
 			param := strings.Trim(part, "{}")
-			e.PathArgs = append(e.PathArgs, registry.RustParam{Name: param, Field: param})
+			e.PathArgs = append(e.PathArgs, generator.RustParam{Name: param, Field: param})
 			op.Arguments = append(op.Arguments, &ir.ArgumentDef{Name: param, TypeRef: ir.TypeRef{Name: "string"}, Required: true})
 		}
 	}
 	if shape.extra != "" {
-		param := registry.RustParam{Name: shape.extra, Field: shape.extra}
+		param := generator.RustParam{Name: shape.extra, Field: shape.extra}
 		if shape.query {
 			e.QueryArgs = append(e.QueryArgs, param)
 		} else {
@@ -65,7 +65,7 @@ func (s *shapes) add(name string, shape opShape) {
 		op.Arguments = append(op.Arguments, &ir.ArgumentDef{Name: shape.extra, TypeRef: ir.TypeRef{Name: "string"}})
 	}
 	if shape.input != "" {
-		e.Input = &registry.RustInput{RustType: "types::" + shape.input, Required: true}
+		e.Input = &generator.RustInput{RustType: "types::" + shape.input, Required: true}
 		s.forms.inputs[shape.input] = &form{Name: shape.input + "Form", TypeName: shape.input}
 	}
 	if shape.argForm {

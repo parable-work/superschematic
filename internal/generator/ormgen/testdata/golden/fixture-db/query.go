@@ -1114,6 +1114,60 @@ func (u *TenantUpdate) ApplyTo(row *types.Tenant) {
 	}
 }
 
+// TenantCreateInput holds the fields to create a Tenant row,
+// using pointer fields for required members that declare Default<T, V> so an
+// unset field (nil) takes its schema default while an explicit zero value
+// (false, 0, "") is preserved (D79). Call Row() to build a *types.Tenant
+// for CreateOne, CreateMany, UpsertOne, or UpsertMany.
+type TenantCreateInput struct {
+	Id        *types.IdentityUUID
+	Name      types.IdentityName
+	Slug      types.IdentitySlug
+	Email     string
+	Status    *types.TenantStatus
+	IsActive  *bool
+	SeatCount *float64
+	Metadata  types.GenericJSON
+}
+
+// Row converts input into a *types.Tenant, applying each required
+// field's schema Default<T, V> where its pointer is nil and preserving explicit
+// zero values where set.
+func (input *TenantCreateInput) Row() *types.Tenant {
+	row := &types.Tenant{}
+	if input != nil {
+		row.Id = input.Id
+	}
+	if input != nil {
+		row.Name = input.Name
+	}
+	if input != nil {
+		row.Slug = input.Slug
+	}
+	if input != nil {
+		row.Email = input.Email
+	}
+	if input != nil && input.Status != nil {
+		row.Status = *input.Status
+	} else {
+		row.Status = types.TenantStatus("active")
+	}
+	if input != nil && input.IsActive != nil {
+		row.IsActive = *input.IsActive
+	} else {
+		row.IsActive = bool(true)
+	}
+	if input != nil && input.SeatCount != nil {
+		row.SeatCount = *input.SeatCount
+	} else {
+		row.SeatCount = float64(5)
+	}
+	if input != nil {
+		row.Metadata = input.Metadata
+	}
+	return row
+}
+
 // TenantFilterConditions are the filter's conditions for a query of
 // the caller's own, each column qualified by its table: each value is
 // appended to args, its placeholder numbered after those already there.

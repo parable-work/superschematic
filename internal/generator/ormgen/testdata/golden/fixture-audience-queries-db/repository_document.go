@@ -1404,8 +1404,15 @@ func (r *DocumentRepository) pageKeyExists(ctx context.Context, key any) error {
 	return nil
 }
 
-// CreateOne inserts a new Document record
+// CreateOne inserts a new Document record: a party's or an agent run's in a
+// transaction of its own when none is open, so a create its grants do not
+// reach writes nothing (D156)
 func (r *DocumentRepository) CreateOne(ctx context.Context, input *types.Document) (*types.Document, error) {
+	if r.tx == nil && accessGranted(ctx) {
+		return inTransaction(ctx, r.database(), nil, func(tx pgx.Tx) (*types.Document, error) {
+			return (&DocumentRepository{tx: tx, txDB: r.database()}).CreateOne(ctx, input)
+		})
+	}
 	// Set audit fields
 	if !HasUserID(ctx) {
 		return nil, ErrNoUserInContext

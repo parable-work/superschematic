@@ -28,10 +28,15 @@ func TestAGoServerReadsItsAPIsProviders(t *testing.T) {
 	in := goBehaviorInput(repoRoot, paths)
 	providerDir := filepath.Join(repoRoot, "providers", "sms-relay-a")
 	in.APIs[0].Output.Deps.Providers = &apigen.DepsProviders{
-		Slots:   []apigen.DepsProviderSlot{{Slot: "SMS", Interface: "channel"}},
-		Modules: []apigen.DepsProviderModule{{Name: "sms-relay-a", Module: "example.com/providers/sms-relay-a", Alias: "smsrelayaprovider", Dir: providerDir}},
+		Slots: []apigen.DepsProviderSlot{{Slot: "SMS", Interface: "channel"}},
+		Modules: []apigen.DepsProviderModule{
+			{Name: "sms-relay-a", Module: "example.com/providers/sms-relay-a", Alias: "smsrelayaprovider", Dir: providerDir},
+			{Name: "sms-relay-b", Module: "example.com/providers/sms-relay-b", Alias: "smsrelaybprovider", Version: "v1.4.2"},
+		},
 	}
-	in.Modules = append(in.Modules, servergen.Module{Path: "example.com/providers/sms-relay-a", Dir: providerDir})
+	// A provider listed by its Go module path is required at the version
+	// the go command resolved, with no replace (D184).
+	in.Modules = append(in.Modules, servergen.Module{Path: "example.com/providers/sms-relay-a", Dir: providerDir}, servergen.Module{Path: "example.com/providers/sms-relay-b", Version: "v1.4.2"})
 	s, err := servergen.Plan(in)
 	if err != nil {
 		t.Fatal(err)
@@ -57,5 +62,8 @@ func TestAGoServerReadsItsAPIsProviders(t *testing.T) {
 	}
 	if !strings.Contains(string(mod), "example.com/providers/sms-relay-a v0.0.0-00010101000000-000000000000 // indirect") || !regexp.MustCompile(`example\.com/providers/sms-relay-a => \S*providers/sms-relay-a`).Match(mod) {
 		t.Errorf("go.mod neither requires nor replaces the provider's module:\n%s", mod)
+	}
+	if !strings.Contains(string(mod), "example.com/providers/sms-relay-b v1.4.2 // indirect") || strings.Contains(string(mod), "example.com/providers/sms-relay-b =>") {
+		t.Errorf("go.mod does not require the module-path provider at its version with no replace:\n%s", mod)
 	}
 }

@@ -52,6 +52,14 @@
       "description": "Other iss values of the issuer, comma-separated, such as Google's accounts.google.com.",
       "pattern": "^$|^[^,]*[^,\\s][^,]*(,[^,]*[^,\\s][^,]*)*$"
     },
+    "^FIXTURE_SERVICE_AUTH_API_CALLERS_ISSUERS_(0|[1-9][0-9]*)_JWKS_BEARER_TOKEN_FILE$": {
+      "type": "string",
+      "description": "With JWKS_URL, a file whose trimmed contents the key fetch sends as its bearer token: a Kubernetes pod's own service account token."
+    },
+    "^FIXTURE_SERVICE_AUTH_API_CALLERS_ISSUERS_(0|[1-9][0-9]*)_JWKS_CA_FILE$": {
+      "type": "string",
+      "description": "With JWKS_URL, a file of PEM certificates the key fetch trusts in place of the system's roots: a Kubernetes cluster's CA."
+    },
     "^FIXTURE_SERVICE_AUTH_API_CALLERS_ISSUERS_(0|[1-9][0-9]*)_JWKS_URL$": {
       "type": "string",
       "description": "Where the issuer publishes its keys; an issuer has it or KEYS, not both."
@@ -100,6 +108,8 @@
           "^FIXTURE_SERVICE_AUTH_API_CALLERS_ISSUERS_(0|[1-9][0-9]*)_AUDIENCE$",
           "^FIXTURE_SERVICE_AUTH_API_CALLERS_ISSUERS_(0|[1-9][0-9]*)_ALGORITHMS$",
           "^FIXTURE_SERVICE_AUTH_API_CALLERS_ISSUERS_(0|[1-9][0-9]*)_JWKS_URL$",
+          "^FIXTURE_SERVICE_AUTH_API_CALLERS_ISSUERS_(0|[1-9][0-9]*)_JWKS_BEARER_TOKEN_FILE$",
+          "^FIXTURE_SERVICE_AUTH_API_CALLERS_ISSUERS_(0|[1-9][0-9]*)_JWKS_CA_FILE$",
           "^FIXTURE_SERVICE_AUTH_API_CALLERS_ISSUERS_(0|[1-9][0-9]*)_KEYS$",
           "^FIXTURE_SERVICE_AUTH_API_CALLERS_ISSUERS_(0|[1-9][0-9]*)_KEYS_(0|[1-9][0-9]*)_JWK$",
           "^FIXTURE_SERVICE_AUTH_API_CALLERS_ISSUERS_(0|[1-9][0-9]*)_KEYS_(0|[1-9][0-9]*)_PEM$",

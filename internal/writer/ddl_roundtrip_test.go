@@ -3,8 +3,8 @@ package writer
 import (
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestDDLRoundTrips: fixture-ddl-db's @index options, its @rawSql pieces,
@@ -14,6 +14,37 @@ func TestDDLRoundTrips(t *testing.T) {
 	schema, err := loader.LoadService(tsFixtures + "/fixture-ddl-db")
 	if err != nil {
 		t.Fatalf("loading fixture: %v", err)
+	}
+	want := normalizeIR(t, schema)
+	for _, target := range []Format{FormatTS, FormatJSON, FormatYAML} {
+		t.Run(string(target), func(t *testing.T) {
+			written := schema
+			if target == FormatTS {
+				written = writableAsTS(t, schema)
+			}
+			if got := normalizeIR(t, writeAndReload(t, written, target)); got != want {
+				t.Errorf("IR mismatch after TS -> %s round trip\nwant:\n%s\ngot:\n%s", target, want, got)
+			}
+		})
+	}
+}
+
+// TestVectorsRoundTrip: fixture-vectors-db's digit and dimension rules,
+// vector indexes and @halfvec vectors (#662) are written to TypeScript,
+// JSON and YAML and read back to the same IR.
+func TestVectorsRoundTrip(t *testing.T) {
+	schema, err := loader.LoadService(tsFixtures + "/fixture-vectors-db")
+	if err != nil {
+		t.Fatalf("loading fixture: %v", err)
+	}
+	halfvecs := 0
+	for _, fd := range schema.Types["Summary"].Fields {
+		if fd.Halfvec {
+			halfvecs++
+		}
+	}
+	if halfvecs != 2 {
+		t.Fatalf("Summary has %d @halfvec fields, want 2", halfvecs)
 	}
 	want := normalizeIR(t, schema)
 	for _, target := range []Format{FormatTS, FormatJSON, FormatYAML} {

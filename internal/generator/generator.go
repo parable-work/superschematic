@@ -3,20 +3,22 @@ package generator
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/loader/projectbehaviors"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
-// The run configuration, its result and the registry live in
-// internal/registry so the loader can share them; these aliases keep every
-// existing caller compiling.
+// The run configuration, its result and the registry live in the registry
+// package so the loader can share them; these aliases keep every existing
+// caller compiling.
 type (
 	Options  = registry.Options
 	Result   = registry.Result
@@ -44,6 +46,49 @@ func assembleCore(n naming.Naming) (*registry.Registry, error) {
 	reg := registry.New(n)
 	if err := RegisterCore(reg); err != nil {
 		return nil, err
+	}
+	if err := reg.Finalize(); err != nil {
+		return nil, err
+	}
+	return reg, nil
+}
+
+// Assemble runs the whole sequence: registry.New, RegisterCore,
+// Use(exts...), the project's own behaviors, Finalize. It is what a
+// superschematic binary calls once per process. The project's behaviors are
+// those the directory its naming file names declares (behaviors, D103's
+// step 5): each class of its *.behavior.ts files and each declaration its
+// *.behavior.json and *.behavior.yaml files hold, registered under its
+// name's prefix (internal/loader/projectbehaviors).
+func Assemble(n naming.Naming, exts ...registry.Extension) (*registry.Registry, error) {
+	reg := registry.New(n)
+	if err := RegisterCore(reg); err != nil {
+		return nil, err
+	}
+	if err := reg.Use(exts...); err != nil {
+		return nil, err
+	}
+	if dir := n.BehaviorsDir(); dir != "" {
+		specs, err := projectbehaviors.Specs(dir, reg)
+		if err != nil {
+			return nil, err
+		}
+		for _, spec := range specs {
+			if err := reg.RegisterBehavior(spec); err != nil {
+				return nil, err
+			}
+		}
+	}
+	// The task sections the naming file registers as data (D203): a forge
+	// with no extension names the JSON Schemas of its section's two parts.
+	for _, name := range slices.Sorted(maps.Keys(n.Tasks.Sections)) {
+		file, task, loaded := n.Tasks.Sections[name].Schemas()
+		if !loaded {
+			return nil, fmt.Errorf("registry: [tasks.sections.%s] names schema files, and this naming was read from no file to find them beside", name)
+		}
+		if err := reg.RegisterTaskSection(registry.TaskSectionSpec{Name: name, File: file, Task: task}); err != nil {
+			return nil, err
+		}
 	}
 	if err := reg.Finalize(); err != nil {
 		return nil, err

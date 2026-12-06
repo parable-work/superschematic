@@ -7,8 +7,8 @@ import (
 
 	scalars "github.com/parable-work/superscalar/go"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // workflowBehavior is the core behavior whose states and transitions a

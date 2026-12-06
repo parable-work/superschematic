@@ -30,8 +30,8 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader/schemafile"
 	"github.com/parable-work/superschematic/internal/migrateplan/lower"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // Context supplies service-level information a single document cannot carry.
@@ -174,7 +174,7 @@ var symbolPackages = map[string]string{
 	"jsonField": "@superschematic/schema",
 	// @superschematic/db
 	"index": "@superschematic/db", "rawSql": "@superschematic/db", "key": "@superschematic/db",
-	"searchField": "@superschematic/db", "blindIndex": "@superschematic/db", "sourceMustProject": "@superschematic/db", "unique": "@superschematic/db",
+	"searchField": "@superschematic/db", "blindIndex": "@superschematic/db", "sourceMustProject": "@superschematic/db", "halfvec": "@superschematic/db", "unique": "@superschematic/db",
 	"versioned": "@superschematic/db", "optimistic": "@superschematic/db", "queue": "@superschematic/db", "enqueueOnChange": "@superschematic/db", "notifyChanges": "@superschematic/db",
 	"seedRoles": "@superschematic/db", "seedRows": "@superschematic/db", "agents": "@superschematic/db",
 	"calendarSource": "@superschematic/db", "event": "@superschematic/db", "notifier": "@superschematic/db",

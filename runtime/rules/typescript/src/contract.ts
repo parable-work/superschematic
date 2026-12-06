@@ -478,7 +478,7 @@ export interface DeclaredContract {
 
 /**
  * A registered behavior's declaration file, as the compiler registers it
- * (internal/registry/behaviors) and the core reads it in place: the shape
+ * (registry/behaviors) and the core reads it in place: the shape
  * of registry.BehaviorDeclaration.
  */
 export interface BehaviorDeclaration {

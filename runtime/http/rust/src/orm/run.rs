@@ -1788,7 +1788,7 @@ impl<C: Client> Runner<'_, C> {
                     return Err(Error::Merge {
                         code: "self_reference",
                         message: format!(
-                            "{} {into} references {from} through {}, and would reference itself: point it elsewhere first",
+                            "{} {into} sits under {from} through {}, and would sit under itself: point it elsewhere first",
                             self.table.name, step.field
                         ),
                     });

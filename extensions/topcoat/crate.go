@@ -12,8 +12,10 @@ import (
 	"strings"
 	"text/template"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/uimodel"
 )
 
 //go:embed templates/*.tmpl
@@ -205,7 +207,7 @@ func (h *hosting) read(service string) (*hostedCrate, string) {
 	case !slices.Contains(h.table.Services, service) || !slices.Contains(h.table.Services, self):
 		return nil, fmt.Sprintf("[extension.topcoat] services does not list %s beside %s, so no app hosts both", service, self)
 	}
-	api, err := registry.RustAPIOfService(c, service)
+	api, err := generator.RustAPIOfService(c, service)
 	if err != nil {
 		return nil, fmt.Sprintf("%s's Rust API could not be read: %v", service, err)
 	}
@@ -254,7 +256,7 @@ func (h *hosting) read(service string) (*hostedCrate, string) {
 	return crate, ""
 }
 
-// noRustAPI is why registry.RustAPIOfService gave service, an API
+// noRustAPI is why generator.RustAPIOfService gave service, an API
 // dependency, no Rust API crate: its config generates no API server, its
 // server is not Rust, or its schema declares no operations.
 func noRustAPI(c registry.GenerateContext, service string) string {
@@ -281,7 +283,7 @@ func noRustAPIOf(service string, outputs *registry.Outputs) string {
 }
 
 // operation is one operation of the service, from the API crate's own
-// record of it (registry.RustEndpoint).
+// record of it (generator.RustEndpoint).
 type operation struct {
 	Namespace    string
 	Name         string
@@ -327,13 +329,13 @@ type operation struct {
 	NoProcedure string
 }
 
-func operationOf(e registry.RustEndpoint) operation {
+func operationOf(e generator.RustEndpoint) operation {
 	op := operation{
 		Namespace:    e.Namespace,
 		Name:         e.Name,
 		Method:       strings.ToUpper(e.Method),
 		Path:         e.Path,
-		Description:  firstLine(e.Description),
+		Description:  uimodel.FirstLine(e.Description),
 		SnakeName:    e.SnakeName(),
 		ConstName:    e.ConstName(),
 		Field:        e.ImplementationsField(),
@@ -396,7 +398,7 @@ func (o operation) ServiceGuardDoc() string {
 // declared is an operation of the API crate with its declaration in the
 // schema.
 type declared struct {
-	endpoint registry.RustEndpoint
+	endpoint generator.RustEndpoint
 	op       *ir.FieldDef
 }
 
@@ -406,7 +408,7 @@ type declared struct {
 // either. A call would skip what the operation's route does before its
 // handler, or what the service mounts in its place. op is the operation's
 // declaration, nil for a manual one.
-func noCall(e registry.RustEndpoint, op *ir.FieldDef) string {
+func noCall(e generator.RustEndpoint, op *ir.FieldDef) string {
 	signed := e.WebhookProvider != ""
 	switch {
 	case e.Manual:
@@ -430,7 +432,7 @@ func noCall(e registry.RustEndpoint, op *ir.FieldDef) string {
 // build log complete ("It has no procedure: <reason>."). A procedure is a
 // route browser code calls, so it exists only where a browser's request
 // meets the operation's route's rules.
-func noProcedure(e registry.RustEndpoint) string {
+func noProcedure(e generator.RustEndpoint) string {
 	if requiresService(e) {
 		return "a browser holds no service credential (@requireService)"
 	}
@@ -440,13 +442,13 @@ func noProcedure(e registry.RustEndpoint) string {
 // requiresService reports whether the operation's route admits only a
 // service caller: its effective clause is @requireService. An
 // @allowService route also admits an end user, as a procedure does.
-func requiresService(e registry.RustEndpoint) bool {
+func requiresService(e generator.RustEndpoint) bool {
 	return e.ServiceCallers != nil && e.ServiceCallers.Mode == ir.ServiceCallersRequire
 }
 
-func newCrate(c registry.GenerateContext, api *registry.RustAPI, cfg Config, table Table) (*crate, error) {
+func newCrate(c registry.GenerateContext, api *generator.RustAPI, cfg Config, table Table) (*crate, error) {
 	service := c.Config.Name
-	apiDir := registry.APIDir(c.Options.OutputRoot, service)
+	apiDir := generator.APIDir(c.Options.OutputRoot, service)
 	rel, err := filepath.Rel(Dir(c.Options.OutputRoot, service), apiDir)
 	if err != nil {
 		return nil, fmt.Errorf("topcoat: path to the API crate of %s: %w", service, err)
@@ -564,7 +566,7 @@ func newCrate(c registry.GenerateContext, api *registry.RustAPI, cfg Config, tab
 		return nil, err
 	}
 	if site != nil {
-		title := humanize(strings.ReplaceAll(service, "-", " "))
+		title := uimodel.Humanize(strings.ReplaceAll(service, "-", " "))
 		if out.Pages, err = pagesOf(out, schemas, site, cfg.PagesPrefix(), title, cfg.PagesLive(), hasCommentsEndpoints(api), c.Logf); err != nil {
 			return nil, err
 		}
@@ -577,7 +579,7 @@ func newCrate(c registry.GenerateContext, api *registry.RustAPI, cfg Config, tab
 
 // consoleModules sets the models of the console's own pages, the identity
 // runtime's, conversations, and money, each from what newCrate built before.
-func (c *crate) consoleModules(ctx registry.GenerateContext, api *registry.RustAPI, cfg Config, schemas schemaSet) error {
+func (c *crate) consoleModules(ctx registry.GenerateContext, api *generator.RustAPI, cfg Config, schemas schemaSet) error {
 	var err error
 	if c.IdentityPages, err = identityPagesOf(ctx, api, cfg, c); err != nil {
 		return err
@@ -1093,7 +1095,7 @@ func parseTemplates() (*template.Template, error) {
 		"join":         strings.Join,
 		"doc":          doc,
 		"doc4":         doc4,
-		"lowerFirst":   lowerFirst,
+		"lowerFirst":   uimodel.LowerFirst,
 	}
 	for name, fn := range pageFuncs {
 		funcs[name] = fn
@@ -1119,11 +1121,6 @@ func pascalCase(name string) string {
 		}
 	}
 	return b.String()
-}
-
-func firstLine(text string) string {
-	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
-	return strings.TrimSpace(line)
 }
 
 // doc wraps text as Rust doc comment lines of at most 80 columns where its

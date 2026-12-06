@@ -7,8 +7,8 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/envgen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/release"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestWriteConfigModuleReleaseGolden: in a project whose naming file has

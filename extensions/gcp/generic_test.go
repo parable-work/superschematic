@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 	"github.com/parable-work/superschematic/stack"
@@ -17,7 +18,7 @@ import (
 // connector joins a Cloud Run deployable and a fake server (D63).
 func assembleMixed(t *testing.T) *registry.Registry {
 	t.Helper()
-	reg, err := registry.Assemble(registry.DefaultNaming(), gcp.Extension{}, pulumiStub{}, &stacktest.Extension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), gcp.Extension{}, pulumiStub{}, &stacktest.Extension{})
 	if err != nil {
 		t.Fatalf("assemble: %v", err)
 	}

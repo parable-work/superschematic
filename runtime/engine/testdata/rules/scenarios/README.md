@@ -119,7 +119,7 @@ writes them, and `test/corpus.test.ts` does not list them.
   No engine implements Aliased.
 - `core-bundles.json` (D103, step 5): the core's bundles, each a table
   whose uses are the parts the loader expands the bundle into, which
-  `internal/loader`'s `TestBundleScenariosAreTheLoadersParts` holds the
+  `loader`'s `TestBundleScenariosAreTheLoadersParts` holds the
   defines to. Reservation: a booking's hold of its room's time as it
   enters held, Payments holding booked until it is paid, the commit, a
   second hold of the time unavailable, the Timers deadline that expires a

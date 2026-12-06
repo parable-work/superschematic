@@ -369,6 +369,11 @@ type SDKOutput struct {
 	// interceptor saw, and returns that object, so data a consumer files
 	// under it (a WeakMap keyed by the payload) is found on the result.
 	DecodesInPlace bool
+
+	// Live is the live client written beside the SDK (#698): the store,
+	// the client typed from the schema and React's binding. Generate sets
+	// it for an API with a @subscribable operation, nil for one without.
+	Live *LiveClient
 }
 
 // Generate generates TypeScript SDK from API output.
@@ -586,6 +591,7 @@ func Generate(apiOutput *apigen.APIOutput, parseableTypes map[string]bool, clock
 	})
 
 	output.Namespaces = namespaces
+	output.Live = buildLive(output)
 
 	return output, nil
 }
@@ -1013,6 +1019,12 @@ func WriteSDKWithToolsProfiled(output *SDKOutput, apiOutput *apigen.APIOutput, o
 		return fmt.Errorf("failed to remove %s: %w", PermissionsFile, err)
 	}
 
+	// The live client (#698), or the removal of one a build with a
+	// @subscribable operation left.
+	if err := writeLive(renderer, output, outputDir, customFuncs); err != nil {
+		return err
+	}
+
 	// Generate main SDK file (index.ts)
 	if err := generateFile(renderer, "sdk.tmpl", filepath.Join(outputDir, "index.ts"), output, customFuncs); err != nil {
 		return fmt.Errorf("failed to generate index.ts: %w", err)
@@ -1090,7 +1102,8 @@ func suffixProfilePrefixes(phasePrefixes []string, suffix string) []string {
 // These are merged with the base functions from tsutil
 func customTemplateFuncs() template.FuncMap {
 	return template.FuncMap{
-		"jsdoc": codegen.JSDocText,
+		"jsdoc":             codegen.JSDocText,
+		"reactTypesVersion": func() string { return ReactTypesVersion },
 		"join_params": func(params []PathParam) string {
 			names := make([]string, len(params))
 			for i, p := range params {

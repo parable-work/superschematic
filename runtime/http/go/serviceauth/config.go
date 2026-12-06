@@ -32,6 +32,13 @@ type IssuerConfig struct {
 	// contents the key fetch sends as "Authorization: Bearer", as a
 	// Kubernetes API server's /openid/v1/jwks wants.
 	JWKSBearerTokenFile string `json:"jwksBearerTokenFile,omitempty"`
+	// JWKSCAFile, with JWKSURL only, names a file of PEM certificates that
+	// the default fetcher trusts for JWKSURL's TLS in place of the
+	// system's roots, read again at each fetch: a Kubernetes API server
+	// serves its keys under the cluster's own CA, which the kubelet mounts
+	// at /var/run/secrets/kubernetes.io/serviceaccount/ca.crt. A fetcher
+	// passed with WithFetcher brings its own TLS and does not read it.
+	JWKSCAFile string `json:"jwksCaFile,omitempty"`
 	// Keys are the issuer's public keys, held in the config.
 	Keys []JWK `json:"keys,omitempty"`
 	// SubjectClaim is the claim that names the caller. Empty means "sub".

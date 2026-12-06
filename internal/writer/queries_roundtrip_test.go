@@ -3,7 +3,7 @@ package writer
 import (
 	"testing"
 
-	"github.com/parable-work/superschematic/internal/loader"
+	"github.com/parable-work/superschematic/loader"
 )
 
 // TestQueriesRoundTrip: fixture-queries-db's @query declarations, with

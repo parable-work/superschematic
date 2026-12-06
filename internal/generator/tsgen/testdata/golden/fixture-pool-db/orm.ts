@@ -62,7 +62,7 @@ takes no preconditions.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { BehaviorDeadlines, BehaviorEvents, DateTimeFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, TableOperations, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { BehaviorDeadlines, BehaviorEvents, DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, TableOperations, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -305,7 +305,7 @@ export type AccountRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   AccountPageKey,
   AccountRelations
->> & AccountUses & BehaviorDeadlines<T.IdentityUUID> & BehaviorEvents<T.IdentityUUID>;
+>> & OptimisticRepository<AccountRow, AccountUpdate, T.IdentityUUID> & AccountUses & BehaviorDeadlines<T.IdentityUUID> & BehaviorEvents<T.IdentityUUID>;
 
 /** The account table, as the runtime reads and writes it. */
 export const accountTable: TableDefinition = {
@@ -362,6 +362,7 @@ export const accountTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM account WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = account.id", rows: "SELECT \"id\", \"owner\", \"name\", \"vendor\", \"kind\", \"rank\", \"pool_availability\", \"pool_out_until\", \"pool_out_reason\", \"pool_checked_at\", \"_version\" FROM account WHERE (id) IN (%s)" },
   },

@@ -291,6 +291,48 @@ Every generated SDK subscription iterator:
   enters a terminal error state on persistent `401`/`403` (or after
   `maxConsecutiveFailures`) so broken credentials never spin infinitely.
 
+### The TypeScript live client and React hooks
+
+Beside the TypeScript SDK of an API with a `@subscribable` operation, the
+build writes a live client (#698), which the SDK's package exports as
+`./store`, `./live` and `./react`:
+
+- `store.ts`, a store with no UI library in it: one entry per operation and
+  arguments, read through a query's `subscribe(listener)` and
+  `getSnapshot()`. Two readers of one operation with the same arguments
+  share one stream and one result; the stream opens with the first reader
+  and closes `closeDelayMs` (1000 by default) after the last one leaves. A
+  reader gets a state: `{ status: "loading" }`, `{ status: "success", data }`
+  or `{ status: "error", error }`, the SDK's error. A `mode: "delta"`
+  subscription's frames are applied to the result: an `item` adds or
+  replaces the row of its id, `gone` removes it, and the rows read before
+  the first `eose`, or after a `reset`, show at that `eose`.
+- `live.ts`, the client typed from the schema: a query per `@subscribable`
+  operation, `live.<namespace>.<operation>(...args)`.
+- `react.ts`, React's binding (React 18 or later, an optional peer
+  dependency): a provider, a hook per `@subscribable` operation returning its
+  state, and a hook per write returning `send` and the last write's state.
+
+```tsx
+import { ShopApiSDK } from "@schemas/shop-api-sdk";
+import { ShopApiLive } from "@schemas/shop-api-sdk/live";
+import { ShopApiLiveProvider, useGetOrder, useCancelOrder } from "@schemas/shop-api-sdk/react";
+
+const live = new ShopApiLive(new ShopApiSDK({ baseUrl: "/api" }));
+root.render(<ShopApiLiveProvider client={live}><App /></ShopApiLiveProvider>);
+
+function Order({ id }: { id: string }) {
+  const order = useGetOrder(id);
+  const cancel = useCancelOrder();
+  if (order.status === "loading") return <p>Loading</p>;
+  if (order.status === "error") return <p>{order.error.message}</p>;
+  return <button onClick={() => cancel.send(id)}>{order.data.status}</button>;
+}
+```
+
+A `mode: "delta"` subscription whose result is a page, a map or a list of
+lists has no live query yet: its frames do not address the result's rows.
+
 ## 5. Deployment targets and local development
 
 - **`stack dev` (local)**: generated Bun, Go, and Rust servers connect a

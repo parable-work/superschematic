@@ -1656,17 +1656,18 @@ func (r *EntrySQLiteRepository) UpsertOneResult(ctx context.Context, input *type
 		if err := r.stampCreate(ctx, input); err != nil {
 			return err
 		}
+		plainUpdate := update
 		record, err := sqliteMembersOf(input)
 		if err != nil {
 			return fmt.Errorf("upsert Entry: %w", err)
 		}
 		var args []any
-		sets, compare, next, err := r.sets(update, &args)
+		sets, compare, next, err := r.sets(plainUpdate, &args)
 		if err != nil {
 			return err
 		}
 		if len(sets) > 0 {
-			if sets, args, err = r.stamped(ctx, update, sets, args); err != nil {
+			if sets, args, err = r.stamped(ctx, plainUpdate, sets, args); err != nil {
 				return err
 			}
 		}
@@ -1678,7 +1679,8 @@ func (r *EntrySQLiteRepository) UpsertOneResult(ctx context.Context, input *type
 		if err != nil {
 			return err
 		}
-		out = UpsertResult[*types.Entry]{Row: rows[0], Status: upserted.status}
+		row, status := rows[0], upserted.status
+		out = UpsertResult[*types.Entry]{Row: row, Status: status}
 		return nil
 	})
 	return out, err
@@ -1767,7 +1769,8 @@ func (r *EntrySQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.
 			return err
 		}
 		for i, row := range rows {
-			out = append(out, UpsertResult[*types.Entry]{Row: row, Status: upserted[i].status})
+			status := upserted[i].status
+			out = append(out, UpsertResult[*types.Entry]{Row: row, Status: status})
 		}
 		return nil
 	})

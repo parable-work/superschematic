@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // poolBehavior is the name of the core's Pool, which the behaviors' core

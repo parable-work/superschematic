@@ -7,8 +7,8 @@ import (
 	"path"
 
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
-	"github.com/parable-work/superschematic/internal/registry"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 // SchemaConfig is the service configuration contract, owned by the

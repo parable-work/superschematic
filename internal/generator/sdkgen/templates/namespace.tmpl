@@ -1167,6 +1167,12 @@ export class {{.ClassName}} {
     const subParams = { {{if .HasQuery}}...params, {{end}}...scalarInput };
     {{- end}}
     const decode = (result: any): {{.TSOutputType}} => {
+      {{- if $endpoint.DecodesDeltaRow}}
+      if (!Array.isArray(result)) {
+        // A delta subscription's item frame carries one row of the list (#927).
+        return {{if $.SDK.DecodesInPlace}}decodePayloads([result], {{$endpoint.OutputParser}})[0]{{else}}{{$endpoint.OutputParser}}(result){{end}} as unknown as {{.TSOutputType}};
+      }
+      {{- end}}
       {{- if $endpoint.HasOutputParser}}
       {{- if $.SDK.DecodesInPlace}}
       return {{template "decodeInPlace" $endpoint}};

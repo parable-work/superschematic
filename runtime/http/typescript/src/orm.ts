@@ -182,7 +182,10 @@ token } } })), which the core checks before it reads the row and the use's
 guard holds the write to; a table that composes no behaviors throws for
 any, since nothing would check them.
 
-The @versioned history readers are the Go ORM's alone for now.
+The @versioned history readers (getVersion, getVersions, listVersions,
+getAsOf, listAsOfBy, pruneHistory) read each version's JSON/JSONB image
+through decodeRow, enforcing per-record access and tenant scoping; pruneHistory
+runs the generated Postgres prune function (and refuses on SQLite).
 */
 
 /** A column of a table, as a types package's ./orm entry describes it: a RowField, and what the repositories write and filter. */
@@ -279,10 +282,11 @@ export interface TableStatements {
   /** Refresh statements for a materialized projection view (#664). */
   readonly refresh?: string;
   readonly refreshConcurrently?: string;
+  /** Optimistic/versioned write fences (D106). */
   readonly versionFence?: string;
-  readonly version?: string;
   readonly softDeleteIfVersion?: string;
   readonly deleteIfVersion?: string;
+  readonly version?: string;
 }
 
 /** The parts of statements written around a column, sqlutil.Clauses: format strings whose first %s is the column. */
@@ -386,7 +390,7 @@ export interface MergeStatement {
 export interface MergeStep {
   readonly source: string;
   readonly field: string;
-  /** On a relation of the table to itself, reads whether the row that stays references the row merged away through it. */
+  /** On a relation of the table to itself, reads whether the row that stays sits under the row merged away through it, at any depth. */
   readonly selfReference?: string;
   /** Run first and counted nowhere: an Aliased use's insert of the name of the row merged away as an alias of the row that stays (D147). */
   readonly before?: readonly MergeStatement[];
@@ -445,8 +449,8 @@ export interface MergeableRepository<Key> {
    * back-reference too. Then it deletes from as deleteOne does.
    * NotFoundError when either is no live row, or in an operation one the
    * caller may not write (D156); MergeError when they are one row, when
-   * into references from through a relation of the table to itself (it
-   * checks no longer cycle), and in an operation when a row it would
+   * into sits under from, at any depth, through a relation of the table to
+   * itself, and in an operation when a row it would
    * repoint or delete is one the caller may not write (out_of_reach,
    * naming its table); NoUserError, before it writes, when it stamps a row
    * deleted and no user acts. Its writes of the referencing tables are
@@ -474,6 +478,24 @@ export class MergeError extends Error {
   }
 }
 
+/** A @versioned table's history table layout (D17, D32, D79). */
+export interface TableHistoryDefinition {
+  /** The history table, quoted for SQL where it must be. */
+  readonly table: string;
+  /** The operation column ('operation'). */
+  readonly operation: string;
+  /** The JSON/JSONB image column ('data'). */
+  readonly data: string;
+  /** The timestamp column ('recorded_at'). */
+  readonly recordedAt: string;
+  /** The primary key's Postgres SQL type (e.g. 'UUID', 'TEXT', 'BIGINT'), for unnest in getVersions. */
+  readonly keySqlType?: string;
+  /** The unquoted soft-delete column name inside data, when the table is soft-deletable. */
+  readonly deletedAt?: string;
+  /** The generated Postgres prune function name, when retentionDays is declared. */
+  readonly pruneFunction?: string;
+}
+
 /** A table, as a types package's ./orm entry describes it. */
 export interface TableDefinition {
   /** The table type. */
@@ -498,8 +520,12 @@ export interface TableDefinition {
    * alone (READ_METHODS), and no create, update, upsert or delete.
    */
   readonly readOnly?: boolean;
+  /** A @versioned or @optimistic table with a _version column (D106). */
+  readonly hasVersion?: boolean;
   /** A @versioned table whose hard deletes set the history actor. */
   readonly historyActor?: boolean;
+  /** A @versioned table's history table layout (D17, D79); absent for a table that is not @versioned. */
+  readonly history?: TableHistoryDefinition;
   /** The table's @fenced fields, in the order declared (D119); absent for a table with none. */
   readonly fences?: readonly FenceDefinition[];
   /** What mergeInto runs, for a table that implements Mergeable (D147); absent for any other. */
@@ -1513,6 +1539,8 @@ export interface ReadRepository<Row, Filter, OrderField extends string, SortFiel
 export interface WriteOptions<Preconditions = Readonly<Record<string, unknown>>, Fences = Readonly<Record<string, number>>> {
   readonly preconditions?: Preconditions;
   readonly expectedFences?: Fences;
+  /** Expected _version of the live row on a @versioned or @optimistic table (D106); throws VersionConflictError if the row has moved or NotFoundError if absent. */
+  readonly expectedVersion?: number;
 }
 
 /**
@@ -1625,6 +1653,53 @@ export interface AuditChainRepository<
   exportChain(scopeId?: string, opts?: AuditExportOptions): Promise<ChainExportBundle>;
 }
 
+/** What the repository of a @versioned or @optimistic table adds for IfVersion fences (D106). */
+export interface OptimisticRepository<Row, Update, Key, Preconditions = Readonly<Record<string, unknown>>, Fences = Readonly<Record<string, number>>> {
+  /** Updates the live row whose key is id only if its current _version matches expectedVersion; throws VersionConflictError on mismatch or NotFoundError if absent. */
+  updateOneIfVersion(id: Key, expectedVersion: number, update: Update, options?: Omit<WriteOptions<Preconditions, Fences>, 'expectedVersion'>): Promise<Row>;
+  /** Deletes the live row whose key is id only if its current _version matches expectedVersion; throws VersionConflictError on mismatch or NotFoundError if absent. */
+  deleteOneIfVersion(id: Key, expectedVersion: number, options?: Omit<WriteOptions<Preconditions, Fences>, 'expectedVersion'>): Promise<void>;
+}
+
+/** A historical snapshot of a @versioned table row (D17, D79). */
+export interface HistoryRecord<Row> {
+  readonly version: number;
+  readonly operation: string;
+  readonly recordedAt: Date;
+  readonly value: Row;
+}
+
+/** A key and version pair for batch history reads (D166). */
+export interface VersionKey<Key> {
+  readonly id: Key;
+  readonly version: number;
+}
+
+/** Options for listVersions and listAsOfBy history reads. */
+export interface HistoryOptions {
+  readonly limit?: number;
+  readonly offset?: number;
+}
+
+/** What the repository of a @versioned table adds (D17, D79). */
+export interface VersionedRepository<Row, Key> {
+  /** Reads the historical row at version; throws NotFoundError if absent or a delete tombstone. */
+  getVersion(id: Key, version: number): Promise<Row>;
+  /** Reads many historical rows in key order; missing versions and delete tombstones return null. */
+  getVersions<const S extends readonly (keyof Row & string)[] | undefined = undefined>(
+    keys: readonly VersionKey<Key>[],
+    options?: { readonly select?: S }
+  ): Promise<((S extends readonly (keyof Row & string)[] ? Pick<Row, S[number]> : Row) | null)[]>;
+  /** Lists history records for id ordered by version ascending. */
+  listVersions(id: Key, options?: HistoryOptions): Promise<HistoryRecord<Row>[]>;
+  /** Reads the latest live historical row at or before ts; throws NotFoundError if absent, deleted, or soft-deleted. */
+  getAsOf(id: Key, ts: Date | string): Promise<Row>;
+  /** Lists the latest live historical rows referencing relationId through relationField at or before ts. */
+  listAsOfBy(relationField: string, relationId: unknown, ts: Date | string, options?: HistoryOptions): Promise<HistoryRecord<Row>[]>;
+  /** Prunes superseded history rows older than retentionDays (Postgres only, when retentionDays is declared). */
+  pruneHistory(retentionDays: number, chunkRows?: number): Promise<number>;
+}
+
 /** Options for refreshing a materialized projection view (#664). */
 export interface RefreshOptions {
   /**
@@ -1657,7 +1732,8 @@ export interface EncryptedRepository {
  * cosine similarity; Euclidean (L2) distance; or the inner product,
  * largest first, whose distance is its negative. An hnsw or ivfflat index
  * with the metric's operator class, vector_cosine_ops, vector_l2_ops or
- * vector_ip_ops, serves it.
+ * vector_ip_ops (halfvec_cosine_ops, halfvec_l2_ops or halfvec_ip_ops on a
+ * @halfvec column), serves it.
  */
 export type VectorMetric = 'cosine' | 'l2' | 'ip';
 
@@ -2464,7 +2540,7 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   /** Throws NotFoundError unless the row whose key is id is one the caller sees, or with write may write (D156). */
-  private async requireReach(id: unknown, write: boolean): Promise<void> {
+  private async requireReach(id: unknown, write: boolean, includeDeleted = false): Promise<void> {
     if (!this.held) return;
     const tenant = this.resolveTenantForReadOrModify();
     const key = this.keyColumn();
@@ -2475,7 +2551,7 @@ class TableRepository implements PlainRepository<Values> {
       conditions.push(this.tenantConditionSql(args.length));
     }
     const s = this.def.statements;
-    const { rows } = await run(this.runner, fill(s.findOne, s.columns, this.liveWhere(this.whereOf(conditions), false), ''), args);
+    const { rows } = await run(this.runner, fill(s.findOne, s.columns, this.liveWhere(this.whereOf(conditions), includeDeleted), ''), args);
     if (rows.length === 0) throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
   }
 
@@ -4062,6 +4138,18 @@ class TableRepository implements PlainRepository<Values> {
     return { ordinary, listOps };
   }
 
+  /** Validates options.expectedVersion for a write on a @versioned/@optimistic table (D106). */
+  private assertExpectedVersion(expectedVersion: unknown, write: string): number | undefined {
+    if (expectedVersion === undefined) return undefined;
+    if (!this.hasVersion()) {
+      throw new Error(`orm: ${write} of ${this.def.name} takes expectedVersion only on a @versioned or @optimistic table`);
+    }
+    if (typeof expectedVersion !== 'number' || !Number.isInteger(expectedVersion)) {
+      throw new Error(`orm: ${write} of ${this.def.name} expectedVersion must be an integer`);
+    }
+    return expectedVersion;
+  }
+
   /**
    * Resolves a 0-row UPDATE on a plain table that carried ID-list deltas (#814):
    * checks existence (NotFoundError), fence match (VersionConflictError), max
@@ -4112,9 +4200,13 @@ class TableRepository implements PlainRepository<Values> {
     throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
   }
 
-  /** Whether this table holds a `_version` column for optimistic concurrency fencing (#679). */
+  /**
+   * Whether this table is fenced by `_version` (#679, D106): the generated
+   * hasVersion flag when the definition sets it, else whether it holds a
+   * `_version` column.
+   */
   private hasVersion(): boolean {
-    return this.def.columns.some(column => column.name === '_version');
+    return this.def.hasVersion ?? this.def.columns.some(column => column.name === '_version');
   }
 
   /** Throws VersionConflictError if a live row holds encodedKey, otherwise NotFoundError (#679). */
@@ -4155,7 +4247,7 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   async updateOne(id: unknown, update: Values, options: WriteOptions = {}): Promise<Values> {
-    return this.updateOneFenced(id, update, options);
+    return this.updateOneFenced(id, update, options, this.assertExpectedVersion(options.expectedVersion, 'updateOne'));
   }
 
   async updateOneIfVersion(id: unknown, expectedVersion: number, update: Values, options: WriteOptions = {}): Promise<Values> {
@@ -5341,7 +5433,7 @@ class TableRepository implements PlainRepository<Values> {
   }
 
   async deleteOne(id: unknown, options: WriteOptions = {}): Promise<void> {
-    return this.deleteOneFenced(id, options);
+    return this.deleteOneFenced(id, options, this.assertExpectedVersion(options.expectedVersion, 'deleteOne'));
   }
 
   async deleteOneIfVersion(id: unknown, expectedVersion: number, options: WriteOptions = {}): Promise<void> {
@@ -5451,14 +5543,15 @@ class TableRepository implements PlainRepository<Values> {
     const from = this.encode(input.from, keyColumn, 'from');
     const into = this.encode(input.into, keyColumn, 'into');
     if (String(from) === String(into)) throw new MergeError('self', `${this.def.name} ${String(input.from)} cannot be merged into itself`);
-    // A row the caller may not write is not there (D156): each of the two,
-    // as a delete of from and an update of into would ask, before a
-    // statement repoints a row of another table.
-    await this.requireReach(input.from, true);
-    await this.requireReach(input.into, true);
-    // The merge stamps a row deleted, which records who deleted it.
-    if (merge.requiresUser) this.requireUser();
     const fold = async (repo: TableRepository): Promise<MergeResult> => {
+      // A row the caller may not write is not there (D156): each of the two,
+      // as a delete of from and an update of into would ask, before a
+      // statement repoints a row of another table. repo is this repository
+      // in the merge's transaction, with its viewer and its peers.
+      await repo.requireReach(input.from, true);
+      await repo.requireReach(input.into, true);
+      // The merge stamps a row deleted, which records who deleted it.
+      if (merge.requiresUser) repo.requireUser();
       const runner = repo.runner;
       // Both rows, locked in key order, so two merges of one pair wait for one another.
       const locked = await run(runner, merge.lock, [from, into]);
@@ -5475,7 +5568,7 @@ class TableRepository implements PlainRepository<Values> {
         if (step.reach === undefined) continue;
         // The conditions are written by the repository of the step's
         // table, which keeps to the same caller; the read runs here.
-        const held = this.peerOfType(step.reach.type);
+        const held = repo.peerOfType(step.reach.type);
         const values: unknown[] = [from];
         const conditions = held.accessConditions(values, 1, true);
         if (conditions.length === 0) continue;
@@ -5500,7 +5593,7 @@ class TableRepository implements PlainRepository<Values> {
         if (step.selfReference !== undefined && (await run(runner, step.selfReference, [from, into])).rows.length > 0) {
           throw new MergeError(
             'self_reference',
-            `${this.def.name} ${String(input.into)} references ${String(input.from)} through ${step.field}, and would reference itself: point it elsewhere first`
+            `${this.def.name} ${String(input.into)} sits under ${String(input.from)} through ${step.field}, and would sit under itself: point it elsewhere first`
           );
         }
         for (const before of step.before ?? []) await run(runner, before.sql, args(before));
@@ -5545,6 +5638,335 @@ class TableRepository implements PlainRepository<Values> {
       await run(this.runner, 'ROLLBACK TO SAVEPOINT merge_into', []);
       await run(this.runner, 'RELEASE SAVEPOINT merge_into', []);
       throw error;
+    }
+  }
+
+  // ---- @versioned history readers (D17, D32, D79) ----
+
+  private requireHistory(method: string): TableHistoryDefinition {
+    if (!this.def.history) {
+      throw new Error(`orm: ${this.def.name} is not @versioned, so its repository has no ${method}`);
+    }
+    return this.def.history;
+  }
+
+  private historyColumns(select?: readonly string[]): readonly TableColumn[] {
+    let cols = this.def.columns;
+    if (select !== undefined) {
+      if (select.length === 0) {
+        throw new Error(`orm: getVersions of ${this.def.name} selects no field`);
+      }
+      const allowed = new Set(select);
+      const known = new Set(cols.map(c => c.name));
+      for (const name of allowed) {
+        if (!known.has(name)) {
+          throw new Error(`orm: getVersions of ${this.def.name} selects unknown field ${name}`);
+        }
+      }
+      cols = cols.filter(c => allowed.has(c.name));
+    }
+    return cols.map(c => (c.jsonText ? { ...c, json: true, jsonText: false } : c));
+  }
+
+  private async decodeHistoryImage(raw: unknown, select?: readonly string[]): Promise<Values> {
+    let image: unknown = raw;
+    if (typeof image === 'string') {
+      image = JSON.parse(image);
+    }
+    if (typeof image !== 'object' || image === null || Array.isArray(image)) {
+      throw new Error(`orm: history image of ${this.def.name} is not a JSON object`);
+    }
+    const cols = this.historyColumns(select);
+    const record = image as Record<string, unknown>;
+    const decoded = decodeRow<Values>(record, cols);
+    if (cols.some(c => c.encrypted)) {
+      const hadKey = this.def.key in decoded;
+      if (!hadKey) {
+        const keyCol = this.keyColumn();
+        const keySql = columnKey(keyCol.column);
+        if (keySql in record) {
+          decoded[this.def.key] = decodeValue(record[keySql], keyCol);
+        }
+      }
+      const opened = await this.open(decoded);
+      if (!hadKey) delete opened[this.def.key];
+      return opened;
+    }
+    return decoded;
+  }
+
+  private historyTimestamp(ts: Date | string, method: string): Date {
+    const date = ts instanceof Date ? ts : new Date(ts);
+    if (Number.isNaN(date.getTime())) {
+      throw new Error(`orm: ${method} of ${this.def.name} received an invalid timestamp`);
+    }
+    return date;
+  }
+
+  private historyLimitOffset(options?: HistoryOptions): string {
+    const limit = options?.limit !== undefined && options.limit > 0 ? Math.trunc(options.limit) : this.orm.defaultLimit;
+    const offset = options?.offset !== undefined && options.offset > 0 ? Math.trunc(options.offset) : 0;
+    let clause = fill(this.clauses.limit, limit);
+    if (offset > 0) clause += fill(this.clauses.offset, offset);
+    return clause;
+  }
+
+  private parseHistoryRecordedAt(raw: unknown): Date {
+    if (raw instanceof Date) return raw;
+    const d = new Date(String(raw));
+    if (Number.isNaN(d.getTime())) {
+      throw new Error(`orm: history recorded_at of ${this.def.name} is not a valid timestamp: ${String(raw)}`);
+    }
+    return d;
+  }
+
+  async getVersion(id: unknown, version: number): Promise<Values> {
+    const h = this.requireHistory('getVersion');
+    const tenant = this.resolveTenantForReadOrModify();
+    return this.withTenantTransaction(async repo => {
+      await repo.requireReach(id, false, true);
+      const keyCol = repo.keyColumn();
+      const args: unknown[] = [repo.encode(id, keyCol, 'key'), version];
+      let sql = `SELECT ${h.data} FROM ${h.table} WHERE ${keyCol.column} = ${fill(repo.clauses.placeholder, 1)} AND _version = ${fill(repo.clauses.placeholder, 2)} AND ${h.operation} <> 'DELETE'`;
+      if (tenant) {
+        args.push(tenant.tenantId);
+        sql += repo.tenantAndSql(args.length);
+      }
+      const { rows } = await run(repo.runner, sql, args);
+      if (rows.length === 0) {
+        throw new NotFoundError(`${repo.def.name} ${String(id)} version ${version} not found`);
+      }
+      return repo.decodeHistoryImage(rows[0]![columnKey(h.data)]);
+    });
+  }
+
+  async getVersions(keys: readonly VersionKey<unknown>[], options?: { readonly select?: readonly string[] }): Promise<(Values | null)[]> {
+    const h = this.requireHistory('getVersions');
+    // Validate select upfront even for an empty keys list (matching Go's GetVersionsWithFields).
+    if (options?.select !== undefined) {
+      this.historyColumns(options.select);
+    }
+    const tenant = this.resolveTenantForReadOrModify();
+    return this.withTenantTransaction(async repo => {
+      const out: (Values | null)[] = new Array<Values | null>(keys.length).fill(null);
+      if (keys.length === 0) return out;
+      const keyCol = repo.keyColumn();
+      const accessHeld = repo.def.audience !== undefined && repo.accessConditions([], 0, false).length > 0;
+      const reachCache = new Map<string, boolean>();
+      const reachable: { readonly idx: number; readonly encodedKey: unknown; readonly version: number }[] = [];
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i]!;
+        const encodedKey = repo.encode(k.id, keyCol, 'key');
+        if (accessHeld) {
+          const cacheKey = String(encodedKey);
+          let allowed = reachCache.get(cacheKey);
+          if (allowed === undefined) {
+            try {
+              await repo.requireReach(k.id, false, true);
+              allowed = true;
+            } catch (error) {
+              if (error instanceof NotFoundError) {
+                allowed = false;
+              } else {
+                throw error;
+              }
+            }
+            reachCache.set(cacheKey, allowed);
+          }
+          if (!allowed) continue;
+        }
+        reachable.push({ idx: i, encodedKey, version: k.version });
+      }
+      if (reachable.length === 0) return out;
+
+      const dataKey = columnKey(h.data);
+      const tenantColQuoted = repo.def.statements.tenantColumn ? `"${repo.def.statements.tenantColumn}"` : '"tenant_id"';
+      if (repo.orm.dialect !== 'sqlite' && h.keySqlType) {
+        const args: unknown[] = [
+          reachable.map(r => r.encodedKey),
+          reachable.map(r => r.version),
+        ];
+        let sql = `SELECT k.position, h.${h.data} FROM unnest($1::${h.keySqlType}[], $2::BIGINT[]) WITH ORDINALITY AS k(key_value, key_version, position) JOIN ${h.table} h ON h.${keyCol.column} = k.key_value AND h._version = k.key_version WHERE h.${h.operation} <> 'DELETE'`;
+        if (tenant) {
+          args.push(tenant.tenantId);
+          sql += ` AND h.${tenantColQuoted} = $${args.length}`;
+        }
+        const { rows } = await run(repo.runner, sql, args);
+        for (const row of rows) {
+          const pos = Number(row.position);
+          const entry = reachable[pos - 1];
+          if (entry !== undefined) {
+            out[entry.idx] = await repo.decodeHistoryImage(row[dataKey], options?.select);
+          }
+        }
+        return out;
+      }
+
+      const maxParams = repo.runner.sqlite?.maxParameters ?? MAX_PARAMETERS;
+      const batch = Math.max(1, Math.floor((maxParams - 1) / 3));
+      for (let start = 0; start < reachable.length; start += batch) {
+        const chunk = reachable.slice(start, start + batch);
+        const args: unknown[] = [];
+        const tuples: string[] = [];
+        for (let i = 0; i < chunk.length; i++) {
+          const entry = chunk[i]!;
+          const p1 = fill(repo.clauses.placeholder, args.length + 1);
+          const p2 = fill(repo.clauses.placeholder, args.length + 2);
+          const p3 = fill(repo.clauses.placeholder, args.length + 3);
+          args.push(entry.encodedKey, entry.version, start + i + 1);
+          tuples.push(`(${p1}, ${p2}, ${p3})`);
+        }
+        let sql = `WITH k(key_value, key_version, position) AS (VALUES ${tuples.join(', ')}) SELECT k.position, h.${h.data} FROM k JOIN ${h.table} h ON h.${keyCol.column} = k.key_value AND h._version = k.key_version WHERE h.${h.operation} <> 'DELETE'`;
+        if (tenant) {
+          args.push(tenant.tenantId);
+          sql += ` AND h.${tenantColQuoted} = ${fill(repo.clauses.placeholder, args.length)}`;
+        }
+        const { rows } = await run(repo.runner, sql, args);
+        for (const row of rows) {
+          const pos = Number(row.position);
+          const entry = reachable[pos - 1];
+          if (entry !== undefined) {
+            out[entry.idx] = await repo.decodeHistoryImage(row[dataKey], options?.select);
+          }
+        }
+      }
+      return out;
+    });
+  }
+
+  async listVersions(id: unknown, options?: HistoryOptions): Promise<HistoryRecord<Values>[]> {
+    const h = this.requireHistory('listVersions');
+    const tenant = this.resolveTenantForReadOrModify();
+    return this.withTenantTransaction(async repo => {
+      await repo.requireReach(id, false, true);
+      const keyCol = repo.keyColumn();
+      const args: unknown[] = [repo.encode(id, keyCol, 'key')];
+      let sql = `SELECT _version, ${h.operation}, ${h.recordedAt}, ${h.data} FROM ${h.table} WHERE ${keyCol.column} = ${fill(repo.clauses.placeholder, 1)}`;
+      if (tenant) {
+        args.push(tenant.tenantId);
+        sql += repo.tenantAndSql(args.length);
+      }
+      sql += ` ORDER BY _version ASC${repo.historyLimitOffset(options)}`;
+      const { rows } = await run(repo.runner, sql, args);
+      const opKey = columnKey(h.operation);
+      const recKey = columnKey(h.recordedAt);
+      const dataKey = columnKey(h.data);
+      const records: HistoryRecord<Values>[] = [];
+      for (const row of rows) {
+        records.push({
+          version: Number(row._version),
+          operation: String(row[opKey]),
+          recordedAt: repo.parseHistoryRecordedAt(row[recKey]),
+          value: await repo.decodeHistoryImage(row[dataKey]),
+        });
+      }
+      return records;
+    });
+  }
+
+  async getAsOf(id: unknown, ts: Date | string): Promise<Values> {
+    const h = this.requireHistory('getAsOf');
+    const tsDate = this.historyTimestamp(ts, 'getAsOf');
+    const tenant = this.resolveTenantForReadOrModify();
+    return this.withTenantTransaction(async repo => {
+      await repo.requireReach(id, false, true);
+      const keyCol = repo.keyColumn();
+      const args: unknown[] = [repo.encode(id, keyCol, 'key'), tsDate];
+      let tenantClause = '';
+      if (tenant) {
+        args.push(tenant.tenantId);
+        tenantClause = repo.tenantAndSql(args.length);
+      }
+      const deletedCond =
+        h.deletedAt !== undefined
+          ? repo.orm.dialect === 'sqlite'
+            ? ` AND json_extract(${h.data}, '$.${h.deletedAt}') IS NULL`
+            : ` AND (${h.data}->>'${h.deletedAt}') IS NULL`
+          : '';
+      const sql = `SELECT ${h.data} FROM (SELECT ${h.operation}, ${h.data} FROM ${h.table} WHERE ${keyCol.column} = ${fill(repo.clauses.placeholder, 1)} AND ${h.recordedAt} <= ${fill(repo.clauses.placeholder, 2)}${tenantClause} ORDER BY ${h.recordedAt} DESC, _version DESC LIMIT 1) latest WHERE ${h.operation} <> 'DELETE'${deletedCond}`;
+      const { rows } = await run(repo.runner, sql, args);
+      if (rows.length === 0) {
+        throw new NotFoundError(`${repo.def.name} ${String(id)} not found at ${tsDate.toISOString()}`);
+      }
+      return repo.decodeHistoryImage(rows[0]![columnKey(h.data)]);
+    });
+  }
+
+  async listAsOfBy(relationField: string, relationId: unknown, ts: Date | string, options?: HistoryOptions): Promise<HistoryRecord<Values>[]> {
+    const h = this.requireHistory('listAsOfBy');
+    const col = this.def.columns.find(c => c.name === relationField || c.field === relationField);
+    if (!col) {
+      throw new Error(`orm: listAsOfBy of ${this.def.name}: unknown field ${relationField}`);
+    }
+    const tsDate = this.historyTimestamp(ts, 'listAsOfBy');
+    const tenant = this.resolveTenantForReadOrModify();
+    return this.withTenantTransaction(async repo => {
+      if (repo.def.audience !== undefined && repo.accessConditions([], 0, false).length > 0) {
+        throw new Error(
+          `orm: listAsOfBy(${relationField}) of ${repo.def.name}: the table's rows keep to the operation's caller (D156), and the history of rows by ${relationField} is read as the system actor alone so far (D180)`
+        );
+      }
+      const keyCol = repo.keyColumn();
+      const encodedRel = String(repo.encode(relationId, col, relationField));
+      const args: unknown[] = [tsDate, encodedRel];
+      let tenantClause = '';
+      if (tenant) {
+        args.push(tenant.tenantId);
+        tenantClause = repo.tenantAndSql(args.length);
+      }
+      const sqlite = repo.orm.dialect === 'sqlite';
+      const deletedCond =
+        h.deletedAt !== undefined
+          ? sqlite
+            ? ` AND json_extract(${h.data}, '$.${h.deletedAt}') IS NULL`
+            : ` AND (${h.data}->>'${h.deletedAt}') IS NULL`
+          : '';
+      const relSqlCol = columnKey(col.column);
+      const relExtract = sqlite ? `json_extract(${h.data}, '$.${relSqlCol}')` : `(${h.data}->>'${relSqlCol}')`;
+      const sql = `WITH latest AS (SELECT _version, ${h.operation}, ${h.recordedAt}, ${h.data}, ROW_NUMBER() OVER (PARTITION BY ${keyCol.column} ORDER BY ${h.recordedAt} DESC, _version DESC) AS rn FROM ${h.table} WHERE ${h.recordedAt} <= ${fill(repo.clauses.placeholder, 1)}${tenantClause}) SELECT _version, ${h.operation}, ${h.recordedAt}, ${h.data} FROM latest WHERE rn = 1 AND ${h.operation} <> 'DELETE'${deletedCond} AND ${relExtract} = ${fill(repo.clauses.placeholder, 2)} ORDER BY ${h.recordedAt} ASC, _version ASC${repo.historyLimitOffset(options)}`;
+      const { rows } = await run(repo.runner, sql, args);
+      const opKey = columnKey(h.operation);
+      const recKey = columnKey(h.recordedAt);
+      const dataKey = columnKey(h.data);
+      const records: HistoryRecord<Values>[] = [];
+      for (const row of rows) {
+        records.push({
+          version: Number(row._version),
+          operation: String(row[opKey]),
+          recordedAt: repo.parseHistoryRecordedAt(row[recKey]),
+          value: await repo.decodeHistoryImage(row[dataKey]),
+        });
+      }
+      return records;
+    });
+  }
+
+  async pruneHistory(retentionDays: number, chunkRows = 0): Promise<number> {
+    const h = this.requireHistory('pruneHistory');
+    if (this.orm.dialect === 'sqlite') {
+      throw new Error(`orm: pruneHistory of ${this.def.name} is Postgres-only; SQLite has no history prune function`);
+    }
+    if (!h.pruneFunction) {
+      throw new Error(`orm: ${this.def.name} has no retentionDays configured, so pruneHistory is unavailable`);
+    }
+    if (!Number.isInteger(retentionDays) || retentionDays < 0) {
+      throw new Error(`orm: pruneHistory of ${this.def.name} retentionDays must be a non-negative integer`);
+    }
+    if (!Number.isInteger(chunkRows) || chunkRows < 0) {
+      throw new Error(`orm: pruneHistory of ${this.def.name} chunkRows must be a non-negative integer`);
+    }
+    const maxRows = chunkRows > 0 ? chunkRows : null;
+    const query = `SELECT ${h.pruneFunction}($1, $2) AS deleted`;
+    let total = 0;
+    for (;;) {
+      const deleted = await this.withTenantTransaction(async repo => {
+        const { rows } = await run(repo.runner, query, [retentionDays, maxRows]);
+        return rows.length > 0 ? Number(rows[0]!.deleted ?? Object.values(rows[0]!)[0] ?? 0) : 0;
+      });
+      total += deleted;
+      if (chunkRows <= 0 || deleted < chunkRows || deleted === 0) {
+        return total;
+      }
     }
   }
 
@@ -5753,8 +6175,10 @@ class TableRepository implements PlainRepository<Values> {
     fences: readonly ExpectedFence[] = [],
     expectedVersion?: number
   ): Promise<Values> {
-    if (fences.length > 0) {
-      const cols = fences.map(f => f.fence.column).join(', ');
+    if (fences.length > 0 || expectedVersion !== undefined) {
+      const colList: string[] = fences.map(f => f.fence.column);
+      if (expectedVersion !== undefined && !colList.includes('_version')) colList.push('_version');
+      const cols = colList.join(', ');
       const lock = this.orm.dialect === 'sqlite' ? '' : ' FOR UPDATE';
       const encodedKey = this.encode(id, this.keyColumn(), 'key');
       const lockArgs: unknown[] = [encodedKey];
@@ -5766,6 +6190,12 @@ class TableRepository implements PlainRepository<Values> {
       }
       const current = await run(this.runner, `${lockSql}${lock}`, lockArgs);
       if (current.rows.length === 0) throw new NotFoundError(`${this.def.name} ${String(id)} not found`);
+      if (expectedVersion !== undefined) {
+        const stored = Number(current.rows[0]!._version);
+        if (stored !== expectedVersion) {
+          throw new VersionConflictError(`${this.def.name} ${String(id)} is at version ${stored}, not ${expectedVersion}`);
+        }
+      }
       for (const { fence, column, expected } of fences) {
         const stored = Number(current.rows[0]![columnKey(fence.column)]);
         if (stored !== expected) {
@@ -5926,7 +6356,7 @@ class TableRepository implements PlainRepository<Values> {
     return this.atomically(async repo => {
       const result = await runTableOperation(repo.rulesHost(), repo.def.name, useId, operation, params, options.caller ?? repo.caller());
       const row = this.behaviors?.uses.find(use => use.id === useId)?.operations.find(op => op.name === operation)?.answersRow;
-      return row === undefined ? result : this.keepAnsweredRow(result, row);
+      return row === undefined ? result : repo.keepAnsweredRow(result, row);
     });
   }
 

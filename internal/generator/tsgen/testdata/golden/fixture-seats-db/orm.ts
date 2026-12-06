@@ -49,7 +49,7 @@ column or a sub-table row is never refused, and arms or clears no deadline.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { BehaviorDeadlines, DateTimeFilter, JsonFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { BehaviorDeadlines, DateTimeFilter, JsonFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -183,7 +183,7 @@ export type ProblemRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   ProblemPageKey,
   ProblemRelations
->> & ProblemUses;
+>> & OptimisticRepository<ProblemRow, ProblemUpdate, T.IdentityUUID> & ProblemUses;
 
 /** The problem table, as the runtime reads and writes it. */
 export const problemTable: TableDefinition = {
@@ -235,6 +235,7 @@ export const problemTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM problem WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = problem.id", rows: "SELECT \"id\", \"title\", \"agent\", \"status\", \"status_entered_at\", \"_version\" FROM problem WHERE (id) IN (%s)" },
   },
@@ -374,7 +375,7 @@ export type SandboxRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   SandboxPageKey,
   SandboxRelations
->> & SandboxUses & BehaviorDeadlines<T.IdentityUUID>;
+>> & OptimisticRepository<SandboxRow, SandboxUpdate, T.IdentityUUID> & SandboxUses & BehaviorDeadlines<T.IdentityUUID>;
 
 /** The sandbox table, as the runtime reads and writes it. */
 export const sandboxTable: TableDefinition = {
@@ -429,6 +430,7 @@ export const sandboxTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM sandbox WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = sandbox.id", rows: "SELECT \"id\", \"name\", \"status\", \"status_entered_at\", \"observed\", \"observed_observed_at\", \"observed_drift\", \"observed_reconciled_at\", \"_version\" FROM sandbox WHERE (id) IN (%s)" },
   },

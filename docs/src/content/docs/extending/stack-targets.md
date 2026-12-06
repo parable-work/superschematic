@@ -396,7 +396,8 @@ but `State` and `Secrets` without `State`. With no `Migrations`, a deploy
 that has a migration to run is refused; with no `Builder`, every image
 comes from `--image` or the deploy manifest; with no `Jobs`, `stack run`
 refuses the target's environments, and so does a deploy of one that runs
-a job on every deploy; with no `Queues`, `stack queue` refuses them; with
+a job on every deploy; with no `Queues`, `stack queue` refuses them, and
+the generated queue workflow gives them no job (`CIEnvironment.Queues`); with
 no `Sites` or `Bundles`, an
 environment with a site, or with a deployable that runs a bundle, does not
 deploy.
@@ -622,7 +623,7 @@ returns the facts of services shaped like the acme shop's, so you need no
 schema tree:
 
 ```go
-reg, err := registry.Assemble(registry.DefaultNaming(), gcp.Extension{}, pulumiStub{})
+reg, err := generator.Assemble(registry.DefaultNaming(), gcp.Extension{}, pulumiStub{})
 if err != nil {
 	t.Fatal(err)
 }

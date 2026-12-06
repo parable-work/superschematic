@@ -861,7 +861,9 @@ func (r *NoteSQLiteRepository) stampCreate(ctx context.Context, input *types.Not
 	return nil
 }
 
-// CreateOne inserts a new Note record
+// CreateOne inserts a new Note record: a party's or an agent run's in a
+// transaction of its own when none is open, so a create its grants do not
+// reach writes nothing (D156)
 func (r *NoteSQLiteRepository) CreateOne(ctx context.Context, input *types.Note) (*types.Note, error) {
 	if err := r.stampCreate(ctx, input); err != nil {
 		return nil, err
@@ -870,15 +872,23 @@ func (r *NoteSQLiteRepository) CreateOne(ctx context.Context, input *types.Note)
 	if err != nil {
 		return nil, fmt.Errorf("create Note: %w", err)
 	}
-	written, err := noteSQLite.insert(ctx, r.q(), record)
-	if err != nil {
-		return nil, err
+	var rows []*types.Note
+	create := func(q sqliteQuerier) error {
+		written, err := noteSQLite.insert(ctx, q, record)
+		if err != nil {
+			return err
+		}
+		if rows, err = r.decode(ctx, []sqliteRecord{written}, NoteFields{}, false); err != nil {
+			return err
+		}
+		return r.requireCreated(ctx, q, rows)
 	}
-	rows, err := r.decode(ctx, []sqliteRecord{written}, NoteFields{}, false)
-	if err != nil {
-		return nil, err
+	if accessGranted(ctx) {
+		err = r.within(ctx, create)
+	} else {
+		err = create(r.q())
 	}
-	if err := r.requireCreated(ctx, r.q(), rows); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	return rows[0], nil
@@ -1296,17 +1306,18 @@ func (r *NoteSQLiteRepository) UpsertOneResult(ctx context.Context, input *types
 		if err := r.stampCreate(ctx, input); err != nil {
 			return err
 		}
+		plainUpdate := update
 		record, err := sqliteMembersOf(input)
 		if err != nil {
 			return fmt.Errorf("upsert Note: %w", err)
 		}
 		var args []any
-		sets, compare, next, err := r.sets(update, &args)
+		sets, compare, next, err := r.sets(plainUpdate, &args)
 		if err != nil {
 			return err
 		}
 		if len(sets) > 0 {
-			if sets, args, err = r.stamped(ctx, update, sets, args); err != nil {
+			if sets, args, err = r.stamped(ctx, plainUpdate, sets, args); err != nil {
 				return err
 			}
 		}
@@ -1318,7 +1329,8 @@ func (r *NoteSQLiteRepository) UpsertOneResult(ctx context.Context, input *types
 		if err != nil {
 			return err
 		}
-		out = UpsertResult[*types.Note]{Row: rows[0], Status: upserted.status}
+		row, status := rows[0], upserted.status
+		out = UpsertResult[*types.Note]{Row: row, Status: status}
 		return nil
 	})
 	return out, err
@@ -1393,7 +1405,8 @@ func (r *NoteSQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.N
 			return err
 		}
 		for i, row := range rows {
-			out = append(out, UpsertResult[*types.Note]{Row: row, Status: upserted[i].status})
+			status := upserted[i].status
+			out = append(out, UpsertResult[*types.Note]{Row: row, Status: status})
 		}
 		return nil
 	})

@@ -156,6 +156,7 @@ export const filingTable: TableDefinition = {
     versionFence: " AND _version = ?%d",
     deleteIfVersion: "DELETE FROM filing WHERE id = ?1 AND _version = ?2",
   },
+  hasVersion: true,
   calendar: [
     { name: "filing", kind: "deadline", title: "title", color: "filing", permission: "filings.work", occurrences: { table: "filing_recurrence_occurrences", row: "filing_id", key: "key", due: "due", dueAt: "due_at", state: "state" } },
   ],

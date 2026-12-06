@@ -149,6 +149,7 @@ export const ticketTable: TableDefinition = {
     versionFence: " AND _version = ?%d",
     deleteIfVersion: "DELETE FROM ticket WHERE id = ?1 AND _version = ?2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = ticket.id", rows: "SELECT \"id\", \"title\", \"_version\" FROM ticket WHERE (id) IN (VALUES %s)" },
   },

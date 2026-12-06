@@ -28,7 +28,9 @@ import (
 // (TreeDigest): what a build writes and a tool keeps, its node_modules,
 // dist and target among them, is no input. One listed by its npm name is
 // an installed package, whose dist is often all of its code, so it
-// digests everything but its own node_modules (installedSkipDirs).
+// digests everything but its own node_modules (installedSkipDirs), and so
+// does one listed by its Go module path (D184), the module's tree as the
+// go command resolved it, its version's in the module cache as a rule.
 
 // installedSkipDirs are the directories an installed provider package's
 // digest leaves out: the packages it installed itself, and a checkout's
@@ -52,7 +54,8 @@ func providersDigest(service buildplan.Service) string {
 			_, _ = fmt.Fprintf(&b, "%s=missing\n", entry)
 			continue
 		}
-		_, _ = fmt.Fprintf(&b, "%s=%s\n", entry, providerTreeDigest(dir, schemaconfig.IsProviderPackageName(entry)))
+		installed := schemaconfig.IsProviderPackageName(entry) || schemaconfig.IsProviderModulePath(entry)
+		_, _ = fmt.Fprintf(&b, "%s=%s\n", entry, providerTreeDigest(dir, installed))
 	}
 	sum := sha256.Sum256([]byte(b.String()))
 	return hex.EncodeToString(sum[:])

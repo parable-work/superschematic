@@ -35,6 +35,7 @@ type Database struct {
 	Chunk         *ChunkRepository
 	LedgerLine    *LedgerLineRepository
 	Passage       *PassageRepository
+	Summary       *SummaryRepository
 	TextEmbedding *TextEmbeddingRepository
 }
 
@@ -51,6 +52,7 @@ type Tx struct {
 	Chunk         *ChunkRepository
 	LedgerLine    *LedgerLineRepository
 	Passage       *PassageRepository
+	Summary       *SummaryRepository
 	TextEmbedding *TextEmbeddingRepository
 }
 
@@ -87,6 +89,7 @@ func Connect(ctx context.Context, connString string, options ...Option) (*Databa
 	db.Chunk = &ChunkRepository{db: db}
 	db.LedgerLine = &LedgerLineRepository{db: db}
 	db.Passage = &PassageRepository{db: db}
+	db.Summary = &SummaryRepository{db: db}
 	db.TextEmbedding = &TextEmbeddingRepository{db: db}
 
 	return db, nil
@@ -114,6 +117,7 @@ func ConnectWithPool(pool *pgxpool.Pool, options ...Option) (*Database, error) {
 	db.Chunk = &ChunkRepository{db: db}
 	db.LedgerLine = &LedgerLineRepository{db: db}
 	db.Passage = &PassageRepository{db: db}
+	db.Summary = &SummaryRepository{db: db}
 	db.TextEmbedding = &TextEmbeddingRepository{db: db}
 
 	return db, nil
@@ -196,6 +200,16 @@ func (db *Database) GetPassageReadOnlyRepository() ReadOnlyPassageRepositoryInte
 	return db.Passage
 }
 
+// GetSummaryRepository returns the Summary repository interface.
+func (db *Database) GetSummaryRepository() SummaryRepositoryInterface {
+	return db.Summary
+}
+
+// GetSummaryReadOnlyRepository returns the Summary repository's reads.
+func (db *Database) GetSummaryReadOnlyRepository() ReadOnlySummaryRepositoryInterface {
+	return db.Summary
+}
+
 // GetTextEmbeddingRepository returns the TextEmbedding repository interface.
 func (db *Database) GetTextEmbeddingRepository() TextEmbeddingRepositoryInterface {
 	return db.TextEmbedding
@@ -234,6 +248,16 @@ func (tx *Tx) GetPassageRepository() PassageRepositoryInterface {
 // GetPassageReadOnlyRepository returns the Passage transaction repository's reads.
 func (tx *Tx) GetPassageReadOnlyRepository() ReadOnlyPassageRepositoryInterface {
 	return tx.Passage
+}
+
+// GetSummaryRepository returns the Summary transaction repository interface.
+func (tx *Tx) GetSummaryRepository() SummaryRepositoryInterface {
+	return tx.Summary
+}
+
+// GetSummaryReadOnlyRepository returns the Summary transaction repository's reads.
+func (tx *Tx) GetSummaryReadOnlyRepository() ReadOnlySummaryRepositoryInterface {
+	return tx.Summary
 }
 
 // GetTextEmbeddingRepository returns the TextEmbedding transaction repository interface.

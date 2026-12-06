@@ -15,11 +15,11 @@ import (
 	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
-	"github.com/parable-work/superschematic/internal/loader"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/testpaths"
 	ir "github.com/parable-work/superschematic/ir"
-	publicregistry "github.com/parable-work/superschematic/registry"
+	"github.com/parable-work/superschematic/loader"
+	"github.com/parable-work/superschematic/registry"
 )
 
 const (
@@ -43,7 +43,7 @@ const agentConfirmationKey = "AGENT_MCP_CONFIRMATION_KEY=a random key of at leas
 // core registry.
 func loadAgentFixture(t *testing.T) fixture {
 	t.Helper()
-	reg, err := publicregistry.Assemble(publicregistry.DefaultNaming())
+	reg, err := generator.Assemble(registry.DefaultNaming())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +278,7 @@ func TestTypeScriptMCPEndpointServes(t *testing.T) {
 // beside users-ts-notes, and builds, until users-ts-notes turns mcp on too
 // (D81).
 func TestATypeScriptServerAnswersMCPForOneAPI(t *testing.T) {
-	reg, err := publicregistry.Assemble(publicregistry.DefaultNaming())
+	reg, err := generator.Assemble(registry.DefaultNaming())
 	if err != nil {
 		t.Fatal(err)
 	}

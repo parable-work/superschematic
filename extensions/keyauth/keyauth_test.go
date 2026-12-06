@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/extensions/keyauth"
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
@@ -42,7 +43,7 @@ max_voucher_ttl_seconds = 1800
 	if err != nil {
 		t.Fatalf("ParseNaming: %v", err)
 	}
-	reg, err := registry.Assemble(naming, keyauth.Extension{})
+	reg, err := generator.Assemble(naming, keyauth.Extension{})
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
@@ -93,7 +94,7 @@ max_voucher_ttl_seconds = 1800
 			if err != nil {
 				t.Fatalf("ParseNaming: %v", err)
 			}
-			if _, err := registry.Assemble(n, keyauth.Extension{}); err == nil {
+			if _, err := generator.Assemble(n, keyauth.Extension{}); err == nil {
 				t.Fatalf("expected Assemble to reject %s", tc.name)
 			}
 		})
@@ -134,7 +135,7 @@ max_voucher_ttl_seconds = 3600
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg, err := registry.Assemble(naming, keyauth.Extension{})
+	reg, err := generator.Assemble(naming, keyauth.Extension{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +243,7 @@ max_voucher_ttl_seconds = 3600
 				t.Fatalf("load api (%s): %v", lang, err)
 			}
 			outRoot := filepath.Join(tmp, "dist-"+strings.ToLower(lang))
-			_, err = registry.Generate(apiSchema, apiCfg, registry.Options{
+			_, err = generator.Run(apiSchema, apiCfg, registry.Options{
 				ServicePath: apiDir,
 				OutputRoot:  outRoot,
 				Paths:       naming.LocalPaths(tmp),
@@ -330,7 +331,7 @@ max_voucher_ttl_seconds = 3600
 
 func TestOpenAPIHookInertUnderSessionProvider(t *testing.T) {
 	naming := registry.DefaultNaming() // auth_provider = "session"
-	reg, err := registry.Assemble(naming, keyauth.Extension{})
+	reg, err := generator.Assemble(naming, keyauth.Extension{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +372,7 @@ func TestOpenAPIHookInertUnderSessionProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	outRoot := filepath.Join(tmp, "dist")
-	if _, err := registry.Generate(apiSchema, apiCfg, registry.Options{
+	if _, err := generator.Run(apiSchema, apiCfg, registry.Options{
 		ServicePath: apiDir,
 		OutputRoot:  outRoot,
 		Naming:      naming,
@@ -402,7 +403,7 @@ func TestTypeScriptSchemaWithPublicKeyBindingsDecorator(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadNaming: %v", err)
 	}
-	reg, err := registry.Assemble(naming, keyauth.Extension{})
+	reg, err := generator.Assemble(naming, keyauth.Extension{})
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
@@ -511,7 +512,7 @@ max_voucher_ttl_seconds = 300
 	if err != nil {
 		t.Fatalf("LoadNaming: %v", err)
 	}
-	reg, err := registry.Assemble(naming, keyauth.Extension{})
+	reg, err := generator.Assemble(naming, keyauth.Extension{})
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
@@ -611,7 +612,7 @@ max_voucher_ttl_seconds = 300
 	if err != nil {
 		t.Fatalf("load auth-db: %v", err)
 	}
-	if _, err := registry.Generate(dbSchema, dbCfg, registry.Options{
+	if _, err := generator.Run(dbSchema, dbCfg, registry.Options{
 		ServicePath: dbDir,
 		OutputRoot:  outRoot,
 		Paths:       localPaths,
@@ -625,7 +626,7 @@ max_voucher_ttl_seconds = 300
 	if err != nil {
 		t.Fatalf("load vault-api: %v", err)
 	}
-	if _, err := registry.Generate(apiSchema, apiCfg, registry.Options{
+	if _, err := generator.Run(apiSchema, apiCfg, registry.Options{
 		ServicePath: apiDir,
 		OutputRoot:  outRoot,
 		Paths:       localPaths,

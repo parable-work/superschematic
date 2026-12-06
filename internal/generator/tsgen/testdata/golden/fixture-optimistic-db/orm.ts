@@ -29,7 +29,7 @@ decodeRow, so a raw query of its columns reads back as its row type:
 query(text, values, { decode: <table>Table }) reads them so (D89).
 */
 import { ormOf } from '@superschematic/http-runtime/postgres';
-import type { DateTimeFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, SoftDeleteRepository, StringFilter, TableDefinition, UuidFilter } from '@superschematic/http-runtime/postgres';
+import type { DateTimeFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, SoftDeleteRepository, StringFilter, TableDefinition, UuidFilter } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -110,7 +110,7 @@ export type ShelfRepository = SoftDeleteRepository<
   T.IdentityUUID,
   ShelfPageKey,
   ShelfRelations
->;
+> & OptimisticRepository<ShelfRow, ShelfUpdate, T.IdentityUUID>;
 
 /** The shelf table, as the runtime reads and writes it. */
 export const shelfTable: TableDefinition = {
@@ -167,6 +167,7 @@ export const shelfTable: TableDefinition = {
     deleteIfVersion: "DELETE FROM shelf WHERE id = $1 AND _version = $2",
   },
   softDelete: true,
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = shelf.id", rows: "SELECT \"id\", \"label\", \"created_at\", \"created_by\", \"updated_at\", \"updated_by\", \"deleted_at\", \"deleted_by\", \"_version\" FROM shelf WHERE (id) IN (%s)" },
   },
@@ -252,7 +253,7 @@ export type StockRepository = Repository<
   T.IdentityUUID,
   StockPageKey,
   StockRelations
->;
+> & OptimisticRepository<StockRow, StockUpdate, T.IdentityUUID>;
 
 /** The stock table, as the runtime reads and writes it. */
 export const stockTable: TableDefinition = {
@@ -303,6 +304,7 @@ export const stockTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM stock WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = stock.id", rows: "SELECT \"id\", \"shelf_id\", \"ingredient\", \"quantity\", \"_version\" FROM stock WHERE (id) IN (%s)" },
   },

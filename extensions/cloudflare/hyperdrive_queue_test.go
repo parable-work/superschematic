@@ -133,7 +133,8 @@ func TestQueueOperationOnTheOriginRefusals(t *testing.T) {
 	}{
 		"no origin": {
 			edit: func(f *originFixture) { delete(f.shell, cloudflare.OriginEnv("finances-db")) },
-			want: "cloudflare: database finances-db is on cloudflare.hyperdrive, and stack queue runs from this machine on its origin: set HYPERDRIVE_ORIGIN_FINANCES_DB to the origin's connection string, postgres://<user>:<password>@<host>:<port>/<database>, with the host, port and database of its Hyperdrive config, " + stagingHyperdrive,
+			want: "cloudflare: database finances-db is on cloudflare.hyperdrive, and stack queue runs from this machine on its origin: set HYPERDRIVE_ORIGIN_FINANCES_DB to the origin's connection string, postgres://<user>:<password>@<host>:<port>/<database>, with the host, port and database of its Hyperdrive config, " + stagingHyperdrive +
+				" (in CI, the queue job reads it from the secret HYPERDRIVE_ORIGIN_FINANCES_DB_<STACK>_<ENV>)",
 		},
 		"no connection string": {
 			edit: func(f *originFixture) { f.shell[cloudflare.OriginEnv("finances-db")] = "finances.example.com" },

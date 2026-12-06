@@ -140,6 +140,11 @@ pub struct Owned {
     /// Whether a row may hold no value of it: every owned field but a
     /// value field the declaration does not mark optional.
     pub optional: bool,
+    /// Whether a create gives it: the use's value field, which the
+    /// declaration takes from a create (`fromCreate`, D147: Aliased's
+    /// name). A create's member of it is the value the core sets on the
+    /// new row; an update's is refused as any owned field's is.
+    pub from_create: bool,
 }
 
 impl Owned {
@@ -800,6 +805,7 @@ pub fn read(document: &Value, declarations: &Declarations) -> Result<Model, Refu
                     field: owned_field_name(anchor, behavior, &field.name, value),
                     type_name: field.type_name.clone(),
                     optional: !value || field.optional,
+                    from_create: value && field.from_create,
                     value,
                 });
             }

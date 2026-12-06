@@ -49,7 +49,7 @@ column or a sub-table row is never refused, and arms or clears no deadline.
 */
 import { initSync } from '@superschematic/rules';
 import { ormOf, withRulesCore } from '@superschematic/http-runtime/postgres';
-import type { DateTimeFilter, NullFilter, NumberFilter, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
+import type { DateTimeFilter, NullFilter, NumberFilter, OptimisticRepository, Orm, OrmDefinition, OrmOptions, OrmPool, OrmTx, ReferencedByFilter, Related, Repository, RulesLayout, StringFilter, TableDefinition, UseOperations, UuidFilter, WithoutUpserts } from '@superschematic/http-runtime/postgres';
 import type * as T from './types';
 
 /**
@@ -265,7 +265,7 @@ export type InvoiceRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   InvoicePageKey,
   InvoiceRelations
->> & InvoiceUses;
+>> & OptimisticRepository<InvoiceRow, InvoiceUpdate, T.IdentityUUID> & InvoiceUses;
 
 /** The invoice table, as the runtime reads and writes it. */
 export const invoiceTable: TableDefinition = {
@@ -318,6 +318,7 @@ export const invoiceTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM invoice WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = invoice.id", rows: "SELECT \"id\", \"customer_id\", \"title\", \"created_at\", \"number_seq\", \"number\", \"_version\" FROM invoice WHERE (id) IN (%s)" },
     "customer,number": { conflict: "(customer_id, number)", keep: "customer_id = invoice.customer_id", rows: "SELECT \"id\", \"customer_id\", \"title\", \"created_at\", \"number_seq\", \"number\", \"_version\" FROM invoice WHERE (customer_id, number) IN (%s)" },
@@ -419,7 +420,7 @@ export type TicketRepository = WithoutUpserts<Repository<
   T.IdentityUUID,
   TicketPageKey,
   TicketRelations
->> & TicketUses;
+>> & OptimisticRepository<TicketRow, TicketUpdate, T.IdentityUUID> & TicketUses;
 
 /** The ticket table, as the runtime reads and writes it. */
 export const ticketTable: TableDefinition = {
@@ -472,6 +473,7 @@ export const ticketTable: TableDefinition = {
     versionFence: " AND _version = $%d",
     deleteIfVersion: "DELETE FROM ticket WHERE id = $1 AND _version = $2",
   },
+  hasVersion: true,
   uniqueKeys: {
     "id": { conflict: "(id)", keep: "id = ticket.id", rows: "SELECT \"id\", \"subject\", \"number_seq\", \"number\", \"reference_seq\", \"reference\", \"_version\" FROM ticket WHERE (id) IN (%s)" },
   },

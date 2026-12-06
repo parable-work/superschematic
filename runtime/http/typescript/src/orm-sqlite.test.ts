@@ -1581,6 +1581,55 @@ describe('Encrypted<T> fields and mergeInto on D1 (WebCrypto, #611)', () => {
     expect(ran.length).toBe(0);
   });
 
+  test('BYTEA columns round-trip canonical base64 through SQLite BLOB cells (D79)', async () => {
+    const db = openSqlite(join(dir, 'bytea.sqlite'));
+    try {
+      await db.exec('CREATE TABLE blob_item (id TEXT PRIMARY KEY, payload BLOB)');
+      const cols = '"id", "payload"';
+      const blobDef: OrmDefinition = {
+        ...clockDefinition,
+        tables: {
+          blobItem: {
+            name: 'BlobItem',
+            table: 'blob_item',
+            key: 'id',
+            columns: [
+              { name: 'id', column: 'id', field: 'id', qualified: 'blob_item.id', key: true, required: true },
+              { name: 'payload', column: 'payload', field: 'payload', qualified: 'blob_item.payload', binary: true },
+            ],
+            statements: {
+              ...clockDefinition.tables.note!.statements,
+              columns: cols,
+              qualifiedColumns: 'blob_item.id, blob_item.payload',
+              getOne: `SELECT ${cols} FROM blob_item WHERE id = ?1`,
+              insert: `INSERT INTO blob_item (%s) VALUES (%s) RETURNING ${cols}`,
+              update: 'UPDATE blob_item SET %s WHERE id = ?%d',
+              returning: ` RETURNING ${cols}`,
+            },
+            uniqueKeys: { id: { conflict: '(id)', keep: 'id = blob_item.id' } },
+          },
+        },
+      };
+      interface BlobRepo {
+        createOne(input: { id: string; payload?: string | null }): Promise<{ id: string; payload: string | null }>;
+        getOne(id: string): Promise<{ id: string; payload: string | null }>;
+        updateOne(id: string, update: { payload?: string | null }): Promise<{ id: string; payload: string | null }>;
+      }
+      const orm = sqliteOrm<{ blobItem: BlobRepo }>(db, blobDef);
+      const b64 = btoa(String.fromCharCode(0x00, 0x01, 0xfe, 0xff, 0x42));
+      const created = await orm.blobItem.createOne({ id: 'b1', payload: b64 });
+      expect(created.payload).toBe(b64);
+      const got = await orm.blobItem.getOne('b1');
+      expect(got.payload).toBe(b64);
+      const raw = await db.prepare('SELECT typeof(payload) AS kind FROM blob_item WHERE id = ?1').bind('b1').first<{ kind: string }>();
+      expect(raw?.kind).toBe('blob');
+      const cleared = await orm.blobItem.updateOne('b1', { payload: null });
+      expect(cleared.payload).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+
   test('updateOneIfVersion and deleteOneIfVersion distinguish 404 missing from 409 VersionConflictError on SQLite (#679)', async () => {
     const db = openSqlite(join(dir, 'version-fencing.sqlite'));
     try {

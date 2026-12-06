@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/parable-work/superschematic/generator"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 
@@ -123,7 +124,7 @@ func TestCloudflareStateReachesTheCLI(t *testing.T) {
 		Cloud:  verifiedToken{},
 		Getenv: shellEnv{cloudflare.TokenEnv: "the-token", cloudflare.PassphraseEnv: "the-passphrase"}.get,
 	}
-	reg, err := registry.Assemble(registry.DefaultNaming(), ext, pulumi.Extension{})
+	reg, err := generator.Assemble(registry.DefaultNaming(), ext, pulumi.Extension{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -20,6 +20,9 @@ pub struct DeclaredField {
     /// may (D104). Only a value field is held to one: every other owned
     /// field is a column that takes NULL.
     pub optional: bool,
+    /// Whether a create gives its value (`"fromCreate": true`, D147: Aliased's
+    /// `name`), which the core sets on the new row; only a value field is.
+    pub from_create: bool,
     pub description: String,
 }
 
@@ -150,6 +153,7 @@ fn fields(entries: &[Value]) -> Vec<DeclaredField> {
                 name: field.get("name")?.as_str()?.to_owned(),
                 type_name: field.get("type")?.as_str()?.to_owned(),
                 optional: field.get("optional") == Some(&Value::Bool(true)),
+                from_create: field.get("fromCreate") == Some(&Value::Bool(true)),
                 description: text(field.get("description")),
             })
         })

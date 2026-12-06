@@ -1,0 +1,19 @@
+{
+  "package": "kubernetes",
+  "version": "4.35.1",
+  "native": true,
+  "sources": [
+    {
+      "name": "schema.json",
+      "url": "https://raw.githubusercontent.com/pulumi/pulumi-kubernetes/v4.35.1/provider/cmd/pulumi-resource-kubernetes/schema.json",
+      "sha256": "004184c8f2c67d339ab1fd49a6c9da906c196aeac776294c4ea082fefb222d9f"
+    }
+  ],
+  "types": [
+    "kubernetes:apps/v1:Deployment",
+    "kubernetes:core/v1:Secret",
+    "kubernetes:core/v1:Service",
+    "kubernetes:core/v1:ServiceAccount",
+    "kubernetes:networking.k8s.io/v1:NetworkPolicy"
+  ]
+}

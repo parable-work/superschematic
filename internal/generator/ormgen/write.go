@@ -38,13 +38,35 @@ type RepositoryOutput struct {
 	// HasTenancy reports whether the database uses row-level multi-tenancy
 	// (#923), and HTTPRuntimeGoModule is the HTTP runtime module path
 	// supplying the tenancy package.
-	HasTenancy          bool
-	HTTPRuntimeGoModule string
+	HasTenancy            bool
+	HTTPRuntimeGoModule   string
+	SchemaRuntimeGoModule string
+	DefaultLimit          int
+	SearchQueues          map[string]string
 
 	// SchemaHasBlindIndexFields reports whether any repository in the schema
 	// has a @blindIndex Encrypted<T> field (#661), so filter calls bind the
 	// database keyring before evaluating predicates.
 	SchemaHasBlindIndexFields bool
+}
+
+// SearchQueueOf returns the SearchQueue of the repository for typeName, or "".
+func (r RepositoryOutput) SearchQueueOf(typeName string) string {
+	return r.SearchQueues[typeName]
+}
+
+// HasMergeSearchWakes reports whether any SQLite merge step targets a table
+// with a SearchQueue.
+func (r RepositoryOutput) HasMergeSearchWakes() bool {
+	if r.SQLite == nil || r.SQLite.Merge == nil {
+		return false
+	}
+	for _, step := range r.SQLite.Merge.Steps {
+		if r.SearchQueues[step.Source] != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // VersionGraphOutput wraps one version graph with module-level metadata for
@@ -305,21 +327,30 @@ func WriteORMWithProfile(output *ORMOutput, outputDir string, prof *profile.Prof
 		}
 	}
 
+	searchQueues := make(map[string]string, len(output.Repositories))
+	for _, repo := range output.Repositories {
+		if repo.SearchQueue != "" {
+			searchQueues[repo.TypeName] = repo.SearchQueue
+		}
+	}
 	repositoryTasks := make([]func() error, 0, len(output.Repositories))
 	for _, repo := range output.Repositories {
 		repo := repo
 		repoOutput := RepositoryOutput{
-			Repository:   repo,
-			TypesModule:  output.TypesModule,
-			Timestamp:    output.Timestamp,
-			UUIDGoType:   output.UUIDGoType,
-			UserIDGoType: output.UserIDGoType,
+			Repository:            repo,
+			TypesModule:           output.TypesModule,
+			Timestamp:             output.Timestamp,
+			UUIDGoType:            output.UUIDGoType,
+			UserIDGoType:          output.UserIDGoType,
+			RequireUpdatedBy:      output.Actor.RequireUpdatedBy,
+			RulesGoModule:         output.Naming.RulesGoModule,
+			HeldByAccess:          output.HeldByAccess(),
+			HasTenancy:            output.HasTenancy,
+			HTTPRuntimeGoModule:   output.Naming.HTTPRuntimeGoModule,
+			SchemaRuntimeGoModule: output.Naming.SchemaRuntimeGoModule,
+			DefaultLimit:          output.DefaultLimit,
+			SearchQueues:          searchQueues,
 		}
-		repoOutput.RequireUpdatedBy = output.Actor.RequireUpdatedBy
-		repoOutput.RulesGoModule = output.Naming.RulesGoModule
-		repoOutput.HeldByAccess = output.HeldByAccess()
-		repoOutput.HasTenancy = output.HasTenancy
-		repoOutput.HTTPRuntimeGoModule = output.Naming.HTTPRuntimeGoModule
 		repoOutput.SchemaHasBlindIndexFields = output.HasBlindIndexFields
 		repositoryTasks = append(repositoryTasks, func() error {
 			filename := fmt.Sprintf("repository_%s.go", codegen.ToSnakeCase(repo.TypeName))
