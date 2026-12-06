@@ -93,7 +93,7 @@ use common::{camel, column_types, p, snake, storage_key, Param};
 /// The transcripts every dialect replays, each with the steps it holds,
 /// the testkit's floor (`tests/transcript.rs`): each dialect replays every
 /// one, so a regression cannot pass by skipping.
-const TRANSCRIPTS: [(&str, usize); 42] = [
+const TRANSCRIPTS: [(&str, usize); 43] = [
     ("core-workflow", 96),
     ("core-timers", TIMERS_FLOOR),
     ("core-reactions", REACTIONS_FLOOR),
@@ -134,6 +134,7 @@ const TRANSCRIPTS: [(&str, usize); 42] = [
     ("core-bundles", BUNDLES_FLOOR),
     ("core-timers-write", TIMERS_WRITE_FLOOR),
     ("core-workflow-named", WORKFLOW_NAMED_FLOOR),
+    ("core-reactions-set", REACTIONS_SET_FLOOR),
     ("core-declarative", DECLARATIVE_FLOOR),
     ("acme-rating", ACME_RATING_FLOOR),
 ];
@@ -400,6 +401,15 @@ const TIMERS_WRITE_FLOOR: usize = 35;
 /// none, another team's named state refused, and a create that starts in a
 /// named state of the initial category, one of another refused.
 const WORKFLOW_NAMED_FLOOR: usize = 37;
+/// core-reactions-set's floor (#818): 64 steps of the scenarios written by
+/// hand, 43 commands and 21 checks: a rule's set of its row's own fields
+/// (a literal, null, a field of the row), heard in turn by the row's own
+/// rule from its queue, and a set that changes nothing writing nothing; a
+/// set of the row a link points at, an update of another type's row in the
+/// change command of the row the rule heard, which the target's own rule
+/// hears; a StateRules veto of that update, which leaves the target; an
+/// anyTerminal rule's set from the linking row; and the define refusals.
+const REACTIONS_SET_FLOOR: usize = 64;
 /// core-declarative's floor (D103's step 5): the steps of the scenarios
 /// written by hand over test.Votes, a behavior whose declaration states its
 /// rules, which the transcript holds whole and the core is handed before

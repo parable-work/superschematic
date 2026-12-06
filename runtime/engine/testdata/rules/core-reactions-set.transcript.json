@@ -1,0 +1,5079 @@
+{
+  "file": "core-reactions-set",
+  "source": "runtime/engine/testdata/rules/scenarios/core-reactions-set.json",
+  "behaviors": [
+    "Workflow",
+    "Reactions",
+    "Constants",
+    "StateRules",
+    "Approvals",
+    "Timers",
+    "Lease",
+    "Presence",
+    "Budget",
+    "Retries",
+    "Seats",
+    "Reconcile",
+    "Schedules",
+    "Pool",
+    "Rollups",
+    "Dependencies",
+    "Numbering",
+    "Revisions",
+    "Comments",
+    "Derived",
+    "Provenance",
+    "Stock",
+    "Holds",
+    "Calendar",
+    "Payments",
+    "Recurrence",
+    "Blueprint",
+    "Aliased",
+    "Moderation"
+  ],
+  "scenarios": [
+    {
+      "name": "Reactions set > a rule sets fields of the row itself: a literal, null, which clears a field, and a field of the row; the row's own rule hears the write; and a set that leaves the fields as they are writes nothing",
+      "clock": {
+        "fixed": 1000000
+      },
+      "types": [
+        {
+          "name": "Task",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "note",
+              "type": "string"
+            },
+            {
+              "name": "points",
+              "type": "object"
+            },
+            {
+              "name": "flagged",
+              "type": "boolean"
+            },
+            {
+              "name": "assignee",
+              "type": "string"
+            }
+          ],
+          "versions": [
+            {
+              "name": "Task",
+              "uses": [
+                {
+                  "behavior": "Workflow",
+                  "config": {
+                    "states": [
+                      "todo",
+                      "doing",
+                      "done"
+                    ],
+                    "transitions": [
+                      {
+                        "from": "todo",
+                        "to": "doing"
+                      },
+                      {
+                        "from": "doing",
+                        "to": "done"
+                      },
+                      {
+                        "from": "done",
+                        "to": "todo"
+                      }
+                    ]
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Reactions",
+                  "config": {
+                    "rules": [
+                      {
+                        "when": {
+                          "enters": "doing"
+                        },
+                        "then": {
+                          "set": {
+                            "flagged": true
+                          }
+                        }
+                      },
+                      {
+                        "when": {
+                          "changes": {
+                            "field": "flagged",
+                            "to": true
+                          }
+                        },
+                        "then": {
+                          "set": {
+                            "note": "flagged"
+                          }
+                        }
+                      },
+                      {
+                        "when": {
+                          "enters": "done"
+                        },
+                        "then": {
+                          "set": {
+                            "assignee": null,
+                            "flagged": false,
+                            "note": {
+                              "field": "title"
+                            },
+                            "points": 0
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "title",
+                  "type": "string"
+                },
+                {
+                  "name": "note",
+                  "type": "string"
+                },
+                {
+                  "name": "points",
+                  "type": "Generic.Int64"
+                },
+                {
+                  "name": "flagged",
+                  "type": "boolean"
+                },
+                {
+                  "name": "assignee",
+                  "type": "string"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "kind": "check",
+          "step": 2,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Task",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "todo",
+                    "doing",
+                    "done"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "todo",
+                      "to": "doing"
+                    },
+                    {
+                      "from": "doing",
+                      "to": "done"
+                    },
+                    {
+                      "from": "done",
+                      "to": "todo"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "enters": "doing"
+                      },
+                      "then": {
+                        "set": {
+                          "flagged": true
+                        }
+                      }
+                    },
+                    {
+                      "when": {
+                        "changes": {
+                          "field": "flagged",
+                          "to": true
+                        }
+                      },
+                      "then": {
+                        "set": {
+                          "note": "flagged"
+                        }
+                      }
+                    },
+                    {
+                      "when": {
+                        "enters": "done"
+                      },
+                      "then": {
+                        "set": {
+                          "assignee": null,
+                          "flagged": false,
+                          "note": {
+                            "field": "title"
+                          },
+                          "points": 0
+                        }
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "note",
+                "type": "string"
+              },
+              {
+                "name": "points",
+                "type": "Generic.Int64"
+              },
+              {
+                "name": "flagged",
+                "type": "boolean"
+              },
+              {
+                "name": "assignee",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 3,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Task",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "todo",
+                    "doing",
+                    "done"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "todo",
+                      "to": "doing"
+                    },
+                    {
+                      "from": "doing",
+                      "to": "done"
+                    },
+                    {
+                      "from": "done",
+                      "to": "todo"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "enters": "doing"
+                      },
+                      "then": {
+                        "set": {
+                          "flagged": true
+                        }
+                      }
+                    },
+                    {
+                      "when": {
+                        "changes": {
+                          "field": "flagged",
+                          "to": true
+                        }
+                      },
+                      "then": {
+                        "set": {
+                          "note": "flagged"
+                        }
+                      }
+                    },
+                    {
+                      "when": {
+                        "enters": "done"
+                      },
+                      "then": {
+                        "set": {
+                          "assignee": null,
+                          "flagged": false,
+                          "note": {
+                            "field": "title"
+                          },
+                          "points": 0
+                        }
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "note",
+                "type": "string"
+              },
+              {
+                "name": "points",
+                "type": "Generic.Int64"
+              },
+              {
+                "name": "flagged",
+                "type": "boolean"
+              },
+              {
+                "name": "assignee",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "command",
+          "step": 4,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "create",
+              "id": "t1",
+              "own": {
+                "title": "Fix",
+                "assignee": "ann",
+                "points": 3
+              },
+              "params": {}
+            },
+            "request": "request-1"
+          },
+          "expect": {
+            "key": "t1",
+            "row": {
+              "own": {
+                "title": "Fix",
+                "assignee": "ann",
+                "points": 3
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "todo",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 5,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1000500,
+            "action": {
+              "kind": "change",
+              "key": "t1",
+              "change": {
+                "write": "insert",
+                "at": 1000000,
+                "after": {
+                  "own": {
+                    "title": "Fix",
+                    "assignee": "ann",
+                    "points": 3
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "todo",
+                      "enteredAt": 1000000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-2"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Fix",
+                "assignee": "ann",
+                "points": 3
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "todo",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 6,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1001000,
+            "action": {
+              "kind": "operation",
+              "key": "t1",
+              "useId": "Workflow",
+              "operation": "transition",
+              "params": {
+                "to": "doing"
+              }
+            },
+            "request": "request-3"
+          },
+          "expect": {
+            "result": {
+              "from": "todo",
+              "to": "doing"
+            },
+            "row": {
+              "own": {
+                "title": "Fix",
+                "assignee": "ann",
+                "points": 3
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "doing",
+                  "enteredAt": 1001000
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 7,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1001500,
+            "action": {
+              "kind": "change",
+              "key": "t1",
+              "change": {
+                "write": "update",
+                "at": 1001000,
+                "before": {
+                  "own": {
+                    "title": "Fix",
+                    "assignee": "ann",
+                    "points": 3
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "todo",
+                      "enteredAt": 1000000
+                    }
+                  }
+                },
+                "after": {
+                  "own": {
+                    "title": "Fix",
+                    "assignee": "ann",
+                    "points": 3
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "doing",
+                      "enteredAt": 1001000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-4"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Fix",
+                "assignee": "ann",
+                "points": 3,
+                "flagged": true
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "doing",
+                  "enteredAt": 1001000
+                }
+              }
+            },
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 7,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1001500,
+            "action": {
+              "kind": "change",
+              "key": "t1",
+              "change": {
+                "write": "update",
+                "at": 1001500,
+                "before": {
+                  "own": {
+                    "title": "Fix",
+                    "assignee": "ann",
+                    "points": 3
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "doing",
+                      "enteredAt": 1001000
+                    }
+                  }
+                },
+                "after": {
+                  "own": {
+                    "title": "Fix",
+                    "assignee": "ann",
+                    "points": 3,
+                    "flagged": true
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "doing",
+                      "enteredAt": 1001000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-5"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Fix",
+                "assignee": "ann",
+                "points": 3,
+                "flagged": true,
+                "note": "flagged"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "doing",
+                  "enteredAt": 1001000
+                }
+              }
+            },
+            "version": 4
+          }
+        },
+        {
+          "kind": "command",
+          "step": 7,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1001500,
+            "action": {
+              "kind": "change",
+              "key": "t1",
+              "change": {
+                "write": "update",
+                "at": 1001500,
+                "before": {
+                  "own": {
+                    "title": "Fix",
+                    "assignee": "ann",
+                    "points": 3,
+                    "flagged": true
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "doing",
+                      "enteredAt": 1001000
+                    }
+                  }
+                },
+                "after": {
+                  "own": {
+                    "title": "Fix",
+                    "assignee": "ann",
+                    "points": 3,
+                    "flagged": true,
+                    "note": "flagged"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "doing",
+                      "enteredAt": 1001000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-6"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Fix",
+                "assignee": "ann",
+                "points": 3,
+                "flagged": true,
+                "note": "flagged"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "doing",
+                  "enteredAt": 1001000
+                }
+              }
+            },
+            "version": 4
+          }
+        },
+        {
+          "kind": "command",
+          "step": 9,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1002000,
+            "action": {
+              "kind": "operation",
+              "key": "t1",
+              "useId": "Workflow",
+              "operation": "transition",
+              "params": {
+                "to": "done"
+              }
+            },
+            "request": "request-7"
+          },
+          "expect": {
+            "result": {
+              "from": "doing",
+              "to": "done"
+            },
+            "row": {
+              "own": {
+                "title": "Fix",
+                "assignee": "ann",
+                "points": 3,
+                "flagged": true,
+                "note": "flagged"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "done",
+                  "enteredAt": 1002000
+                }
+              }
+            },
+            "version": 5
+          }
+        },
+        {
+          "kind": "command",
+          "step": 10,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1002500,
+            "action": {
+              "kind": "change",
+              "key": "t1",
+              "change": {
+                "write": "update",
+                "at": 1002000,
+                "before": {
+                  "own": {
+                    "title": "Fix",
+                    "assignee": "ann",
+                    "points": 3,
+                    "flagged": true,
+                    "note": "flagged"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "doing",
+                      "enteredAt": 1001000
+                    }
+                  }
+                },
+                "after": {
+                  "own": {
+                    "title": "Fix",
+                    "assignee": "ann",
+                    "points": 3,
+                    "flagged": true,
+                    "note": "flagged"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "done",
+                      "enteredAt": 1002000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-8"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Fix",
+                "points": 0,
+                "flagged": false,
+                "note": "Fix"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "done",
+                  "enteredAt": 1002000
+                }
+              }
+            },
+            "version": 6
+          }
+        },
+        {
+          "kind": "command",
+          "step": 10,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1002500,
+            "action": {
+              "kind": "change",
+              "key": "t1",
+              "change": {
+                "write": "update",
+                "at": 1002500,
+                "before": {
+                  "own": {
+                    "title": "Fix",
+                    "assignee": "ann",
+                    "points": 3,
+                    "flagged": true,
+                    "note": "flagged"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "done",
+                      "enteredAt": 1002000
+                    }
+                  }
+                },
+                "after": {
+                  "own": {
+                    "title": "Fix",
+                    "points": 0,
+                    "flagged": false,
+                    "note": "Fix"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "done",
+                      "enteredAt": 1002000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-9"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Fix",
+                "points": 0,
+                "flagged": false,
+                "note": "Fix"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "done",
+                  "enteredAt": 1002000
+                }
+              }
+            },
+            "version": 6
+          }
+        },
+        {
+          "kind": "command",
+          "step": 12,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1002500,
+            "action": {
+              "kind": "create",
+              "id": "t2",
+              "own": {
+                "title": "Ship",
+                "flagged": true,
+                "note": "flagged"
+              },
+              "params": {}
+            },
+            "request": "request-10"
+          },
+          "expect": {
+            "key": "t2",
+            "row": {
+              "own": {
+                "title": "Ship",
+                "flagged": true,
+                "note": "flagged"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "todo",
+                  "enteredAt": 1002500
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 13,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1003000,
+            "action": {
+              "kind": "operation",
+              "key": "t2",
+              "useId": "Workflow",
+              "operation": "transition",
+              "params": {
+                "to": "doing"
+              }
+            },
+            "request": "request-11"
+          },
+          "expect": {
+            "result": {
+              "from": "todo",
+              "to": "doing"
+            },
+            "row": {
+              "own": {
+                "title": "Ship",
+                "flagged": true,
+                "note": "flagged"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "doing",
+                  "enteredAt": 1003000
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 14,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1003500,
+            "action": {
+              "kind": "change",
+              "key": "t2",
+              "change": {
+                "write": "insert",
+                "at": 1002500,
+                "after": {
+                  "own": {
+                    "title": "Ship",
+                    "flagged": true,
+                    "note": "flagged"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "todo",
+                      "enteredAt": 1002500
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-12"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Ship",
+                "flagged": true,
+                "note": "flagged"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "doing",
+                  "enteredAt": 1003000
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 14,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1003500,
+            "action": {
+              "kind": "change",
+              "key": "t2",
+              "change": {
+                "write": "update",
+                "at": 1003000,
+                "before": {
+                  "own": {
+                    "title": "Ship",
+                    "flagged": true,
+                    "note": "flagged"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "todo",
+                      "enteredAt": 1002500
+                    }
+                  }
+                },
+                "after": {
+                  "own": {
+                    "title": "Ship",
+                    "flagged": true,
+                    "note": "flagged"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "doing",
+                      "enteredAt": 1003000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-13"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Ship",
+                "flagged": true,
+                "note": "flagged"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "doing",
+                  "enteredAt": 1003000
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 15,
+          "call": "instances.update",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1004000,
+            "action": {
+              "kind": "update",
+              "key": "t2",
+              "patch": {
+                "note": "kept"
+              }
+            },
+            "request": "request-14"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Ship",
+                "flagged": true,
+                "note": "kept"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "doing",
+                  "enteredAt": 1003000
+                }
+              }
+            },
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 16,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1004500,
+            "action": {
+              "kind": "change",
+              "key": "t2",
+              "change": {
+                "write": "update",
+                "at": 1004000,
+                "before": {
+                  "own": {
+                    "title": "Ship",
+                    "flagged": true,
+                    "note": "flagged"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "doing",
+                      "enteredAt": 1003000
+                    }
+                  }
+                },
+                "after": {
+                  "own": {
+                    "title": "Ship",
+                    "flagged": true,
+                    "note": "kept"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "doing",
+                      "enteredAt": 1003000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-15"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Ship",
+                "flagged": true,
+                "note": "kept"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "doing",
+                  "enteredAt": 1003000
+                }
+              }
+            },
+            "version": 3
+          }
+        }
+      ],
+      "skipped": [
+        {
+          "step": 1,
+          "call": "open",
+          "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
+        },
+        {
+          "step": 8,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        },
+        {
+          "step": 11,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        },
+        {
+          "step": 17,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        }
+      ]
+    },
+    {
+      "name": "Reactions set > a rule sets fields of the row its link points at, with fields of the row it heard; the target's own rule hears the write; and a guard of the target vetoes an update, which leaves it and lets the rule's other set stand",
+      "clock": {
+        "fixed": 1000000
+      },
+      "types": [
+        {
+          "name": "Project",
+          "fields": [
+            {
+              "name": "name",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "headline",
+              "type": "string"
+            },
+            {
+              "name": "stage",
+              "type": "string"
+            },
+            {
+              "name": "leadId",
+              "type": "string"
+            }
+          ],
+          "versions": [
+            {
+              "name": "Project",
+              "uses": [
+                {
+                  "behavior": "Workflow",
+                  "config": {
+                    "states": [
+                      "planned",
+                      "active",
+                      "done"
+                    ],
+                    "transitions": [
+                      {
+                        "from": "planned",
+                        "to": "active"
+                      },
+                      {
+                        "from": "active",
+                        "to": "done"
+                      }
+                    ]
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "StateRules",
+                  "config": {
+                    "states": {
+                      "done": {
+                        "frozen": [
+                          "headline"
+                        ]
+                      }
+                    }
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Reactions",
+                  "config": {
+                    "rules": [
+                      {
+                        "when": {
+                          "changes": {
+                            "field": "stage",
+                            "to": "started"
+                          }
+                        },
+                        "then": {
+                          "transition": "active"
+                        }
+                      }
+                    ]
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "name",
+                  "type": "string"
+                },
+                {
+                  "name": "headline",
+                  "type": "string"
+                },
+                {
+                  "name": "stage",
+                  "type": "string"
+                },
+                {
+                  "name": "leadId",
+                  "type": "string",
+                  "relation": {
+                    "name": "lead",
+                    "type": "User"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Task",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "projectId",
+              "type": "string"
+            },
+            {
+              "name": "ownerId",
+              "type": "string"
+            }
+          ],
+          "versions": [
+            {
+              "name": "Task",
+              "uses": [
+                {
+                  "behavior": "Workflow",
+                  "config": {
+                    "states": [
+                      "todo",
+                      "doing",
+                      "done"
+                    ],
+                    "transitions": [
+                      {
+                        "from": "todo",
+                        "to": "doing"
+                      },
+                      {
+                        "from": "doing",
+                        "to": "done"
+                      }
+                    ]
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Reactions",
+                  "config": {
+                    "rules": [
+                      {
+                        "when": {
+                          "enters": "doing"
+                        },
+                        "then": {
+                          "link": "project",
+                          "set": {
+                            "headline": {
+                              "field": "title"
+                            },
+                            "lead": {
+                              "field": "owner"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "when": {
+                          "enters": "doing"
+                        },
+                        "then": {
+                          "link": "project",
+                          "set": {
+                            "stage": "started"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "title",
+                  "type": "string"
+                },
+                {
+                  "name": "projectId",
+                  "type": "string",
+                  "relation": {
+                    "name": "project",
+                    "type": "Project"
+                  }
+                },
+                {
+                  "name": "ownerId",
+                  "type": "string",
+                  "relation": {
+                    "name": "owner",
+                    "type": "User"
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "kind": "check",
+          "step": 2,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Project",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "planned",
+                    "active",
+                    "done"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "planned",
+                      "to": "active"
+                    },
+                    {
+                      "from": "active",
+                      "to": "done"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "StateRules",
+                "config": {
+                  "states": {
+                    "done": {
+                      "frozen": [
+                        "headline"
+                      ]
+                    }
+                  }
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "changes": {
+                          "field": "stage",
+                          "to": "started"
+                        }
+                      },
+                      "then": {
+                        "transition": "active"
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "headline",
+                "type": "string"
+              },
+              {
+                "name": "stage",
+                "type": "string"
+              },
+              {
+                "name": "leadId",
+                "type": "string",
+                "relation": {
+                  "name": "lead",
+                  "type": "User"
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 3,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Project",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "planned",
+                    "active",
+                    "done"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "planned",
+                      "to": "active"
+                    },
+                    {
+                      "from": "active",
+                      "to": "done"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "StateRules",
+                "config": {
+                  "states": {
+                    "done": {
+                      "frozen": [
+                        "headline"
+                      ]
+                    }
+                  }
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "changes": {
+                          "field": "stage",
+                          "to": "started"
+                        }
+                      },
+                      "then": {
+                        "transition": "active"
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "headline",
+                "type": "string"
+              },
+              {
+                "name": "stage",
+                "type": "string"
+              },
+              {
+                "name": "leadId",
+                "type": "string",
+                "relation": {
+                  "name": "lead",
+                  "type": "User"
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 4,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Task",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "todo",
+                    "doing",
+                    "done"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "todo",
+                      "to": "doing"
+                    },
+                    {
+                      "from": "doing",
+                      "to": "done"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "enters": "doing"
+                      },
+                      "then": {
+                        "link": "project",
+                        "set": {
+                          "headline": {
+                            "field": "title"
+                          },
+                          "lead": {
+                            "field": "owner"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "when": {
+                        "enters": "doing"
+                      },
+                      "then": {
+                        "link": "project",
+                        "set": {
+                          "stage": "started"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "projectId",
+                "type": "string",
+                "relation": {
+                  "name": "project",
+                  "type": "Project"
+                }
+              },
+              {
+                "name": "ownerId",
+                "type": "string",
+                "relation": {
+                  "name": "owner",
+                  "type": "User"
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 5,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Task",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "todo",
+                    "doing",
+                    "done"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "todo",
+                      "to": "doing"
+                    },
+                    {
+                      "from": "doing",
+                      "to": "done"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "enters": "doing"
+                      },
+                      "then": {
+                        "link": "project",
+                        "set": {
+                          "headline": {
+                            "field": "title"
+                          },
+                          "lead": {
+                            "field": "owner"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "when": {
+                        "enters": "doing"
+                      },
+                      "then": {
+                        "link": "project",
+                        "set": {
+                          "stage": "started"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "projectId",
+                "type": "string",
+                "relation": {
+                  "name": "project",
+                  "type": "Project"
+                }
+              },
+              {
+                "name": "ownerId",
+                "type": "string",
+                "relation": {
+                  "name": "owner",
+                  "type": "User"
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "command",
+          "step": 6,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Project",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "create",
+              "id": "p1",
+              "own": {
+                "name": "Site"
+              },
+              "params": {}
+            },
+            "request": "request-1"
+          },
+          "expect": {
+            "key": "p1",
+            "row": {
+              "own": {
+                "name": "Site"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "planned",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 7,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "create",
+              "id": "t1",
+              "own": {
+                "title": "Fix",
+                "projectId": "p1",
+                "ownerId": "u1"
+              },
+              "params": {}
+            },
+            "request": "request-2"
+          },
+          "expect": {
+            "key": "t1",
+            "row": {
+              "own": {
+                "title": "Fix",
+                "projectId": "p1",
+                "ownerId": "u1"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "todo",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 8,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Project",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1000500,
+            "action": {
+              "kind": "change",
+              "key": "p1",
+              "change": {
+                "write": "insert",
+                "at": 1000000,
+                "after": {
+                  "own": {
+                    "name": "Site"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "planned",
+                      "enteredAt": 1000000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-3"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "name": "Site"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "planned",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 8,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1000500,
+            "action": {
+              "kind": "change",
+              "key": "t1",
+              "change": {
+                "write": "insert",
+                "at": 1000000,
+                "after": {
+                  "own": {
+                    "title": "Fix",
+                    "projectId": "p1",
+                    "ownerId": "u1"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "todo",
+                      "enteredAt": 1000000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-4"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Fix",
+                "projectId": "p1",
+                "ownerId": "u1"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "todo",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 9,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1001000,
+            "action": {
+              "kind": "operation",
+              "key": "t1",
+              "useId": "Workflow",
+              "operation": "transition",
+              "params": {
+                "to": "doing"
+              }
+            },
+            "request": "request-5"
+          },
+          "expect": {
+            "result": {
+              "from": "todo",
+              "to": "doing"
+            },
+            "row": {
+              "own": {
+                "title": "Fix",
+                "projectId": "p1",
+                "ownerId": "u1"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "doing",
+                  "enteredAt": 1001000
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 10,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1001500,
+            "action": {
+              "kind": "change",
+              "key": "t1",
+              "change": {
+                "write": "update",
+                "at": 1001000,
+                "before": {
+                  "own": {
+                    "title": "Fix",
+                    "projectId": "p1",
+                    "ownerId": "u1"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "todo",
+                      "enteredAt": 1000000
+                    }
+                  }
+                },
+                "after": {
+                  "own": {
+                    "title": "Fix",
+                    "projectId": "p1",
+                    "ownerId": "u1"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "doing",
+                      "enteredAt": 1001000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-6"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Fix",
+                "projectId": "p1",
+                "ownerId": "u1"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "doing",
+                  "enteredAt": 1001000
+                }
+              }
+            },
+            "others": [
+              {
+                "type": "Project",
+                "key": "p1",
+                "row": {
+                  "own": {
+                    "name": "Site",
+                    "headline": "Fix",
+                    "leadId": "u1",
+                    "stage": "started"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "planned",
+                      "enteredAt": 1000000
+                    }
+                  }
+                }
+              }
+            ],
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 10,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Project",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1001500,
+            "action": {
+              "kind": "change",
+              "key": "p1",
+              "change": {
+                "write": "update",
+                "at": 1001500,
+                "before": {
+                  "own": {
+                    "name": "Site"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "planned",
+                      "enteredAt": 1000000
+                    }
+                  }
+                },
+                "after": {
+                  "own": {
+                    "name": "Site",
+                    "headline": "Fix",
+                    "leadId": "u1",
+                    "stage": "started"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "planned",
+                      "enteredAt": 1000000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-7"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "name": "Site",
+                "headline": "Fix",
+                "leadId": "u1",
+                "stage": "started"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "active",
+                  "enteredAt": 1001500
+                }
+              }
+            },
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 10,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Project",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1001500,
+            "action": {
+              "kind": "change",
+              "key": "p1",
+              "change": {
+                "write": "update",
+                "at": 1001500,
+                "before": {
+                  "own": {
+                    "name": "Site",
+                    "headline": "Fix",
+                    "leadId": "u1",
+                    "stage": "started"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "planned",
+                      "enteredAt": 1000000
+                    }
+                  }
+                },
+                "after": {
+                  "own": {
+                    "name": "Site",
+                    "headline": "Fix",
+                    "leadId": "u1",
+                    "stage": "started"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "active",
+                      "enteredAt": 1001500
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-8"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "name": "Site",
+                "headline": "Fix",
+                "leadId": "u1",
+                "stage": "started"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "active",
+                  "enteredAt": 1001500
+                }
+              }
+            },
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 12,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Project",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1002000,
+            "action": {
+              "kind": "create",
+              "id": "p2",
+              "own": {
+                "name": "Docs",
+                "headline": "Kept"
+              },
+              "params": {}
+            },
+            "request": "request-9"
+          },
+          "expect": {
+            "key": "p2",
+            "row": {
+              "own": {
+                "name": "Docs",
+                "headline": "Kept"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "planned",
+                  "enteredAt": 1002000
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 13,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Project",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1002100,
+            "action": {
+              "kind": "operation",
+              "key": "p2",
+              "useId": "Workflow",
+              "operation": "transition",
+              "params": {
+                "to": "active"
+              }
+            },
+            "request": "request-10"
+          },
+          "expect": {
+            "result": {
+              "from": "planned",
+              "to": "active"
+            },
+            "row": {
+              "own": {
+                "name": "Docs",
+                "headline": "Kept"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "active",
+                  "enteredAt": 1002100
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 14,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Project",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1002200,
+            "action": {
+              "kind": "operation",
+              "key": "p2",
+              "useId": "Workflow",
+              "operation": "transition",
+              "params": {
+                "to": "done"
+              }
+            },
+            "request": "request-11"
+          },
+          "expect": {
+            "result": {
+              "from": "active",
+              "to": "done"
+            },
+            "row": {
+              "own": {
+                "name": "Docs",
+                "headline": "Kept"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "done",
+                  "enteredAt": 1002200
+                }
+              }
+            },
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 15,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1002300,
+            "action": {
+              "kind": "create",
+              "id": "t2",
+              "own": {
+                "title": "Draft",
+                "projectId": "p2",
+                "ownerId": "u2"
+              },
+              "params": {}
+            },
+            "request": "request-12"
+          },
+          "expect": {
+            "key": "t2",
+            "row": {
+              "own": {
+                "title": "Draft",
+                "projectId": "p2",
+                "ownerId": "u2"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "todo",
+                  "enteredAt": 1002300
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 16,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1003000,
+            "action": {
+              "kind": "operation",
+              "key": "t2",
+              "useId": "Workflow",
+              "operation": "transition",
+              "params": {
+                "to": "doing"
+              }
+            },
+            "request": "request-13"
+          },
+          "expect": {
+            "result": {
+              "from": "todo",
+              "to": "doing"
+            },
+            "row": {
+              "own": {
+                "title": "Draft",
+                "projectId": "p2",
+                "ownerId": "u2"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "doing",
+                  "enteredAt": 1003000
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 17,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Project",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1003500,
+            "action": {
+              "kind": "change",
+              "key": "p2",
+              "change": {
+                "write": "insert",
+                "at": 1002000,
+                "after": {
+                  "own": {
+                    "name": "Docs",
+                    "headline": "Kept"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "planned",
+                      "enteredAt": 1002000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-14"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "name": "Docs",
+                "headline": "Kept"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "done",
+                  "enteredAt": 1002200
+                }
+              }
+            },
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 17,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Project",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1003500,
+            "action": {
+              "kind": "change",
+              "key": "p2",
+              "change": {
+                "write": "update",
+                "at": 1002100,
+                "before": {
+                  "own": {
+                    "name": "Docs",
+                    "headline": "Kept"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "planned",
+                      "enteredAt": 1002000
+                    }
+                  }
+                },
+                "after": {
+                  "own": {
+                    "name": "Docs",
+                    "headline": "Kept"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "active",
+                      "enteredAt": 1002100
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-15"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "name": "Docs",
+                "headline": "Kept"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "done",
+                  "enteredAt": 1002200
+                }
+              }
+            },
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 17,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Project",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1003500,
+            "action": {
+              "kind": "change",
+              "key": "p2",
+              "change": {
+                "write": "update",
+                "at": 1002200,
+                "before": {
+                  "own": {
+                    "name": "Docs",
+                    "headline": "Kept"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "active",
+                      "enteredAt": 1002100
+                    }
+                  }
+                },
+                "after": {
+                  "own": {
+                    "name": "Docs",
+                    "headline": "Kept"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "done",
+                      "enteredAt": 1002200
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-16"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "name": "Docs",
+                "headline": "Kept"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "done",
+                  "enteredAt": 1002200
+                }
+              }
+            },
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 17,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1003500,
+            "action": {
+              "kind": "change",
+              "key": "t2",
+              "change": {
+                "write": "insert",
+                "at": 1002300,
+                "after": {
+                  "own": {
+                    "title": "Draft",
+                    "projectId": "p2",
+                    "ownerId": "u2"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "todo",
+                      "enteredAt": 1002300
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-17"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Draft",
+                "projectId": "p2",
+                "ownerId": "u2"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "doing",
+                  "enteredAt": 1003000
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 17,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1003500,
+            "action": {
+              "kind": "change",
+              "key": "t2",
+              "change": {
+                "write": "update",
+                "at": 1003000,
+                "before": {
+                  "own": {
+                    "title": "Draft",
+                    "projectId": "p2",
+                    "ownerId": "u2"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "todo",
+                      "enteredAt": 1002300
+                    }
+                  }
+                },
+                "after": {
+                  "own": {
+                    "title": "Draft",
+                    "projectId": "p2",
+                    "ownerId": "u2"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "doing",
+                      "enteredAt": 1003000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-18"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Draft",
+                "projectId": "p2",
+                "ownerId": "u2"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "doing",
+                  "enteredAt": 1003000
+                }
+              }
+            },
+            "others": [
+              {
+                "type": "Project",
+                "key": "p2",
+                "row": {
+                  "own": {
+                    "name": "Docs",
+                    "headline": "Kept",
+                    "stage": "started"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "done",
+                      "enteredAt": 1002200
+                    }
+                  }
+                }
+              }
+            ],
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 17,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Project",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1003500,
+            "action": {
+              "kind": "change",
+              "key": "p2",
+              "change": {
+                "write": "update",
+                "at": 1003500,
+                "before": {
+                  "own": {
+                    "name": "Docs",
+                    "headline": "Kept"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "done",
+                      "enteredAt": 1002200
+                    }
+                  }
+                },
+                "after": {
+                  "own": {
+                    "name": "Docs",
+                    "headline": "Kept",
+                    "stage": "started"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "done",
+                      "enteredAt": 1002200
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-19"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "name": "Docs",
+                "headline": "Kept",
+                "stage": "started"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "done",
+                  "enteredAt": 1002200
+                }
+              }
+            },
+            "version": 4
+          }
+        }
+      ],
+      "skipped": [
+        {
+          "step": 1,
+          "call": "open",
+          "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
+        },
+        {
+          "step": 11,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        },
+        {
+          "step": 18,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        }
+      ]
+    },
+    {
+      "name": "Reactions set > an anyTerminal rule sets a field of its row to a field of the linking row whose write it heard, and a second rule of the same when moves it",
+      "clock": {
+        "fixed": 1000000
+      },
+      "types": [
+        {
+          "name": "Task",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "projectId",
+              "type": "string"
+            }
+          ],
+          "versions": [
+            {
+              "name": "Task",
+              "uses": [
+                {
+                  "behavior": "Workflow",
+                  "config": {
+                    "states": [
+                      "todo",
+                      "doing",
+                      "done",
+                      "failed"
+                    ],
+                    "transitions": [
+                      {
+                        "from": "todo",
+                        "to": "doing"
+                      },
+                      {
+                        "from": "doing",
+                        "to": "done"
+                      },
+                      {
+                        "from": "doing",
+                        "to": "failed"
+                      }
+                    ],
+                    "outcomes": {
+                      "done": "success",
+                      "failed": "failure"
+                    }
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "title",
+                  "type": "string"
+                },
+                {
+                  "name": "projectId",
+                  "type": "string",
+                  "relation": {
+                    "name": "project",
+                    "type": "Project"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Project",
+          "fields": [
+            {
+              "name": "name",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "headline",
+              "type": "string"
+            }
+          ],
+          "versions": [
+            {
+              "name": "Project",
+              "uses": [
+                {
+                  "behavior": "Workflow",
+                  "config": {
+                    "states": [
+                      "active",
+                      "failed"
+                    ],
+                    "transitions": [
+                      {
+                        "from": "active",
+                        "to": "failed"
+                      }
+                    ],
+                    "outcomes": {
+                      "failed": "failure"
+                    }
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Reactions",
+                  "config": {
+                    "rules": [
+                      {
+                        "when": {
+                          "anyTerminal": {
+                            "schema": "Task",
+                            "link": "project",
+                            "outcomes": [
+                              "failure"
+                            ]
+                          }
+                        },
+                        "then": {
+                          "set": {
+                            "headline": {
+                              "field": "title"
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "when": {
+                          "anyTerminal": {
+                            "schema": "Task",
+                            "link": "project",
+                            "outcomes": [
+                              "failure"
+                            ]
+                          }
+                        },
+                        "then": {
+                          "transition": "failed"
+                        }
+                      }
+                    ]
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "name",
+                  "type": "string"
+                },
+                {
+                  "name": "headline",
+                  "type": "string"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "kind": "check",
+          "step": 2,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Task",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "todo",
+                    "doing",
+                    "done",
+                    "failed"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "todo",
+                      "to": "doing"
+                    },
+                    {
+                      "from": "doing",
+                      "to": "done"
+                    },
+                    {
+                      "from": "doing",
+                      "to": "failed"
+                    }
+                  ],
+                  "outcomes": {
+                    "done": "success",
+                    "failed": "failure"
+                  }
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "projectId",
+                "type": "string",
+                "relation": {
+                  "name": "project",
+                  "type": "Project"
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 3,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Task",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "todo",
+                    "doing",
+                    "done",
+                    "failed"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "todo",
+                      "to": "doing"
+                    },
+                    {
+                      "from": "doing",
+                      "to": "done"
+                    },
+                    {
+                      "from": "doing",
+                      "to": "failed"
+                    }
+                  ],
+                  "outcomes": {
+                    "done": "success",
+                    "failed": "failure"
+                  }
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "projectId",
+                "type": "string",
+                "relation": {
+                  "name": "project",
+                  "type": "Project"
+                }
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 4,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Project",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "active",
+                    "failed"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "active",
+                      "to": "failed"
+                    }
+                  ],
+                  "outcomes": {
+                    "failed": "failure"
+                  }
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "anyTerminal": {
+                          "schema": "Task",
+                          "link": "project",
+                          "outcomes": [
+                            "failure"
+                          ]
+                        }
+                      },
+                      "then": {
+                        "set": {
+                          "headline": {
+                            "field": "title"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "when": {
+                        "anyTerminal": {
+                          "schema": "Task",
+                          "link": "project",
+                          "outcomes": [
+                            "failure"
+                          ]
+                        }
+                      },
+                      "then": {
+                        "transition": "failed"
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "headline",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 5,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Project",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "active",
+                    "failed"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "active",
+                      "to": "failed"
+                    }
+                  ],
+                  "outcomes": {
+                    "failed": "failure"
+                  }
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "anyTerminal": {
+                          "schema": "Task",
+                          "link": "project",
+                          "outcomes": [
+                            "failure"
+                          ]
+                        }
+                      },
+                      "then": {
+                        "set": {
+                          "headline": {
+                            "field": "title"
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "when": {
+                        "anyTerminal": {
+                          "schema": "Task",
+                          "link": "project",
+                          "outcomes": [
+                            "failure"
+                          ]
+                        }
+                      },
+                      "then": {
+                        "transition": "failed"
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "headline",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "command",
+          "step": 6,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Project",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "create",
+              "id": "p1",
+              "own": {
+                "name": "Launch"
+              },
+              "params": {}
+            },
+            "request": "request-1"
+          },
+          "expect": {
+            "key": "p1",
+            "row": {
+              "own": {
+                "name": "Launch"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "active",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 7,
+          "call": "instances.create",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "create",
+              "id": "t1",
+              "own": {
+                "title": "Deploy",
+                "projectId": "p1"
+              },
+              "params": {}
+            },
+            "request": "request-2"
+          },
+          "expect": {
+            "key": "t1",
+            "row": {
+              "own": {
+                "title": "Deploy",
+                "projectId": "p1"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "todo",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 8,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1001000,
+            "action": {
+              "kind": "operation",
+              "key": "t1",
+              "useId": "Workflow",
+              "operation": "transition",
+              "params": {
+                "to": "doing"
+              }
+            },
+            "request": "request-3"
+          },
+          "expect": {
+            "result": {
+              "from": "todo",
+              "to": "doing"
+            },
+            "row": {
+              "own": {
+                "title": "Deploy",
+                "projectId": "p1"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "doing",
+                  "enteredAt": 1001000
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 9,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Project",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1001500,
+            "action": {
+              "kind": "change",
+              "key": "p1",
+              "change": {
+                "write": "insert",
+                "at": 1000000,
+                "after": {
+                  "own": {
+                    "name": "Launch"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "active",
+                      "enteredAt": 1000000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-4"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "name": "Launch"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "active",
+                  "enteredAt": 1000000
+                }
+              }
+            },
+            "version": 1
+          }
+        },
+        {
+          "kind": "command",
+          "step": 9,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1001500,
+            "action": {
+              "kind": "change",
+              "key": "t1",
+              "change": {
+                "write": "insert",
+                "at": 1000000,
+                "after": {
+                  "own": {
+                    "title": "Deploy",
+                    "projectId": "p1"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "todo",
+                      "enteredAt": 1000000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-5"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Deploy",
+                "projectId": "p1"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "doing",
+                  "enteredAt": 1001000
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 9,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1001500,
+            "action": {
+              "kind": "change",
+              "key": "t1",
+              "change": {
+                "write": "update",
+                "at": 1001000,
+                "before": {
+                  "own": {
+                    "title": "Deploy",
+                    "projectId": "p1"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "todo",
+                      "enteredAt": 1000000
+                    }
+                  }
+                },
+                "after": {
+                  "own": {
+                    "title": "Deploy",
+                    "projectId": "p1"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "doing",
+                      "enteredAt": 1001000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-6"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Deploy",
+                "projectId": "p1"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "doing",
+                  "enteredAt": 1001000
+                }
+              }
+            },
+            "version": 2
+          }
+        },
+        {
+          "kind": "command",
+          "step": 11,
+          "call": "instances.invoke",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1002000,
+            "action": {
+              "kind": "operation",
+              "key": "t1",
+              "useId": "Workflow",
+              "operation": "transition",
+              "params": {
+                "to": "failed"
+              }
+            },
+            "request": "request-7"
+          },
+          "expect": {
+            "result": {
+              "from": "doing",
+              "to": "failed"
+            },
+            "row": {
+              "own": {
+                "title": "Deploy",
+                "projectId": "p1"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "failed",
+                  "enteredAt": 1002000
+                }
+              }
+            },
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 12,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Task",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1002500,
+            "action": {
+              "kind": "change",
+              "key": "t1",
+              "change": {
+                "write": "update",
+                "at": 1002000,
+                "before": {
+                  "own": {
+                    "title": "Deploy",
+                    "projectId": "p1"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "doing",
+                      "enteredAt": 1001000
+                    }
+                  }
+                },
+                "after": {
+                  "own": {
+                    "title": "Deploy",
+                    "projectId": "p1"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "failed",
+                      "enteredAt": 1002000
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-8"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "title": "Deploy",
+                "projectId": "p1"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "failed",
+                  "enteredAt": 1002000
+                }
+              }
+            },
+            "others": [
+              {
+                "type": "Project",
+                "key": "p1",
+                "row": {
+                  "own": {
+                    "name": "Launch",
+                    "headline": "Deploy"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "failed",
+                      "enteredAt": 1002500
+                    }
+                  }
+                }
+              }
+            ],
+            "version": 3
+          }
+        },
+        {
+          "kind": "command",
+          "step": 12,
+          "call": "runner.runDue",
+          "database": "{{dir:1}}/engine.db",
+          "type": "Project",
+          "version": 0,
+          "command": {
+            "caller": {
+              "subject": "runner",
+              "permissions": []
+            },
+            "now": 1002500,
+            "action": {
+              "kind": "change",
+              "key": "p1",
+              "change": {
+                "write": "update",
+                "at": 1002500,
+                "before": {
+                  "own": {
+                    "name": "Launch"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "active",
+                      "enteredAt": 1000000
+                    }
+                  }
+                },
+                "after": {
+                  "own": {
+                    "name": "Launch",
+                    "headline": "Deploy"
+                  },
+                  "owned": {
+                    "Workflow": {
+                      "status": "failed",
+                      "enteredAt": 1002500
+                    }
+                  }
+                }
+              }
+            },
+            "request": "request-9"
+          },
+          "expect": {
+            "row": {
+              "own": {
+                "name": "Launch",
+                "headline": "Deploy"
+              },
+              "owned": {
+                "Workflow": {
+                  "status": "failed",
+                  "enteredAt": 1002500
+                }
+              }
+            },
+            "version": 2
+          }
+        }
+      ],
+      "skipped": [
+        {
+          "step": 1,
+          "call": "open",
+          "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
+        },
+        {
+          "step": 10,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        },
+        {
+          "step": 13,
+          "call": "instances.get",
+          "reason": "a read of rows, which the transcript holds after each command that names one"
+        }
+      ]
+    },
+    {
+      "name": "Reactions set > a define refuses a set of a field the type lacks or a behavior owns, a field of the heard row the type lacks, a then that moves and sets, each and next, which wait for the next step of #818, and rules on the row itself that set one another off",
+      "clock": {
+        "fixed": 1000000
+      },
+      "types": [
+        {
+          "name": "Task",
+          "fields": [
+            {
+              "name": "title",
+              "type": "string",
+              "required": true
+            },
+            {
+              "name": "note",
+              "type": "string"
+            }
+          ],
+          "versions": [
+            {
+              "name": "Task",
+              "uses": [
+                {
+                  "behavior": "Workflow",
+                  "config": {
+                    "states": [
+                      "todo",
+                      "doing",
+                      "done"
+                    ],
+                    "transitions": [
+                      {
+                        "from": "todo",
+                        "to": "doing"
+                      },
+                      {
+                        "from": "doing",
+                        "to": "done"
+                      },
+                      {
+                        "from": "done",
+                        "to": "todo"
+                      }
+                    ]
+                  },
+                  "anchor": "type"
+                },
+                {
+                  "behavior": "Reactions",
+                  "config": {
+                    "rules": [
+                      {
+                        "when": {
+                          "changes": {
+                            "field": "note",
+                            "to": "a"
+                          }
+                        },
+                        "then": {
+                          "set": {
+                            "note": "b"
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "anchor": "type"
+                }
+              ],
+              "fields": [
+                {
+                  "name": "title",
+                  "type": "string"
+                },
+                {
+                  "name": "note",
+                  "type": "string"
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "kind": "check",
+          "step": 2,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Task",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "todo",
+                    "doing",
+                    "done"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "todo",
+                      "to": "doing"
+                    },
+                    {
+                      "from": "doing",
+                      "to": "done"
+                    },
+                    {
+                      "from": "done",
+                      "to": "todo"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "enters": "doing"
+                      },
+                      "then": {
+                        "set": {
+                          "colour": "red"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "note",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Task: behavior Reactions config: rule 1: then.set names colour, which is not a field of Task (title, note)",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Reactions",
+                    "index": 1,
+                    "behavior": "Reactions",
+                    "kind": "rule",
+                    "path": "/config",
+                    "message": "type Task: behavior Reactions config: rule 1: then.set names colour, which is not a field of Task (title, note)"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "check",
+          "step": 3,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Task",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "todo",
+                    "doing",
+                    "done"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "todo",
+                      "to": "doing"
+                    },
+                    {
+                      "from": "doing",
+                      "to": "done"
+                    },
+                    {
+                      "from": "done",
+                      "to": "todo"
+                    }
+                  ]
+                },
+                "anchor": {
+                  "field": "status"
+                }
+              },
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "enters": "doing"
+                      },
+                      "then": {
+                        "set": {
+                          "status": "done"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "note",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Task: behavior Reactions config: rule 1: then.set names status, which is behavior Workflow's field: only its operations change it",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Reactions",
+                    "index": 1,
+                    "behavior": "Reactions",
+                    "kind": "rule",
+                    "path": "/config",
+                    "message": "type Task: behavior Reactions config: rule 1: then.set names status, which is behavior Workflow's field: only its operations change it"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "check",
+          "step": 4,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Task",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "todo",
+                    "doing",
+                    "done"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "todo",
+                      "to": "doing"
+                    },
+                    {
+                      "from": "doing",
+                      "to": "done"
+                    },
+                    {
+                      "from": "done",
+                      "to": "todo"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "enters": "doing"
+                      },
+                      "then": {
+                        "set": {
+                          "note": {
+                            "field": "colour"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "note",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Task: behavior Reactions config: rule 1: then.set.note reads field colour, which is not a field of Task (title, note)",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Reactions",
+                    "index": 1,
+                    "behavior": "Reactions",
+                    "kind": "rule",
+                    "path": "/config",
+                    "message": "type Task: behavior Reactions config: rule 1: then.set.note reads field colour, which is not a field of Task (title, note)"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "check",
+          "step": 5,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Task",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "todo",
+                    "doing",
+                    "done"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "todo",
+                      "to": "doing"
+                    },
+                    {
+                      "from": "doing",
+                      "to": "done"
+                    },
+                    {
+                      "from": "done",
+                      "to": "todo"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "enters": "doing"
+                      },
+                      "then": {
+                        "transition": "done",
+                        "set": {
+                          "note": "x"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "note",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Task: behavior Reactions config: /rules/0/then: must match exactly one schema in oneOf",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Reactions",
+                    "index": 1,
+                    "behavior": "Reactions",
+                    "kind": "schema",
+                    "path": "/config/rules/0/then",
+                    "message": "must match exactly one schema in oneOf"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "check",
+          "step": 6,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Task",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "todo",
+                    "doing",
+                    "done"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "todo",
+                      "to": "doing"
+                    },
+                    {
+                      "from": "doing",
+                      "to": "done"
+                    },
+                    {
+                      "from": "done",
+                      "to": "todo"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "enters": "doing"
+                      },
+                      "then": {
+                        "set": {
+                          "note": [
+                            "x"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "note",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Task: behavior Reactions config: /rules/0/then/set/note: must match exactly one schema in oneOf; type Task: behavior Reactions config: /rules/0/then/set/note: must be object; type Task: behavior Reactions config: /rules/0/then/set/note: must be string,number,boolean,null",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Reactions",
+                    "index": 1,
+                    "behavior": "Reactions",
+                    "kind": "schema",
+                    "path": "/config/rules/0/then/set/note",
+                    "message": "must match exactly one schema in oneOf"
+                  },
+                  {
+                    "use": "Reactions",
+                    "index": 1,
+                    "behavior": "Reactions",
+                    "kind": "schema",
+                    "path": "/config/rules/0/then/set/note",
+                    "message": "must be object"
+                  },
+                  {
+                    "use": "Reactions",
+                    "index": 1,
+                    "behavior": "Reactions",
+                    "kind": "schema",
+                    "path": "/config/rules/0/then/set/note",
+                    "message": "must be string,number,boolean,null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "check",
+          "step": 7,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Task",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "todo",
+                    "doing",
+                    "done"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "todo",
+                      "to": "doing"
+                    },
+                    {
+                      "from": "doing",
+                      "to": "done"
+                    },
+                    {
+                      "from": "done",
+                      "to": "todo"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "enters": "done"
+                      },
+                      "then": {
+                        "each": {
+                          "schema": "Issue",
+                          "link": "task",
+                          "unfinished": true
+                        },
+                        "set": {
+                          "task": null
+                        }
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "note",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Task: behavior Reactions config: rule 1: then.each sets the instances of another type that link to this one, which waits for the next step of #818: a then sets fields of the instance itself, or of the one its link points to",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Reactions",
+                    "index": 1,
+                    "behavior": "Reactions",
+                    "kind": "rule",
+                    "path": "/config",
+                    "message": "type Task: behavior Reactions config: rule 1: then.each sets the instances of another type that link to this one, which waits for the next step of #818: a then sets fields of the instance itself, or of the one its link points to"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "check",
+          "step": 8,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Task",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "todo",
+                    "doing",
+                    "done"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "todo",
+                      "to": "doing"
+                    },
+                    {
+                      "from": "doing",
+                      "to": "done"
+                    },
+                    {
+                      "from": "done",
+                      "to": "todo"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "enters": "doing"
+                      },
+                      "then": {
+                        "set": {
+                          "note": {
+                            "next": {
+                              "by": "startsAt",
+                              "within": "team"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "note",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Task: behavior Reactions config: rule 1: then.set.note is { next }, the instance that follows the one a link points to, which waits for the next step of #818: a value is a string, a number, a boolean, null, or { field } of the instance the rule heard",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Reactions",
+                    "index": 1,
+                    "behavior": "Reactions",
+                    "kind": "rule",
+                    "path": "/config",
+                    "message": "type Task: behavior Reactions config: rule 1: then.set.note is { next }, the instance that follows the one a link points to, which waits for the next step of #818: a value is a string, a number, a boolean, null, or { field } of the instance the rule heard"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "check",
+          "step": 9,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Task",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "todo",
+                    "doing",
+                    "done"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "todo",
+                      "to": "doing"
+                    },
+                    {
+                      "from": "doing",
+                      "to": "done"
+                    },
+                    {
+                      "from": "done",
+                      "to": "todo"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "changes": {
+                          "field": "note",
+                          "to": "a"
+                        }
+                      },
+                      "then": {
+                        "set": {
+                          "note": "b"
+                        }
+                      }
+                    },
+                    {
+                      "when": {
+                        "changes": {
+                          "field": "note",
+                          "to": "b"
+                        }
+                      },
+                      "then": {
+                        "set": {
+                          "note": "a"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "note",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Task: behavior Reactions config: its rules on the instance itself set one another off for ever: rule 1, rule 2, rule 1",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Reactions",
+                    "index": 1,
+                    "behavior": "Reactions",
+                    "kind": "rule",
+                    "path": "/config",
+                    "message": "type Task: behavior Reactions config: its rules on the instance itself set one another off for ever: rule 1, rule 2, rule 1"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "check",
+          "step": 10,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Task",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "todo",
+                    "doing",
+                    "done"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "todo",
+                      "to": "doing"
+                    },
+                    {
+                      "from": "doing",
+                      "to": "done"
+                    },
+                    {
+                      "from": "done",
+                      "to": "todo"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "enters": "doing"
+                      },
+                      "then": {
+                        "set": {
+                          "note": "started"
+                        }
+                      }
+                    },
+                    {
+                      "when": {
+                        "changes": {
+                          "field": "note"
+                        }
+                      },
+                      "then": {
+                        "transition": "doing"
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "note",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {
+            "refused": {
+              "code": "invalid_schema",
+              "status": 422,
+              "class": "SchemaDocumentError",
+              "message": "type Task: behavior Reactions config: its rules on the instance itself set one another off for ever: rule 1, rule 2, rule 1",
+              "details": {
+                "issues": [
+                  {
+                    "use": "Reactions",
+                    "index": 1,
+                    "behavior": "Reactions",
+                    "kind": "rule",
+                    "path": "/config",
+                    "message": "type Task: behavior Reactions config: its rules on the instance itself set one another off for ever: rule 1, rule 2, rule 1"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "check",
+          "step": 11,
+          "call": "schemas.define",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Task",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "todo",
+                    "doing",
+                    "done"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "todo",
+                      "to": "doing"
+                    },
+                    {
+                      "from": "doing",
+                      "to": "done"
+                    },
+                    {
+                      "from": "done",
+                      "to": "todo"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "changes": {
+                          "field": "note",
+                          "to": "a"
+                        }
+                      },
+                      "then": {
+                        "set": {
+                          "note": "b"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "note",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "define"
+            }
+          },
+          "expect": {}
+        },
+        {
+          "kind": "check",
+          "step": 12,
+          "call": "schemas.publish",
+          "database": "{{dir:1}}/engine.db",
+          "spec": {
+            "name": "Task",
+            "uses": [
+              {
+                "behavior": "Workflow",
+                "config": {
+                  "states": [
+                    "todo",
+                    "doing",
+                    "done"
+                  ],
+                  "transitions": [
+                    {
+                      "from": "todo",
+                      "to": "doing"
+                    },
+                    {
+                      "from": "doing",
+                      "to": "done"
+                    },
+                    {
+                      "from": "done",
+                      "to": "todo"
+                    }
+                  ]
+                },
+                "anchor": "type"
+              },
+              {
+                "behavior": "Reactions",
+                "config": {
+                  "rules": [
+                    {
+                      "when": {
+                        "changes": {
+                          "field": "note",
+                          "to": "a"
+                        }
+                      },
+                      "then": {
+                        "set": {
+                          "note": "b"
+                        }
+                      }
+                    }
+                  ]
+                },
+                "anchor": "type"
+              }
+            ],
+            "fields": [
+              {
+                "name": "title",
+                "type": "string"
+              },
+              {
+                "name": "note",
+                "type": "string"
+              }
+            ]
+          },
+          "command": {
+            "caller": {
+              "subject": "alice",
+              "permissions": []
+            },
+            "now": 1000000,
+            "action": {
+              "kind": "publish",
+              "from": null
+            }
+          },
+          "expect": {}
+        }
+      ],
+      "skipped": [
+        {
+          "step": 1,
+          "call": "open",
+          "reason": "it opens an engine: an adapter keeps one set of tables for each database the steps name"
+        }
+      ]
+    }
+  ]
+}

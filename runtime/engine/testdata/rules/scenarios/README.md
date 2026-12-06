@@ -149,6 +149,18 @@ writes them, and `test/corpus.test.ts` does not list them.
   (`named_state_not_initial`), whether or not a transition leads there. The
   relations are the engine's Links, which the replay reads as a table's
   relations. No engine implements named states.
+- `core-reactions-set.json` (#818, its first step): a Reactions rule's
+  `then.set`: own fields of the row itself set to a literal, to null and
+  to a field of the row, the row's own rule hearing that write from its
+  change queue, and a set that leaves the fields as they are writing
+  nothing; fields of the row a `link` points at set with fields of the row
+  the rule heard, in the change command of that row, the target's own rule
+  hearing the write, and a StateRules state that freezes a field vetoing
+  the update, which leaves the target and lets the rule's other set stand;
+  an anyTerminal rule setting a field to one of the linking row it heard;
+  and the define refusals, `each` and `{ next }` among them, which wait
+  for #818's next step. The relations are the engine's Links, which the
+  replay reads as a table's relations. No engine ran a set.
 - `core-declarative.json` (D103, step 5): the declarative vocabulary over
   test.Votes, a behavior whose declaration states its rules and which no
   Rust implements (`../declarations/test.Votes.behavior.json`): a vote that
@@ -206,7 +218,8 @@ A test behavior a file composes is the test kit's fixture
 `runtime/engine/rust/rules-testkit/tests/aliased_scenarios.rs`,
 `runtime/engine/rust/rules-testkit/tests/bundles_scenarios.rs`,
 `runtime/engine/rust/rules-testkit/tests/declarative_scenarios.rs`,
-`runtime/engine/rust/rules-testkit/tests/timers_write_scenarios.rs` and
+`runtime/engine/rust/rules-testkit/tests/timers_write_scenarios.rs`,
+`runtime/engine/rust/rules-testkit/tests/reactions_set_scenarios.rs` and
 `runtime/engine/rust/rules-testkit/tests/comments_scenarios.rs` replay each file on
 the reference host, and `runtime/engine/rust/rules-testkit/tests/transcript.rs` writes each
 one's transcript to `../<name>.transcript.json` with
