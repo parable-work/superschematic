@@ -5685,7 +5685,10 @@ fn delete_refuses_writes_recorded_on_the_deleted_row_during_after_change() {
     enum Mode {
         Set,
         SubRow,
+        UpdateRow,
+        DeleteRow,
         Deadline,
+        Clear,
         EmitOnly,
     }
     struct DeleteWriter;
@@ -5706,9 +5709,15 @@ fn delete_refuses_writes_recorded_on_the_deleted_row_during_after_change() {
             match raw.get("mode").and_then(Value::as_str) {
                 Some("set") => Ok(Mode::Set),
                 Some("subRow") => Ok(Mode::SubRow),
+                Some("updateRow") => Ok(Mode::UpdateRow),
+                Some("deleteRow") => Ok(Mode::DeleteRow),
                 Some("deadline") => Ok(Mode::Deadline),
+                Some("clear") => Ok(Mode::Clear),
                 Some("emit") => Ok(Mode::EmitOnly),
-                _ => Err("mode must be set, subRow, deadline, or emit".into()),
+                _ => Err(
+                    "mode must be set, subRow, updateRow, deleteRow, deadline, clear or emit"
+                        .into(),
+                ),
             }
         }
         fn after_change(&self, cx: &Cx<'_, Mode>, change: &Change<'_>) -> Hook<()> {
@@ -5718,7 +5727,10 @@ fn delete_refuses_writes_recorded_on_the_deleted_row_during_after_change() {
             match cx.config() {
                 Mode::Set => cx.set("flag", true),
                 Mode::SubRow => cx.insert_row("items", "k1", object(json!({"v": "x"}))),
+                Mode::UpdateRow => cx.update_row("items", "k1", object(json!({"v": "y"}))),
+                Mode::DeleteRow => cx.delete_row("items", "k1"),
                 Mode::Deadline => cx.arm("cleanup", NOW + 1000, json!({})),
+                Mode::Clear => cx.clear("cleanup"),
                 Mode::EmitOnly => cx.emit("removed", json!({"id": cx.key()})),
             }
         }
@@ -5732,6 +5744,11 @@ fn delete_refuses_writes_recorded_on_the_deleted_row_during_after_change() {
         ("set", "behavior DeleteWriter: after_change of delete cannot write to the deleted row (set(flag))"),
         ("subRow", "behavior DeleteWriter: after_change of delete cannot write to the deleted row (a write of sub-table items)"),
         ("deadline", "behavior DeleteWriter: after_change of delete cannot write to the deleted row (arm(cleanup))"),
+        // An update and a delete of a sub-table row, and a deadline
+        // cleared, are writes on the row as an insert and an arming are.
+        ("updateRow", "behavior DeleteWriter: after_change of delete cannot write to the deleted row (a write of sub-table items)"),
+        ("deleteRow", "behavior DeleteWriter: after_change of delete cannot write to the deleted row (a write of sub-table items)"),
+        ("clear", "behavior DeleteWriter: after_change of delete cannot write to the deleted row (clear(cleanup))"),
     ] {
         let spec = TypeSpec::new("Order")
             .with(UseSpec::on_type("DeleteWriter", json!({"mode": mode})));

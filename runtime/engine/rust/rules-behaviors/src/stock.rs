@@ -18,10 +18,15 @@
 //! sells.
 //!
 //! The fields: `Stock.onHand` and `Stock.held`, owned columns;
-//! `Stock.available` (`onHand - held`, never below 0 unless `backorder`)
-//! and `Stock.low`, true while available is at or below `lowAt`, a count or
-//! an own integer field, which a read computes from the row and the config
-//! as it is now, so a new version's `lowAt` moves it at once.
+//! `Stock.available` (`onHand - held`, never below 0 unless `backorder`),
+//! which a read computes; and `Stock.low`, an owned column a list's filter
+//! reads (#587), true while available is at or below `lowAt`, a count or an
+//! own integer field. The core sets it with every write of the counts (a
+//! create, the stock operations, the supply contract's calls) and of the
+//! own field `lowAt` names. A publish reads no row, so a row keeps the
+//! `low` its last write set until its next one when a new version's
+//! `lowAt` is another count or another field, and a row that was there
+//! before Stock joined its type holds none until it is written.
 //!
 //! The supply contract ([`crate::supply`]): `holdFor` holds what an item
 //! asks while it fits what is available (`unavailable`, its details giving
