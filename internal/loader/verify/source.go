@@ -136,8 +136,10 @@ func checkSourceProjections(schema *ir.Schema, in Input, r *Result) {
 // the use's behavior the core's read computes (registry.ComputedAtRead:
 // Rollups' values, Dependencies' blocked, Comments' unread), which no
 // column holds, so the field is no field of src, and neither @virtual nor
-// @decrypted. A view of a type of another service reads the type's uses
-// from the loaded dependency, or the API's database, when it has one.
+// @decrypted. Its type is one that holds what the behavior's field narrows
+// to under the use's config (checkComputedType, #1008). A view of a type
+// of another service reads the type's uses from the loaded dependency, or
+// the API's database, when it has one.
 func checkComputed(schema *ir.Schema, in Input, view, src *ir.TypeDef, f *ir.FieldDef, onSource bool, r *Result) {
 	owner := view.Name + "." + f.Name
 	use, field, _ := strings.Cut(f.Computed, ".")
@@ -152,7 +154,7 @@ func checkComputed(schema *ir.Schema, in Input, view, src *ir.TypeDef, f *ir.Fie
 		r.errorf(view.Owner, "%s is @computed(%q), and %s has a field %s: a computed field holds a value no column holds; name it otherwise", owner, f.Computed, view.Source.Target, f.Name)
 		return
 	}
-	table := behaviorsOf(schema, in, view.Source.Target, src)
+	declaring, table := behaviorsOf(schema, in, view.Source.Target, src)
 	var members []string
 	for _, ref := range table.TableBehaviors() {
 		member := registry.BehaviorUseMember(ref)
@@ -170,6 +172,7 @@ func checkComputed(schema *ir.Schema, in Input, view, src *ir.TypeDef, f *ir.Fie
 			if registry.ComputedAtRead(ref.Name, declared) {
 				computed = append(computed, declared.Name)
 				if declared.Name == field {
+					checkComputedType(schema, declaring, view, table, f, ref, declaration, field, r)
 					return
 				}
 			}
@@ -188,21 +191,23 @@ func checkComputed(schema *ir.Schema, in Input, view, src *ir.TypeDef, f *ir.Fie
 	r.errorf(view.Owner, "%s is @computed(%q), and %s has no behavior use %s; its uses are %s", owner, f.Computed, view.Source.Target, use, strings.Join(members, ", "))
 }
 
-// behaviorsOf is the type whose behavior uses a view of target reads: the
-// type as its loaded dependency or the API's database declares it, which
-// holds its behaviors, or src, the type the view's @source resolved to.
-func behaviorsOf(schema *ir.Schema, in Input, target string, src *ir.TypeDef) *ir.TypeDef {
+// behaviorsOf is the type whose behavior uses a view of target reads, and
+// the schema that declares it: the type as its loaded dependency or the
+// API's database declares it, which holds its behaviors, or src, the type
+// the view's @source resolved to, whose schema is nil when it is another
+// service's and neither is at hand.
+func behaviorsOf(schema *ir.Schema, in Input, target string, src *ir.TypeDef) (*ir.Schema, *ir.TypeDef) {
 	service, name := splitTarget(target)
 	if service == "" || service == schema.Name {
-		return src
+		return schema, src
 	}
 	if dep := in.DependencySchemas[service]; dep != nil && dep.Types[name] != nil {
-		return dep.Types[name]
+		return dep, dep.Types[name]
 	}
 	if in.Database != nil && in.Database.Name == service && in.Database.Types[name] != nil {
-		return in.Database.Types[name]
+		return in.Database, in.Database.Types[name]
 	}
-	return src
+	return nil, src
 }
 
 // checkDecrypted holds a view's field to its source's Encrypted<T> field
