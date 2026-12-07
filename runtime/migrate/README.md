@@ -602,6 +602,42 @@ A table:
 that build it (`<name>.sql`) and its inspection (`<name>.json`), which
 both sides' tests read.
 
+## Reads
+
+```
+superschematic-migrate read --read read.json [--database-url URL]
+```
+
+Runs a read document, which the console of `superschematic stack dev`
+writes (#700): a page of a table's rows or of a queue's messages. The
+compiler writes its statements, as it writes a queue document's, and the
+runner runs them where they cannot write: on Postgres in a `READ ONLY`
+transaction, each statement under a 30-second `statement_timeout`; on
+SQLite on the file opened with `mode=ro` and `PRAGMA query_only`, which
+it refuses when it does not exist. A D1 database is a usage error. The
+statements read no masked value: a masked column's statement reads only
+whether it holds one.
+
+The document:
+
+| Member | Type | Meaning |
+| --- | --- | --- |
+| `version` | integer | `1`. |
+| `service` | string | The DB service whose database it reads. |
+| `dialect` | string | `sqlite` for SQLite's statements; absent for Postgres's. A database of another dialect is refused. |
+| `rows` | string | The statement whose rows are read, each one column: the text of a JSON value. |
+| `count` | string | Absent, or the statement that counts every row of which `rows` reads a page: one row of one integer. |
+| `args` | array | The statements' parameters, each a string bound as text: `$1` or `?1` first. |
+
+It prints one JSON object: `version`, `service`, `rows`, each row's JSON
+as the statement wrote it, and `total`, the count, when the document has
+one. A row that is no JSON fails the read.
+
+`internal/console/testdata/golden/` holds the documents the console
+writes for a shop's orders, their history and their queue in each
+dialect, beside the `create.sql` they run on, which the runner's tests
+run.
+
 ## Layout
 
 | Path | What it holds |

@@ -1202,24 +1202,59 @@ superschematic stack dev ./schemas/services/shop-stack --environment Dev --remov
 | `--out` | `<schemas-root>/dist` | output root for generated artifacts; the provisioner renders its program to `<out>/program/<stack>/<environment>` |
 | `--remove-data` | false | on exit, remove the checkout's containers of the environment and their data, the Postgres databases and the buckets' objects, and the SQLite files, instead of stopping them (a memory store keeps no data either way); `--remove-database` is its earlier name |
 | `--build-sites` | false | build each site once and serve its files, a site with a dev server too, as a deploy does, in place of running its dev server |
-| `--console-port` | 0 | serve the console's API over the environment on `127.0.0.1` at this port, read-only; 0 serves none (below) |
+| `--console-port` | 0 | serve the console, its pages and their API, over the environment on `127.0.0.1` at this port; 0 serves none (below) |
 | `--rust-codegen` | `$SUPERSCHEMATIC_RUST_CODEGEN`, else the naming file's `[rust] dev_codegen_backend`, else `llvm` | the Rust codegen backend of the environment's local Rust builds: `llvm`, or `cranelift` for nightly's cg_clif dev profile, which compiles faster and runs slower |
-| `--naming` | `<stack-service-dir>/../../superschematic.toml` | naming config file |
+| `--naming` | `<stack-service-dir>/../../superschematic.toml` | naming configWith `--console-port`, dev serves the console over the environment it
+runs (#700): its pages at `http://127.0.0.1:<port>/`, which the binary
+carries, and their API under `/api/`. It answers only a request
+addressed to a loopback host, and the pages load nothing from another
+origin.
 
-With `--console-port`, dev serves the console's API over the environment
-it runs (#700). It only reads, and it answers only a request addressed to
-a loopback host. `GET /api/environment` answers what the environment
-places: its deployables; each database with each DB service's tables in
-the database's types, a column of an `Encrypted<T>` or `@secret` field
-marked `masked` (and a history table's row image naming them in
-`maskedKeys`); its queues and the workers that drain each; and its jobs
-and their schedules. `/api/deployables`, `/api/databases`, `/api/queues`
-and `/api/jobs` answer each list, and `/api/deployables/<name>` and
-`/api/databases/<name>` one of it. `GET /api/databases/<name>/migrations`
-reads each DB service's migration status from the running database with
-`superschematic-migrate status --json`, and says whether the applied
-model is the one this build migrates to. The console's pages are not
-built yet.
+| Page | What it shows |
+| --- | --- |
+| Environment | the deployables; each database with its DB services' tables; the queues and the workers that drain each; the jobs and their schedules |
+| Migrations | each DB service's migration status, read with `superschematic-migrate status --json`, and whether the applied model is the one this build migrates to |
+| A table | its rows, a page at a time, through the schema's types: each column's field and type, the filters its repository has (`eq`, `ne`, `in`, `notIn`, `ilike`, `gt`, `gte`, `lt`, `lte`, `isNull`, as its kind takes them), and an order by any column that compares |
+| A queue | how many of its messages are waiting, claimed, done and dead, and each state's messages; on the dead ones, retry and drop |
+| A job | its schedule, the runs stack dev started (its schedule's, at its start, and on demand) with each one's tries and outcome, and Run now |
+| Output | each process's lines as dev prints them, new ones as they come, a line that carries a trace's ID linked to the trace |
+| Traces | every process's lines that carry one trace's ID, in the order they were written: a request, the calls it makes, and the workers that handle the messages it enqueues |
+
+The console reads a table's rows with the migration runner,
+`superschematic-migrate read`, in a transaction that cannot write: a
+`READ ONLY` transaction on Postgres, a SQLite file opened to read alone.
+A column of an `Encrypted<T>` or `@secret` field is shown masked: the
+read asks the database only whether it holds a value, so the value never
+leaves it, and such a column is filtered by `isNull` alone. A history
+table's row image leaves out the masked columns' keys. Revealing a value
+is not built yet.
+
+What the console changes is what the command line may: it retries or
+drops a queue's dead messages with the document `stack queue retry` and
+`drop` run, and runs a job as `stack run` does, its lines in dev's
+output. A write is a `POST` that carries the header
+`X-Superschematic-Console: write`, which a page of another origin cannot
+send, from the console's own origin. In an environment whose values set
+`production` the console changes nothing.
+
+| Request | Answers |
+| --- | --- |
+| `GET /api/environment` | what the environment places: its deployables, each database with each DB service's tables in the database's types (each column's `field`, `fieldType`, `filters` and `sortable`, a column of an `Encrypted<T>` or `@secret` field marked `masked`, and a history table's row image naming them in `maskedKeys`), its queues and its jobs; `writes`, whether the console may change anything |
+| `GET /api/deployables[/<name>]`, `/api/databases[/<name>]`, `/api/queues`, `/api/jobs` | each list, or one of it |
+| `GET /api/databases/<name>/migrations` | each DB service's migration status |
+| `GET /api/databases/<name>/services/<service>/tables/<table>/rows` | a page of the table's rows: `filter=<column>:<op>:<value>` (repeated; `in`'s values separated by commas, `isNull`'s `true` or `false`), `order=<column>`, `desc=true`, `limit` (50, up to 500) and `offset`; each row is its values in `columns`' order, a masked column's `{"masked":true}` or `null` |
+| `GET /api/queues/<service>/<Queue>` | the count of its messages in each state: `ready`, `claimed`, `done`, `dead` |
+| `GET /api/queues/<service>/<Queue>/messages?state=<state>` | a page of its messages in the state, as a table's rows, the oldest enqueued first |
+| `POST /api/queues/<service>/<Queue>/retry`, `/drop` | `{"ids": [...]}` or `{"all": true}`: what `stack queue retry` and `drop` do |
+| `GET /api/jobs/<job>/runs`, `POST /api/jobs/<job>/run` | the job's runs, the latest first; one run, started and answered at once (202) |
+| `GET /api/processes`, `/api/processes/<name>/output?after=<seq>` | the processes and the last lines each wrote, or those after a line |
+| `GET /api/traces`, `/api/traces/<trace id>` | the traces the kept lines carry, and one trace's lines |
+
+A server writes its request's `trace_id` in each JSON line only while
+traces are on, with the `OTEL_` variables of the [traces
+guide](/superschematic/guides/traces/) in the shell that runs dev.
+
+lt yet.
 
 A local environment sets each container's image and host port with its
 values, Postgres's, the storage emulator's and the memory store's

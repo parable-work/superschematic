@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "service": "shop-db",
+  "rows": "SELECT jsonb_build_array(jsonb_build_array(t.\"history_id\", t.\"id\", t.\"_version\"::text, t.\"operation\", (t.\"data\"::jsonb - 'card_number' - 'note'), t.\"recorded_at\"))::text FROM \"order_history\" AS t ORDER BY t.\"history_id\" ASC LIMIT 50 OFFSET 0",
+  "count": "SELECT count(*) FROM \"order_history\" AS t"
+}

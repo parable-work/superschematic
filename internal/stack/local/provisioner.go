@@ -181,6 +181,10 @@ type Provisioner struct {
 	// on their schedules (jobs.go).
 	jobs map[string][]*builtJob
 
+	// runs are the runs of each environment's jobs this provisioner
+	// started, by environment and job, the oldest first (JobRuns).
+	runs map[string]map[string][]*JobRun
+
 	// sites are the file servers of each environment's sites (sites.go).
 	sites map[string][]*runningSite
 }

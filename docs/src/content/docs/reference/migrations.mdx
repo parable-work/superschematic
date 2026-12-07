@@ -1248,13 +1248,17 @@ superschematic-migrate queue --queue queue.json [--database-url URL | --cloud-sq
 superschematic-migrate scale --worker-pool projects/P/locations/R/workerPools/NAME
 superschematic-migrate describe --statements statements.json [--database-url URL]
 superschematic-migrate inspect [--database-url URL]
+superschematic-migrate read --read read.json [--database-url URL]
 superschematic-migrate record [--model] [--database-url URL]
 superschematic-migrate version
 ```
 
 `job` and `record` are runtime mode's
 ([A runner that is a job](/superschematic/guides/runtime-mode/#a-runner-that-is-a-job)),
-and `scale` a stack's worker pool's. `queue` runs the document
+and `scale` a stack's worker pool's. `read` runs the read document the
+console of `stack dev` writes, a page of a table's rows or a queue's
+messages, on Postgres in a `READ ONLY` transaction or on a SQLite file
+opened to read alone (the CLI reference's `stack dev`). `queue` runs the document
 `superschematic stack queue` writes to list, retry or drop a queue's dead
 messages, on a Postgres, a SQLite file or a D1 database
 ([Dead messages](/superschematic/guides/queues/#dead-messages)). On gcp it

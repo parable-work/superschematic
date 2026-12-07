@@ -10,6 +10,7 @@
 //	superschematic-migrate scale --worker-pool projects/P/locations/R/workerPools/NAME
 //	superschematic-migrate describe --statements statements.json [--database-url URL]
 //	superschematic-migrate inspect [--database-url URL]
+//	superschematic-migrate read --read read.json [--database-url URL]
 //	superschematic-migrate record [--model] [--database-url URL]
 //	superschematic-migrate version
 //
@@ -60,6 +61,7 @@ const usage = `usage:
   superschematic-migrate scale --worker-pool projects/P/locations/R/workerPools/NAME
   superschematic-migrate describe --statements statements.json [--database-url URL]
   superschematic-migrate inspect [--database-url URL]
+  superschematic-migrate read --read read.json [--database-url URL]
   superschematic-migrate record [--model] [--database-url URL]
   superschematic-migrate version
 
@@ -116,6 +118,12 @@ tables with their columns, indexes and foreign keys, its views and its
 triggers. It opens the file to read it alone and refuses one that does
 not exist. superschematic migrate plan --from-database reads a file
 built by hand through it.
+
+read runs a read document, which the console of superschematic stack dev
+writes: it reads a page of a table's rows or a queue's messages, each row
+the text of a JSON value, on a Postgres database in a READ ONLY
+transaction or on a SQLite file it opens to read alone, and prints them
+as JSON. It refuses a D1 database.
 
 record prints a runtime database's record (D117), the document apply
 --record writes: the schema documents of its last publish, their layout,
@@ -180,6 +188,8 @@ func runWith(ctx context.Context, args []string, o options) int {
 		err = describe(ctx, args[1:], o)
 	case "inspect":
 		err = inspect(ctx, args[1:], o)
+	case "read":
+		err = read(ctx, args[1:], o)
 	case "record":
 		err = record(ctx, args[1:], o)
 	case "help", "-h", "-help", "--help":

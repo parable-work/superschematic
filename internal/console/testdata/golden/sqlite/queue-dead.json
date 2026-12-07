@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "service": "shop-db",
+  "dialect": "sqlite",
+  "rows": "SELECT json_array(json_array(CASE WHEN typeof(t.\"id\") = 'blob' THEN '\\x' || lower(hex(t.\"id\")) ELSE t.\"id\" END, CASE WHEN typeof(t.\"order_id\") = 'blob' THEN '\\x' || lower(hex(t.\"order_id\")) ELSE t.\"order_id\" END, CASE WHEN typeof(t.\"state\") = 'blob' THEN '\\x' || lower(hex(t.\"state\")) ELSE t.\"state\" END, CASE WHEN typeof(t.\"attempts\") = 'blob' THEN '\\x' || lower(hex(t.\"attempts\")) ELSE t.\"attempts\" END, CASE WHEN typeof(t.\"due_at\") = 'blob' THEN '\\x' || lower(hex(t.\"due_at\")) ELSE t.\"due_at\" END, CASE WHEN typeof(t.\"claim_expires_at\") = 'blob' THEN '\\x' || lower(hex(t.\"claim_expires_at\")) ELSE t.\"claim_expires_at\" END, CASE WHEN typeof(t.\"claim_token\") = 'blob' THEN '\\x' || lower(hex(t.\"claim_token\")) ELSE t.\"claim_token\" END, CASE WHEN typeof(t.\"last_error\") = 'blob' THEN '\\x' || lower(hex(t.\"last_error\")) ELSE t.\"last_error\" END, CASE WHEN typeof(t.\"traceparent\") = 'blob' THEN '\\x' || lower(hex(t.\"traceparent\")) ELSE t.\"traceparent\" END, CASE WHEN typeof(t.\"created_at\") = 'blob' THEN '\\x' || lower(hex(t.\"created_at\")) ELSE t.\"created_at\" END, CASE WHEN typeof(t.\"updated_at\") = 'blob' THEN '\\x' || lower(hex(t.\"updated_at\")) ELSE t.\"updated_at\" END)) FROM \"order_placed_queue\" AS t WHERE t.\"state\" = 'dead' ORDER BY t.\"id\" ASC LIMIT 10 OFFSET 0",
+  "count": "SELECT count(*) FROM \"order_placed_queue\" AS t WHERE t.\"state\" = 'dead'"
+}

@@ -16,6 +16,7 @@ package console
 import (
 	"cmp"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -35,6 +36,20 @@ type Environment struct {
 	Stack       string `json:"stack"`
 	Environment string `json:"environment"`
 	Target      string `json:"target"`
+
+	// Production is an environment whose values set production, where
+	// the console changes nothing (Writes) unless the stack says so.
+	Production bool `json:"production,omitempty"`
+
+	// Writes is true when the console may change what the command line
+	// may: retry or drop a queue's dead messages, and run a job. It is
+	// false in a production environment.
+	Writes bool `json:"writes"`
+
+	// TraceLink is, in an environment that exports its traces to Cloud
+	// Trace, the URL of a trace there, with {traceId} for the trace's ID;
+	// empty elsewhere.
+	TraceLink string `json:"traceLink,omitempty"`
 
 	// Deployables are every deployable the environment places, by name.
 	Deployables []Deployable `json:"deployables"`
@@ -135,6 +150,11 @@ type Column struct {
 	Nullable   bool   `json:"nullable,omitempty"`
 	PrimaryKey bool   `json:"primaryKey,omitempty"`
 
+	// FieldType is the type of the schema field the column stores, as the
+	// schema names it ("Identity.UUID", "string[]"); empty for a column the
+	// generator adds.
+	FieldType string `json:"fieldType,omitempty"`
+
 	// Masked is true for a column the console shows masked: a field
 	// declared Encrypted<T>, whose column holds ciphertext, or @secret.
 	// Encrypted is true for the first.
@@ -145,6 +165,16 @@ type Column struct {
 	// shows masked: a history table's row image holds each column of the
 	// row, so its masked columns are masked there too.
 	MaskedKeys []string `json:"maskedKeys,omitempty"`
+
+	// Filters are the operations a read of the table's rows may filter
+	// the column by (Filter): a field's are its repository filter's
+	// (sqlutil.FilterOps) that compare one value, and another column's
+	// follow from its type. A masked column is filtered by isNull alone,
+	// so no filter tells its value.
+	Filters []string `json:"filters,omitempty"`
+
+	// Sortable is a column a read may order the rows by.
+	Sortable bool `json:"sortable,omitempty"`
 }
 
 // Queue is one @queue class of a DB service.
@@ -196,11 +226,15 @@ func Describe(env *ir.ResolvedEnvironment, services map[string]Service) (*Enviro
 	if env == nil {
 		return nil, fmt.Errorf("console: no environment")
 	}
+	production := env.Values["production"] == true
 	out := &Environment{
 		Version:     Version,
 		Stack:       env.Stack,
 		Environment: env.Environment,
 		Target:      env.Target,
+		Production:  production,
+		Writes:      !production,
+		TraceLink:   traceLink(env),
 		Deployables: []Deployable{},
 		Databases:   []Database{},
 		Queues:      []Queue{},
@@ -281,12 +315,20 @@ func describeDatabase(env *ir.ResolvedEnvironment, d *ir.ResolvedDeployable, ser
 				Workers:  workersOf(env, name, td.Name),
 			})
 		}
+		// The repositories' tables, whose columns' filters a read offers;
+		// a table the ORMs cannot model is read with the filters its
+		// columns' types give.
+		models, _ := sqlutil.TablesModelled(svc.Schema, nil)
+		repositories := map[string]*sqlutil.TableModel{}
+		for i := range models {
+			repositories[models[i].Name] = &models[i]
+		}
 		service := DatabaseService{Name: name, Model: hash, Tables: []Table{}}
 		for _, t := range svc.Model.Tables {
 			if t == nil {
 				continue
 			}
-			service.Tables = append(service.Tables, describeTable(svc.Schema, t, queueTables[t.Name]))
+			service.Tables = append(service.Tables, describeTable(svc.Schema, t, queueTables[t.Name], repositories[t.Name]))
 		}
 		slices.SortFunc(service.Tables, func(a, b Table) int { return cmp.Compare(a.Name, b.Name) })
 		db.Services = append(db.Services, service)
@@ -295,8 +337,9 @@ func describeDatabase(env *ir.ResolvedEnvironment, d *ir.ResolvedDeployable, ser
 }
 
 // describeTable describes table t of schema; queue is true for the table
-// of a @queue class.
-func describeTable(schema *ir.Schema, t *sqlmigrate.Table, queue bool) Table {
+// of a @queue class, and repository is the table as the repositories read
+// it, nil for a table they do not.
+func describeTable(schema *ir.Schema, t *sqlmigrate.Table, queue bool, repository *sqlutil.TableModel) Table {
 	kind := TableKind(t.Kind)
 	if queue {
 		kind = TableQueue
@@ -320,12 +363,15 @@ func describeTable(schema *ir.Schema, t *sqlmigrate.Table, queue bool) Table {
 		if f := fieldOf(schema, c.Origin); f != nil {
 			column.Encrypted = f.EncryptedAtRest
 			column.Masked = f.EncryptedAtRest || f.Secret
+			column.FieldType = fieldType(f.TypeRef)
 		}
 		// A history table's row image holds every column of the row it
 		// keeps the history of, a masked one among them.
 		if t.Kind == sqlmigrate.TableHistory && c.Name == historyRowColumn {
 			column.MaskedKeys = maskedColumns(schema, t.Origin)
 		}
+		column.Filters = columnFilters(column, repository)
+		column.Sortable = column.PrimaryKey || (!column.Masked && slices.Contains(column.Filters, sqlutil.FilterGt))
 		out.Columns = append(out.Columns, column)
 	}
 	return out
@@ -382,6 +428,25 @@ func workersOf(env *ir.ResolvedEnvironment, service, queue string) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+// traceLink is the URL of a trace in Cloud Trace, {traceId} for its ID, of
+// an environment on gcp whose telemetry exports to Cloud Trace: `telemetry`
+// in its values with no endpoint of a collector of its own. Empty for any
+// other.
+func traceLink(env *ir.ResolvedEnvironment) string {
+	if env.Target != "gcp" {
+		return ""
+	}
+	telemetry, ok := env.Values["telemetry"].(map[string]any)
+	project, _ := env.Values["project"].(string)
+	if !ok || project == "" {
+		return ""
+	}
+	if endpoint, _ := telemetry["endpoint"].(string); endpoint != "" {
+		return ""
+	}
+	return "https://console.cloud.google.com/traces/list?project=" + url.QueryEscape(project) + "&tid={traceId}"
 }
 
 // refNames returns the names of refs, sorted, and an empty list for none.

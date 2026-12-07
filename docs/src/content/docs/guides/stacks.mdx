@@ -36,7 +36,7 @@ binary.
 | `calls` in an API's config, and a build ordered by output | |
 | Go, TypeScript and Rust: derived config fields in `EnvConfig`, a typed `Deps`, the implementation scaffold, and each server's entrypoint and Dockerfile, which reaches Cloud SQL with IAM database authentication where an environment places its database there | |
 | [traces](/superschematic/guides/traces/): each server, job and worker exports its spans over OTLP when OpenTelemetry's variables name a collector, under `stack dev` from your shell, on gcp to Cloud Trace or a collector, and on cloudflare to a collector, when the environment's `telemetry` turns it on; metrics and trace-correlated logs over OTLP from every Go, TypeScript and Rust server, job and worker but a Worker's | metrics and logs from a Worker |
-| the core's `local` target and `stack dev`, with [the console's read-only API](#the-consoles-api) over the running environment | restarting a server that exits; the console's pages |
+| the core's `local` target and `stack dev`, with [the console](#the-console) over the running environment: its tables, queues, jobs, migrations, output and traces | restarting a server that exits; the console's reveal of a masked value, its call of an operation as a chosen caller, and the console in a deployed environment |
 | the gcp target, with `stack bootstrap`, `secrets set`, `prepare`, `build`, `plan`, `deploy`, `destroy`, `outputs`, `unlock` and `queue`; image builds on Cloud Build; each migration phase as a Cloud Run job that also grants the servers their privileges; a deploy lock per run in the state bucket | |
 | the Pulumi provisioner and the typed bindings generator | |
 | the Cloudflare DNS platform, linked in the installed binary; bootstrap stores its API token and deploys read it | |
@@ -1590,25 +1590,36 @@ metrics and logs; without it, none starts an exporter.
 [Traces](/superschematic/guides/traces/) shows a collector to run and what
 each deployable sends.
 
-### The console's API
+### The console
 
-`stack dev --console-port 4100` serves a read-only JSON API over the
-environment it runs, on `127.0.0.1:4100`, once the environment is up, and
-stops it with the environment (#700). It answers `GET` and `HEAD` alone,
-and only a request whose host is a loopback address or `localhost`, so a
-page on another site cannot reach it through DNS rebinding:
+`stack dev --console-port 4100` serves the console over the environment
+it runs, on `http://127.0.0.1:4100/`, once the environment is up, and
+stops it with the environment (#700). Its pages, which the binary
+carries, read and write through its JSON API under `/api/`. It answers
+only a request whose host is a loopback address or `localhost`, so a
+page on another site cannot reach it through DNS rebinding, and takes a
+write only from its own pages.
 
-| Route | Answers |
+| Page | What it shows |
 | --- | --- |
-| `/api/environment` | everything below in one document |
-| `/api/deployables`, `/api/deployables/<name>` | each deployable: its kind, platform, services, calls, language, dialect and whether it is exposed |
-| `/api/databases`, `/api/databases/<name>` | each database and its DB services' tables in its dialect, as the build's model holds them; a column of an `Encrypted<T>` or `@secret` field is marked `masked`, and a history table's row image names such columns in `maskedKeys` |
-| `/api/databases/<name>/migrations` | each DB service's migration status, read from the running database with `superschematic-migrate status --json`, and `current` when the applied model is this build's and no plan is in progress |
-| `/api/queues` | each `@queue`, its table and the workers that drain it |
-| `/api/jobs` | each job, its schedule, time zone, timeout, retries and `onDeploy` |
+| Environment | each deployable, each database and its DB services' tables, each `@queue` and the workers that drain it, each job and its schedule |
+| Migrations | each DB service's migration status, read from the running database with `superschematic-migrate status --json`, and whether the applied model is this build's |
+| A table | its rows, a page at a time, ordered by any column that compares and filtered by the operations its repository's filter has: each column's field and schema type beside its SQL type; a column of an `Encrypted<T>` or `@secret` field masked |
+| A queue | how many messages wait, are claimed, are done and are dead, each state's messages, and on the dead ones retry and drop |
+| A job | its runs since stack dev started, with their tries, outcome and error, and Run now |
+| Output, Traces | each process's lines as they come, and the lines of every process that carry one trace's ID |
 
-It reads no row yet, and a queue's counts are not in it. An environment
-that builds as one binary is refused the flag.
+The console reads rows with the migration runner,
+`superschematic-migrate read`, which runs on Postgres in a `READ ONLY`
+transaction and opens a SQLite file to read alone. A masked column's
+value never leaves the database: the read asks only whether the column
+holds one. A history table's row image leaves out the masked columns'
+keys. What the console changes is what the command line may: a queue's
+retry and drop run the document `stack queue` runs, and Run now runs the
+job as `stack run` does. In an environment whose values set `production`
+it changes nothing. [The CLI reference](/superschematic/reference/cli/)
+lists its API. An environment that builds as one binary is refused the
+flag.
 
 ## What environment.json holds
 

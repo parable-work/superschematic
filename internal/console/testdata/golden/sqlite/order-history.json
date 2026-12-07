@@ -1,0 +1,7 @@
+{
+  "version": 1,
+  "service": "shop-db",
+  "dialect": "sqlite",
+  "rows": "SELECT json_array(json_array(CASE WHEN typeof(t.\"history_id\") = 'blob' THEN '\\x' || lower(hex(t.\"history_id\")) ELSE t.\"history_id\" END, CASE WHEN typeof(t.\"id\") = 'blob' THEN '\\x' || lower(hex(t.\"id\")) ELSE t.\"id\" END, CASE WHEN typeof(t.\"_version\") = 'blob' THEN '\\x' || lower(hex(t.\"_version\")) ELSE t.\"_version\" END, CASE WHEN typeof(t.\"operation\") = 'blob' THEN '\\x' || lower(hex(t.\"operation\")) ELSE t.\"operation\" END, json_remove(t.\"data\", '$.\"card_number\"', '$.\"note\"'), CASE WHEN typeof(t.\"recorded_at\") = 'blob' THEN '\\x' || lower(hex(t.\"recorded_at\")) ELSE t.\"recorded_at\" END)) FROM \"order_history\" AS t ORDER BY t.\"history_id\" ASC LIMIT 50 OFFSET 0",
+  "count": "SELECT count(*) FROM \"order_history\" AS t"
+}

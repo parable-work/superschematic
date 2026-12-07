@@ -90,10 +90,14 @@ func TestHandler(t *testing.T) {
 		}
 	}
 	for path, want := range map[string]string{
-		"/api/databases/orders-db":            "environment Dev has no database orders-db",
-		"/api/databases/orders-db/migrations": "environment Dev has no database orders-db",
-		"/api/tables":                         "the console's API has no /api/tables",
-		"/":                                   "the console's API has no /",
+		"/api/databases/orders-db":                                   "environment Dev has no database orders-db",
+		"/api/databases/orders-db/migrations":                        "environment Dev has no database orders-db",
+		"/api/tables":                                                "the console's API has no /api/tables",
+		"/api/queues/shop-db/OrderShipped":                           "environment Dev has no queue shop-db.OrderShipped",
+		"/api/jobs/shop-orders-expire-carts/runs":                    "environment Dev has no job shop-orders-expire-carts",
+		"/api/databases/shop-db/services/shop-db/tables/cart/rows":   "shop-db has no table cart",
+		"/api/databases/shop-db/services/other-db/tables/order/rows": "database shop-db hosts no DB service other-db",
+		"/index.php": "the console has no page /index.php",
 	} {
 		if code, body := get(t, h, http.MethodGet, "[::1]:7400", path); code != http.StatusNotFound || !strings.Contains(body, want) {
 			t.Errorf("GET %s: %d %s; want a 404 that says %q", path, code, body, want)
@@ -101,14 +105,21 @@ func TestHandler(t *testing.T) {
 	}
 }
 
-// TestHandlerOnlyReads refuses every request that is not a read, before
-// it reaches a route.
+// TestHandlerOnlyReads refuses every request that is neither a read nor
+// one of the console's writes, before it reaches a route.
 func TestHandlerOnlyReads(t *testing.T) {
 	h := console.Handler(describeShop(t), &fakeLive{})
 	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
-		code, body := get(t, h, method, "127.0.0.1", "/api/queues")
-		if code != http.StatusMethodNotAllowed || !strings.Contains(body, "the console's API only reads: "+method+" /api/queues") {
-			t.Errorf("%s /api/queues: %d %s", method, code, body)
+		for _, path := range []string{"/api/queues", "/api/environment", "/"} {
+			code, body := get(t, h, method, "127.0.0.1", path)
+			if code != http.StatusMethodNotAllowed || !strings.Contains(body, "the console's API reads, and writes only a queue's retry and drop and a job's run: "+method+" "+path) {
+				t.Errorf("%s %s: %d %s", method, path, code, body)
+			}
+		}
+	}
+	for _, path := range []string{"/api/queues/shop-db/OrderPlaced/retry", "/api/jobs/shop-orders-ship-orders/run"} {
+		if code, body := get(t, h, http.MethodPut, "127.0.0.1", path); code != http.StatusMethodNotAllowed {
+			t.Errorf("PUT %s: %d %s", path, code, body)
 		}
 	}
 	if code, _ := get(t, h, http.MethodHead, "127.0.0.1", "/api/queues"); code != http.StatusOK {
