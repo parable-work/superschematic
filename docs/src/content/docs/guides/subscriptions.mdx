@@ -319,10 +319,61 @@ build writes a live client (#698), which the SDK's package exports as
   replaces the row of its id, `gone` removes it, and the rows read before
   the first `eose`, or after a `reset`, show at that `eose`.
 - `live.ts`, the client typed from the schema: a query per `@subscribable`
-  operation, `live.<namespace>.<operation>(...args)`.
+  operation, `live.<namespace>.<operation>(...args)`; for a `@paginated`
+  one, also `live.<namespace>.<operation>Pages(...args)`, read a page at a
+  time; and `live.write(write, args, options)`, which sends a write.
 - `react.ts`, React's binding (React 18 or later, an optional peer
   dependency): a provider, a hook per `@subscribable` operation returning its
-  state, and a hook per write returning `send` and the last write's state.
+  state, `use<Operation>Pages` per `@paginated` one, and a hook per write
+  returning `send`, `retry` and the last write's state.
+
+A write may show before the server answers. Its hook, or `live.write`,
+takes an `optimistic` change: for each read it touches, a function from
+each cached result of that read, with the result's arguments, to the
+result to show. The change shows at once on every cached result of those
+reads, is taken back when the write fails, and goes once the server has
+answered the write and the result's stream has answered too.
+
+The client knows from the schema what a write touches. A write that names
+a table, a `@tableOperation` other than a read or a list, or a behavior
+operation that writes, marks stale each cached result whose operation
+watches that table: its state is `{ status: "success", data, stale: true }`
+while the write is unanswered. Its optimistic change is typed to the reads
+that watch the table; a write that names no table may change any read.
+The mark and the change go:
+
+- at once, when the write fails;
+- at the result's stream's first result after the server answered the
+  write (a result the stream sends before the answer keeps both, and the
+  change applies to it again);
+- or, since a stream sends nothing when the write changed nothing it shows,
+  at the end of the result's quiet window: the operation's `minIntervalMs`
+  and the store's `staleSettleMs` (1000 by default) after the answer.
+
+A result cached after the write was sent is neither marked nor changed. A
+write hook's `retry` sends the last write again with its arguments and, for
+an `@idempotent` write, the `Idempotency-Key` its first send made, so the
+server does it once; `live.write` sends `options.idempotencyKey`, or a new
+key.
+
+A `@paginated` operation's `<operation>Pages` (and `use<Operation>Pages`)
+reads its first page, at `params.cursor`, as a query of its own, and
+`loadMore()` reads the page at the last page's `next`, each page a
+subscription. Its state's `data` is the rows of the pages read, a row two
+pages hold shown once; `hasMore`, `loadingMore` and `moreError` say what
+`loadMore` and `retry` do next. A page whose `next` moves, as a row is
+inserted before it, has the page after it read again at the new cursor,
+its old rows shown until the new page loads, and the pages after a page
+with no `next` go.
+
+```ts
+const live = new ShopApiLive(sdk);
+await live.write("product.createProduct", [input], {
+  optimistic: {
+    "product.listProducts": (products) => [...products, { ...input, id: crypto.randomUUID(), inStock: true }],
+  },
+});
+```
 
 ```tsx
 import { ShopApiSDK } from "@schemas/shop-api-sdk";
@@ -343,6 +394,11 @@ function Order({ id }: { id: string }) {
 
 A `mode: "delta"` subscription whose result is a page, a map or a list of
 lists has no live query yet: its frames do not address the result's rows.
+
+`examples/acme-shop`'s site `shop-web` reads `shop-api`'s `listProducts`,
+which is `@subscribable` over `shop-db`'s `@notifyChanges` `Product`
+table, through the live client with no UI library, and adds a product
+with an optimistic change.
 
 ## 5. Deployment targets and local development
 

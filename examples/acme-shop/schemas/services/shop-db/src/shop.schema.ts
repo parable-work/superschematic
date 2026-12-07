@@ -1,6 +1,6 @@
 import { Contact, Finance, Identity, Temporal } from "superscalar";
 import { Default, Nullable, Validate } from "@superschematic/schema";
-import { AutoGenerate, User as UserTrait, UserRole, key, searchField, unique } from "@superschematic/db";
+import { AutoGenerate, User as UserTrait, UserRole, key, notifyChanges, searchField, unique } from "@superschematic/db";
 
 // Timestamps every table carries.
 export abstract class Auditable {
@@ -39,7 +39,11 @@ export abstract class Role extends Auditable implements UserRole {
   permissions: string[];
 }
 
-// Something the shop sells. Shoppers find a product by its name.
+// Something the shop sells. Shoppers find a product by its name. Each
+// change to a product notifies the servers that serve a subscription
+// watching it (@notifyChanges, #696): shop-api's listProducts, which the
+// site shop-web reads live.
+@notifyChanges()
 export abstract class Product extends Auditable {
   @key
   id: AutoGenerate<Identity.UUID>;

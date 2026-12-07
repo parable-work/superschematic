@@ -10074,7 +10074,10 @@ func OrderPlacedFromYAMLNonStrict(data []byte) (*OrderPlaced, error) {
 	return decoded, nil
 }
 
-// Product - Something the shop sells. Shoppers find a product by its name.
+// Product - Something the shop sells. Shoppers find a product by its name. Each
+// change to a product notifies the servers that serve a subscription
+// watching it (@notifyChanges, #696): shop-api's listProducts, which the
+// site shop-web reads live.
 type Product struct {
 	CreatedAt TemporalDateTime `json:"createdAt"`
 

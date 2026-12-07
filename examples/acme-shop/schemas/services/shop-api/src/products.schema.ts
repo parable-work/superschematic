@@ -1,6 +1,6 @@
 import { Finance, Generic, Identity, Temporal } from "superscalar";
 import { Nullable, Validate } from "@superschematic/schema";
-import { Authenticated, FilterBy, HttpMethod, QueryParam, rateLimit, requirePermission, rest, source } from "@superschematic/api";
+import { Authenticated, FilterBy, HttpMethod, QueryParam, rateLimit, requirePermission, rest, source, subscribable } from "@superschematic/api";
 import { Product } from "@acme/shop-db";
 
 // What the API returns for a product: the columns of the Product table a
@@ -57,9 +57,13 @@ export class ProductQueries extends Authenticated {
   }
 
   // The products, or with filter[inStock] the ones in stock, or out of it
-  // (D106).
+  // (D106). A caller may subscribe to it (#696): the Go server runs it
+  // again on each change to the Product table, whose @source view
+  // ProductView is, and streams each new result, which the live client
+  // beside shop-api's TypeScript SDK keeps for the site shop-web (#698).
   @rest(HttpMethod.GET, "products")
   @requirePermission(["products.read"])
+  @subscribable()
   listProducts(filter: FilterBy<ProductView, ["inStock"]>): ProductView[] {
     throw new Error("schema declaration only");
   }

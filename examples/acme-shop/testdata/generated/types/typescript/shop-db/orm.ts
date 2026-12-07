@@ -1928,7 +1928,10 @@ export const orderLineTable: TableDefinition = {
 };
 
 /**
- * A row of Product, the product table: Something the shop sells. Shoppers find a product by its name.
+ * A row of Product, the product table: Something the shop sells. Shoppers find a product by its name. Each
+ * change to a product notifies the servers that serve a subscription
+ * watching it (@notifyChanges, #696): shop-api's listProducts, which the
+ * site shop-web reads live.
  */
 export interface ProductRow {
   createdAt: T.TemporalDateTime;
