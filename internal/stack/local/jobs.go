@@ -49,6 +49,111 @@ type builtJob struct {
 	env    []string
 }
 
+// What started a job's run (JobRun.Trigger).
+const (
+	// JobTriggerSchedule is a run the job's schedule started.
+	JobTriggerSchedule = "schedule"
+	// JobTriggerStart is the run of a job that runs on every deploy, after
+	// the rollout (D52, amended).
+	JobTriggerStart = "start"
+	// JobTriggerDemand is a run RunJob started: stack run's, or the
+	// console's (#700).
+	JobTriggerDemand = "demand"
+)
+
+// What became of a job's run (JobRun.Outcome).
+const (
+	JobRunning   = "running"
+	JobSucceeded = "succeeded"
+	JobFailed    = "failed"
+)
+
+// JobRun is one run of a job this provisioner started, its tries and
+// retries together: what the stack's console shows of a job's runs
+// (#700). A run stack run starts in another process is that process's.
+type JobRun struct {
+	Job     string `json:"job"`
+	Trigger string `json:"trigger"`
+	Outcome string `json:"outcome"`
+
+	// StartedAt and FinishedAt are RFC 3339 in UTC; FinishedAt is empty
+	// while the run goes on.
+	StartedAt  string `json:"startedAt"`
+	FinishedAt string `json:"finishedAt,omitempty"`
+
+	// Tries is how many tries the run has started, one and one more per
+	// retry.
+	Tries int `json:"tries"`
+
+	// Error is why a failed run failed: its last try's error, or why no
+	// try started.
+	Error string `json:"error,omitempty"`
+}
+
+// keptJobRuns is how many runs of each job JobRuns keeps.
+const keptJobRuns = 50
+
+// startRun records a run of the job of the environment that begins now.
+func (p *Provisioner) startRun(req registry.ProvisionRequest, job, trigger string) *JobRun {
+	run := &JobRun{Job: job, Trigger: trigger, Outcome: JobRunning, StartedAt: p.clock().Now().UTC().Format(time.RFC3339)}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.runs == nil {
+		p.runs = map[string]map[string][]*JobRun{}
+	}
+	k := key(req.Environment)
+	if p.runs[k] == nil {
+		p.runs[k] = map[string][]*JobRun{}
+	}
+	runs := append(p.runs[k][job], run)
+	if len(runs) > keptJobRuns {
+		runs = runs[len(runs)-keptJobRuns:]
+	}
+	p.runs[k][job] = runs
+	return run
+}
+
+// tryRun counts a try of run.
+func (p *Provisioner) tryRun(run *JobRun) {
+	if run == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	run.Tries++
+}
+
+// endRun records the end of run, which failed with err, or succeeded.
+func (p *Provisioner) endRun(run *JobRun, err error) {
+	if run == nil {
+		return
+	}
+	finished := p.clock().Now().UTC().Format(time.RFC3339)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	run.FinishedAt = finished
+	if err != nil {
+		run.Outcome, run.Error = JobFailed, err.Error()
+		return
+	}
+	run.Outcome = JobSucceeded
+}
+
+// JobRuns returns the runs of the job of the environment this provisioner
+// started, the latest first, up to the last keptJobRuns: the runs of its
+// schedule, of the environment's start and those RunJob started. The
+// stack's console shows them (#700).
+func (p *Provisioner) JobRuns(req registry.ProvisionRequest, job string) []JobRun {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	runs := p.runs[key(req.Environment)][job]
+	out := make([]JobRun, 0, len(runs))
+	for i := len(runs) - 1; i >= 0; i-- {
+		out = append(out, *runs[i])
+	}
+	return out
+}
+
 // Clock is the time a schedule reads; the provisioner takes the system's
 // unless one is set, and its tests take a fake.
 type Clock interface {
@@ -251,7 +356,8 @@ func (p *Provisioner) runSchedule(ctx context.Context, req registry.ProvisionReq
 		go func() {
 			defer close(done)
 			defer unlock(lock)
-			_ = p.runJob(runCtx, b, fmt.Sprintf("the run due at %s", due.Format(time.RFC3339)))
+			run := p.startRun(req, j.Deployable, JobTriggerSchedule)
+			p.endRun(run, p.runJob(runCtx, b, fmt.Sprintf("the run due at %s", due.Format(time.RFC3339)), run))
 		}()
 	}
 }
@@ -290,8 +396,9 @@ func unlock(f *os.File) {
 // stopped, SIGTERM first, and fails. Each line of a try's output is
 // printed with the job's name in front, and each try's end is printed. It
 // returns the last try's error, or nil when one succeeded. When ctx ends,
-// the try going on is stopped and no other starts.
-func (p *Provisioner) runJob(ctx context.Context, b *builtJob, what string) error {
+// the try going on is stopped and no other starts. Each try is counted on
+// run, which the caller started and ends.
+func (p *Provisioner) runJob(ctx context.Context, b *builtJob, what string, run *JobRun) error {
 	j := b.job
 	tries := j.Retries + 1
 	var err error
@@ -304,6 +411,7 @@ func (p *Provisioner) runJob(ctx context.Context, b *builtJob, what string) erro
 			label = fmt.Sprintf("%s, try %d of %d", what, try, tries)
 		}
 		p.printf("job %s: start %s", j.Deployable, label)
+		p.tryRun(run)
 		started := p.clock().Now()
 		err = p.runOnce(ctx, b)
 		took := p.clock().Now().Sub(started).Round(time.Millisecond)
@@ -365,7 +473,9 @@ func (p *Provisioner) runDeployJobs(ctx context.Context, req registry.ProvisionR
 			p.printf("job %s: skipped the run after the rollout: a run of it goes on, from stack run", name)
 			continue
 		}
-		err = p.runJob(ctx, b, "the run after the rollout")
+		run := p.startRun(req, name, JobTriggerStart)
+		err = p.runJob(ctx, b, "the run after the rollout", run)
+		p.endRun(run, err)
 		unlock(lock)
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -396,8 +506,15 @@ func (p *Provisioner) builtJob(req registry.ProvisionRequest, name string) *buil
 // Postgres container or servers do not answer, since the job would reach
 // nothing, and a job whose run from stack dev's schedule goes on. It
 // builds the job's entrypoint module, as the rollout did, runs it with its
-// timeout and retries, and returns its error.
+// timeout and retries, and returns its error. JobRuns lists the run.
 func (p *Provisioner) RunJob(ctx context.Context, req registry.ProvisionRequest, job string) error {
+	return p.RunJobFor(ctx, req, job, "stack run")
+}
+
+// RunJobFor is RunJob for asker, who asked for the run, as its lines name
+// them: stack run, or the console (#700), which runs a job from inside
+// stack dev with the provisioner stack dev runs the environment with.
+func (p *Provisioner) RunJobFor(ctx context.Context, req registry.ProvisionRequest, job, asker string) error {
 	prog, err := p.program(req)
 	if err != nil {
 		return fmt.Errorf("%w (a job runs on demand against the program stack dev rendered from the last build: start the environment with superschematic stack dev)", err)
@@ -413,6 +530,15 @@ func (p *Provisioner) RunJob(ctx context.Context, req registry.ProvisionRequest,
 		}
 		return fmt.Errorf("local: environment %s has no job %s (its jobs: %s)", req.Environment.Environment, job, strings.Join(names, ", "))
 	}
+	run := p.startRun(req, j.Deployable, JobTriggerDemand)
+	err = p.runOnDemand(ctx, req, prog, j, run, asker)
+	p.endRun(run, err)
+	return err
+}
+
+// runOnDemand is RunJob's run of job j of prog, which asker asked for,
+// counted on run.
+func (p *Provisioner) runOnDemand(ctx context.Context, req registry.ProvisionRequest, prog *Program, j *Job, run *JobRun, asker string) error {
 	if err := p.checkRunning(ctx, prog); err != nil {
 		return fmt.Errorf("local: environment %s is not running: %w; start it with superschematic stack dev, then run the job from another terminal", req.Environment.Environment, err)
 	}
@@ -428,7 +554,7 @@ func (p *Provisioner) RunJob(ctx context.Context, req registry.ProvisionRequest,
 	if err != nil {
 		return err
 	}
-	if err := p.runJob(ctx, b, "the run stack run asked for"); err != nil {
+	if err := p.runJob(ctx, b, "the run "+asker+" asked for", run); err != nil {
 		return fmt.Errorf("local: job %s failed: %w", j.Deployable, err)
 	}
 	return nil

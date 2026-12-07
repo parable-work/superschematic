@@ -56,6 +56,23 @@ func sqliteFileOf(env *ir.ResolvedEnvironment, service, dir string) (string, boo
 // created (D68), and returns what the runner printed. A runner's refusal
 // comes back as its own line.
 func (p *Provisioner) Queue(ctx context.Context, req registry.ProvisionRequest, service string, document []byte) ([]byte, error) {
+	return p.runDocument(ctx, req, service, "queue", document)
+}
+
+// Read runs a read document, which the stack's console writes (#700), on
+// the database of the DB service, with the migration runner,
+// `superschematic-migrate read`, and returns what it printed: a page of a
+// table's rows or of a queue's messages. The runner reads in a transaction
+// that cannot write, and it needs what Queue needs: the Postgres
+// container, or the SQLite file.
+func (p *Provisioner) Read(ctx context.Context, req registry.ProvisionRequest, service string, document []byte) ([]byte, error) {
+	return p.runDocument(ctx, req, service, "read", document)
+}
+
+// runDocument runs the migration runner's command, queue or read, on the
+// document, written to a file of its own, against the database of the DB
+// service stack dev runs, and returns what the runner printed.
+func (p *Provisioner) runDocument(ctx context.Context, req registry.ProvisionRequest, service, command string, document []byte) ([]byte, error) {
 	env := req.Environment
 	url, err := runningDatabaseURL(req, service)
 	if err != nil {
@@ -65,7 +82,7 @@ func (p *Provisioner) Queue(ctx context.Context, req registry.ProvisionRequest, 
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.CreateTemp("", "superschematic-queue-*.json")
+	file, err := os.CreateTemp("", "superschematic-"+command+"-*.json")
 	if err != nil {
 		return nil, err
 	}
@@ -77,7 +94,7 @@ func (p *Provisioner) Queue(ctx context.Context, req registry.ProvisionRequest, 
 	if err := file.Close(); err != nil {
 		return nil, err
 	}
-	out, err := p.runner().Run(ctx, Command{Path: runner, Args: []string{"queue", "--queue", file.Name(), "--database-url", url}})
+	out, err := p.runner().Run(ctx, Command{Path: runner, Args: []string{command, "--" + command, file.Name(), "--database-url", url}})
 	if err == nil {
 		return out, nil
 	}

@@ -12,6 +12,12 @@
       <button type="submit">Show products</button>
     </form>
     <ul id="products"></ul>
+    <form id="add-product">
+      <label>SKU <input name="sku" autocomplete="off" /></label>
+      <label>Name <input name="name" autocomplete="off" /></label>
+      <label>Price <input name="price" type="number" step="0.01" min="0" /></label>
+      <button type="submit">Add a product</button>
+    </form>
     <p id="status">Loading…</p>
     <script type="module" src="./src/main.ts"></script>
   </body>

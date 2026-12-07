@@ -326,14 +326,20 @@ A memory store's container keeps no data: its Valkey saves nothing to
 disk, so every run starts it empty. --remove-data removes the containers
 and their data, and the SQLite files, instead.
 
---console-port serves the console's API over the environment on
-127.0.0.1 at that port (#700), read-only: GET /api/environment answers
-what it places, each database with its DB services' tables in the
-database's types, an Encrypted<T> or @secret column marked masked, its
-queues and its jobs, and GET /api/databases/<database>/migrations each DB
-service's migration status, which superschematic-migrate status --json
-reads from the running database. It answers only a request to a loopback
-host. The console's pages are not built yet.
+--console-port serves the console over the environment on 127.0.0.1 at
+that port (#700): its pages at /, and their API under /api/. It shows
+what the environment places; each database's migration status, which
+superschematic-migrate status --json reads; each DB service's tables
+through the schema's types, a page at a time, with the filters their
+repositories have, which superschematic-migrate read reads in a
+transaction that cannot write, an Encrypted<T> or @secret column shown
+masked, its value never read; each queue's waiting, claimed, done and
+dead messages; each job's schedule and the runs stack dev started; each
+process's output; and the lines of every process that carry one trace's
+ID. What it changes is what the command line may: it retries or drops a
+queue's dead messages with the document stack queue runs, and runs a job
+as stack run does. It answers only a request to a loopback host, and a
+write only from its own pages.
 
 Each checkout of the repository runs the environment in containers of its
 own, named for a hash of its state directory, on ports shifted by it, so
@@ -378,7 +384,7 @@ Examples:
 	addNamingFlag(cmd, &flags.namingPath, "(default <stack-service-dir>/../../superschematic.toml)")
 	cmd.Flags().BoolVar(&flags.removeData, "remove-data", false, "on exit, remove this checkout's containers of the environment and their data, the Postgres databases and the buckets' objects, and the SQLite files, instead of stopping them (a memory store keeps no data either way)")
 	cmd.Flags().BoolVar(&flags.buildSites, "build-sites", false, "build each site once and serve its files, a site with a dev server (site.dev) too, as a deploy does, in place of running its dev server")
-	cmd.Flags().IntVar(&flags.consolePort, "console-port", 0, "serve the console's API over the environment on 127.0.0.1 at this port, read-only; 0 serves none")
+	cmd.Flags().IntVar(&flags.consolePort, "console-port", 0, "serve the console, its pages and their API, over the environment on 127.0.0.1 at this port; 0 serves none")
 	cmd.Flags().StringVar(&flags.rustCodegen, "rust-codegen", "", "Rust codegen backend for local dev builds: llvm (default) or cranelift (opt-in nightly cg_clif dev profile; overrides SUPERSCHEMATIC_RUST_CODEGEN and [rust] dev_codegen_backend)")
 	// The flag's name before the storage emulator's container joined
 	// Postgres's (D54): it removes both.
@@ -551,6 +557,12 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 		return err
 	}
 	out := cmd.OutOrStdout()
+	// The console keeps each process's lines as stack dev prints them.
+	var output *console.OutputLog
+	if flags.consolePort > 0 {
+		output = console.NewOutputLog(0)
+		out = output.Tee(out)
+	}
 	prov := spec.Provisioner
 	if s, ok := prov.(outputSetter); ok {
 		s.SetOutput(out)
@@ -602,7 +614,7 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 	}
 	printLocalSummary(out, env, stateDir, devSites)
 	if flags.consolePort > 0 {
-		stopConsole, err := serveConsole(ctx, out, flags.consolePort, env, hosted, prov, req)
+		stopConsole, err := serveConsole(ctx, out, flags.consolePort, env, hosted, prov, req, output)
 		if err != nil {
 			return errors.Join(err, cleanup())
 		}

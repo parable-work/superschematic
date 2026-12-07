@@ -11,47 +11,98 @@ import (
 	"time"
 
 	"github.com/parable-work/superschematic/internal/console"
+	"github.com/parable-work/superschematic/internal/stack/local"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
 
-// `superschematic stack dev --console-port <port>` serves the console's API
-// over the environment it runs (#700): what the environment places, read
-// from the environment the build resolved, and what its databases hold,
-// read with the migration runner, as stack queue reads a queue. The API
-// only reads, and it answers on loopback alone.
+// `superschematic stack dev --console-port <port>` serves the console over
+// the environment it runs (#700): its pages and their API. It shows what
+// the environment places, read from the environment the build resolved;
+// what its databases hold, read with the migration runner, as stack queue
+// reads a queue: each database's migration status, each table's rows, a
+// masked column's masked, and each queue's messages; each job's runs; and
+// each process's output and the lines of a trace. What it changes is what
+// the command line may: a queue's retry and drop, with stack queue's
+// document, and a job's run, with stack run's. It answers on loopback
+// alone.
 
-// localMigrationStatus is the local provisioner's read of a DB service's
-// migration status (local.Provisioner.MigrationStatus).
-type localMigrationStatus interface {
-	MigrationStatus(ctx context.Context, req registry.ProvisionRequest, service string) ([]byte, error)
-}
+// The local provisioner's reads and runs the console makes
+// (local.Provisioner's MigrationStatus, Read, Queue, RunJobFor and
+// JobRuns).
+type (
+	localMigrationStatus interface {
+		MigrationStatus(ctx context.Context, req registry.ProvisionRequest, service string) ([]byte, error)
+	}
+	localReader interface {
+		Read(ctx context.Context, req registry.ProvisionRequest, service string, document []byte) ([]byte, error)
+	}
+	localConsoleJobs interface {
+		RunJobFor(ctx context.Context, req registry.ProvisionRequest, job, asker string) error
+		JobRuns(req registry.ProvisionRequest, job string) []local.JobRun
+	}
+)
 
-// consoleLive reads the databases stack dev runs with the provisioner.
+// consoleLive reads and runs on the environment stack dev runs, with the
+// provisioner that runs it.
 type consoleLive struct {
-	reader localMigrationStatus
-	req    registry.ProvisionRequest
+	prov registry.Provisioner
+	req  registry.ProvisionRequest
 }
 
 func (l consoleLive) MigrationStatus(ctx context.Context, service string) ([]byte, error) {
-	return l.reader.MigrationStatus(ctx, l.req, service)
+	if p, ok := l.prov.(localMigrationStatus); ok {
+		return p.MigrationStatus(ctx, l.req, service)
+	}
+	return nil, fmt.Errorf("provisioner %s reads no migration status", l.req.Environment.Provisioner)
+}
+
+func (l consoleLive) Read(ctx context.Context, service string, document []byte) ([]byte, error) {
+	if p, ok := l.prov.(localReader); ok {
+		return p.Read(ctx, l.req, service, document)
+	}
+	return nil, fmt.Errorf("provisioner %s reads no rows", l.req.Environment.Provisioner)
+}
+
+func (l consoleLive) Queue(ctx context.Context, service string, document []byte) ([]byte, error) {
+	if p, ok := l.prov.(localQueueRunner); ok {
+		return p.Queue(ctx, l.req, service, document)
+	}
+	return nil, fmt.Errorf("provisioner %s runs no queue operation", l.req.Environment.Provisioner)
+}
+
+func (l consoleLive) RunJob(ctx context.Context, job string) error {
+	if p, ok := l.prov.(localConsoleJobs); ok {
+		return p.RunJobFor(ctx, l.req, job, "the console")
+	}
+	return fmt.Errorf("provisioner %s runs no job on demand", l.req.Environment.Provisioner)
+}
+
+func (l consoleLive) JobRuns(job string) []console.JobRun {
+	p, ok := l.prov.(localConsoleJobs)
+	if !ok {
+		return nil
+	}
+	runs := p.JobRuns(l.req, job)
+	out := make([]console.JobRun, len(runs))
+	for i, r := range runs {
+		out[i] = console.JobRun{Job: r.Job, Trigger: r.Trigger, Outcome: r.Outcome, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, Tries: r.Tries, Error: r.Error}
+	}
+	return out
 }
 
 // consoleShutdownTimeout bounds the wait for the console's requests to
 // finish once stack dev stops.
 const consoleShutdownTimeout = 5 * time.Second
 
-// serveConsole serves the console's API over env on 127.0.0.1:port until
-// ctx is done or the returned stop is called: the DB services of hosted
-// describe its databases, and prov reads what they hold now when it can.
-func serveConsole(ctx context.Context, out io.Writer, port int, env *ir.ResolvedEnvironment, hosted map[string]console.Service, prov registry.Provisioner, req registry.ProvisionRequest) (func(), error) {
+// serveConsole serves the console over env on 127.0.0.1:port until ctx is
+// done or the returned stop is called: the DB services of hosted describe
+// its databases, prov reads what they hold now and runs what the console
+// changes, and output holds each process's lines; nil keeps none.
+func serveConsole(ctx context.Context, out io.Writer, port int, env *ir.ResolvedEnvironment, hosted map[string]console.Service, prov registry.Provisioner, req registry.ProvisionRequest, output *console.OutputLog) (func(), error) {
 	described, err := console.Describe(env, hosted)
 	if err != nil {
 		return nil, err
-	}
-	var live console.Live
-	if reader, ok := prov.(localMigrationStatus); ok {
-		live = consoleLive{reader: reader, req: req}
 	}
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
@@ -59,7 +110,13 @@ func serveConsole(ctx context.Context, out io.Writer, port int, env *ir.Resolved
 		return nil, fmt.Errorf("--console-port %d: %w", port, err)
 	}
 	server := &http.Server{
-		Handler:           console.Handler(described, live),
+		Handler: console.Serve(console.Config{
+			Environment: described,
+			Services:    hosted,
+			Live:        consoleLive{prov: prov, req: req},
+			Output:      output,
+			Context:     ctx,
+		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
@@ -70,7 +127,11 @@ func serveConsole(ctx context.Context, out io.Writer, port int, env *ir.Resolved
 			_, _ = fmt.Fprintf(out, "console: %v\n", err)
 		}
 	}()
-	_, _ = fmt.Fprintf(out, "\nConsole API: http://%s/api/environment (read-only)\n", addr)
+	writes := "it retries and drops a queue's dead messages and runs a job"
+	if !described.Writes {
+		writes = "it changes nothing in a production environment"
+	}
+	_, _ = fmt.Fprintf(out, "\nConsole: http://%s/ (its API under /api/; %s)\n", addr, writes)
 	return func() {
 		sctx, cancel := context.WithTimeout(context.Background(), consoleShutdownTimeout)
 		defer cancel()

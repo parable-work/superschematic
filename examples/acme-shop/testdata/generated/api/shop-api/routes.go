@@ -6,6 +6,7 @@
 package shopapi
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	gohttp "net/http"
@@ -23,6 +24,7 @@ import (
 	runtimemiddleware "github.com/parable-work/superschematic/runtime/http/go/middleware"
 	runtimerouting "github.com/parable-work/superschematic/runtime/http/go/routing"
 	runtimesession "github.com/parable-work/superschematic/runtime/http/go/session"
+	runtimesubscribe "github.com/parable-work/superschematic/runtime/http/go/subscribe"
 	"go.uber.org/zap"
 )
 
@@ -80,6 +82,10 @@ type Config struct {
 	// which its EnvConfig holds.
 	MinClientVersions clientversion.Minimums
 
+	// Subscriptions is the shared SSE subscription hub for @subscribable GET
+	// operations (#696). Optional: nil creates an in-process hub for this router.
+	Subscriptions runtimesubscribe.Hub
+
 	// Implementations contains all namespace implementation instances
 	Implementations Implementations
 }
@@ -127,6 +133,9 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 	// Validate configuration
 	if err := cfg.Validate(); err != nil {
 		return fmt.Errorf("invalid config: %w", err)
+	}
+	if cfg.Subscriptions == nil {
+		cfg.Subscriptions = runtimesubscribe.NewHub()
 	}
 
 	openAPIVersion := cfg.OpenAPIVersion
@@ -370,11 +379,14 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 			Handler: identityHandler(cfg.Identity, "revokeSession"),
 		},
 		// The products, or with filter[inStock] the ones in stock, or out of it
-		// (D106).
+		// (D106). A caller may subscribe to it (#696): the Go server runs it
+		// again on each change to the Product table, whose @source view
+		// ProductView is, and streams each new result, which the live client
+		// beside shop-api's TypeScript SDK keeps for the site shop-web (#698).
 		{
 			Method:  "GET",
 			Path:    "/products",
-			Handler: createProductListProductsHandler(cfg.Implementations.Product),
+			Handler: createProductListProductsHandler(cfg.Implementations.Product, subscribableProductListProductsHandlerRoute(cfg)),
 			Middlewares: []runtimerouting.Middleware{
 				runtimesession.RequirePermissions("products.read"),
 			},
@@ -552,8 +564,11 @@ func protectedAPIRoutes(cfg Config) []runtimerouting.Route {
 // createProductListProductsHandler creates a handler for GET /api/products
 //
 // The products, or with filter[inStock] the ones in stock, or out of it
-// (D106).
-func createProductListProductsHandler(impl ProductImplementation) gohttp.HandlerFunc {
+// (D106). A caller may subscribe to it (#696): the Go server runs it
+// again on each change to the Product table, whose @source view
+// ProductView is, and streams each new result, which the live client
+// beside shop-api's TypeScript SDK keeps for the site shop-web (#698).
+func createProductListProductsHandler(impl ProductImplementation, sub *subscribableRoute) gohttp.HandlerFunc {
 	// A filter's values (D106): each field's value as an item of a query
 	// list of its type, its error recorded at filter[field].
 	filterInStockArg := bodyargs.NewArg("filter[inStock]", bodyargs.Boolean)
@@ -580,6 +595,30 @@ func createProductListProductsHandler(impl ProductImplementation) gohttp.Handler
 		if err := CheckContext(r.Context()); err != nil {
 			logger := LoggerFromContext(r.Context())
 			RespondAppError(w, logger, err)
+			return
+		}
+
+		if runtimesubscribe.AcceptsEventStream(r.Header) {
+			pathParams := map[string]string{}
+			serveSubscribable(
+				w,
+				r,
+				sub,
+				subscribableProductListProductsHandlerConfig,
+				pathParams,
+				func(subCtx context.Context, subReq *gohttp.Request) (any, error) {
+					_ = subReq
+					result, err := impl.ListProducts(callerContext(subCtx), filters)
+					if err != nil {
+						return nil, err
+					}
+					if result == nil {
+						return []any{}, nil
+					}
+					return result, nil
+				},
+				respondSubscribableAppError,
+			)
 			return
 		}
 

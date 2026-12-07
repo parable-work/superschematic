@@ -87,3 +87,32 @@ func APIDir(outputRoot, service string) string { return generator.APIDir(outputR
 func TypesDir(outputRoot, lang, service string) string {
 	return generator.TypesDir(outputRoot, lang, service)
 }
+
+// PydanticModelJSONSchema is the JSON Schema of typeName, a model of the
+// Python type package the types generator writes for the service c
+// generates: the bytes Python writes for
+//
+//	schema = Model.model_json_schema(by_alias=True)
+//	schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+//	json.dumps(schema, indent=2, sort_keys=True) + "\n"
+//
+// so a file an extension writes from it is the one that Python step would
+// write, with no Python in the build. It supports the shapes a parameter
+// contract uses (the schema's own object types, standard scalars, the
+// string, number and boolean primitives, lists, maps and optional fields)
+// and returns an error naming any other. It is an error when the service
+// generates no Python types. A pattern is the one the generated scalar
+// compiles, Python's dialect of the schema's. See
+// internal/generator.PydanticModelJSONSchema.
+func PydanticModelJSONSchema(c registry.GenerateContext, typeName string) ([]byte, error) {
+	return generator.PydanticModelJSONSchema(c, typeName)
+}
+
+// PythonTypesModuleDir is the directory of the module the types generator
+// writes the Python types of the service c generates into, inside
+// TypesDir(root, "python", service): the directory Python imports, which a
+// file shipped with the package goes in. See
+// internal/generator.PythonTypesModuleDir.
+func PythonTypesModuleDir(c registry.GenerateContext) string {
+	return generator.PythonTypesModuleDir(c)
+}

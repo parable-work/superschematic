@@ -18,7 +18,10 @@ type ProductImplementation interface {
 	// ListProducts handles GET /api/products
 	//
 	// The products, or with filter[inStock] the ones in stock, or out of it
-	// (D106).
+	// (D106). A caller may subscribe to it (#696): the Go server runs it
+	// again on each change to the Product table, whose @source view
+	// ProductView is, and streams each new result, which the live client
+	// beside shop-api's TypeScript SDK keeps for the site shop-web (#698).
 	//
 	// This endpoint filters its list (FilterBy, D106): filter holds what the
 	// request filters by, a member per field, nil for a field it does not

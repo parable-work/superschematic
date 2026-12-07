@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "service": "shop-db",
+  "dialect": "sqlite",
+  "rows": "SELECT json_array(json_array(count(CASE WHEN t.\"state\" = 'ready' THEN 1 END), count(CASE WHEN t.\"state\" = 'claimed' THEN 1 END), count(CASE WHEN t.\"state\" = 'done' THEN 1 END), count(CASE WHEN t.\"state\" = 'dead' THEN 1 END))) FROM \"order_placed_queue\" AS t"
+}

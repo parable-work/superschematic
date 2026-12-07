@@ -6,8 +6,10 @@
  *
  * It reads each @subscribable operation through one store: two readers of an
  * operation with the same arguments share one stream and one result, and a
- * reader gets a state, loading, a result or an error. It knows no UI
- * library; react.ts is React's binding of it.
+ * reader gets a state, loading, a result or an error. A @paginated one is
+ * also read a page at a time. Its write sends a write that may show before
+ * the server answers, and marks stale the results that watch the table the
+ * write changes. It knows no UI library; react.ts is React's binding of it.
  *
  * @example
  * ```typescript
@@ -20,17 +22,114 @@
  * ```
  */
 
-import { Store } from './store';
-import type { MethodArgs, Query, StoreOptions, Streamed } from './store';
+import { Store, withIdempotencyKey } from './store';
+import type { MethodArgs, Optimistic, PagedQuery, PageItem, Query, Resolved, StoreOptions, Streamed } from './store';
+import { newIdempotencyKey } from './client';
 import type { {{.SDKClassName}} } from './index';
 {{- range $live.Namespaces}}
-{{- if .HasReads}}
 import type { {{.ClassName}} } from './namespaces/{{.File}}';
 {{- end}}
-{{- end}}
 
-export { DEFAULT_CLOSE_DELAY_MS, Store, queryKey, toLiveError } from './store';
-export type { DeltaShape, LiveError, Query, QuerySource, QueryState, StoreOptions } from './store';
+export {
+  DEFAULT_CLOSE_DELAY_MS,
+  DEFAULT_MIN_INTERVAL_MS,
+  DEFAULT_STALE_SETTLE_MS,
+  Store,
+  queryKey,
+  toLiveError,
+  withIdempotencyKey,
+} from './store';
+export type {
+  DeltaShape,
+  LiveError,
+  Optimistic,
+  PageItem,
+  PageOf,
+  PagedQuery,
+  PagedState,
+  Query,
+  QuerySource,
+  QueryState,
+  StoreOptions,
+  WriteOptions,
+} from './store';
+export { newIdempotencyKey } from './client';
+
+/**
+ * Every live read of the API, by its operation: the arguments its results
+ * are kept by, a scoped namespace's scope first, and its result. A write's
+ * optimistic change is typed by it.
+ */
+export interface {{$live.ReadsName}} {
+  {{- range $live.Namespaces}}
+  {{- $ns := .}}
+  {{- range .Reads}}
+  '{{.Operation}}': { args: {{.ArgsTuple $ns.ClassName $ns.ScopeParamName}}; data: Streamed<{{$ns.ClassName}}['{{.Subscribe}}']> };
+  {{- end}}
+  {{- end}}
+}
+
+/**
+ * Every write of the API, by its operation: its SDK method, and the reads
+ * whose results its optimistic change may edit, those that watch the table
+ * it changes, or every read for a write that names no table.
+ */
+export interface {{$live.WritesName}} {
+  {{- range $live.Namespaces}}
+  {{- $ns := .}}
+  {{- range .Writes}}
+  '{{.Operation}}': { method: {{.Method $ns.ClassName}}; touches: {{.TouchesType}} };
+  {{- end}}
+  {{- end}}
+}
+
+/** What {{$live.ClassName}}.write takes beside the write and its arguments. */
+export interface LiveWriteOptions<W extends keyof {{$live.WritesName}}> {
+  /**
+   * The write's optimistic change: for each read it touches, a function
+   * from each cached result of it, with that result's arguments, to the
+   * result to show until the write is answered.
+   */
+  optimistic?: Optimistic<{{$live.ReadsName}}, {{$live.WritesName}}[W]['touches']>;
+  /**
+   * The Idempotency-Key an @idempotent write sends (D140): the one its
+   * first send made, when this send is its retry. A new one when absent.
+   */
+  idempotencyKey?: string;
+  /** The scope of a write of a scoped namespace. */
+  scope?: string;
+}
+
+/** How a write is sent: the tables it changes and its call of the SDK. */
+interface WriteSpec {
+  readonly tables: readonly string[];
+  readonly idempotent: boolean;
+  send(sdk: {{.SDKClassName}}, scope: string | undefined, args: readonly unknown[], idempotencyKey: string | undefined): Promise<unknown>;
+}
+
+/** Each write's spec, from the schema. */
+const WRITES: { readonly [W in keyof {{$live.WritesName}}]: WriteSpec } = {
+  {{- range $live.Namespaces}}
+  {{- $ns := .}}
+  {{- range .Writes}}
+  '{{.Operation}}': {
+    tables: [{{if .Table}}'{{.Table}}'{{end}}],
+    idempotent: {{.Idempotent}},
+    send: (sdk, {{if $ns.ScopeParamName}}scope{{else}}_scope{{end}}, args{{if .Idempotent}}, idempotencyKey{{end}}) =>
+      sdk.{{$ns.Property}}{{if $ns.ScopeParamName}}(requireScope('{{.Operation}}', scope)){{end}}.{{.Path}}(
+        ...({{if .Idempotent}}withIdempotencyKey(args, {{.OptionsIndex}}, idempotencyKey){{else}}args{{end}} as MethodArgs<{{.Method $ns.ClassName}}>)
+      ),
+  },
+  {{- end}}
+  {{- end}}
+};
+
+function requireScope(write: string, scope: string | undefined): string {
+  if (scope === undefined) {
+    throw new Error(`${write}: a write of a scoped namespace needs its scope`);
+  }
+  return scope;
+}
 
 /**
  * The live client: the SDK it reads through, the store it keeps the results
@@ -69,6 +168,26 @@ export class {{$live.ClassName}} {
   }
   {{- end}}
   {{- end}}
+
+  /**
+   * Sends a write through the SDK. options.optimistic changes the cached
+   * results it names at once, and the results that watch the table the
+   * write changes are marked stale; a failure takes both back, and after an
+   * answer each result keeps them until its stream answers too (Store.write).
+   * An @idempotent write sends options.idempotencyKey, or a new key.
+   */
+  public write<W extends keyof {{$live.WritesName}}>(
+    write: W,
+    args: MethodArgs<{{$live.WritesName}}[W]['method']>,
+    options: LiveWriteOptions<W> = {}
+  ): Promise<Resolved<{{$live.WritesName}}[W]['method']>> {
+    const spec = WRITES[write];
+    const key = spec.idempotent ? (options.idempotencyKey ?? newIdempotencyKey()) : undefined;
+    return this.store.write(() => spec.send(this.sdk, options.scope, args, key), {
+      tables: spec.tables,
+      optimistic: options.optimistic as { readonly [operation: string]: (data: any, args: any) => unknown },
+    }) as Promise<Resolved<{{$live.WritesName}}[W]['method']>>;
+  }
 }
 {{- range $live.Namespaces}}
 {{- $ns := .}}
@@ -97,8 +216,26 @@ export class {{.LiveClassName}} {
       {{- if .Delta}}
       delta: '{{.Delta}}',
       {{- end}}
+      tables: [{{range $i, $t := .Tables}}{{if $i}}, {{end}}'{{$t}}'{{end}}],
+      minIntervalMs: {{.MinIntervalMs}},
     });
   }
+  {{- if .Paged}}
+
+  /**
+   * {{.Name}} read a page at a time, each page a query of {{.Name}} at its
+   * cursor: the first at params.cursor, absent for the list's start, and
+   * each after it at the next of the page before, which loadMore reads.
+   */
+  public {{.PagesName}}({{.Signature $ns.ClassName ""}}): PagedQuery<PageItem<Streamed<{{$ns.ClassName}}['{{.Subscribe}}']>>> {
+    return this.live.store.paged(
+      '{{.Operation}}',
+      [{{if $ns.ScopeParamName}}{{.Args (printf "this.%s" $ns.ScopeParamName)}}{{else}}{{.Args ""}}{{end}}],
+      (cursor) => this.{{.Name}}({{.PagesArgs}}),
+      params?.cursor ?? undefined
+    );
+  }
+  {{- end}}
   {{- end}}
 }
 {{- end}}

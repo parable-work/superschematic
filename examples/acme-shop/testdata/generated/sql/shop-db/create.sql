@@ -472,7 +472,10 @@ ALTER TABLE product ADD COLUMN search_text TEXT GENERATED ALWAYS AS (
   COALESCE("name", '')
 ) STORED;
 
-COMMENT ON TABLE product IS 'Something the shop sells. Shoppers find a product by its name.';
+COMMENT ON TABLE product IS 'Something the shop sells. Shoppers find a product by its name. Each
+change to a product notifies the servers that serve a subscription
+watching it (@notifyChanges, #696): shop-api''s listProducts, which the
+site shop-web reads live.';
 
 CREATE TABLE refund (
   id UUID DEFAULT gen_random_uuid() NOT NULL PRIMARY KEY,
@@ -1446,9 +1449,26 @@ CREATE TRIGGER trg_ticket_bump_version
 -- Create the functions and triggers that enqueue a queue's message after a
 -- write to a table's rows, whatever writes it
 
-CREATE OR REPLACE FUNCTION order_enqueue_order_placed() RETURNS trigger AS $$
+DO $pin$
+DECLARE
+  path text;
+BEGIN
+  -- The function runs with its owner's rights, on the schemas this
+  -- statement is applied with and pg_temp last, never on its caller's
+  -- search_path (D103).
+  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path
+  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)
+  WHERE pg_catalog.left(s.name, 7) <> 'pg_temp';
+  IF path IS NULL THEN
+    RAISE EXCEPTION 'the search_path names no schema to create the function in';
+  END IF;
+  EXECUTE $fn$CREATE OR REPLACE FUNCTION order_enqueue_order_placed() RETURNS trigger AS $$
 BEGIN
   -- Enqueues a message of OrderPlaced after a write to order (D80).
+  IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('"order"') THEN
+    RAISE EXCEPTION 'order_enqueue_order_placed is the trigger function of order alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
   IF TG_OP = 'UPDATE' AND NOT (OLD.status IS DISTINCT FROM NEW.status) THEN
     RETURN NULL;
   END IF;
@@ -1458,21 +1478,65 @@ BEGIN
   END IF;
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';
+END
+$pin$;
 
 CREATE TRIGGER trg_order_enqueue_order_placed
   AFTER UPDATE ON "order"
   FOR EACH ROW EXECUTE FUNCTION order_enqueue_order_placed();
 
+-- Create the functions and triggers that emit pg_notify change notices for
+-- @notifyChanges tables (#696)
+
+CREATE OR REPLACE FUNCTION product_notify() RETURNS trigger AS $$
+BEGIN
+  -- Notifies subscribers of changes to product (#696).
+  -- Payload carries only table, key, and declared by columns (never the row body).
+  IF TG_OP = 'INSERT' THEN
+    PERFORM pg_notify('superschematic_changes', json_build_object('table', 'product', 'key', NEW.id::text)::text);
+  ELSIF TG_OP = 'UPDATE' THEN
+    PERFORM pg_notify('superschematic_changes', json_build_object('table', 'product', 'key', NEW.id::text)::text);
+    IF OLD.id IS DISTINCT FROM NEW.id THEN
+      PERFORM pg_notify('superschematic_changes', json_build_object('table', 'product', 'key', OLD.id::text)::text);
+    END IF;
+  ELSE
+    PERFORM pg_notify('superschematic_changes', json_build_object('table', 'product', 'key', OLD.id::text)::text);
+  END IF;
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+CREATE TRIGGER trg_product_notify
+  AFTER INSERT OR UPDATE OR DELETE ON product
+  FOR EACH ROW EXECUTE FUNCTION product_notify();
+
 -- Create the functions and triggers that write a table's change queue: a
 -- message for each write of a row its behaviors hear, whoever writes it
 
-CREATE OR REPLACE FUNCTION "checkout_changes"() RETURNS trigger AS $$
+DO $pin$
+DECLARE
+  path text;
+BEGIN
+  -- The function runs with its owner's rights, on the schemas this
+  -- statement is applied with and pg_temp last, never on its caller's
+  -- search_path (D103).
+  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path
+  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)
+  WHERE pg_catalog.left(s.name, 7) <> 'pg_temp';
+  IF path IS NULL THEN
+    RAISE EXCEPTION 'the search_path names no schema to create the function in';
+  END IF;
+  EXECUTE $fn$CREATE OR REPLACE FUNCTION "checkout_changes"() RETURNS trigger AS $$
 DECLARE
   written timestamptz := clock_timestamp();
 BEGIN
   -- Writes a message of CheckoutChange for each write of a row of checkout
   -- its behaviors hear, whoever makes it (D103).
+  IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('"checkout"') THEN
+    RAISE EXCEPTION 'checkout_changes is the trigger function of checkout alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
   IF TG_OP = 'UPDATE' AND NOT (OLD."customer_id" IS DISTINCT FROM NEW."customer_id" OR OLD."lines" IS DISTINCT FROM NEW."lines" OR OLD."counter_id" IS DISTINCT FROM NEW."counter_id" OR OLD."pickup_at" IS DISTINCT FROM NEW."pickup_at" OR OLD."address" IS DISTINCT FROM NEW."address" OR OLD."holds_state" IS DISTINCT FROM NEW."holds_state" OR OLD."holds_total" IS DISTINCT FROM NEW."holds_total" OR OLD."payments_due" IS DISTINCT FROM NEW."payments_due" OR OLD."payments_authorized" IS DISTINCT FROM NEW."payments_authorized" OR OLD."payments_captured" IS DISTINCT FROM NEW."payments_captured" OR OLD."payments_refunded" IS DISTINCT FROM NEW."payments_refunded" OR OLD."payments_outstanding" IS DISTINCT FROM NEW."payments_outstanding" OR OLD."payments_overpaid" IS DISTINCT FROM NEW."payments_overpaid" OR OLD."payments_currency" IS DISTINCT FROM NEW."payments_currency" OR OLD."payments_state" IS DISTINCT FROM NEW."payments_state" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at" OR OLD."number_seq" IS DISTINCT FROM NEW."number_seq" OR OLD."number" IS DISTINCT FROM NEW."number") THEN
     RETURN NULL;
   END IF;
@@ -1488,18 +1552,37 @@ BEGIN
   END IF;
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';
+END
+$pin$;
 
 CREATE TRIGGER trg_checkout_changes
   AFTER INSERT OR UPDATE OR DELETE ON checkout
   FOR EACH ROW EXECUTE FUNCTION checkout_changes();
 
-CREATE OR REPLACE FUNCTION "ticket_changes"() RETURNS trigger AS $$
+DO $pin$
+DECLARE
+  path text;
+BEGIN
+  -- The function runs with its owner's rights, on the schemas this
+  -- statement is applied with and pg_temp last, never on its caller's
+  -- search_path (D103).
+  SELECT pg_catalog.string_agg(pg_catalog.quote_ident(s.name), ', ' ORDER BY s.at) INTO path
+  FROM pg_catalog.unnest(pg_catalog.current_schemas(false)) WITH ORDINALITY AS s(name, at)
+  WHERE pg_catalog.left(s.name, 7) <> 'pg_temp';
+  IF path IS NULL THEN
+    RAISE EXCEPTION 'the search_path names no schema to create the function in';
+  END IF;
+  EXECUTE $fn$CREATE OR REPLACE FUNCTION "ticket_changes"() RETURNS trigger AS $$
 DECLARE
   written timestamptz := clock_timestamp();
 BEGIN
   -- Writes a message of TicketChange for each write of a row of ticket
   -- its behaviors hear, whoever makes it (D103).
+  IF TG_RELID IS DISTINCT FROM pg_catalog.to_regclass('"ticket"') THEN
+    RAISE EXCEPTION 'ticket_changes is the trigger function of ticket alone, not of %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
+      USING ERRCODE = 'insufficient_privilege';
+  END IF;
   IF TG_OP = 'UPDATE' AND NOT (OLD."customer_id" IS DISTINCT FROM NEW."customer_id" OR OLD."subject" IS DISTINCT FROM NEW."subject" OR OLD."body" IS DISTINCT FROM NEW."body" OR OLD."order_id" IS DISTINCT FROM NEW."order_id" OR OLD."category" IS DISTINCT FROM NEW."category" OR OLD."priority" IS DISTINCT FROM NEW."priority" OR OLD."summary" IS DISTINCT FROM NEW."summary" OR OLD."derived_has_stale" IS DISTINCT FROM NEW."derived_has_stale" OR OLD."derived_has_failed" IS DISTINCT FROM NEW."derived_has_failed" OR OLD."provenance_in_review" IS DISTINCT FROM NEW."provenance_in_review" OR OLD."status" IS DISTINCT FROM NEW."status" OR OLD."status_entered_at" IS DISTINCT FROM NEW."status_entered_at") THEN
     RETURN NULL;
   END IF;
@@ -1515,7 +1598,9 @@ BEGIN
   END IF;
   RETURN NULL;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path FROM CURRENT;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = $fn$ || path || ', pg_temp';
+END
+$pin$;
 
 CREATE TRIGGER trg_ticket_changes
   AFTER INSERT OR UPDATE OR DELETE ON ticket

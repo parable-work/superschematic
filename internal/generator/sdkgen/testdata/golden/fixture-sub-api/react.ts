@@ -3,7 +3,8 @@
 /**
  * React's binding of the live client of the fixture-sub-api API (#698): a
  * hook per @subscribable operation, which reads its result from the store,
- * and a hook per write.
+ * one per @paginated one that reads it a page at a time, and a hook per
+ * write, which may show its change before the server answers.
  *
  * @example
  * ```tsx
@@ -18,9 +19,10 @@
 
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactElement, ReactNode } from 'react';
+import { newIdempotencyKey } from './client';
 import { toLiveError } from './store';
-import type { LiveError, MethodArgs, Query, QueryState, Resolved, Streamed } from './store';
-import type { FixtureSubApiLive } from './live';
+import type { LiveError, MethodArgs, Optimistic, PagedQuery, PagedState, PageItem, Query, QueryState, Resolved, Streamed } from './store';
+import type { FixtureSubApiLive, FixtureSubApiReads, FixtureSubApiWrites } from './live';
 import type { OrdersNamespace } from './namespaces/orders';
 
 const LiveContext = createContext<FixtureSubApiLive | null>(null);
@@ -53,6 +55,25 @@ export function useLiveQuery<T>(query: Query<T>): QueryState<T> {
   return useSyncExternalStore(query.subscribe, query.getSnapshot, query.getSnapshot);
 }
 
+/** A paged list a component reads: its state, and the calls that read more of it. */
+export interface LivePages<T> {
+  readonly state: PagedState<T>;
+  /** Reads the next page, when the last one read has a next. */
+  loadMore(): void;
+  /** Reads again each page that ended in an error. */
+  retry(): void;
+}
+
+/**
+ * Reads a paged list: its state, which renders the component again each
+ * time it changes, and loadMore. The component is a reader of every page
+ * read while it is mounted.
+ */
+export function useLivePages<T>(pages: PagedQuery<T>): LivePages<T> {
+  const state = useSyncExternalStore(pages.subscribe, pages.getSnapshot, pages.getSnapshot);
+  return useMemo(() => ({ state, loadMore: pages.loadMore, retry: pages.retry }), [state, pages]);
+}
+
 /** A write's state: not sent, waiting for its answer, its result, or its error. */
 export type WriteState<R> =
   | { readonly status: 'idle' }
@@ -68,25 +89,45 @@ export interface LiveWrite<A extends unknown[], R> {
   readonly state: WriteState<R>;
   /** Sends the write; resolves to the state it settles in, and never rejects. */
   send(...args: A): Promise<SettledWrite<R>>;
+  /**
+   * Sends the last write again, with its arguments and, for an @idempotent
+   * write, its Idempotency-Key, so the server does it once (D140). Resolves
+   * to undefined when nothing was sent.
+   */
+  retry(): Promise<SettledWrite<R> | undefined>;
   /** Forgets the last write's state. */
   reset(): void;
+}
+
+/** What a write's hook takes: the optimistic change of a write with its arguments. */
+export interface LiveWriteHookOptions<W extends keyof FixtureSubApiWrites> {
+  /**
+   * The change the write shows before the server answers, from the write's
+   * arguments: for each read it touches, a function from each cached result
+   * of it to the result to show (Store.write).
+   */
+  optimistic?: (
+    ...args: MethodArgs<FixtureSubApiWrites[W]['method']>
+  ) => Optimistic<FixtureSubApiReads, FixtureSubApiWrites[W]['touches']> | undefined;
 }
 
 const IDLE: WriteState<never> = Object.freeze({ status: 'idle' });
 const PENDING: WriteState<never> = Object.freeze({ status: 'pending' });
 
 /**
- * A write through call. Its state is the last write's the component sent: an
- * earlier write's answer, or one that comes after the component unmounts,
- * does not change it.
+ * A write through run, which takes the write's arguments and its
+ * Idempotency-Key: one key a send, which its retry sends again. Its state
+ * is the last write's the component sent: an earlier write's answer, or one
+ * that comes after the component unmounts, does not change it.
  */
-export function useLiveWrite<A extends unknown[], R>(call: (...args: A) => Promise<R>): LiveWrite<A, R> {
+function useWriteState<A extends unknown[], R>(run: (args: A, idempotencyKey: string) => Promise<R>): LiveWrite<A, R> {
   const [state, setState] = useState<WriteState<R>>(IDLE);
-  const latestCall = useRef(call);
+  const latestRun = useRef(run);
   const latestWrite = useRef(0);
+  const lastSent = useRef<{ args: A; key: string } | undefined>(undefined);
   const mounted = useRef(false);
   useEffect(() => {
-    latestCall.current = call;
+    latestRun.current = run;
   });
   useEffect(() => {
     mounted.current = true;
@@ -94,12 +135,12 @@ export function useLiveWrite<A extends unknown[], R>(call: (...args: A) => Promi
       mounted.current = false;
     };
   }, []);
-  const send = useCallback(async (...args: A): Promise<SettledWrite<R>> => {
+  const go = useCallback(async (args: A, key: string): Promise<SettledWrite<R>> => {
     const write = ++latestWrite.current;
     setState(PENDING);
     let settled: SettledWrite<R>;
     try {
-      settled = { status: 'success', data: await latestCall.current(...args) };
+      settled = { status: 'success', data: await latestRun.current(args, key) };
     } catch (error) {
       settled = { status: 'error', error: toLiveError(error) };
     }
@@ -108,11 +149,33 @@ export function useLiveWrite<A extends unknown[], R>(call: (...args: A) => Promi
     }
     return settled;
   }, []);
+  const send = useCallback(
+    (...args: A): Promise<SettledWrite<R>> => {
+      const key = newIdempotencyKey();
+      lastSent.current = { args, key };
+      return go(args, key);
+    },
+    [go]
+  );
+  const retry = useCallback(async (): Promise<SettledWrite<R> | undefined> => {
+    const last = lastSent.current;
+    return last ? go(last.args, last.key) : undefined;
+  }, [go]);
   const reset = useCallback(() => {
     latestWrite.current++;
     setState(IDLE);
   }, []);
-  return useMemo(() => ({ state, send, reset }), [state, send, reset]);
+  return useMemo(() => ({ state, send, retry, reset }), [state, send, retry, reset]);
+}
+
+/**
+ * A write through call. Its state is the last write's the component sent: an
+ * earlier write's answer, or one that comes after the component unmounts,
+ * does not change it. retry calls call again with the last write's
+ * arguments.
+ */
+export function useLiveWrite<A extends unknown[], R>(call: (...args: A) => Promise<R>): LiveWrite<A, R> {
+  return useWriteState<A, R>((args) => call(...args));
 }
 
 /** Reads orders.orderFeed live: its result, kept current by subscribeOrderFeed. */
@@ -125,23 +188,39 @@ export function useListOrders(): QueryState<Streamed<OrdersNamespace['subscribeL
   return useLiveQuery(useFixtureSubApiLive().orders.listOrders());
 }
 
+/** Reads orders.pagedOrders live: its result, kept current by subscribePagedOrders. */
+export function usePagedOrders(params?: MethodArgs<OrdersNamespace['subscribePagedOrders']>[0]): QueryState<Streamed<OrdersNamespace['subscribePagedOrders']>> {
+  return useLiveQuery(useFixtureSubApiLive().orders.pagedOrders(params));
+}
+
+/** Reads orders.pagedOrders live a page at a time: the rows of the pages read, and loadMore. */
+export function usePagedOrdersPages(params?: MethodArgs<OrdersNamespace['subscribePagedOrders']>[0]): LivePages<PageItem<Streamed<OrdersNamespace['subscribePagedOrders']>>> {
+  return useLivePages(useFixtureSubApiLive().orders.pagedOrdersPages(params));
+}
+
 /** Reads orders.getOrder live: its result, kept current by subscribeGetOrder. */
 export function useGetOrder(id: MethodArgs<OrdersNamespace['subscribeGetOrder']>[0]): QueryState<Streamed<OrdersNamespace['subscribeGetOrder']>> {
   return useLiveQuery(useFixtureSubApiLive().orders.getOrder(id));
 }
 
-/** Sends orders.placeOrder: the write, and the state of the last one sent. */
-export function usePlaceOrder(): LiveWrite<MethodArgs<OrdersNamespace['placeOrder']>, Resolved<OrdersNamespace['placeOrder']>> {
+/**
+ * Sends orders.placeOrder: the write, and the state of the last one sent.
+ * Its retry sends the first send's Idempotency-Key.
+ */
+export function usePlaceOrder(options?: LiveWriteHookOptions<'orders.placeOrder'>): LiveWrite<MethodArgs<OrdersNamespace['placeOrder']>, Resolved<OrdersNamespace['placeOrder']>> {
   const live = useFixtureSubApiLive();
-  return useLiveWrite((...args: MethodArgs<OrdersNamespace['placeOrder']>) =>
-    live.sdk.orders.placeOrder(...args)
+  return useWriteState((args: MethodArgs<OrdersNamespace['placeOrder']>, idempotencyKey: string) =>
+    live.write('orders.placeOrder', args, { optimistic: options?.optimistic?.(...args), idempotencyKey })
   );
 }
 
-/** Sends orders.updateOrderStatus: the write, and the state of the last one sent. */
-export function useUpdateOrderStatus(): LiveWrite<MethodArgs<OrdersNamespace['updateOrderStatus']>, Resolved<OrdersNamespace['updateOrderStatus']>> {
+/**
+ * Sends orders.updateOrderStatus: the write, and the state of the last one sent.
+ * It changes Order, whose watchers' results are stale until they answer.
+ */
+export function useUpdateOrderStatus(options?: LiveWriteHookOptions<'orders.updateOrderStatus'>): LiveWrite<MethodArgs<OrdersNamespace['updateOrderStatus']>, Resolved<OrdersNamespace['updateOrderStatus']>> {
   const live = useFixtureSubApiLive();
-  return useLiveWrite((...args: MethodArgs<OrdersNamespace['updateOrderStatus']>) =>
-    live.sdk.orders.updateOrderStatus(...args)
+  return useWriteState((args: MethodArgs<OrdersNamespace['updateOrderStatus']>, idempotencyKey: string) =>
+    live.write('orders.updateOrderStatus', args, { optimistic: options?.optimistic?.(...args), idempotencyKey })
   );
 }

@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "service": "shop-db",
+  "rows": "SELECT jsonb_build_array(jsonb_build_array(t.\"id\", t.\"order_id\", t.\"state\", t.\"attempts\", t.\"due_at\", t.\"claim_expires_at\", t.\"claim_token\", t.\"last_error\", t.\"traceparent\", t.\"created_at\", t.\"updated_at\"))::text FROM \"order_placed_queue\" AS t WHERE t.\"state\" = 'dead' ORDER BY t.\"created_at\" ASC, t.\"id\" ASC LIMIT 10 OFFSET 0",
+  "count": "SELECT count(*) FROM \"order_placed_queue\" AS t WHERE t.\"state\" = 'dead'"
+}

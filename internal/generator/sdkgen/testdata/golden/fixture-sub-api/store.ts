@@ -14,6 +14,17 @@
  *   subscription's frames (#927) are applied to the result: an item adds or
  *   replaces the row of its id, gone removes one, and the rows read before
  *   the first eose, or after a reset, show at that eose.
+ * - A write (Store.write) may carry an optimistic change, a function per
+ *   operation over each of its cached results, which shows at once; and it
+ *   may name the tables it changes, whose watchers' results are marked
+ *   stale. Both last until the server has answered the write and then the
+ *   entry's stream has answered too: its next result after the write's, or
+ *   when none comes, the end of the entry's quiet window (minIntervalMs and
+ *   staleSettleMs after the write's answer), since a stream sends nothing
+ *   when a write changed nothing it shows. A write that fails takes both
+ *   back at once.
+ * - A paged list (Store.paged) is read a page at a time, each page an entry
+ *   of its own with its own stream, and loadMore reads the next.
  */
 
 import { ApiError, NetworkError, ValidationError } from './types';
@@ -22,10 +33,14 @@ import type { SubscribeOptions, SubscriptionGoneEvent } from './types';
 /** The error a read or a write ends in: the SDK's. */
 export type LiveError = ApiError | ValidationError | NetworkError;
 
-/** What a reader of a query gets: loading, a result, or an error. */
+/**
+ * What a reader of a query gets: loading, a result, or an error. A result is
+ * stale while a write to a table it watches is unanswered, by the server or
+ * then by the result's stream.
+ */
 export type QueryState<T> =
   | { readonly status: 'loading' }
-  | { readonly status: 'success'; readonly data: T }
+  | { readonly status: 'success'; readonly data: T; readonly stale?: boolean }
   | { readonly status: 'error'; readonly error: LiveError };
 
 /**
@@ -54,6 +69,14 @@ export interface QuerySource {
   open(options: SubscribeOptions): AsyncIterable<unknown>;
   /** The shape of a delta subscription's result; absent for a snapshot subscription. */
   delta?: DeltaShape;
+  /** The tables the operation watches, by their names in the database, which a write marks stale. */
+  tables?: readonly string[];
+  /**
+   * How long the server may wait after a change before it runs the
+   * operation again (its @subscribable minIntervalMs): part of the quiet
+   * window after a write. DEFAULT_MIN_INTERVAL_MS when absent.
+   */
+  minIntervalMs?: number;
 }
 
 /** Options of a store. */
@@ -64,10 +87,24 @@ export interface StoreOptions {
    * remounts) finds it open: DEFAULT_CLOSE_DELAY_MS when absent.
    */
   closeDelayMs?: number;
+  /**
+   * How long after a write's answer, beyond the operation's minIntervalMs,
+   * a result waits for its stream before the store takes the write as one
+   * that changed nothing it shows, in milliseconds: it drops the write's
+   * optimistic change and stale mark then. DEFAULT_STALE_SETTLE_MS when
+   * absent.
+   */
+  staleSettleMs?: number;
 }
 
 /** How long a stream stays open after its last reader leaves, by default. */
 export const DEFAULT_CLOSE_DELAY_MS = 1000;
+
+/** How long a result waits for its stream after a write's answer, beyond minIntervalMs, by default. */
+export const DEFAULT_STALE_SETTLE_MS = 1000;
+
+/** The server's minIntervalMs when a source names none: @subscribable's default. */
+export const DEFAULT_MIN_INTERVAL_MS = 250;
 
 /** The arguments of a function. */
 export type MethodArgs<F> = F extends (...args: infer A) => any ? A : never;
@@ -78,7 +115,36 @@ export type Streamed<F> = F extends (...args: any[]) => AsyncIterable<infer T> ?
 /** What an async method resolves to. */
 export type Resolved<F> = F extends (...args: any[]) => Promise<infer R> ? R : never;
 
-const LOADING: QueryState<never> = Object.freeze({ status: 'loading' });
+/** One page of a @paginated list (D60): its items, and the cursor of the next page, null after the last. */
+export interface PageOf<T> {
+  items: T[];
+  next: string | null;
+}
+
+/** The item of a page. */
+export type PageItem<P> = P extends { items: (infer T)[] } ? T : never;
+
+/**
+ * A write's optimistic change, over the reads R describes (each read's
+ * arguments and result, by its operation): for each read in K, a function
+ * from one cached result of it, with that result's arguments, to the result
+ * to show until the write is answered. It returns a new value and leaves
+ * the one it is given as it is.
+ */
+export type Optimistic<R, K extends keyof R> = {
+  readonly [P in K]?: R[P] extends { args: infer A; data: infer D } ? (data: D, args: A) => D : never;
+};
+
+/** What Store.write takes beside the call. */
+export interface WriteOptions {
+  /** The tables the write changes, by their names in the database: their watchers' results are marked stale. */
+  tables?: readonly string[];
+  /** The write's optimistic change: a function per operation over each cached result of it. */
+  optimistic?: { readonly [operation: string]: ((data: any, args: any) => unknown) | undefined };
+}
+
+/** The loading state, of a query and of a paged list alike. */
+const LOADING: { readonly status: 'loading' } = Object.freeze({ status: 'loading' });
 
 /**
  * The key of an operation's entry: the operation and its arguments as JSON,
@@ -129,14 +195,64 @@ export function toLiveError(error: unknown): LiveError {
   return new NetworkError(error instanceof Error ? error.message : String(error));
 }
 
+/**
+ * The arguments of a write's call with its Idempotency-Key (D140) in the
+ * options argument at index: an AbortSignal there becomes the options'
+ * signal, and options that already carry a key keep it. With no key, the
+ * arguments as they are.
+ */
+export function withIdempotencyKey(args: readonly unknown[], index: number, key: string | undefined): unknown[] {
+  const out = [...args];
+  if (key === undefined) {
+    return out;
+  }
+  while (out.length <= index) {
+    out.push(undefined);
+  }
+  const options = out[index];
+  if (options === undefined || options === null) {
+    out[index] = { idempotencyKey: key };
+  } else if (isSignal(options)) {
+    out[index] = { signal: options, idempotencyKey: key };
+  } else if (typeof options === 'object') {
+    out[index] = { idempotencyKey: key, ...(options as Record<string, unknown>) };
+  }
+  return out;
+}
+
+function isSignal(value: unknown): value is AbortSignal {
+  if (typeof AbortSignal !== 'undefined' && value instanceof AbortSignal) {
+    return true;
+  }
+  return typeof value === 'object' && value !== null && 'aborted' in value && 'addEventListener' in value;
+}
+
 interface Reader {
   readonly listener: () => void;
 }
 
+/** A write's hold on one entry: its change of the entry's result, its stale mark, and the end of its quiet window. */
+interface Hold {
+  change: ((data: any, args: any) => unknown) | undefined;
+  stale: boolean;
+  timer: ReturnType<typeof setTimeout> | undefined;
+}
+
+/** A write the store has sent: the entries it holds, and whether the server has answered it. */
+interface PendingWrite {
+  answered: boolean;
+  readonly holds: Map<Entry, Hold>;
+}
+
 /** An operation's entry: its state, readers and stream. */
 class Entry {
+  /** The state the stream gave. */
+  base: QueryState<unknown> = LOADING;
+  /** The state readers see: base with each write's change and stale mark. */
   state: QueryState<unknown> = LOADING;
   readonly readers = new Set<Reader>();
+  /** The writes that hold the entry, in the order they were sent. */
+  readonly writes = new Set<PendingWrite>();
   /** Aborts the open stream; undefined when none is open. */
   controller: AbortController | undefined;
   /** Whether the stream ended, in an error or done, so that a reader does not reopen it. */
@@ -149,8 +265,75 @@ class Entry {
 
   constructor(
     readonly key: string,
+    readonly operation: string,
+    readonly args: readonly unknown[],
     readonly source: QuerySource,
     readonly handle: Query<unknown>
+  ) {}
+}
+
+/**
+ * The state of a paged list: loading its first page, the error that page
+ * failed with, or the rows of the pages read so far.
+ */
+export type PagedState<T> =
+  | { readonly status: 'loading' }
+  | { readonly status: 'error'; readonly error: LiveError }
+  | {
+      readonly status: 'success';
+      /** The rows of the pages read, in page order, a row that two pages hold once, at its first. */
+      readonly data: T[];
+      /** How many pages the rows come from. */
+      readonly pages: number;
+      /** Whether the last page read has a next one, which loadMore reads. */
+      readonly hasMore: boolean;
+      /** Whether the next page is being read. */
+      readonly loadingMore: boolean;
+      /** The error the next page failed with, which retry reads again. */
+      readonly moreError?: LiveError;
+      /** Whether a page is stale (QueryState). */
+      readonly stale?: boolean;
+    };
+
+/**
+ * A @paginated list (D60) read a page at a time, each page a query of its
+ * own: subscribe and getSnapshot as a Query's, and loadMore, which reads
+ * the page after the last one read.
+ */
+export interface PagedQuery<T> {
+  /** The operation and its arguments, which name the list. */
+  readonly key: string;
+  subscribe(listener: () => void): () => void;
+  getSnapshot(): PagedState<T>;
+  /** Reads the next page, when the last one read has a next and none is being read. */
+  loadMore(): void;
+  /** Reads again each page that ended in an error. */
+  retry(): void;
+}
+
+/** One page of a paged list: its cursor, its query, and the rows it showed under the cursor before. */
+interface Slot {
+  readonly cursor: string | undefined;
+  readonly query: Query<PageOf<unknown>>;
+  stop: (() => void) | undefined;
+  /** The page this slot showed before the page before it moved its cursor, shown until the new page loads. */
+  held: PageOf<unknown> | undefined;
+}
+
+/** A paged list's entry: its readers and pages. */
+class PagedEntry {
+  state: PagedState<unknown> = LOADING;
+  readonly readers = new Set<Reader>();
+  readonly slots: Slot[] = [];
+  closeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** What the state was composed from: each page's state and held page. */
+  inputs: unknown[] = [];
+
+  constructor(
+    readonly key: string,
+    readonly page: (cursor: string | undefined) => Query<PageOf<unknown>>,
+    readonly first: string | undefined,
+    readonly handle: PagedQuery<unknown>
   ) {}
 }
 
@@ -160,10 +343,13 @@ class Entry {
  */
 export class Store {
   private readonly entries = new Map<string, Entry>();
+  private readonly lists = new Map<string, PagedEntry>();
   private readonly closeDelayMs: number;
+  private readonly staleSettleMs: number;
 
   constructor(options: StoreOptions = {}) {
     this.closeDelayMs = Math.max(0, options.closeDelayMs ?? DEFAULT_CLOSE_DELAY_MS);
+    this.staleSettleMs = Math.max(0, options.staleSettleMs ?? DEFAULT_STALE_SETTLE_MS);
   }
 
   /**
@@ -179,7 +365,7 @@ export class Store {
     }
     const handle: Query<T> = {
       key,
-      subscribe: (listener) => this.attach(key, source, handle as Query<unknown>, listener),
+      subscribe: (listener) => this.attach(key, operation, args, source, handle as Query<unknown>, listener),
       getSnapshot: () => (this.entries.get(key)?.state ?? LOADING) as QueryState<T>,
       retry: () => {
         const current = this.entries.get(key);
@@ -189,6 +375,84 @@ export class Store {
       },
     };
     return handle;
+  }
+
+  /**
+   * The paged list of an operation with its arguments: page(cursor) is the
+   * query of the page at cursor, and first the first page's cursor
+   * (undefined for the list's start). It reads no page until its first
+   * reader; a list that exists is that list's, the same object each time.
+   */
+  public paged<T>(
+    operation: string,
+    args: readonly unknown[],
+    page: (cursor: string | undefined) => Query<PageOf<T>>,
+    first?: string
+  ): PagedQuery<T> {
+    const key = `pages:${queryKey(operation, args)}`;
+    const list = this.lists.get(key);
+    if (list) {
+      return list.handle as PagedQuery<T>;
+    }
+    const handle: PagedQuery<T> = {
+      key,
+      subscribe: (listener) =>
+        this.attachPaged(key, page as (cursor: string | undefined) => Query<PageOf<unknown>>, first, handle as PagedQuery<unknown>, listener),
+      getSnapshot: () => (this.lists.get(key)?.state ?? LOADING) as PagedState<T>,
+      loadMore: () => {
+        const current = this.lists.get(key);
+        if (current) {
+          this.loadMore(current);
+        }
+      },
+      retry: () => {
+        for (const slot of this.lists.get(key)?.slots ?? []) {
+          if (slot.query.getSnapshot().status === 'error') {
+            slot.query.retry();
+          }
+        }
+      },
+    };
+    return handle;
+  }
+
+  /**
+   * Sends a write through send. Before it is sent, options.optimistic
+   * changes each cached result of the operations it names, and each result
+   * that watches one of options.tables is marked stale. A failure takes both
+   * back and rejects with the error. After an answer, each entry keeps
+   * them until its stream's next result, or the end of its quiet window,
+   * and the promise resolves to the answer.
+   */
+  public async write<R>(send: () => Promise<R>, options: WriteOptions = {}): Promise<R> {
+    const tables = options.tables ?? [];
+    const optimistic = options.optimistic ?? {};
+    const write: PendingWrite = { answered: false, holds: new Map() };
+    for (const entry of this.entries.values()) {
+      const change = optimistic[entry.operation];
+      const stale = tables.length > 0 && (entry.source.tables ?? []).some((table) => tables.includes(table));
+      if (!change && !stale) {
+        continue;
+      }
+      write.holds.set(entry, { change, stale, timer: undefined });
+      entry.writes.add(write);
+      this.show(entry);
+    }
+    let result: R;
+    try {
+      result = await send();
+    } catch (error) {
+      for (const entry of [...write.holds.keys()]) {
+        this.release(entry, write);
+      }
+      throw error;
+    }
+    write.answered = true;
+    for (const [entry, hold] of write.holds) {
+      const quiet = Math.max(0, entry.source.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS) + this.staleSettleMs;
+      hold.timer = setTimeout(() => this.release(entry, write), quiet);
+    }
+    return result;
   }
 
   /** The number of streams open, which a test reads. */
@@ -202,17 +466,27 @@ export class Store {
     return open;
   }
 
-  /** Closes every stream and forgets every entry. */
+  /** Closes every stream and forgets every entry and list. */
   public close(): void {
+    for (const list of [...this.lists.values()]) {
+      this.dropPaged(list);
+    }
     for (const entry of [...this.entries.values()]) {
       this.drop(entry);
     }
   }
 
-  private attach(key: string, source: QuerySource, handle: Query<unknown>, listener: () => void): () => void {
+  private attach(
+    key: string,
+    operation: string,
+    args: readonly unknown[],
+    source: QuerySource,
+    handle: Query<unknown>,
+    listener: () => void
+  ): () => void {
     let entry = this.entries.get(key);
     if (!entry) {
-      entry = new Entry(key, source, handle);
+      entry = new Entry(key, operation, args, source, handle);
       this.entries.set(key, entry);
     }
     const reader: Reader = { listener };
@@ -250,6 +524,14 @@ export class Store {
     }
     entry.controller?.abort();
     entry.controller = undefined;
+    for (const write of entry.writes) {
+      const hold = write.holds.get(entry);
+      if (hold?.timer !== undefined) {
+        clearTimeout(hold.timer);
+      }
+      write.holds.delete(entry);
+    }
+    entry.writes.clear();
     if (this.entries.get(entry.key) === entry) {
       this.entries.delete(entry.key);
     }
@@ -361,9 +643,242 @@ export class Store {
     );
   }
 
+  /**
+   * A result from the entry's stream: its base state. It answers every
+   * write the server has answered, whose change and stale mark go, and a
+   * write still unanswered applies its change to it again.
+   */
   private publish(entry: Entry, state: QueryState<unknown>): void {
+    entry.base = state;
+    for (const write of [...entry.writes]) {
+      if (write.answered) {
+        this.forget(entry, write);
+      }
+    }
+    this.show(entry);
+  }
+
+  /** Drops a write's hold on an entry and shows the entry without it. */
+  private release(entry: Entry, write: PendingWrite): void {
+    if (this.forget(entry, write)) {
+      this.show(entry);
+    }
+  }
+
+  private forget(entry: Entry, write: PendingWrite): boolean {
+    const hold = write.holds.get(entry);
+    if (hold?.timer !== undefined) {
+      clearTimeout(hold.timer);
+    }
+    write.holds.delete(entry);
+    return entry.writes.delete(write);
+  }
+
+  /** Sets the state readers see, base with each write's change and stale mark, and tells them when it changed. */
+  private show(entry: Entry): void {
+    let state = entry.base;
+    if (state.status === 'success' && entry.writes.size > 0) {
+      let data = state.data;
+      let stale = false;
+      for (const write of entry.writes) {
+        const hold = write.holds.get(entry);
+        if (!hold) {
+          continue;
+        }
+        stale ||= hold.stale;
+        if (hold.change) {
+          try {
+            data = hold.change(data, entry.args);
+          } catch {
+            // A change that throws shows nothing; the write still goes.
+          }
+        }
+      }
+      state = stale ? { status: 'success', data, stale: true } : { status: 'success', data };
+    }
+    if (state === entry.state) {
+      return;
+    }
     entry.state = state;
     for (const reader of [...entry.readers]) {
+      reader.listener();
+    }
+  }
+
+  private attachPaged(
+    key: string,
+    page: (cursor: string | undefined) => Query<PageOf<unknown>>,
+    first: string | undefined,
+    handle: PagedQuery<unknown>,
+    listener: () => void
+  ): () => void {
+    let list = this.lists.get(key);
+    if (!list) {
+      list = new PagedEntry(key, page, first, handle);
+      this.lists.set(key, list);
+      this.addSlot(list, first);
+      this.compose(list);
+    }
+    const reader: Reader = { listener };
+    list.readers.add(reader);
+    if (list.closeTimer !== undefined) {
+      clearTimeout(list.closeTimer);
+      list.closeTimer = undefined;
+    }
+    const attached = list;
+    let detached = false;
+    return () => {
+      if (detached) {
+        return;
+      }
+      detached = true;
+      attached.readers.delete(reader);
+      if (attached.readers.size === 0 && attached.closeTimer === undefined) {
+        attached.closeTimer = setTimeout(() => {
+          attached.closeTimer = undefined;
+          if (attached.readers.size === 0) {
+            this.dropPaged(attached);
+          }
+        }, this.closeDelayMs);
+      }
+    };
+  }
+
+  private dropPaged(list: PagedEntry): void {
+    if (list.closeTimer !== undefined) {
+      clearTimeout(list.closeTimer);
+      list.closeTimer = undefined;
+    }
+    for (const slot of list.slots.splice(0)) {
+      slot.stop?.();
+    }
+    if (this.lists.get(list.key) === list) {
+      this.lists.delete(list.key);
+    }
+  }
+
+  /** Reads the page at cursor as the list's last page. */
+  private addSlot(list: PagedEntry, cursor: string | undefined, held?: PageOf<unknown>): Slot {
+    const slot: Slot = { cursor, query: list.page(cursor), stop: undefined, held };
+    list.slots.push(slot);
+    slot.stop = slot.query.subscribe(() => this.pageChanged(list));
+    return slot;
+  }
+
+  private loadMore(list: PagedEntry): void {
+    const last = list.slots[list.slots.length - 1];
+    if (!last) {
+      return;
+    }
+    const state = last.query.getSnapshot();
+    if (state.status !== 'success' || state.data.next === null || state.data.next === undefined) {
+      return;
+    }
+    this.addSlot(list, state.data.next);
+    this.compose(list);
+  }
+
+  /**
+   * A page changed. Each page after it is read at the cursor the page
+   * before it now gives: a page whose cursor moved is read again at the new
+   * one, showing its rows until the new page loads, and the pages after a
+   * page with no next are dropped.
+   */
+  private pageChanged(list: PagedEntry): void {
+    if (this.lists.get(list.key) !== list) {
+      return;
+    }
+    for (let i = 1; i < list.slots.length; i++) {
+      const before = list.slots[i - 1]!.query.getSnapshot();
+      if (before.status !== 'success') {
+        break;
+      }
+      const next = before.data.next ?? undefined;
+      if (next === undefined) {
+        for (const slot of list.slots.splice(i)) {
+          slot.stop?.();
+        }
+        break;
+      }
+      const slot = list.slots[i]!;
+      if (slot.cursor === next) {
+        continue;
+      }
+      const shown = slot.query.getSnapshot();
+      const replacement: Slot = {
+        cursor: next,
+        query: list.page(next),
+        stop: undefined,
+        held: shown.status === 'success' ? shown.data : slot.held,
+      };
+      list.slots[i] = replacement;
+      replacement.stop = replacement.query.subscribe(() => this.pageChanged(list));
+      slot.stop?.();
+    }
+    this.compose(list);
+  }
+
+  /** Sets the list's state from its pages', and tells its readers when it changed. */
+  private compose(list: PagedEntry): void {
+    const inputs: unknown[] = [];
+    for (const slot of list.slots) {
+      inputs.push(slot.query.getSnapshot(), slot.held);
+    }
+    if (inputs.length === list.inputs.length && inputs.every((input, i) => input === list.inputs[i])) {
+      return;
+    }
+    list.inputs = inputs;
+    let state: PagedState<unknown>;
+    const first = list.slots[0]?.query.getSnapshot() ?? LOADING;
+    if (first.status !== 'success') {
+      state = first;
+    } else {
+      const data: unknown[] = [];
+      const seen = new Set<string>();
+      let pages = 0;
+      let loadingMore = false;
+      let moreError: LiveError | undefined;
+      let stale = false;
+      let next: string | null | undefined = null;
+      for (const slot of list.slots) {
+        const pageState = slot.query.getSnapshot();
+        const page = pageState.status === 'success' ? pageState.data : slot.held;
+        if (pageState.status === 'success' && pageState.stale) {
+          stale = true;
+        }
+        if (pageState.status === 'error') {
+          moreError = pageState.error;
+        }
+        if (!page) {
+          loadingMore ||= pageState.status === 'loading';
+          break;
+        }
+        pages++;
+        for (const item of page.items ?? []) {
+          const id = rowId(item);
+          if (!seen.has(id)) {
+            seen.add(id);
+            data.push(item);
+          }
+        }
+        next = page.next;
+        if (pageState.status === 'error') {
+          break;
+        }
+      }
+      const hasMore = !loadingMore && moreError === undefined && pages === list.slots.length && next !== null && next !== undefined;
+      state = {
+        status: 'success',
+        data,
+        pages,
+        hasMore,
+        loadingMore,
+        ...(moreError !== undefined ? { moreError } : {}),
+        ...(stale ? { stale: true } : {}),
+      };
+    }
+    list.state = state;
+    for (const reader of [...list.readers]) {
       reader.listener();
     }
   }

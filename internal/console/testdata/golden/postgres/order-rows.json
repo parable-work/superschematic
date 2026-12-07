@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "service": "shop-db",
+  "rows": "SELECT jsonb_build_array(jsonb_build_array(t.\"id\", t.\"total\", t.\"status\", t.\"paid\", (t.\"card_number\" IS NOT NULL), (t.\"note\" IS NOT NULL), t.\"_version\"::text))::text FROM \"order\" AS t WHERE t.\"total\" \u003e CAST($1::text AS DOUBLE PRECISION) AND t.\"note\" IS NOT NULL ORDER BY t.\"total\" DESC, t.\"id\" DESC LIMIT 1 OFFSET 1",
+  "count": "SELECT count(*) FROM \"order\" AS t WHERE t.\"total\" \u003e CAST($1::text AS DOUBLE PRECISION) AND t.\"note\" IS NOT NULL",
+  "args": [
+    "10"
+  ]
+}

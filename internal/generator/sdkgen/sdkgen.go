@@ -181,6 +181,11 @@ type EndpointInfo struct {
 	// Subscribable is the endpoint's @subscribable config (#696), nil for
 	// non-subscribable operations.
 	Subscribable *ir.SubscribableConfig
+	// WriteTable is the table the endpoint writes, by its name in the
+	// database (writeTable): the live client marks the results that watch
+	// it stale when the write is sent (#698). "" for an operation that
+	// names none.
+	WriteTable string
 
 	// JSON parse configuration
 	HasOutputParser bool // True if the output type has a parseFromJSON function
@@ -707,6 +712,7 @@ func convertEndpoint(ep apigen.EndpointInfo, parseableTypes map[string]bool, uni
 		BinaryStream:     ep.BinaryStream,
 		Idempotent:       ep.Idempotent,
 		Subscribable:     ep.Subscribable,
+		WriteTable:       writeTable(ep.Operation),
 		HasOutputParser:  hasOutputParser,
 
 		OutputIsArrayOfArrays: ep.OutputIsArrayOfArrays,

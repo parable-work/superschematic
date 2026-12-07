@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	shopapi "example.com/acme/api/shop-api"
 	orm "example.com/acme/orm/shop-db"
@@ -140,6 +141,52 @@ func TestTheSDKCallsTheGeneratedServer(t *testing.T) {
 	var unauthenticated *sdk.AuthenticationError
 	if !errors.As(err, &unauthenticated) {
 		t.Fatalf("ListProducts without a session: %v", err)
+	}
+}
+
+// listProducts is @subscribable (#696): the generated Go server serves it
+// as a stream of its results to a caller that accepts one, the stream the
+// live client beside the TypeScript SDK reads for the site shop-web
+// (#698). Over the no-op database the first result is the empty list, and
+// no change ever comes; the caller's session still gates the stream.
+func TestListProductsIsSubscribable(t *testing.T) {
+	u := newUsers(t)
+	u.add(t, staffLogin, "Ada Lovelace", staffPassword, "products")
+	server := productsServer(t, u)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	client := productsClient(t, server)
+	signIn(t, client, staffLogin, staffPassword)
+	inStock := true
+	results := 0
+	for products, err := range client.ProductNamespace.SubscribeListProducts(ctx, &namespaces.ProductListProductsQueryParams{
+		Filter: &namespaces.ProductListProductsFilter{InStock: &filterparse.Equals[bool]{Eq: &inStock}},
+	}) {
+		if err != nil {
+			t.Fatalf("SubscribeListProducts: %v", err)
+		}
+		if len(products) != 0 {
+			t.Fatalf("SubscribeListProducts' first result has %d products from the no-op database", len(products))
+		}
+		results++
+		break
+	}
+	if results != 1 {
+		t.Fatalf("SubscribeListProducts yielded %d results before the break", results)
+	}
+
+	refused := false
+	for _, err := range productsClient(t, server).ProductNamespace.SubscribeListProducts(ctx, nil) {
+		var unauthenticated *sdk.AuthenticationError
+		if !errors.As(err, &unauthenticated) {
+			t.Fatalf("SubscribeListProducts without a session: %v", err)
+		}
+		refused = true
+		break
+	}
+	if !refused {
+		t.Fatal("SubscribeListProducts without a session yielded nothing")
 	}
 }
 

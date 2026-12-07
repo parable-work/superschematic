@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "service": "shop-db",
+  "dialect": "sqlite",
+  "rows": "SELECT json_array(json_array(CASE WHEN typeof(t.\"id\") = 'blob' THEN '\\x' || lower(hex(t.\"id\")) ELSE t.\"id\" END, CASE WHEN typeof(t.\"total\") = 'blob' THEN '\\x' || lower(hex(t.\"total\")) ELSE t.\"total\" END, CASE WHEN typeof(t.\"status\") = 'blob' THEN '\\x' || lower(hex(t.\"status\")) ELSE t.\"status\" END, CASE WHEN typeof(t.\"paid\") = 'blob' THEN '\\x' || lower(hex(t.\"paid\")) ELSE t.\"paid\" END, (t.\"card_number\" IS NOT NULL), (t.\"note\" IS NOT NULL), CASE WHEN typeof(t.\"_version\") = 'blob' THEN '\\x' || lower(hex(t.\"_version\")) ELSE t.\"_version\" END)) FROM \"order\" AS t WHERE t.\"total\" \u003e ?1 AND t.\"note\" IS NOT NULL ORDER BY t.\"total\" DESC, t.\"id\" DESC LIMIT 1 OFFSET 1",
+  "count": "SELECT count(*) FROM \"order\" AS t WHERE t.\"total\" \u003e ?1 AND t.\"note\" IS NOT NULL",
+  "args": [
+    "10"
+  ]
+}

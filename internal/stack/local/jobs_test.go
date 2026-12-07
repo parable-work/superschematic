@@ -287,6 +287,53 @@ func TestRunJob(t *testing.T) {
 	if err := f.prov.RunJob(context.Background(), f.req, shipOrders); err == nil || !strings.Contains(err.Error(), "a run of job "+shipOrders+" goes on, from stack dev's schedule") {
 		t.Errorf("RunJob while a run goes on = %v", err)
 	}
+
+	// JobRuns lists each run RunJob started, the latest first: the one
+	// refused while the schedule's goes on, the one refused while the
+	// environment was down, and the one that succeeded, each on demand. A
+	// job the environment lacks has none.
+	runs := f.prov.JobRuns(f.req, shipOrders)
+	if len(runs) != 3 {
+		t.Fatalf("JobRuns = %+v", runs)
+	}
+	for i, want := range []struct {
+		outcome string
+		tries   int
+		err     string
+	}{
+		{local.JobFailed, 0, "goes on, from stack dev's schedule"},
+		{local.JobFailed, 0, "is not running"},
+		{local.JobSucceeded, 1, ""},
+	} {
+		run := runs[i]
+		if run.Job != shipOrders || run.Trigger != local.JobTriggerDemand || run.Outcome != want.outcome || run.Tries != want.tries ||
+			run.StartedAt == "" || run.FinishedAt == "" || !strings.Contains(run.Error, want.err) || (want.err == "") != (run.Error == "") {
+			t.Errorf("run %d = %+v; want %+v", i, run, want)
+		}
+	}
+	if runs := f.prov.JobRuns(f.req, "shop-orders-expire-carts"); len(runs) != 0 {
+		t.Errorf("JobRuns of a job the environment lacks = %+v", runs)
+	}
+}
+
+// TestRunJobFor names who asked for the run in its lines.
+func TestRunJobFor(t *testing.T) {
+	f := newFixture(t, "Pinned")
+	out := &lockedOutput{}
+	f.prov.SetOutput(out)
+	f.keys(t)
+	running := fmt.Sprintf(`true|postgres:17-alpine|{"5432/tcp":[{"HostIp":"127.0.0.1","HostPort":"%d"}]}`, f.pgPort)
+	f.runner.rules = []rule{{prefix: inspectPrefix, out: running}}
+	f.runner.exits = map[string][]error{shipOrders: {nil}}
+	if err := f.prov.RunJobFor(context.Background(), f.req, shipOrders, "the console"); err != nil {
+		t.Fatalf("RunJobFor = %v\n%s", err, out)
+	}
+	if !strings.Contains(out.String(), "job "+shipOrders+": the run the console asked for, try 1 of 2 succeeded") {
+		t.Errorf("the output does not name the console:\n%s", out)
+	}
+	if runs := f.prov.JobRuns(f.req, shipOrders); len(runs) != 1 || runs[0].Outcome != local.JobSucceeded {
+		t.Errorf("JobRuns = %+v", runs)
+	}
 }
 
 // stateDir is the fixture's environment's state directory.

@@ -167,3 +167,33 @@ func TestMigrationStatus(t *testing.T) {
 		t.Fatalf("MigrationStatus on SQLite: %q, %v", out, err)
 	}
 }
+
+// TestRead runs the console's read document with the migration runner's
+// read, from a file of its own, at the URL a queue operation runs at, and
+// hands back what the runner printed, or its refusal as its own line.
+func TestRead(t *testing.T) {
+	t.Setenv(local.MigrateEnv, "")
+	f := newFixture(t, "Dev")
+	url := local.DatabaseURL(f.pgPort, "shop_db")
+	ctx := context.Background()
+	result := `{"version":1,"service":"shop-db","rows":[]}`
+
+	f.runner.rules = []rule{{prefix: "/bin/superschematic-migrate read --read ", times: 1, out: result}}
+	out, err := f.prov.Read(ctx, f.req, "shop-db", []byte(`{"version":1}`))
+	if err != nil || string(out) != result {
+		t.Fatalf("Read: %q, %v", out, err)
+	}
+	last := f.runner.commands[len(f.runner.commands)-1]
+	if line := strings.Join(last.Args, " "); !strings.HasSuffix(line, " --database-url "+url) || !strings.Contains(line, "superschematic-read-") {
+		t.Errorf("Read ran %q", line)
+	}
+
+	f.runner.rules = []rule{{prefix: "/bin/superschematic-migrate read", times: 1,
+		stderr: `superschematic-migrate: unknown command "read"`}}
+	if _, err := f.prov.Read(ctx, f.req, "shop-db", []byte(`{}`)); err == nil || err.Error() != `local: unknown command "read"` {
+		t.Fatalf("an older runner: %v", err)
+	}
+	if _, err := f.prov.Read(ctx, f.req, "shop-api", []byte(`{}`)); err == nil || err.Error() != "local: environment Dev hosts no database of shop-api" {
+		t.Fatalf("got %v", err)
+	}
+}

@@ -14,7 +14,13 @@ export interface OrdersListOrdersParams {
 }
 
 export interface OrdersPlaceOrderParams {
+  idempotencyKey?: string;
   total: number;
+}
+
+export interface OrdersPagedOrdersParams {
+  cursor?: string;
+  limit?: number;
 }
 
 export interface OrdersGetOrderParams {
@@ -80,6 +86,8 @@ export interface ToolDefinition {
     type: string;
     description?: string;
     items?: { type: string; description?: string };
+    properties?: Record<string, JSONSchemaProperty>;
+    required?: string[];
   };
 }
 
@@ -140,6 +148,7 @@ export interface AnthropicTool {
 export const ORDERS_ORDER_FEED = 'orders.orderFeed' as const;
 export const ORDERS_LIST_ORDERS = 'orders.listOrders' as const;
 export const ORDERS_PLACE_ORDER = 'orders.placeOrder' as const;
+export const ORDERS_PAGED_ORDERS = 'orders.pagedOrders' as const;
 export const ORDERS_GET_ORDER = 'orders.getOrder' as const;
 export const ORDERS_UPDATE_ORDER_STATUS = 'orders.updateOrderStatus' as const;
 
@@ -150,6 +159,7 @@ export type ToolName =
   | typeof ORDERS_ORDER_FEED
   | typeof ORDERS_LIST_ORDERS
   | typeof ORDERS_PLACE_ORDER
+  | typeof ORDERS_PAGED_ORDERS
   | typeof ORDERS_GET_ORDER
   | typeof ORDERS_UPDATE_ORDER_STATUS;
 
@@ -160,6 +170,7 @@ export const TOOL_NAMES: ToolName[] = [
   ORDERS_ORDER_FEED,
   ORDERS_LIST_ORDERS,
   ORDERS_PLACE_ORDER,
+  ORDERS_PAGED_ORDERS,
   ORDERS_GET_ORDER,
   ORDERS_UPDATE_ORDER_STATUS,
 ];
@@ -255,11 +266,12 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     requiresAuth: true,
     isScoped: false,
     bindingStatus: 'ready',
-    inputSchemaDigest: 'sha256:0febeab6aa71080a728bcf5d57f9e45d899224064265575a51c6e2ca46f864c4',
+    inputSchemaDigest: 'sha256:0a2fea11eb7a3a1a91a3951b053fd90908fe3487572380987af48eb3d431f981',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
+        idempotencyKey: {"description":"A key you make for this call, a UUID say. Send the same key with the same arguments to repeat the call safely: it runs once, and the repeat is answered what the first call was. Use a new key for a new call.","maxLength":255,"minLength":1,"type":"string"},
         total: {"description":"A numeric value","type":"number"},
       },
       required: ['total']
@@ -267,6 +279,43 @@ export const toolDefinitions: Record<ToolName, ToolDefinition> = {
     returns: {
       type: 'object',
       description: `OrderView object`
+    }
+  },
+  [ORDERS_PAGED_ORDERS]: {
+    name: 'orders.pagedOrders',
+    operationId: 'OrdersPagedOrdersHandler',
+    title: ``,
+    mcp: null,
+    capability: '',
+    lifecycle: '',
+    visibility: '',
+    audience: '',
+    guidance: {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+    requiredPermissions: [],
+    replay: null,
+    description: `pagedOrders endpoint (Requires authentication) Pages: pass the result's \`next\` back as \`cursor\` for the next page; \`next\` is null after the last.`,
+    namespace: 'orders',
+    methodName: 'pagedOrders',
+    requiresAuth: true,
+    isScoped: false,
+    bindingStatus: 'ready',
+    inputSchemaDigest: 'sha256:8947feee33efa7f965f7ddb422099c064d290b375b98e68c2b32f48c9c9d163a',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        cursor: {"description":"The `next` of the previous page; absent for the first page.","maxLength":1024,"minLength":1,"pattern":"^[A-Za-z0-9_-]+$","type":"string"},
+        limit: {"description":"The most items the page holds: 1 to 5, 2 when absent.","maximum":5,"minimum":1,"type":"integer"},
+      }
+    },
+    returns: {
+      type: 'object',
+      description: `A page of OrderView`,
+      properties: {
+        items: {"description":"Array of OrderView","items":{"description":"OrderView object","type":"object"},"type":"array"},
+        next: {"description":"The cursor of the next page, to send as cursor; null after the last page.","type":["string","null"]},
+      },
+      required: ['items', 'next']
     }
   },
   [ORDERS_GET_ORDER]: {
@@ -369,9 +418,22 @@ export const openAIFunctions: OpenAIFunction[] = [
       type: 'object',
       additionalProperties: false,
       properties: {
+        idempotencyKey: {"description":"A key you make for this call, a UUID say. Send the same key with the same arguments to repeat the call safely: it runs once, and the repeat is answered what the first call was. Use a new key for a new call.","maxLength":255,"minLength":1,"type":"string"},
         total: {"description":"A numeric value","type":"number"},
       },
       required: ['total']
+    }
+  },
+  {
+    name: 'orders.pagedOrders',
+    description: `pagedOrders endpoint (Requires authentication) Pages: pass the result's \`next\` back as \`cursor\` for the next page; \`next\` is null after the last.`,
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        cursor: {"description":"The `next` of the previous page; absent for the first page.","maxLength":1024,"minLength":1,"pattern":"^[A-Za-z0-9_-]+$","type":"string"},
+        limit: {"description":"The most items the page holds: 1 to 5, 2 when absent.","maximum":5,"minimum":1,"type":"integer"},
+      }
     }
   },
   {
@@ -434,9 +496,22 @@ export const anthropicTools: AnthropicTool[] = [
       type: 'object',
       additionalProperties: false,
       properties: {
+        idempotencyKey: {"description":"A key you make for this call, a UUID say. Send the same key with the same arguments to repeat the call safely: it runs once, and the repeat is answered what the first call was. Use a new key for a new call.","maxLength":255,"minLength":1,"type":"string"},
         total: {"description":"A numeric value","type":"number"},
       },
       required: ['total']
+    }
+  },
+  {
+    name: 'orders.pagedOrders',
+    description: `pagedOrders endpoint (Requires authentication) Pages: pass the result's \`next\` back as \`cursor\` for the next page; \`next\` is null after the last.`,
+    input_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        cursor: {"description":"The `next` of the previous page; absent for the first page.","maxLength":1024,"minLength":1,"pattern":"^[A-Za-z0-9_-]+$","type":"string"},
+        limit: {"description":"The most items the page holds: 1 to 5, 2 when absent.","maximum":5,"minimum":1,"type":"integer"},
+      }
     }
   },
   {
@@ -473,6 +548,7 @@ export type ToolParams = {
   [ORDERS_ORDER_FEED]: OrdersOrderFeedParams;
   [ORDERS_LIST_ORDERS]: OrdersListOrdersParams;
   [ORDERS_PLACE_ORDER]: OrdersPlaceOrderParams;
+  [ORDERS_PAGED_ORDERS]: OrdersPagedOrdersParams;
   [ORDERS_GET_ORDER]: OrdersGetOrderParams;
   [ORDERS_UPDATE_ORDER_STATUS]: OrdersUpdateOrderStatusParams;
 };
@@ -505,7 +581,9 @@ export async function invokeTool<T extends ToolName>(
     case ORDERS_LIST_ORDERS:
       return sdk.orders.listOrders();
     case ORDERS_PLACE_ORDER:
-      return sdk.orders.placeOrder({ total: (params as OrdersPlaceOrderParams).total });
+      return sdk.orders.placeOrder({ total: (params as OrdersPlaceOrderParams).total }, (params as OrdersPlaceOrderParams).idempotencyKey !== undefined ? { idempotencyKey: (params as OrdersPlaceOrderParams).idempotencyKey } : undefined);
+    case ORDERS_PAGED_ORDERS:
+      return sdk.orders.pagedOrders({ cursor: (params as OrdersPagedOrdersParams).cursor, limit: (params as OrdersPagedOrdersParams).limit });
     case ORDERS_GET_ORDER:
       return sdk.orders.getOrder((params as OrdersGetOrderParams).id);
     case ORDERS_UPDATE_ORDER_STATUS:
