@@ -329,10 +329,12 @@ path for when the store is unavailable.
   with zero row fields on `@audience`/grant revocation) -> Live sequence. Set
   `outputs.api.subscriptions` in `schema.config.ts` (`sse`,
   `multiplexWebSocket`, `maxSubsPerConnection`, `drainJitterMs`,
-  `singleflightAuthCacheMs`) to enable single-socket WebSocket multiplexing,
+  `singleflightAuthCacheMs`) to enable single-socket WebSocket multiplexing
+  (TypeScript and Go servers; the Rust server mounts no socket yet),
   jittered `SIGTERM` drain closes, and singleflight auth coalescing. All four
   SDKs generate cursor-resuming `subscribe*` iterators with full-jitter
-  backoff and a `SubscriptionClient` when `multiplexWebSocket` is configured
+  backoff and a `SubscriptionClient` when `multiplexWebSocket` is configured;
+  a delta list's iterator yields one row per `item` frame
   (docs: `guides/subscriptions/`). A React UI over such a route uses the
   TypeScript SDK's live client and hooks (`./live`, `./react`), not a
   store of your own.

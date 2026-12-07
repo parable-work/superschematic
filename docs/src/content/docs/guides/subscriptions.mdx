@@ -1,36 +1,38 @@
 ---
 title: Live subscriptions
-description: Stream live updates from any GET read operation over Server-Sent Events or multiplexed WebSockets using @notifyChanges and @subscribable across TypeScript, Go, and Rust servers and all four generated SDKs.
+description: A read operation declared @subscribable streams its result again when the rows it reads change. The server runs the read as the caller and sends the result over Server-Sent Events, or the rows that changed in delta mode, and every SDK gains a subscribe method.
 sidebar:
   order: 5.2
 ---
 
-A read operation declared `@subscribable` turns any `GET` route into a live
-Server-Sent Events (`text/event-stream`) feed -- and optionally a multiplexed
-WebSocket operation -- while keeping its regular `application/json` response
-intact for standard HTTP callers.
+A generated API answers each call once. A read operation declared
+`@subscribable` also answers as a stream: the caller sends
+`Accept: text/event-stream` to the operation's own path, and the server
+sends the result again each time a row the read watches changes. A caller
+that sends no such header gets the JSON answer it always got.
 
-Live subscriptions run end to end across TypeScript, Go, and Rust servers and
-all four generated SDKs (TypeScript, Go, Python, and Rust):
+A subscription is the operation, run again. On each change the server runs
+the handler as the caller and sends what the route returns, under the
+route's `@requirePermission`, its row rules and its tables' `@audience`.
+It never sends a row change the caller's read would not show. Every run
+checks the caller again, so a revoked session or permission ends the
+stream. #696 records the decision, and #927 the delta protocol.
 
-1. Declare `@notifyChanges` on the database tables whose writes should wake
-   subscribers.
-2. Declare `@subscribable` on the `GET` operations in your API schema (using
-   `mode: "snapshot"` by default, or `mode: "delta"` with `cursorField` for
-   overlap-safe cursor catch-up and `gone` redaction events).
-3. Optionally configure `outputs.api.subscriptions` in `schema.config.ts` for
-   a multiplexed WebSocket endpoint, `SIGTERM` drain close jitter, and
-   singleflight auth coalescing.
-4. Build the database, API, SDK, and stack. The database build emits
-   PostgreSQL `pg_notify` triggers and migrations; the server opens a shared
-   `SubscriptionRegistry` / `SubscriptionHub`; and the generated SDKs expose
-   typed iterators (plus a shared `SubscriptionClient` when
-   `multiplexWebSocket` is enabled) with cursor resume and full-jitter backoff.
+| Built | Not built yet |
+| --- | --- |
+| `@subscribable` and `@notifyChanges`, the watch derivation, and the build's refusals | |
+| Postgres `pg_notify` triggers and their migrations; SQLite's commit notices in the process | |
+| the TypeScript, Go and Rust servers: snapshot and delta streams, the limits, the caller checked on each run, the drain on shutdown | a hub shared between replicas through a [memory store](/superschematic/guides/memory-stores/) (the runtimes have it; no server wires it) |
+| the multiplexed WebSocket on the TypeScript and Go servers | the multiplexed WebSocket on the Rust server (the runtime has the session; the router mounts no route) |
+| the TypeScript, Go, Python and Rust SDKs: `subscribe` with cursor resume and backoff, and a multiplexed client | TLS for the Rust SDK's multiplexed client |
+| the [TypeScript live client and React hooks](#the-typescript-live-client-and-react-hooks) | the live client in other languages |
+| SQLite under `stack dev` and in the [embedded binary](/superschematic/guides/stacks/#build-one-binary) | |
+| Cloud Run's timeout and concurrency for a server that holds streams | a carrier on Cloudflare Workers (#652), which refuses a subscribable API |
 
-## 1. Opt in on database tables (`@notifyChanges`)
+## Opt a table in
 
-Database services build independently from APIs, so each PostgreSQL table that
-can trigger live updates opts in explicitly with `@notifyChanges` from
+A database service builds apart from its APIs, so each table whose writes
+wake a subscription says so with `@notifyChanges`, from
 `@superschematic/db`:
 
 ```ts
@@ -48,34 +50,32 @@ export abstract class Order {
 }
 ```
 
-`sqlgen` and `sqlmigrate` generate a PostgreSQL `AFTER INSERT OR UPDATE OR DELETE`
-trigger (`trg_<table>_notify`) and PL/pgSQL function (`<table>_notify`) calling
-`pg_notify('superschematic_changes', ...)`.
+On Postgres, `sqlgen` and the migration planner write an
+`AFTER INSERT OR UPDATE OR DELETE` trigger, `trg_<table>_notify`, whose
+function calls `pg_notify('superschematic_changes', ...)`. A write that no
+server made, a script's or psql's, is heard too. The notice holds three
+things:
 
-The notice payload carries **only**:
+- `table`, the SQL table's name;
+- `key`, the row's primary key as text;
+- `by`, the declared columns as text, when the table declares any. A `by`
+  column may not be secret or encrypted.
 
-- `table`: the SQL table name
-- `key`: the row primary key as text
-- `by` (optional): the declared non-secret, non-encrypted scalar or relation
-  key columns as text
+A notice never holds the row. An update that changes the key or a `by`
+column sends a notice for the old values and one for the new, so a
+subscriber that watched the old ones learns that the row left.
 
-The row body is **never** sent through `pg_notify`. On `UPDATE`, when the key
-or any `by` column changes, the trigger notifies both the `NEW` and `OLD`
-values so subscribers watching the previous key or bucket learn the row left
-their view.
+On SQLite, `@notifyChanges` adds nothing to the DDL. The server hears the
+commits of its own process instead: the Go runtime through the
+connection's commit and rollback hooks, the Rust runtime through the ORM
+database's wake, and the TypeScript runtime through the SQLite database's
+commit notices. A database that lists `sqlite` first serves subscriptions
+in every server, under `stack dev` and in the embedded binary.
 
-On SQLite, `@notifyChanges` adds nothing to the DDL or the migrations.
-The server hears its own commits instead: the Go runtime through the
-SQLite connection's commit and rollback hooks, the Rust runtime through
-the ORM database's wake, and the TypeScript runtime through the SQLite
-database's in-process commit notices, so a write wakes the subscribers of
-the process that made it (#891). A database that lists `sqlite` first
-serves subscriptions in every server and under `stack dev`.
+## Mark a read
 
-## 2. Mark read operations (`@subscribable`)
-
-In an API schema, add `@subscribable()` from `@superschematic/api` to any
-`GET` read operation. The TypeScript, Go and Rust servers serve it:
+`@subscribable()`, from `@superschematic/api`, goes on a `GET` operation.
+Nothing is subscribable by default.
 
 ```ts
 import {
@@ -97,6 +97,7 @@ export abstract class OrderView {
   customerId: Identity.UUID;
   teamId: Identity.UUID;
   status: string;
+  updatedAt: Date;
 }
 
 export class OrderQueries extends Authenticated {
@@ -111,9 +112,8 @@ export class OrderQueries extends Authenticated {
 
   @rest(HttpMethod.GET, "orders")
   @requirePermission(["orders.read"])
-  @paginated({ defaultLimit: 25, maxLimit: 100 })
   @tableOperation({ by: ["customerId"], overridePermission: "orders.admin" })
-  @subscribable({ maxStreamsPerCaller: 8, minIntervalMs: 250, maxLifetimeSeconds: 300 })
+  @subscribable({ mode: "delta", cursorField: "updatedAt" })
   listOrders(): OrderView[] {
     throw new Error("schema declaration only");
   }
@@ -127,148 +127,167 @@ export class OrderQueries extends Authenticated {
 }
 ```
 
-### Watch derivation and narrowing
+### What a subscription watches
 
-Verification derives watched tables automatically in order of specificity:
+The build finds the watched tables where the schema says them, in this
+order:
 
-1. **Explicit `watches: [Table, ...]`** on `@subscribable`.
-2. **`@tableOperation()`**: derives the target table (or every source and
-   joined table of a projection). Single-row reads narrow notices by row `key`;
-   parent path parameters narrow by ANDed `by` columns; caller row rules
-   (`by: [...]`) narrow by ORed `by` columns when every row-rule column is
-   listed in the table's `@notifyChanges({ by })` (bypassed for callers holding
-   `overridePermission`).
-3. **Result view `@source(Table)`**: derives the source table (or projection
-   tables) for hand-written handlers returning a `@source` view.
-4. **A declared query's row (`@query`)**: derives the tables the query's SQL
-   reads, which `queries.lock` records beside the query's checked shape, so
-   a hand-written handler over a declared query watches them with no
-   `watches` list. `superschematic queries verify` writes the lock again
-   after a query's SQL changes.
+1. `watches: [Table, ...]` on the decorator.
+2. A `@tableOperation`'s table, or each table of its projection. A read of
+   one row hears only that row's key. A path parameter narrows by its `by`
+   column. A caller's row rule narrows by its columns when the table's
+   `@notifyChanges({ by })` lists every one of them, except for a caller
+   who holds the `overridePermission`.
+3. The source table of a `@source` view the handler returns.
+4. The tables a declared `@query` reads. `superschematic queries verify`
+   records them in `queries.lock` beside the query's parameters and
+   columns, so a handler over the query watches them with no `watches`
+   list. Verify again after the query's SQL changes.
 
-Every watched table must declare `@notifyChanges` in the API's database.
-Verification refuses `@subscribable` on non-`GET` methods, `@webhook`,
-`@manualRouteRegistration`, `FileDownload`, `@httpBinaryStream`, encrypted
-operations, or operations with neither derived nor explicit watched tables.
+Each watched table must declare `@notifyChanges`. The build refuses
+`@subscribable` on an operation that is not a `GET`, on a `@webhook`, a
+`@manualRouteRegistration`, a `FileDownload`, an `@httpBinaryStream` or an
+encrypted operation, and on an operation with nothing to watch. On a table
+with an `@audience`, it refuses an unauthenticated subscription and a
+narrowing by the caller alone, so the notice that revokes a row is never
+skipped.
 
-### Options and defaults
+### Options
 
-| Option | Default | Constraint | Purpose |
-| --- | --- | --- | --- |
-| `watches` | derived | DB tables with `@notifyChanges` | Explicit list of tables whose writes trigger re-evaluation |
-| `mode` | `"snapshot"` | `"snapshot"` or `"delta"` | `"snapshot"` emits full canonical views (`#696`); `"delta"` emits cursor-ordered `item`/`eose`/`gone`/`reset`/`closed` frames (`#927`) |
-| `cursorField` | unset | monotonic non-secret column (required for `mode: "delta"`) | Catch-up cursor field on the primary watched table |
-| `maxBackfillRows` | `500` | `>= 1` | Bounds initial backfill rows per open/resume |
-| `retentionWindowSeconds` / `retentionWindow` | `0` (unbounded) | `>= 0` (seconds or duration string) | Cursors older than this window emit `reset("cursor_expired")` instead of partial deltas |
-| `maxStreamsPerCaller` | `8` | `>= 1` | Caps concurrent SSE streams per caller (`429 Too Many Requests` when full) |
-| `minIntervalMs` | `250` | `>= 0` | Coalesces bursts into at most one re-run per interval (`0` disables throttling) |
-| `maxLifetimeSeconds` | `300` | `>= 1` | Closes stream cleanly with `event: reconnect` / `closed("max_lifetime")` so clients refresh connections |
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `watches` | derived | the tables whose writes run the read again |
+| `mode` | `"snapshot"` | `"snapshot"` sends the whole result when it changed; `"delta"` sends the rows that changed since a cursor |
+| `cursorField` | none; required by `"delta"` | the column of the first watched table that orders its rows; not secret, encrypted, JSON, a list or a boolean |
+| `maxBackfillRows` | `500` | the rows a delta stream sends when it opens or resumes |
+| `retentionWindowSeconds` or `retentionWindow` | `0`, no limit | a cursor older than this gets `reset` in place of rows |
+| `maxStreamsPerCaller` | `8` | the streams one caller may hold; one more answers `429` |
+| `minIntervalMs` | `250` | the shortest time between two runs; a burst of changes runs the read once |
+| `maxLifetimeSeconds` | `300` | the stream's longest life, after which the SDK opens it again |
 
-### Server subscription config (`outputs.api.subscriptions`)
+`@rateLimit` counts an open as a request.
 
-In the API's `schema.config.ts`, configure fleet-scale transport and drain
-settings under `outputs.api.subscriptions`:
+### The server's settings
+
+An API's `schema.config.ts` sets the transport under
+`outputs.api.subscriptions`:
 
 ```ts
 outputs: {
   api: {
     enabled: true,
     subscriptions: {
-      sse: true,                                // per-route SSE negotiation (default: true)
-      multiplexWebSocket: "/api/subscriptions", // optional single-socket multiplexed endpoint
-      maxSubsPerConnection: 64,                 // cap active SUBs per WebSocket (default: 64)
-      drainJitterMs: 5000,                      // spread closed("server_draining") uniformly on SIGTERM
-      singleflightAuthCacheMs: 0,               // opt-in short-TTL singleflight cache for teamAuthenticator (0 = off)
+      sse: true,                                // per-route streams; false turns them off
+      multiplexWebSocket: "/api/subscriptions", // the path of one socket for many subscriptions
+      maxSubsPerConnection: 64,                 // the subscriptions one socket may hold
+      drainJitterMs: 5000,                      // spreads the close of open streams on SIGTERM
+      singleflightAuthCacheMs: 0,               // coalesces concurrent team lookups for this long
     },
   },
 }
 ```
 
-## 3. Overlap-safe protocol, `gone` redaction, and wire framing
+## The stream
 
-Every `@subscribable` open follows a 4-step overlap-safe sequence so writes
-landing between initial backfill and live streaming are never silently dropped:
+Each event has an `event:` line, a `data:` line of JSON and, where the
+event marks a place to resume from, an `id:` line. A caller resumes with
+`Last-Event-ID`, or with `?cursor=` for a delta stream.
 
-1. **Authenticate caller**: runs the full route pipeline (`@rateLimit`, service
-   auth, bearer/session auth, `@requirePermission`, parameter validation).
-2. **Register in `Buffering` state**: subscribes to the table/scope-indexed
-   `SubscriptionRegistry` *before* executing the backfill DB read, buffering
-   any concurrent change notices.
-3. **Execute backfill and emit `eose`**: runs the read as the caller (enforcing
-   `@audience`, grants, and row rules). In `mode: "delta"`, checks cursor
-   retention (`reset("cursor_expired")` if expired), emits `item` frames capped
-   at `maxBackfillRows`, and emits `eose` with the backfill watermark cursor.
-4. **Drain buffered notices and transition to `Live`**: replays notices queued
-   during step 3 as the caller, emitting `item` updates or `gone` redaction
-   markers for any previously tracked visible ID that left the caller's
-   `@audience`, grant reach, filter predicate, or was deleted, then transitions
-   to `Live`.
+In snapshot mode each result is an `event: data` whose data is the
+result, with the id `<seq>:<hash>`. The hash is a 64-bit FNV-1a digest of
+the result's canonical JSON, the same in all three runtimes, so a caller
+that resumes with an unchanged result gets nothing until it changes.
+`event: reconnect` ends a stream at its longest life, and `event: error`
+ends it with the route's status, `{ status, code, message }`.
 
-### Wire frames (SSE `event:` types and multiplexed WebSocket JSON frames)
+A delta stream opens in four steps, so a write between the first read and
+the first change is never lost:
 
-- **`item` / `snapshot`**: `{ subId, cursor, data }` (in `mode: "snapshot"` on
-  SSE, backward-compatible `event: data` frames carry the raw view payload).
-- **`gone`**: `{ subId, cursor, id }` -- carries **zero row fields** so
-  revoked or deleted rows are removed from client caches without leaking
-  private attributes.
-- **`eose`**: `{ subId, cursor }` -- End Of Stored Events watermark.
-- **`reset`**: `{ subId, reason: "cursor_expired" }` -- instructs the SDK to
-  clear its cursor and perform a bounded resync.
-- **`closed`**: `{ subId, code, status?, message? }` -- terminal or drain
-  closure (`unauthorized`, `forbidden`, `max_lifetime`, `server_draining`,
-  `slow_consumer`).
+1. The route's checks run: `@rateLimit`, the caller's credentials,
+   `@requirePermission` and the parameters.
+2. The subscription registers and holds the notices that arrive.
+3. The read runs as the caller. It sends an `item` for each row after the
+   cursor, at most `maxBackfillRows`, then `eose` with the last row's
+   cursor. A cursor older than the retention window gets `reset` first,
+   and the rows from the start.
+4. The notices held in step 2 run the read again, and the stream goes
+   live.
 
-### Backpressure, drain jitter, and singleflight coalescing
+Each later run sends an `item` for each row that is new or changed, and a
+`gone` for each row the caller no longer sees: deleted, out of the
+filter, or out of the caller's `@audience` or grants. A read of one row
+that answers `404` sends `gone` for it.
 
-- **Slow consumer backpressure**: each connection uses a strictly bounded
-  outbound queue (frame count and byte cap); stalled consumers receive
-  `closed("slow_consumer")` and are closed instead of growing server memory.
-- **Graceful drain close jitter**: on `SIGTERM`/`SIGINT`, servers with
-  `drainJitterMs > 0` spread `closed("server_draining")` uniformly over
-  `[0, drainJitterMs]` so reconnecting clients do not stampede.
-- **Local-echo deduplication**: cross-replica `MemoryStore` pub/sub notices
-  carry the originating `replicaId` and `eventId` so the committing replica
-  ignores its own echo.
-- **Singleflight auth coalescing**: when `singleflightAuthCacheMs > 0`,
-  `teamAuthenticator` coalesces concurrent misses for the same caller via
-  `SingleflightCache`, dates entry expiry from DB connection checkout time,
-  falls back to a direct read on leader timeout/error, and supports explicit
-  revocation invalidation.
-- **Audience safety**: build-time verification refuses unauthenticated
-  subscriptions or caller-only `By` narrowing on `@audience` tables so
-  revocation notices are never skipped before per-subscriber re-evaluation.
+| Event | Data | Meaning |
+| --- | --- | --- |
+| `item` | `{ subId, cursor, data }` | one row, new or changed; the `id:` line is its cursor |
+| `gone` | `{ subId, cursor, id }` | the row with this id left the result; it carries no field of the row |
+| `eose` | `{ subId, cursor }` | the rows already stored are sent; what follows is live |
+| `reset` | `{ subId, reason: "cursor_expired" }` | the cursor is too old; the rows follow from the start |
+| `closed` | `{ subId, code, status?, message? }` | the stream ends: `unauthorized`, `forbidden`, `max_lifetime`, `server_draining` or `slow_consumer` |
 
-### Multiplexed WebSocket protocol
+`subId` is the operation's name. A row's cursor is its `cursorField`
+value and its id, `<value>|<id>`; a number is written padded with zeros to
+20 characters, so cursors order as text. A row's id is its `id`, `key` or
+`_id` member.
 
-When `outputs.api.subscriptions.multiplexWebSocket` is configured (for example
-`"/api/subscriptions"`), clients can pool many subscriptions over one WebSocket:
+The TypeScript server ends a stream whose caller reads too slowly with
+`closed("slow_consumer")` rather than holding frames without bound; the
+Go server writes each frame as it runs and waits on the caller. On
+`SIGTERM` the server sends `closed("server_draining")` to each stream,
+spread over `drainJitterMs`, so the callers do not all reconnect at once.
 
-- Client -> Server: `["SUB", subId, op, params?, cursor?]`, `["UNSUB", subId]`,
-  `["PING"]`.
-- Server -> Client: JSON frames (`item`, `snapshot`, `gone`, `eose`, `reset`,
-  `closed`, `pong`).
-- Shares the same route authentication, `@requirePermission`, `@rateLimit`,
-  `maxSubsPerConnection`, and auth-expiry teardown (revoked auth closes every
-  active subscription on the socket).
+### One socket for many subscriptions
 
-The generated OpenAPI document declares `text/event-stream` alongside
-`application/json` on the `200` response, an optional `Last-Event-ID` header
-parameter, and `x-superschematic-subscribable` metadata (`mode`, `cursorField`,
-`maxBackfillRows`, `retentionWindowSeconds`, limits).
+With `multiplexWebSocket` set, the TypeScript and Go servers answer a
+WebSocket at that path, outside `/api`. A client sends:
 
-## 4. Consuming streams with the generated SDKs
+- `["SUB", subId, operation, params?, cursor?]`, which opens a
+  subscription of an operation by its name, with its path and query
+  parameters in `params`;
+- `["UNSUB", subId]`;
+- `["PING"]`.
 
-For every `@subscribable` operation, all four SDK generators (`sdkgen`,
-`gosdkgen`, `pysdkgen`, and `rustsdkgen`) generate typed subscription iterators
-(`subscribe<Operation>` / `Subscribe<Operation>` / `subscribe_<operation>`):
+The server sends the frames above as JSON objects with a `type` member,
+and `pong`. Each subscription runs its route through the server's router,
+under the route's checks. A credential that no longer passes closes every
+subscription on the socket. After a `reset`, the server sends the rows
+again on the same subscription; a second `SUB` with the same `subId`
+replaces it.
+
+The generated OpenAPI document declares `text/event-stream` beside
+`application/json` on the `200` answer, an optional `Last-Event-ID`
+header, and `x-superschematic-subscribable` with the mode and the limits.
+
+## Subscribe from an SDK
+
+Every SDK has a subscribe method for each `@subscribable` operation. It
+sends `Accept: text/event-stream`, resumes with `Last-Event-ID` and
+`?cursor=`, and reconnects with full-jitter backoff after a network error,
+a `5xx`, `max_lifetime` or `server_draining`. A `reset` clears the cursor.
+A `401` refreshes the credentials once, then ends the stream; in the Go,
+Python and Rust SDKs the refresh is spent until the stream delivers a
+value. A `403` ends it.
+`maxConsecutiveFailures` ends it after that many failures in a row.
+
+In snapshot mode the method yields each result. In delta mode it yields
+the data of each `item`: a single row for a read of one row, and one row
+at a time for a list. The Go, Python and Rust SDKs read a page's rows the
+same way, and type the method by the row. `gone`, `eose`, `reset` and `closed` reach
+callbacks.
+
+| SDK | Method | Yields |
+| --- | --- | --- |
+| TypeScript | `sdk.orders.subscribeListOrders(options)` | an `AsyncIterable`; `onGone`, `onEose`, `onReset`, `onClosed`; an `AbortSignal` stops it |
+| Go | `sdk.OrdersNamespace.SubscribeListOrders(ctx, opts)` | an `iter.Seq2[types.OrderView, error]`; `OnGone`, `OnEose`, `OnReset`, `OnClosed`; `ctx` stops it |
+| Python | `sdk.orders.subscribe_list_orders(subscribe_options=...)` | an `Iterator[OrderView]`; `on_gone`, `on_eose`, `on_reset`, `on_closed`; `stop_event` stops it |
+| Rust | `sdk.orders.subscribe_list_orders(options)` | a `SubscriptionStream<OrderView>` read with `next().await`; `on_gone`, `on_eose`, `on_reset`, `on_closed`; dropping it stops it |
 
 ```ts
 const controller = new AbortController();
-
-for await (const order of sdk.order.subscribeListOrders({
+for await (const order of sdk.orders.subscribeListOrders({
   signal: controller.signal,
   cursor: savedCursor,
-  maxConsecutiveFailures: 5,
   onEose: ({ cursor }) => saveCursor(cursor),
   onGone: ({ id }) => removeFromCache(id),
   onReset: () => clearCache(),
@@ -277,10 +296,22 @@ for await (const order of sdk.order.subscribeListOrders({
 }
 ```
 
-When `outputs.api.subscriptions.multiplexWebSocket` is configured, each SDK
-also exposes `sdk.subscriptions()` (`SubscriptionClient`), pooling multiple
-typed operations over a single WebSocket with independent cursors and per-sub
-`UNSUB`:
+```go
+for order, err := range sdk.OrdersNamespace.SubscribeListOrders(ctx, &sdk.SubscribeOptions{
+	Cursor: savedCursor,
+	OnGone: func(ev sdk.SubscriptionGoneEvent) { removeFromCache(ev.ID) },
+}) {
+	if err != nil {
+		return err
+	}
+	upsertCache(order)
+}
+```
+
+With `multiplexWebSocket` set, each SDK also has `subscriptions()`
+(`Subscriptions()` in Go), a client that holds one socket for many
+subscriptions, each with its own cursor. Its events are the frames above,
+the row data undecoded.
 
 ```ts
 const client = sdk.subscriptions();
@@ -289,18 +320,6 @@ for await (const ev of client.subscribe("listOrders", {}, { cursor })) {
   if (ev.type === "gone") removeFromCache(ev.id);
 }
 ```
-
-Every generated SDK subscription iterator:
-
-- Sends `Accept: text/event-stream, application/problem+json`, `Last-Event-ID`,
-  and `cursor` query parameters alongside configured credentials.
-- Tracks `cursor` / `Last-Event-ID` across `item`, `snapshot`, `gone`, and
-  `eose` frames, clears its cursor on `reset`, and reconnects with full-jitter
-  exponential backoff on `closed("server_draining")` and transient network/5xx
-  errors.
-- Refreshes expired tokens at most once when a refresher is configured, and
-  enters a terminal error state on persistent `401`/`403` (or after
-  `maxConsecutiveFailures`) so broken credentials never spin infinitely.
 
 ### The TypeScript live client and React hooks
 
@@ -344,23 +363,24 @@ function Order({ id }: { id: string }) {
 A `mode: "delta"` subscription whose result is a page, a map or a list of
 lists has no live query yet: its frames do not address the result's rows.
 
-## 5. Deployment targets and local development
+## Where it runs
 
-- **`stack dev` (local)**: generated Bun, Go, and Rust servers connect a
-  dedicated Postgres `LISTEN` client (or SQLite commit bridge), and the local
-  site origin proxy flushes SSE frames immediately without buffering.
-- **GCP Cloud Run**: servers serving `@subscribable` APIs automatically receive
-  an extended revision timeout (`max(3600, maxLifetimeSeconds + 60)` seconds)
-  and a higher default concurrency (`250`, unless overridden in environment
-  settings) so open streams do not exhaust instance slots.
-- **Cloudflare Workers**: deploying a server with `@subscribable` operations to
-  Cloudflare Workers is refused at stack resolution time because Workers does
-  not yet have a persistent subscription carrier (tracked in issue #652).
-- **Go, TypeScript, and Rust servers**: `@subscribable` (both `mode: "snapshot"`
-  and `mode: "delta"`, plus optional `multiplexWebSocket` and `drainJitterMs`)
-  is supported across TypeScript, Go, and Rust servers and all four generated
-  SDKs.
+- **`stack dev`.** The Bun, Go and Rust servers open a dedicated Postgres
+  `LISTEN` connection, or hear a SQLite file's commits, and the local site
+  proxy passes each event through as it arrives.
+- **The embedded binary.** The Rust binary hears its SQLite file's commits
+  and closes its streams on shutdown.
+- **gcp.** A Cloud Run service whose server holds streams gets a request
+  timeout of `max(3600, maxLifetimeSeconds + 60)` seconds and a
+  concurrency of 250 unless its settings name one.
+- **cloudflare.** The target refuses a server with a `@subscribable`
+  operation: Workers has no carrier for the notices yet (#652).
+
+`pg_notify` needs a session connection, which a transaction pooler and
+Hyperdrive do not give. Each replica hears every notice on its own
+connection, and each stream runs the read on its own replica. Two
+subscriptions of one client are not held to one snapshot of the database.
 
 See [API routes](/superschematic/guides/api-routes/),
-[Client SDKs](/superschematic/guides/client-sdks/), and
-[Stacks and deploys](/superschematic/guides/stacks/) for related configuration.
+[Client SDKs](/superschematic/guides/client-sdks/) and
+[Stacks and deploys](/superschematic/guides/stacks/).
