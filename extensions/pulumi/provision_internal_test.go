@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -96,5 +97,65 @@ func TestKeepSecretsProvider(t *testing.T) {
 	}
 	if got := read(); got != "secretsprovider: [\n" {
 		t.Errorf("a settings file that does not load was overwritten:\n%s", got)
+	}
+}
+
+// TestExtraTargetsFromDeployment verifies that targeted updates include both
+// dependent orphans removed from the graph and pending-delete resources
+// (`"delete": true`) left behind by an interrupted create-before-replace
+// rollout, while skipping Pulumi internal resources and deduplicating URNs.
+func TestExtraTargetsFromDeployment(t *testing.T) {
+	const (
+		stackURN         = "urn:pulumi:prod::shop::pulumi:pulumi:Stack::shop-prod"
+		providerURN      = "urn:pulumi:prod::shop::pulumi:providers:cloudflare::default"
+		bucketURN        = "urn:pulumi:prod::shop::cloudflare:index/r2Bucket:R2Bucket::storage.bucket"
+		orphanDirectURN  = "urn:pulumi:prod::shop::cloudflare:index/apiToken:ApiToken::old.token"
+		orphanNestedURN  = "urn:pulumi:prod::shop::random:index/randomId:RandomId::old.nested"
+		unrelatedOrphURN = "urn:pulumi:prod::shop::random:index/randomId:RandomId::unrelated.orphan"
+		pendingDeleteURN = "urn:pulumi:prod::shop::cloudflare:index/workerVersion:WorkerVersion::worker.version"
+		liveWorkerURN    = "urn:pulumi:prod::shop::cloudflare:index/worker:Worker::worker.worker"
+	)
+
+	deployment := []byte(`{
+		"resources": [
+			{"urn": "` + stackURN + `", "type": "pulumi:pulumi:Stack", "delete": true},
+			{"urn": "` + providerURN + `", "type": "pulumi:providers:cloudflare", "delete": true},
+			{"urn": "` + bucketURN + `", "type": "cloudflare:index/r2Bucket:R2Bucket"},
+			{"urn": "` + orphanDirectURN + `", "type": "cloudflare:index/apiToken:ApiToken", "dependencies": ["` + bucketURN + `"]},
+			{"urn": "` + orphanNestedURN + `", "type": "random:index/randomId:RandomId", "propertyDependencies": {"keepers": ["` + orphanDirectURN + `"]}},
+			{"urn": "` + unrelatedOrphURN + `", "type": "random:index/randomId:RandomId"},
+			{"urn": "` + liveWorkerURN + `", "type": "cloudflare:index/worker:Worker"},
+			{"urn": "` + pendingDeleteURN + `", "type": "cloudflare:index/workerVersion:WorkerVersion", "delete": false},
+			{"urn": "` + pendingDeleteURN + `", "type": "cloudflare:index/workerVersion:WorkerVersion", "delete": true}
+		]
+	}`)
+
+	graphKeys := map[string]string{
+		"storage.bucket": "storage_bucket",
+		"worker.worker":  "worker_worker",
+		"worker.version": "worker_version",
+	}
+
+	got, err := extraTargetsFromDeployment(deployment, graphKeys, []string{"storage.bucket"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		orphanDirectURN,
+		pendingDeleteURN,
+		orphanNestedURN,
+	}
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("extraTargetsFromDeployment:\n got: %v\nwant: %v", got, want)
+	}
+
+	// Empty deployment produces no extra targets.
+	empty, err := extraTargetsFromDeployment(nil, graphKeys, []string{"storage.bucket"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(empty) != 0 {
+		t.Fatalf("empty deployment returned %v, want empty", empty)
 	}
 }

@@ -216,34 +216,52 @@ func (p *Provisioner) refreshExpiring(ctx context.Context, r *run, env *ir.Resol
 	return nil
 }
 
-// dependentOrphans returns the URNs of the resources the stack holds that
-// the graph no longer has and that depend, directly or through other
-// resources, on one of the nodes ids. An update targeted at the nodes
-// deletes such a resource, and the CLI refuses to unless it is a target
-// too.
+// dependentOrphans returns the extra URNs a targeted update must include
+// alongside step.Resources:
+//   - dependent orphans: resources the stack still holds that the graph no
+//     longer has and that depend, directly or through other resources, on one
+//     of the nodes ids; and
+//   - pending deletes: resources marked `"delete": true` in the stack state
+//     (for example, the old half of a create-before-replace left behind when
+//     an earlier rollout failed mid-wave).
+//
+// Pulumi's engine always schedules both kinds for destruction during a
+// targeted update and refuses to proceed unless their URNs are in `--target`.
 func (r *run) dependentOrphans(ctx context.Context, ids []string) ([]string, error) {
 	exported, err := r.stack.Export(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("pulumi: read the state of %s: %w", r.name, err)
 	}
+	extra, err := extraTargetsFromDeployment(exported.Deployment, r.prog.keys, ids)
+	if err != nil {
+		return nil, fmt.Errorf("pulumi: read the state of %s: %w", r.name, err)
+	}
+	return extra, nil
+}
+
+func extraTargetsFromDeployment(deployment []byte, graphKeys map[string]string, ids []string) ([]string, error) {
 	var state struct {
 		Resources []struct {
 			URN                  string              `json:"urn"`
 			Type                 string              `json:"type"`
+			Delete               bool                `json:"delete"`
 			Parent               string              `json:"parent"`
 			DeletedWith          string              `json:"deletedWith"`
 			Dependencies         []string            `json:"dependencies"`
 			PropertyDependencies map[string][]string `json:"propertyDependencies"`
 		} `json:"resources"`
 	}
-	if len(exported.Deployment) > 0 {
-		if err := json.Unmarshal(exported.Deployment, &state); err != nil {
-			return nil, fmt.Errorf("pulumi: read the state of %s: %w", r.name, err)
+	if len(deployment) > 0 {
+		if err := json.Unmarshal(deployment, &state); err != nil {
+			return nil, err
 		}
 	}
 	dependents := map[string][]string{}
+	types := map[string]string{}
 	var queue []string
+	extraSet := map[string]bool{}
 	for _, res := range state.Resources {
+		types[res.URN] = res.Type
 		deps := append([]string{res.Parent, res.DeletedWith}, res.Dependencies...)
 		for _, more := range res.PropertyDependencies {
 			deps = append(deps, more...)
@@ -253,16 +271,17 @@ func (r *run) dependentOrphans(ctx context.Context, ids []string) ([]string, err
 				dependents[dep] = append(dependents[dep], res.URN)
 			}
 		}
-		if !strings.HasPrefix(res.Type, "pulumi:") && slices.Contains(ids, urnName(res.URN)) {
+		if strings.HasPrefix(res.Type, "pulumi:") {
+			continue
+		}
+		if res.Delete && res.URN != "" {
+			extraSet[res.URN] = true
+		}
+		if slices.Contains(ids, urnName(res.URN)) {
 			queue = append(queue, res.URN)
 		}
 	}
-	types := map[string]string{}
-	for _, res := range state.Resources {
-		types[res.URN] = res.Type
-	}
 	seen := map[string]bool{}
-	var orphans []string
 	for len(queue) > 0 {
 		urn := queue[0]
 		queue = queue[1:]
@@ -272,13 +291,20 @@ func (r *run) dependentOrphans(ctx context.Context, ids []string) ([]string, err
 			}
 			seen[dependent] = true
 			queue = append(queue, dependent)
-			if _, inGraph := r.prog.keys[urnName(dependent)]; !inGraph && !strings.HasPrefix(types[dependent], "pulumi:") {
-				orphans = append(orphans, dependent)
+			if _, inGraph := graphKeys[urnName(dependent)]; !inGraph && !strings.HasPrefix(types[dependent], "pulumi:") {
+				extraSet[dependent] = true
 			}
 		}
 	}
-	sort.Strings(orphans)
-	return orphans, nil
+	if len(extraSet) == 0 {
+		return nil, nil
+	}
+	extra := make([]string, 0, len(extraSet))
+	for urn := range extraSet {
+		extra = append(extra, urn)
+	}
+	sort.Strings(extra)
+	return extra, nil
 }
 
 // isLastStep reports whether step is the last step of env's deploy order
