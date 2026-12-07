@@ -15,9 +15,13 @@
 // Left out: {{ . }}.
 {{- end }}
 
-import type { McpRouteTool } from '{{ .RuntimePackage }}/mcp';
+import type { {{ if .MCP.Events }}McpEventDefinition, {{ end }}McpRouteTool } from '{{ .RuntimePackage }}/mcp';
 
 export const mcpTools: readonly McpRouteTool[] = {{ .MCP.ToolsLiteral }};
+{{- if .MCP.Events }}
+
+export const mcpEvents: readonly McpEventDefinition[] = {{ .MCP.EventsLiteral }};
+{{- end }}
 {{- if .MCP.Instructions }}
 
 export const mcpInstructions: string = {{ tsString .MCP.Instructions }};

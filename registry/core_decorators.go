@@ -211,6 +211,7 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	// The agent orchestration's tables and an operation's autonomy class
 	// (core_agents.go, D158).
 	specs = append(specs, agentDecorators()...)
+	specs = append(specs, mcpExtensionDecorators()...)
 
 	// Information-flow control classification policies and table labels
 	// (core_ifc.go, #924).

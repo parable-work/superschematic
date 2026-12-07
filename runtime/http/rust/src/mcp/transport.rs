@@ -8,7 +8,13 @@ use super::confirm::{
     ConfirmationBinding, ConfirmationMode, ConfirmationRefusal, CONFIRMATION_ARGUMENT,
     CONFIRMATION_DECLINED, CONFIRMATION_INPUT, CONFIRMATION_REQUIRED,
 };
+use super::events::{
+    EventError, EventPollRequest, EventStreamRequest, EventSubscribeRequest, EVENT_DELIVERY_PUSH,
+    MCP_EVENTS_EXTENSION,
+};
 use super::json::canonical_object;
+use super::route::IDEMPOTENCY_ARGUMENT;
+use super::tasks::{TaskCreateRequest, TaskError, TaskMode, MCP_TASKS_EXTENSION};
 use super::{
     CallOutcome, Content, Options, Problem, Tool, ToolError, ToolSet, MCP_DISCOVER_VERSIONS,
     MCP_INITIALIZE_VERSIONS, MCP_MAX_BATCH, MCP_MAX_BODY_BYTES,
@@ -100,6 +106,22 @@ impl RpcError {
             ToolError::UnknownTool(message) => RpcError::new(INVALID_PARAMS, message),
             ToolError::Failed(error) => RpcError::failure("tools/call", &error),
         }
+    }
+
+    fn of_task(error: TaskError) -> Self {
+        let mut rpc = RpcError::new(error.code, error.message);
+        if let Some(data) = error.data {
+            rpc = rpc.with_data(data);
+        }
+        rpc
+    }
+
+    fn of_event(error: EventError) -> Self {
+        let mut rpc = RpcError::new(error.code, error.message);
+        if let Some(data) = error.data {
+            rpc = rpc.with_data(data);
+        }
+        rpc
     }
 }
 
@@ -337,10 +359,7 @@ impl Server<'_> {
         }
         let id = body["id"].clone();
         let method = body["method"].as_str().unwrap_or_default();
-        if !matches!(
-            method,
-            "server/discover" | "ping" | "tools/list" | "tools/call"
-        ) {
+        if !self.supports_modern_method(method) {
             // A method the era does not define is refused before any
             // handler runs, with the ladder's status.
             return json_response(
@@ -348,14 +367,19 @@ impl Server<'_> {
                 &error_message(&RpcError::new(METHOD_NOT_FOUND, "Method not found"), id),
             );
         }
+        if method == "events/stream" {
+            let params = body.get("params").unwrap_or(&Value::Null);
+            return self.stream_events(params, id).await;
+        }
         let reply = match self.dispatch(body, true).await {
             Ok(Value::Object(mut result)) => {
                 // A call that asks the person first is input_required
-                // (D93); every other result is complete.
+                // (D93), and a deferred task is task (SEP-2663); every other
+                // result is complete.
                 if !result.get("resultType").is_some_and(Value::is_string) {
                     result.insert("resultType".to_owned(), Value::from("complete"));
                 }
-                if matches!(method, "server/discover" | "tools/list") {
+                if matches!(method, "server/discover" | "tools/list" | "events/list") {
                     // Cache hints: none, and for this caller alone.
                     result.insert("ttlMs".to_owned(), Value::from(0));
                     result.insert("cacheScope".to_owned(), Value::from("private"));
@@ -374,6 +398,33 @@ impl Server<'_> {
         json_response(StatusCode::OK, &reply)
     }
 
+    fn supports_modern_method(&self, method: &str) -> bool {
+        if matches!(
+            method,
+            "server/discover" | "ping" | "tools/list" | "tools/call"
+        ) {
+            return true;
+        }
+        if self.options.tasks.is_some()
+            && matches!(method, "tasks/get" | "tasks/update" | "tasks/cancel")
+        {
+            return true;
+        }
+        if self.options.events.is_some()
+            && matches!(
+                method,
+                "events/list"
+                    | "events/poll"
+                    | "events/stream"
+                    | "events/subscribe"
+                    | "events/unsubscribe"
+            )
+        {
+            return true;
+        }
+        false
+    }
+
     // dispatch runs one request's method.
     async fn dispatch(&self, message: &Value, modern: bool) -> Result<Value, RpcError> {
         let method = message["method"].as_str().unwrap_or_default();
@@ -384,8 +435,38 @@ impl Server<'_> {
             "ping" => Ok(Value::Object(Map::new())),
             "tools/list" => self.list().await,
             "tools/call" => self.call(params, modern).await,
+            "tasks/get" if self.options.tasks.is_some() => self.tasks_get(params).await,
+            "tasks/update" if self.options.tasks.is_some() => self.tasks_update(params).await,
+            "tasks/cancel" if self.options.tasks.is_some() => self.tasks_cancel(params).await,
+            "events/list" if self.options.events.is_some() => self.events_list().await,
+            "events/poll" if self.options.events.is_some() => self.events_poll(params).await,
+            "events/subscribe" if self.options.events.is_some() => {
+                self.events_subscribe(params).await
+            }
+            "events/unsubscribe" if self.options.events.is_some() => {
+                self.events_unsubscribe(params).await
+            }
             _ => Err(RpcError::new(METHOD_NOT_FOUND, "Method not found")),
         }
+    }
+
+    fn server_capabilities(&self) -> Value {
+        let mut caps = Map::new();
+        caps.insert("tools".to_owned(), json!({"listChanged": false}));
+        let mut exts = Map::new();
+        if self.options.tasks.is_some() {
+            exts.insert(MCP_TASKS_EXTENSION.to_owned(), json!({}));
+        }
+        if let Some(events) = &self.options.events {
+            exts.insert(
+                MCP_EVENTS_EXTENSION.to_owned(),
+                json!({"deliveryModes": events.delivery_modes()}),
+            );
+        }
+        if !exts.is_empty() {
+            caps.insert("extensions".to_owned(), Value::Object(exts));
+        }
+        Value::Object(caps)
     }
 
     fn server_info(&self) -> Value {
@@ -407,7 +488,7 @@ impl Server<'_> {
         };
         let mut result = Map::new();
         result.insert("protocolVersion".to_owned(), Value::from(version));
-        result.insert("capabilities".to_owned(), capabilities());
+        result.insert("capabilities".to_owned(), self.server_capabilities());
         result.insert("serverInfo".to_owned(), self.server_info());
         self.instructions(&mut result);
         Ok(Value::Object(result))
@@ -416,7 +497,7 @@ impl Server<'_> {
     fn discover(&self) -> Value {
         let mut result = Map::new();
         result.insert("supportedVersions".to_owned(), json!(MCP_DISCOVER_VERSIONS));
-        result.insert("capabilities".to_owned(), capabilities());
+        result.insert("capabilities".to_owned(), self.server_capabilities());
         self.instructions(&mut result);
         Value::Object(result)
     }
@@ -474,6 +555,7 @@ impl Server<'_> {
             }
         };
         let asks = self.tools.confirms(name).await.map_err(RpcError::of_call)?;
+        let had_asks = asks.is_some();
         let (confirmed, confirmed_token) = match asks {
             Some(tool) => match self.confirm(&tool, arguments, params, modern).await? {
                 Gate::Run(rest, token) => (Some(rest), Some(token)),
@@ -481,9 +563,61 @@ impl Server<'_> {
             },
             None => (None, None),
         };
+        let effective_args = confirmed.as_ref().unwrap_or(arguments);
+        if let Some(task_cfg) = self
+            .tools
+            .task_config(name)
+            .await
+            .map_err(RpcError::of_call)?
+        {
+            let client_has_tasks =
+                modern && supports_extension(client_capabilities(params), MCP_TASKS_EXTENSION);
+            if client_has_tasks {
+                if let Some(tasks) = self.options.tasks.as_deref() {
+                    if !had_asks {
+                        if let Some(outcome) = self
+                            .tools
+                            .check(name, effective_args)
+                            .await
+                            .map_err(RpcError::of_call)?
+                        {
+                            return Ok(tool_result(outcome));
+                        }
+                    }
+                    let idempotency_key = effective_args
+                        .get(IDEMPOTENCY_ARGUMENT)
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    let created = tasks
+                        .create(TaskCreateRequest {
+                            caller: self.options.caller.clone(),
+                            tool: name.to_owned(),
+                            operation: String::new(),
+                            args: effective_args.clone(),
+                            idempotency_key,
+                            poll_interval_ms: task_cfg.effective_poll_interval_ms(),
+                            ttl_ms: task_cfg.effective_ttl_ms(),
+                            cancellable: task_cfg.effective_cancellable(),
+                            status_message: None,
+                        })
+                        .await
+                        .map_err(RpcError::of_task)?;
+                    return serde_json::to_value(created)
+                        .map_err(|e| RpcError::failure("tools/call", &e));
+                }
+            }
+            if task_cfg.mode == TaskMode::Required {
+                let problem = ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "task_extension_required",
+                    format!("Tool {name} requires the {MCP_TASKS_EXTENSION} extension"),
+                );
+                return Ok(tool_error(self.problem(&problem)));
+            }
+        }
         let outcome = self
             .tools
-            .call(name, confirmed.as_ref().unwrap_or(arguments))
+            .call(name, effective_args)
             .await
             .map_err(RpcError::of_call)?;
         if let (Some(token), CallOutcome::Problem(ref problem), Some(confirmations)) = (
@@ -639,6 +773,400 @@ impl Server<'_> {
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         problem_body(error, Some(&request_id))
     }
+
+    async fn tasks_get(&self, params: &Value) -> Result<Value, RpcError> {
+        let Some(task_id) = params
+            .get("taskId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err(RpcError::new(
+                INVALID_PARAMS,
+                "Invalid params for tasks/get: taskId must be a non-empty string",
+            ));
+        };
+        let tasks = self
+            .options
+            .tasks
+            .as_deref()
+            .ok_or_else(|| RpcError::new(METHOD_NOT_FOUND, "Method not found"))?;
+        let Some(record) = tasks
+            .get(&self.options.caller, task_id)
+            .await
+            .map_err(RpcError::of_task)?
+        else {
+            return Err(RpcError::new(
+                INVALID_PARAMS,
+                format!("Unknown task: {task_id:?}"),
+            ));
+        };
+        serde_json::to_value(record).map_err(|e| RpcError::failure("tasks/get", &e))
+    }
+
+    async fn tasks_update(&self, params: &Value) -> Result<Value, RpcError> {
+        let Some(task_id) = params
+            .get("taskId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err(RpcError::new(
+                INVALID_PARAMS,
+                "Invalid params for tasks/update: taskId must be a non-empty string",
+            ));
+        };
+        let Some(responses) = params.get("inputResponses").and_then(Value::as_object) else {
+            return Err(RpcError::new(
+                INVALID_PARAMS,
+                "Invalid params for tasks/update: inputResponses must be an object",
+            ));
+        };
+        let tasks = self
+            .options
+            .tasks
+            .as_deref()
+            .ok_or_else(|| RpcError::new(METHOD_NOT_FOUND, "Method not found"))?;
+        let record = tasks
+            .update(&self.options.caller, task_id, responses)
+            .await
+            .map_err(RpcError::of_task)?;
+        serde_json::to_value(record).map_err(|e| RpcError::failure("tasks/update", &e))
+    }
+
+    async fn tasks_cancel(&self, params: &Value) -> Result<Value, RpcError> {
+        let Some(task_id) = params
+            .get("taskId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err(RpcError::new(
+                INVALID_PARAMS,
+                "Invalid params for tasks/cancel: taskId must be a non-empty string",
+            ));
+        };
+        let tasks = self
+            .options
+            .tasks
+            .as_deref()
+            .ok_or_else(|| RpcError::new(METHOD_NOT_FOUND, "Method not found"))?;
+        let record = tasks
+            .cancel(&self.options.caller, task_id)
+            .await
+            .map_err(RpcError::of_task)?;
+        serde_json::to_value(record).map_err(|e| RpcError::failure("tasks/cancel", &e))
+    }
+
+    async fn events_list(&self) -> Result<Value, RpcError> {
+        let events = self
+            .options
+            .events
+            .as_deref()
+            .ok_or_else(|| RpcError::new(METHOD_NOT_FOUND, "Method not found"))?;
+        let list = events
+            .list(&self.options.caller)
+            .await
+            .map_err(RpcError::of_event)?;
+        let value =
+            serde_json::to_value(list).map_err(|e| RpcError::failure("events/list", &e))?;
+        Ok(json!({"events": value}))
+    }
+
+    async fn events_poll(&self, params: &Value) -> Result<Value, RpcError> {
+        let Some(name) = params
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err(RpcError::new(
+                INVALID_PARAMS,
+                "Invalid params for events/poll: name must be a non-empty string",
+            ));
+        };
+        let arguments = match params.get("arguments") {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(obj)) => obj.clone(),
+            Some(_) => {
+                return Err(RpcError::new(
+                    INVALID_PARAMS,
+                    "Invalid params for events/poll: arguments must be an object",
+                ));
+            }
+        };
+        let cursor = match params.get("cursor") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(_) => {
+                return Err(RpcError::new(
+                    INVALID_PARAMS,
+                    "Invalid params for events/poll: cursor must be a string or null",
+                ));
+            }
+        };
+        let limit = match params.get("limit") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let Some(n) = v.as_u64().filter(|n| *n >= 1) else {
+                    return Err(RpcError::new(
+                        INVALID_PARAMS,
+                        "Invalid params for events/poll: limit must be a positive integer",
+                    ));
+                };
+                Some(usize::try_from(n).unwrap_or(usize::MAX))
+            }
+        };
+        let events = self
+            .options
+            .events
+            .as_deref()
+            .ok_or_else(|| RpcError::new(METHOD_NOT_FOUND, "Method not found"))?;
+        let res = events
+            .poll(
+                &self.options.caller,
+                EventPollRequest {
+                    name: name.to_owned(),
+                    arguments,
+                    cursor,
+                    limit,
+                },
+            )
+            .await
+            .map_err(RpcError::of_event)?;
+        serde_json::to_value(res).map_err(|e| RpcError::failure("events/poll", &e))
+    }
+
+    async fn events_subscribe(&self, params: &Value) -> Result<Value, RpcError> {
+        let Some(name) = params
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err(RpcError::new(
+                INVALID_PARAMS,
+                "Invalid params for events/subscribe: name must be a non-empty string",
+            ));
+        };
+        let Some(callback_url) = params
+            .get("callbackUrl")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err(RpcError::new(
+                INVALID_PARAMS,
+                "Invalid params for events/subscribe: callbackUrl must be a non-empty string",
+            ));
+        };
+        let Some(secret) = params
+            .get("secret")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err(RpcError::new(
+                INVALID_PARAMS,
+                "Invalid params for events/subscribe: secret must be a non-empty string",
+            ));
+        };
+        let arguments = match params.get("arguments") {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(obj)) => obj.clone(),
+            Some(_) => {
+                return Err(RpcError::new(
+                    INVALID_PARAMS,
+                    "Invalid params for events/subscribe: arguments must be an object",
+                ));
+            }
+        };
+        let ttl_seconds = match params.get("ttlSeconds") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let Some(n) = v.as_u64() else {
+                    return Err(RpcError::new(
+                        INVALID_PARAMS,
+                        "Invalid params for events/subscribe: ttlSeconds must be an integer",
+                    ));
+                };
+                Some(n)
+            }
+        };
+        let events = self
+            .options
+            .events
+            .as_deref()
+            .ok_or_else(|| RpcError::new(METHOD_NOT_FOUND, "Method not found"))?;
+        let res = events
+            .subscribe(
+                &self.options.caller,
+                EventSubscribeRequest {
+                    name: name.to_owned(),
+                    arguments,
+                    callback_url: callback_url.to_owned(),
+                    secret: secret.to_owned(),
+                    ttl_seconds,
+                },
+            )
+            .await
+            .map_err(RpcError::of_event)?;
+        serde_json::to_value(res).map_err(|e| RpcError::failure("events/subscribe", &e))
+    }
+
+    async fn events_unsubscribe(&self, params: &Value) -> Result<Value, RpcError> {
+        let Some(sub_id) = params
+            .get("subscriptionId")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return Err(RpcError::new(
+                INVALID_PARAMS,
+                "Invalid params for events/unsubscribe: subscriptionId must be a non-empty string",
+            ));
+        };
+        let events = self
+            .options
+            .events
+            .as_deref()
+            .ok_or_else(|| RpcError::new(METHOD_NOT_FOUND, "Method not found"))?;
+        let res = events
+            .unsubscribe(&self.options.caller, sub_id)
+            .await
+            .map_err(RpcError::of_event)?;
+        serde_json::to_value(res).map_err(|e| RpcError::failure("events/unsubscribe", &e))
+    }
+
+    async fn stream_events(&self, params: &Value, id: Value) -> Response<Bytes> {
+        let Some(events) = self.options.events.as_deref() else {
+            return json_response(
+                StatusCode::NOT_FOUND,
+                &error_message(&RpcError::new(METHOD_NOT_FOUND, "Method not found"), id),
+            );
+        };
+        let Some(name) = params
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return json_response(
+                StatusCode::OK,
+                &error_message(
+                    &RpcError::new(
+                        INVALID_PARAMS,
+                        "Invalid params for events/stream: name must be a non-empty string",
+                    ),
+                    id,
+                ),
+            );
+        };
+        let arguments = match params.get("arguments") {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(obj)) => obj.clone(),
+            Some(_) => {
+                return json_response(
+                    StatusCode::OK,
+                    &error_message(
+                        &RpcError::new(
+                            INVALID_PARAMS,
+                            "Invalid params for events/stream: arguments must be an object",
+                        ),
+                        id,
+                    ),
+                );
+            }
+        };
+        let cursor = match params.get("cursor") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(_) => {
+                return json_response(
+                    StatusCode::OK,
+                    &error_message(
+                        &RpcError::new(
+                            INVALID_PARAMS,
+                            "Invalid params for events/stream: cursor must be a string or null",
+                        ),
+                        id,
+                    ),
+                );
+            }
+        };
+        let allowed = match events.list(&self.options.caller).await {
+            Ok(list) => list,
+            Err(err) => {
+                return json_response(
+                    StatusCode::OK,
+                    &error_message(&RpcError::of_event(err), id),
+                );
+            }
+        };
+        let Some(def) = allowed.into_iter().find(|d| d.name == name) else {
+            return json_response(
+                StatusCode::OK,
+                &error_message(
+                    &RpcError::new(INVALID_PARAMS, format!("Unknown event: {name:?}")),
+                    id,
+                ),
+            );
+        };
+        if !def.delivery_modes.iter().any(|m| m == EVENT_DELIVERY_PUSH) {
+            return json_response(
+                StatusCode::OK,
+                &error_message(
+                    &RpcError::new(
+                        INVALID_PARAMS,
+                        format!("Event {name:?} does not support delivery mode {EVENT_DELIVERY_PUSH:?}"),
+                    ),
+                    id,
+                ),
+            );
+        }
+        let stream_res = match events
+            .stream(
+                &self.options.caller,
+                EventStreamRequest {
+                    name: name.to_owned(),
+                    arguments,
+                    cursor,
+                },
+            )
+            .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                return json_response(
+                    StatusCode::OK,
+                    &error_message(&RpcError::of_event(err), id),
+                );
+            }
+        };
+        let mut frames = String::new();
+        for occ in stream_res.events {
+            let note = json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/events/occurrence",
+                "params": occ,
+            });
+            frames.push_str("event: message\ndata: ");
+            frames.push_str(&note.to_string());
+            frames.push_str("\n\n");
+        }
+        let done = json!({
+            "resultType": "complete",
+            "cursor": stream_res.cursor,
+            "_meta": { SERVER_INFO_KEY: self.server_info() },
+        });
+        let reply = result_message(done, id);
+        frames.push_str("event: message\ndata: ");
+        frames.push_str(&reply.to_string());
+        frames.push_str("\n\n");
+        let mut response = Response::new(Bytes::from(frames));
+        let headers = response.headers_mut();
+        headers.insert(CONTENT_TYPE, HeaderValue::from_static("text/event-stream"));
+        headers.insert(
+            CACHE_CONTROL,
+            HeaderValue::from_static("no-cache, no-transform"),
+        );
+        headers.insert(
+            HeaderName::from_static("x-accel-buffering"),
+            HeaderValue::from_static("no"),
+        );
+        response
+    }
 }
 
 // refusal_text is what the person, or the agent, reads of a confirmation
@@ -743,8 +1271,11 @@ fn tool_error(problem: Problem) -> Value {
     })
 }
 
-fn capabilities() -> Value {
-    json!({"tools": {"listChanged": false}})
+fn supports_extension(capabilities: Option<&Value>, id: &str) -> bool {
+    capabilities
+        .and_then(|c| c.get("extensions"))
+        .and_then(Value::as_object)
+        .is_some_and(|exts| exts.get(id).is_some_and(Value::is_object))
 }
 
 // classify routes a parsed body as the SDK's entry does.

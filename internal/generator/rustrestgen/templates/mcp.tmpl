@@ -30,6 +30,11 @@ use {{ .RuntimeCrateIdent }}::Authenticator;
 /// The API's tools, as JSON: the table the runtime's `Mount` reads, each
 /// tool naming its operation as `operations::ALL` does.
 pub const TOOLS: &str = {{ .MCP.ToolsRust }};
+{{- if .MCP.Events }}
+
+/// The API's SEP-3415 MCP event definitions, as JSON.
+pub const EVENTS: &str = {{ .MCP.EventsRust }};
+{{- end }}
 {{- if .MCP.Instructions }}
 
 /// Domain instructions returned to MCP clients on `initialize` unless

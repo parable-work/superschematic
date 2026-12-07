@@ -5827,6 +5827,9 @@
         "mcp": {
           "$ref": "#/$defs/OperationMCP"
         },
+        "mcpEvent": {
+          "$ref": "#/$defs/MCPEventConfig"
+        },
         "middleware": {
           "$ref": "#/$defs/MiddlewareConfig"
         },
@@ -6477,6 +6480,70 @@
       ],
       "type": "object"
     },
+    "MCPEventConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "default": "",
+          "type": "string"
+        },
+        "event": {
+          "type": "string"
+        },
+        "modes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "retentionSeconds": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "webhookMaxTtlSeconds": {
+          "minimum": 60,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "event"
+      ],
+      "type": "object"
+    },
+    "MCPEventsDef": {
+      "additionalProperties": false,
+      "properties": {
+        "part": {
+          "enum": [
+            "log",
+            "subscriptions",
+            "deliveries"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "part"
+      ],
+      "type": "object"
+    },
+    "MCPEventsSetConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "table": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "table"
+      ],
+      "type": "object"
+    },
     "MCPIcon": {
       "additionalProperties": false,
       "properties": {
@@ -6494,6 +6561,47 @@
       },
       "required": [
         "name"
+      ],
+      "type": "object"
+    },
+    "MCPTaskConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "cancellable": {
+          "type": "boolean"
+        },
+        "mode": {
+          "default": "",
+          "enum": [
+            "optional",
+            "required"
+          ],
+          "type": "string"
+        },
+        "pollIntervalMs": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ttlSeconds": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "MCPTasksDef": {
+      "additionalProperties": false,
+      "properties": {
+        "part": {
+          "enum": [
+            "tasks",
+            "work"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "part"
       ],
       "type": "object"
     },
@@ -6979,6 +7087,9 @@
             "always"
           ],
           "type": "string"
+        },
+        "task": {
+          "$ref": "#/$defs/MCPTaskConfig"
         }
       },
       "required": [
@@ -7070,6 +7181,9 @@
         },
         "mcp": {
           "$ref": "#/$defs/OperationSetMCP"
+        },
+        "mcpEvents": {
+          "$ref": "#/$defs/MCPEventsSetConfig"
         },
         "middleware": {
           "$ref": "#/$defs/MiddlewareConfig"
@@ -7183,6 +7297,9 @@
         },
         "mcp": {
           "$ref": "#/$defs/OperationSetMCP"
+        },
+        "mcpEvents": {
+          "$ref": "#/$defs/MCPEventsSetConfig"
         },
         "middleware": {
           "$ref": "#/$defs/MiddlewareConfig"
@@ -8429,6 +8546,9 @@
           "minimum": 1,
           "type": "integer"
         },
+        "mcpEvent": {
+          "$ref": "#/$defs/SubscribableMCPEventConfig"
+        },
         "minIntervalMs": {
           "minimum": 0,
           "type": "integer"
@@ -8453,6 +8573,29 @@
           "type": "array"
         }
       },
+      "type": "object"
+    },
+    "SubscribableMCPEventConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "default": "",
+          "type": "string"
+        },
+        "modes": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
       "type": "object"
     },
     "TableOperation": {
@@ -9173,6 +9316,12 @@
         "kind": {
           "default": "",
           "type": "string"
+        },
+        "mcpEvents": {
+          "$ref": "#/$defs/MCPEventsDef"
+        },
+        "mcpTasks": {
+          "$ref": "#/$defs/MCPTasksDef"
         },
         "mergeable": {
           "default": false,

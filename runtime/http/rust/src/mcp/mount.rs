@@ -16,8 +16,8 @@
 
 use super::{
     caller_of, check_route_tools, outcome_of, problem_of, serve, tool_request, CallGate,
-    CallOutcome, ConfirmationStore, Confirmations, EndpointTool, Options, Problem, RouteTool,
-    ServerInfo, Tool, ToolError, ToolSet,
+    CallOutcome, ConfirmationStore, Confirmations, EndpointTool, EventSet, Options, Problem,
+    RouteTool, ServerInfo, TaskSet, TaskToolConfig, Tool, ToolError, ToolSet,
 };
 #[cfg(feature = "server")]
 use super::{MCP_MAX_BODY_BYTES, MCP_PATH};
@@ -156,6 +156,10 @@ pub struct EndpointOptions {
     /// The `WWW-Authenticate` header value an unauthenticated 401 response
     /// carries (RFC 9728 section 5.1, #695).
     pub challenge: Option<ChallengeFn>,
+    /// MCP Tasks (`io.modelcontextprotocol/tasks`, SEP-2663) backend.
+    pub tasks: Option<Arc<dyn TaskSet>>,
+    /// MCP Events (`io.modelcontextprotocol/events`, SEP-3415) backend.
+    pub events: Option<Arc<dyn EventSet>>,
 }
 
 impl EndpointOptions {
@@ -193,6 +197,20 @@ impl EndpointOptions {
         self.challenge = Some(challenge);
         self
     }
+
+    /// The options with an MCP Tasks backend.
+    #[must_use]
+    pub fn with_tasks(mut self, tasks: Arc<dyn TaskSet>) -> Self {
+        self.tasks = Some(tasks);
+        self
+    }
+
+    /// The options with an MCP Events backend.
+    #[must_use]
+    pub fn with_events(mut self, events: Arc<dyn EventSet>) -> Self {
+        self.events = Some(events);
+        self
+    }
 }
 
 // Debug leaves the key out, and says only whether a store is given.
@@ -215,6 +233,8 @@ impl fmt::Debug for EndpointOptions {
                 &self.tools.iter().map(|t| t.tool().name).collect::<Vec<_>>(),
             )
             .field("challenge", &self.challenge.as_ref().map(|_| ".."))
+            .field("tasks", &self.tasks.as_ref().map(|_| ".."))
+            .field("events", &self.events.as_ref().map(|_| ".."))
             .finish()
     }
 }
@@ -242,9 +262,21 @@ impl PartialEq for EndpointOptions {
                 .iter()
                 .zip(&other.tools)
                 .all(|(one, other)| std::ptr::addr_eq(Arc::as_ptr(one), Arc::as_ptr(other)));
+        let same_tasks = match (&self.tasks, &other.tasks) {
+            (None, None) => true,
+            (Some(one), Some(other)) => std::ptr::addr_eq(Arc::as_ptr(one), Arc::as_ptr(other)),
+            _ => false,
+        };
+        let same_events = match (&self.events, &other.events) {
+            (None, None) => true,
+            (Some(one), Some(other)) => std::ptr::addr_eq(Arc::as_ptr(one), Arc::as_ptr(other)),
+            _ => false,
+        };
         same_store
             && same_gate
             && same_challenge
+            && same_tasks
+            && same_events
             && same_tools
             && self.server_info == other.server_info
             && self.instructions == other.instructions
@@ -485,6 +517,12 @@ fn build_endpoint(
     }
     if let Some(confirmations) = confirmations {
         server = server.with_confirmations(confirmations);
+    }
+    if let Some(tasks) = &options.tasks {
+        server = server.with_tasks(Arc::clone(tasks));
+    }
+    if let Some(events) = &options.events {
+        server = server.with_events(Arc::clone(events));
     }
     let auth_for_controls = if requires_auth {
         let auth = authenticator.as_ref().ok_or_else(|| {
@@ -870,6 +908,16 @@ impl ToolSet for RouterTools<'_> {
         }
         Ok((response.status().as_u16() >= 400)
             .then(|| CallOutcome::Problem(problem_of(&response, self.request_id))))
+    }
+
+    async fn task_config(&self, name: &str) -> Result<Option<TaskToolConfig>, ToolError> {
+        Ok(self
+            .endpoint
+            .entries
+            .iter()
+            .find(|entry| entry.tool.tool.name == name)
+            .filter(|entry| self.offered(entry))
+            .and_then(|entry| entry.tool.task.clone()))
     }
 }
 

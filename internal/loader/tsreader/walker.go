@@ -1531,6 +1531,8 @@ var externalFieldDecorators = map[string]bool{
 	"teamMembers":       true,
 	"notifier":          true,
 	"channelIdentities": true,
+	"mcpTasks":          true,
+	"mcpEvents":         true,
 }
 
 // applySource resolves @source(Target): the cross-layer projection linkage.

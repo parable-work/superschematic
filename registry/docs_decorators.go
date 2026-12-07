@@ -159,6 +159,12 @@ func operationMCP(args []any, invocation ToolInvocationPolicy) (*ir.OperationMCP
 				return nil, ArgErrorf(0, "@mcp additive must be a boolean literal")
 			}
 			out.Additive = additive
+		case "task":
+			taskCfg, err := parseMCPTaskConfig(value)
+			if err != nil {
+				return nil, ArgErrorf(0, "invalid @mcp config: %s", err)
+			}
+			out.Task = taskCfg
 		case "_meta":
 			meta, ok := value.(map[string]any)
 			if !ok {

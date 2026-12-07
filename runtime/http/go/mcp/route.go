@@ -76,6 +76,8 @@ type RouteTool struct {
 	// Autonomy is the operation's @autonomy (D158, D183), which an
 	// endpoint's call gate holds an agent run's call to.
 	Autonomy *ToolAutonomy `json:"autonomy,omitempty"`
+	// Task is the operation's @mcp({ task }) durable task configuration (SEP-2663).
+	Task *TaskToolConfig `json:"task,omitempty"`
 }
 
 // ParseRouteTools reads a tool table the build wrote.

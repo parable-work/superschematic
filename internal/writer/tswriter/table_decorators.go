@@ -20,6 +20,8 @@ func init() {
 	symbolPackages["erasureOperations"] = "@superschematic/api"
 	symbolPackages["classificationPolicy"] = "@superschematic/db"
 	symbolPackages["classification"] = "@superschematic/db"
+	symbolPackages["mcpTasks"] = "@superschematic/db"
+	symbolPackages["mcpEvent"] = "@superschematic/api"
 }
 
 // emitTableFeatureDecorators writes the declarations of a DB class that

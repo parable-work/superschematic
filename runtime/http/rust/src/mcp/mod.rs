@@ -59,9 +59,11 @@
 //! carrying the route's problem, and mints and claims nothing.
 
 mod confirm;
+mod events;
 mod json;
 mod mount;
 mod route;
+mod tasks;
 mod transport;
 
 use crate::BoxError;
@@ -78,6 +80,14 @@ pub use confirm::{
     CONFIRMATION_DECLARATION, CONFIRMATION_DECLINED, CONFIRMATION_INPUT, CONFIRMATION_REQUIRED,
     DEFAULT_CONFIRMATION_TTL_SECONDS, DEFAULT_MAX_CONFIRMATION_CLAIMS, MIN_CONFIRMATION_KEY_BYTES,
 };
+pub use events::{
+    sign_standard_webhook, validate_webhook_callback_url, verify_standard_webhook, EventAuthorizer,
+    EventClock, EventDefinition, EventError, EventFilterMatcher, EventOccurrence, EventPollRequest,
+    EventPollResult, EventSet, EventStreamRequest, EventStreamResult, EventSubscribeRequest,
+    EventSubscribeResult, EventUnsubscribeResult, MemoryEventStore, StandardWebhookHeaders,
+    DEFAULT_EVENT_WEBHOOK_MAX_TTL_SECONDS, DEFAULT_STANDARD_WEBHOOK_TOLERANCE_SECONDS,
+    EVENT_DELIVERY_POLL, EVENT_DELIVERY_PUSH, EVENT_DELIVERY_WEBHOOK, MCP_EVENTS_EXTENSION,
+};
 pub use json::canonical_json;
 #[cfg(feature = "server")]
 pub use mount::{reached, Mount};
@@ -89,6 +99,12 @@ pub use route::{
     caller_of, check_route_tools, outcome_of, problem_of, tool_request, with_confirmation_argument,
     with_idempotency_argument, ArgumentLocation, RouteTool, ToolArgument, ToolAutonomy,
     ToolIdempotency, IDEMPOTENCY_ARGUMENT,
+};
+pub use tasks::{
+    related_task_meta, CreateTaskResult, MemoryTaskStore, TaskCancelHook, TaskClock,
+    TaskCreateRequest, TaskError, TaskErrorPayload, TaskIdGenerator, TaskMode, TaskRecord, TaskSet,
+    TaskStatus, TaskToolConfig, TaskUpdateHook, DEFAULT_TASK_POLL_INTERVAL_MS, DEFAULT_TASK_TTL_MS,
+    MCP_RELATED_TASK_KEY, MCP_TASKS_EXTENSION,
 };
 pub use transport::serve;
 
@@ -140,7 +156,7 @@ impl ServerInfo {
 
 /// What the transport says about the server, and what one request brings
 /// to it: its caller and its id.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Options {
     /// The name and version the server reports.
     pub server_info: ServerInfo,
@@ -157,6 +173,24 @@ pub struct Options {
     /// The request id a confirmation's problem carries; a fresh one unless
     /// given.
     pub request_id: Option<String>,
+    /// MCP Tasks (`io.modelcontextprotocol/tasks`, SEP-2663) backend.
+    pub tasks: Option<Arc<dyn TaskSet>>,
+    /// MCP Events (`io.modelcontextprotocol/events`, SEP-3415) backend.
+    pub events: Option<Arc<dyn EventSet>>,
+}
+
+impl fmt::Debug for Options {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Options")
+            .field("server_info", &self.server_info)
+            .field("instructions", &self.instructions)
+            .field("confirmations", &self.confirmations)
+            .field("caller", &self.caller)
+            .field("request_id", &self.request_id)
+            .field("tasks", &self.tasks.as_ref().map(|_| ".."))
+            .field("events", &self.events.as_ref().map(|_| ".."))
+            .finish()
+    }
 }
 
 impl Options {
@@ -169,6 +203,8 @@ impl Options {
             confirmations: None,
             caller: String::new(),
             request_id: None,
+            tasks: None,
+            events: None,
         }
     }
 
@@ -197,6 +233,20 @@ impl Options {
     #[must_use]
     pub fn with_request_id(mut self, request_id: impl Into<String>) -> Self {
         self.request_id = Some(request_id.into());
+        self
+    }
+
+    /// The options with an MCP Tasks (`io.modelcontextprotocol/tasks`) backend.
+    #[must_use]
+    pub fn with_tasks(mut self, tasks: Arc<dyn TaskSet>) -> Self {
+        self.tasks = Some(tasks);
+        self
+    }
+
+    /// The options with an MCP Events (`io.modelcontextprotocol/events`) backend.
+    #[must_use]
+    pub fn with_events(mut self, events: Arc<dyn EventSet>) -> Self {
+        self.events = Some(events);
         self
     }
 }
@@ -351,6 +401,11 @@ pub trait ToolSet: Send + Sync {
         _name: &str,
         _arguments: &Map<String, Value>,
     ) -> Result<Option<CallOutcome>, ToolError> {
+        Ok(None)
+    }
+
+    /// Per-tool `@mcp({ task })` configuration (SEP-2663), when declared.
+    async fn task_config(&self, _name: &str) -> Result<Option<TaskToolConfig>, ToolError> {
         Ok(None)
     }
 }

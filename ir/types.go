@@ -369,6 +369,17 @@ type TypeDef struct {
 	// tables (D158); the loader adds the fields of its part the class does
 	// not declare. Nil for every other type. See [AgentsDef].
 	Agents *AgentsDef `json:"agents,omitempty" yaml:"agents,omitempty"`
+
+	// MCPTasks marks a DB class that is one of the MCP Tasks extension's
+	// backing tables (@mcpTasks("tasks") or @queue() @mcpTasks("work"),
+	// SEP-2663). The loader fills its fields and indexes. Nil for every other type.
+	MCPTasks *MCPTasksDef `json:"mcpTasks,omitempty" yaml:"mcpTasks,omitempty"`
+
+	// MCPEvents marks a DB class that is one of the MCP Events extension's
+	// backing tables (@mcpEvents("log"), @mcpEvents("subscriptions"), or
+	// @queue() @mcpEvents("deliveries"), SEP-3415). The loader fills its
+	// fields and indexes. Nil for every other type.
+	MCPEvents *MCPEventsDef `json:"mcpEvents,omitempty" yaml:"mcpEvents,omitempty"`
 	// Party marks a DB table whose rows are parties (D157): principals of
 	// kind party, outside the User table, that act through grants alone.
 	// Nil for every other type. See [PartyDef].
@@ -942,6 +953,11 @@ type FieldDef struct {
 	// stream and pushes updated results when watched tables notify of changes.
 	// Nil for every other operation and for data fields.
 	Subscribable *SubscribableConfig `json:"subscribable,omitempty" yaml:"subscribable,omitempty"`
+
+	// MCPEvent is @mcpEvent({...}) on a method of an @mcpEvents API operation
+	// set (SEP-3415): projects a DB @event into an MCP event feed with typed
+	// filter inputSchema and view payloadSchema.
+	MCPEvent *MCPEventConfig `json:"mcpEvent,omitempty" yaml:"mcpEvent,omitempty"`
 
 	// ConflictUnit is the merge unit of a graph member's field
 	// (@conflictUnit): one of the ConflictUnit* strategies. Empty means

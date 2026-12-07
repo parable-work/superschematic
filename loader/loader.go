@@ -41,6 +41,8 @@ import (
 	"github.com/parable-work/superschematic/internal/loader/idempotency"
 	"github.com/parable-work/superschematic/internal/loader/identity"
 	"github.com/parable-work/superschematic/internal/loader/jsonreader"
+	"github.com/parable-work/superschematic/internal/loader/mcpevents"
+	"github.com/parable-work/superschematic/internal/loader/mcptasks"
 	"github.com/parable-work/superschematic/internal/loader/moderation"
 	"github.com/parable-work/superschematic/internal/loader/moderationops"
 	"github.com/parable-work/superschematic/internal/loader/notifications"
@@ -601,6 +603,14 @@ func (o *loadOptions) databaseFor(servicePath string, schema, authDB *ir.Schema,
 	if len(schema.Derivers) > 0 && why == "" {
 		why = "whose Derived tables its @deriver classes fill"
 	}
+	if schema.HasMCPTaskOperations() && why == "" {
+		why = "whose @mcpTasks tables its task-enabled MCP tools store state in"
+		required = true
+	}
+	if schema.HasMCPEventOperations() && why == "" {
+		why = "whose @event and @mcpEvents tables its MCP events read from"
+		required = true
+	}
 	for _, set := range schema.OperationSets {
 		if set.IsBehaviorOperations() {
 			why = "whose tables its @behaviorOperations sets name"
@@ -1088,6 +1098,8 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	notifications.ExpandExternal(vin.ExternalTypes)
 	moderation.ExpandExternal(vin.ExternalTypes)
 	agents.ExpandExternal(vin.ExternalTypes)
+	mcptasks.ExpandExternal(vin.ExternalTypes)
+	mcpevents.ExpandExternal(vin.ExternalTypes)
 	erasure.ExpandExternal(vin.ExternalTypes)
 	// The table that keeps idempotency keys gets its key and columns
 	// before the pass, which checks it as any other table (D140).
@@ -1320,6 +1332,18 @@ func (o *loadOptions) runVerify(schema *ir.Schema, vin verify.Input) (*ir.Schema
 	// that the class does not declare join it before the pass, so it reads
 	// them as its own.
 	if added := agents.Expand(schema); len(added) > 0 {
+		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
+			return nil, err
+		}
+	}
+	// MCP Tasks (SEP-2663) and MCP Events (SEP-3415): fill @mcpTasks and
+	// @mcpEvents DB backing tables and queues before verification.
+	if added := mcptasks.Expand(schema); len(added) > 0 {
+		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
+			return nil, err
+		}
+	}
+	if added := mcpevents.Expand(schema); len(added) > 0 {
 		if err := hydrateScalarsFromRegistry(schema, reg.Scalars()); err != nil {
 			return nil, err
 		}

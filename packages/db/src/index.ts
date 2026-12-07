@@ -189,6 +189,8 @@ export { moderation } from "./moderation";
 export type { ModerationPart } from "./moderation";
 export { AGENT_EXECUTION_MODES, agents } from "./agents";
 export type { AgentExecutionMode, AgentsPart, RemoteBodyAgentConfig } from "./agents";
+export { mcpEvents, mcpTasks } from "./mcp";
+export type { MCPEventsPart, MCPTasksPart } from "./mcp";
 export { conversations, party, runRequests } from "./parties";
 export type { ConversationsPart, PartyOptions } from "./parties";
 export type {

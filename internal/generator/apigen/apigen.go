@@ -430,6 +430,10 @@ type APIOutput struct {
 	Endpoints  []EndpointInfo
 	Namespaces []string
 
+	// MCPEvents are the SEP-3415 MCP event feeds declared via @mcpEvents/@mcpEvent
+	// or @subscribable({ mcpEvent }), excluded from REST Endpoints.
+	MCPEvents []MCPEventInfo
+
 	// IdentityEndpoints are the user model's operations (D50), which the
 	// identity runtime serves: ImplementedOutput moves them here from
 	// Endpoints, so the Go server mounts them on the runtime's handlers
@@ -1202,7 +1206,12 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 	output.TypeUnions = types.allTypeUnions()
 	output.TypeEnums = types.allTypeEnums()
 
+	output.MCPEvents = extractMCPEvents(schema)
+
 	for _, set := range schema.OperationSets {
+		if set.IsMCPEvents() {
+			continue
+		}
 		namespace := codegen.OperationNamespace(set.Name)
 		defaultMethod := defaultMethodForSet(set.Name)
 
@@ -1219,7 +1228,7 @@ func Generate(schema *ir.Schema, opts Options) (*APIOutput, error) {
 		}
 	}
 
-	if len(output.Endpoints) == 0 {
+	if len(output.Endpoints) == 0 && len(output.MCPEvents) == 0 {
 		return nil, nil
 	}
 	// The behavior operations run through the ORM of the API's database

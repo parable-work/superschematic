@@ -75,6 +75,15 @@ func (m *MCPInfo) InstructionsRust() string {
 	return rustutil.RawString(m.Instructions)
 }
 
+// EventsRust is the SEP-3415 event table as a Rust raw string literal of its JSON.
+func (m *MCPInfo) EventsRust() (string, error) {
+	literal, err := m.EventsLiteral()
+	if err != nil {
+		return "", err
+	}
+	return rustutil.RawString(literal), nil
+}
+
 // Checks reports whether the router holds its routes' checks (D98): a tool
 // asks, so its call is checked through its route before the person is
 // asked.

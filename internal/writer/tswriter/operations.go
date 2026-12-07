@@ -62,6 +62,10 @@ func (e *emitter) emitOperationSet(set *ir.OperationSet) {
 		e.emitModerationOperationsSet(set, owner)
 		return
 	}
+	if set.IsMCPEvents() {
+		e.emitMCPEventsSet(set, owner)
+		return
+	}
 	if set.Auth || len(set.Permissions) > 0 || set.Public {
 		e.failf("%s: a class-level @auth, @requirePermission or @publicRoute applies only to a @behaviorOperations, @graphOperations, @rowFeatureOperations, @triageOperations or @accessGrantsOperations set", owner)
 	}
@@ -621,6 +625,9 @@ func (e *emitter) emitOperation(setName string, op *ir.FieldDef) {
 	if op.Subscribable != nil {
 		e.emitSubscribableDecorator("  ", owner, op.Subscribable)
 	}
+	if op.MCPEvent != nil {
+		e.emitMCPEventDecorator("  ", op.MCPEvent)
+	}
 	e.emitMiddlewareDecorators("  ", op.Middleware)
 	e.emitIdempotentDecorator("  ", op.Idempotent)
 	e.emitExtensionDecorators("  ", op.Extensions, registry.TargetOperation, owner)
@@ -787,6 +794,7 @@ func (e *emitter) checkOperationField(op *ir.FieldDef, owner string) {
 	rest.FileDownload = nil
 	rest.HTTPBinaryStream = nil
 	rest.Subscribable = nil
+	rest.MCPEvent = nil
 	rest.Middleware = nil
 	rest.Idempotent = nil
 	rest.Arguments = nil
@@ -862,6 +870,9 @@ func operationMCPLiteral(mcp *ir.OperationMCP) string {
 	}
 	if mcp.Additive {
 		parts = append(parts, "additive: true")
+	}
+	if mcp.Task != nil {
+		parts = append(parts, "task: "+mcpTaskLiteral(mcp.Task))
 	}
 	if len(mcp.Meta) > 0 {
 		parts = append(parts, "_meta: "+valueLiteral(mcp.Meta))
@@ -986,11 +997,98 @@ func (e *emitter) emitSubscribableDecorator(indent, owner string, config *ir.Sub
 	if config.MaxLifetimeSeconds != nil {
 		members = append(members, fmt.Sprintf("maxLifetimeSeconds: %d", *config.MaxLifetimeSeconds))
 	}
+	if config.MCPEvent != nil {
+		members = append(members, "mcpEvent: "+subscribableMCPEventLiteral(config.MCPEvent))
+	}
 	if len(members) == 0 {
 		fmt.Fprintf(&e.body, "%s@%s()\n", indent, e.use("subscribable"))
 		return
 	}
 	fmt.Fprintf(&e.body, "%s@%s({ %s })\n", indent, e.use("subscribable"), strings.Join(members, ", "))
+}
+
+func (e *emitter) emitMCPEventsSet(set *ir.OperationSet, owner string) {
+	e.body.WriteString("\n")
+	e.comment("", set.Comment)
+	e.importSymbol("@superschematic/api", "mcpEvents")
+	tableExpr := e.ident(set.MCPEvents.Table, "table")
+	for _, imp := range e.doc.Imports {
+		if slices.Contains(imp.Types, set.MCPEvents.Table) {
+			e.importSymbol(imp.Package, set.MCPEvents.Table)
+			break
+		}
+	}
+	fmt.Fprintf(&e.body, "@mcpEvents(%s)\n", tableExpr)
+	if set.Public {
+		fmt.Fprintf(&e.body, "@%s\n", e.use("publicRoute"))
+	}
+	if set.Auth {
+		fmt.Fprintf(&e.body, "@%s\n", e.use("auth"))
+	}
+	if len(set.Permissions) > 0 {
+		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("requirePermission"), stringListLiteral(set.Permissions))
+	}
+	e.emitMiddlewareDecorators("", set.Middleware)
+	e.emitServiceCallersDecorator("", set.ServiceCallers)
+	fmt.Fprintf(&e.body, "export class %s {\n", e.ident(set.Name, "operation set"))
+	for i, op := range set.Operations {
+		if i > 0 {
+			e.body.WriteString("\n")
+		}
+		e.emitOperation(set.Name, op)
+	}
+	e.body.WriteString("}\n")
+}
+
+func (e *emitter) emitMCPEventDecorator(indent string, cfg *ir.MCPEventConfig) {
+	parts := []string{
+		"name: " + quote(cfg.Name),
+		"event: " + quote(cfg.Event),
+	}
+	if cfg.Description != "" {
+		parts = append(parts, "description: "+quote(cfg.Description))
+	}
+	if len(cfg.Modes) > 0 {
+		parts = append(parts, "modes: "+stringListLiteral(cfg.Modes))
+	}
+	if cfg.RetentionSeconds != nil {
+		parts = append(parts, fmt.Sprintf("retentionSeconds: %d", *cfg.RetentionSeconds))
+	}
+	if cfg.WebhookMaxTTLSeconds != nil {
+		parts = append(parts, fmt.Sprintf("webhookMaxTtlSeconds: %d", *cfg.WebhookMaxTTLSeconds))
+	}
+	fmt.Fprintf(&e.body, "%s@%s({ %s })\n", indent, e.use("mcpEvent"), strings.Join(parts, ", "))
+}
+
+func mcpTaskLiteral(cfg *ir.MCPTaskConfig) string {
+	var parts []string
+	if cfg.Mode != "" {
+		parts = append(parts, "mode: "+quote(cfg.Mode))
+	}
+	if cfg.PollIntervalMs != nil {
+		parts = append(parts, fmt.Sprintf("pollIntervalMs: %d", *cfg.PollIntervalMs))
+	}
+	if cfg.TTLSeconds != nil {
+		parts = append(parts, fmt.Sprintf("ttlSeconds: %d", *cfg.TTLSeconds))
+	}
+	if cfg.Cancellable != nil {
+		parts = append(parts, "cancellable: "+strconv.FormatBool(*cfg.Cancellable))
+	}
+	if len(parts) == 0 {
+		return "{}"
+	}
+	return "{ " + strings.Join(parts, ", ") + " }"
+}
+
+func subscribableMCPEventLiteral(cfg *ir.SubscribableMCPEventConfig) string {
+	parts := []string{"name: " + quote(cfg.Name)}
+	if cfg.Description != "" {
+		parts = append(parts, "description: "+quote(cfg.Description))
+	}
+	if len(cfg.Modes) > 0 {
+		parts = append(parts, "modes: "+stringListLiteral(cfg.Modes))
+	}
+	return "{ " + strings.Join(parts, ", ") + " }"
 }
 
 // oauthLiteral renders @userSessions' oauth (#695): true for every

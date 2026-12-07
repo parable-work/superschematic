@@ -63,7 +63,7 @@ func (p MCPInvocation) validate() error {
 var mcpInvocationKeyPattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*$`)
 
 // mcpRecordKeys are the keys OperationMCP writes itself.
-var mcpRecordKeys = []string{"handle", "hidden", "hiddenReason", "additive", "_meta", "name", "description", "icon", "annotations"}
+var mcpRecordKeys = []string{"handle", "hidden", "hiddenReason", "additive", "task", "_meta", "name", "description", "icon", "annotations"}
 
 // mcpReservedKeys are the keys an invocation policy key cannot be: the
 // record's own, the authoring key @mcp reads the hidden reason from, and
@@ -96,6 +96,7 @@ type operationMCPHead struct {
 
 type operationMCPTail struct {
 	Additive    bool                `json:"additive,omitempty" yaml:"additive,omitempty"`
+	Task        *MCPTaskConfig      `json:"task,omitempty" yaml:"task,omitempty"`
 	Meta        map[string]any      `json:"_meta,omitempty" yaml:"_meta,omitempty"`
 	Name        string              `json:"name,omitempty" yaml:"name,omitempty"`
 	Description string              `json:"description,omitempty" yaml:"description,omitempty"`
@@ -114,12 +115,12 @@ func (m OperationMCP) head() operationMCPHead {
 }
 
 func (m OperationMCP) tail() operationMCPTail {
-	return operationMCPTail{Additive: m.Additive, Meta: m.Meta, Name: m.Name, Description: m.Description, Icon: m.Icon, Annotations: m.Annotations}
+	return operationMCPTail{Additive: m.Additive, Task: m.Task, Meta: m.Meta, Name: m.Name, Description: m.Description, Icon: m.Icon, Annotations: m.Annotations}
 }
 
 func (m *OperationMCP) setFields(f operationMCPFields) {
 	m.Handle, m.Hidden, m.HiddenReason = f.Handle, f.Hidden, f.HiddenReason
-	m.Additive, m.Meta, m.Name, m.Description, m.Icon, m.Annotations = f.Additive, f.Meta, f.Name, f.Description, f.Icon, f.Annotations
+	m.Additive, m.Task, m.Meta, m.Name, m.Description, m.Icon, m.Annotations = f.Additive, f.Task, f.Meta, f.Name, f.Description, f.Icon, f.Annotations
 }
 
 // encodable reports a policy the encoders cannot write: a value with no
@@ -275,13 +276,14 @@ func (m OperationMCP) MarshalYAML() (any, error) {
 	}
 	fields = append(fields,
 		reflect.StructField{Name: "Additive", Type: reflect.TypeFor[bool](), Tag: `yaml:"additive,omitempty"`},
+		reflect.StructField{Name: "Task", Type: reflect.TypeFor[*MCPTaskConfig](), Tag: `yaml:"task,omitempty"`},
 		reflect.StructField{Name: "Meta", Type: reflect.TypeFor[map[string]any](), Tag: `yaml:"_meta,omitempty"`},
 		reflect.StructField{Name: "Name", Type: reflect.TypeFor[string](), Tag: `yaml:"name,omitempty"`},
 		reflect.StructField{Name: "Description", Type: reflect.TypeFor[string](), Tag: `yaml:"description,omitempty"`},
 		reflect.StructField{Name: "Icon", Type: reflect.TypeFor[*MCPIcon](), Tag: `yaml:"icon,omitempty"`},
 		reflect.StructField{Name: "Annotations", Type: reflect.TypeFor[*MCPToolAnnotations](), Tag: `yaml:"annotations,omitempty"`},
 	)
-	values = append(values, m.Additive, m.Meta, m.Name, m.Description, m.Icon, m.Annotations)
+	values = append(values, m.Additive, m.Task, m.Meta, m.Name, m.Description, m.Icon, m.Annotations)
 	record := reflect.New(reflect.StructOf(fields)).Elem()
 	for i, value := range values {
 		record.Field(i).Set(reflect.ValueOf(value))

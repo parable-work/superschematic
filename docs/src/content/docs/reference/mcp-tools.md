@@ -66,6 +66,7 @@ operation takes `{ hidden: true, reason }`.
 | `reason` | not allowed | required | why the operation is not a tool; non-blank, no surrounding whitespace |
 | `invocationPolicy` | optional | not allowed | `"auto"` (the default) or `"ask"`; see [the invocation policy](#the-invocation-policy) |
 | `additive` | optional | not allowed | `true` when the operation writes only by adding: it never changes or deletes data that exists. Its tool's annotations then say `destructiveHint: false`. Refused on a `read_only` operation, which writes nothing (D123) |
+| `task` | optional | not allowed | `{ mode?: "optional" \| "required", pollIntervalMs?, ttlSeconds?, cancellable? }` for durable asynchronous execution via MCP Tasks (`io.modelcontextprotocol/tasks`, SEP-2663); requires DB backing tables `@mcpTasks("tasks")` and `@queue() @mcpTasks("work")` |
 | `_meta` | optional | not allowed | an object copied into the tool's MCP `_meta` as written |
 
 A visible tool must also declare `@docs`: the tool's display name is the
@@ -1162,3 +1163,106 @@ every operation of acme's shop API; its hook writes `x-acme-scalar`,
 icon acme's family and style; and it registers `confirm`, `"never"` or
 `"always"`, `"never"` by default, `"always"` confirmed, with the
 augmentation in `packages/schema/src/mcp.ts`.
+
+## MCP Tasks (`io.modelcontextprotocol/tasks`, SEP-2663)
+
+Long-running operations can opt into durable asynchronous execution using the
+`task` option on `@mcp`:
+
+```ts
+import { HttpMethod, docs, mcp, rest } from "@superschematic/api";
+
+export class ReportOperations {
+  @docs({
+    title: "Generate report",
+    description: "Compiles a large analytics export in the background.",
+    capability: "reports.generate",
+    lifecycle: "active",
+    visibility: "public"
+  })
+  @mcp({
+    handle: "generate_report",
+    task: {
+      mode: "required", // or "optional" (default)
+      pollIntervalMs: 2000,
+      ttlSeconds: 86400,
+      cancellable: true
+    }
+  })
+  @rest(HttpMethod.POST, "reports/generate")
+  generateReport(input: GenerateReportInput): ReportSummary {
+    throw new Error("schema declaration only");
+  }
+}
+```
+
+### Database backing (required)
+
+Durable MCP tasks require two database classes in the API's database schema
+using `@mcpTasks` from `@superschematic/db`:
+
+```ts
+import { mcpTasks, queue } from "@superschematic/db";
+
+@mcpTasks("tasks")
+export class McpTask {}
+
+@queue()
+@mcpTasks("work")
+export class McpTaskWork {}
+```
+
+The loader expands `McpTask` (task state, caller binding, idempotency key,
+status message, `input_requests`, terminal result/error, and TTL expiry) and
+`McpTaskWork` (transactional work queue) automatically so `sqlgen`, `ormgen`,
+and workers persist and resume tasks across restarts and replicas.
+
+### Protocol behavior
+
+- `server/discover` advertises `capabilities.extensions["io.modelcontextprotocol/tasks"] = {}` whenever a `TaskSet` is wired on the MCP endpoint (`options.mcp.tasks` in TypeScript, `Config.MCP.Tasks` in Go, `RouterOptions.mcp.tasks` in Rust).
+- When a `2026-07-28` client advertises `io.modelcontextprotocol/tasks`, `tools/call` runs pre-flight route checks first, creates a task, and returns `resultType: "task"` with `taskId`, `status: "working"`, `pollIntervalMs`, and `ttlMs`.
+- When `mode: "required"` and the client does not advertise `io.modelcontextprotocol/tasks`, the endpoint refuses the call with a tool error (`code: "task_extension_required"`). When `mode: "optional"`, the tool runs synchronously as usual.
+- Clients poll via `tasks/get`, answer mid-flight `input_required` prompts via `tasks/update`, and cooperatively cancel via `tasks/cancel`. All task methods enforce caller isolation and TTL expiration.
+
+## MCP Events (`io.modelcontextprotocol/events`, SEP-3415)
+
+APIs can expose typed asynchronous event feeds over MCP in two ways:
+
+1. **Domain event sets** via `@mcpEvents(Table)` + `@mcpEvent({...})` from
+   `@superschematic/api`, projecting database `@event` declarations through a
+   typed filter and `@source` view (these classes do not generate REST routes):
+
+```ts
+import { auth, mcpEvent, mcpEvents } from "@superschematic/api";
+
+@mcpEvents(Order)
+export class OrderEvents {
+  @auth()
+  @mcpEvent({
+    name: "order.updated",
+    event: "order.updated",
+    description: "Emitted when an order changes status.",
+    modes: ["poll", "push", "webhook"], // default: ["poll", "push"]
+    retentionSeconds: 86400,
+    webhookMaxTtlSeconds: 86400
+  })
+  orderUpdated(filter?: OrderEventFilter): OrderEventView {
+    throw new Error("schema declaration only");
+  }
+}
+```
+
+2. **Subscribable projections** via `@subscribable({ mode: "delta", cursorField: "updatedAt", mcpEvent: { name: "orders.changed" } })` on a GET read operation (`poll` and `push` modes).
+
+### Database backing and opt-in webhooks
+
+- `@mcpEvents("log")` backs cursor-resumable `events/poll` and `events/stream` backfill in the API's database schema.
+- Delivery modes default to `["poll", "push"]`.
+- `"webhook"` (Standard Webhooks) is **opt-in**: enabling `"webhook"` requires `@mcpEvents("subscriptions")`, `@queue() @mcpEvents("deliveries")`, and `outputs.sql.encryption` so client webhook signing secrets are encrypted at rest.
+- `events/subscribe` validates every `callbackUrl` against SSRF rules (HTTPS required, no embedded credentials, no localhost, private RFC1918/ULA, link-local, CGNAT, or cloud metadata hosts) and clamps `ttlSeconds` to `webhookMaxTtlSeconds`.
+- Outbound deliveries are signed per the Standard Webhooks specification (`webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64(HMAC-SHA256)>`).
+
+### Runtime endpoints
+
+Wire an `EventSet` (`options.mcp.events` in TypeScript, `Config.MCP.Events` in Go, `RouterOptions.mcp.events` in Rust) to advertise `capabilities.extensions["io.modelcontextprotocol/events"] = { deliveryModes }` in `server/discover` and serve `events/list`, `events/poll`, `events/stream` (SSE), `events/subscribe`, and `events/unsubscribe`.
+

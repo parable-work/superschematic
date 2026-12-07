@@ -93,6 +93,10 @@ type SubscribableConfig struct {
 	// [DefaultSubscribableMaxLifetimeSeconds].
 	MaxLifetimeSeconds *int `json:"maxLifetimeSeconds,omitempty" yaml:"maxLifetimeSeconds,omitempty" jsonschema:"minimum=1"`
 
+	// MCPEvent optionally projects this delta @subscribable GET read into an
+	// MCP Event (SEP-3415) over events/list, events/poll, and events/stream.
+	MCPEvent *SubscribableMCPEventConfig `json:"mcpEvent,omitempty" yaml:"mcpEvent,omitempty"`
+
 	// ResolvedWatches are the loader-resolved database table watches filled by
 	// verification from @tableOperation, @source, or explicit Watches against
 	// the API's database. Data forms leave this out.
@@ -229,6 +233,14 @@ func ValidateSubscribableConfig(owner string, cfg *SubscribableConfig) []error {
 	}
 	if cfg.MaxLifetimeSeconds != nil && *cfg.MaxLifetimeSeconds < 1 {
 		errs = append(errs, fmt.Errorf("%s: @subscribable maxLifetimeSeconds must be at least 1, not %d", owner, *cfg.MaxLifetimeSeconds))
+	}
+	if cfg.MCPEvent != nil {
+		if cfg.EffectiveMode() != SubscribableModeDelta {
+			errs = append(errs, fmt.Errorf("%s: @subscribable mcpEvent requires mode %q", owner, SubscribableModeDelta))
+		}
+		if err := ValidateSubscribableMCPEventConfig(cfg.MCPEvent); err != nil {
+			errs = append(errs, fmt.Errorf("%s: @subscribable %v", owner, err))
+		}
 	}
 	seen := make(map[string]bool, len(cfg.Watches))
 	for _, w := range cfg.Watches {

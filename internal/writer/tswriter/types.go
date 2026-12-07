@@ -271,6 +271,13 @@ func (e *emitter) emitClass(def *ir.TypeDef) {
 		// fields the loader adds again on reading it back.
 		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("agents"), quote(def.Agents.Part))
 	}
+	if def.MCPTasks != nil {
+		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("mcpTasks"), quote(def.MCPTasks.Part))
+	}
+	if def.MCPEvents != nil {
+		e.importSymbol("@superschematic/db", "mcpEvents")
+		fmt.Fprintf(&e.body, "@mcpEvents(%s)\n", quote(def.MCPEvents.Part))
+	}
 	for _, change := range def.EnqueueOnChange {
 		// The queue may be declared in another file of the schema.
 		e.recordHeritageImports(change.Queue)

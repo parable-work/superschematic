@@ -7,6 +7,7 @@
 
 use super::confirm::CONFIRMATION_ARGUMENT;
 use super::json::number_text;
+use super::tasks::TaskToolConfig;
 use super::{CallOutcome, Content, Problem, Tool};
 use crate::filter::MAX_IN_VALUES;
 use crate::idempotency::{is_key, CODE_INVALID, KEY_HEADER};
@@ -79,6 +80,9 @@ pub struct RouteTool {
     /// ([`super::CallGate`]); absent for an operation that declares none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autonomy: Option<ToolAutonomy>,
+    /// The operation's `@mcp({ task })` configuration (SEP-2663).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<TaskToolConfig>,
 }
 
 /// An operation's `@autonomy` as its tool's record carries it (D183): its

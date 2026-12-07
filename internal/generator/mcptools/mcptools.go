@@ -53,6 +53,19 @@ type Endpoint struct {
 	// Instructions is outputs.api.mcpInstructions: domain guidance returned
 	// to MCP clients on initialize unless overridden at runtime.
 	Instructions string
+	// Events are the SEP-3415 MCP event definitions declared via
+	// @mcpEvents/@mcpEvent or @subscribable({ mcpEvent }).
+	Events []Event
+}
+
+// Event is one SEP-3415 MCP event definition matching the TypeScript, Go,
+// and Rust HTTP runtimes' EventDefinition wire format.
+type Event struct {
+	Name          string          `json:"name"`
+	Description   string          `json:"description,omitempty"`
+	InputSchema   json.RawMessage `json:"inputSchema"`
+	PayloadSchema json.RawMessage `json:"payloadSchema"`
+	DeliveryModes []string        `json:"deliveryModes"`
 }
 
 // Tool is one tool as a router's table declares it, the runtimes' route
@@ -81,6 +94,8 @@ type Tool struct {
 	// policy row names it; nil for an operation that declares none, which
 	// an agent run's gate holds as an internal write.
 	Autonomy *ir.OperationAutonomy `json:"autonomy,omitempty"`
+	// Task is the operation's @mcp({ task }) durable task configuration (SEP-2663).
+	Task *ir.MCPTaskConfig `json:"task,omitempty"`
 }
 
 // ToolAnnotations are a tool's MCP annotations: the resolved record of
@@ -145,6 +160,15 @@ func (e *Endpoint) ToolsLiteral() (string, error) {
 	return JSONLiteral(tools, true)
 }
 
+// EventsLiteral is the SEP-3415 event table as JSON, indented by two spaces.
+func (e *Endpoint) EventsLiteral() (string, error) {
+	events := e.Events
+	if events == nil {
+		events = []Event{}
+	}
+	return JSONLiteral(events, true)
+}
+
 // JSONLiteral encodes value as JSON without HTML escapes, indented by two
 // spaces when indent is set.
 func JSONLiteral(value any, indent bool) (string, error) {
@@ -193,6 +217,15 @@ func Build(generator, schema string, api *apigen.APIOutput, routeOf func(operati
 	if err != nil {
 		return nil, fmt.Errorf("%s: the MCP tools of %s: %w", generator, schema, err)
 	}
+	for _, ev := range api.MCPEvents {
+		info.Events = append(info.Events, Event{
+			Name:          ev.Name,
+			Description:   ev.Description,
+			InputSchema:   ev.InputSchema,
+			PayloadSchema: ev.PayloadSchema,
+			DeliveryModes: ev.DeliveryModes,
+		})
+	}
 	if tools == nil {
 		return info, nil
 	}
@@ -214,6 +247,7 @@ func Build(generator, schema string, api *apigen.APIOutput, routeOf func(operati
 			return nil, fmt.Errorf("%s: MCP tool %s of %s: %w", generator, tool.MCP.Handle, schema, err)
 		}
 		routed.Autonomy = autonomyOf(api, tool.OperationID)
+		routed.Task = taskOf(api, tool.OperationID)
 		// A tool whose policy the build's policy confirms runs once the
 		// person confirms the call, whose token comes back in an argument
 		// of its own (D93).
@@ -235,6 +269,19 @@ func autonomyOf(api *apigen.APIOutput, operationID string) *ir.OperationAutonomy
 	for _, ep := range api.Endpoints {
 		if ep.HandlerName == operationID && ep.Operation != nil && ep.Operation.Autonomy != nil {
 			copied := *ep.Operation.Autonomy
+			return &copied
+		}
+	}
+	return nil
+}
+
+// taskOf is the @mcp({ task }) configuration of the operation whose OpenAPI
+// operation id is operationID (SEP-2663), normalized with EffectiveMode, or nil.
+func taskOf(api *apigen.APIOutput, operationID string) *ir.MCPTaskConfig {
+	for _, ep := range api.Endpoints {
+		if ep.HandlerName == operationID && ep.Operation != nil && ep.Operation.MCP != nil && ep.Operation.MCP.Task != nil {
+			copied := *ep.Operation.MCP.Task
+			copied.Mode = copied.EffectiveMode()
 			return &copied
 		}
 	}

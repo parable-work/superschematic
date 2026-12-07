@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -202,10 +203,14 @@ func (s *server) modern(w http.ResponseWriter, ctx context.Context, body any, re
 	message := objectOf(body)
 	id := message["id"]
 	method, _ := message["method"].(string)
-	if !slices.Contains([]string{"server/discover", "ping", "tools/list", "tools/call"}, method) {
-		// A method the era does not define is refused before any handler
-		// runs, with the ladder's status.
+	if !s.supportsModernMethod(method) {
+		// A method the era (or enabled extensions) does not define is refused
+		// before any handler runs, with the ladder's status.
 		jsonResponse(w, http.StatusNotFound, errorMessage(newRPCError(methodNotFound, "Method not found", nil), id))
+		return
+	}
+	if method == "events/stream" {
+		s.streamEvents(w, ctx, message["params"], id)
 		return
 	}
 	result, err := s.dispatch(ctx, message, true)
@@ -214,6 +219,16 @@ func (s *server) modern(w http.ResponseWriter, ctx context.Context, body any, re
 		return
 	}
 	out, isObject := result.(map[string]any)
+	if !isObject {
+		// Encode typed structs (e.g. CreateTaskResult, TaskRecord, EventPollResult) as JSON map so modern envelope stamps resultType and _meta.
+		raw, err := json.Marshal(result)
+		if err == nil {
+			var asMap map[string]any
+			if json.Unmarshal(raw, &asMap) == nil && asMap != nil {
+				out, isObject = asMap, true
+			}
+		}
+	}
 	if !isObject {
 		jsonResponse(w, http.StatusOK, resultMessage(result, id))
 		return
@@ -224,11 +239,11 @@ func (s *server) modern(w http.ResponseWriter, ctx context.Context, body any, re
 			stamped[key] = value
 		}
 	}
-	// A call that asks the person first is input_required (D93).
+	// Preserve polymorphic resultType (input_required, task), defaulting to complete.
 	if _, ok := out["resultType"].(string); !ok {
 		stamped["resultType"] = "complete"
 	}
-	if method == "server/discover" || method == "tools/list" {
+	if method == "server/discover" || method == "tools/list" || method == "events/list" {
 		// Cache hints: none, and for this caller alone.
 		stamped["ttlMs"] = 0
 		stamped["cacheScope"] = "private"
@@ -244,6 +259,19 @@ func (s *server) modern(w http.ResponseWriter, ctx context.Context, body any, re
 	jsonResponse(w, http.StatusOK, resultMessage(stamped, id))
 }
 
+func (s *server) supportsModernMethod(method string) bool {
+	if slices.Contains([]string{"server/discover", "ping", "tools/list", "tools/call"}, method) {
+		return true
+	}
+	if s.opts.Tasks != nil && slices.Contains([]string{"tasks/get", "tasks/update", "tasks/cancel"}, method) {
+		return true
+	}
+	if s.opts.Events != nil && slices.Contains([]string{"events/list", "events/poll", "events/stream", "events/subscribe", "events/unsubscribe"}, method) {
+		return true
+	}
+	return false
+}
+
 // dispatch runs one request's method; a refusal is its *rpcError.
 func (s *server) dispatch(ctx context.Context, message map[string]any, modern bool) (any, error) {
 	method, _ := message["method"].(string)
@@ -252,15 +280,48 @@ func (s *server) dispatch(ctx context.Context, message map[string]any, modern bo
 	case method == "initialize" && !modern:
 		return s.initialize(params)
 	case method == "server/discover" && modern:
-		return s.withInstructions(map[string]any{"supportedVersions": DiscoverVersions, "capabilities": capabilities()}), nil
+		return s.withInstructions(map[string]any{"supportedVersions": DiscoverVersions, "capabilities": s.serverCapabilities()}), nil
 	case method == "ping":
 		return map[string]any{}, nil
 	case method == "tools/list":
 		return s.list(ctx)
 	case method == "tools/call":
 		return s.call(ctx, params, modern)
+	case s.opts.Tasks != nil && method == "tasks/get":
+		return s.tasksGet(ctx, params)
+	case s.opts.Tasks != nil && method == "tasks/update":
+		return s.tasksUpdate(ctx, params)
+	case s.opts.Tasks != nil && method == "tasks/cancel":
+		return s.tasksCancel(ctx, params)
+	case s.opts.Events != nil && method == "events/list":
+		return s.eventsList(ctx)
+	case s.opts.Events != nil && method == "events/poll":
+		return s.eventsPoll(ctx, params)
+	case s.opts.Events != nil && method == "events/subscribe":
+		return s.eventsSubscribe(ctx, params)
+	case s.opts.Events != nil && method == "events/unsubscribe":
+		return s.eventsUnsubscribe(ctx, params)
 	}
 	return nil, newRPCError(methodNotFound, "Method not found", nil)
+}
+
+func (s *server) serverCapabilities() map[string]any {
+	caps := map[string]any{"tools": map[string]any{"listChanged": false}}
+	exts := map[string]any{}
+	if s.opts.Tasks != nil {
+		exts[TasksExtension] = map[string]any{}
+	}
+	if s.opts.Events != nil {
+		modes := s.opts.Events.DeliveryModes()
+		if modes == nil {
+			modes = []string{}
+		}
+		exts[EventsExtension] = map[string]any{"deliveryModes": modes}
+	}
+	if len(exts) > 0 {
+		caps["extensions"] = exts
+	}
+	return caps
 }
 
 func (s *server) initialize(params any) (any, error) {
@@ -272,7 +333,7 @@ func (s *server) initialize(params any) (any, error) {
 	if slices.Contains(InitializeVersions, requested) {
 		version = requested
 	}
-	return s.withInstructions(map[string]any{"protocolVersion": version, "capabilities": capabilities(), "serverInfo": s.opts.ServerInfo}), nil
+	return s.withInstructions(map[string]any{"protocolVersion": version, "capabilities": s.serverCapabilities(), "serverInfo": s.opts.ServerInfo}), nil
 }
 
 func (s *server) withInstructions(result map[string]any) map[string]any {
@@ -332,6 +393,50 @@ func (s *server) call(ctx context.Context, params any, modern bool) (any, error)
 		}
 		args = confirmed
 		confirmedToken = token
+	}
+	if taskAware, ok := s.tools.(TaskAwareToolSet); ok {
+		taskCfg, err := taskAware.TaskConfig(ctx, name)
+		if err != nil {
+			return nil, s.toolFailure(err)
+		}
+		if taskCfg != nil {
+			clientHasTasks := modern && supportsExtension(clientCapabilities(message), TasksExtension)
+			if clientHasTasks && s.opts.Tasks != nil {
+				if asks == nil {
+					checked, err := s.tools.Check(ctx, name, args)
+					if err != nil {
+						return nil, s.toolFailure(err)
+					}
+					if checked != nil {
+						return toolResult(*checked), nil
+					}
+				}
+				idemKey, _ := args[IdempotencyArgument].(string)
+				return s.opts.Tasks.Create(ctx, TaskCreateRequest{
+					Caller:         s.opts.Caller,
+					Tool:           name,
+					Args:           args,
+					IdempotencyKey: idemKey,
+					PollIntervalMs: taskCfg.EffectivePollIntervalMs(),
+					TTLMs:          int64(taskCfg.EffectiveTTL() / time.Millisecond),
+					Cancellable:    taskCfg.EffectiveCancellable(),
+				})
+			}
+			if taskCfg.Mode == TaskModeRequired {
+				reqID := s.opts.RequestID
+				if reqID == "" {
+					reqID = newRequestID()
+				}
+				return toolError(marshal(Problem{
+					Type:      "about:blank",
+					Title:     "Bad Request",
+					Status:    http.StatusBadRequest,
+					Detail:    fmt.Sprintf("Tool %s requires the %s extension", name, TasksExtension),
+					Code:      "task_extension_required",
+					RequestID: reqID,
+				})), nil
+			}
+		}
 	}
 	outcome, err := s.tools.Call(ctx, name, args)
 	if err != nil {
@@ -395,10 +500,259 @@ func (s *server) rpcErrorOf(err error) *rpcError {
 	if rpc, ok := err.(*rpcError); ok {
 		return rpc
 	}
+	if te, ok := err.(*TaskError); ok {
+		return newRPCError(te.Code, te.Message, te.Data)
+	}
+	if ee, ok := err.(*EventError); ok {
+		return newRPCError(ee.Code, ee.Message, ee.Data)
+	}
 	if s.opts.Log != nil {
 		s.opts.Log(err)
 	}
 	return newRPCError(internalError, "Internal error", nil)
+}
+
+func (s *server) tasksGet(ctx context.Context, params any) (any, error) {
+	taskID, _ := objectOf(params)["taskId"].(string)
+	if taskID == "" {
+		return nil, newRPCError(invalidParams, "Invalid params for tasks/get: taskId must be a non-empty string", nil)
+	}
+	rec, err := s.opts.Tasks.Get(ctx, s.opts.Caller, taskID)
+	if err != nil {
+		return nil, err
+	}
+	if rec == nil {
+		return nil, newRPCError(invalidParams, fmt.Sprintf("Unknown task: %q", taskID), nil)
+	}
+	return rec, nil
+}
+
+func (s *server) tasksUpdate(ctx context.Context, params any) (any, error) {
+	m := objectOf(params)
+	taskID, _ := m["taskId"].(string)
+	if taskID == "" {
+		return nil, newRPCError(invalidParams, "Invalid params for tasks/update: taskId must be a non-empty string", nil)
+	}
+	responses, ok := m["inputResponses"].(map[string]any)
+	if !ok {
+		return nil, newRPCError(invalidParams, "Invalid params for tasks/update: inputResponses must be an object", nil)
+	}
+	return s.opts.Tasks.Update(ctx, s.opts.Caller, taskID, responses)
+}
+
+func (s *server) tasksCancel(ctx context.Context, params any) (any, error) {
+	taskID, _ := objectOf(params)["taskId"].(string)
+	if taskID == "" {
+		return nil, newRPCError(invalidParams, "Invalid params for tasks/cancel: taskId must be a non-empty string", nil)
+	}
+	return s.opts.Tasks.Cancel(ctx, s.opts.Caller, taskID)
+}
+
+func (s *server) eventsList(ctx context.Context) (any, error) {
+	events, err := s.opts.Events.List(ctx, s.opts.Caller)
+	if err != nil {
+		return nil, err
+	}
+	if events == nil {
+		events = []EventDefinition{}
+	}
+	return map[string]any{"events": events}, nil
+}
+
+func (s *server) eventsPoll(ctx context.Context, params any) (any, error) {
+	m := objectOf(params)
+	name, _ := m["name"].(string)
+	if name == "" {
+		return nil, newRPCError(invalidParams, "Invalid params for events/poll: name must be a non-empty string", nil)
+	}
+	var args map[string]any
+	if raw, ok := m["arguments"]; ok && raw != nil {
+		obj, isObj := raw.(map[string]any)
+		if !isObj {
+			return nil, newRPCError(invalidParams, "Invalid params for events/poll: arguments must be an object", nil)
+		}
+		args = obj
+	}
+	var cursor *string
+	if raw, ok := m["cursor"]; ok && raw != nil {
+		str, isStr := raw.(string)
+		if !isStr {
+			return nil, newRPCError(invalidParams, "Invalid params for events/poll: cursor must be a string or null", nil)
+		}
+		cursor = &str
+	}
+	limit := 0
+	if raw, ok := m["limit"]; ok && raw != nil {
+		n, ok := intParam(raw)
+		if !ok || n < 1 {
+			return nil, newRPCError(invalidParams, "Invalid params for events/poll: limit must be a positive integer", nil)
+		}
+		limit = n
+	}
+	return s.opts.Events.Poll(ctx, s.opts.Caller, EventPollRequest{
+		Name:      name,
+		Arguments: args,
+		Cursor:    cursor,
+		Limit:     limit,
+	})
+}
+
+func (s *server) eventsSubscribe(ctx context.Context, params any) (any, error) {
+	m := objectOf(params)
+	name, _ := m["name"].(string)
+	if name == "" {
+		return nil, newRPCError(invalidParams, "Invalid params for events/subscribe: name must be a non-empty string", nil)
+	}
+	cbURL, _ := m["callbackUrl"].(string)
+	if cbURL == "" {
+		return nil, newRPCError(invalidParams, "Invalid params for events/subscribe: callbackUrl must be a non-empty string", nil)
+	}
+	secret, _ := m["secret"].(string)
+	if secret == "" {
+		return nil, newRPCError(invalidParams, "Invalid params for events/subscribe: secret must be a non-empty string", nil)
+	}
+	var args map[string]any
+	if raw, ok := m["arguments"]; ok && raw != nil {
+		obj, isObj := raw.(map[string]any)
+		if !isObj {
+			return nil, newRPCError(invalidParams, "Invalid params for events/subscribe: arguments must be an object", nil)
+		}
+		args = obj
+	}
+	ttl := 0
+	if raw, ok := m["ttlSeconds"]; ok && raw != nil {
+		n, ok := intParam(raw)
+		if !ok {
+			return nil, newRPCError(invalidParams, "Invalid params for events/subscribe: ttlSeconds must be an integer", nil)
+		}
+		ttl = n
+	}
+	return s.opts.Events.Subscribe(ctx, s.opts.Caller, EventSubscribeRequest{
+		Name:        name,
+		Arguments:   args,
+		CallbackURL: cbURL,
+		Secret:      secret,
+		TTLSeconds:  ttl,
+	})
+}
+
+func (s *server) eventsUnsubscribe(ctx context.Context, params any) (any, error) {
+	subID, _ := objectOf(params)["subscriptionId"].(string)
+	if subID == "" {
+		return nil, newRPCError(invalidParams, "Invalid params for events/unsubscribe: subscriptionId must be a non-empty string", nil)
+	}
+	return s.opts.Events.Unsubscribe(ctx, s.opts.Caller, subID)
+}
+
+func (s *server) streamEvents(w http.ResponseWriter, ctx context.Context, params any, id any) {
+	m := objectOf(params)
+	name, _ := m["name"].(string)
+	if name == "" {
+		jsonResponse(w, http.StatusOK, errorMessage(newRPCError(invalidParams, "Invalid params for events/stream: name must be a non-empty string", nil), id))
+		return
+	}
+	var args map[string]any
+	if raw, ok := m["arguments"]; ok && raw != nil {
+		obj, isObj := raw.(map[string]any)
+		if !isObj {
+			jsonResponse(w, http.StatusOK, errorMessage(newRPCError(invalidParams, "Invalid params for events/stream: arguments must be an object", nil), id))
+			return
+		}
+		args = obj
+	}
+	var cursor *string
+	if raw, ok := m["cursor"]; ok && raw != nil {
+		str, isStr := raw.(string)
+		if !isStr {
+			jsonResponse(w, http.StatusOK, errorMessage(newRPCError(invalidParams, "Invalid params for events/stream: cursor must be a string or null", nil), id))
+			return
+		}
+		cursor = &str
+	}
+	// Validate caller access and delivery mode before committing SSE headers.
+	allowed, err := s.opts.Events.List(ctx, s.opts.Caller)
+	if err != nil {
+		jsonResponse(w, http.StatusOK, errorMessage(s.rpcErrorOf(err), id))
+		return
+	}
+	var found *EventDefinition
+	for i := range allowed {
+		if allowed[i].Name == name {
+			found = &allowed[i]
+			break
+		}
+	}
+	if found == nil {
+		jsonResponse(w, http.StatusOK, errorMessage(newRPCError(invalidParams, fmt.Sprintf("Unknown event: %q", name), nil), id))
+		return
+	}
+	if !slices.Contains(found.DeliveryModes, EventDeliveryPush) {
+		jsonResponse(w, http.StatusOK, errorMessage(newRPCError(invalidParams, fmt.Sprintf("Event %q does not support delivery mode %q", name, EventDeliveryPush), nil), id))
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+
+	lastCursor, err := s.opts.Events.Stream(ctx, s.opts.Caller, EventStreamRequest{
+		Name:      name,
+		Arguments: args,
+		Cursor:    cursor,
+	}, func(occ EventOccurrence) error {
+		frame := map[string]any{
+			"jsonrpc": "2.0",
+			"method":  "notifications/events/occurrence",
+			"params":  occ,
+		}
+		raw, err := json.Marshal(frame)
+		if err != nil {
+			return err
+		}
+		_, _ = w.Write([]byte("event: message\ndata: "))
+		_, _ = w.Write(raw)
+		_, _ = w.Write([]byte("\n\n"))
+		if flusher != nil {
+			flusher.Flush()
+		}
+		return nil
+	})
+	if err != nil {
+		_, _ = w.Write([]byte("event: message\ndata: "))
+		_, _ = w.Write(errorMessage(s.rpcErrorOf(err), id))
+		_, _ = w.Write([]byte("\n\n"))
+	} else {
+		done := map[string]any{
+			"resultType": "complete",
+			"cursor":     lastCursor,
+			"_meta":      map[string]any{serverInfoKey: s.opts.ServerInfo},
+		}
+		_, _ = w.Write([]byte("event: message\ndata: "))
+		_, _ = w.Write(resultMessage(done, id))
+		_, _ = w.Write([]byte("\n\n"))
+	}
+	if flusher != nil {
+		flusher.Flush()
+	}
+}
+
+func intParam(v any) (int, bool) {
+	switch n := v.(type) {
+	case json.Number:
+		i, err := strconv.Atoi(n.String())
+		return i, err == nil
+	case float64:
+		if n != math.Trunc(n) {
+			return 0, false
+		}
+		return int(n), true
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	}
+	return 0, false
 }
 
 // What the person, or the agent, reads of a confirmation that did not
@@ -610,8 +964,24 @@ func elicitsForms(capabilities any) bool {
 	return !url
 }
 
-func capabilities() map[string]any {
-	return map[string]any{"tools": map[string]any{"listChanged": false}}
+func supportsExtension(capabilities any, extID string) bool {
+	caps, ok := capabilities.(map[string]any)
+	if !ok {
+		return false
+	}
+	exts, ok := caps["extensions"].(map[string]any)
+	if !ok {
+		return false
+	}
+	entry, present := exts[extID]
+	if !present || entry == nil {
+		return false
+	}
+	if b, ok := entry.(bool); ok {
+		return b
+	}
+	_, isObj := entry.(map[string]any)
+	return isObj
 }
 
 // era is how a parsed body is served.

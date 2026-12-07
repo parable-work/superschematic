@@ -97,6 +97,10 @@ type EndpointOptions struct {
 	// Log hears a tool's failure, which the wire answers as the internal
 	// error.
 	Log func(err error)
+	// Tasks is the optional MCP Tasks backend (io.modelcontextprotocol/tasks, SEP-2663).
+	Tasks TaskSet
+	// Events is the optional MCP Events backend (io.modelcontextprotocol/events, SEP-3415).
+	Events EventSet
 }
 
 // Mount is what the generated router says about its endpoint.
@@ -214,6 +218,8 @@ func (m Mount) Handler(opts EndpointOptions) (http.Handler, error) {
 			Caller:        CallerOf(ctx),
 			RequestID:     requestID,
 			Log:           opts.Log,
+			Tasks:         opts.Tasks,
+			Events:        opts.Events,
 		})
 	}), nil
 }
@@ -233,6 +239,18 @@ type requestTools struct {
 	endpoint  *endpoint
 	request   *http.Request
 	requestID string
+}
+
+// TaskConfig implements TaskAwareToolSet.
+func (t *requestTools) TaskConfig(_ context.Context, name string) (*TaskToolConfig, error) {
+	if IsHiddenLifecycleHookName(name) {
+		return nil, nil
+	}
+	tool := t.endpoint.byName[name]
+	if tool == nil || tool.Task == nil || !t.offered(tool) {
+		return nil, nil
+	}
+	return tool.Task, nil
 }
 
 // offered reports whether the caller may call tool's route: its service

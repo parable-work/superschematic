@@ -100,6 +100,11 @@ type OperationSet struct {
 	// See [ModerationOperationsConfig].
 	ModerationOperations *ModerationOperationsConfig `json:"moderationOperations,omitempty" yaml:"moderationOperations,omitempty"`
 
+	// MCPEvents is @mcpEvents(Table) on an API operation set class (SEP-3415):
+	// methods in the set carrying @mcpEvent project DB @event occurrences on
+	// Table into MCP events. Nil for every other set.
+	MCPEvents *MCPEventsSetConfig `json:"mcpEvents,omitempty" yaml:"mcpEvents,omitempty"`
+
 	// Auth, Permissions and Public are a @behaviorOperations set's and a
 	// @graphOperations set's user clause, @auth, @requirePermission and
 	// @publicRoute on its class
@@ -222,6 +227,12 @@ func ValidateRestPath(path string) error {
 		what = "path parameters as " + strings.Join(colons[:len(colons)-1], ", ") + " and " + colons[len(colons)-1]
 	}
 	return fmt.Errorf("@rest path %q writes %s, which OpenAPI and the generated routers read as text; write it in braces: %q", path, what, strings.Join(segments, "/"))
+}
+
+// IsMCPEvents reports whether this operation set is an @mcpEvents(Table)
+// declaration (SEP-3415) whose methods declare MCP events rather than REST routes.
+func (s *OperationSet) IsMCPEvents() bool {
+	return s != nil && s.MCPEvents != nil
 }
 
 // The @rateLimit keys of the core (D131). An extension may register

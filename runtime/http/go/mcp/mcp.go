@@ -89,6 +89,10 @@ type Options struct {
 	// Log hears a tool set's failure, which the wire answers as the
 	// internal error with no message of its own; nil drops it.
 	Log func(err error)
+	// Tasks is the optional MCP Tasks backend (io.modelcontextprotocol/tasks, SEP-2663).
+	Tasks TaskSet
+	// Events is the optional MCP Events backend (io.modelcontextprotocol/events, SEP-3415).
+	Events EventSet
 }
 
 // Tool is a tool as tools/list answers it.

@@ -370,6 +370,8 @@ func Run(schema *ir.Schema, in Input) *Result {
 	checkNotifications(schema, in, r)
 	checkModeration(schema, in, r)
 	checkAgents(schema, in, r)
+	checkMCPTasks(schema, in, r)
+	checkMCPEvents(schema, in, r)
 	checkParties(schema, in, r)
 	checkSQLiteVersioned(schema, in, r)
 	checkGoFeatures(schema, in, r)

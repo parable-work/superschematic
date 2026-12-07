@@ -159,6 +159,27 @@ export interface MCPToolOptions {
   readonly invocationPolicy?: MCPInvocationPolicy;
 }
 
+/** Execution mode for an MCP task-enabled tool (`io.modelcontextprotocol/tasks`, SEP-2663). */
+export type MCPTaskMode = "optional" | "required";
+
+/**
+ * Asynchronous MCP Tasks configuration on a visible `@mcp` tool (SEP-2663).
+ * An API declaring any task-enabled tool must depend on a DB service declaring
+ * `@mcpTasks("tasks")` and `@queue() @mcpTasks("work")`.
+ */
+export type MCPTaskConfig = {
+  /** `"optional"` (default): return a task handle when the client supports tasks, else run synchronously. `"required"`: always run as a task. */
+  readonly mode?: MCPTaskMode;
+  /** Suggested client polling interval in milliseconds. Defaults to 2000. */
+  readonly pollIntervalMs?: number;
+  /** Task state retention TTL as a duration string (e.g. `"24h"`, `"30m"`). Defaults to `"24h"`. */
+  readonly ttl?: string;
+  /** Task state retention TTL in seconds (alternative to `ttl`). */
+  readonly ttlSeconds?: number;
+  /** Whether clients may call `tasks/cancel`. Defaults to true. */
+  readonly cancellable?: boolean;
+};
+
 /**
  * An operation's MCP classification. A visible tool takes its title and
  * description from @docs and its icon from @icon; a hidden operation says
@@ -175,6 +196,11 @@ export type MCPConfig =
        * Not for a read_only operation (D123).
        */
       readonly additive?: true;
+      /**
+       * Configures asynchronous MCP Tasks execution (`io.modelcontextprotocol/tasks`, SEP-2663).
+       * Requires DB backing via `@mcpTasks("tasks")` and `@queue() @mcpTasks("work")`.
+       */
+      readonly task?: MCPTaskConfig;
       /** Copied into the tool's MCP _meta object as written. */
       readonly _meta?: Readonly<Record<string, unknown>>;
     })
@@ -354,6 +380,63 @@ export function paginated(_cfg?: PaginatedConfig): MethodDecorator {
   return noopMethodDecorator;
 }
 
+/** Delivery mode for an MCP Event (`io.modelcontextprotocol/events`, SEP-3415). */
+export type MCPEventMode = "poll" | "push" | "webhook";
+
+/**
+ * Configuration for `@mcpEvent({...})` on a method of an `@mcpEvents(Table)` class (SEP-3415).
+ * Delivery modes default to `["poll", "push"]`; `"webhook"` (Standard Webhooks) is opt-in and
+ * requires DB `@mcpEvents("subscriptions")`, `@queue() @mcpEvents("deliveries")`, and `outputs.sql.encryption`.
+ */
+export type MCPEventConfig = {
+  /** Wire event type name exposed via `events/list` (e.g. `"ticket.assigned"`). */
+  readonly name: string;
+  /** DB `@event` kind on the enclosing `@mcpEvents(Table)` table. */
+  readonly event: string;
+  /** Optional description for agents discovering events via `events/list`. */
+  readonly description?: string;
+  /** Enabled delivery modes; defaults to `["poll", "push"]`. `"webhook"` is opt-in. */
+  readonly modes?: readonly MCPEventMode[];
+  /** Event log retention window as a duration string (e.g. `"24h"`). Defaults to `"24h"`. */
+  readonly retention?: string;
+  /** Event log retention window in seconds (alternative to `retention`). */
+  readonly retentionSeconds?: number;
+  /** Maximum renewable webhook subscription TTL as a duration string (e.g. `"24h"`). Only valid with `"webhook"`. */
+  readonly webhookMaxTtl?: string;
+  /** Maximum renewable webhook subscription TTL in seconds (alternative to `webhookMaxTtl`). */
+  readonly webhookMaxTtlSeconds?: number;
+};
+
+/**
+ * Projects a `@subscribable({ mode: "delta" })` GET read into an MCP Event (SEP-3415)
+ * supporting `"poll"` and/or `"push"`.
+ */
+export type SubscribableMCPEventConfig = {
+  /** Wire event type name exposed via `events/list` (e.g. `"orders.changed"`). */
+  readonly name: string;
+  /** Optional description override for `events/list`. */
+  readonly description?: string;
+  /** Delivery modes; defaults to `["poll", "push"]`. */
+  readonly modes?: readonly ("poll" | "push")[];
+};
+
+/**
+ * Marks an API operation set class as declaring MCP Events (`io.modelcontextprotocol/events`,
+ * SEP-3415) projected from a DB table's `@event` declarations. Each method in the class carries
+ * `@mcpEvent({...})`, takes an optional typed filter input (`inputSchema`), and returns a
+ * `@source(Table)` view (`payloadSchema`).
+ */
+export function mcpEvents(_table: abstract new (...args: never[]) => unknown): ClassDecorator {
+  return noopClassDecorator;
+}
+
+/**
+ * Publishes a DB `@event` on the enclosing `@mcpEvents(Table)` class as an MCP Event (SEP-3415).
+ */
+export function mcpEvent(_config: MCPEventConfig): MethodDecorator {
+  return noopMethodDecorator;
+}
+
 /**
  * Delivery mode for `@subscribable` (#696, #927):
  * - `"snapshot"` (default): emits the full view payload when changed.
@@ -392,6 +475,8 @@ export type SubscribableOptions = {
   readonly minIntervalMs?: number;
   /** Maximum lifetime in seconds of one SSE stream before asking the client to reconnect. Defaults to 300. */
   readonly maxLifetimeSeconds?: number;
+  /** Optional MCP Events (`io.modelcontextprotocol/events`, SEP-3415) projection for delta subscriptions. */
+  readonly mcpEvent?: SubscribableMCPEventConfig;
 };
 
 /**

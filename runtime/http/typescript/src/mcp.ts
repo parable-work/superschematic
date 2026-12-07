@@ -4,6 +4,19 @@ import { withBridgedPrincipal } from './caller.js';
 import { checkRoute, mountManualOperation, type RouterRuntimeOptions } from './hono.js';
 import { IDEMPOTENCY_KEY_HEADER, IDEMPOTENT_REPLAY_HEADER, IdempotencyCode, isIdempotencyKey } from './idempotency.js';
 import {
+  MCP_EVENTS_EXTENSION,
+  McpEventError,
+  type McpEventSet,
+} from './mcp-events.js';
+import {
+  DEFAULT_MCP_TASK_POLL_INTERVAL_MS,
+  DEFAULT_MCP_TASK_TTL_MS,
+  MCP_TASKS_EXTENSION,
+  McpTaskError,
+  type McpTaskSet,
+  type McpTaskToolConfig,
+} from './mcp-tasks.js';
+import {
   MCP_CONFIRMATION_ARGUMENT,
   MCP_CONFIRMATION_DECLINED,
   MCP_CONFIRMATION_INPUT,
@@ -42,6 +55,51 @@ export type {
   McpConfirmationStore,
   McpConfirmationToken,
 } from './mcpconfirm.js';
+export {
+  DEFAULT_MCP_TASK_POLL_INTERVAL_MS,
+  DEFAULT_MCP_TASK_TTL_MS,
+  MCP_RELATED_TASK_KEY,
+  MCP_TASKS_EXTENSION,
+  McpTaskError,
+  MemoryMcpTaskStore,
+  relatedTaskMeta,
+} from './mcp-tasks.js';
+export type {
+  McpCreateTaskResult,
+  McpTaskCreateRequest,
+  McpTaskErrorPayload,
+  McpTaskMode,
+  McpTaskRecord,
+  McpTaskSet,
+  McpTaskStatus,
+  McpTaskToolConfig,
+  MemoryMcpTaskStoreOptions,
+} from './mcp-tasks.js';
+export {
+  DEFAULT_MCP_EVENT_DELIVERY_MODES,
+  DEFAULT_MCP_EVENT_WEBHOOK_MAX_TTL_SECONDS,
+  DEFAULT_STANDARD_WEBHOOK_TOLERANCE_SECONDS,
+  MCP_EVENTS_EXTENSION,
+  McpEventError,
+  MemoryMcpEventStore,
+  signStandardWebhook,
+  validateWebhookCallbackUrl,
+  verifyStandardWebhook,
+} from './mcp-events.js';
+export type {
+  McpEventDefinition,
+  McpEventDeliveryMode,
+  McpEventOccurrence,
+  McpEventPollRequest,
+  McpEventPollResult,
+  McpEventSet,
+  McpEventStreamRequest,
+  McpEventSubscribeRequest,
+  McpEventSubscribeResult,
+  McpEventUnsubscribeResult,
+  MemoryMcpEventStoreOptions,
+  StandardWebhookHeaders,
+} from './mcp-events.js';
 
 /*
 The MCP endpoint of a generated API (D81): POST /api/mcp serves the API's
@@ -158,6 +216,10 @@ export interface McpServerOptions {
   readonly caller?: string;
   /** The request id a confirmation's problem carries; a fresh one unless given. */
   readonly requestId?: string;
+  /** Optional MCP Tasks extension backend (`io.modelcontextprotocol/tasks`, SEP-2663). */
+  readonly tasks?: McpTaskSet;
+  /** Optional MCP Events extension backend (`io.modelcontextprotocol/events`, SEP-3415). */
+  readonly events?: McpEventSet;
 }
 
 /** A tool as tools/list answers it. */
@@ -238,6 +300,10 @@ export interface McpToolSet {
     name: string,
     args: Readonly<Record<string, unknown>>
   ): McpCallOutcome | ProblemBody | undefined | Promise<McpCallOutcome | ProblemBody | undefined>;
+  /**
+   * Optional per-tool MCP Tasks configuration (`@mcp({ task })`, SEP-2663).
+   */
+  taskConfig?(name: string): McpTaskToolConfig | undefined | Promise<McpTaskToolConfig | undefined>;
 }
 
 // A JSON-RPC error: its code, message and data.
@@ -309,7 +375,7 @@ export async function serveMcp(request: Request, tools: McpToolSet, options: Mcp
     case 'legacy':
       return server.legacy(request, body, versionHeader);
     case 'modern':
-      return server.modern(body, era.revision, era.notification, versionHeader);
+      return server.modern(request, body, era.revision, era.notification, versionHeader);
   }
 }
 
@@ -363,8 +429,8 @@ class Server {
     });
   }
 
-  // modern serves one 2026-07-28 message as one JSON body.
-  async modern(body: unknown, revision: string, notification: boolean, versionHeader: string | undefined): Promise<Response> {
+  // modern serves one 2026-07-28 message as one JSON body (or an SSE stream for events/stream).
+  async modern(request: Request, body: unknown, revision: string, notification: boolean, versionHeader: string | undefined): Promise<Response> {
     if (!MCP_DISCOVER_VERSIONS.includes(revision)) {
       return entryError(
         400,
@@ -383,19 +449,22 @@ class Server {
     const message = body as Record<string, unknown>;
     const id = message.id;
     const method = typeof message.method === 'string' ? message.method : '';
-    if (!['server/discover', 'ping', 'tools/list', 'tools/call'].includes(method)) {
-      // A method the era does not define is refused before any handler
-      // runs, with the ladder's status.
+    if (!this.supportsModernMethod(method)) {
+      // A method the era (or enabled extensions) does not define is refused
+      // before any handler runs, with the ladder's status.
       return jsonResponse(404, errorMessage(rpcError(METHOD_NOT_FOUND, 'Method not found'), id));
+    }
+    if (method === 'events/stream') {
+      return this.streamEvents(request, message.params, id);
     }
     let reply: Record<string, unknown>;
     try {
       const result = await this.dispatch(message, true);
       if (isObject(result)) {
         const { _meta, ...rest } = result;
-        // A call that asks the person first is input_required (D93).
+        // Preserve polymorphic resultType (e.g. input_required, task), defaulting to complete.
         const out: Record<string, unknown> = { ...rest, resultType: typeof rest.resultType === 'string' ? rest.resultType : 'complete' };
-        if (method === 'server/discover' || method === 'tools/list') {
+        if (method === 'server/discover' || method === 'tools/list' || method === 'events/list') {
           // Cache hints: none, and for this caller alone.
           out.ttlMs = 0;
           out.cacheScope = 'private';
@@ -411,6 +480,13 @@ class Server {
     return jsonResponse(200, reply);
   }
 
+  supportsModernMethod(method: string): boolean {
+    if (['server/discover', 'ping', 'tools/list', 'tools/call'].includes(method)) return true;
+    if (this.options.tasks && ['tasks/get', 'tasks/update', 'tasks/cancel'].includes(method)) return true;
+    if (this.options.events && ['events/list', 'events/poll', 'events/stream', 'events/subscribe', 'events/unsubscribe'].includes(method)) return true;
+    return false;
+  }
+
   // dispatch runs one request's method; a refusal throws its RpcError.
   async dispatch(message: Record<string, unknown>, modern: boolean): Promise<unknown> {
     const method = typeof message.method === 'string' ? message.method : '';
@@ -420,11 +496,37 @@ class Server {
     if (method === 'ping') return {};
     if (method === 'tools/list') return this.list();
     if (method === 'tools/call') return this.call(params, modern);
+    if (this.options.tasks) {
+      if (method === 'tasks/get') return this.tasksGet(params);
+      if (method === 'tasks/update') return this.tasksUpdate(params);
+      if (method === 'tasks/cancel') return this.tasksCancel(params);
+    }
+    if (this.options.events) {
+      if (method === 'events/list') return this.eventsList();
+      if (method === 'events/poll') return this.eventsPoll(params);
+      if (method === 'events/subscribe') return this.eventsSubscribe(params);
+      if (method === 'events/unsubscribe') return this.eventsUnsubscribe(params);
+    }
     throw rpcError(METHOD_NOT_FOUND, 'Method not found');
   }
 
   serverInfo(): McpServerInfo {
     return { name: this.options.serverInfo.name, version: this.options.serverInfo.version };
+  }
+
+  serverCapabilities(): Record<string, unknown> {
+    const caps: Record<string, unknown> = { tools: { listChanged: false } };
+    const extensions: Record<string, unknown> = {};
+    if (this.options.tasks) {
+      extensions[MCP_TASKS_EXTENSION] = {};
+    }
+    if (this.options.events) {
+      extensions[MCP_EVENTS_EXTENSION] = { deliveryModes: [...this.options.events.deliveryModes()] };
+    }
+    if (Object.keys(extensions).length > 0) {
+      caps.extensions = extensions;
+    }
+    return caps;
   }
 
   initialize(params: unknown): Record<string, unknown> {
@@ -433,11 +535,11 @@ class Server {
       throw rpcError(INVALID_PARAMS, 'Invalid params for initialize: protocolVersion must be a string');
     }
     const version = MCP_INITIALIZE_VERSIONS.includes(requested) ? requested : MCP_INITIALIZE_VERSIONS[0];
-    return this.withInstructions({ protocolVersion: version, capabilities: capabilities(), serverInfo: this.serverInfo() });
+    return this.withInstructions({ protocolVersion: version, capabilities: this.serverCapabilities(), serverInfo: this.serverInfo() });
   }
 
   discover(): Record<string, unknown> {
-    return this.withInstructions({ supportedVersions: MCP_DISCOVER_VERSIONS, capabilities: capabilities() });
+    return this.withInstructions({ supportedVersions: MCP_DISCOVER_VERSIONS, capabilities: this.serverCapabilities() });
   }
 
   withInstructions(result: Record<string, unknown>): Record<string, unknown> {
@@ -481,6 +583,34 @@ class Server {
         callArgs = gate.args;
         confirmedToken = gate.confirmedToken;
       }
+      const taskCfg = await this.tools.taskConfig?.(name);
+      if (taskCfg) {
+        const clientHasTasks = modern && supportsExtension(clientCapabilities(message), MCP_TASKS_EXTENSION);
+        if (clientHasTasks && this.options.tasks) {
+          // Run pre-flight route check (auth, validation, idempotency replay) before creating a task.
+          if (!asks && this.tools.check) {
+            const checked = await this.tools.check(name, callArgs);
+            if (checked) return isCallOutcome(checked) ? outcomeResult(checked) : toolError(checked);
+          }
+          const idempotencyKey = typeof callArgs[MCP_IDEMPOTENCY_ARGUMENT] === 'string' ? callArgs[MCP_IDEMPOTENCY_ARGUMENT] : undefined;
+          const created = await this.options.tasks.create({
+            caller: this.options.caller ?? '',
+            tool: name,
+            args: callArgs,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+            pollIntervalMs: taskCfg.pollIntervalMs ?? DEFAULT_MCP_TASK_POLL_INTERVAL_MS,
+            ttlMs: taskCfg.ttlSeconds !== undefined ? taskCfg.ttlSeconds * 1000 : DEFAULT_MCP_TASK_TTL_MS,
+            cancellable: taskCfg.cancellable ?? true,
+          });
+          return created as unknown as Record<string, unknown>;
+        }
+        if (taskCfg.mode === 'required') {
+          const problem = new HttpProblem(400, `Tool ${name} requires the ${MCP_TASKS_EXTENSION} extension`, {
+            code: 'task_extension_required',
+          });
+          return toolError(problemBody(problem, this.requestId()));
+        }
+      }
       outcome = await this.tools.call(name, callArgs);
       // A confirmation survives a clean refusal (e.g. 429 rate limit, 4xx, or
       // 503 unavailable) by releasing the single-use claim (#675). Ambiguous
@@ -494,6 +624,7 @@ class Server {
       }
     } catch (error) {
       if (error instanceof McpUnknownToolError) throw rpcError(INVALID_PARAMS, error.message);
+      if (error instanceof McpTaskError) throw rpcError(error.code, error.message, error.data);
       throw failure(error);
     }
     return outcomeResult(outcome);
@@ -573,6 +704,190 @@ class Server {
     return { result: toolError(problemBody(problem, this.requestId())) };
   }
 
+  async tasksGet(params: unknown): Promise<Record<string, unknown>> {
+    const taskId = isObject(params) ? params.taskId : undefined;
+    if (typeof taskId !== 'string' || taskId === '') {
+      throw rpcError(INVALID_PARAMS, 'Invalid params for tasks/get: taskId must be a non-empty string');
+    }
+    const record = await this.options.tasks!.get(this.options.caller ?? '', taskId);
+    if (!record) {
+      throw rpcError(INVALID_PARAMS, `Unknown task: ${JSON.stringify(taskId)}`);
+    }
+    return record as unknown as Record<string, unknown>;
+  }
+
+  async tasksUpdate(params: unknown): Promise<Record<string, unknown>> {
+    const taskId = isObject(params) ? params.taskId : undefined;
+    const inputResponses = isObject(params) ? params.inputResponses : undefined;
+    if (typeof taskId !== 'string' || taskId === '') {
+      throw rpcError(INVALID_PARAMS, 'Invalid params for tasks/update: taskId must be a non-empty string');
+    }
+    if (!isObject(inputResponses)) {
+      throw rpcError(INVALID_PARAMS, 'Invalid params for tasks/update: inputResponses must be an object');
+    }
+    const record = await this.options.tasks!.update(this.options.caller ?? '', taskId, inputResponses);
+    return record as unknown as Record<string, unknown>;
+  }
+
+  async tasksCancel(params: unknown): Promise<Record<string, unknown>> {
+    const taskId = isObject(params) ? params.taskId : undefined;
+    if (typeof taskId !== 'string' || taskId === '') {
+      throw rpcError(INVALID_PARAMS, 'Invalid params for tasks/cancel: taskId must be a non-empty string');
+    }
+    const record = await this.options.tasks!.cancel(this.options.caller ?? '', taskId);
+    return record as unknown as Record<string, unknown>;
+  }
+
+  async eventsList(): Promise<Record<string, unknown>> {
+    const events = await this.options.events!.list(this.options.caller ?? '');
+    return { events };
+  }
+
+  async eventsPoll(params: unknown): Promise<Record<string, unknown>> {
+    if (!isObject(params) || typeof params.name !== 'string' || params.name === '') {
+      throw rpcError(INVALID_PARAMS, 'Invalid params for events/poll: name must be a non-empty string');
+    }
+    const args = params.arguments;
+    if (args !== undefined && args !== null && !isObject(args)) {
+      throw rpcError(INVALID_PARAMS, 'Invalid params for events/poll: arguments must be an object');
+    }
+    const cursor = params.cursor;
+    if (cursor !== undefined && cursor !== null && typeof cursor !== 'string') {
+      throw rpcError(INVALID_PARAMS, 'Invalid params for events/poll: cursor must be a string or null');
+    }
+    const limit = params.limit;
+    if (limit !== undefined && (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1)) {
+      throw rpcError(INVALID_PARAMS, 'Invalid params for events/poll: limit must be a positive integer');
+    }
+    const res = await this.options.events!.poll(this.options.caller ?? '', {
+      name: params.name,
+      arguments: isObject(args) ? args : undefined,
+      cursor: cursor ?? null,
+      limit,
+    });
+    return res as unknown as Record<string, unknown>;
+  }
+
+  async eventsSubscribe(params: unknown): Promise<Record<string, unknown>> {
+    const events = this.options.events!;
+    if (!events.subscribe) {
+      throw rpcError(METHOD_NOT_FOUND, 'Webhook delivery is not enabled on this server');
+    }
+    if (!isObject(params) || typeof params.name !== 'string' || params.name === '') {
+      throw rpcError(INVALID_PARAMS, 'Invalid params for events/subscribe: name must be a non-empty string');
+    }
+    if (typeof params.callbackUrl !== 'string' || params.callbackUrl === '') {
+      throw rpcError(INVALID_PARAMS, 'Invalid params for events/subscribe: callbackUrl must be a non-empty string');
+    }
+    if (typeof params.secret !== 'string' || params.secret === '') {
+      throw rpcError(INVALID_PARAMS, 'Invalid params for events/subscribe: secret must be a non-empty string');
+    }
+    const args = params.arguments;
+    if (args !== undefined && args !== null && !isObject(args)) {
+      throw rpcError(INVALID_PARAMS, 'Invalid params for events/subscribe: arguments must be an object');
+    }
+    const ttlSeconds = params.ttlSeconds;
+    if (ttlSeconds !== undefined && (typeof ttlSeconds !== 'number' || !Number.isInteger(ttlSeconds))) {
+      throw rpcError(INVALID_PARAMS, 'Invalid params for events/subscribe: ttlSeconds must be an integer');
+    }
+    const res = await events.subscribe(this.options.caller ?? '', {
+      name: params.name,
+      arguments: isObject(args) ? args : undefined,
+      callbackUrl: params.callbackUrl,
+      secret: params.secret,
+      ttlSeconds,
+    });
+    return res as unknown as Record<string, unknown>;
+  }
+
+  async eventsUnsubscribe(params: unknown): Promise<Record<string, unknown>> {
+    const events = this.options.events!;
+    if (!events.unsubscribe) {
+      throw rpcError(METHOD_NOT_FOUND, 'Webhook delivery is not enabled on this server');
+    }
+    const subscriptionId = isObject(params) ? params.subscriptionId : undefined;
+    if (typeof subscriptionId !== 'string' || subscriptionId === '') {
+      throw rpcError(INVALID_PARAMS, 'Invalid params for events/unsubscribe: subscriptionId must be a non-empty string');
+    }
+    const res = await events.unsubscribe(this.options.caller ?? '', subscriptionId);
+    return res as unknown as Record<string, unknown>;
+  }
+
+  async streamEvents(request: Request, params: unknown, id: unknown): Promise<Response> {
+    const events = this.options.events;
+    if (!events || !events.stream) {
+      return jsonResponse(200, errorMessage(rpcError(METHOD_NOT_FOUND, 'Push streaming is not enabled on this server'), id));
+    }
+    if (!isObject(params) || typeof params.name !== 'string' || params.name === '') {
+      return jsonResponse(200, errorMessage(rpcError(INVALID_PARAMS, 'Invalid params for events/stream: name must be a non-empty string'), id));
+    }
+    const args = params.arguments;
+    if (args !== undefined && args !== null && !isObject(args)) {
+      return jsonResponse(200, errorMessage(rpcError(INVALID_PARAMS, 'Invalid params for events/stream: arguments must be an object'), id));
+    }
+    const cursor = params.cursor;
+    if (cursor !== undefined && cursor !== null && typeof cursor !== 'string') {
+      return jsonResponse(200, errorMessage(rpcError(INVALID_PARAMS, 'Invalid params for events/stream: cursor must be a string or null'), id));
+    }
+    // Validate event & mode before committing to 200 SSE headers.
+    let iter: AsyncIterator<unknown>;
+    const iterable = events.stream(
+      this.options.caller ?? '',
+      { name: params.name, arguments: isObject(args) ? args : undefined, cursor: cursor ?? null },
+      request.signal
+    );
+    try {
+      iter = iterable[Symbol.asyncIterator]();
+      // Eagerly check authorization by verifying event exists in list & supports push.
+      const allowed = await events.list(this.options.caller ?? '');
+      const def = allowed.find(e => e.name === params.name);
+      if (!def) {
+        await iter.return?.();
+        return jsonResponse(200, errorMessage(rpcError(INVALID_PARAMS, `Unknown event: ${JSON.stringify(params.name)}`), id));
+      }
+      if (!def.deliveryModes.includes('push')) {
+        await iter.return?.();
+        return jsonResponse(200, errorMessage(rpcError(INVALID_PARAMS, `Event ${JSON.stringify(params.name)} does not support delivery mode "push"`), id));
+      }
+    } catch (error) {
+      return jsonResponse(200, errorMessage(rpcErrorOf(error), id));
+    }
+    const serverInfo = this.serverInfo();
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream<Uint8Array>({
+      async start(controller) {
+        let lastCursor = cursor ?? '0';
+        try {
+          while (true) {
+            const step = await iter.next();
+            if (step.done) break;
+            const occ = step.value as Record<string, unknown>;
+            if (typeof occ.cursor === 'string') lastCursor = occ.cursor;
+            const frame = { jsonrpc: '2.0', method: 'notifications/events/occurrence', params: occ };
+            controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(frame)}\n\n`));
+          }
+          const doneMsg = resultMessage(
+            { resultType: 'complete', cursor: lastCursor, _meta: { [SERVER_INFO_KEY]: serverInfo } },
+            id
+          );
+          controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(doneMsg)}\n\n`));
+        } catch (error) {
+          const errMsg = errorMessage(rpcErrorOf(error), id);
+          controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(errMsg)}\n\n`));
+        } finally {
+          controller.close();
+        }
+      },
+      async cancel() {
+        await iter.return?.();
+      },
+    });
+    return new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache, no-transform', 'x-accel-buffering': 'no' },
+    });
+  }
+
   requestId(): string {
     return this.options.requestId ?? crypto.randomUUID();
   }
@@ -635,12 +950,16 @@ function elicitsForms(capabilities: unknown): boolean {
   return 'form' in elicitation ? isObject(elicitation.form) : !('url' in elicitation);
 }
 
-function toolError(problem: ProblemBody): Record<string, unknown> {
-  return { content: [{ type: 'text', text: JSON.stringify(problem) }], structuredContent: problem, isError: true };
+// supportsExtension checks whether a 2026-07-28 client declared support for
+// the named MCP extension inside clientCapabilities.extensions.
+function supportsExtension(capabilities: unknown, extId: string): boolean {
+  if (!isObject(capabilities) || !isObject(capabilities.extensions)) return false;
+  const entry = capabilities.extensions[extId];
+  return entry === true || isObject(entry);
 }
 
-function capabilities(): Record<string, unknown> {
-  return { tools: { listChanged: false } };
+function toolError(problem: ProblemBody): Record<string, unknown> {
+  return { content: [{ type: 'text', text: JSON.stringify(problem) }], structuredContent: problem, isError: true };
 }
 
 function isRpcError(value: unknown): value is RpcError {
@@ -648,6 +967,8 @@ function isRpcError(value: unknown): value is RpcError {
 }
 
 function rpcErrorOf(error: unknown): RpcError {
+  if (error instanceof McpTaskError) return rpcError(error.code, error.message, error.data);
+  if (error instanceof McpEventError) return rpcError(error.code, error.message, error.data);
   return isRpcError(error) ? error : failure(error);
 }
 
@@ -897,6 +1218,8 @@ export interface McpRouteTool extends McpTool {
    * core's (D93).
    */
   readonly confirm?: boolean;
+  /** Optional MCP Tasks configuration (`@mcp({ task })`, SEP-2663). */
+  readonly task?: McpTaskToolConfig;
   /**
    * What the operation is to an agent's autonomy policy (D158), its
    * @autonomy: its class, and its mode when no policy row names it.
@@ -971,6 +1294,10 @@ export interface McpOptions {
    * 401 carries none.
    */
   readonly challenge?: ((request: Request) => string | undefined) | undefined;
+  /** Optional MCP Tasks extension backend (`io.modelcontextprotocol/tasks`, SEP-2663). */
+  readonly tasks?: McpTaskSet;
+  /** Optional MCP Events extension backend (`io.modelcontextprotocol/events`, SEP-3415). */
+  readonly events?: McpEventSet;
 }
 
 /** What the generated router says about its endpoint. */
@@ -1082,6 +1409,8 @@ export function mountMcp<E extends Env>(
     serverInfo: options.serverInfo ?? { name: mount.api, version: mount.version },
     ...(options.instructions ? { instructions: options.instructions } : {}),
     ...(confirmations ? { confirmations } : {}),
+    ...(options.tasks ? { tasks: options.tasks } : {}),
+    ...(options.events ? { events: options.events } : {}),
   };
   // Each request is served as its caller, whom a confirmation is bound to.
   const serve = (c: Context<E>, ctx: RequestContext) =>
@@ -1250,6 +1579,11 @@ function buildRouterToolSet<E extends Env>(
       if (isHiddenLifecycleHookName(name)) return undefined;
       const entry = byName.get(name);
       return entry?.tool.confirm && offered(entry.spec) ? entry.tool : undefined;
+    },
+    taskConfig: name => {
+      if (isHiddenLifecycleHookName(name)) return undefined;
+      const entry = byName.get(name);
+      return entry?.tool.task && offered(entry.spec) ? entry.tool.task : undefined;
     },
     // The call's request through its route's check (D98, #594): the same
     // request call makes, and every step of the route before the

@@ -1,0 +1,277 @@
+{
+  "description": "Cross-language parity corpus for MCP Tasks (io.modelcontextprotocol/tasks, SEP-2663) across TypeScript, Go, and Rust HTTP runtimes.",
+  "extensionId": "io.modelcontextprotocol/tasks",
+  "relatedTaskKey": "io.modelcontextprotocol/related-task",
+  "protocolVersion": "2026-07-28",
+  "tools": [
+    {
+      "name": "export.run",
+      "description": "Generate an asynchronous export report",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "format": { "type": "string" },
+          "idempotencyKey": { "type": "string" }
+        },
+        "required": ["format"]
+      },
+      "task": {
+        "mode": "optional",
+        "pollIntervalMs": 1500,
+        "ttlSeconds": 3600,
+        "cancellable": true
+      }
+    },
+    {
+      "name": "migration.execute",
+      "description": "Always runs as a durable background task",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "target": { "type": "string" }
+        },
+        "required": ["target"]
+      },
+      "task": {
+        "mode": "required",
+        "pollIntervalMs": 2000,
+        "ttlSeconds": 60,
+        "cancellable": false
+      }
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "discover_advertises_tasks_extension",
+      "caller": "user:alice",
+      "method": "server/discover",
+      "params": {},
+      "expectStatus": 200,
+      "expectResultType": "complete",
+      "expectExtension": "io.modelcontextprotocol/tasks"
+    },
+    {
+      "name": "required_task_refused_without_client_extension",
+      "caller": "user:alice",
+      "method": "tools/call",
+      "clientTasksExtension": false,
+      "params": {
+        "name": "migration.execute",
+        "arguments": { "target": "v2" }
+      },
+      "expectStatus": 200,
+      "expectResultType": "complete",
+      "expectToolErrorCode": "task_extension_required"
+    },
+    {
+      "name": "optional_task_runs_sync_without_client_extension",
+      "caller": "user:alice",
+      "method": "tools/call",
+      "clientTasksExtension": false,
+      "params": {
+        "name": "export.run",
+        "arguments": { "format": "csv" }
+      },
+      "expectStatus": 200,
+      "expectResultType": "complete",
+      "expectStructuredContent": { "sync": true, "format": "csv" }
+    },
+    {
+      "name": "optional_task_creates_task_with_client_extension",
+      "caller": "user:alice",
+      "method": "tools/call",
+      "clientTasksExtension": true,
+      "params": {
+        "name": "export.run",
+        "arguments": { "format": "parquet", "idempotencyKey": "idem-export-1" }
+      },
+      "expectStatus": 200,
+      "expectResultType": "task",
+      "expectTaskStatus": "working",
+      "expectPollIntervalMs": 1500,
+      "expectTtlMs": 3600000
+    },
+    {
+      "name": "idempotent_retry_returns_same_task_id",
+      "caller": "user:alice",
+      "method": "tools/call",
+      "clientTasksExtension": true,
+      "params": {
+        "name": "export.run",
+        "arguments": { "format": "parquet", "idempotencyKey": "idem-export-1" }
+      },
+      "expectStatus": 200,
+      "expectResultType": "task",
+      "expectSameTaskIdAs": "optional_task_creates_task_with_client_extension"
+    },
+    {
+      "name": "idempotent_mismatch_refused_with_invalid_params",
+      "caller": "user:alice",
+      "method": "tools/call",
+      "clientTasksExtension": true,
+      "params": {
+        "name": "export.run",
+        "arguments": { "format": "json", "idempotencyKey": "idem-export-1" }
+      },
+      "expectStatus": 200,
+      "expectRpcErrorCode": -32602
+    },
+    {
+      "name": "other_caller_cannot_get_task",
+      "caller": "user:bob",
+      "method": "tasks/get",
+      "taskRef": "optional_task_creates_task_with_client_extension",
+      "expectStatus": 200,
+      "expectRpcErrorCode": -32602
+    },
+    {
+      "name": "owner_can_get_working_task",
+      "caller": "user:alice",
+      "method": "tasks/get",
+      "taskRef": "optional_task_creates_task_with_client_extension",
+      "expectStatus": 200,
+      "expectResultType": "complete",
+      "expectTaskStatus": "working"
+    },
+    {
+      "name": "tasks_update_refused_while_working",
+      "caller": "user:alice",
+      "method": "tasks/update",
+      "taskRef": "optional_task_creates_task_with_client_extension",
+      "inputResponses": { "confirm": { "action": "accept" } },
+      "expectStatus": 200,
+      "expectRpcErrorCode": -32602
+    },
+    {
+      "name": "input_required_update_missing_key_refused",
+      "caller": "user:alice",
+      "setInputRequired": {
+        "taskRef": "optional_task_creates_task_with_client_extension",
+        "inputRequests": {
+          "region": {
+            "method": "elicitation/create",
+            "params": { "mode": "form", "message": "Select export region" }
+          }
+        },
+        "statusMessage": "Waiting for export region"
+      },
+      "method": "tasks/update",
+      "taskRef": "optional_task_creates_task_with_client_extension",
+      "inputResponses": {},
+      "expectStatus": 200,
+      "expectRpcErrorCode": -32602
+    },
+    {
+      "name": "input_required_update_unknown_key_refused",
+      "caller": "user:alice",
+      "method": "tasks/update",
+      "taskRef": "optional_task_creates_task_with_client_extension",
+      "inputResponses": {
+        "region": { "action": "accept", "content": { "region": "us-east" } },
+        "extra": { "action": "accept" }
+      },
+      "expectStatus": 200,
+      "expectRpcErrorCode": -32602
+    },
+    {
+      "name": "input_required_update_resumes_to_working",
+      "caller": "user:alice",
+      "method": "tasks/update",
+      "taskRef": "optional_task_creates_task_with_client_extension",
+      "inputResponses": {
+        "region": { "action": "accept", "content": { "region": "us-east" } }
+      },
+      "expectStatus": 200,
+      "expectResultType": "complete",
+      "expectTaskStatus": "working"
+    },
+    {
+      "name": "completed_task_returns_result_and_refuses_cancel",
+      "caller": "user:alice",
+      "completeTask": {
+        "taskRef": "optional_task_creates_task_with_client_extension",
+        "result": {
+          "content": [{ "type": "text", "text": "{\"rows\":42}" }],
+          "structuredContent": { "rows": 42 }
+        },
+        "statusMessage": "Export complete"
+      },
+      "method": "tasks/get",
+      "taskRef": "optional_task_creates_task_with_client_extension",
+      "expectStatus": 200,
+      "expectResultType": "complete",
+      "expectTaskStatus": "completed",
+      "expectTaskResultStructured": { "rows": 42 }
+    },
+    {
+      "name": "cancel_completed_task_refused",
+      "caller": "user:alice",
+      "method": "tasks/cancel",
+      "taskRef": "optional_task_creates_task_with_client_extension",
+      "expectStatus": 200,
+      "expectRpcErrorCode": -32602
+    },
+    {
+      "name": "cancellable_task_cancels_idempotently",
+      "caller": "user:alice",
+      "method": "tools/call",
+      "clientTasksExtension": true,
+      "params": {
+        "name": "export.run",
+        "arguments": { "format": "csv" }
+      },
+      "expectStatus": 200,
+      "expectResultType": "task",
+      "expectTaskStatus": "working"
+    },
+    {
+      "name": "cancel_working_task_transitions_to_cancelled",
+      "caller": "user:alice",
+      "method": "tasks/cancel",
+      "taskRef": "cancellable_task_cancels_idempotently",
+      "expectStatus": 200,
+      "expectResultType": "complete",
+      "expectTaskStatus": "cancelled"
+    },
+    {
+      "name": "cancel_cancelled_task_is_idempotent",
+      "caller": "user:alice",
+      "method": "tasks/cancel",
+      "taskRef": "cancellable_task_cancels_idempotently",
+      "expectStatus": 200,
+      "expectResultType": "complete",
+      "expectTaskStatus": "cancelled"
+    },
+    {
+      "name": "non_cancellable_task_refuses_cancel_and_expires_after_ttl",
+      "caller": "user:alice",
+      "method": "tools/call",
+      "clientTasksExtension": true,
+      "params": {
+        "name": "migration.execute",
+        "arguments": { "target": "v3" }
+      },
+      "expectStatus": 200,
+      "expectResultType": "task",
+      "expectTaskStatus": "working",
+      "expectTtlMs": 60000
+    },
+    {
+      "name": "non_cancellable_task_cancel_refused",
+      "caller": "user:alice",
+      "method": "tasks/cancel",
+      "taskRef": "non_cancellable_task_refuses_cancel_and_expires_after_ttl",
+      "expectStatus": 200,
+      "expectRpcErrorCode": -32602
+    },
+    {
+      "name": "expired_task_returns_unknown_task",
+      "advanceMs": 61000,
+      "caller": "user:alice",
+      "method": "tasks/get",
+      "taskRef": "non_cancellable_task_refuses_cancel_and_expires_after_ttl",
+      "expectStatus": 200,
+      "expectRpcErrorCode": -32602
+    }
+  ]
+}

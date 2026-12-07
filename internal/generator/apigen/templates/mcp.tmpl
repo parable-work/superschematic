@@ -66,6 +66,11 @@ const mcpTools = {{ $m.ToolsLiteral }}
 // initialize unless Config.MCP.Instructions overrides it.
 const mcpInstructions = {{ printf "%q" $m.Instructions }}
 {{- end }}
+{{- if $m.EventsJSON }}
+
+// mcpEvents are the API's SEP-3415 MCP event definitions as JSON.
+const mcpEvents = {{ $m.EventsLiteral }}
+{{- end }}
 
 // mcpEndpoint is the API's MCP endpoint over root, the router a call of a
 // tool is a request to; an error when the runtime refuses the mount{{ if $m.Confirming }}: Config.MCP.ConfirmationKey

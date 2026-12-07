@@ -177,8 +177,14 @@ func subscribableConfig(args []any) (*ir.SubscribableConfig, error) {
 					return nil, ArgErrorf(0, "@subscribable: maxLifetimeSeconds must be a whole number of at least 1")
 				}
 				cfg.MaxLifetimeSeconds = &n
+			case "mcpEvent":
+				mcpEv, err := parseSubscribableMCPEvent(value)
+				if err != nil {
+					return nil, ArgErrorf(0, "%s", err)
+				}
+				cfg.MCPEvent = mcpEv
 			default:
-				return nil, ArgErrorf(0, "@subscribable has no option %q; it takes watches, mode, cursorField, maxBackfillRows, retentionWindowSeconds, retentionWindow, maxStreamsPerCaller, minIntervalMs and maxLifetimeSeconds", key)
+				return nil, ArgErrorf(0, "@subscribable has no option %q; it takes watches, mode, cursorField, maxBackfillRows, retentionWindowSeconds, retentionWindow, maxStreamsPerCaller, minIntervalMs, maxLifetimeSeconds and mcpEvent", key)
 			}
 		}
 		if cfg.Mode == ir.SubscribableModeDelta && cfg.CursorField == "" {
@@ -186,6 +192,9 @@ func subscribableConfig(args []any) (*ir.SubscribableConfig, error) {
 		}
 		if cfg.Mode == ir.SubscribableModeSnapshot && cfg.CursorField != "" {
 			return nil, ArgErrorf(0, "@subscribable: cursorField %q is only valid when mode is %q", cfg.CursorField, ir.SubscribableModeDelta)
+		}
+		if cfg.MCPEvent != nil && cfg.EffectiveMode() != ir.SubscribableModeDelta {
+			return nil, ArgErrorf(0, "@subscribable: mcpEvent requires mode %q", ir.SubscribableModeDelta)
 		}
 		return cfg, nil
 	default:

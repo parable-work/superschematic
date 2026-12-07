@@ -37,6 +37,9 @@ type GoMCP struct {
 	// Instructions is outputs.api.mcpInstructions: domain guidance returned
 	// to MCP clients on initialize unless Config.MCP.Instructions sets one.
 	Instructions string
+	// EventsJSON is the SEP-3415 MCP events table as JSON, empty when no
+	// @mcpEvents / @subscribable({ mcpEvent }) declarations exist.
+	EventsJSON string
 }
 
 // GoMCPTool is one tool of mcp.go: its handle and its route's endpoint.
@@ -150,6 +153,11 @@ func (m *GoMCP) HasChecked() bool {
 // it holds written as a quoted one between two.
 func (m *GoMCP) ToolsLiteral() string {
 	return "`" + strings.ReplaceAll(m.ToolsJSON, "`", "` + \"`\" + `") + "`"
+}
+
+// EventsLiteral is the SEP-3415 event table as a Go raw string literal.
+func (m *GoMCP) EventsLiteral() string {
+	return "`" + strings.ReplaceAll(m.EventsJSON, "`", "` + \"`\" + `") + "`"
 }
 
 // ConfirmingList names the tools that ask, for a doc comment.

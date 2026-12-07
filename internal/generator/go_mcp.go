@@ -65,6 +65,11 @@ func (r run) goMCP(output *apigen.APIOutput) (*apigen.GoMCP, error) {
 	if mcp.ToolsJSON, err = mcptools.JSONLiteral(tools, true); err != nil {
 		return nil, err
 	}
+	if len(built.Events) > 0 {
+		if mcp.EventsJSON, err = mcptools.JSONLiteral(built.Events, true); err != nil {
+			return nil, err
+		}
+	}
 	// The endpoint signs the confirmations of the tools that ask with the
 	// secret the API's config names, which its @envVars holds (D93).
 	field, err := r.mcpConfirmationKeyField(built)

@@ -1,0 +1,105 @@
+{
+  "description": "Cross-language parity corpus for MCP Events (io.modelcontextprotocol/events, SEP-3415), SSRF protection, and Standard Webhooks signatures across TypeScript, Go, and Rust HTTP runtimes.",
+  "extensionId": "io.modelcontextprotocol/events",
+  "protocolVersion": "2026-07-28",
+  "definitions": [
+    {
+      "name": "ticket.changed",
+      "description": "Emitted when a support ticket changes status",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "status": { "type": "string" }
+        }
+      },
+      "payloadSchema": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "status": { "type": "string" }
+        },
+        "required": ["id", "status"]
+      },
+      "deliveryModes": ["poll", "push"]
+    },
+    {
+      "name": "order.shipped",
+      "description": "Emitted when an order ships",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "region": { "type": "string" }
+        }
+      },
+      "payloadSchema": {
+        "type": "object",
+        "properties": {
+          "orderId": { "type": "string" },
+          "region": { "type": "string" }
+        },
+        "required": ["orderId", "region"]
+      },
+      "deliveryModes": ["poll", "push", "webhook"]
+    }
+  ],
+  "standardWebhookVectors": [
+    {
+      "name": "whsec_prefixed_base64_secret",
+      "secret": "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw",
+      "webhookId": "msg_2KWPBgLlAfxdpx2AI54pPJ85f4W",
+      "timestamp": 1700000000,
+      "body": "{\"eventId\":\"evt_1\",\"name\":\"ticket.changed\",\"data\":{\"id\":\"t1\",\"status\":\"open\"}}",
+      "expectedSignature": "v1,99/iQSun508fAvT7BADXe6g5CQE0aW1WATDuqDcniIA="
+    },
+    {
+      "name": "raw_utf8_secret",
+      "secret": "super-secret-signing-key-1234",
+      "webhookId": "msg_raw_1",
+      "timestamp": 1700000100,
+      "body": "{\"eventId\":\"evt_1\",\"name\":\"ticket.changed\",\"data\":{\"id\":\"t1\",\"status\":\"open\"}}",
+      "expectedSignature": "v1,YdXSmQv/2dQ0xAwiABYPlfm7cud9GQrcNSxCTejAcGk="
+    }
+  ],
+  "ssrfCases": [
+    { "url": "https://hooks.example.com/mcp-events", "allowed": true },
+    { "url": "https://api.partner.io:8443/webhooks/v1", "allowed": true },
+    { "url": "http://hooks.example.com/mcp-events", "allowed": false },
+    { "url": "https://user:pass@hooks.example.com/mcp", "allowed": false },
+    { "url": "https://localhost/hook", "allowed": false },
+    { "url": "https://sub.localhost/hook", "allowed": false },
+    { "url": "https://service.local/hook", "allowed": false },
+    { "url": "https://metadata.google.internal/computeMetadata/v1/", "allowed": false },
+    { "url": "https://127.0.0.1/hook", "allowed": false },
+    { "url": "https://10.0.0.1/hook", "allowed": false },
+    { "url": "https://172.16.0.1/hook", "allowed": false },
+    { "url": "https://192.168.1.1/hook", "allowed": false },
+    { "url": "https://169.254.169.254/latest/meta-data/", "allowed": false },
+    { "url": "https://100.64.0.1/hook", "allowed": false },
+    { "url": "https://[::1]/hook", "allowed": false },
+    { "url": "https://[fd00::1]/hook", "allowed": false },
+    { "url": "https://[fe80::1]/hook", "allowed": false }
+  ],
+  "publishedEvents": [
+    {
+      "eventId": "evt_1",
+      "name": "ticket.changed",
+      "timestamp": "2026-07-28T00:00:01.000Z",
+      "data": { "id": "t1", "status": "open" },
+      "allowedCallers": ["user:alice", "user:bob"]
+    },
+    {
+      "eventId": "evt_2",
+      "name": "ticket.changed",
+      "timestamp": "2026-07-28T00:00:02.000Z",
+      "data": { "id": "t2", "status": "closed" },
+      "allowedCallers": ["user:alice"]
+    },
+    {
+      "eventId": "evt_3",
+      "name": "order.shipped",
+      "timestamp": "2026-07-28T00:00:03.000Z",
+      "data": { "orderId": "o1", "region": "us" },
+      "allowedCallers": ["user:alice"]
+    }
+  ]
+}

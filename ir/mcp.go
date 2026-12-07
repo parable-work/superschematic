@@ -45,6 +45,11 @@ type OperationMCP struct {
 	// api generator refuses it there, and a hidden record has none (D123).
 	Additive bool `json:"additive,omitempty" yaml:"additive,omitempty"`
 
+	// Task configures asynchronous MCP Tasks execution (SEP-2663,
+	// io.modelcontextprotocol/tasks). Only a visible tool takes it, and an API
+	// declaring any task-enabled tool must back it with DB @mcpTasks tables.
+	Task *MCPTaskConfig `json:"task,omitempty" yaml:"task,omitempty"`
+
 	// Meta is copied into the tool's MCP _meta object as written. Only a
 	// visible tool takes it.
 	Meta map[string]any `json:"_meta,omitempty" yaml:"_meta,omitempty"`
@@ -136,12 +141,18 @@ func ValidateOperationMCP(mcp *OperationMCP) error {
 		if mcp.Additive {
 			return fmt.Errorf("a hidden operation must not declare additive")
 		}
+		if mcp.Task != nil {
+			return fmt.Errorf("a hidden operation must not declare task")
+		}
 		return nil
 	}
 	if strings.TrimSpace(mcp.Handle) == "" {
 		return fmt.Errorf("handle must be non-empty for a visible operation")
 	}
 	if err := mcp.Invocation.validate(); err != nil {
+		return err
+	}
+	if err := ValidateMCPTaskConfig(mcp.Task); err != nil {
 		return err
 	}
 	if mcp.HiddenReason != "" {

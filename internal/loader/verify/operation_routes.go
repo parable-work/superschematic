@@ -38,7 +38,7 @@ func checkOperationRoutes(schema *ir.Schema, r *Result) {
 	first := map[string]route{}
 	handlers := map[string]string{}
 	for _, set := range schema.OperationSets {
-		if set == nil {
+		if set == nil || set.IsMCPEvents() {
 			continue
 		}
 		namespace := setNamespace(set.Name)

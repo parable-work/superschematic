@@ -471,6 +471,7 @@ export interface FieldDef {
   manualRouteRegistration?: boolean;
   manyToMany?: boolean;
   mcp?: OperationMCP;
+  mcpEvent?: MCPEventConfig;
   middleware?: MiddlewareConfig;
   name: string;
   omitEmpty?: boolean;
@@ -654,10 +655,38 @@ export interface Job {
   timeout?: string;
 }
 
+export interface MCPEventConfig {
+  description?: string;
+  event: string;
+  modes?: string[];
+  name: string;
+  retentionSeconds?: number;
+  webhookMaxTtlSeconds?: number;
+}
+
+export interface MCPEventsDef {
+  part: 'log' | 'subscriptions' | 'deliveries';
+}
+
+export interface MCPEventsSetConfig {
+  table: string;
+}
+
 export interface MCPIcon {
   family?: string;
   name: string;
   style?: string;
+}
+
+export interface MCPTaskConfig {
+  cancellable?: boolean;
+  mode?: 'optional' | 'required';
+  pollIntervalMs?: number;
+  ttlSeconds?: number;
+}
+
+export interface MCPTasksDef {
+  part: 'tasks' | 'work';
 }
 
 export interface MCPToolAnnotations {
@@ -780,6 +809,7 @@ export interface OperationMCP {
   hiddenReason?: string;
   icon?: MCPIcon;
   name?: string;
+  task?: MCPTaskConfig;
   /**
    * The invocation policy of a visible tool, under the key the registry's
    * policy names and with one of its values. The core's key is
@@ -810,6 +840,7 @@ export interface OperationSet {
   extensions?: Extensions;
   graphOperations?: GraphOperationsConfig;
   mcp?: OperationSetMCP;
+  mcpEvents?: MCPEventsSetConfig;
   middleware?: MiddlewareConfig;
   moderationOperations?: ModerationOperationsConfig;
   name: string;
@@ -836,6 +867,7 @@ export interface OperationSetFile {
   graphOperations?: GraphOperationsConfig;
   kind: 'OperationSet';
   mcp?: OperationSetMCP;
+  mcpEvents?: MCPEventsSetConfig;
   middleware?: MiddlewareConfig;
   moderationOperations?: ModerationOperationsConfig;
   name: string;
@@ -1156,10 +1188,17 @@ export interface SubscribableConfig {
   maxBackfillRows?: number;
   maxLifetimeSeconds?: number;
   maxStreamsPerCaller?: number;
+  mcpEvent?: SubscribableMCPEventConfig;
   minIntervalMs?: number;
   mode?: 'snapshot' | 'delta';
   retentionWindowSeconds?: number;
   watches?: string[];
+}
+
+export interface SubscribableMCPEventConfig {
+  description?: string;
+  modes?: string[];
+  name: string;
 }
 
 export interface TableOperation {
@@ -1340,6 +1379,8 @@ export interface TypeDef {
   isTrait?: boolean;
   jsonField?: boolean;
   kind?: string;
+  mcpEvents?: MCPEventsDef;
+  mcpTasks?: MCPTasksDef;
   mergeable?: boolean;
   moderation?: ModerationDef;
   name: string;
