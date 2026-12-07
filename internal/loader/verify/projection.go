@@ -385,7 +385,7 @@ func checkProjectionColumns(schema *ir.Schema, in Input, td *ir.TypeDef, scope *
 			r.errorf(td.Owner, "%s: @column %q: %s", owner, ref, problem)
 			continue
 		}
-		if source.JsonField || source.HasMany || source.ManyToMany || source.TypeRef.IsMap {
+		if source.HasMany || source.ManyToMany || (source.TypeRef.IsMap && !source.JsonField) {
 			r.errorf(td.Owner, "%s: %s.%s is not a scalar column of %s", owner, alias, source.Name, table.Name)
 			continue
 		}
@@ -394,16 +394,27 @@ func checkProjectionColumns(schema *ir.Schema, in Input, td *ir.TypeDef, scope *
 			continue
 		}
 
-		// A relation field stores the target's key; the projection exposes
-		// that key's type, never the object.
-		expected := source.TypeRef.Name
-		if key := relationKeyType(schema, source); key != "" {
-			expected = key
-		}
-		if fd.TypeRef.Name != expected || fd.TypeRef.IsArray != source.TypeRef.IsArray {
-			r.errorf(td.Owner, "%s: declared as %s but %s.%s is %s; a projection column keeps its source column's type",
-				owner, typeRefString(fd.TypeRef), alias, source.Name, typeRefString(ir.TypeRef{Name: expected, IsArray: source.TypeRef.IsArray}))
-			continue
+		if source.JsonField {
+			// A JsonField<T> column stores T as one JSON value, and the
+			// view shows that value: the column is Generic.JSON, whatever
+			// T is, a list or a map included.
+			if fd.TypeRef.Name != projectionJSONScalar || fd.TypeRef.IsArray {
+				r.errorf(td.Owner, "%s: declared as %s but %s.%s is a JsonField<T> column, which a view shows as the JSON value it stores; declare it as %s",
+					owner, typeRefString(fd.TypeRef), alias, source.Name, projectionJSONScalar)
+				continue
+			}
+		} else {
+			// A relation field stores the target's key; the projection exposes
+			// that key's type, never the object.
+			expected := source.TypeRef.Name
+			if key := relationKeyType(schema, source); key != "" {
+				expected = key
+			}
+			if fd.TypeRef.Name != expected || fd.TypeRef.IsArray != source.TypeRef.IsArray {
+				r.errorf(td.Owner, "%s: declared as %s but %s.%s is %s; a projection column keeps its source column's type",
+					owner, typeRefString(fd.TypeRef), alias, source.Name, typeRefString(ir.TypeRef{Name: expected, IsArray: source.TypeRef.IsArray}))
+				continue
+			}
 		}
 
 		if fd.Required && (!source.Required || scope.nullable[alias]) {
@@ -440,6 +451,10 @@ func checkProjectionColumns(schema *ir.Schema, in Input, td *ir.TypeDef, scope *
 		}
 	}
 }
+
+// projectionJSONScalar is the scalar a projection column over a
+// JsonField<T> column declares.
+const projectionJSONScalar = "Generic.JSON"
 
 func isObjectType(schema *ir.Schema, name string) bool {
 	t := schema.Types[name]

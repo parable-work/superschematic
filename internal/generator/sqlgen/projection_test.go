@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/loader/verify"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
@@ -645,6 +646,68 @@ func TestLtreeScalarProjectionColumn(t *testing.T) {
 	keys := NewMetadataKeys(DefaultMetadataKeyPrefix)
 	if field.Type != "Utf8" || field.Nullable || field.Metadata[keys.ScalarSQLType] != "ltree" || field.Metadata[keys.ProjectionSource] != "base.path" {
 		t.Fatalf("an ltree column must be a required Utf8 field with its SQL type: %+v", field)
+	}
+}
+
+// TestJsonFieldProjectionColumn: a column over a JsonField<T> column, which
+// the projection declares as Generic.JSON, is selected as stored, with the
+// JSON scalar's SQL type, and served as Utf8 like every JSON column.
+func TestJsonFieldProjectionColumn(t *testing.T) {
+	schema := loadProjectionFixture(t)
+	schema.Types["HoldPeriod"] = &ir.TypeDef{Name: "HoldPeriod", Role: ir.RoleEmbeddedStruct, Fields: []*ir.FieldDef{
+		{Name: "since", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}, Required: true},
+	}}
+	schema.Types["Preference"].Fields = append(schema.Types["Preference"].Fields,
+		&ir.FieldDef{Name: "previousHolds", TypeRef: ir.TypeRef{Name: "HoldPeriod", IsArray: true}, JsonField: true})
+	projected := schema.Types["AppPreference"]
+	projected.Fields = append(projected.Fields, &ir.FieldDef{Name: "previousHolds", TypeRef: ir.TypeRef{Name: "Generic.JSON"}})
+	if result := verify.Run(schema, verify.Input{}); len(result.Errors) != 0 {
+		t.Fatalf("the schema must load: %v", result.Errors)
+	}
+	output, err := Generate(schema, Options{SchemaName: "fixture-projection"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored *Column
+	for _, table := range output.Tables {
+		for i, column := range table.Columns {
+			if table.Name == "preference" && column.Name == "previous_holds" {
+				stored = &table.Columns[i]
+			}
+		}
+	}
+	if stored == nil {
+		t.Fatal("the preference table has no previous_holds column")
+	}
+	view := output.Projections[0]
+	column := view.Columns[len(view.Columns)-1]
+	if column.Name != "previous_holds" || column.Type != stored.Type || column.Scalar != "Generic.JSON" || !column.Nullable || !column.SelfNamed || column.Expr != "base.previous_holds" {
+		t.Fatalf("JsonField column drift (the table stores %s): %+v", stored.Type, column)
+	}
+	if ddl := projectionViewDDL(view); !strings.Contains(ddl, "\n  base.previous_holds\n") {
+		t.Fatalf("the view must select the JsonField column as stored:\n%s", ddl)
+	}
+	arrow, err := ArrowSchemaJSON(schema, "fixture-projection", view, DefaultMetadataKeyPrefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw struct {
+		Fields []json.RawMessage `json:"fields"`
+	}
+	if err := json.Unmarshal(arrow, &raw); err != nil {
+		t.Fatal(err)
+	}
+	var field struct {
+		Type     string            `json:"data_type"`
+		Nullable bool              `json:"nullable"`
+		Metadata map[string]string `json:"metadata"`
+	}
+	if err := json.Unmarshal(raw.Fields[len(raw.Fields)-1], &field); err != nil {
+		t.Fatal(err)
+	}
+	keys := NewMetadataKeys(DefaultMetadataKeyPrefix)
+	if field.Type != "Utf8" || !field.Nullable || field.Metadata[keys.ScalarSQLType] != stored.Type || field.Metadata[keys.ProjectionSource] != "base.previousHolds" {
+		t.Fatalf("a JsonField column must be a nullable Utf8 field with the JSON SQL type: %+v", field)
 	}
 }
 

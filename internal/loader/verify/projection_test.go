@@ -459,3 +459,56 @@ func TestMaterializedProjectionValidation(t *testing.T) {
 		}
 	})
 }
+
+// TestProjectionOverAJsonFieldColumn: a JsonField<T> column stores T as one
+// JSON value, and a projection exposes it as Generic.JSON, whether T is an
+// object, a list or a map. Another declared type is refused with the type
+// to declare, a column over a nullable JsonField must be Nullable, and a
+// map that is no JsonField stays no column of a view.
+func TestProjectionOverAJsonFieldColumn(t *testing.T) {
+	period := ir.TypeRef{Name: "HoldPeriod"}
+	list := ir.TypeRef{Name: "HoldPeriod", IsArray: true}
+	byName := ir.TypeRef{Name: "HoldPeriod", IsMap: true}
+	jsonValue := ir.TypeRef{Name: "Generic.JSON"}
+	cases := []struct {
+		name     string
+		source   ir.FieldDef
+		declared ir.FieldDef
+		want     string
+	}{
+		{"a list", ir.FieldDef{TypeRef: list, JsonField: true}, ir.FieldDef{TypeRef: jsonValue}, ""},
+		{"a map", ir.FieldDef{TypeRef: byName, JsonField: true}, ir.FieldDef{TypeRef: jsonValue}, ""},
+		{"a required object", ir.FieldDef{TypeRef: period, JsonField: true, Required: true}, ir.FieldDef{TypeRef: jsonValue, Required: true}, ""},
+		{"declared as a string", ir.FieldDef{TypeRef: list, JsonField: true}, ir.FieldDef{TypeRef: ir.TypeRef{Name: "string"}},
+			"AppPreference.holds: declared as string but base.holds is a JsonField<T> column, which a view shows as the JSON value it stores; declare it as Generic.JSON"},
+		{"declared as a list of JSON values", ir.FieldDef{TypeRef: list, JsonField: true}, ir.FieldDef{TypeRef: ir.TypeRef{Name: "Generic.JSON", IsArray: true}},
+			"AppPreference.holds: declared as Generic.JSON[] but base.holds is a JsonField<T> column"},
+		{"required over a nullable column", ir.FieldDef{TypeRef: list, JsonField: true}, ir.FieldDef{TypeRef: jsonValue, Required: true},
+			"AppPreference.holds: must be Nullable because base.holds is nullable"},
+		{"a map that is no JsonField", ir.FieldDef{TypeRef: byName}, ir.FieldDef{TypeRef: jsonValue},
+			"AppPreference.holds: base.holds is not a scalar column of Preference"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			schema := projectionSchema(func(s *ir.Schema, td *ir.TypeDef) {
+				s.Types["HoldPeriod"] = &ir.TypeDef{Name: "HoldPeriod", Role: ir.RoleEmbeddedStruct, Fields: []*ir.FieldDef{
+					{Name: "since", TypeRef: ir.TypeRef{Name: "Temporal.DateTime"}, Required: true},
+				}}
+				source, declared := tc.source, tc.declared
+				source.Name, declared.Name = "holds", "holds"
+				s.Types["Preference"].Fields = append(s.Types["Preference"].Fields, &source)
+				td.Fields = append(td.Fields, &declared)
+			})
+			errs := projectionErrors(t, schema)
+			if tc.want == "" {
+				if len(errs) != 0 {
+					t.Fatalf("want no error, got %v", errs)
+				}
+				return
+			}
+			if len(errs) != 1 || !strings.Contains(errs[0], tc.want) {
+				t.Fatalf("want the one error %q, got %v", tc.want, errs)
+			}
+		})
+	}
+}

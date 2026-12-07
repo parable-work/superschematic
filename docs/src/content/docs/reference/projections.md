@@ -115,6 +115,16 @@ left join must be `Nullable<T>`. A computed column (`@column({ function,
 args })`) declares the function's result type and nullability; the
 generator does not read the function's signature.
 
+A `JsonField<T>` column is the one exception to the type rule. The table
+stores `T` as one JSON value, whether `T` is an object, a list or a map,
+and the view shows that value as stored. The column is declared as
+`Generic.JSON`, never as `T` and never as a list:
+
+```ts
+// The table: holds: Nullable<JsonField<HoldPeriod[]>>
+holds: Nullable<Generic.JSON>;
+```
+
 A projection column carries only a name, a type, nullability and
 `@column`. Table decorators and wrappers (`@key`, `@unique`,
 `Relation<...>`, `Default<...>`, ...) are refused, and so is a map column.
