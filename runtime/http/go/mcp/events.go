@@ -196,10 +196,8 @@ func ValidateWebhookCallbackURL(rawURL string, allowInsecureLocalhost bool) (*ur
 		return nil, &EventError{Code: invalidParams, Message: "callbackUrl must not contain credentials"}
 	}
 	scheme := strings.ToLower(parsed.Scheme)
-	if scheme != "https" {
-		if !(allowInsecureLocalhost && scheme == "http") {
-			return nil, &EventError{Code: invalidParams, Message: "callbackUrl must use https://"}
-		}
+	if scheme != "https" && (!allowInsecureLocalhost || scheme != "http") {
+		return nil, &EventError{Code: invalidParams, Message: "callbackUrl must use https://"}
 	}
 	host := strings.ToLower(parsed.Hostname())
 	if host == "" {

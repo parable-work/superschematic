@@ -154,7 +154,11 @@ impl std::error::Error for EventError {}
 pub trait EventSet: Send + Sync {
     fn delivery_modes(&self) -> Vec<String>;
     async fn list(&self, caller: &str) -> Result<Vec<EventDefinition>, EventError>;
-    async fn poll(&self, caller: &str, req: EventPollRequest) -> Result<EventPollResult, EventError>;
+    async fn poll(
+        &self,
+        caller: &str,
+        req: EventPollRequest,
+    ) -> Result<EventPollResult, EventError>;
     async fn stream(
         &self,
         caller: &str,
@@ -314,8 +318,7 @@ pub fn validate_webhook_callback_url(
             "callbackUrl must include a hostname",
         ));
     }
-    if allow_insecure_localhost
-        && matches!(host_lower.as_str(), "localhost" | "127.0.0.1" | "::1")
+    if allow_insecure_localhost && matches!(host_lower.as_str(), "localhost" | "127.0.0.1" | "::1")
     {
         return Ok(());
     }
@@ -562,7 +565,12 @@ impl MemoryEventStore {
         }
     }
 
-    fn require_event(&self, caller: &str, name: &str, mode: &str) -> Result<&EventDefinition, EventError> {
+    fn require_event(
+        &self,
+        caller: &str,
+        name: &str,
+        mode: &str,
+    ) -> Result<&EventDefinition, EventError> {
         let Some(def) = self.defs.get(name) else {
             return Err(EventError::invalid_params(format!(
                 "Unknown event: {name:?}"
@@ -591,11 +599,15 @@ impl EventSet for MemoryEventStore {
                 present.insert(mode.as_str());
             }
         }
-        [EVENT_DELIVERY_POLL, EVENT_DELIVERY_PUSH, EVENT_DELIVERY_WEBHOOK]
-            .into_iter()
-            .filter(|m| present.contains(m))
-            .map(str::to_owned)
-            .collect()
+        [
+            EVENT_DELIVERY_POLL,
+            EVENT_DELIVERY_PUSH,
+            EVENT_DELIVERY_WEBHOOK,
+        ]
+        .into_iter()
+        .filter(|m| present.contains(m))
+        .map(str::to_owned)
+        .collect()
     }
 
     async fn list(&self, caller: &str) -> Result<Vec<EventDefinition>, EventError> {
@@ -608,7 +620,11 @@ impl EventSet for MemoryEventStore {
             .collect())
     }
 
-    async fn poll(&self, caller: &str, req: EventPollRequest) -> Result<EventPollResult, EventError> {
+    async fn poll(
+        &self,
+        caller: &str,
+        req: EventPollRequest,
+    ) -> Result<EventPollResult, EventError> {
         self.require_event(caller, &req.name, EVENT_DELIVERY_POLL)?;
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let watermark = state.next_seq.saturating_sub(1);
@@ -620,7 +636,8 @@ impl EventSet for MemoryEventStore {
             });
         };
         let after_seq = parse_event_cursor(&cursor)?;
-        let truncated = !state.log.is_empty() && after_seq > 0 && after_seq < state.min_seq.saturating_sub(1);
+        let truncated =
+            !state.log.is_empty() && after_seq > 0 && after_seq < state.min_seq.saturating_sub(1);
         let limit = req.limit.filter(|l| *l > 0).unwrap_or(100);
         let mut matched = Vec::new();
         for entry in &state.log {
@@ -650,9 +667,10 @@ impl EventSet for MemoryEventStore {
                 break;
             }
         }
-        let out_cursor = matched
-            .last()
-            .map_or_else(|| after_seq.max(watermark).to_string(), |e| e.cursor.clone());
+        let out_cursor = matched.last().map_or_else(
+            || after_seq.max(watermark).to_string(),
+            |e| e.cursor.clone(),
+        );
         Ok(EventPollResult {
             events: matched,
             cursor: out_cursor,

@@ -151,10 +151,7 @@ fn modern_request(
 ) -> Request<Bytes> {
     let mut caps = Map::new();
     if tasks_ext {
-        caps.insert(
-            "extensions".to_owned(),
-            json!({ MCP_TASKS_EXTENSION: {} }),
-        );
+        caps.insert("extensions".to_owned(), json!({ MCP_TASKS_EXTENSION: {} }));
     }
     params.insert(
         "_meta".to_owned(),
@@ -200,7 +197,10 @@ async fn mcp_tasks_parity_corpus() {
     );
 
     let rel = related_task_meta("tsk_1");
-    assert_eq!(rel.get(MCP_RELATED_TASK_KEY), Some(&json!({"taskId": "tsk_1"})));
+    assert_eq!(
+        rel.get(MCP_RELATED_TASK_KEY),
+        Some(&json!({"taskId": "tsk_1"}))
+    );
 
     let mut tools = Vec::new();
     let mut configs = HashMap::new();
@@ -244,7 +244,12 @@ async fn mcp_tasks_parity_corpus() {
         if let Some(responses) = sc.input_responses {
             params.insert("inputResponses".to_owned(), Value::Object(responses));
         }
-        let req = modern_request((idx + 1) as i64, &sc.method, params, sc.client_tasks_extension);
+        let req = modern_request(
+            (idx + 1) as i64,
+            &sc.method,
+            params,
+            sc.client_tasks_extension,
+        );
         let opts = Options::new(ServerInfo::new("parity-api", "1.0.0"))
             .with_caller(&sc.caller)
             .with_tasks(Arc::clone(&store) as Arc<_>);
@@ -259,7 +264,12 @@ async fn mcp_tasks_parity_corpus() {
         assert!(body.get("error").is_none(), "{}: {:?}", sc.name, body);
         let result = &body["result"];
         if let Some(rt) = sc.expect_result_type {
-            assert_eq!(result["resultType"].as_str(), Some(rt.as_str()), "{}", sc.name);
+            assert_eq!(
+                result["resultType"].as_str(),
+                Some(rt.as_str()),
+                "{}",
+                sc.name
+            );
         }
         if let Some(ext) = sc.expect_extension {
             assert!(
@@ -317,8 +327,18 @@ async fn mcp_events_parity_corpus() {
 
     // 1. Standard Webhooks golden vectors
     for vec in &corpus.standard_webhook_vectors {
-        let hdrs = sign_standard_webhook(&vec.secret, &vec.webhook_id, vec.timestamp, vec.body.as_bytes()).unwrap();
-        assert_eq!(hdrs.webhook_signature, vec.expected_signature, "{}", vec.name);
+        let hdrs = sign_standard_webhook(
+            &vec.secret,
+            &vec.webhook_id,
+            vec.timestamp,
+            vec.body.as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(
+            hdrs.webhook_signature, vec.expected_signature,
+            "{}",
+            vec.name
+        );
         let mut map = HashMap::new();
         map.insert("webhook-id".to_owned(), hdrs.webhook_id);
         map.insert("webhook-timestamp".to_owned(), hdrs.webhook_timestamp);
@@ -384,23 +404,34 @@ async fn mcp_events_parity_corpus() {
     };
 
     // discover
-    let disc: Value = serde_json::from_slice(call("user:alice", "server/discover", json!({})).await.body()).unwrap();
+    let disc: Value = serde_json::from_slice(
+        call("user:alice", "server/discover", json!({}))
+            .await
+            .body(),
+    )
+    .unwrap();
     assert_eq!(
         disc["result"]["capabilities"]["extensions"][MCP_EVENTS_EXTENSION],
         json!({"deliveryModes": ["poll", "push", "webhook"]})
     );
 
     // events/list
-    let list_alice: Value = serde_json::from_slice(call("user:alice", "events/list", json!({})).await.body()).unwrap();
+    let list_alice: Value =
+        serde_json::from_slice(call("user:alice", "events/list", json!({})).await.body()).unwrap();
     assert_eq!(list_alice["result"]["events"].as_array().unwrap().len(), 2);
-    let list_bob: Value = serde_json::from_slice(call("user:bob", "events/list", json!({})).await.body()).unwrap();
+    let list_bob: Value =
+        serde_json::from_slice(call("user:bob", "events/list", json!({})).await.body()).unwrap();
     assert_eq!(list_bob["result"]["events"].as_array().unwrap().len(), 1);
 
     // events/poll bootstrap
     let boot: Value = serde_json::from_slice(
-        call("user:alice", "events/poll", json!({"name": "ticket.changed", "cursor": null}))
-            .await
-            .body(),
+        call(
+            "user:alice",
+            "events/poll",
+            json!({"name": "ticket.changed", "cursor": null}),
+        )
+        .await
+        .body(),
     )
     .unwrap();
     assert_eq!(boot["result"]["cursor"], json!("0"));
@@ -410,8 +441,20 @@ async fn mcp_events_parity_corpus() {
     let [e1, e2, e3] = &corpus.published_events[0..3] else {
         panic!("expected 3 published events");
     };
-    store.publish(&e1.name, e1.data.clone(), Some(e1.event_id.clone()), Some(e1.timestamp.clone()), e1.allowed_callers.clone());
-    store.publish(&e2.name, e2.data.clone(), Some(e2.event_id.clone()), Some(e2.timestamp.clone()), e2.allowed_callers.clone());
+    store.publish(
+        &e1.name,
+        e1.data.clone(),
+        Some(e1.event_id.clone()),
+        Some(e1.timestamp.clone()),
+        e1.allowed_callers.clone(),
+    );
+    store.publish(
+        &e2.name,
+        e2.data.clone(),
+        Some(e2.event_id.clone()),
+        Some(e2.timestamp.clone()),
+        e2.allowed_callers.clone(),
+    );
 
     let poll_filtered: Value = serde_json::from_slice(
         call(
@@ -423,20 +466,36 @@ async fn mcp_events_parity_corpus() {
         .body(),
     )
     .unwrap();
-    assert_eq!(poll_filtered["result"]["events"].as_array().unwrap().len(), 1);
-    assert_eq!(poll_filtered["result"]["events"][0]["eventId"], json!("evt_2"));
+    assert_eq!(
+        poll_filtered["result"]["events"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        poll_filtered["result"]["events"][0]["eventId"],
+        json!("evt_2")
+    );
 
     let poll_bob: Value = serde_json::from_slice(
-        call("user:bob", "events/poll", json!({"name": "ticket.changed", "cursor": "0"}))
-            .await
-            .body(),
+        call(
+            "user:bob",
+            "events/poll",
+            json!({"name": "ticket.changed", "cursor": "0"}),
+        )
+        .await
+        .body(),
     )
     .unwrap();
     assert_eq!(poll_bob["result"]["events"].as_array().unwrap().len(), 1);
     assert_eq!(poll_bob["result"]["events"][0]["eventId"], json!("evt_1"));
 
     // Evict seq 1 and 2 so min_seq = 3, then cursor "1" reports truncated=true
-    store.publish(&e3.name, e3.data.clone(), Some(e3.event_id.clone()), Some(e3.timestamp.clone()), e3.allowed_callers.clone());
+    store.publish(
+        &e3.name,
+        e3.data.clone(),
+        Some(e3.event_id.clone()),
+        Some(e3.timestamp.clone()),
+        e3.allowed_callers.clone(),
+    );
     store.publish(
         "ticket.changed",
         json!({"id": "t3", "status": "open"}),
@@ -445,18 +504,33 @@ async fn mcp_events_parity_corpus() {
         vec!["user:alice".to_owned()],
     );
     let poll_evicted: Value = serde_json::from_slice(
-        call("user:alice", "events/poll", json!({"name": "ticket.changed", "cursor": "1"}))
-            .await
-            .body(),
+        call(
+            "user:alice",
+            "events/poll",
+            json!({"name": "ticket.changed", "cursor": "1"}),
+        )
+        .await
+        .body(),
     )
     .unwrap();
     assert_eq!(poll_evicted["result"]["truncated"], json!(true));
-    assert_eq!(poll_evicted["result"]["events"][0]["eventId"], json!("evt_4"));
+    assert_eq!(
+        poll_evicted["result"]["events"][0]["eventId"],
+        json!("evt_4")
+    );
 
     // events/stream SSE frames
-    let stream_res = call("user:alice", "events/stream", json!({"name": "ticket.changed", "cursor": "2"})).await;
+    let stream_res = call(
+        "user:alice",
+        "events/stream",
+        json!({"name": "ticket.changed", "cursor": "2"}),
+    )
+    .await;
     assert_eq!(stream_res.status(), StatusCode::OK);
-    assert_eq!(stream_res.headers().get(CONTENT_TYPE).unwrap(), "text/event-stream");
+    assert_eq!(
+        stream_res.headers().get(CONTENT_TYPE).unwrap(),
+        "text/event-stream"
+    );
     let stream_text = String::from_utf8_lossy(stream_res.body());
     assert!(stream_text.contains("notifications/events/occurrence"));
     assert!(stream_text.contains("evt_4"));
@@ -497,20 +571,31 @@ async fn mcp_events_parity_corpus() {
     .unwrap();
     let sub_id = sub_ok["result"]["subscriptionId"].as_str().unwrap();
     assert!(sub_id.starts_with("sub_"));
-    assert_eq!(sub_ok["result"]["expiresAt"], json!("2026-07-28T01:00:00.000Z"));
+    assert_eq!(
+        sub_ok["result"]["expiresAt"],
+        json!("2026-07-28T01:00:00.000Z")
+    );
 
     let unsub_bob: Value = serde_json::from_slice(
-        call("user:bob", "events/unsubscribe", json!({"subscriptionId": sub_id}))
-            .await
-            .body(),
+        call(
+            "user:bob",
+            "events/unsubscribe",
+            json!({"subscriptionId": sub_id}),
+        )
+        .await
+        .body(),
     )
     .unwrap();
     assert_eq!(unsub_bob["result"]["unsubscribed"], json!(false));
 
     let unsub_alice: Value = serde_json::from_slice(
-        call("user:alice", "events/unsubscribe", json!({"subscriptionId": sub_id}))
-            .await
-            .body(),
+        call(
+            "user:alice",
+            "events/unsubscribe",
+            json!({"subscriptionId": sub_id}),
+        )
+        .await
+        .body(),
     )
     .unwrap();
     assert_eq!(unsub_alice["result"]["unsubscribed"], json!(true));

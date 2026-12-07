@@ -865,8 +865,7 @@ impl Server<'_> {
             .list(&self.options.caller)
             .await
             .map_err(RpcError::of_event)?;
-        let value =
-            serde_json::to_value(list).map_err(|e| RpcError::failure("events/list", &e))?;
+        let value = serde_json::to_value(list).map_err(|e| RpcError::failure("events/list", &e))?;
         Ok(json!({"events": value}))
     }
 
@@ -1088,10 +1087,7 @@ impl Server<'_> {
         let allowed = match events.list(&self.options.caller).await {
             Ok(list) => list,
             Err(err) => {
-                return json_response(
-                    StatusCode::OK,
-                    &error_message(&RpcError::of_event(err), id),
-                );
+                return json_response(StatusCode::OK, &error_message(&RpcError::of_event(err), id));
             }
         };
         let Some(def) = allowed.into_iter().find(|d| d.name == name) else {
@@ -1109,7 +1105,9 @@ impl Server<'_> {
                 &error_message(
                     &RpcError::new(
                         INVALID_PARAMS,
-                        format!("Event {name:?} does not support delivery mode {EVENT_DELIVERY_PUSH:?}"),
+                        format!(
+                            "Event {name:?} does not support delivery mode {EVENT_DELIVERY_PUSH:?}"
+                        ),
                     ),
                     id,
                 ),
@@ -1128,10 +1126,7 @@ impl Server<'_> {
         {
             Ok(res) => res,
             Err(err) => {
-                return json_response(
-                    StatusCode::OK,
-                    &error_message(&RpcError::of_event(err), id),
-                );
+                return json_response(StatusCode::OK, &error_message(&RpcError::of_event(err), id));
             }
         };
         let mut frames = String::new();
