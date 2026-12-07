@@ -364,13 +364,13 @@ func (r run) generateTSTypes() error {
 	return nil
 }
 
-// generatePyTypes emits the Python type package.
-func (r run) generatePyTypes() error {
+// pyTypes is the Python type package of the run's schema as generatePyTypes
+// writes it, and the dependency schemas it read.
+func (r run) pyTypes() (*pygen.ModuleOutput, map[string]*ir.Schema, error) {
 	deps, err := r.loadDependencySchemas()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-
 	output, err := pygen.Generate(r.Schema, pygen.Options{
 		SchemaName:   r.Config.Name,
 		Dependencies: deps,
@@ -379,7 +379,51 @@ func (r run) generatePyTypes() error {
 		Clock:        r.Options.Clock,
 	})
 	if err != nil {
-		return fmt.Errorf("generator: python types for %s: %w", r.Config.Name, err)
+		return nil, nil, fmt.Errorf("generator: python types for %s: %w", r.Config.Name, err)
+	}
+	return output, deps, nil
+}
+
+// PydanticModelJSONSchema is the JSON Schema of typeName, a model of the
+// Python type package the types generator writes for the service c
+// generates: the bytes Python writes for the model's
+// model_json_schema(by_alias=True) with $schema added, through
+// json.dumps(indent=2, sort_keys=True) and a final newline
+// (pygen.PydanticModelJSONSchema, which lists the shapes it supports and
+// refuses the rest). It is an error when the service generates no Python
+// types, since there is then no model the schema is of. An extension that
+// ships a model's schema beside the types (a Prefect deployment's
+// parameter schema, say) reads it here.
+func PydanticModelJSONSchema(c registry.GenerateContext, typeName string) ([]byte, error) {
+	r := run{c}
+	if !r.Outputs.TypesEnabled("python") {
+		return nil, fmt.Errorf("generator: the Pydantic schema of %s: %s generates no Python types", typeName, r.Config.Name)
+	}
+	output, _, err := r.pyTypes()
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := pygen.PydanticModelJSONSchema(output, typeName)
+	if err != nil {
+		return nil, fmt.Errorf("generator: %s: %w", r.Config.Name, err)
+	}
+	return encoded, nil
+}
+
+// PythonTypesModuleDir is the directory of the module the types generator
+// writes the Python types of the service c generates into: the one named
+// after the service inside TypesDir(root, "python", service), which holds
+// __init__.py and types.py and which Python imports. A file an extension
+// ships with the package goes here.
+func PythonTypesModuleDir(c registry.GenerateContext) string {
+	return filepath.Join(TypesDir(c.Options.OutputRoot, "python", c.Config.Name), pygen.ModuleNameFor(c.Config.Name, c.Options.Naming))
+}
+
+// generatePyTypes emits the Python type package.
+func (r run) generatePyTypes() error {
+	output, deps, err := r.pyTypes()
+	if err != nil {
+		return err
 	}
 
 	dir := TypesDir(r.Options.OutputRoot, "python", r.Config.Name)

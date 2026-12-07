@@ -428,6 +428,14 @@ func moduleStem(schemaName string) string {
 	return strings.ReplaceAll(stem, "__", "_")
 }
 
+// ModuleNameFor is the name of the module WriteTypes writes schemaName's
+// types into, the directory of that name inside the package directory:
+// n's prefix before the schema name folded to Python identifier
+// characters. An empty n is naming.Default().
+func ModuleNameFor(schemaName string, n naming.Naming) string {
+	return n.OrDefault().PythonTypesModule(moduleStem(schemaName))
+}
+
 // Generate generates Python types from a v2 IR schema.
 func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 	if opts.Clock == nil {
@@ -437,7 +445,7 @@ func Generate(schema *ir.Schema, opts Options) (*ModuleOutput, error) {
 
 	output := &ModuleOutput{
 		SchemaName:       opts.SchemaName,
-		PythonModuleName: opts.Naming.PythonTypesModule(moduleStem(opts.SchemaName)),
+		PythonModuleName: ModuleNameFor(opts.SchemaName, opts.Naming),
 		Naming:           opts.Naming,
 		Timestamp:        opts.Clock.RFC3339(),
 	}
