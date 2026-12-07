@@ -1170,12 +1170,19 @@ class {{.ClassName}}:
             cursor = page.next
 {{- end}}
 {{- if .Subscribable}}
-    def {{.SubscribeMethodName}}(self{{- range .MethodParams}}, {{if .KeywordsFollow}}*, {{end}}{{.Declaration}}{{- end}}, subscribe_options: SubscribeOptions | None = None) -> Iterator[{{.OutputTypeHint}}]:
+    def {{.SubscribeMethodName}}(self{{- range .MethodParams}}, {{if .KeywordsFollow}}*, {{end}}{{.Declaration}}{{- end}}, subscribe_options: SubscribeOptions | None = None) -> Iterator[{{if .SubscribeDecodesRow}}{{.SubscribeRowTypeHint}}{{else}}{{.OutputTypeHint}}{{end}}]:
         """Subscribe to live updates of {{.MethodName}} over Server-Sent Events (#696).
-
+{{if .SubscribeDecodesRow}}
+        A delta subscription of a list (#927): yields one row per item frame.
+        subscribe_options.on_gone names a row that left the result, and
+        on_eose marks the end of the rows already stored. Reconnects
+        automatically with the last cursor. Close the iterator or break out
+        of the loop to end the stream.
+{{- else}}
         Yields the initial result and every subsequent changed result, reconnecting
         automatically with Last-Event-ID. Close the iterator or break out of the
         loop to end the stream.
+{{- end}}
         """
 {{- if .PathIsFString}}
         path = f"{{.PathTemplate}}"
@@ -1227,7 +1234,11 @@ class {{.ClassName}}:
             extra_headers=extra_headers,
             options=subscribe_options,
         ):
+{{- if .SubscribeDecodesRow}}
+            yield self._coerce_response(response, "{{.OutputModelName}}", False)
+{{- else}}
             yield {{template "coerceResponse" .}}
+{{- end}}
 {{- end}}
 
 {{- end}}

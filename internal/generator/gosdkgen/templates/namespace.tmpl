@@ -912,11 +912,17 @@ func (n *{{$.Namespace.StructName}}) {{.AllMethodName}}(
 // Server-Sent Events (#696). It yields the initial result and every subsequent
 // changed result, reconnecting automatically with Last-Event-ID. Stop the
 // stream by cancelling ctx or breaking out of the range loop.
+{{- if .SubscribeDecodesRow}}
+//
+// The subscription is a delta subscription of a list (#927): it yields one
+// row per item frame. SubscribeOptions.OnGone names a row that left the
+// result, and OnEose marks the end of the rows already stored.
+{{- end}}
 func (n *{{$.Namespace.StructName}}) {{.SubscribeMethodName}}(
 	{{- template "parameters" .}}
 	opts ...*runtime.SubscribeOptions,
-) iter.Seq2[{{.OutputGoType}}, error] {
-	return func(yield func({{.OutputGoType}}, error) bool) {
+) iter.Seq2[{{.SubscribeGoType}}, error] {
+	return func(yield func({{.SubscribeGoType}}, error) bool) {
 		var subOpts *runtime.SubscribeOptions
 		if len(opts) > 0 {
 			subOpts = opts[0]
@@ -949,7 +955,7 @@ func (n *{{$.Namespace.StructName}}) {{.SubscribeMethodName}}(
 			{{- if .Filter}}
 			filters := query.{{.FilterGoName}}.Filters()
 			if err := filterparse.Check(filters); err != nil {
-				var zero {{.OutputGoType}}
+				var zero {{.SubscribeGoType}}
 				yield(zero, filterError(err))
 				return
 			}
@@ -983,16 +989,16 @@ func (n *{{$.Namespace.StructName}}) {{.SubscribeMethodName}}(
 		{{- end}}
 		{{- end}}
 		err := n.client.DoSubscribe(ctx, path, {{if or .HasQueryParams .Page (and (not .HasInput) (eq .HTTPMethod "GET") .HasScalarArgs)}}queryValues{{else}}nil{{end}}, subOpts, func(raw []byte) bool {
-			var out {{.OutputGoType}}
+			var out {{.SubscribeGoType}}
 			if err := json.Unmarshal(raw, &out); err != nil {
-				var zero {{.OutputGoType}}
+				var zero {{.SubscribeGoType}}
 				yield(zero, fmt.Errorf("decode {{.SubscribeMethodName}} event: %w", err))
 				return false
 			}
 			return yield(out, nil)
 		})
 		if err != nil {
-			var zero {{.OutputGoType}}
+			var zero {{.SubscribeGoType}}
 			yield(zero, err)
 		}
 	}

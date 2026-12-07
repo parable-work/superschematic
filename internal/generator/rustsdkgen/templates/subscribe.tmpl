@@ -146,6 +146,11 @@ pub struct SubscriptionStream<T> {
     data_lines: Vec<String>,
     has_fields: bool,
     done: bool,
+    // Set when a `closed` or `error` frame's 401 has refreshed the
+    // credentials once; cleared by the next value, so a server that keeps
+    // answering 401 ends the stream instead of refreshing forever.
+    stream_auth_refreshed: bool,
+    fresh_service_token: bool,
     _marker: PhantomData<T>,
 }
 
@@ -188,6 +193,8 @@ impl<T> SubscriptionStream<T> {
             data_lines: Vec::new(),
             has_fields: false,
             done: false,
+            stream_auth_refreshed: false,
+            fresh_service_token: false,
             _marker: PhantomData,
         }
     }
@@ -222,6 +229,9 @@ enum FrameAction<T> {
     Yield(Result<T, SDKError>),
     ReconnectImmediate,
     ReconnectDraining,
+    // A `closed` or `error` frame with status 401: refresh the credentials
+    // once and reconnect, else end with the error.
+    RefreshAuth(SDKError, String),
 }
 
 impl<T: DeserializeOwned> SubscriptionStream<T> {
@@ -248,8 +258,19 @@ impl<T: DeserializeOwned> SubscriptionStream<T> {
                         if item.is_err() {
                             self.done = true;
                             self.response = None;
+                        } else {
+                            self.stream_auth_refreshed = false;
                         }
                         return Some(item);
+                    }
+                    FrameAction::RefreshAuth(err, body) => {
+                        self.response = None;
+                        self.reset_parser();
+                        if self.refresh_after_stream_401(&body).await {
+                            continue;
+                        }
+                        self.done = true;
+                        return Some(Err(err));
                     }
                     FrameAction::ReconnectImmediate => {
                         self.response = None;
@@ -267,7 +288,9 @@ impl<T: DeserializeOwned> SubscriptionStream<T> {
                         tokio::time::sleep(wait).await;
                         continue;
                     }
-                    FrameAction::Continue => {}
+                    // A frame that yields nothing (gone, eose, a callback):
+                    // dispatch the frames already buffered before reading more.
+                    FrameAction::Continue => continue,
                 }
             }
 
@@ -285,10 +308,21 @@ impl<T: DeserializeOwned> SubscriptionStream<T> {
                             FrameAction::Yield(item) => {
                                 if item.is_err() {
                                     self.done = true;
+                                } else {
+                                    self.stream_auth_refreshed = false;
                                 }
                                 self.response = None;
                                 self.reset_parser();
                                 return Some(item);
+                            }
+                            FrameAction::RefreshAuth(err, body) => {
+                                self.response = None;
+                                self.reset_parser();
+                                if self.refresh_after_stream_401(&body).await {
+                                    continue;
+                                }
+                                self.done = true;
+                                return Some(Err(err));
                             }
                             FrameAction::ReconnectImmediate => {
                                 self.response = None;
@@ -325,10 +359,37 @@ impl<T: DeserializeOwned> SubscriptionStream<T> {
         }
     }
 
-    async fn connect(&mut self) -> Result<(), SDKError> {
+    // Refreshes the credentials after a 401 that arrived on an open stream,
+    // at most once until the next value (#927's terminal 401 rule).
+    async fn refresh_after_stream_401(&mut self, body: &str) -> bool {
+        if self.stream_auth_refreshed {
+            return false;
+        }
+        self.stream_auth_refreshed = true;
         let mut user_refreshed = false;
         let mut service_retried = false;
         let mut fresh_service_token = false;
+        let refreshed = matches!(
+            self.client
+                .try_refresh_subscription_auth(
+                    reqwest::StatusCode::UNAUTHORIZED,
+                    body,
+                    &mut user_refreshed,
+                    &mut service_retried,
+                    &mut fresh_service_token,
+                    self.request_options.as_ref(),
+                )
+                .await,
+            Ok(true)
+        );
+        self.fresh_service_token = fresh_service_token;
+        refreshed
+    }
+
+    async fn connect(&mut self) -> Result<(), SDKError> {
+        let mut user_refreshed = false;
+        let mut service_retried = false;
+        let mut fresh_service_token = std::mem::take(&mut self.fresh_service_token);
 
         loop {
             let mut query = self.query.clone();
@@ -652,11 +713,11 @@ impl<T: DeserializeOwned> SubscriptionStream<T> {
                     "forbidden" => 403,
                     _ => 500,
                 });
-                FrameAction::Yield(Err(SDKError::api(
-                    err_status,
-                    &self.response_headers,
-                    &data,
-                )))
+                let err = SDKError::api(err_status, &self.response_headers, &data);
+                if err_status == 401 {
+                    return FrameAction::RefreshAuth(err, data);
+                }
+                FrameAction::Yield(Err(err))
             }
             "reconnect" => {
                 self.failure_attempt = 0;
@@ -672,7 +733,11 @@ impl<T: DeserializeOwned> SubscriptionStream<T> {
                         }
                     }
                 }
-                FrameAction::Yield(Err(SDKError::api(status, &self.response_headers, &data)))
+                let err = SDKError::api(status, &self.response_headers, &data);
+                if status == 401 {
+                    return FrameAction::RefreshAuth(err, data);
+                }
+                FrameAction::Yield(Err(err))
             }
             _ => FrameAction::Continue,
         }
@@ -1060,8 +1125,9 @@ async fn handle_multiplex_frame(
             })));
         }
         "reset" => {
+            // After a reset the server sends the rows again on this
+            // subscription; a second SUB would replace it and close it.
             sub.cursor.clear();
-            let frame = build_sub_frame(&sub.sub_id, &sub.op, &sub.params, "");
             let _ = sub.tx.try_send(Ok(SubscriptionEvent::Reset(SubscriptionResetEvent {
                 sub_id,
                 reason: parsed
@@ -1070,7 +1136,6 @@ async fn handle_multiplex_frame(
                     .unwrap_or("cursor_expired")
                     .to_string(),
             })));
-            let _ = out_tx.send(frame);
         }
         "closed" => {
             let code = parsed

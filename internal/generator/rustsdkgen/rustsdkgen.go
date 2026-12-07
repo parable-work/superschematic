@@ -277,6 +277,11 @@ type EndpointInfo struct {
 	// SubscribeMethodName (subscribe_<method>) returns SubscriptionStream.
 	Subscribable        bool
 	SubscribeMethodName string
+	// SubscribeRustType is the type SubscriptionStream yields: the output
+	// type, but the row type of a delta subscription of a list or a page
+	// (SubscribeDecodesRow), each of whose item frames carries one row (#927).
+	SubscribeRustType   string
+	SubscribeDecodesRow bool
 }
 
 // PathParam represents a path parameter.
@@ -1027,6 +1032,11 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 	if ep.Subscribable != nil {
 		converted.Subscribable = true
 		converted.SubscribeMethodName = "subscribe_" + converted.MethodName
+		converted.SubscribeRustType = converted.OutputRustType
+		if ep.Subscribable.IsDelta() && (ep.Page != nil || (ep.OutputArrayDepth() == 1 && !ep.OutputIsMap)) {
+			converted.SubscribeRustType = outputType(ep.OutputType, ep.OutputArrayDepth()-1, false, false)
+			converted.SubscribeDecodesRow = true
+		}
 	}
 	return converted
 }

@@ -46,6 +46,23 @@ func subscribableOrderSchema() *ir.Schema {
 					},
 				},
 				{
+					// A delta subscription of a list: each item frame carries
+					// one row (#927).
+					Name:       "listOrders",
+					HTTPMethod: "GET",
+					RestPath:   "orders",
+					Required:   true,
+					TypeRef:    ir.TypeRef{Name: "OrderView", IsArray: true},
+					Subscribable: &ir.SubscribableConfig{
+						Watches:     []string{"Order"},
+						Mode:        ir.SubscribableModeDelta,
+						CursorField: "updatedAt",
+						ResolvedWatches: []ir.SubscriptionWatch{
+							{Table: "Order", SQLTable: "order"},
+						},
+					},
+				},
+				{
 					Name:       "pingOrder",
 					HTTPMethod: "GET",
 					RestPath:   "orders/{id}/ping",
@@ -149,6 +166,8 @@ func TestRustSDKSubscribableLiveSSE(t *testing.T) {
 		Provider:   sessionauth.Provider{},
 		SchemaName: "shop-api",
 		Clock:      nestedArraysClock,
+		// The crate builds and runs with the multiplexed client too (#927).
+		Subscriptions: &apigen.SubscriptionsConfig{SSE: true, MultiplexWebSocket: "/api/subscriptions"},
 	})
 	if err != nil {
 		t.Fatalf("apigen.Generate: %v", err)
@@ -181,6 +200,15 @@ tokio = { version = "1", features = ["macros", "rt", "time"] }
 `+testpaths.RustPatch(paths, naming.Default()))
 	crate := strings.ReplaceAll(sdkOutput.CrateName, "-", "_")
 	writeFile(t, filepath.Join(sdkDir, "tests", "subscribable.rs"), strings.ReplaceAll(subscribableRustSDKTest, "SDK_CRATE", crate))
+	// A delta list's stream yields its rows (#927).
+	nsBytes, err := os.ReadFile(filepath.Join(sdkDir, "src", "namespaces", "orders.rs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(nsBytes), "pub fn subscribe_list_orders(\n        &self,\n        options: Option<crate::subscribe::SubscribeOptions>,\n    ) -> Result<crate::subscribe::SubscriptionStream<types::OrderView>, SDKError> {") {
+		t.Errorf("subscribe_list_orders does not yield OrderView rows:\n%s", nsBytes)
+	}
+	writeFile(t, filepath.Join(sdkDir, "tests", "subscribable_delta.rs"), strings.ReplaceAll(subscribableRustSDKDeltaTest, "SDK_CRATE", crate))
 
 	cargoClippyAndTest(t, cargoPath, sdkDir)
 }

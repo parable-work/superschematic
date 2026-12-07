@@ -364,6 +364,13 @@ type EndpointInfo struct {
 	// and SubscribeMethodName is the generated Subscribe<Method> iterator name.
 	Subscribable        *ir.SubscribableConfig
 	SubscribeMethodName string
+	// SubscribeGoType is the type the subscribe iterator yields: the
+	// output type, but the row type of a delta subscription of a list or a
+	// page, each of whose item frames carries one row (#927).
+	SubscribeGoType string
+	// SubscribeDecodesRow marks a delta subscription of a list or a page:
+	// the iterator yields one row per item frame.
+	SubscribeDecodesRow bool
 }
 
 // InputGoType is the type of the method's input parameter: the input
@@ -911,9 +918,15 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		binaryStreamContentType = ep.BinaryStream.ContentType
 	}
 
-	var subscribeMethodName string
+	var subscribeMethodName, subscribeGoType string
+	var subscribeDecodesRow bool
 	if ep.Subscribable != nil {
 		subscribeMethodName = "Subscribe" + methodName
+		subscribeGoType = outputGoType
+		if ep.Subscribable.IsDelta() && (ep.Page != nil || (ep.OutputArrayDepth() == 1 && !ep.OutputIsMap)) {
+			subscribeGoType = qualifyType(ep.OutputType, scalarSymbols)
+			subscribeDecodesRow = true
+		}
 	}
 
 	return EndpointInfo{
@@ -961,6 +974,8 @@ func convertEndpoint(ep apigen.EndpointInfo, isScopedNS bool, scopeParamName str
 		AllMethodName:       allMethodName,
 		Subscribable:        ep.Subscribable,
 		SubscribeMethodName: subscribeMethodName,
+		SubscribeGoType:     subscribeGoType,
+		SubscribeDecodesRow: subscribeDecodesRow,
 	}
 }
 

@@ -44,6 +44,23 @@ func subscribablePyOrderSchema() *ir.Schema {
 						},
 					},
 				},
+				{
+					// A delta subscription of a list: each item frame carries
+					// one row (#927).
+					Name:       "listOrders",
+					HTTPMethod: "GET",
+					RestPath:   "orders",
+					Required:   true,
+					TypeRef:    ir.TypeRef{Name: "OrderView", IsArray: true},
+					Subscribable: &ir.SubscribableConfig{
+						Watches:     []string{"Order"},
+						Mode:        ir.SubscribableModeDelta,
+						CursorField: "updatedAt",
+						ResolvedWatches: []ir.SubscriptionWatch{
+							{Table: "Order", SQLTable: "order"},
+						},
+					},
+				},
 			},
 		},
 	}
@@ -95,6 +112,9 @@ func TestPythonSDKSubscribableGeneration(t *testing.T) {
 		"subscribe_options: SubscribeOptions | None = None",
 		"-> Iterator[OrderView]:",
 		"for response in self._client.subscribe(",
+		// A delta list yields its rows, not the list.
+		"def subscribe_list_orders(",
+		`yield self._coerce_response(response, "OrderView", False)`,
 	} {
 		if !strings.Contains(nsSrc, want) {
 			t.Errorf("namespaces/orders.py missing %q:\n%s", want, nsSrc)

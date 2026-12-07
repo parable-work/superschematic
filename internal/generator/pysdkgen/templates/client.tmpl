@@ -1462,7 +1462,6 @@ class SyncHTTPClient:
                     f"SDK contract error: expected text/event-stream in subscription response, got {received}",
                 )
 
-            already_retried_auth = False
             service_retried = False
             reconnect_immediately = False
             reconnect_draining = False
@@ -1494,6 +1493,7 @@ class SyncHTTPClient:
                         if ev in ("data", "message"):
                             failure_attempt = 0
                             consecutive_failures = 0
+                            already_retried_auth = False
                             yield json.loads(data) if data else None
                         elif ev in ("item", "snapshot"):
                             failure_attempt = 0
@@ -1504,8 +1504,10 @@ class SyncHTTPClient:
                                 if isinstance(frame_cur, str) and frame_cur:
                                     cursor = frame_cur
                                     last_event_id = frame_cur
+                                already_retried_auth = False
                                 yield parsed["data"]
                             else:
+                                already_retried_auth = False
                                 yield parsed
                         elif ev == "gone":
                             failure_attempt = 0
@@ -1912,9 +1914,9 @@ class SubscriptionClient:
             else:
                 self._finish_sub(sub, APIError(msg, st, parsed, code=ev.code))
             return
+        # After a reset the server sends the rows again on this subscription;
+        # a second SUB would replace it and close it.
         sub["queue"].put((ev, None))
-        if ftype == "reset":
-            self._send_sub(sock, sub)
 
     def _dial(self) -> socket.socket:
         full_url = self._client._build_url(self._path, None)

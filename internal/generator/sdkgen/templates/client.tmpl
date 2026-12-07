@@ -2270,7 +2270,8 @@ export class SubscriptionClient {
         subId,
         reason: typeof parsed.reason === 'string' ? parsed.reason : 'cursor_expired',
       });
-      this.sendSub(sub);
+      // The server sends the rows again on this subscription after a reset;
+      // a second SUB would replace it and close it.
       return;
     }
     if (parsed.type === 'closed') {

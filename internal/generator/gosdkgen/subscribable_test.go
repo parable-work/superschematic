@@ -44,11 +44,32 @@ func subscribableOrderSchema() *ir.Schema {
 						},
 					},
 				},
+				{
+					// A delta subscription of a list: each item frame carries
+					// one row (#927).
+					Name:       "listOrders",
+					HTTPMethod: "GET",
+					RestPath:   "orders",
+					Required:   true,
+					TypeRef:    ir.TypeRef{Name: "OrderView", IsArray: true},
+					Subscribable: &ir.SubscribableConfig{
+						Watches:     []string{"Order"},
+						Mode:        ir.SubscribableModeDelta,
+						CursorField: "updatedAt",
+						ResolvedWatches: []ir.SubscriptionWatch{
+							{Table: "Order", SQLTable: "order"},
+						},
+					},
+				},
 			},
 		},
 	}
 	return schema
 }
+
+// subscribableMultiplex turns on the multiplexed subscription socket
+// (outputs.api.subscriptions.multiplexWebSocket, #927).
+var subscribableMultiplex = &apigen.SubscriptionsConfig{SSE: true, MultiplexWebSocket: "/api/subscriptions"}
 
 func TestGoSDKSubscribableGeneration(t *testing.T) {
 	schema := subscribableOrderSchema()
@@ -67,11 +88,12 @@ func TestGoSDKSubscribableGeneration(t *testing.T) {
 		t.Fatalf("typegen.WriteTypes: %v", err)
 	}
 	apiOutput, err := apigen.Generate(schema, apigen.Options{
-		Provider:    sessionauth.Provider{},
-		SchemaName:  "shop-api",
-		ModulePath:  "example.com/schemas/api/shop-api",
-		TypesModule: typesModule,
-		Clock:       nestedArraysClock,
+		Provider:      sessionauth.Provider{},
+		SchemaName:    "shop-api",
+		ModulePath:    "example.com/schemas/api/shop-api",
+		TypesModule:   typesModule,
+		Clock:         nestedArraysClock,
+		Subscriptions: subscribableMultiplex,
 	})
 	if err != nil {
 		t.Fatalf("apigen.Generate: %v", err)
@@ -104,6 +126,9 @@ func TestGoSDKSubscribableGeneration(t *testing.T) {
 		"func (n *OrdersNamespace) SubscribeGetOrder(",
 		"iter.Seq2[types.OrderView, error]",
 		"n.client.DoSubscribe(",
+		// A delta list yields its rows, not the list.
+		"func (n *OrdersNamespace) SubscribeListOrders(",
+		") iter.Seq2[types.OrderView, error] {\n\treturn func(yield func(types.OrderView, error) bool) {\n\t\tvar subOpts",
 	} {
 		if !strings.Contains(nsSrc, want) {
 			t.Errorf("namespaces/orders.go missing %q:\n%s", want, nsSrc)
@@ -136,11 +161,12 @@ func TestGoSDKSubscribableLiveSSE(t *testing.T) {
 		t.Fatalf("typegen.WriteTypes: %v", err)
 	}
 	apiOutput, err := apigen.Generate(schema, apigen.Options{
-		Provider:    sessionauth.Provider{},
-		SchemaName:  "shop-api",
-		ModulePath:  "example.com/schemas/api/shop-api",
-		TypesModule: typesModule,
-		Clock:       nestedArraysClock,
+		Provider:      sessionauth.Provider{},
+		SchemaName:    "shop-api",
+		ModulePath:    "example.com/schemas/api/shop-api",
+		TypesModule:   typesModule,
+		Clock:         nestedArraysClock,
+		Subscriptions: subscribableMultiplex,
 	})
 	if err != nil {
 		t.Fatalf("apigen.Generate: %v", err)
@@ -157,10 +183,14 @@ func TestGoSDKSubscribableLiveSSE(t *testing.T) {
 
 import (
 	"context"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -335,6 +365,133 @@ func TestSubscribeDeltaFramesAndPersistent401(t *testing.T) {
 	}
 	if len(got) != 1 || got[0] != "open" || !sawEose || !sawGone || !sawClosed || !sawReset {
 		t.Fatalf("delta frames mismatch: got=%v eose=%v gone=%v closed=%v reset=%v", got, sawEose, sawGone, sawClosed, sawReset)
+	}
+}
+
+// A delta list's item frames each carry one row, which the iterator yields
+// as the row type; gone names a row that left (#927).
+func TestSubscribeDeltaListYieldsRows(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/orders" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, "id: 01|ord-1\nevent: item\ndata: {\"subId\":\"listOrders\",\"cursor\":\"01|ord-1\",\"data\":{\"id\":\"ord-1\",\"status\":\"open\"}}\n\n")
+		_, _ = fmt.Fprint(w, "id: 02|ord-2\nevent: item\ndata: {\"subId\":\"listOrders\",\"cursor\":\"02|ord-2\",\"data\":{\"id\":\"ord-2\",\"status\":\"paid\"}}\n\n")
+		_, _ = fmt.Fprint(w, "id: 02|ord-2\nevent: eose\ndata: {\"subId\":\"listOrders\",\"cursor\":\"02|ord-2\"}\n\n")
+		_, _ = fmt.Fprint(w, "id: 03|ord-1\nevent: gone\ndata: {\"subId\":\"listOrders\",\"cursor\":\"03|ord-1\",\"id\":\"ord-1\"}\n\n")
+		_, _ = fmt.Fprint(w, "event: error\ndata: {\"status\":403,\"code\":\"forbidden\",\"message\":\"done\"}\n\n")
+	}))
+	defer srv.Close()
+	client, err := New(SDKConfig{BaseURL: srv.URL})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var rows []string
+	var eose, gone string
+	for row, err := range client.OrdersNamespace.SubscribeListOrders(ctx, &SubscribeOptions{
+		OnEose: func(ev SubscriptionEoseEvent) { eose = ev.Cursor },
+		OnGone: func(ev SubscriptionGoneEvent) { gone = ev.ID },
+	}) {
+		if err != nil {
+			var authz *AuthorizationError
+			if !errors.As(err, &authz) {
+				t.Fatalf("err = %T %v, want *AuthorizationError", err, err)
+			}
+			break
+		}
+		rows = append(rows, row.Id+"="+row.Status)
+	}
+	if strings.Join(rows, ",") != "ord-1=open,ord-2=paid" {
+		t.Fatalf("rows = %v", rows)
+	}
+	if eose != "02|ord-2" || gone != "ord-1" {
+		t.Fatalf("eose = %q, gone = %q", eose, gone)
+	}
+}
+
+// fakeMultiplexServer answers the subscription socket's upgrade and hands
+// each connection, in this package's own framing, to serve.
+func fakeMultiplexServer(t *testing.T, serve func(conn *sdkWSConn)) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/subscriptions" {
+			http.NotFound(w, r)
+			return
+		}
+		sum := sha1.Sum([]byte(r.Header.Get("Sec-WebSocket-Key") + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+		netConn, rw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("hijack: %v", err)
+			return
+		}
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + base64.StdEncoding.EncodeToString(sum[:]) + "\r\n\r\n")
+		_ = rw.Flush()
+		conn := &sdkWSConn{conn: netConn, br: rw.Reader}
+		defer conn.Close()
+		serve(conn)
+	}))
+}
+
+// After a reset the server sends the rows again on the same subscription,
+// so the client keeps it and sends no second SUB, which the server would
+// answer by replacing and closing it (#927).
+func TestSubscriptionClientKeepsSubscriptionAfterReset(t *testing.T) {
+	subs := make(chan []any, 4)
+	srv := fakeMultiplexServer(t, func(conn *sdkWSConn) {
+		for {
+			raw, err := conn.ReadText()
+			if err != nil {
+				return
+			}
+			var frame []any
+			if err := json.Unmarshal(raw, &frame); err != nil || len(frame) < 2 || frame[0] != "SUB" {
+				continue
+			}
+			subs <- frame
+			subID, _ := frame[1].(string)
+			for _, out := range []string{
+				"{\"type\":\"reset\",\"subId\":\"" + subID + "\",\"reason\":\"cursor_expired\"}",
+				"{\"type\":\"item\",\"subId\":\"" + subID + "\",\"cursor\":\"c1\",\"data\":{\"id\":\"ord-1\",\"status\":\"open\"}}",
+				"{\"type\":\"eose\",\"subId\":\"" + subID + "\",\"cursor\":\"c1\"}",
+			} {
+				_ = conn.WriteText([]byte(out))
+			}
+		}
+	})
+	defer srv.Close()
+
+	client, err := New(SDKConfig{BaseURL: srv.URL})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	sc := client.Subscriptions()
+	defer sc.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var seen []string
+	err = sc.Subscribe(ctx, "listOrders", nil, "stale-cursor", func(ev SubscriptionEvent) bool {
+		seen = append(seen, ev.Type)
+		return ev.Type != "eose"
+	})
+	if err != nil {
+		t.Fatalf("Subscribe: %v", err)
+	}
+	if strings.Join(seen, ",") != "reset,item,eose" {
+		t.Fatalf("events = %v, want reset,item,eose", seen)
+	}
+	first := <-subs
+	if len(first) != 5 || first[4] != "stale-cursor" {
+		t.Fatalf("SUB = %v, want the cursor it was given", first)
+	}
+	select {
+	case again := <-subs:
+		t.Fatalf("client sent a second SUB after reset: %v", again)
+	case <-time.After(100 * time.Millisecond):
 	}
 }
 `

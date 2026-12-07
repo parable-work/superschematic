@@ -295,6 +295,11 @@ type EndpointInfo struct {
 	// SubscribeMethodName is subscribe_<method>.
 	Subscribable        bool
 	SubscribeMethodName string
+	// SubscribeDecodesRow marks a delta subscription of a list or a page
+	// (#927): each item frame carries one row, so subscribe_<method>
+	// yields rows of SubscribeRowTypeHint, not the whole result.
+	SubscribeDecodesRow  bool
+	SubscribeRowTypeHint string
 }
 
 // PathParam represents a URL path parameter mapped to a Python identifier.
@@ -939,6 +944,10 @@ func convertEndpoint(endpoint apigen.EndpointInfo, isScopedNS bool, scopeParamOr
 	if endpoint.Subscribable != nil {
 		converted.Subscribable = true
 		converted.SubscribeMethodName = "subscribe_" + converted.MethodName
+		if endpoint.Subscribable.IsDelta() && (endpoint.Page != nil || (endpoint.OutputArrayDepth() == 1 && !endpoint.OutputIsMap)) {
+			converted.SubscribeDecodesRow = true
+			converted.SubscribeRowTypeHint = pythonPageItemType(endpoint)
+		}
 	}
 
 	return converted

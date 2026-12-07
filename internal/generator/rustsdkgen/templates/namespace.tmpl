@@ -836,8 +836,16 @@ pub struct {{.FilesStructName}} {
 {{- end}}
 {{- if .Subscribable}}
     /// Subscribes to live updates of `{{.MethodName}}` over Server-Sent Events (#696).
+{{- if .SubscribeDecodesRow}}
+    /// A delta subscription of a list (#927): the stream yields one row per
+    /// item frame. `SubscribeOptions::on_gone` names a row that left the
+    /// result, and `on_eose` marks the end of the rows already stored.
+    /// Reconnects automatically with the last cursor. Drop the stream to
+    /// close the connection.
+{{- else}}
     /// Yields the initial result and every subsequent changed result, reconnecting
     /// automatically with `Last-Event-ID`. Drop the stream to close the connection.
+{{- end}}
     pub fn {{.SubscribeMethodName}}(
         &self,
 {{- range .PathParams}}
@@ -850,7 +858,7 @@ pub struct {{.FilesStructName}} {
         query: Option<&{{.QueryStructName}}>,
 {{- end}}
         options: Option<crate::subscribe::SubscribeOptions>,
-    ) -> Result<crate::subscribe::SubscriptionStream<{{.OutputRustType}}>, SDKError> {
+    ) -> Result<crate::subscribe::SubscriptionStream<{{.SubscribeRustType}}>, SDKError> {
 {{- if .PathQueryBindings}}
         let query_for_path = query.ok_or_else(|| SDKError::config("query parameters are required"))?;
 {{- range .PathQueryBindings}}

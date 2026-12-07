@@ -205,10 +205,15 @@ func (c *HTTPClient) DoSubscribe(
 			return fmt.Errorf("%w: want text/event-stream, got %q (status %d)", ErrStreamContentType, gotCT, resp.StatusCode)
 		}
 
-		alreadyRetriedAuth = false
 		serviceRetried = false
 
-		outcome, err := readSSEStream(resp.Body, resp.Header, &lastEventID, &cursor, &failureAttempt, &consecutiveFailures, opts, onData)
+		// A refresh after a 401 is spent until the stream delivers a value,
+		// so a server that keeps closing the stream with 401 ends it.
+		deliver := func(raw []byte) bool {
+			alreadyRetriedAuth = false
+			return onData(raw)
+		}
+		outcome, err := readSSEStream(resp.Body, resp.Header, &lastEventID, &cursor, &failureAttempt, &consecutiveFailures, opts, deliver)
 		_ = resp.Body.Close()
 		if err != nil {
 			var authErr *AuthenticationError
@@ -827,10 +832,9 @@ func (sc *SubscriptionClient) handleFrame(conn *sdkWSConn, raw []byte) {
 		sc.finishSub(sub, decodeError(status, raw, nil))
 		return
 	}
+	// After a reset the server sends the rows again on this subscription; a
+	// second SUB would replace it and close it.
 	sc.deliver(sub, ev)
-	if ev.Type == "reset" {
-		sc.sendSub(conn, sub)
-	}
 }
 
 func (sc *SubscriptionClient) deliver(sub *multiplexSub, ev runtime.SubscriptionEvent) {
@@ -873,8 +877,14 @@ func (sc *SubscriptionClient) dial() (*sdkWSConn, int, []byte, http.Header, erro
 		_ = netConn.Close()
 		return nil, 0, nil, nil, err
 	}
-	_ = sc.client.applyAuth(context.Background(), req)
-	_ = sc.client.applyServiceCredential(context.Background(), req, false)
+	if err := sc.client.applyAuth(context.Background(), req, nil); err != nil {
+		_ = netConn.Close()
+		return nil, 0, nil, nil, err
+	}
+	if err := sc.client.applyServiceCredential(context.Background(), req, false); err != nil {
+		_ = netConn.Close()
+		return nil, 0, nil, nil, err
+	}
 	if sc.client.clientVersion != "" {
 		req.Header.Set("X-Client-Version", sc.client.clientVersion)
 	}
