@@ -38,27 +38,29 @@ func (p *Package) Write(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("tsuigen: create %s: %w", dir, err)
 	}
-	files := map[string][]byte{}
+	// The files in a fixed order, so the first failure is the same on
+	// every build (D94).
+	type file struct {
+		name string
+		data []byte
+	}
+	var files []file
 	for _, name := range []string{RuntimeFile, ReactFile} {
 		data, err := runtimeFS.ReadFile("runtime/" + name)
 		if err != nil {
 			return err
 		}
-		files[name] = data
+		files = append(files, file{name, data})
 	}
-	for name, t := range map[string]*template.Template{
-		ModelsFile:      modelsTemplate,
-		IndexFile:       indexTemplate,
-		"package.json":  packageTemplate,
-		"tsconfig.json": tsconfigTemplate,
-	} {
+	for _, t := range []*template.Template{modelsTemplate, indexTemplate, packageTemplate, tsconfigTemplate} {
 		var buf bytes.Buffer
 		if err := t.Execute(&buf, p); err != nil {
-			return fmt.Errorf("tsuigen: render %s: %w", name, err)
+			return fmt.Errorf("tsuigen: render %s: %w", t.Name(), err)
 		}
-		files[name] = buf.Bytes()
+		files = append(files, file{t.Name(), buf.Bytes()})
 	}
-	for name, data := range files {
+	for _, f := range files {
+		name, data := f.name, f.data
 		path := filepath.Join(dir, name)
 		if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, data) {
 			continue
