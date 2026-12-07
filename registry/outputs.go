@@ -494,6 +494,14 @@ func ParseOutputs(raw map[string]any, reg *Registry) (*Outputs, error) {
 				return nil, fmt.Errorf("outputs.sdk.rust.%s must be true or false", sdkMCPDispatchKey)
 			}
 		}
+		if value := outputs.sdkMember(lang, sdkUIKey); value != nil {
+			if lang != LangTypeScript {
+				return nil, fmt.Errorf("outputs.sdk.%s sets %s, which only the TypeScript SDK takes: its form and record models are TypeScript, for a Site (#699)", lang, sdkUIKey)
+			}
+			if _, ok := value.(bool); !ok {
+				return nil, fmt.Errorf("outputs.sdk.typescript.%s must be true or false", sdkUIKey)
+			}
+		}
 		value := outputs.sdkMember(lang, sdkLazyValidationKey)
 		if value == nil {
 			continue
@@ -664,6 +672,22 @@ const sdkLazyValidationKey = "lazyValidation"
 func (o *Outputs) SDKLazyValidation() bool {
 	lazy, _ := o.sdkMember(LangTypeScript, sdkLazyValidationKey).(bool)
 	return lazy
+}
+
+// sdkUIKey is the member of outputs.sdk.typescript that writes the API's
+// form and record models beside its SDK (#699).
+const sdkUIKey = "ui"
+
+// SDKUI reports whether outputs.sdk.typescript sets ui: the build writes
+// the API's form and record models, typed from its schema, and React's
+// components over them, as a package beside its TypeScript SDK (#699),
+// which a Site that calls the API imports.
+func (o *Outputs) SDKUI() bool {
+	if !o.SDKEnabled(LangTypeScript) {
+		return false
+	}
+	ui, _ := o.sdkMember(LangTypeScript, sdkUIKey).(bool)
+	return ui
 }
 
 // sdkMCPDispatchKey is the member of outputs.sdk.rust that adds the tool

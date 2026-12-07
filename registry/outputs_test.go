@@ -318,6 +318,45 @@ func TestParseOutputsReadsTheRustSDKsMCPDispatch(t *testing.T) {
 	}
 }
 
+// TestParseOutputsReadsTheSDKsUI: outputs.sdk.typescript's ui reaches
+// SDKUI (#699), only with the SDK enabled, and another language's SDK, or a
+// value that is not a boolean, is refused.
+func TestParseOutputsReadsTheSDKsUI(t *testing.T) {
+	reg := coreOutputRegistry(t)
+	block := func(sdk map[string]any) map[string]any {
+		return map[string]any{
+			"types": map[string]any{"go": map[string]any{"enabled": true}, "typescript": map[string]any{"enabled": true}},
+			"sdk":   sdk,
+		}
+	}
+	for _, tc := range []struct {
+		sdk map[string]any
+		ui  bool
+		err string
+	}{
+		{map[string]any{"typescript": map[string]any{"enabled": true, "ui": true}}, true, ""},
+		{map[string]any{"typescript": map[string]any{"enabled": true, "ui": false}}, false, ""},
+		{map[string]any{"typescript": map[string]any{"enabled": false, "ui": true}}, false, ""},
+		{map[string]any{"typescript": map[string]any{"enabled": true}}, false, ""},
+		{map[string]any{"go": map[string]any{"enabled": true, "ui": true}}, false, "outputs.sdk.go sets ui, which only the TypeScript SDK takes"},
+		{map[string]any{"typescript": map[string]any{"enabled": true, "ui": "yes"}}, false, "outputs.sdk.typescript.ui must be true or false"},
+	} {
+		outputs, err := ParseOutputs(block(tc.sdk), reg)
+		if tc.err != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("ParseOutputs(%v) = %v, want %q", tc.sdk, err, tc.err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("ParseOutputs(%v): %v", tc.sdk, err)
+		}
+		if got := outputs.SDKUI(); got != tc.ui {
+			t.Errorf("SDKUI(%v) = %v, want %v", tc.sdk, got, tc.ui)
+		}
+	}
+}
+
 // TestParseOutputsReadsTheSDKsLazyValidation: outputs.sdk.typescript's
 // lazyValidation reaches SDKLazyValidation (D82), and another language's
 // SDK, or a value that is not a boolean, is refused.

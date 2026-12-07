@@ -1,0 +1,341 @@
+# A shop. A product names itself by its name, which labels every
+# reference to it, and its price is in GBP. listProducts lists them a page
+# at a time, searched by q and looked up by ids: the options of every
+# reference to a product. An order's input holds a field of every kind a
+# form renders: an email, text with rules and a placeholder, rows of lines
+# each naming a product, an optional nested address, a date, a date-time,
+# a group of an enum's members, an enum with a default, an amount in GBP
+# with a default, long text, a list of text, a checkbox, a @uiHidden field
+# and any JSON value. An order shows a status, an amount in its currency
+# field's currency, a date-time, its lines as a table and its address as a
+# record; its note is secret, so its record has none. Cancelling an order
+# takes its id in the path and a reason in the body; uploading an avatar
+# takes an image as a file.
+name: fixture-ui-api
+kind: API
+scalars:
+  Identity.UUID:
+    name: Identity.UUID
+    languagePrimitive: string
+  Contact.Email:
+    name: Contact.Email
+    languagePrimitive: string
+  Temporal.Date:
+    name: Temporal.Date
+    languagePrimitive: string
+  Temporal.DateTime:
+    name: Temporal.DateTime
+    languagePrimitive: string
+  Generic.JSON:
+    name: Generic.JSON
+    languagePrimitive: object
+  Finance.Money:
+    name: Finance.Money
+    languagePrimitive: number
+    typeMappings: { json_schema: integer }
+  Finance.Currency:
+    name: Finance.Currency
+    languagePrimitive: string
+  Generic.Int64:
+    name: Generic.Int64
+    languagePrimitive: number
+    typeMappings: { json_schema: integer }
+enums:
+  # Where an order is.
+  OrderStatus:
+    name: OrderStatus
+    values:
+      - name: Placed
+        serializedAs: placed
+      - name: Shipped
+        serializedAs: shipped
+      - name: Cancelled
+        serializedAs: cancelled
+  # How fast an order ships.
+  Speed:
+    name: Speed
+    values:
+      - name: Standard
+        serializedAs: standard
+      - name: Express
+        serializedAs: express
+  # What an order adds.
+  Extra:
+    name: Extra
+    values:
+      - name: GiftWrap
+        serializedAs: gift_wrap
+      - name: Insurance
+        serializedAs: insurance
+types:
+  # A product as the shop lists it.
+  Product:
+    name: Product
+    role: APIView
+    display:
+      noun: Product
+      titleField: name
+      summaryFields: [name, sku, price]
+    fields:
+      - name: id
+        typeRef: { name: Identity.UUID }
+        required: true
+      - name: name
+        typeRef: { name: string }
+        required: true
+      - name: sku
+        title: SKU
+        typeRef: { name: string }
+        required: true
+      - name: price
+        typeRef: { name: Finance.Money }
+        required: true
+        display: { currency: GBP }
+      - name: inStock
+        title: In stock
+        typeRef: { name: boolean }
+        required: true
+  # A line of an order: a product and how many.
+  OrderLine:
+    name: OrderLine
+    role: APIView
+    display:
+      noun: Line
+    fields:
+      - name: productId
+        title: Product
+        typeRef: { name: Identity.UUID }
+        required: true
+        references: { type: Product }
+      - name: quantity
+        typeRef: { name: Generic.Int64 }
+        required: true
+  # Where an order goes.
+  Address:
+    name: Address
+    role: APIView
+    fields:
+      - name: line1
+        title: Address line 1
+        typeRef: { name: string }
+        required: true
+      - name: city
+        typeRef: { name: string }
+        required: true
+      - name: postcode
+        typeRef: { name: string }
+  # An order as the shop shows it.
+  Order:
+    name: Order
+    role: APIView
+    display:
+      noun: Order
+      titleField: customerName
+      summaryFields: [customerName, status, total]
+    fields:
+      - name: id
+        typeRef: { name: Identity.UUID }
+        required: true
+      - name: customerName
+        title: Customer
+        typeRef: { name: string }
+        required: true
+      - name: status
+        typeRef: { name: OrderStatus }
+        required: true
+      - name: total
+        typeRef: { name: Finance.Money }
+        required: true
+      - name: currency
+        typeRef: { name: Finance.Currency }
+        required: true
+      - name: placedAt
+        title: Placed at
+        typeRef: { name: Temporal.DateTime }
+        required: true
+      - name: lines
+        typeRef: { name: OrderLine, isArray: true }
+        required: true
+      - name: shipping
+        typeRef: { name: Address }
+      - name: note
+        typeRef: { name: string }
+        secret: true
+  OrderLineInput:
+    name: OrderLineInput
+    role: APIInput
+    display:
+      noun: Line
+      createLabel: Add a line
+    fields:
+      - name: productId
+        title: Product
+        typeRef: { name: Identity.UUID }
+        required: true
+        references: { type: Product }
+      - name: quantity
+        typeRef: { name: Generic.Int64 }
+        required: true
+        validateMin: 1
+        validateMax: 9
+  AddressInput:
+    name: AddressInput
+    role: APIInput
+    fields:
+      - name: line1
+        title: Address line 1
+        typeRef: { name: string }
+        required: true
+      - name: city
+        typeRef: { name: string }
+        required: true
+      - name: postcode
+        typeRef: { name: string }
+        validatePattern: "^[A-Z0-9 ]+$"
+  OrderInput:
+    name: OrderInput
+    role: APIInput
+    fields:
+      - name: email
+        description: Where the receipt goes.
+        typeRef: { name: Contact.Email }
+        required: true
+      - name: customerName
+        title: Your name
+        placeholder: Ada Lovelace
+        typeRef: { name: string }
+        required: true
+        validateMinLength: 2
+        validateMaxLength: 40
+      - name: lines
+        typeRef: { name: OrderLineInput, isArray: true }
+        required: true
+        validateListMin: 1
+        validateListMax: 5
+      - name: shipping
+        typeRef: { name: AddressInput }
+      - name: deliverOn
+        typeRef: { name: Temporal.Date }
+      - name: deliverAfter
+        typeRef: { name: Temporal.DateTime }
+      - name: extras
+        typeRef: { name: Extra, isArray: true }
+      - name: speed
+        typeRef: { name: Speed }
+        default: standard
+      - name: tip
+        typeRef: { name: Finance.Money }
+        default: "500"
+        display: { currency: GBP }
+      - name: note
+        typeRef: { name: string }
+        display: { multiline: true }
+      - name: giftTags
+        typeRef: { name: string, isArray: true }
+        validateListMax: 3
+      - name: giftWrap
+        typeRef: { name: boolean }
+      - name: channel
+        typeRef: { name: string }
+        uiHidden: true
+      - name: metadata
+        typeRef: { name: Generic.JSON }
+  AvatarInput:
+    name: AvatarInput
+    role: APIInput
+    fields:
+      - name: image
+        typeRef: { name: string }
+        required: true
+        fileUpload: { maxSize: 1048576, allowedTypes: [image/png, image/jpeg] }
+      - name: caption
+        typeRef: { name: string }
+        validateMaxLength: 80
+  Profile:
+    name: Profile
+    role: APIView
+    fields:
+      - name: id
+        typeRef: { name: Identity.UUID }
+        required: true
+      - name: caption
+        typeRef: { name: string }
+operationSets:
+  - name: ProductQueries
+    operations:
+      # The products, by name, two to a page unless the caller asks for up
+      # to five, searched by q and looked up by ids.
+      - name: listProducts
+        typeRef: { name: Product, isArray: true }
+        required: true
+        httpMethod: GET
+        restPath: products
+        permissions: [products.read]
+        page: { defaultLimit: 2, maxLimit: 5, defaultSort: name }
+        arguments:
+          - name: q
+            typeRef: { name: string }
+            isQuery: true
+            search: true
+            validateMaxLength: 50
+          - name: ids
+            typeRef: { name: Identity.UUID, isArray: true }
+            isQuery: true
+            validateListMax: 5
+            references: { type: Product }
+          - name: sort
+            typeRef: { name: string }
+            isQuery: true
+            sort: [name, sku]
+      # One product.
+      - name: getProduct
+        typeRef: { name: Product }
+        required: true
+        httpMethod: GET
+        restPath: "products/{productId}"
+        permissions: [products.read]
+        arguments:
+          - name: productId
+            typeRef: { name: Identity.UUID }
+            required: true
+            references: { type: Product }
+  - name: OrderMutations
+    operations:
+      # Place an order.
+      - name: placeOrder
+        typeRef: { name: Order }
+        required: true
+        httpMethod: POST
+        restPath: orders
+        permissions: [orders.write]
+        arguments:
+          - name: input
+            typeRef: { name: OrderInput }
+            required: true
+      # Cancel an order, saying why.
+      - name: cancelOrder
+        typeRef: { name: Order }
+        required: true
+        httpMethod: POST
+        restPath: "orders/{orderId}/cancel"
+        permissions: [orders.write, orders.cancel]
+        arguments:
+          - name: orderId
+            typeRef: { name: Identity.UUID }
+            required: true
+          - name: reason
+            typeRef: { name: string }
+            required: true
+            validateMinLength: 3
+  - name: ProfileMutations
+    operations:
+      # Upload the caller's avatar.
+      - name: uploadAvatar
+        typeRef: { name: Profile }
+        required: true
+        httpMethod: POST
+        restPath: profile/avatar
+        arguments:
+          - name: input
+            typeRef: { name: AvatarInput }
+            required: true

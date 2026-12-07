@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -650,5 +651,23 @@ func TestWorkspaceRootIncludesProviderPackages(t *testing.T) {
 		if !strings.Contains(mirrored, want) {
 			t.Errorf("mirrored workspace missing %s:\n%s", want, mirrored)
 		}
+	}
+}
+
+// TestWorkspaceRootListsTheUIPackagesItHolds: the root lists the APIs'
+// form and record models (#699) only when the output root holds one, and a
+// site that depends on one is then not left out.
+func TestWorkspaceRootListsTheUIPackagesItHolds(t *testing.T) {
+	w, _ := partialWorkspace(t)
+	writePackageJSON(t, filepath.Join(w.RepositoryRoot, "web", "admin"), `{"name": "@acme/admin-site", "version": "0.0.0", "dependencies": {"@acme/a-ui": "workspace:*"}}`)
+	without := manifestWorkspaces(t, w)
+	if slices.Contains(without, UIPackagePattern) || !slices.Contains(without, LeftOutPattern+"../../web/admin") {
+		t.Fatalf("no ui package: workspaces %q, want no %s and the admin site left out", without, UIPackagePattern)
+	}
+	writePackageJSON(t, filepath.Join(w.OutputRoot, "ui", "typescript", "a"), `{"name": "@acme/a-ui", "version": "0.0.0"}`)
+	with := manifestWorkspaces(t, w)
+	want := []string{"types/typescript/*", "sdk/typescript/*", "api/*", "server/*/*", UIPackagePattern, "../../typescript/*", "../../web/*"}
+	if fmt.Sprint(with) != fmt.Sprint(want) {
+		t.Fatalf("a ui package: workspaces %q, want %q", with, want)
 	}
 }

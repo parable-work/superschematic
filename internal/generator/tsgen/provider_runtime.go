@@ -273,7 +273,7 @@ func workspaceMemberDirs(outputRoot string, skipGenerated bool) ([]string, error
 		if strings.HasPrefix(pattern, LeftOutPattern) {
 			continue
 		}
-		if skipGenerated && (slices.Contains(workspacePackagePatterns, pattern) || pattern == MirrorRoot+"/*") {
+		if skipGenerated && (slices.Contains(workspacePackagePatterns, pattern) || pattern == UIPackagePattern || pattern == MirrorRoot+"/*") {
 			continue
 		}
 		matches, err := filepath.Glob(filepath.Join(outputRoot, filepath.FromSlash(pattern), "package.json"))

@@ -26,6 +26,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
+	"github.com/parable-work/superschematic/internal/generator/tsuigen"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	"github.com/parable-work/superschematic/internal/generator/typegen"
 	"github.com/parable-work/superschematic/internal/loader/behaviorops"
@@ -2288,6 +2289,38 @@ func (r run) generateTypeScriptSDK() error {
 	}
 
 	r.Done("sdk-typescript", dir)
+	if r.Outputs.SDKUI() {
+		return r.measure("output.ui-typescript", func() error {
+			return r.generateTypeScriptUI(deps, apiOutput, sdkOutput)
+		})
+	}
+	return nil
+}
+
+// generateTypeScriptUI writes the API's form and record models, and
+// React's components over them, beside its TypeScript SDK (#699): a
+// package of its own at UIDir, a member of the Bun workspace that a Site
+// calling the API imports.
+func (r run) generateTypeScriptUI(deps map[string]*ir.Schema, apiOutput *apigen.APIOutput, sdkOutput *sdkgen.SDKOutput) error {
+	pkg, err := tsuigen.Generate(tsuigen.Options{
+		Schema:       r.Schema,
+		Dependencies: deps,
+		API:          apiOutput,
+		SDK:          sdkOutput,
+		Naming:       r.Options.Naming,
+		Note:         func(note string) { r.Logf("  - %s: %s\n", tsuigen.Name, note) },
+	})
+	if err != nil {
+		return fmt.Errorf("generator: typescript ui for %s: %w", r.Config.Name, err)
+	}
+	dir := UIDir(r.Options.OutputRoot, LangTypeScript, r.Config.Name)
+	if err := pkg.Write(dir); err != nil {
+		return fmt.Errorf("generator: typescript ui for %s: %w", r.Config.Name, err)
+	}
+	if err := r.writeTypeScriptWorkspace(); err != nil {
+		return err
+	}
+	r.Done(tsuigen.Name, dir)
 	return nil
 }
 

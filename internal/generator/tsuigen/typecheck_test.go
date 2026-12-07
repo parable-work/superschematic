@@ -1,0 +1,123 @@
+package tsuigen
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/sdkgen"
+	"github.com/parable-work/superschematic/internal/generator/tsgen"
+	"github.com/parable-work/superschematic/internal/testpaths"
+	"github.com/parable-work/superschematic/registry"
+)
+
+// The React releases the render test installs beside the package's
+// own devDependencies: a site brings its own React, the package's peer.
+const (
+	reactVersion    = "19.2.0"
+	reactDOMVersion = "19.2.0"
+)
+
+// TestTheGoldenPackageTypeChecksAndRenders writes fixture-ui-api's types
+// package, its SDK and its form and record models into one Bun workspace,
+// as a build does, and checks that the models' package is what the golden
+// pins; then runs tsc --noEmit on it, React's components with them, against
+// the SDK and @types/react, and runs test_ui_models.tsx in it with bun: the
+// models read and validate a form through the types package's validators,
+// submit through the SDK, map a 400's errors to their paths, and React's
+// components render a form, its errors and a record.
+func TestTheGoldenPackageTypeChecksAndRenders(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping the TypeScript check in -short mode")
+	}
+	bunPath, err := exec.LookPath("bun")
+	if err != nil {
+		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun not available: %v", err))
+	}
+	paths := testpaths.Local(t)
+	f := loadFixture(t)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tsOutput, err := tsgen.Generate(f.schema, tsgen.Options{SchemaName: fixtureService, Clock: fixtureClock, Registry: registry.New(naming.Default())})
+	if err != nil {
+		t.Fatalf("tsgen.Generate: %v", err)
+	}
+	typesDir := filepath.Join(root, "types", "typescript", fixtureService)
+	if err := tsgen.SetScalarLibSpec(tsOutput, paths, typesDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := tsgen.WriteTypes(tsOutput, typesDir); err != nil {
+		t.Fatal(err)
+	}
+	sdkDir := filepath.Join(root, "sdk", "typescript", fixtureService)
+	if err := sdkgen.WriteSDKWithTools(f.sdk, f.api, sdkDir, fixtureClock); err != nil {
+		t.Fatal(err)
+	}
+	uiDir := filepath.Join(root, "ui", "typescript", fixtureService)
+	if err := f.pkg.Write(uiDir); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range treeOf(t, filepath.Join("testdata", "golden", fixtureService)) {
+		got, err := os.ReadFile(filepath.Join(uiDir, name))
+		if err != nil || string(got) != string(want) {
+			t.Fatalf("%s is not what the golden pins (%v): regenerate it with -update", name, err)
+		}
+	}
+	if err := (tsgen.WorkspaceRoot{OutputRoot: root, Paths: paths}).Write(); err != nil {
+		t.Fatal(err)
+	}
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command(bunPath, args...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("bun %v in %s: %v\n%s", args, dir, err, out)
+		}
+	}
+	install := exec.Command(bunPath, "install")
+	install.Dir = root
+	if out, err := install.CombinedOutput(); err != nil {
+		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install failed (likely offline): %v\n%s", err, out))
+	}
+	run(uiDir, "x", "tsc", "--noEmit", "--pretty", "false", "-p", ".")
+
+	// React and its server renderer, which a site brings, beside the
+	// package's @types/react.
+	reactDir := filepath.Join(root, "react")
+	if err := os.MkdirAll(reactDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := fmt.Sprintf(`{"name":"react-for-tests","private":true,"dependencies":{"react":%q,"react-dom":%q}}`, reactVersion, reactDOMVersion)
+	if err := os.WriteFile(filepath.Join(reactDir, "package.json"), []byte(manifest), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reactInstall := exec.Command(bunPath, "install")
+	reactInstall.Dir = reactDir
+	if out, err := reactInstall.CombinedOutput(); err != nil {
+		testpaths.RequireOrSkipTS(t, fmt.Sprintf("bun install of react failed (likely offline): %v\n%s", err, out))
+	}
+	for _, pkg := range []string{"react", "react-dom"} {
+		link := filepath.Join(uiDir, "node_modules", pkg)
+		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.RemoveAll(link)
+		if err := os.Symlink(filepath.Join(reactDir, "node_modules", pkg), link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	test, err := os.ReadFile("test_ui_models.tsx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(uiDir, "ui.test.tsx"), test, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(uiDir, "test", "./ui.test.tsx")
+}

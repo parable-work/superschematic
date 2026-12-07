@@ -1,0 +1,48 @@
+{
+  "name": "@schemas/fixture-ui-api-ui",
+  "version": "1.0.0",
+  "description": "The form and record models of the fixture-ui-api API, and React's components over them.",
+  "type": "module",
+  "main": "index.ts",
+  "types": "index.ts",
+  "exports": {
+    ".": {
+      "types": "./index.ts",
+      "import": "./index.ts"
+    },
+    "./models": {
+      "types": "./models.ts",
+      "import": "./models.ts"
+    },
+    "./runtime": {
+      "types": "./runtime.ts",
+      "import": "./runtime.ts"
+    },
+    "./react": {
+      "types": "./react.tsx",
+      "import": "./react.tsx"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "author": "superschematic",
+  "license": "UNLICENSED",
+  "private": true,
+  "dependencies": {
+    "@schemas/fixture-ui-api-sdk": "workspace:*",
+    "@schemas/fixture-ui-api-types": "workspace:*"
+  },
+  "peerDependencies": {
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "react": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/react": "19.2.18",
+    "typescript": "7.0.2"
+  }
+}

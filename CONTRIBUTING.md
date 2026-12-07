@@ -71,7 +71,7 @@ By making a contribution to this project, I certify that:
 | [`internal/cmd/superschematic-core/`](internal/cmd/superschematic-core/) | The core with no extension linked, which `make cli-smoke` and the examples' scripts run; never shipped |
 | [`cli/`](cli/) | `cli.New(Config, ...Extension)` and the commands: `init`, `check`, `build`, `build-all`, `migrate`, `queries`, `json-schema`, `format`, `behaviors`, `env`, `catalog`, `new`, `stack`, `identity`, `tasks`, `conformance`, `erasure`, `audit`, `provider`, `builder` |
 | [`registry/`](registry/), [`generator/`](generator/), [`loader/`](loader/), [`schemadeps/`](schemadeps/) | The public packages an extension imports: the registry, the generators' entry points and the loader |
-| [`uimodel/`](uimodel/) | The labels, controls and display rules a generated UI applies to a schema, which Topcoat's Rust forms and records read, and a Site's TypeScript ones are to (#699); public, as an extension imports it |
+| [`uimodel/`](uimodel/) | The labels, controls and display rules a generated UI applies to a schema, which Topcoat's Rust forms and records and the TypeScript form and record models (`internal/generator/tsuigen`, #699) read; public, as an extension imports it |
 | [`internal/`](internal/) | The loader's frontends, the generators, the writers, the build plan and the cache |
 | [`ir/`](ir/) | The schema IR, its own Go module; [`ir/typescript/`](ir/typescript/) is `@superschematic/schema-ir`, its types and the data form's JSON Schema |
 | [`packages/`](packages/) | The authoring packages schemas import: `@superschematic/{schema,db,api,schema-config,stack,memory-store,tasks}` |
@@ -295,7 +295,7 @@ agent or a bot with write access counts.
 | `make scrub`          | No leftover mentions, identifiers or planning ids from the source tree this repository was extracted from, dot-paths such as `.github/` included |
 | `make all`            | build, test and lint: everything above except `docs`                 |
 
-Some Go tests run bun: the TypeScript compile checks in tsgen, sdkgen and
+Some Go tests run bun: the TypeScript compile checks in tsgen, sdkgen, tsuigen and
 tsrestgen, the TypeScript legs of the parity tests, the document executor
 tests and the schema-config JSON Schema check. They skip when bun, or an
 install they need, is missing. CI sets `SUPERSCHEMATIC_REQUIRE_TS_CHECKS=1`,

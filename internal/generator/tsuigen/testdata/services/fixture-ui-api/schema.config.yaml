@@ -1,0 +1,11 @@
+# The form and record models' fixture (#699): a shop whose inputs hold a
+# field of every kind a form renders, whose results show a value of every
+# shape a record shows, and whose references a paged, searched list
+# offers.
+name: fixture-ui-api
+kind: API
+outputs:
+  types:
+    typescript: { enabled: true }
+  sdk:
+    typescript: { enabled: true, ui: true }

@@ -98,6 +98,22 @@ var workspacePackagePatterns = []string{
 	"server/*/*",
 }
 
+// UIPackagePattern holds the APIs' form and record models (#699), each a
+// package beside its SDK. The root lists it only when the output root
+// holds one, so a root without any is the manifest it was.
+const UIPackagePattern = "ui/typescript/*"
+
+// generatedPatterns are the patterns of the generated packages the output
+// root holds: workspacePackagePatterns, and UIPackagePattern when a
+// package matches it.
+func (w WorkspaceRoot) generatedPatterns() []string {
+	patterns := append([]string(nil), workspacePackagePatterns...)
+	if matches, err := filepath.Glob(filepath.Join(w.OutputRoot, filepath.FromSlash(UIPackagePattern), "package.json")); err == nil && len(matches) > 0 {
+		patterns = append(patterns, UIPackagePattern)
+	}
+	return patterns
+}
+
 // LockfileName is the Bun workspace's lockfile, which an install at the
 // output root writes beside the root's package.json.
 const LockfileName = "bun.lock"
@@ -272,7 +288,7 @@ func (w WorkspaceRoot) Manifest() (string, error) {
 	manifest := workspaceManifest{
 		Name:         n.NpmWorkspacePackage(),
 		Private:      true,
-		Workspaces:   append([]string(nil), workspacePackagePatterns...),
+		Workspaces:   w.generatedPatterns(),
 		Dependencies: map[string]string{n.ScalarNpmPackage: "*"},
 	}
 	switch {
@@ -558,7 +574,7 @@ func (w WorkspaceRoot) providerMembers(workspaces []string) ([]string, error) {
 // package on disk nor another member, sorted.
 func (w WorkspaceRoot) leftOut(rel string, n naming.Naming) ([]string, error) {
 	present := map[string]bool{}
-	for _, pattern := range workspacePackagePatterns {
+	for _, pattern := range w.generatedPatterns() {
 		matches, err := filepath.Glob(filepath.Join(w.OutputRoot, filepath.FromSlash(pattern), "package.json"))
 		if err != nil {
 			return nil, err

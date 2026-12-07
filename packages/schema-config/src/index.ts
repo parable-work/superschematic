@@ -171,10 +171,11 @@ export type RustSdkOutputConfig = TargetOutputConfig & {
 };
 
 /**
- * The TypeScript SDK. With lazyValidation, the SDK loads its types package's validators and parsers, and with them superscalar's WebAssembly core, on its first call rather than when it is imported (D82): a browser bundle that splits code (Vite, bun build --splitting) carries them in a chunk of its own, out of the page's first load.
+ * The TypeScript SDK. With lazyValidation, the SDK loads its types package's validators and parsers, and with them superscalar's WebAssembly core, on its first call rather than when it is imported (D82): a browser bundle that splits code (Vite, bun build --splitting) carries them in a chunk of its own, out of the page's first load. With ui, the build writes the API's form and record models, typed from its schema, and React's components over them, as a package beside the SDK, `<scope>/<service>-ui` at ui/typescript/<service>, which a Site that calls the API imports (#699).
  */
 export type TypeScriptSdkOutputConfig = TargetOutputConfig & {
   readonly lazyValidation?: boolean;
+  readonly ui?: boolean;
 };
 
 /**

@@ -178,6 +178,44 @@ types package's values from its `/types` entry, enums and all, as
 `import { SessionTransport } from "@acme/shop-api-types/types"` does, since
 the package's root imports superscalar.
 
+### Forms and records
+
+An API whose config sets `ui` on its TypeScript SDK gets its form and
+record models too, typed from its schema, in a package beside the SDK,
+`<scope>/<service>-ui` at `ui/typescript/<service>`:
+
+```ts
+sdk: { [TargetLanguage.TypeScript]: { enabled: true, ui: true } }
+```
+
+Every site that calls the API imports the one package, with
+`"@acme/shop-api-ui": "workspace:*"` among its dependencies. It holds:
+
+- a form model per input type, `OrderInputForm`: each field's label,
+  control, rules and default, nested objects, rows of objects or values,
+  a group of an enum's members, a file, an amount in its currency, and a
+  value that names an item of another list (`RefersTo`), whose choices the
+  operation that lists the items gives, searched as the reader types;
+- an operation model per operation, `orderPlaceOrderOperation`: its
+  arguments beside its input, the permissions its route requires, and
+  `submit`, which calls the SDK's method;
+- a record model per result type, `OrderRecord`: each field the record
+  holds and how it shows (an enum's label, money in its currency, a date,
+  a nested record, a table of rows), its title and a table's columns.
+
+The labels, controls and display rules are the ones the Topcoat
+extension's Rust forms apply, read from the same shared model. A model
+holds no UI library: `runtime.ts` reads a form's controls as the input's
+JSON, validates it with the types package's validator, the SDK's own,
+and gives each error at its path, as the server's 400 does. The package's
+`./react` entry renders them for React (`Form`, `OperationForm`,
+`RecordView`, `RecordTable`, `useForm`, `useOperation`, `UIProvider`),
+with a class name on each element for the site's CSS and no style of
+its own. React is the package's optional peer: a site that renders the
+models some other way never loads it. The models import the types
+package's validators from its root, so a site that imports them loads
+superscalar with them, `lazyValidation` or not.
+
 ## Deploy it in a stack
 
 Name the site in `deploy`. It is exposed whether `expose` names it or

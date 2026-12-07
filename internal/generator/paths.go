@@ -39,3 +39,9 @@ func RulesDir(root, lang, schemaName string) string {
 func SDKDir(root, lang, schemaName string) string {
 	return filepath.Join(root, "sdk", lang, schemaName)
 }
+
+// UIDir returns the directory of an API's form and record models in a
+// language (#699), a package beside its SDK's.
+func UIDir(root, lang, schemaName string) string {
+	return filepath.Join(root, "ui", lang, schemaName)
+}

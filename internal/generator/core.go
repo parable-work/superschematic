@@ -177,6 +177,10 @@ func RegisterCore(reg *registry.Registry) error {
 				for _, lang := range c.Outputs.EnabledSDKLanguages() {
 					dirs = append(dirs, SDKDir(c.Options.OutputRoot, lang, c.Config.Name))
 				}
+				// The form and record models beside the TypeScript SDK (#699).
+				if c.Outputs.SDKUI() {
+					dirs = append(dirs, UIDir(c.Options.OutputRoot, LangTypeScript, c.Config.Name))
+				}
 				return dirs
 			},
 			Generate: func(c registry.GenerateContext) error {
