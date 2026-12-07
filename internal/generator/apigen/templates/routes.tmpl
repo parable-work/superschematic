@@ -689,10 +689,13 @@ func RegisterRoutes(r chi.Router, cfg Config) error {
 {{- if .MCP }}
 		registerMCP(r, cfg, mcpHandler)
 {{- end }}
-{{- if .HasMultiplexWebSocket }}
-		registerMultiplexSubscriptions(r, cfg)
-{{- end }}
 	})
+{{- if .HasMultiplexWebSocket }}
+
+	// The multiplexed subscription socket answers at its configured path,
+	// outside /api, and runs each subscription through r's routes.
+	registerMultiplexSubscriptions(r, cfg)
+{{- end }}
 
 	return nil
 }
@@ -2275,6 +2278,7 @@ func create{{ .HandlerName }}(impl {{ toGoName .Namespace }}Implementation{{ if 
 				w,
 				r,
 				sub,
+				{{ printf "%q" .Name }},
 				subscribable{{ .HandlerName }}Config,
 				pathParams,
 				func(subCtx context.Context, subReq *gohttp.Request) (any, error) {

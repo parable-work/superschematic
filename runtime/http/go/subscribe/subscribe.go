@@ -1244,7 +1244,7 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 				return false
 			}
 			if errEv != nil {
-				payload, _ := json.Marshal(Frame{
+				payload := sseFrameJSON(Frame{
 					Type:    "closed",
 					SubID:   subID,
 					Code:    errEv.Code,
@@ -1274,7 +1274,7 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 				expired = IsDeltaCursorExpired(resumeFrom, cfg.RetentionWindow, now())
 			}
 			if expired {
-				payload, _ := json.Marshal(Frame{
+				payload := sseFrameJSON(Frame{
 					Type:   "reset",
 					SubID:  subID,
 					Reason: "cursor_expired",
@@ -1313,7 +1313,7 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 				lastRunAt = now()
 				return true
 			}
-			payload, _ := json.Marshal(Frame{
+			payload := sseFrameJSON(Frame{
 				Type:    "closed",
 				SubID:   subID,
 				Code:    ev.Code,
@@ -1330,7 +1330,7 @@ func Serve(w http.ResponseWriter, r *http.Request, params ServeParams) {
 		}
 		items, err := ExtractDeltaItems(res, cursorField, limit)
 		if err != nil {
-			payload, _ := json.Marshal(Frame{
+			payload := sseFrameJSON(Frame{
 				Type:    "closed",
 				SubID:   subID,
 				Code:    "internal_error",

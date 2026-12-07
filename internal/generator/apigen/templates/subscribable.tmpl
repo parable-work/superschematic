@@ -39,6 +39,7 @@ func serveSubscribable(
 	w gohttp.ResponseWriter,
 	r *gohttp.Request,
 	route *subscribableRoute,
+	subID string,
 	cfg runtimesubscribe.Config,
 	pathParams map[string]string,
 	run func(ctx context.Context, req *gohttp.Request) (any, error),
@@ -53,6 +54,7 @@ func serveSubscribable(
 	runtimesubscribe.Serve(w, r, runtimesubscribe.ServeParams{
 		Config:     cfg,
 		Hub:        hub,
+		SubID:      subID,
 		PathParams: pathParams,
 		RecheckAuth: func(req *gohttp.Request) (*gohttp.Request, *runtimesubscribe.ErrorEvent) {
 			return runtimesubscribe.RecheckMiddlewares(req, recheck...)
@@ -162,7 +164,7 @@ func registerMultiplexSubscriptions(r chi.Router, cfg Config) {
 				return runtimesubscribe.RecheckMiddlewares(req, route.recheck...)
 			},
 			Run: func(ctx context.Context, baseReq *gohttp.Request, params map[string]any) (any, error) {
-				return runMultiplexRoute(ctx, r, baseReq, {{ printf "%q" .RoutePath }}, params)
+				return runMultiplexRoute(ctx, r, baseReq, {{ printf "%q" (printf "/api%s" .RoutePath) }}, params)
 			},
 		}
 		addOp({{ printf "%q" .Name }}, {{ printf "%q" (printf "%s.%s" .Namespace .Name) }}, op)
@@ -193,10 +195,15 @@ func runMultiplexRoute(ctx context.Context, router gohttp.Handler, baseReq *goht
 	if encoded := q.Encode(); encoded != "" {
 		target += "?" + encoded
 	}
-	req := baseReq.Clone(ctx)
-	req.Method = gohttp.MethodGet
-	req.URL, _ = url.Parse(target)
-	req.RequestURI = target
+	// A new request through the whole router: the socket's request carries
+	// chi's routing context for the socket's own path, which chi would
+	// route by again.
+	req, err := gohttp.NewRequestWithContext(context.WithValue(ctx, chi.RouteCtxKey, nil), gohttp.MethodGet, target, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.RemoteAddr = baseReq.RemoteAddr
+	req.Host = baseReq.Host
 	req.Header = baseReq.Header.Clone()
 	req.Header.Set("Accept", "application/json")
 	req.Header.Del("Upgrade")

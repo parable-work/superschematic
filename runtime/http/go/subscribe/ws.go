@@ -56,11 +56,10 @@ func UpgradeWebSocket(w http.ResponseWriter, r *http.Request) (*WSConn, error) {
 	if key == "" {
 		return nil, errors.New("missing Sec-WebSocket-Key header")
 	}
-	hijacker, ok := w.(http.Hijacker)
-	if !ok {
-		return nil, errors.New("response writer does not support hijacking")
-	}
-	conn, rw, err := hijacker.Hijack()
+	// A ResponseController reaches the connection through every middleware
+	// writer that unwraps to the server's (Unwrap), as a route's request
+	// log's does.
+	conn, rw, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		return nil, fmt.Errorf("hijack websocket connection: %w", err)
 	}

@@ -36,7 +36,7 @@ const (
 
 // Frame is one wire frame emitted by delta SSE or multiplexed WebSocket (#927).
 type Frame struct {
-	Type    string `json:"type"`
+	Type    string `json:"type,omitempty"`
 	SubID   string `json:"subId,omitempty"`
 	Cursor  string `json:"cursor,omitempty"`
 	ID      string `json:"id,omitempty"`
@@ -45,6 +45,14 @@ type Frame struct {
 	Code    string `json:"code,omitempty"`
 	Status  int    `json:"status,omitempty"`
 	Message string `json:"message,omitempty"`
+}
+
+// sseFrameJSON is a frame's data on an SSE stream, whose event line names
+// its type: the frame without type, as the TypeScript runtime writes it.
+func sseFrameJSON(f Frame) []byte {
+	f.Type = ""
+	b, _ := json.Marshal(f)
+	return b
 }
 
 // DeltaItem is one normalized row extracted from a delta subscription read (#927).

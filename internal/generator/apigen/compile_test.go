@@ -175,6 +175,18 @@ func buildPublicAPIOver(t *testing.T, provider apigen.AuthProvider, apiService s
 // principal @rateLimit keys (D131).
 func buildPublicAPIWithKeys(t *testing.T, provider apigen.AuthProvider, apiService string, dbSchema *ir.Schema, rateLimitKeys []apigen.RateLimitKey, mutateAPI ...func(*ir.Schema)) string {
 	t.Helper()
+	return buildPublicAPI(t, provider, apiService, dbSchema, rateLimitKeys, nil, mutateAPI...)
+}
+
+// buildFixtureAPIWithSubscriptions is buildFixtureAPI with
+// outputs.api.subscriptions set (#927).
+func buildFixtureAPIWithSubscriptions(t *testing.T, provider apigen.AuthProvider, subscriptions *apigen.SubscriptionsConfig, mutateAPI ...func(*ir.Schema)) string {
+	t.Helper()
+	return buildPublicAPI(t, provider, "fixture-api", nil, nil, subscriptions, mutateAPI...)
+}
+
+func buildPublicAPI(t *testing.T, provider apigen.AuthProvider, apiService string, dbSchema *ir.Schema, rateLimitKeys []apigen.RateLimitKey, subscriptions *apigen.SubscriptionsConfig, mutateAPI ...func(*ir.Schema)) string {
+	t.Helper()
 	if testing.Short() {
 		t.Skip("skipping compile check in -short mode")
 	}
@@ -267,6 +279,7 @@ func buildPublicAPIWithKeys(t *testing.T, provider apigen.AuthProvider, apiServi
 		UpstreamSchema: "fixture-db",
 		UpstreamIR:     dbSchema,
 		RateLimitKeys:  rateLimitKeys,
+		Subscriptions:  subscriptions,
 		Clock:          fixedClock,
 	})
 	if err != nil {
