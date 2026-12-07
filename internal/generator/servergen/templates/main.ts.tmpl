@@ -246,6 +246,15 @@ async function main(): Promise<void> {
 {{- end }}
   const subscriptionListeners: readonly PostgresSubscriptionListener[] = [{{ range $i, $d := .SubscriptionDatabases }}{{ if $i }}, {{ end }}{{ $d.SubscriptionsListener }}{{ end }}];
 {{- end }}
+{{- if .SQLiteSubscriptionDatabases }}
+
+  // A SQLite file's commits wake the @subscribable read operations over it,
+  // in this process (#891).
+{{- range .SQLiteSubscriptionDatabases }}
+  const {{ .SubscriptionsHub }} = createSubscriptionHub();
+  attachSqliteSubscriptions({{ .Var }}, {{ .SubscriptionsHub }});
+{{- end }}
+{{- end }}
 {{- template "ts-loopback" . }}
 {{- if .Clients }}
 
@@ -492,9 +501,20 @@ async function main(): Promise<void> {
     draining = true;
     logger.info('shutting down', { signal });
     // The spans still buffered are flushed once the requests are done.
-{{- if .HasPostgresSubscriptions }}
+{{- if and .HasPostgresSubscriptions (not .SQLiteSubscriptionDatabases) }}
     // End SSE streams and LISTEN connections first so open streams reconnect cleanly before drain.
     Promise.allSettled(subscriptionListeners.map(listener => listener.close({{ if gt .DrainJitterMs 0 }}{{ .DrainJitterMs }}{{ end }})))
+      .then(() => drain(server{{ if .SQLiteDatabases }}, dependencies{{ else if .Databases }}, pools{{ end }}))
+{{- else if .SQLiteSubscriptionDatabases }}
+    // End SSE streams first so open streams reconnect cleanly before drain.
+    Promise.allSettled([
+{{- if .HasPostgresSubscriptions }}
+      ...subscriptionListeners.map(listener => listener.close({{ if gt .DrainJitterMs 0 }}{{ .DrainJitterMs }}{{ end }})),
+{{- end }}
+{{- range .SQLiteSubscriptionDatabases }}
+      {{ .SubscriptionsHub }}.drain({{ if gt $.DrainJitterMs 0 }}{{ $.DrainJitterMs }}{{ end }}),
+{{- end }}
+    ])
       .then(() => drain(server{{ if .SQLiteDatabases }}, dependencies{{ else if .Databases }}, pools{{ end }}))
 {{- else }}
     drain(server{{ if .SQLiteDatabases }}, dependencies{{ else if .Databases }}, pools{{ end }})

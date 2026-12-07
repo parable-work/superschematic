@@ -834,7 +834,8 @@ type TypeScriptDatabase struct {
 
 	// SubscriptionsHub and SubscriptionsListener are the hub and dedicated
 	// Postgres LISTEN listener variables created when at least one served API
-	// on this Postgres database has @subscribable operations (#696).
+	// on this database has @subscribable operations (#696). A SQLite file's
+	// hub has no listener: its commits reach the hub in the process (#891).
 	SubscriptionsHub      string
 	SubscriptionsListener string
 
@@ -1301,10 +1302,14 @@ func PlanTypeScript(in TypeScriptInput) (*TypeScriptServer, error) {
 				}
 				api.IdempotencyStore = fmt.Sprintf("%s(%s, %s.idempotencyTable)", store, d.Var, api.Module)
 			}
-			if o.HasSubscribable() && mountRoutes && !d.SQLite {
+			if o.HasSubscribable() && mountRoutes {
 				if d.SubscriptionsHub == "" {
 					d.SubscriptionsHub = taken.take(varStem(db) + "Subscriptions")
-					d.SubscriptionsListener = taken.take(varStem(db) + "SubscriptionListener")
+					// A SQLite file's hub hears the file's own commits in the
+					// process (#891); a Postgres database's hears LISTEN.
+					if !d.SQLite {
+						d.SubscriptionsListener = taken.take(varStem(db) + "SubscriptionListener")
+					}
 				}
 				api.Subscriptions = d.SubscriptionsHub
 			}
@@ -1801,6 +1806,18 @@ func (s *TypeScriptServer) HasPostgresSubscriptions() bool {
 	return len(s.SubscriptionDatabases()) > 0
 }
 
+// SQLiteSubscriptionDatabases returns the SQLite files whose commits wake a
+// hub of @subscribable read operations in the process (#891).
+func (s *TypeScriptServer) SQLiteSubscriptionDatabases() []*TypeScriptDatabase {
+	var out []*TypeScriptDatabase
+	for _, d := range s.Databases {
+		if d.SQLite && d.SubscriptionsHub != "" {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
 // SubscriptionDatabases returns the Postgres databases that open a dedicated
 // LISTEN subscription listener (#696).
 func (s *TypeScriptServer) SubscriptionDatabases() []*TypeScriptDatabase {
@@ -1847,8 +1864,11 @@ func (s *TypeScriptServer) MultiplexWebSocketAPIs() []*TypeScriptAPI {
 // main entry.
 func (s *TypeScriptServer) RuntimeImports() []string {
 	out := []string{"createLogger"}
-	if s.HasPostgresSubscriptions() || s.HasMultiplexWebSocket() {
+	if s.HasPostgresSubscriptions() || s.HasMultiplexWebSocket() || len(s.SQLiteSubscriptionDatabases()) > 0 {
 		out = append(out, "createSubscriptionHub")
+	}
+	if len(s.SQLiteSubscriptionDatabases()) > 0 {
+		out = append(out, "attachSqliteSubscriptions")
 	}
 	if s.HasMultiplexWebSocket() {
 		out = append(out, "MultiplexSubscriptionSession", "type MultiplexSocket")

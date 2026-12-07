@@ -16,6 +16,58 @@ import (
 )
 
 func TestTypeScriptServerWiresPostgresSubscriptions(t *testing.T) {
+	srv, mainTS := planSubscribableTypeScriptServer(t, "")
+	if !srv.HasPostgresSubscriptions() {
+		t.Fatal("expected HasPostgresSubscriptions() == true")
+	}
+	for _, want := range []string{
+		"createSubscriptionHub",
+		"createPostgresSubscriptionListener",
+		"type PostgresSubscriptionListener",
+		"const shopDbSubscriptions = createSubscriptionHub();",
+		"const shopDbSubscriptionListener = createPostgresSubscriptionListener(",
+		"await shopDbSubscriptionListener.start();",
+		"subscriptions: shopDbSubscriptions",
+		"subscriptionListeners.map(listener => listener.close())",
+	} {
+		if !strings.Contains(mainTS, want) {
+			t.Errorf("main.ts missing %q:\n%s", want, mainTS)
+		}
+	}
+}
+
+// A database that lists sqlite first wakes its subscriptions in the process:
+// main.ts gives the file a hub, attaches the file's commits to it, passes it
+// to the router, and drains it on shutdown (#891). It opens no LISTEN.
+func TestTypeScriptServerWiresSQLiteSubscriptions(t *testing.T) {
+	srv, mainTS := planSubscribableTypeScriptServer(t, tsrestgen.SQLiteDialect)
+	if srv.HasPostgresSubscriptions() {
+		t.Fatal("a SQLite database opens no LISTEN listener")
+	}
+	for _, want := range []string{
+		"createSubscriptionHub,",
+		"attachSqliteSubscriptions,",
+		"const shopDbSubscriptions = createSubscriptionHub();",
+		"attachSqliteSubscriptions(shopDbDatabase, shopDbSubscriptions);",
+		"subscriptions: shopDbSubscriptions",
+		"shopDbSubscriptions.drain(),",
+	} {
+		if !strings.Contains(mainTS, want) {
+			t.Errorf("main.ts missing %q:\n%s", want, mainTS)
+		}
+	}
+	for _, unwanted := range []string{"createPostgresSubscriptionListener", "subscriptionListeners"} {
+		if strings.Contains(mainTS, unwanted) {
+			t.Errorf("main.ts holds %q:\n%s", unwanted, mainTS)
+		}
+	}
+}
+
+// planSubscribableTypeScriptServer plans and writes a Bun server of an API
+// with a @subscribable list over shop-db, whose first dialect is dialect
+// (Postgres when empty), and returns the plan and its main.ts.
+func planSubscribableTypeScriptServer(t *testing.T, dialect string) (*servergen.TypeScriptServer, string) {
+	t.Helper()
 	schema := ir.NewSchema("shop-api", ir.SchemaKindAPI)
 	schema.Dependencies = []ir.ServiceRef{{Name: "shop-db", Kind: ir.SchemaKindDB}}
 	schema.Types["OrderView"] = &ir.TypeDef{
@@ -55,6 +107,9 @@ func TestTypeScriptServerWiresPostgresSubscriptions(t *testing.T) {
 		t.Fatalf("tsrestgen.Generate: %v", err)
 	}
 	tsAPI.Deps.Database = "shop-db"
+	if dialect != "" {
+		tsAPI.Deps.Dialect = dialect
+	}
 	tsAPI.HasEnvConfig = true
 
 	cfg := &envgen.ConfigOutput{
@@ -86,9 +141,6 @@ func TestTypeScriptServerWiresPostgresSubscriptions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanTypeScript: %v", err)
 	}
-	if !srv.HasPostgresSubscriptions() {
-		t.Fatal("expected HasPostgresSubscriptions() == true")
-	}
 	if err := servergen.WriteTypeScript(srv, dir); err != nil {
 		t.Fatalf("WriteTypeScript: %v", err)
 	}
@@ -96,19 +148,5 @@ func TestTypeScriptServerWiresPostgresSubscriptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mainTS := string(mainBytes)
-	for _, want := range []string{
-		"createSubscriptionHub",
-		"createPostgresSubscriptionListener",
-		"type PostgresSubscriptionListener",
-		"const shopDbSubscriptions = createSubscriptionHub();",
-		"const shopDbSubscriptionListener = createPostgresSubscriptionListener(",
-		"await shopDbSubscriptionListener.start();",
-		"subscriptions: shopDbSubscriptions",
-		"subscriptionListeners.map(listener => listener.close())",
-	} {
-		if !strings.Contains(mainTS, want) {
-			t.Errorf("main.ts missing %q:\n%s", want, mainTS)
-		}
-	}
+	return srv, string(mainBytes)
 }
