@@ -59,7 +59,9 @@ func TestSubscribableRustRoutesGeneration(t *testing.T) {
 		"max_streams_per_caller: 2",
 		"pub subscriptions: SubscriptionHub",
 		"if accepts_event_stream(&headers)",
-		"serve_subscription(ServeSubscriptionParams",
+		"serve_subscription_with_options(ServeSubscriptionParams",
+		`sub_id: Some("getTenant".to_owned()),`,
+		`.or_else(|| ctx.query_params.get("cursor").cloned())`,
 		"extract_subscription_payload(resp)",
 	} {
 		if !strings.Contains(routerSrc, want) {
@@ -127,7 +129,8 @@ func TestSubscribableRustAPICrateLiveSSE(t *testing.T) {
 	}
 	withoutEncryption(schema)
 	withSubscribableGetTenant(schema)
-	cargoTestAPICrate(t, "fixture-api", schema, "subscribable_live", subscribableRouterTest)
+	withDeltaListTenants(schema)
+	cargoTestAPICrate(t, "fixture-api", schema, "subscribable_live", subscribableRouterTest+deltaRouterTest)
 }
 
 const subscribableRouterTest = `use std::sync::atomic::{AtomicBool, Ordering};
@@ -167,6 +170,8 @@ impl Authenticator for RevocableAuth {
 
 struct StubTenants {
     name: Arc<Mutex<String>>,
+    // listTenants' rows: a tenant's id and its userCount (#927's delta list).
+    rows: Arc<Mutex<Vec<(&'static str, f64)>>>,
 }
 
 fn uuid(text: &str) -> types::IdentityUUID {
@@ -196,7 +201,14 @@ impl TenantImplementation for StubTenants {
         _ctx: RequestContext,
         _args: TenantListTenantsArgs,
     ) -> Result<Vec<types::TenantView>, ApiError> {
-        Ok(vec![])
+        let rows = self.rows.lock().unwrap().clone();
+        Ok(rows
+            .into_iter()
+            .map(|(id, users)| types::TenantView {
+                user_count: users,
+                ..view(uuid(id), "T")
+            })
+            .collect())
     }
     async fn create_tenant(
         &self,
@@ -244,6 +256,7 @@ async fn generated_rust_subscribable_route_end_to_end() {
 
     let tenants = Arc::new(StubTenants {
         name: Arc::clone(&name),
+        rows: Arc::new(Mutex::new(Vec::new())),
     });
     let impls = Implementations {
         session: tenants.clone(),

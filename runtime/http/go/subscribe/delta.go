@@ -143,20 +143,33 @@ func normalizeCursorValue(val any) string {
 	switch v := val.(type) {
 	case json.Number:
 		if iv, err := v.Int64(); err == nil {
-			return fmt.Sprintf("%020d", iv)
+			return padCursorNumber(strconv.FormatInt(iv, 10))
+		}
+		if fv, err := v.Float64(); err == nil {
+			return padCursorNumber(strconv.FormatFloat(fv, 'f', -1, 64))
 		}
 		return v.String()
 	case float64:
-		return fmt.Sprintf("%020d", int64(v))
+		return padCursorNumber(strconv.FormatFloat(v, 'f', -1, 64))
 	case int64:
-		return fmt.Sprintf("%020d", v)
+		return padCursorNumber(strconv.FormatInt(v, 10))
 	case int:
-		return fmt.Sprintf("%020d", v)
+		return padCursorNumber(strconv.Itoa(v))
 	case string:
 		return v
 	default:
 		return fmt.Sprint(v)
 	}
+}
+
+// padCursorNumber left-pads a number's text with zeros to 20 characters,
+// as the TypeScript runtime's String(n).padStart(20, '0') does, so the
+// three runtimes write one cursor for one row.
+func padCursorNumber(text string) string {
+	if len(text) >= 20 {
+		return text
+	}
+	return strings.Repeat("0", 20-len(text)) + text
 }
 
 // CompareDeltaCursors orders two delta cursors lexicographically.

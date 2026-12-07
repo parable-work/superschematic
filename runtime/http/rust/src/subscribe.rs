@@ -258,11 +258,17 @@ fn normalize_cursor_value(val: &Value) -> String {
         Value::Null => String::new(),
         Value::String(s) => s.clone(),
         Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                format!("{i:020}")
+            // A number's text left-padded with zeros to 20 characters, as
+            // the TypeScript runtime's String(n).padStart(20, '0') writes
+            // it: 3 and 3.0 are both "3", and 3.5 is "3.5".
+            let text = if let Some(i) = n.as_i64() {
+                i.to_string()
+            } else if let Some(u) = n.as_u64() {
+                u.to_string()
             } else {
-                n.to_string()
-            }
+                n.as_f64().map_or_else(|| n.to_string(), |f| f.to_string())
+            };
+            format!("{text:0>20}")
         }
         other => other.to_string(),
     }
@@ -1003,9 +1009,15 @@ pub fn canonical_json(value: &Value) -> String {
 pub fn hash_result(value: &Value) -> String {
     let canonical = canonical_json(value);
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    // Each UTF-16 unit's low byte, then its high byte when it is above
+    // 0xff, as TypeScript's and Go's hashes read them.
     for unit in canonical.encode_utf16() {
-        h ^= u64::from(unit);
+        h ^= u64::from(unit & 0xff);
         h = h.wrapping_mul(0x0100_0000_01b3);
+        if unit > 0xff {
+            h ^= u64::from(unit >> 8);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
     }
     format!("{h:016x}")
 }
@@ -2039,6 +2051,33 @@ mod tests {
         assert_eq!(canonical_json(&a), canonical_json(&b));
         assert_eq!(hash_result(&a), hash_result(&b));
         assert_eq!(hash_result(&a).len(), 16);
+        // A number cursor is its text padded to 20 characters, as
+        // TypeScript's String(n).padStart(20, '0'): 3.0 and 3 alike.
+        let rows = json!([
+            {"id": "a", "n": 3.0},
+            {"id": "b", "n": 3},
+            {"id": "c", "n": 3.5},
+            {"id": "d", "n": "2026-01-02T03:04:05Z"}
+        ]);
+        let cursors: Vec<String> = extract_delta_items(&rows, "n", 0)
+            .into_iter()
+            .map(|item| item.cursor)
+            .collect();
+        assert_eq!(
+            cursors,
+            [
+                "00000000000000000003|a",
+                "00000000000000000003|b",
+                "000000000000000003.5|c",
+                "2026-01-02T03:04:05Z|d"
+            ]
+        );
+        // The digest TypeScript's hashResult and Go's HashResult give for
+        // this text, whose units above 0xff count by their two bytes.
+        assert_eq!(
+            hash_result(&json!({"name": "Zo\u{eb} \u{6771}\u{4eac} \u{1F600}"})),
+            "21207c99654a9ed9"
+        );
 
         let parsed = parse_last_event_id(Some("42:0123456789abcdef"));
         assert_eq!(parsed, Some((42, "0123456789abcdef".to_owned())));

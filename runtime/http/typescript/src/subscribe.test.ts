@@ -15,6 +15,7 @@ import {
   attachSqliteSubscriptions,
   canonicalJson,
   createSubscriptionHub,
+  extractDeltaItems,
   hashResult,
   matchesWatch,
   parseSubscriptionNotice,
@@ -141,6 +142,26 @@ function makeSpec(subscribable: OperationSubscribable, overrides: Partial<Operat
 }
 
 describe('subscribe helpers', () => {
+  test('hashResult gives the digest the Go and Rust runtimes give', () => {
+    expect(hashResult('')).toBe('cbf29ce484222325');
+    expect(hashResult('{"name":"Zoë 東京 😀"}')).toBe('21207c99654a9ed9');
+  });
+
+  test('extractDeltaItems writes the number cursors the Go and Rust runtimes write', () => {
+    const rows = [
+      { id: 'a', n: 3.0 },
+      { id: 'b', n: 3 },
+      { id: 'c', n: 3.5 },
+      { id: 'd', n: '2026-01-02T03:04:05Z' },
+    ];
+    expect(extractDeltaItems(rows, 'n').map((item) => item.cursor)).toEqual([
+      '00000000000000000003|a',
+      '00000000000000000003|b',
+      '000000000000000003.5|c',
+      '2026-01-02T03:04:05Z|d',
+    ]);
+  });
+
   test('acceptsEventStream negotiates Accept header', () => {
     expect(acceptsEventStream(new Headers({ accept: 'text/event-stream' }))).toBe(true);
     expect(acceptsEventStream(new Headers({ accept: 'application/json, text/event-stream;q=0.8' }))).toBe(true);

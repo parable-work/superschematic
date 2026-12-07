@@ -248,6 +248,38 @@ func TestCanonicalJSONAndHashParity(t *testing.T) {
 	if got := HashResult(""); got != "cbf29ce484222325" {
 		t.Fatalf("HashResult(\"\") = %q, want cbf29ce484222325", got)
 	}
+	// Units above 0xff count by their two bytes, as TypeScript's hashResult
+	// and the Rust runtime's hash_result read them.
+	if got := HashResult(`{"name":"Zoë 東京 😀"}`); got != "21207c99654a9ed9" {
+		t.Fatalf("HashResult(non-Latin-1) = %q, want 21207c99654a9ed9", got)
+	}
+}
+
+// A number cursor is its text padded to 20 characters, as TypeScript's
+// String(n).padStart(20, '0') writes it: 3.0 and 3 alike, 3.5 unrounded.
+func TestDeltaCursorParity(t *testing.T) {
+	items, err := ExtractDeltaItems([]any{
+		map[string]any{"id": "a", "n": 3.0},
+		map[string]any{"id": "b", "n": 3},
+		map[string]any{"id": "c", "n": 3.5},
+		map[string]any{"id": "d", "n": "2026-01-02T03:04:05Z"},
+	}, "n", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, item := range items {
+		got = append(got, item.Cursor)
+	}
+	want := []string{
+		"00000000000000000003|a",
+		"00000000000000000003|b",
+		"000000000000000003.5|c",
+		"2026-01-02T03:04:05Z|d",
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("cursors = %v, want %v", got, want)
+	}
 }
 
 func TestServeSSELifecycle(t *testing.T) {

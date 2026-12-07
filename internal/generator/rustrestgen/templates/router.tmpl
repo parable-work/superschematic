@@ -99,8 +99,9 @@ use {{ .RuntimeCrateIdent }}::{download_bytes_response, FileSpec};
 #[cfg(feature = "server")]
 use {{ .RuntimeCrateIdent }}::subscribe::{
     accepts_event_stream, error_event_from_api_error, extract_subscription_payload,
-    serve_subscription, OperationSubscribable, ServeSubscriptionParams, SubscribableMode,
-    SubscriptionCaller, SubscriptionWatch, SubscriptionWatchFilter,
+    serve_subscription_with_options, OperationSubscribable, ServeSubscriptionOptions,
+    ServeSubscriptionParams, SubscribableMode, SubscriptionCaller, SubscriptionWatch,
+    SubscriptionWatchFilter,
 };
 use {{ .RuntimeCrateIdent }}::subscribe::SubscriptionHub;
 {{- end }}
@@ -1076,10 +1077,13 @@ async fn handle_{{ .SnakeName }}(
 {{- end }}
 {{- if and .Subscribable $.SubscriptionsSSEEnabled }}
     if accepts_event_stream(&headers) {
+        // A delta stream resumes from Last-Event-ID, else from ?cursor=, as
+        // the TypeScript and Go servers do (#927).
         let last_event_id = headers
             .get("last-event-id")
             .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
+            .map(str::to_owned)
+            .or_else(|| ctx.query_params.get("cursor").cloned());
         let caller = SubscriptionCaller::from_request(
             ctx.principal.as_ref(),
             ctx.service_caller.as_ref(),
@@ -1148,7 +1152,7 @@ async fn handle_{{ .SnakeName }}(
         let run_state = Arc::clone(&state);
         let base_ctx = ctx;
         let run_request_id = request_id;
-        return serve_subscription(ServeSubscriptionParams {
+        return serve_subscription_with_options(ServeSubscriptionParams {
             config: subscribable_configs::{{ .SubscribableConstName }},
             hub: state.subscriptions.clone(),
             path_params: sub_path_params,
@@ -1177,6 +1181,11 @@ async fn handle_{{ .SnakeName }}(
                     extract_subscription_payload(resp)
                 })
             }),
+        }, ServeSubscriptionOptions {
+            // A frame's subId is the operation's name, as the TypeScript
+            // server's is.
+            sub_id: Some({{ rustString .Name }}.to_owned()),
+            ..ServeSubscriptionOptions::default()
         });
     }
 {{- end }}
