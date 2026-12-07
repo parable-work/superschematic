@@ -5,8 +5,10 @@
  *
  * It reads each @subscribable operation through one store: two readers of an
  * operation with the same arguments share one stream and one result, and a
- * reader gets a state, loading, a result or an error. It knows no UI
- * library; react.ts is React's binding of it.
+ * reader gets a state, loading, a result or an error. A @paginated one is
+ * also read a page at a time. Its write sends a write that may show before
+ * the server answers, and marks stale the results that watch the table the
+ * write changes. It knows no UI library; react.ts is React's binding of it.
  *
  * @example
  * ```typescript
@@ -19,13 +21,109 @@
  * ```
  */
 
-import { Store } from './store';
-import type { MethodArgs, Query, StoreOptions, Streamed } from './store';
+import { Store, withIdempotencyKey } from './store';
+import type { MethodArgs, Optimistic, PagedQuery, PageItem, Query, Resolved, StoreOptions, Streamed } from './store';
+import { newIdempotencyKey } from './client';
 import type { FixtureSubApiSDK } from './index';
 import type { OrdersNamespace } from './namespaces/orders';
 
-export { DEFAULT_CLOSE_DELAY_MS, Store, queryKey, toLiveError } from './store';
-export type { DeltaShape, LiveError, Query, QuerySource, QueryState, StoreOptions } from './store';
+export {
+  DEFAULT_CLOSE_DELAY_MS,
+  DEFAULT_MIN_INTERVAL_MS,
+  DEFAULT_STALE_SETTLE_MS,
+  Store,
+  queryKey,
+  toLiveError,
+  withIdempotencyKey,
+} from './store';
+export type {
+  DeltaShape,
+  LiveError,
+  Optimistic,
+  PageItem,
+  PageOf,
+  PagedQuery,
+  PagedState,
+  Query,
+  QuerySource,
+  QueryState,
+  StoreOptions,
+  WriteOptions,
+} from './store';
+export { newIdempotencyKey } from './client';
+
+/**
+ * Every live read of the API, by its operation: the arguments its results
+ * are kept by, a scoped namespace's scope first, and its result. A write's
+ * optimistic change is typed by it.
+ */
+export interface FixtureSubApiReads {
+  'orders.orderFeed': { args: [params?: MethodArgs<OrdersNamespace['subscribeOrderFeed']>[0]]; data: Streamed<OrdersNamespace['subscribeOrderFeed']> };
+  'orders.listOrders': { args: []; data: Streamed<OrdersNamespace['subscribeListOrders']> };
+  'orders.pagedOrders': { args: [params?: MethodArgs<OrdersNamespace['subscribePagedOrders']>[0]]; data: Streamed<OrdersNamespace['subscribePagedOrders']> };
+  'orders.getOrder': { args: [id: MethodArgs<OrdersNamespace['subscribeGetOrder']>[0]]; data: Streamed<OrdersNamespace['subscribeGetOrder']> };
+}
+
+/**
+ * Every write of the API, by its operation: its SDK method, and the reads
+ * whose results its optimistic change may edit, those that watch the table
+ * it changes, or every read for a write that names no table.
+ */
+export interface FixtureSubApiWrites {
+  'orders.placeOrder': { method: OrdersNamespace['placeOrder']; touches: 'orders.orderFeed' | 'orders.listOrders' | 'orders.pagedOrders' | 'orders.getOrder' };
+  'orders.updateOrderStatus': { method: OrdersNamespace['updateOrderStatus']; touches: 'orders.orderFeed' | 'orders.listOrders' | 'orders.pagedOrders' | 'orders.getOrder' };
+}
+
+/** What FixtureSubApiLive.write takes beside the write and its arguments. */
+export interface LiveWriteOptions<W extends keyof FixtureSubApiWrites> {
+  /**
+   * The write's optimistic change: for each read it touches, a function
+   * from each cached result of it, with that result's arguments, to the
+   * result to show until the write is answered.
+   */
+  optimistic?: Optimistic<FixtureSubApiReads, FixtureSubApiWrites[W]['touches']>;
+  /**
+   * The Idempotency-Key an @idempotent write sends (D140): the one its
+   * first send made, when this send is its retry. A new one when absent.
+   */
+  idempotencyKey?: string;
+  /** The scope of a write of a scoped namespace. */
+  scope?: string;
+}
+
+/** How a write is sent: the tables it changes and its call of the SDK. */
+interface WriteSpec {
+  readonly tables: readonly string[];
+  readonly idempotent: boolean;
+  send(sdk: FixtureSubApiSDK, scope: string | undefined, args: readonly unknown[], idempotencyKey: string | undefined): Promise<unknown>;
+}
+
+/** Each write's spec, from the schema. */
+const WRITES: { readonly [W in keyof FixtureSubApiWrites]: WriteSpec } = {
+  'orders.placeOrder': {
+    tables: [],
+    idempotent: true,
+    send: (sdk, _scope, args, idempotencyKey) =>
+      sdk.orders.placeOrder(
+        ...(withIdempotencyKey(args, 1, idempotencyKey) as MethodArgs<OrdersNamespace['placeOrder']>)
+      ),
+  },
+  'orders.updateOrderStatus': {
+    tables: ['Order'],
+    idempotent: false,
+    send: (sdk, _scope, args) =>
+      sdk.orders.updateOrderStatus(
+        ...(args as MethodArgs<OrdersNamespace['updateOrderStatus']>)
+      ),
+  },
+};
+
+function requireScope(write: string, scope: string | undefined): string {
+  if (scope === undefined) {
+    throw new Error(`${write}: a write of a scoped namespace needs its scope`);
+  }
+  return scope;
+}
 
 /**
  * The live client: the SDK it reads through, the store it keeps the results
@@ -47,6 +145,26 @@ export class FixtureSubApiLive {
     this.store = options instanceof Store ? options : new Store(options);
     this.orders = new OrdersLive(this);
   }
+
+  /**
+   * Sends a write through the SDK. options.optimistic changes the cached
+   * results it names at once, and the results that watch the table the
+   * write changes are marked stale; a failure takes both back, and after an
+   * answer each result keeps them until its stream answers too (Store.write).
+   * An @idempotent write sends options.idempotencyKey, or a new key.
+   */
+  public write<W extends keyof FixtureSubApiWrites>(
+    write: W,
+    args: MethodArgs<FixtureSubApiWrites[W]['method']>,
+    options: LiveWriteOptions<W> = {}
+  ): Promise<Resolved<FixtureSubApiWrites[W]['method']>> {
+    const spec = WRITES[write];
+    const key = spec.idempotent ? (options.idempotencyKey ?? newIdempotencyKey()) : undefined;
+    return this.store.write(() => spec.send(this.sdk, options.scope, args, key), {
+      tables: spec.tables,
+      optimistic: options.optimistic as { readonly [operation: string]: (data: any, args: any) => unknown },
+    }) as Promise<Resolved<FixtureSubApiWrites[W]['method']>>;
+  }
 }
 
 /**
@@ -67,6 +185,8 @@ export class OrdersLive {
       open: (options) =>
         this.live.sdk.orders.subscribeOrderFeed(params, options),
       delta: 'rows',
+      tables: ['Order'],
+      minIntervalMs: 250,
     });
   }
 
@@ -77,7 +197,35 @@ export class OrdersLive {
     return this.live.store.query('orders.listOrders', [], {
       open: (options) =>
         this.live.sdk.orders.subscribeListOrders(options),
+      tables: ['Order'],
+      minIntervalMs: 250,
     });
+  }
+
+  /**
+   * pagedOrders's result, kept current by the SDK's subscribePagedOrders.
+   */
+  public pagedOrders(params?: MethodArgs<OrdersNamespace['subscribePagedOrders']>[0]): Query<Streamed<OrdersNamespace['subscribePagedOrders']>> {
+    return this.live.store.query('orders.pagedOrders', [params], {
+      open: (options) =>
+        this.live.sdk.orders.subscribePagedOrders(params, options),
+      tables: ['Order'],
+      minIntervalMs: 0,
+    });
+  }
+
+  /**
+   * pagedOrders read a page at a time, each page a query of pagedOrders at its
+   * cursor: the first at params.cursor, absent for the list's start, and
+   * each after it at the next of the page before, which loadMore reads.
+   */
+  public pagedOrdersPages(params?: MethodArgs<OrdersNamespace['subscribePagedOrders']>[0]): PagedQuery<PageItem<Streamed<OrdersNamespace['subscribePagedOrders']>>> {
+    return this.live.store.paged(
+      'orders.pagedOrders',
+      [params],
+      (cursor) => this.pagedOrders({ ...params, cursor }),
+      params?.cursor ?? undefined
+    );
   }
 
   /**
@@ -87,6 +235,8 @@ export class OrdersLive {
     return this.live.store.query('orders.getOrder', [id], {
       open: (options) =>
         this.live.sdk.orders.subscribeGetOrder(id, options),
+      tables: ['Order'],
+      minIntervalMs: 250,
     });
   }
 }

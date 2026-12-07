@@ -2,6 +2,17 @@
 
 import type { ValidationErrors } from '@schemas/fixture-sub-api-types';
 
+/**
+ * One page of a paged operation's list (D60): its items, which may be
+ * fewer than the limit asked for, even none, and next, the cursor of the
+ * next page, null after the last. Ask for the next page by passing next
+ * back as the cursor query parameter.
+ */
+export interface Page<T> {
+  items: T[];
+  next: string | null;
+}
+
 /** fetch signature used by the generated HTTP client. */
 export type FetchLike = (
   input: RequestInfo | URL,

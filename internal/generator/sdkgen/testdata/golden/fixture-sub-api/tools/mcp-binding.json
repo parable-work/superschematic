@@ -51,6 +51,12 @@
           "required": true,
           "kind": "scalar",
           "target": "input.total"
+        },
+        {
+          "toolParameter": "idempotencyKey",
+          "required": false,
+          "kind": "option",
+          "target": "options.idempotencyKey"
         }
       ],
       "methodArgs": [
@@ -59,6 +65,41 @@
           "kind": "scalar",
           "target": "input",
           "sources": ["total"]
+        },
+        {
+          "position": 1,
+          "kind": "option",
+          "target": "options",
+          "sources": ["idempotencyKey"]
+        }
+      ]
+    },
+    {
+      "toolName": "orders.pagedOrders",
+      "apiId": "fixture-sub-api",
+      "namespace": "orders",
+      "methodName": "pagedOrders",
+      "isScoped": false,
+      "arguments": [
+        {
+          "toolParameter": "cursor",
+          "required": false,
+          "kind": "query",
+          "target": "query.cursor"
+        },
+        {
+          "toolParameter": "limit",
+          "required": false,
+          "kind": "query",
+          "target": "query.limit"
+        }
+      ],
+      "methodArgs": [
+        {
+          "position": 0,
+          "kind": "query",
+          "target": "query",
+          "sources": ["cursor", "limit"]
         }
       ]
     },

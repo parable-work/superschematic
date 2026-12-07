@@ -23,6 +23,7 @@ import type {
   RequestOptions,
   DownloadedFile,
   BinaryStreamResponse,
+  Page,
   SubscribeOptions,
   SubscriptionClosedEvent,
   SubscriptionEoseEvent,
@@ -100,6 +101,34 @@ export function newIdempotencyKey(): string {
   bytes[8] = (bytes[8]! & 0x3f) | 0x80;
   const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0'));
   return `${hex.slice(0, 4).join('')}-${hex.slice(4, 6).join('')}-${hex.slice(6, 8).join('')}-${hex.slice(8, 10).join('')}-${hex.slice(10).join('')}`;
+}
+
+/**
+ * Yields the items of every page of a paged operation in turn (D60).
+ * fetchPage asks for one page: first with cursor, then with the next of the
+ * page before. It asks for a page only when the loop has taken every item
+ * of the one before, and stops after the page whose next is null. An error
+ * ends the iteration: the one a page failed with, or, for a page whose next
+ * is the cursor it was asked with, one naming the operation rather than a
+ * loop.
+ */
+export async function* pageItems<T>(
+  operation: string,
+  cursor: string | null | undefined,
+  fetchPage: (cursor: string | undefined) => Promise<Page<T>>
+): AsyncGenerator<T, void, undefined> {
+  let current = cursor ?? undefined;
+  for (;;) {
+    const page = await fetchPage(current);
+    yield* page.items;
+    if (page.next === null || page.next === undefined) {
+      return;
+    }
+    if (page.next === current) {
+      throw new Error(`${operation} returned the cursor it was sent`);
+    }
+    current = page.next;
+  }
 }
 
 /**

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/template"
 
@@ -48,6 +49,12 @@ type LiveClient struct {
 	// the React provider handing it down (FixtureSubApiLiveProvider) and
 	// HookName the hook reading it (useFixtureSubApiLive).
 	ClassName, ProviderName, HookName string
+	// ReadsName is the interface of every live read, by its operation, with
+	// its arguments and result (FixtureSubApiReads), which a write's
+	// optimistic change is typed by; WritesName the interface of every
+	// write, by its operation, with the reads it touches
+	// (FixtureSubApiWrites).
+	ReadsName, WritesName string
 	// Namespaces are the SDK's namespaces with a live read or a write, by
 	// name.
 	Namespaces []LiveNamespace
@@ -88,6 +95,54 @@ type LiveRead struct {
 	// id; "" for a snapshot subscription, whose every result replaces the
 	// one before.
 	Delta string
+	// Tables are the tables the operation watches, by their names in the
+	// database (its @subscribable's resolved watches): a write of one marks
+	// the read's results stale (#698).
+	Tables []string
+	// MinIntervalMs is the subscription's minIntervalMs: how long the
+	// server may wait after a change before it runs the operation again.
+	MinIntervalMs int
+	// Paged marks a @paginated operation (D60), which the live client also
+	// reads a page at a time, each page a subscription (#698): its
+	// <name>Pages method and PagesHook.
+	Paged bool
+	// PagesHook is a paged read's hook of its pages (use<Name>Pages).
+	PagesHook string
+}
+
+// PagesName is a paged read's method of its pages: <name>Pages.
+func (r LiveRead) PagesName() string { return r.Name + "Pages" }
+
+// PagesArgs is a paged read's arguments for one page: its own, but its
+// query parameters, its last, with the page's cursor.
+func (r LiveRead) PagesArgs() string {
+	var args []string
+	for i, p := range r.Params {
+		if i == len(r.Params)-1 {
+			args = append(args, "{ ..."+p.Name+", cursor }")
+			continue
+		}
+		args = append(args, p.Name)
+	}
+	return strings.Join(args, ", ")
+}
+
+// ArgsTuple is the read's store arguments as a TypeScript tuple type, a
+// scoped namespace's scope first: what a write's optimistic change of the
+// read is given beside each result.
+func (r LiveRead) ArgsTuple(className, scope string) string {
+	var parts []string
+	if scope != "" {
+		parts = append(parts, scope+": string")
+	}
+	for i, p := range r.Params {
+		optional := ""
+		if p.Optional {
+			optional = "?"
+		}
+		parts = append(parts, fmt.Sprintf("%s%s: MethodArgs<%s['%s']>[%d]", p.Name, optional, className, r.Subscribe, i))
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
 }
 
 // Signature is the parameters of the read's live method and hook, typed as
@@ -132,6 +187,34 @@ type LiveWrite struct {
 	// Path is the method below its namespace (status.transition for a
 	// behavior operation, D103), and Hook its React hook.
 	Path, Hook string
+	// Operation names the write in the live client: the namespace and the
+	// path (orders.updateOrder).
+	Operation string
+	// Table is the table the write changes ("" for one that names none):
+	// the results of the reads that watch it are marked stale while the
+	// write is unanswered (#698).
+	Table string
+	// Touches are the operations of the reads whose results the write's
+	// optimistic change may edit: those that watch Table, or every read of
+	// the API for a write that names no table.
+	Touches []string
+	// Idempotent marks an @idempotent write (D140): a retry of it sends the
+	// key its first send did, in the options argument at OptionsIndex.
+	Idempotent   bool
+	OptionsIndex int
+}
+
+// TouchesType is the union of the operations the write's optimistic change
+// may edit, as a TypeScript type: never for none.
+func (w LiveWrite) TouchesType() string {
+	if len(w.Touches) == 0 {
+		return "never"
+	}
+	quoted := make([]string, len(w.Touches))
+	for i, op := range w.Touches {
+		quoted[i] = "'" + op + "'"
+	}
+	return strings.Join(quoted, " | ")
 }
 
 // Method is the SDK's type of the write's method, below the namespace's
@@ -148,8 +231,9 @@ func (w LiveWrite) Method(className string) string {
 
 // liveDelta is how the store applies the operation's delta frames, and
 // whether the live client reads it: a delta subscription of a single result
-// or of a plain list, not of a page (its paged list is #698's fourth item),
-// a map or a list of lists, whose rows the delta frames do not address.
+// or of a plain list, not of a page, a map or a list of lists, whose rows
+// the delta frames do not address. A snapshot subscription of a page is
+// read, and read a page at a time (LiveRead.Paged).
 func liveDelta(e EndpointInfo) (string, bool) {
 	if e.Subscribable == nil {
 		return "", false
@@ -198,6 +282,57 @@ func subscribeParams(e EndpointInfo, ns NamespaceInfo) []LiveParam {
 	return params
 }
 
+// writeTable is the table an operation writes, by its name in the database:
+// a @tableOperation's (D106) but a projection's, which is never written, or
+// a behavior operation's that writes (D103); "" for any other.
+func writeTable(op *ir.FieldDef) string {
+	if op == nil {
+		return ""
+	}
+	if top := op.TableOperation; top != nil && !top.Projection && top.Kind != ir.TableOperationRead && top.Kind != ir.TableOperationList {
+		return top.Type
+	}
+	if b := op.BehaviorOperation; b != nil && b.Writes {
+		return b.Type
+	}
+	return ""
+}
+
+// watchedTables are the tables a @subscribable operation watches, each
+// once, in the order verification resolved them.
+func watchedTables(cfg *ir.SubscribableConfig) []string {
+	var tables []string
+	for _, w := range cfg.ResolvedWatches {
+		if !slices.Contains(tables, w.Table) {
+			tables = append(tables, w.Table)
+		}
+	}
+	return tables
+}
+
+// optionsIndex is the index of a method's options argument, the last it
+// takes, as namespace.tmpl writes it: after its path parameters but a
+// scoped namespace's scope, its input or its scalar arguments, and its
+// query object.
+func optionsIndex(e EndpointInfo, scope string) int {
+	n := 0
+	for _, p := range e.PathParams {
+		if scope != "" && p.TSName == scope {
+			continue
+		}
+		n++
+	}
+	if e.HasInput {
+		n++
+	} else {
+		n += len(e.ScalarArgs)
+	}
+	if e.HasQuery() {
+		n++
+	}
+	return n
+}
+
 // buildLive is the live client of an SDK with a @subscribable operation, nil
 // for one without.
 func buildLive(output *SDKOutput) *LiveClient {
@@ -209,6 +344,8 @@ func buildLive(output *SDKOutput) *LiveClient {
 		ClassName:    base + "Live",
 		ProviderName: base + "LiveProvider",
 		HookName:     "use" + base + "Live",
+		ReadsName:    base + "Reads",
+		WritesName:   base + "Writes",
 	}
 	for _, ns := range output.Namespaces {
 		info := LiveNamespace{
@@ -226,31 +363,86 @@ func buildLive(output *SDKOutput) *LiveClient {
 			if !ok {
 				continue
 			}
-			info.Reads = append(info.Reads, LiveRead{
-				Name:      e.Name,
-				Subscribe: e.SubscribeName(),
-				Hook:      "use" + codegen.ToPascalCase(e.Name),
-				Operation: ns.Name + "." + e.Name,
-				Params:    subscribeParams(e, ns),
-				Delta:     delta,
-			})
-		}
-		for _, e := range ns.AllEndpoints() {
-			if e.Method == "GET" || e.Method == "HEAD" {
-				continue
+			minInterval := ir.DefaultSubscribableMinIntervalMs
+			if e.Subscribable.MinIntervalMs != nil {
+				minInterval = *e.Subscribable.MinIntervalMs
 			}
-			path := e.MethodPath()
-			info.Writes = append(info.Writes, LiveWrite{
-				Path: path,
-				Hook: "use" + codegen.ToPascalCase(strings.ReplaceAll(path, ".", "_")),
-			})
+			read := LiveRead{
+				Name:          e.Name,
+				Subscribe:     e.SubscribeName(),
+				Hook:          "use" + codegen.ToPascalCase(e.Name),
+				Operation:     ns.Name + "." + e.Name,
+				Params:        subscribeParams(e, ns),
+				Delta:         delta,
+				Tables:        watchedTables(e.Subscribable),
+				MinIntervalMs: minInterval,
+			}
+			if e.Page != nil && delta == "" && len(read.Params) > 0 && read.Params[len(read.Params)-1].Name == "params" {
+				read.Paged = true
+				read.PagesHook = read.Hook + "Pages"
+			}
+			info.Reads = append(info.Reads, read)
+		}
+		for _, e := range ns.Endpoints {
+			if w, ok := liveWrite(ns.Name, e, info.ScopeParamName); ok {
+				info.Writes = append(info.Writes, w)
+			}
+		}
+		for _, member := range ns.Members {
+			for _, e := range member.Endpoints {
+				// A member's methods take no scope (MemberData).
+				if w, ok := liveWrite(ns.Name, e, ""); ok {
+					info.Writes = append(info.Writes, w)
+				}
+			}
 		}
 		if len(info.Reads) > 0 || len(info.Writes) > 0 {
 			live.Namespaces = append(live.Namespaces, info)
 		}
 	}
+	touchReads(live)
 	nameHooks(live)
 	return live
+}
+
+// liveWrite is the write of an endpoint that writes (any method but GET),
+// whose positional arguments leave out scope when it is not "".
+func liveWrite(namespace string, e EndpointInfo, scope string) (LiveWrite, bool) {
+	if e.Method == "GET" || e.Method == "HEAD" {
+		return LiveWrite{}, false
+	}
+	path := e.MethodPath()
+	w := LiveWrite{
+		Path:      path,
+		Hook:      "use" + codegen.ToPascalCase(strings.ReplaceAll(path, ".", "_")),
+		Operation: namespace + "." + path,
+		Table:     e.WriteTable,
+	}
+	if e.Idempotent != nil {
+		w.Idempotent = true
+		w.OptionsIndex = optionsIndex(e, scope)
+	}
+	return w, true
+}
+
+// touchReads sets each write's Touches: the reads that watch the table it
+// writes, or every read for a write that names no table.
+func touchReads(live *LiveClient) {
+	var all []LiveRead
+	for _, ns := range live.Namespaces {
+		all = append(all, ns.Reads...)
+	}
+	for i := range live.Namespaces {
+		for j := range live.Namespaces[i].Writes {
+			w := &live.Namespaces[i].Writes[j]
+			w.Touches = nil
+			for _, r := range all {
+				if w.Table == "" || slices.Contains(r.Tables, w.Table) {
+					w.Touches = append(w.Touches, r.Operation)
+				}
+			}
+		}
+	}
 }
 
 // nameHooks names each hook with its namespace when its name alone is taken
@@ -260,6 +452,9 @@ func nameHooks(live *LiveClient) {
 	for _, ns := range live.Namespaces {
 		for _, r := range ns.Reads {
 			counts[r.Hook]++
+			if r.Paged {
+				counts[r.PagesHook]++
+			}
 		}
 		for _, w := range ns.Writes {
 			counts[w.Hook]++
@@ -276,6 +471,9 @@ func nameHooks(live *LiveClient) {
 		for j := range ns.Reads {
 			if taken(ns.Reads[j].Hook) {
 				ns.Reads[j].Hook = qualify(*ns, ns.Reads[j].Hook)
+			}
+			if ns.Reads[j].Paged && taken(ns.Reads[j].PagesHook) {
+				ns.Reads[j].PagesHook = qualify(*ns, ns.Reads[j].PagesHook)
 			}
 		}
 		for j := range ns.Writes {

@@ -96,6 +96,24 @@ sdk.clearToken();
 const result = await sdk.orders.orderFeed();
 ```
 
+### Paged Lists
+
+A paged operation (`@paginated`) returns one page, `{ items, next }`:
+pass `next` back as `cursor` for the page after it, until `next` is
+`null`. Its `<method>All` yields every item, asking for each page only
+when the loop reaches it.
+
+```typescript
+const page = await sdk.orders.pagedOrders();
+if (page.next !== null) {
+  const after = await sdk.orders.pagedOrders({ cursor: page.next });
+}
+
+for await (const item of sdk.orders.pagedOrdersAll()) {
+  console.log(item);
+}
+```
+
 ### Live Results
 
 `live.ts` is the SDK's live client: it reads each `@subscribable` operation

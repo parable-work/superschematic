@@ -147,7 +147,7 @@ func TestSDKMethodsDecodeEveryResponseShape(t *testing.T) {
 	})
 
 	subscribable := subscribableSDKSchema()
-	subscribableOutput, err := apigen.Generate(subscribable, apigen.Options{Provider: sessionauth.Provider{}, SchemaName: subscribable.Name, Clock: nestedArraysClock})
+	subscribableOutput, err := apigen.Generate(subscribable, subscribableAPIOptions())
 	if err != nil {
 		t.Fatalf("apigen.Generate: %v", err)
 	}

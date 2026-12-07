@@ -93,11 +93,12 @@
       "requiredPermissions": [],
       "isScoped": false,
       "bindingStatus": "ready",
-      "inputSchemaDigest": "sha256:0febeab6aa71080a728bcf5d57f9e45d899224064265575a51c6e2ca46f864c4",
+      "inputSchemaDigest": "sha256:0a2fea11eb7a3a1a91a3951b053fd90908fe3487572380987af48eb3d431f981",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "idempotencyKey": {"description":"A key you make for this call, a UUID say. Send the same key with the same arguments to repeat the call safely: it runs once, and the repeat is answered what the first call was. Use a new key for a new call.","maxLength":255,"minLength":1,"type":"string"},
           "total": {"description":"A numeric value","type":"number"}
         },
         "required": ["total"]
@@ -105,6 +106,44 @@
       "returns": {
         "type": "object",
         "description": "OrderView object"
+      }
+    },
+    {
+      "name": "orders.pagedOrders",
+      "operationId": "OrdersPagedOrdersHandler",
+      "title": "",
+      "capability": "",
+      "lifecycle": "",
+      "visibility": "",
+      "audience": "",
+      "guidance": {"useWhen":"","doNotUseWhen":"","success":"","errors":[]},
+      "replay": null,
+      "description": "pagedOrders endpoint (Requires authentication) Pages: pass the result's `next` back as `cursor` for the next page; `next` is null after the last.",
+      "namespace": "orders",
+      "methodName": "pagedOrders",
+      "httpMethod": "GET",
+      "httpPath": "/api/orders-paged",
+      "requiresAuth": true,
+      "requiredPermissions": [],
+      "isScoped": false,
+      "bindingStatus": "ready",
+      "inputSchemaDigest": "sha256:8947feee33efa7f965f7ddb422099c064d290b375b98e68c2b32f48c9c9d163a",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {"description":"The `next` of the previous page; absent for the first page.","maxLength":1024,"minLength":1,"pattern":"^[A-Za-z0-9_-]+$","type":"string"},
+          "limit": {"description":"The most items the page holds: 1 to 5, 2 when absent.","maximum":5,"minimum":1,"type":"integer"}
+        }
+      },
+      "returns": {
+        "type": "object",
+        "description": "A page of OrderView",
+        "properties": {
+          "items": {"description":"Array of OrderView","items":{"description":"OrderView object","type":"object"},"type":"array"},
+          "next": {"description":"The cursor of the next page, to send as cursor; null after the last page.","type":["string","null"]}
+        },
+        "required": ["items", "next"]
       }
     },
     {
