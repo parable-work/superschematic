@@ -57,7 +57,7 @@ type view struct {
 	DetailLets []string
 	RowLets    []string
 	// moneyNotes say why an amount a component shows is a number, for the
-	// build log (moneyOf).
+	// build log (the model's RecordField.Why).
 	moneyNotes []string
 }
 
@@ -160,9 +160,12 @@ type objectRef struct {
 	titleOptional bool
 }
 
-// viewBuilder builds the components of the records the crate writes.
+// viewBuilder builds the components of the records the crate writes, over
+// the shared UI model's records (uimodel's Records): each field's label,
+// how its value shows and its amount's currency.
 type viewBuilder struct {
 	schemas schemaSet
+	model   *uimodel.Records
 	records map[string]*record
 	enums   map[string]*enumLabel
 	// nests is each record type's nested record types, by type name.
@@ -174,6 +177,7 @@ type viewBuilder struct {
 func viewsOf(schemas schemaSet, records []record) ([]view, []enumLabel, error) {
 	b := &viewBuilder{
 		schemas: schemas,
+		model:   uimodel.NewRecords(schemas.ui()),
 		records: map[string]*record{},
 		enums:   map[string]*enumLabel{},
 		nests:   map[string]map[string]bool{},
@@ -224,21 +228,31 @@ func (b *viewBuilder) view(rec record) (view, error) {
 		Table:    component + "_table",
 	}
 	b.nests[rec.TypeName] = map[string]bool{}
+	model := map[*ir.FieldDef]*uimodel.RecordField{}
+	for _, mf := range b.model.RecordOf(typeDef).Fields {
+		model[mf.Def] = mf
+	}
 	byJSON := map[string]viewField{}
 	for _, rf := range rec.Fields {
 		field := uimodel.FieldNamed(typeDef, rf.JSONName)
 		if field == nil {
 			return view{}, fmt.Errorf("no field %s", rf.JSONName)
 		}
-		money := b.moneyOf(typeDef, rec, field)
-		if money.why != "" {
-			v.moneyNotes = append(v.moneyNotes, fmt.Sprintf("%s.%s shows as a number: %s", rec.TypeName, field.Name, money.why))
+		mf := model[field]
+		if mf == nil {
+			// The model's record leaves out a required-null field, which is
+			// always null; the crate's record holds it, as JSON text.
+			mf = &uimodel.RecordField{Def: field, Label: uimodel.FieldLabel(field), Shape: uimodel.Shape{Kind: uimodel.ShapeJSON}}
 		}
-		shape := b.shapeOf(field.TypeRef, money.currency)
+		if mf.Why != "" {
+			v.moneyNotes = append(v.moneyNotes, fmt.Sprintf("%s.%s shows as a number: %s", rec.TypeName, field.Name, mf.Why))
+		}
+		money := viewMoneyOf(rec, mf.Shape)
+		shape := b.shapeOf(mf.Shape, money.currency)
 		b.collectNests(rec.TypeName, shape)
 		vf := viewField{
 			JSONName:  rf.JSONName,
-			Label:     uimodel.FieldLabel(field),
+			Label:     mf.Label,
 			choices:   shape.readsChoices(),
 			detailLet: money.let("record"),
 			rowLet:    money.let("row"),
@@ -311,8 +325,8 @@ func (b *viewBuilder) view(rec record) (view, error) {
 	return v, nil
 }
 
-// viewMoney is how a component shows an amount field: its currency's Rust,
-// the currency field it reads, and why it has none.
+// viewMoney is how a component shows an amount field: its currency's Rust
+// and the currency field it reads.
 type viewMoney struct {
 	// currency is the Rust of the amount's currency, a &str: a literal
 	// code, or the binding of its currency field's; empty for none.
@@ -321,7 +335,6 @@ type viewMoney struct {
 	// what the component binds it to; empty for a literal.
 	field   string
 	binding string
-	why     string
 }
 
 // let is the statement that binds the currency field's code from the
@@ -333,19 +346,22 @@ func (m viewMoney) let(expr string) string {
 	return "let " + m.binding + " = " + expr + "." + m.field + ".clone();"
 }
 
-// moneyOf is how field, of rec's type typeDef, shows as money (D44,
-// amended), by its currency (uimodel's CurrencyOf): a currency field must be one
-// the record holds, read from the same record.
-func (b *viewBuilder) moneyOf(typeDef *ir.TypeDef, rec record, field *ir.FieldDef) viewMoney {
-	currency := b.schemas.ui().CurrencyOf(typeDef, field)
-	switch {
-	case currency.Code != "":
-		return viewMoney{currency: rustString(currency.Code)}
-	case currency.Field == nil:
-		return viewMoney{why: currency.Why}
+// viewMoneyOf is how a value of shape, a field of rec, shows as money (D44,
+// amended), by the currency the model's record gives it: a literal code,
+// or a field the record holds, read from the same record; none for a
+// value that is not an amount.
+func viewMoneyOf(rec record, shape uimodel.Shape) viewMoney {
+	for shape.Kind != uimodel.ShapeMoney {
+		if shape.Elem == nil {
+			return viewMoney{}
+		}
+		shape = *shape.Elem
+	}
+	if shape.Currency.Code != "" {
+		return viewMoney{currency: rustString(shape.Currency.Code)}
 	}
 	for _, rf := range rec.Fields {
-		if rf.JSONName != currency.Field.Name {
+		if shape.Currency.Field == nil || rf.JSONName != shape.Currency.Field.Name {
 			continue
 		}
 		m := viewMoney{field: rf.Name, binding: strings.TrimPrefix(rf.Name, "r#") + "_code"}
@@ -355,7 +371,7 @@ func (b *viewBuilder) moneyOf(typeDef *ir.TypeDef, rec record, field *ir.FieldDe
 		}
 		return m
 	}
-	return viewMoney{why: "its currency field " + currency.Field.Name + " is not in its record"}
+	return viewMoney{}
 }
 
 // lets are the distinct currency bindings of fields, in order.
@@ -422,77 +438,59 @@ func titleField(typeDef *ir.TypeDef, rec record) *recordField {
 	return nil
 }
 
-// shapeOf is how a value of a field of type ref renders: its element, in
-// each level of list, then a map's entries. An integer element with a
-// currency, the Rust of its code, is money.
-func (b *viewBuilder) shapeOf(ref ir.TypeRef, currency string) valueShape {
-	shape := b.element(ref.Name)
-	if currency != "" && b.schemas.leafOf(ref.Name) == integerLeaf {
-		shape = valueShape{kind: moneyValue, currency: currency}
-	}
-	for range ref.ArrayDepth() {
-		elem := shape
-		shape = valueShape{kind: listValue, elem: &elem}
-	}
-	if ref.IsMap {
-		elem := shape
-		shape = valueShape{kind: mapValue, elem: &elem}
-	}
-	return shape
-}
-
-// element is how a single value of the named type renders.
-func (b *viewBuilder) element(name string) valueShape {
-	if rec := b.records[name]; rec != nil {
+// shapeOf is how a value the model shows as shape renders: an enum's by
+// its label function, a date's, a time's or a date-time's by its text
+// function, an amount in currency, the Rust of its code, and a nested
+// object by its record's components.
+func (b *viewBuilder) shapeOf(shape uimodel.Shape, currency string) valueShape {
+	switch shape.Kind {
+	case uimodel.ShapeList, uimodel.ShapeMap:
+		elem := b.shapeOf(*shape.Elem, currency)
+		kind := listValue
+		if shape.Kind == uimodel.ShapeMap {
+			kind = mapValue
+		}
+		return valueShape{kind: kind, elem: &elem}
+	case uimodel.ShapeMoney:
+		return valueShape{kind: moneyValue, currency: currency}
+	case uimodel.ShapeObject:
+		name := shape.Object.Type.Name
+		rec := b.records[name]
+		if rec == nil {
+			return valueShape{kind: jsonValue}
+		}
 		ref := &objectRef{typeName: name, detail: componentName(name) + "_detail", table: componentName(name) + "_table"}
-		if typeDef := b.schemas.objectType(name); typeDef != nil {
-			if title := titleField(typeDef, *rec); title != nil {
-				ref.title, ref.titleOptional = title.Name, title.Optional
-			}
+		if title := titleField(shape.Object.Type, *rec); title != nil {
+			ref.title, ref.titleOptional = title.Name, title.Optional
 		}
 		return valueShape{kind: objectValue, object: ref}
-	}
-	if enum := b.schemas.enum(name); enum != nil {
+	case uimodel.ShapeEnum:
+		enum := shape.Enum
 		label := b.enums[enum.Name]
 		if label == nil {
 			label = &enumLabel{
 				Name:    enum.Name,
 				Func:    strings.TrimPrefix(registry.RustIdentifier(enum.Name, "enum"), "r#") + "_label",
-				Options: uimodel.EnumOptions(enum),
+				Options: shape.Options,
 				enum:    enum,
 			}
 			b.enums[enum.Name] = label
 		}
 		return valueShape{kind: enumValue, enumFunc: label.Func}
-	}
-	switch b.schemas.leafOf(name) {
-	case stringLeaf:
-		if format := timeFunc(b.schemas.scalar(name)); format != "" {
-			return valueShape{kind: timeValue, timeFunc: format}
-		}
+	case uimodel.ShapeDate:
+		return valueShape{kind: timeValue, timeFunc: "date_text"}
+	case uimodel.ShapeTime:
+		return valueShape{kind: timeValue, timeFunc: "time_text"}
+	case uimodel.ShapeDateTime:
+		return valueShape{kind: timeValue, timeFunc: "date_time_text"}
+	case uimodel.ShapeText:
 		return valueShape{kind: textValue}
-	case integerLeaf, numberLeaf:
+	case uimodel.ShapeNumber:
 		return valueShape{kind: numberValue}
-	case booleanLeaf:
+	case uimodel.ShapeBoolean:
 		return valueShape{kind: booleanValue}
 	}
 	return valueShape{kind: jsonValue}
-}
-
-// timeFunc is the views.rs function that writes a value of a string
-// scalar holding a date (date_text), a time (time_text) or a date-time
-// (date_time_text) for a reader, the <time> element's datetime attribute
-// keeping it as its JSON sends it; empty for any other scalar.
-func timeFunc(scalar *ir.ScalarDef) string {
-	switch uimodel.TemporalControl(scalar) {
-	case "date":
-		return "date_text"
-	case "time":
-		return "time_text"
-	case "datetime-local":
-		return "date_time_text"
-	}
-	return ""
 }
 
 // collectNests records the record types a value of shape nests under

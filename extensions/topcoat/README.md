@@ -340,8 +340,11 @@ at `/assets`, beside the binary, where `AssetBundle::load()` finds it:
 its build runs `topcoat asset bundle --release` with the Topcoat CLI
 `tools.env` pins (#654). A `serve` that loads it and gives the router
 the assets, the runtime's layer and a root layout with the runtime's
-script ([Live lists](#live-lists)) serves live lists; one that loads
-none, as acme's does, serves each live list as a GET form. A `serve`
+script ([Live lists](#live-lists)) serves live lists, as acme's does; one
+that loads none serves each live list as a GET form. `stack dev` runs
+the app from its build, with no bundle beside the binary, so a `serve`
+that treats a missing bundle as none, as acme's does, serves GET forms
+there. A `serve`
 that answers a path of its own once it is ready names it in
 `@app({ readiness })`, which `stack dev` and Cloud Run ask before the
 app takes traffic.
