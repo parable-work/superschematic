@@ -229,8 +229,10 @@ The loader adds `PartReleased`, table `part_released`:
 | the member's content fields | Every field of the member that is content: not its key, its audit fields or a field with `@conflictUnit("excluded")`. Each is declared as the member declares it, so its validations and its vector come with it. |
 | `commit`, `sequence` | The released commit that last wrote the row, and that commit's sequence. |
 
-The member's `@index` and `@unique` indexes that name content fields alone
-come too, under the released table's name. The table is not `@versioned`,
+A member `@table` names keeps its released rows in that name and
+`_released` ([Table names](#table-names)). The member's `@index` and
+`@unique` indexes that name content fields alone come too, under the
+released table's name. The table is not `@versioned`,
 and no ref overlays it.
 
 `Release` owns the rows. In the transaction that moves the root's pointer
@@ -395,6 +397,35 @@ For a graph named `Recipe`:
 | `RecipeSnapshotEntry` (`recipe_snapshot_entry`), written once | `id`; `commit` (`RESTRICT`); `entityKind`; `entityKey`; `entityId`; `entityVersion`. A snapshotted commit's full pin set, one entry per entity of its tree. Unique on `(commit, entityKind, entityKey)`, indexed on `(entityId, entityVersion)`. |
 | `RecipeEntityKind`, `RecipePatchOperation` | One value per member (`step`, `ingredient`), and `ADD`, `UPDATE`, `DELETE`. |
 | On each member | `entityKey`, the logical identity, generated on insert; `ref` (`RESTRICT`); `deletedOnRef`, default false; a unique index on `(entityKey, ref)`; and, with `retentionDays`, `pruneKeepReferencedBy` pins on `recipe_patch(entity_id, entity_version)` and `recipe_snapshot_entry(entity_id, entity_version)`, so pruning never deletes a row version a commit or a snapshot names. |
+
+### Table names
+
+The root's table and each member's are named as any table's: the class's
+name in snake case, or the name `@table` gives it
+([Table and column names](/superschematic/guides/database-tables/#table-and-column-names)).
+A member's history table, its history functions and triggers, its indexes
+and its released table are named after its table, and the graph's
+descriptor names the tables, so the Go, TypeScript, Rust and Python
+runtimes read and write the renamed ones:
+
+```ts
+@table("recipe_part")
+@versioned
+@graphMember({ graph: Recipe, released: true })
+export abstract class Part {
+  // ...
+}
+```
+
+`Part`'s rows are in `recipe_part`, its history in `recipe_part_history`
+and its released rows in `recipe_part_released`. The entity kind stays
+`part`, and the tables the graph adds keep the graph's name: `recipe_ref`,
+`recipe_commit` and the rest. A table `@table` names may not take one of
+their names, or a member's history or released table's. A column of a
+graph's table takes no `@column` yet, since the runtimes name the role
+columns themselves. Adding or changing a member's `@table` is a rename to
+the migration planner: it renames the member's table, its history and
+released tables and what is named after them.
 
 The generated `createdBy`, `updatedBy` and `deletedBy` fields take the
 scalar of the schema's first such audit field in type name order, else the
