@@ -305,9 +305,8 @@ async fn a_row_is_its_tenants_on_postgres() {
 }
 
 /// The key of a new order of the tenant whose id is `id`, a draft named
-/// Desk, as the repositories read it. The row is written with SQL: the
-/// Postgres repositories do not yet create a row of a @tenantScoped table
-/// that composes behaviors.
+/// Desk, as the repositories read it. The row is written with SQL, so
+/// the cases rest on no create of the repositories'.
 async fn an_order(
     transaction: &deadpool_postgres::Transaction<'_>,
     id: &str,
