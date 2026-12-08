@@ -23,9 +23,9 @@ stream. #696 records the decision, and #927 the delta protocol.
 | `@subscribable` and `@notifyChanges`, the watch derivation, and the build's refusals | |
 | Postgres `pg_notify` triggers and their migrations; SQLite's commit notices in the process | |
 | the TypeScript, Go and Rust servers: snapshot and delta streams, the limits, the caller checked on each run, the drain on shutdown | a hub shared between replicas through a [memory store](/superschematic/guides/memory-stores/) (the runtimes have it; no server wires it) |
-| the multiplexed WebSocket on the TypeScript and Go servers | the multiplexed WebSocket on the Rust server (the runtime has the session; the router mounts no route) |
-| the TypeScript, Go, Python and Rust SDKs: `subscribe` with cursor resume and backoff, and a multiplexed client | TLS for the Rust SDK's multiplexed client |
-| the [TypeScript live client and React hooks](#the-typescript-live-client-and-react-hooks) | the live client in other languages |
+| the multiplexed WebSocket on the TypeScript, Go and Rust servers | |
+| the TypeScript, Go, Python and Rust SDKs: `subscribe` with cursor resume and backoff, and a multiplexed client | |
+| the [TypeScript live client and React hooks](#the-typescript-live-client-and-react-hooks), its reads over one socket | the live client in other languages; stale marks narrowed by a write's key |
 | SQLite under `stack dev` and in the [embedded binary](/superschematic/guides/stacks/#build-one-binary) | |
 | Cloud Run's timeout and concurrency for a server that holds streams | a carrier on Cloudflare Workers (#652), which refuses a subscribable API |
 
@@ -331,16 +331,20 @@ value and its id, `<value>|<id>`; a number is written padded with zeros to
 20 characters, so cursors order as text. A row's id is its `id`, `key` or
 `_id` member.
 
-The TypeScript server ends a stream whose caller reads too slowly with
-`closed("slow_consumer")` rather than holding frames without bound; the
-Go server writes each frame as it runs and waits on the caller. On
-`SIGTERM` the server sends `closed("server_draining")` to each stream,
+The TypeScript, Go and Rust servers end a stream whose caller reads too
+slowly with `closed("slow_consumer")` rather than holding frames without
+bound: a stream holds at most 256 frames or 1 MiB its caller has not read.
+`maxStreamsPerCaller` counts a caller with no credentials by its client
+address; the Rust server takes it from the `ClientIp` extension or the
+connection's peer, never from `X-Forwarded-For`.
+
+On `SIGTERM` the server sends `closed("server_draining")` to each stream,
 spread over `drainJitterMs`, so the callers do not all reconnect at once.
 
 ### One socket for many subscriptions
 
-With `multiplexWebSocket` set, the TypeScript and Go servers answer a
-WebSocket at that path, outside `/api`. A client sends:
+With `multiplexWebSocket` set, the TypeScript, Go and Rust servers answer
+a WebSocket at that path, outside `/api`. A client sends:
 
 - `["SUB", subId, operation, params?, cursor?]`, which opens a
   subscription of an operation by its name, with its path and query
@@ -350,10 +354,18 @@ WebSocket at that path, outside `/api`. A client sends:
 
 The server sends the frames above as JSON objects with a `type` member,
 and `pong`. Each subscription runs its route through the server's router,
-under the route's checks. A credential that no longer passes closes every
-subscription on the socket. After a `reset`, the server sends the rows
-again on the same subscription; a second `SUB` with the same `subId`
-replaces it.
+under the route's checks. Its caller is the one the socket's credentials
+name, which the route's authenticator checks when the `SUB` opens and
+before each run, so the stream cap and the watches narrowed by the caller
+are that caller's. A `SUB` the route refuses with `401` or `403` gets its
+`closed`, and every subscription on the socket closes with it, since they
+share the credentials. So does a run whose credential no longer passes,
+or whose credential now names another caller. After a `reset`, the server
+sends the rows again on the same subscription; a second `SUB` with the
+same `subId` replaces it. A client that falls behind gets
+`closed("slow_consumer")` on each subscription, and the socket closes with
+`1008`. The Rust server reads the caller from the upgrade request's
+credentials, and reads them again before each `SUB` and each run.
 
 The generated OpenAPI document declares `text/event-stream` beside
 `application/json` on the `200` answer, an optional `Last-Event-ID`
@@ -372,9 +384,9 @@ value. A `403` ends it.
 
 In snapshot mode the method yields each result. In delta mode it yields
 the data of each `item`: a single row for a read of one row, and one row
-at a time for a list. The Go, Python and Rust SDKs read a page's rows the
-same way, and type the method by the row. `gone`, `eose`, `reset` and `closed` reach
-callbacks.
+at a time for a list or a page. The Go, Python and Rust SDKs type the
+method by the row; the TypeScript SDK types it by the operation's result.
+`gone`, `eose`, `reset` and `closed` reach callbacks.
 
 | SDK | Method | Yields |
 | --- | --- | --- |
@@ -411,7 +423,16 @@ for order, err := range sdk.OrdersNamespace.SubscribeListOrders(ctx, &sdk.Subscr
 With `multiplexWebSocket` set, each SDK also has `subscriptions()`
 (`Subscriptions()` in Go), a client that holds one socket for many
 subscriptions, each with its own cursor. Its events are the frames above,
-the row data undecoded.
+the row data undecoded. The TypeScript and Go clients keep every frame
+for a subscription that reads them slowly, and its ending error after
+them; the server bounds what it holds for a slow socket.
+
+The Rust SDK's client speaks TLS to an `https` base URL, checks the
+server's `Sec-WebSocket-Accept`, answers pings, and closes its socket on
+`close()`. Each subscription holds `buffer` events (64 by default). One
+that falls a whole buffer behind ends with a `slow_consumer` error that
+names the cursor of the last event it took, and the client sends `UNSUB`;
+no event is dropped without notice. Open it again from that cursor.
 
 ```ts
 const client = sdk.subscriptions();
@@ -420,6 +441,27 @@ for await (const ev of client.subscribe("listOrders", {}, { cursor })) {
   if (ev.type === "gone") removeFromCache(ev.id);
 }
 ```
+
+The TypeScript client opens its socket with the first subscription and
+closes it when the last one ends; the next subscription opens another. A
+reconnect sends each open subscription again, from its cursor. A `closed`
+frame ends its own subscription and no other. A subscribe method takes the
+client as `multiplex` and then sends its subscription over the client's
+socket, with the operation's path and query parameters in the `SUB`
+frame, and yields and calls back as over a stream of its own:
+
+```ts
+for await (const order of sdk.orders.subscribeGetOrder(id, { multiplex: client })) {
+  show(order);
+}
+```
+
+If the client's first socket does not open, because the server mounts no
+socket at the path, refuses the upgrade or cannot be reached, the method
+reads the subscription over a stream of its own, and so does each later
+one through that client (`MultiplexUnavailableError`). A browser's
+`WebSocket` sends no headers: the socket carries the session's cookies,
+and an SDK that sends a token reads each subscription over its own stream.
 
 ### The TypeScript live client and React hooks
 
@@ -446,6 +488,23 @@ build writes a live client (#698), which the SDK's package exports as
   state, `use<Operation>Pages` per `@paginated` one, and a hook per write
   returning `send`, `retry` and the last write's state.
 
+With `multiplexWebSocket` set, the live client's reads share one socket to
+the API, a `subscriptions()` client it makes when the runtime has a
+`WebSocket`. Each read is a subscription on it. The socket opens with the
+first read, closes when the store closes the last one, and sends each read
+again when it reconnects; a read's error is that read's. Without the route,
+with no `WebSocket`, or when the socket does not open (above), each read
+has a stream of its own. A client chooses with `subscriptions`: a
+`SubscriptionClient` of its own, to set its path or backoff, or `"sse"`
+for a stream per read. The server's `maxSubsPerConnection` (64 by default)
+caps the reads one client holds open.
+
+```ts
+const live = new ShopApiLive(sdk);                                         // one socket
+const sse = new ShopApiLive(sdk, { subscriptions: "sse" });                // a stream per read
+const tuned = new ShopApiLive(sdk, { subscriptions: sdk.subscriptions({ retryDelayMs: 500 }) });
+```
+
 A write may show before the server answers. Its hook, or `live.write`,
 takes an `optimistic` change: for each read it touches, a function from
 each cached result of that read, with the result's arguments, to the
@@ -468,6 +527,9 @@ The mark and the change go:
 - or, since a stream sends nothing when the write changed nothing it shows,
   at the end of the result's quiet window: the operation's `minIntervalMs`
   and the store's `staleSettleMs` (1000 by default) after the answer.
+
+The mark goes by table alone: a write to order `o-2` marks `getOrder("o-1")`
+stale too, until its quiet window ends.
 
 A result cached after the write was sent is neither marked nor changed. A
 write hook's `retry` sends the last write again with its arguments and, for

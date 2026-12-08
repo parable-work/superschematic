@@ -444,7 +444,8 @@ decoded one by one, as a list's elements are.
 A `@subscribable` operation also has `subscribe<Operation>`, an async
 iterator of its results, and the package exports a live client beside
 the SDK, `./store`, `./live` and `./react`: one shared stream per
-operation and arguments, a `@paginated` one read a page at a time, writes
+operation and arguments, all of them over one socket when the API sets
+`multiplexWebSocket`, a `@paginated` one read a page at a time, writes
 that may show before the server answers, and a React hook per operation
 and per write (#698;
 [The TypeScript live client and React hooks](/superschematic/guides/subscriptions/#the-typescript-live-client-and-react-hooks)).

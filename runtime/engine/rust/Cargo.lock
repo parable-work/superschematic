@@ -1929,6 +1929,8 @@ dependencies = [
  "futures-core",
  "http",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "libc",
  "ring",
  "serde",

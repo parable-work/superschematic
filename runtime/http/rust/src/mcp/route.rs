@@ -441,7 +441,7 @@ fn forwarded(incoming: &HeaderMap) -> HeaderMap {
 
 // A path or query value as the route reads it: a string as it is, a number
 // or a boolean as its text, and anything else as JSON.
-fn wire_text(value: &Value) -> String {
+pub(crate) fn wire_text(value: &Value) -> String {
     wire_value(value).unwrap_or_else(|| value.to_string())
 }
 
@@ -572,12 +572,12 @@ fn filter_query_of(
 // The characters JavaScript's encodeURIComponent keeps beside letters and
 // digits, for a path segment, and those a URLSearchParams keeps, for a
 // query string, where a space is a plus sign.
-const PATH_KEPT: &[u8] = b"-_.!~*'()";
-const QUERY_KEPT: &[u8] = b"*-._";
+pub(crate) const PATH_KEPT: &[u8] = b"-_.!~*'()";
+pub(crate) const QUERY_KEPT: &[u8] = b"*-._";
 
 // encode percent-encodes text as UTF-8, but for letters, digits and the
 // bytes kept.
-fn encode(text: &str, kept: &[u8], plus_for_space: bool) -> String {
+pub(crate) fn encode(text: &str, kept: &[u8], plus_for_space: bool) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {

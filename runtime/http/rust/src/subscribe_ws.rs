@@ -27,9 +27,10 @@ use crate::subscribe::{
     extract_delta_items, hash_result, is_delta_cursor_expired, matches_watch, now_unix_millis,
     sleep_until_rerun, take_run_request, CloseGuard, OperationSubscribable, RecheckAuthFn,
     SlotGuard, SubscribableMode, SubscriptionCaller, SubscriptionErrorEvent, SubscriptionFrame,
-    SubscriptionGuard, SubscriptionHub, DEFAULT_MAX_QUEUE_FRAMES, DEFAULT_MAX_SUBS_PER_CONNECTION,
-    DEFAULT_MAX_TRACKED_VISIBLE_IDS,
+    SubscriptionGuard, SubscriptionHub, DEFAULT_MAX_QUEUE_BYTES, DEFAULT_MAX_QUEUE_FRAMES,
+    DEFAULT_MAX_SUBS_PER_CONNECTION, DEFAULT_MAX_TRACKED_VISIBLE_IDS,
 };
+use crate::subscribe_outbound::{outbound_queue, OutboundReceiver, OutboundSender, PushError};
 
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -154,6 +155,12 @@ pub struct MultiplexOperation {
 }
 
 /// Configuration for [`MultiplexSession`].
+///
+/// The socket holds at most `max_queue_frames` frames and
+/// `max_queue_bytes` bytes its client has not read yet (0 for the
+/// defaults), as the TypeScript and Go runtimes' do. Past either, every
+/// subscription ends with `closed("slow_consumer")`, sent after the frames
+/// still queued are dropped, and the socket closes with 1008.
 pub struct MultiplexConfig {
     pub hub: SubscriptionHub,
     pub operations: HashMap<String, MultiplexOperation>,
@@ -161,6 +168,7 @@ pub struct MultiplexConfig {
     pub recheck_auth: Option<Arc<RecheckAuthFn>>,
     pub max_subs_per_connection: usize,
     pub max_queue_frames: usize,
+    pub max_queue_bytes: usize,
 }
 
 struct ActiveSub {
@@ -172,6 +180,8 @@ struct ActiveSub {
 struct SessionState {
     subs: HashMap<String, ActiveSub>,
     closed: bool,
+    /// The WebSocket close frame's code and reason once the session ended.
+    close: Option<(u16, String)>,
 }
 
 /// Single-socket multiplexed subscription session managing up to
@@ -182,7 +192,7 @@ pub struct MultiplexSession {
     caller: Arc<Mutex<SubscriptionCaller>>,
     recheck_auth: Option<Arc<RecheckAuthFn>>,
     max_subs: usize,
-    tx: mpsc::Sender<String>,
+    tx: OutboundSender<String>,
     state: Arc<Mutex<SessionState>>,
     _close_guard: CloseGuard,
 }
@@ -193,23 +203,31 @@ fn lock_session(state: &Mutex<SessionState>) -> std::sync::MutexGuard<'_, Sessio
 
 impl MultiplexSession {
     /// Creates a new `MultiplexSession` and returns `(session, outbound_rx)` where
-    /// `outbound_rx` yields JSON-encoded server frames through a bounded channel
-    /// enforcing slow-consumer backpressure (`closed("slow_consumer")`).
-    pub fn new(config: MultiplexConfig) -> (Arc<Self>, mpsc::Receiver<String>) {
+    /// `outbound_rx` yields JSON-encoded server frames through a bounded queue
+    /// enforcing slow-consumer backpressure (`closed("slow_consumer")`). It
+    /// ends when the session does; [`MultiplexSession::close_frame`] then
+    /// says how to close the socket.
+    pub fn new(config: MultiplexConfig) -> (Arc<Self>, OutboundReceiver<String>) {
         let queue_cap = if config.max_queue_frames == 0 {
             DEFAULT_MAX_QUEUE_FRAMES
         } else {
             config.max_queue_frames
+        };
+        let queue_bytes = if config.max_queue_bytes == 0 {
+            DEFAULT_MAX_QUEUE_BYTES
+        } else {
+            config.max_queue_bytes.max(256)
         };
         let max_subs = if config.max_subs_per_connection == 0 {
             DEFAULT_MAX_SUBS_PER_CONNECTION
         } else {
             config.max_subs_per_connection
         };
-        let (tx, rx) = mpsc::channel(queue_cap);
+        let (tx, rx) = outbound_queue(queue_cap, queue_bytes);
         let state = Arc::new(Mutex::new(SessionState {
             subs: HashMap::new(),
             closed: false,
+            close: None,
         }));
 
         let close_state = Arc::clone(&state);
@@ -309,17 +327,55 @@ impl MultiplexSession {
         close_all_inner(&self.state, &self.tx, code, status, message);
     }
 
+    /// Ends the session when its socket closed: every subscription stops,
+    /// and no frame is sent.
+    pub fn socket_closed(&self) {
+        let subs: Vec<ActiveSub> = {
+            let mut guard = lock_session(&self.state);
+            if guard.closed {
+                return;
+            }
+            guard.closed = true;
+            guard.close = Some((1000, String::new()));
+            guard.subs.drain().map(|(_, sub)| sub).collect()
+        };
+        for sub in subs {
+            sub.cancel.cancel();
+        }
+        self.tx.finish();
+    }
+
+    /// The code and reason of the WebSocket close frame that ends the
+    /// socket once the session ended, as TypeScript's: 1008 for a slow
+    /// consumer, 4401 for a caller who no longer passes, else 1000.
+    pub fn close_frame(&self) -> (u16, String) {
+        lock_session(&self.state)
+            .close
+            .clone()
+            .unwrap_or((1000, String::new()))
+    }
+
     fn send_frame(&self, frame: &SubscriptionFrame) -> bool {
         let Ok(encoded) = serde_json::to_string(frame) else {
             return false;
         };
-        match self.tx.try_send(encoded) {
+        let size = encoded.len();
+        match self.tx.push(encoded, size) {
             Ok(()) => true,
-            Err(mpsc::error::TrySendError::Full(_)) => {
-                close_all_inner(&self.state, &self.tx, "slow_consumer", None, None);
+            Err(PushError::Full) => {
+                close_slow_consumer(&self.state, &self.tx);
                 false
             }
-            Err(mpsc::error::TrySendError::Closed(_)) => false,
+            Err(PushError::Closed) => false,
+        }
+    }
+
+    /// Queues a subscription's `closed`, past the queue's limits: its last
+    /// word always reaches the client.
+    fn send_closed(&self, frame: &SubscriptionFrame) {
+        if let Ok(encoded) = serde_json::to_string(frame) {
+            let size = encoded.len();
+            let _ = self.tx.push_terminal(encoded, size);
         }
     }
 
@@ -327,12 +383,20 @@ impl MultiplexSession {
         let removed = lock_session(&self.state).subs.remove(sub_id);
         if let Some(sub) = removed {
             sub.cancel.cancel();
-            let _ = self.send_frame(&SubscriptionFrame::Closed {
+            let frame = SubscriptionFrame::Closed {
                 sub_id: sub_id.to_owned(),
                 code: code.to_owned(),
                 status,
                 message,
-            });
+            };
+            // A close the client asked for is held to the queue's limits,
+            // so a client that sends SUB after SUB and reads nothing cannot
+            // queue past them.
+            if code == "replaced" || code == "unsubscribed" {
+                let _ = self.send_frame(&frame);
+            } else {
+                self.send_closed(&frame);
+            }
         }
     }
 
@@ -865,7 +929,7 @@ impl MultiplexSession {
 
 fn close_all_inner(
     state: &Mutex<SessionState>,
-    tx: &mpsc::Sender<String>,
+    tx: &OutboundSender<String>,
     code: &str,
     status: Option<u16>,
     message: Option<String>,
@@ -876,6 +940,12 @@ fn close_all_inner(
             return;
         }
         guard.closed = true;
+        let ws_code = if code == "unauthorized" || code == "forbidden" {
+            4401
+        } else {
+            1000
+        };
+        guard.close = Some((ws_code, code.to_owned()));
         guard.subs.drain().collect()
     };
     for (sub_id, sub) in subs {
@@ -886,7 +956,359 @@ fn close_all_inner(
             "code": code,
             "status": status,
             "message": message,
+        })
+        .to_string();
+        let size = frame.len();
+        let _ = tx.push_terminal(frame, size);
+    }
+    tx.finish();
+}
+
+/// Ends a session whose client fell behind (#927): the frames it had not
+/// read are dropped, each subscription gets `closed("slow_consumer")`, and
+/// the socket closes with 1008.
+fn close_slow_consumer(state: &Mutex<SessionState>, tx: &OutboundSender<String>) {
+    let subs: Vec<(String, ActiveSub)> = {
+        let mut guard = lock_session(state);
+        if guard.closed {
+            return;
+        }
+        guard.closed = true;
+        guard.close = Some((1008, "slow_consumer".to_owned()));
+        guard.subs.drain().collect()
+    };
+    let mut closing = Vec::with_capacity(subs.len());
+    for (sub_id, sub) in subs {
+        sub.cancel.cancel();
+        let frame = json!({"type": "closed", "subId": sub_id, "code": "slow_consumer"}).to_string();
+        let size = frame.len();
+        closing.push((frame, size));
+    }
+    tx.close_with(closing);
+}
+
+// The multiplexed socket's route (#927): the upgrade, the frames read and
+// written on the upgraded connection, and each subscription's run as a
+// request to its operation's route.
+
+/// The longest message a client may send on the socket, its fragments
+/// joined: a `SUB` frame's parameters and cursor fit in far less.
+const MAX_CLIENT_MESSAGE_BYTES: usize = 1024 * 1024;
+
+/// Headers of the socket's request that a subscription's request to its
+/// route does not carry: the upgrade's and the connection's, and its own
+/// body's and conditions. Every other one goes on, so the credentials that
+/// opened the socket authenticate each run, as a tool call's request
+/// carries the MCP endpoint's.
+const UNFORWARDED: [&str; 20] = [
+    "accept",
+    "connection",
+    "content-encoding",
+    "content-length",
+    "content-type",
+    "expect",
+    "if-match",
+    "if-modified-since",
+    "if-none-match",
+    "if-range",
+    "if-unmodified-since",
+    "keep-alive",
+    "last-event-id",
+    "sec-websocket-extensions",
+    "sec-websocket-key",
+    "sec-websocket-protocol",
+    "sec-websocket-version",
+    "te",
+    "transfer-encoding",
+    "upgrade",
+];
+
+/// The request a multiplexed subscription's run makes to its operation's
+/// route, as the Go server's does: `GET` on `path_template`, the route's
+/// path with a `{name}` for each path parameter, a parameter of `params`
+/// in the path where the template names it and in the query string
+/// otherwise (a list once per item). It carries the socket request's
+/// headers but those [`UNFORWARDED`], `Accept: application/json`, and the
+/// client address a rate limit counts by ([`crate::ClientIp`], or the peer
+/// address).
+///
+/// The `Err` is a 400 for a path parameter `params` leaves out.
+pub fn route_request(
+    path_template: &str,
+    params: &BTreeMap<String, Value>,
+    incoming: &http::request::Parts,
+) -> Result<http::Request<bytes::Bytes>, SubscriptionErrorEvent> {
+    use crate::mcp::{encode, wire_text, PATH_KEPT, QUERY_KEPT};
+
+    let mut path = path_template.to_owned();
+    let mut query: Vec<(String, String)> = Vec::new();
+    for (name, value) in params {
+        let placeholder = format!("{{{name}}}");
+        if path.contains(&placeholder) {
+            if !value.is_null() {
+                path = path.replace(&placeholder, &encode(&wire_text(value), PATH_KEPT, false));
+            }
+            continue;
+        }
+        match value {
+            Value::Null => {}
+            Value::Array(items) => {
+                for item in items {
+                    query.push((name.clone(), wire_text(item)));
+                }
+            }
+            single => query.push((name.clone(), wire_text(single))),
+        }
+    }
+    if let Some(start) = path.find('{') {
+        let missing = path[start + 1..]
+            .split('}')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        return Err(SubscriptionErrorEvent {
+            status: 400,
+            code: "bad_request".to_owned(),
+            message: format!("The subscription's parameter {missing} is required"),
         });
-        let _ = tx.try_send(frame.to_string());
+    }
+    for (index, (key, value)) in query.iter().enumerate() {
+        path.push(if index == 0 { '?' } else { '&' });
+        path.push_str(&encode(key, QUERY_KEPT, true));
+        path.push('=');
+        path.push_str(&encode(value, QUERY_KEPT, true));
+    }
+    let uri: http::Uri = path.parse().map_err(|_| SubscriptionErrorEvent {
+        status: 400,
+        code: "bad_request".to_owned(),
+        message: "The subscription's parameters make no request path".to_owned(),
+    })?;
+    let mut request = http::Request::new(bytes::Bytes::new());
+    *request.method_mut() = http::Method::GET;
+    *request.uri_mut() = uri;
+    let headers = request.headers_mut();
+    for (name, value) in &incoming.headers {
+        if !UNFORWARDED.contains(&name.as_str()) {
+            headers.append(name.clone(), value.clone());
+        }
+    }
+    headers.insert(
+        http::header::ACCEPT,
+        http::HeaderValue::from_static("application/json"),
+    );
+    if let Some(ip) = incoming.extensions.get::<crate::ClientIp>() {
+        request.extensions_mut().insert(*ip);
+    }
+    if let Some(peer) = incoming
+        .extensions
+        .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+    {
+        request.extensions_mut().insert(*peer);
+    }
+    Ok(request)
+}
+
+/// A [`MultiplexRunFn`] that runs a subscription as a request to its
+/// operation's route on `routes` ([`route_request`]), so each run passes
+/// the route's own authentication, permissions, rate limit and handler,
+/// and answers what the route's JSON answer holds.
+pub fn route_run(
+    routes: axum::Router,
+    path_template: &'static str,
+    incoming: Arc<http::request::Parts>,
+) -> MultiplexRunFn {
+    Arc::new(move |_caller, params| {
+        let routes = routes.clone();
+        let incoming = Arc::clone(&incoming);
+        Box::pin(async move {
+            let request = route_request(path_template, &params, &incoming)?;
+            let response = crate::handle::handle(&routes, request).await;
+            crate::subscribe::extract_subscription_payload(response)
+        })
+    })
+}
+
+/// Whether a comma-separated header of `headers` lists `token`, in any
+/// case.
+fn header_has_token(
+    headers: &http::HeaderMap,
+    name: http::header::HeaderName,
+    token: &str,
+) -> bool {
+    headers.get_all(name).iter().any(|value| {
+        value.to_str().is_ok_and(|text| {
+            text.split(',')
+                .any(|part| part.trim().eq_ignore_ascii_case(token))
+        })
+    })
+}
+
+/// Serves the multiplexed subscription socket (#927): answers a WebSocket
+/// upgrade of `request` with 101 and runs a [`MultiplexSession`] on the
+/// upgraded connection, its configuration made by `configure` from the
+/// upgrade request's parts (its headers and extensions, which a
+/// subscription's run carries to its route). A request that is no
+/// WebSocket upgrade is answered 400.
+///
+/// On the socket it reads the client's text frames, joined when
+/// fragmented, as the session's commands, answers a ping with a pong and a
+/// close with a close, and writes the session's frames. When the session
+/// ends it sends a close frame with [`MultiplexSession::close_frame`]'s
+/// code; when the client goes away it ends the session.
+pub fn serve_multiplex_websocket(
+    mut request: axum::extract::Request,
+    configure: impl FnOnce(Arc<http::request::Parts>) -> MultiplexConfig,
+) -> axum::response::Response {
+    use http::header::{CONNECTION, SEC_WEBSOCKET_KEY, SEC_WEBSOCKET_VERSION, UPGRADE};
+
+    let headers = request.headers();
+    let key = headers
+        .get(SEC_WEBSOCKET_KEY)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
+    let is_upgrade = request.method() == http::Method::GET
+        && header_has_token(headers, UPGRADE, "websocket")
+        && header_has_token(headers, CONNECTION, "upgrade")
+        && headers
+            .get(SEC_WEBSOCKET_VERSION)
+            .is_some_and(|version| version.as_bytes() == b"13");
+    let Some(key) = key.filter(|_| is_upgrade) else {
+        return crate::error_response(crate::ApiError::bad_request(
+            "The subscription socket takes a WebSocket upgrade (version 13)",
+        ));
+    };
+    let on_upgrade = hyper::upgrade::on(&mut request);
+    let (parts, _body) = request.into_parts();
+    let (session, rx) = MultiplexSession::new(configure(Arc::new(parts)));
+    tokio::spawn(async move {
+        match on_upgrade.await {
+            Ok(upgraded) => {
+                run_socket(hyper_util::rt::TokioIo::new(upgraded), session, rx).await;
+            }
+            Err(_) => session.socket_closed(),
+        }
+    });
+
+    let mut response = axum::response::Response::new(axum::body::Body::empty());
+    *response.status_mut() = http::StatusCode::SWITCHING_PROTOCOLS;
+    let headers = response.headers_mut();
+    headers.insert(UPGRADE, http::HeaderValue::from_static("websocket"));
+    headers.insert(CONNECTION, http::HeaderValue::from_static("Upgrade"));
+    if let Ok(accept) = http::HeaderValue::from_str(&ws_accept_key(&key)) {
+        headers.insert(http::header::SEC_WEBSOCKET_ACCEPT, accept);
+    }
+    response
+}
+
+/// Runs `session` on the upgraded connection `io` until either side ends.
+pub async fn run_socket<IO>(
+    io: IO,
+    session: Arc<MultiplexSession>,
+    mut rx: OutboundReceiver<String>,
+) where
+    IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
+{
+    use tokio::io::AsyncWriteExt;
+
+    let (reader, mut writer) = tokio::io::split(io);
+    // The reader's answers to the client's control frames: a pong, a close.
+    let (control_tx, mut control_rx) = mpsc::channel::<Vec<u8>>(8);
+    let read_session = Arc::clone(&session);
+    let read_task = tokio::spawn(async move {
+        read_socket(reader, &read_session, &control_tx).await;
+        // The client went away or closed: the session's frames have no
+        // one to go to.
+        read_session.socket_closed();
+    });
+
+    loop {
+        let (bytes, last) = tokio::select! {
+            frame = rx.recv() => match frame {
+                Some(text) => (encode_ws_text_frame(text.as_bytes()), false),
+                None => {
+                    let (code, reason) = session.close_frame();
+                    (encode_ws_close_frame(code, &reason), true)
+                }
+            },
+            Some(control) = control_rx.recv() => {
+                let last = control.first().is_some_and(|byte| byte & 0x0F == 0x8);
+                (control, last)
+            }
+        };
+        if writer.write_all(&bytes).await.is_err() || writer.flush().await.is_err() || last {
+            break;
+        }
+    }
+    session.socket_closed();
+    read_task.abort();
+    let _ = writer.shutdown().await;
+}
+
+/// Reads the client's frames into `session` until the client closes the
+/// socket or it ends.
+async fn read_socket<R>(
+    mut reader: R,
+    session: &Arc<MultiplexSession>,
+    control: &mpsc::Sender<Vec<u8>>,
+) where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+
+    let mut buffer: Vec<u8> = Vec::new();
+    let mut chunk = vec![0u8; 16 * 1024];
+    // A fragmented message's frames so far.
+    let mut message: Option<Vec<u8>> = None;
+    loop {
+        while let Some((opcode, payload, used)) = decode_ws_frame(&buffer) {
+            let fin = buffer[0] & 0x80 != 0;
+            buffer.drain(..used);
+            match opcode {
+                0x1 | 0x2 if fin => deliver(session, payload).await,
+                0x1 | 0x2 => message = Some(payload),
+                0x0 => {
+                    let Some(mut joined) = message.take() else {
+                        continue;
+                    };
+                    joined.extend_from_slice(&payload);
+                    if joined.len() > MAX_CLIENT_MESSAGE_BYTES {
+                        let _ = control
+                            .send(encode_ws_close_frame(1009, "message too big"))
+                            .await;
+                        return;
+                    }
+                    if fin {
+                        deliver(session, joined).await;
+                    } else {
+                        message = Some(joined);
+                    }
+                }
+                0x8 => {
+                    let _ = control.send(encode_ws_close_frame(1000, "")).await;
+                    return;
+                }
+                0x9 => {
+                    let _ = control.send(encode_ws_frame(0xA, &payload)).await;
+                }
+                _ => {}
+            }
+        }
+        if buffer.len() > MAX_CLIENT_MESSAGE_BYTES + 16 {
+            let _ = control
+                .send(encode_ws_close_frame(1009, "message too big"))
+                .await;
+            return;
+        }
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => return,
+            Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+        }
+    }
+}
+
+async fn deliver(session: &Arc<MultiplexSession>, payload: Vec<u8>) {
+    match String::from_utf8(payload) {
+        Ok(text) => session.handle_message(&text).await,
+        Err(_) => session.handle_message("").await,
     }
 }

@@ -10,6 +10,13 @@
  * also read a page at a time. Its write sends a write that may show before
  * the server answers, and marks stale the results that watch the table the
  * write changes. It knows no UI library; react.ts is React's binding of it.
+{{- if .MultiplexWebSocketPath}}
+ *
+ * Every live read shares one socket to the API, a SubscriptionClient at
+ * {{.MultiplexWebSocketPath}}, which opens with the first read and closes
+ * when the last one ends. A runtime with no WebSocket reads each over a
+ * stream of its own, and so does a client made with subscriptions: 'sse'.
+{{- end}}
  *
  * @example
  * ```typescript
@@ -25,6 +32,10 @@
 import { Store, withIdempotencyKey } from './store';
 import type { MethodArgs, Optimistic, PagedQuery, PageItem, Query, Resolved, StoreOptions, Streamed } from './store';
 import { newIdempotencyKey } from './client';
+{{- if .MultiplexWebSocketPath}}
+import type { SubscriptionClient } from './client';
+{{- end}}
+import type { SubscribeOptions } from './types';
 import type { {{.SDKClassName}} } from './index';
 {{- range $live.Namespaces}}
 import type { {{.ClassName}} } from './namespaces/{{.File}}';
@@ -83,6 +94,21 @@ export interface {{$live.WritesName}} {
   {{- end}}
 }
 
+/** What {{$live.ClassName}} takes beside its SDK: the store's options, and where its reads go. */
+export interface LiveOptions extends StoreOptions {
+  /** A store to share with another client; a new one, made with these options, when absent. */
+  store?: Store;
+  {{- if .MultiplexWebSocketPath}}
+  /**
+   * How the live reads reach the server (#698): a SubscriptionClient, whose
+   * one socket every read of this client shares, or 'sse', a stream per
+   * read. When absent, a socket of sdk.subscriptions() if the runtime has a
+   * WebSocket, and a stream per read if it has none.
+   */
+  subscriptions?: SubscriptionClient | 'sse';
+  {{- end}}
+}
+
 /** What {{$live.ClassName}}.write takes beside the write and its arguments. */
 export interface LiveWriteOptions<W extends keyof {{$live.WritesName}}> {
   /**
@@ -138,6 +164,10 @@ function requireScope(write: string, scope: string | undefined): string {
 export class {{$live.ClassName}} {
   /** The store holding every result this client reads. */
   public readonly store: Store;
+  {{- if .MultiplexWebSocketPath}}
+  /** The socket every live read of this client shares; undefined when each reads a stream of its own. */
+  public readonly subscriptionClient: SubscriptionClient | undefined;
+  {{- end}}
   {{- range $live.Namespaces}}
   {{- if and .HasReads (not .ScopeParamName)}}
   public readonly {{.Property}}: {{.LiveClassName}};
@@ -146,13 +176,21 @@ export class {{$live.ClassName}} {
 
   /**
    * @param sdk - The SDK whose subscribe methods the store's streams read
-   * @param options - The store's options, or a store to share with another client
+   * @param options - The store's options and where the reads go, or a store to share with another client
    */
   constructor(
     public readonly sdk: {{.SDKClassName}},
-    options: StoreOptions | Store = {}
+    options: LiveOptions | Store = {}
   ) {
-    this.store = options instanceof Store ? options : new Store(options);
+    const settings: LiveOptions = options instanceof Store ? { store: options } : options;
+    this.store = settings.store ?? new Store(settings);
+    {{- if .MultiplexWebSocketPath}}
+    this.subscriptionClient =
+      settings.subscriptions === 'sse'
+        ? undefined
+        : (settings.subscriptions ??
+          (typeof (globalThis as { WebSocket?: unknown }).WebSocket === 'function' ? sdk.subscriptions() : undefined));
+    {{- end}}
     {{- range $live.Namespaces}}
     {{- if and .HasReads (not .ScopeParamName)}}
     this.{{.Property}} = new {{.LiveClassName}}(this);
@@ -168,6 +206,18 @@ export class {{$live.ClassName}} {
   }
   {{- end}}
   {{- end}}
+
+  /**
+   * The options a read's subscribe method takes from the store{{if .MultiplexWebSocketPath}}, with the
+   * socket the reads share when there is one{{end}}.
+   */
+  public streamOptions(options: SubscribeOptions): SubscribeOptions {
+    {{- if .MultiplexWebSocketPath}}
+    return this.subscriptionClient ? { ...options, multiplex: this.subscriptionClient } : options;
+    {{- else}}
+    return options;
+    {{- end}}
+  }
 
   /**
    * Sends a write through the SDK. options.optimistic changes the cached
@@ -212,7 +262,7 @@ export class {{.LiveClassName}} {
   public {{.Name}}({{.Signature $ns.ClassName ""}}): Query<Streamed<{{$ns.ClassName}}['{{.Subscribe}}']>> {
     return this.live.store.query('{{.Operation}}', [{{if $ns.ScopeParamName}}{{.Args (printf "this.%s" $ns.ScopeParamName)}}{{else}}{{.Args ""}}{{end}}], {
       open: (options) =>
-        this.live.sdk.{{$ns.Property}}{{if $ns.ScopeParamName}}(this.{{$ns.ScopeParamName}}){{end}}.{{.Subscribe}}({{.Args ""}}{{if .Params}}, {{end}}options),
+        this.live.sdk.{{$ns.Property}}{{if $ns.ScopeParamName}}(this.{{$ns.ScopeParamName}}){{end}}.{{.Subscribe}}({{.Args ""}}{{if .Params}}, {{end}}this.live.streamOptions(options)),
       {{- if .Delta}}
       delta: '{{.Delta}}',
       {{- end}}

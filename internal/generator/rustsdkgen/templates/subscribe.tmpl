@@ -752,14 +752,35 @@ pub struct SubscriptionClientOptions {
     pub retry_delay: Option<Duration>,
     pub max_retry_delay: Option<Duration>,
     pub max_consecutive_failures: Option<u32>,
+    /// How many events a subscription holds that its `next` has not taken
+    /// (default 64, at least 2). A subscription that falls that far behind
+    /// ends with an error that names `slow_consumer` and the cursor of the
+    /// last event it took, to subscribe again from, as the server ends a
+    /// socket whose client falls behind. A subscription that goes on never
+    /// loses an event.
+    pub buffer: Option<usize>,
 }
+
+const DEFAULT_SUBSCRIPTION_BUFFER: usize = 64;
+
+/// The RFC 6455 GUID a `Sec-WebSocket-Accept` is computed with.
+const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 struct MultiplexSubState {
     sub_id: String,
     op: String,
     params: Value,
+    /// The cursor of the last event the subscription took, which a `SUB`
+    /// after a reconnect resumes from.
     cursor: String,
     tx: tokio::sync::mpsc::Sender<Result<SubscriptionEvent, SDKError>>,
+}
+
+/// A frame the socket's writer sends.
+enum WsOut {
+    Text(String),
+    Pong(Vec<u8>),
+    Close,
 }
 
 struct MultiplexShared {
@@ -768,18 +789,26 @@ struct MultiplexShared {
     retry_delay: Duration,
     max_retry_delay: Duration,
     max_consecutive_failures: u32,
+    buffer: usize,
     state: tokio::sync::Mutex<MultiplexInner>,
     seq: AtomicU64,
+    /// Set by `close`: the socket closes and does not reconnect.
+    shutdown: tokio::sync::watch::Sender<bool>,
 }
 
 struct MultiplexInner {
     subs: HashMap<String, MultiplexSubState>,
-    out_tx: Option<tokio::sync::mpsc::UnboundedSender<String>>,
+    out_tx: Option<tokio::sync::mpsc::UnboundedSender<WsOut>>,
     running: bool,
     closed: bool,
 }
 
 /// Shared single-socket multiplexed WebSocket client (#927).
+///
+/// It connects over TLS for an `https` (or `wss`) base URL, checks the
+/// server's `Sec-WebSocket-Accept`, answers the server's pings, and
+/// reconnects with full-jitter backoff, sending each open subscription's
+/// `SUB` again from its cursor.
 #[derive(Clone)]
 pub struct SubscriptionClient {
     shared: Arc<MultiplexShared>,
@@ -793,6 +822,8 @@ pub struct MultiplexSubscription {
 }
 
 impl MultiplexSubscription {
+    /// The next event, or the error that ended the subscription; `None`
+    /// once it ended or its client closed.
     pub async fn next(&mut self) -> Option<Result<SubscriptionEvent, SDKError>> {
         self.rx.recv().await
     }
@@ -801,8 +832,7 @@ impl MultiplexSubscription {
         let mut inner = self.shared.state.lock().await;
         if inner.subs.remove(&self.sub_id).is_some() {
             if let Some(tx) = &inner.out_tx {
-                let frame = serde_json::json!(["UNSUB", self.sub_id]).to_string();
-                let _ = tx.send(frame);
+                let _ = tx.send(WsOut::Text(unsub_frame(&self.sub_id)));
             }
         }
     }
@@ -816,6 +846,7 @@ impl SubscriptionClient {
             .max_retry_delay
             .unwrap_or(DEFAULT_MAX_RETRY_DELAY)
             .max(retry_delay);
+        let (shutdown, _) = tokio::sync::watch::channel(false);
         Self {
             shared: Arc::new(MultiplexShared {
                 client,
@@ -825,6 +856,7 @@ impl SubscriptionClient {
                 retry_delay,
                 max_retry_delay,
                 max_consecutive_failures: opts.max_consecutive_failures.unwrap_or(0),
+                buffer: opts.buffer.unwrap_or(DEFAULT_SUBSCRIPTION_BUFFER).max(2),
                 state: tokio::sync::Mutex::new(MultiplexInner {
                     subs: HashMap::new(),
                     out_tx: None,
@@ -832,6 +864,7 @@ impl SubscriptionClient {
                     closed: false,
                 }),
                 seq: AtomicU64::new(0),
+                shutdown,
             }),
         }
     }
@@ -843,7 +876,7 @@ impl SubscriptionClient {
         cursor: Option<String>,
     ) -> Result<MultiplexSubscription, SDKError> {
         let sub_id = format!("sub-{}", self.shared.seq.fetch_add(1, Ordering::Relaxed) + 1);
-        let (tx, rx) = tokio::sync::mpsc::channel(64);
+        let (tx, rx) = tokio::sync::mpsc::channel(self.shared.buffer);
         let op = op.into();
         let cur = cursor.unwrap_or_default();
         let frame = build_sub_frame(&sub_id, &op, &params, &cur);
@@ -863,7 +896,7 @@ impl SubscriptionClient {
             },
         );
         if let Some(out_tx) = &inner.out_tx {
-            let _ = out_tx.send(frame);
+            let _ = out_tx.send(WsOut::Text(frame));
         } else if !inner.running {
             inner.running = true;
             let shared = Arc::clone(&self.shared);
@@ -878,11 +911,17 @@ impl SubscriptionClient {
         })
     }
 
+    /// Closes the client: the socket closes with a close frame and does not
+    /// reconnect, and every subscription's `next` returns `None`.
     pub async fn close(&self) {
         let mut inner = self.shared.state.lock().await;
         inner.closed = true;
-        inner.out_tx = None;
+        if let Some(out_tx) = inner.out_tx.take() {
+            let _ = out_tx.send(WsOut::Close);
+        }
         inner.subs.clear();
+        drop(inner);
+        self.shared.shutdown.send_replace(true);
     }
 }
 
@@ -894,8 +933,25 @@ fn build_sub_frame(sub_id: &str, op: &str, params: &Value, cursor: &str) -> Stri
     }
 }
 
+fn unsub_frame(sub_id: &str) -> String {
+    serde_json::json!(["UNSUB", sub_id]).to_string()
+}
+
+/// Waits out a reconnect's backoff, or until the client closes.
+async fn backoff(shared: &MultiplexShared, attempt: u32) {
+    let mut shutdown = shared.shutdown.subscribe();
+    if *shutdown.borrow_and_update() {
+        return;
+    }
+    tokio::select! {
+        () = tokio::time::sleep(full_jitter_delay(attempt, shared.retry_delay, shared.max_retry_delay)) => {}
+        _ = shutdown.changed() => {}
+    }
+}
+
 async fn run_multiplex_loop(shared: Arc<MultiplexShared>) {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::io::AsyncWriteExt;
+    let mut shutdown = shared.shutdown.subscribe();
     let mut attempt: u32 = 0;
     let mut consecutive: u32 = 0;
     loop {
@@ -906,107 +962,30 @@ async fn run_multiplex_loop(shared: Arc<MultiplexShared>) {
                 return;
             }
         }
-        let Ok((url, headers)) = shared.client.websocket_endpoint(&shared.path).await else {
-            consecutive = consecutive.saturating_add(1);
-            if shared.max_consecutive_failures > 0 && consecutive >= shared.max_consecutive_failures
-            {
-                fail_all_subs(&shared, SDKError::request("failed to resolve websocket endpoint"))
-                    .await;
+        let stream = match connect_websocket(&shared).await {
+            Ok(stream) => stream,
+            Err(ConnectError::Refused(err)) => {
+                fail_all_subs(&shared, err).await;
                 return;
             }
-            tokio::time::sleep(full_jitter_delay(
-                attempt,
-                shared.retry_delay,
-                shared.max_retry_delay,
-            ))
-            .await;
-            attempt = attempt.saturating_add(1);
-            continue;
-        };
-        let host = url.host_str().unwrap_or("127.0.0.1");
-        let port = url.port_or_known_default().unwrap_or(80);
-        let addr = format!("{host}:{port}");
-        let mut stream = match tokio::net::TcpStream::connect(&addr).await {
-            Ok(s) => s,
-            Err(err) => {
+            Err(ConnectError::Retry(message)) => {
                 consecutive = consecutive.saturating_add(1);
                 if shared.max_consecutive_failures > 0
                     && consecutive >= shared.max_consecutive_failures
                 {
-                    fail_all_subs(&shared, SDKError::request(format!("websocket connect: {err}")))
-                        .await;
+                    fail_all_subs(&shared, SDKError::request(message)).await;
                     return;
                 }
-                tokio::time::sleep(full_jitter_delay(
-                    attempt,
-                    shared.retry_delay,
-                    shared.max_retry_delay,
-                ))
-                .await;
+                backoff(&shared, attempt).await;
                 attempt = attempt.saturating_add(1);
                 continue;
             }
         };
-        let ws_key = b64_encode(&ws_random_key());
-        let mut req = format!(
-            "GET {} HTTP/1.1\r\nHost: {host}:{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {ws_key}\r\nSec-WebSocket-Version: 13\r\n",
-            url.path()
-        );
-        for (k, v) in headers {
-            req.push_str(&format!("{k}: {v}\r\n"));
-        }
-        req.push_str("\r\n");
-        if stream.write_all(req.as_bytes()).await.is_err() {
-            continue;
-        }
-        let mut head = Vec::new();
-        let mut byte = [0u8; 1];
-        while !head.ends_with(b"\r\n\r\n") && head.len() < 8192 {
-            if stream.read_exact(&mut byte).await.is_err() {
-                break;
-            }
-            head.push(byte[0]);
-        }
-        let head_str = String::from_utf8_lossy(&head);
-        let status_code = head_str
-            .lines()
-            .next()
-            .and_then(|l| l.split_whitespace().nth(1))
-            .and_then(|s| s.parse::<u16>().ok())
-            .unwrap_or(0);
-        if status_code == 401 || status_code == 403 {
-            fail_all_subs(
-                &shared,
-                SDKError::api(status_code, &HeaderMap::new(), "websocket auth rejected"),
-            )
-            .await;
-            return;
-        }
-        if status_code != 101 {
-            consecutive = consecutive.saturating_add(1);
-            if shared.max_consecutive_failures > 0 && consecutive >= shared.max_consecutive_failures
-            {
-                fail_all_subs(
-                    &shared,
-                    SDKError::request(format!("websocket upgrade failed: HTTP {status_code}")),
-                )
-                .await;
-                return;
-            }
-            tokio::time::sleep(full_jitter_delay(
-                attempt,
-                shared.retry_delay,
-                shared.max_retry_delay,
-            ))
-            .await;
-            attempt = attempt.saturating_add(1);
-            continue;
-        }
         attempt = 0;
         consecutive = 0;
 
-        let (mut rd, mut wr) = stream.into_split();
-        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let (mut rd, mut wr) = tokio::io::split(stream);
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<WsOut>();
         let initial_frames: Vec<String> = {
             let mut inner = shared.state.lock().await;
             if inner.closed {
@@ -1021,32 +1000,174 @@ async fn run_multiplex_loop(shared: Arc<MultiplexShared>) {
                 .collect()
         };
         for f in initial_frames {
-            let _ = out_tx.send(f);
+            let _ = out_tx.send(WsOut::Text(f));
         }
         let writer = tokio::spawn(async move {
-            while let Some(msg) = out_rx.recv().await {
-                let encoded = encode_masked_text_frame(msg.as_bytes());
-                if wr.write_all(&encoded).await.is_err() {
+            while let Some(out) = out_rx.recv().await {
+                let (frame, last) = match out {
+                    WsOut::Text(text) => (encode_masked_frame(0x1, text.as_bytes()), false),
+                    WsOut::Pong(payload) => (encode_masked_frame(0xA, &payload), false),
+                    WsOut::Close => (encode_masked_frame(0x8, &1000u16.to_be_bytes()), true),
+                };
+                if wr.write_all(&frame).await.is_err() || wr.flush().await.is_err() {
+                    break;
+                }
+                if last {
+                    let _ = wr.shutdown().await;
                     break;
                 }
             }
         });
-        while let Some(text) = read_ws_text_frame(&mut rd).await {
-            handle_multiplex_frame(&shared, &out_tx, &text).await;
+        let mut reader = WsReader::default();
+        loop {
+            if *shutdown.borrow_and_update() {
+                break;
+            }
+            let frame = tokio::select! {
+                frame = reader.next(&mut rd) => frame,
+                _ = shutdown.changed() => None,
+            };
+            match frame {
+                Some(WsIn::Text(text)) => handle_multiplex_frame(&shared, &out_tx, &text).await,
+                Some(WsIn::Ping(payload)) => {
+                    let _ = out_tx.send(WsOut::Pong(payload));
+                }
+                None => break,
+            }
         }
-        writer.abort();
         {
             let mut inner = shared.state.lock().await;
             inner.out_tx = None;
         }
-        tokio::time::sleep(full_jitter_delay(
-            attempt,
-            shared.retry_delay,
-            shared.max_retry_delay,
-        ))
-        .await;
-        attempt = attempt.saturating_add(1);
+        drop(out_tx);
+        if *shutdown.borrow() {
+            // Let the writer send the close frame `close` queued.
+            let _ = tokio::time::timeout(Duration::from_secs(1), writer).await;
+        } else {
+            writer.abort();
+            backoff(&shared, attempt).await;
+            attempt = attempt.saturating_add(1);
+        }
     }
+}
+
+/// Why a socket did not open.
+enum ConnectError {
+    /// The server refused the caller (401 or 403): every subscription ends.
+    Refused(SDKError),
+    /// A failure worth another try after the backoff.
+    Retry(String),
+}
+
+/// The byte stream a socket runs over: TCP, or TLS over TCP.
+trait WsIo: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> WsIo for T {}
+
+/// Opens the socket: TCP, TLS for an `https` or `wss` URL, and the
+/// upgrade, whose `Sec-WebSocket-Accept` must be the one the key asks for.
+async fn connect_websocket(shared: &MultiplexShared) -> Result<Box<dyn WsIo>, ConnectError> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (url, headers) = shared
+        .client
+        .websocket_endpoint(&shared.path)
+        .await
+        .map_err(|err| ConnectError::Retry(format!("failed to resolve websocket endpoint: {err}")))?;
+    let secure = matches!(url.scheme(), "https" | "wss");
+    let host = url.host_str().unwrap_or("127.0.0.1").to_string();
+    let port = url
+        .port_or_known_default()
+        .unwrap_or(if secure { 443 } else { 80 });
+    let tcp = tokio::net::TcpStream::connect(format!("{host}:{port}"))
+        .await
+        .map_err(|err| ConnectError::Retry(format!("websocket connect: {err}")))?;
+    let mut stream: Box<dyn WsIo> = if secure {
+        let domain = host.trim_start_matches('[').trim_end_matches(']');
+        let connector = native_tls::TlsConnector::new()
+            .map_err(|err| ConnectError::Retry(format!("websocket TLS: {err}")))?;
+        let tls = tokio_native_tls::TlsConnector::from(connector)
+            .connect(domain, tcp)
+            .await
+            .map_err(|err| ConnectError::Retry(format!("websocket TLS: {err}")))?;
+        Box::new(tls)
+    } else {
+        Box::new(tcp)
+    };
+
+    let ws_key = b64_encode(&ws_random_key());
+    let target = match url.query() {
+        Some(query) => format!("{}?{query}", url.path()),
+        None => url.path().to_string(),
+    };
+    let authority = match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.clone(),
+    };
+    let mut req = format!(
+        "GET {target} HTTP/1.1\r\nHost: {authority}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {ws_key}\r\nSec-WebSocket-Version: 13\r\n"
+    );
+    for (k, v) in headers {
+        req.push_str(&format!("{k}: {v}\r\n"));
+    }
+    req.push_str("\r\n");
+    stream
+        .write_all(req.as_bytes())
+        .await
+        .map_err(|err| ConnectError::Retry(format!("websocket upgrade: {err}")))?;
+
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() >= 16 * 1024 {
+            return Err(ConnectError::Retry("websocket upgrade: response head too long".to_string()));
+        }
+        stream
+            .read_exact(&mut byte)
+            .await
+            .map_err(|err| ConnectError::Retry(format!("websocket upgrade: {err}")))?;
+        head.push(byte[0]);
+    }
+    let head_str = String::from_utf8_lossy(&head);
+    let mut lines = head_str.lines();
+    let status_code = lines
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    if status_code == 401 || status_code == 403 {
+        return Err(ConnectError::Refused(SDKError::api(
+            status_code,
+            &HeaderMap::new(),
+            "websocket auth rejected",
+        )));
+    }
+    if status_code != 101 {
+        return Err(ConnectError::Retry(format!(
+            "websocket upgrade failed: HTTP {status_code}"
+        )));
+    }
+    let mut upgrade = String::new();
+    let mut accept = String::new();
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            match name.trim().to_ascii_lowercase().as_str() {
+                "upgrade" => upgrade = value.trim().to_string(),
+                "sec-websocket-accept" => accept = value.trim().to_string(),
+                _ => {}
+            }
+        }
+    }
+    if !upgrade.eq_ignore_ascii_case("websocket") {
+        return Err(ConnectError::Retry(
+            "websocket upgrade failed: the response upgrades to no websocket".to_string(),
+        ));
+    }
+    if accept != websocket_accept(&ws_key) {
+        return Err(ConnectError::Retry(
+            "websocket upgrade failed: Sec-WebSocket-Accept does not match the key".to_string(),
+        ));
+    }
+    Ok(stream)
 }
 
 async fn fail_all_subs(shared: &Arc<MultiplexShared>, err: SDKError) {
@@ -1057,13 +1178,47 @@ async fn fail_all_subs(shared: &Arc<MultiplexShared>, err: SDKError) {
     drop(inner);
     let msg = err.to_string();
     for s in subs {
+        // The last slot of a subscription's buffer is kept for its
+        // terminal error, so this always fits.
         let _ = s.tx.try_send(Err(SDKError::request(msg.clone())));
     }
 }
 
+/// Hands `event` to subscription `sub_id`, and returns whether it took it.
+///
+/// A subscription keeps the last slot of its buffer for its terminal
+/// error. One whose `next` fell a whole buffer behind ends: the server is
+/// told to stop it (`UNSUB`), and its last slot gets a `slow_consumer`
+/// error with the cursor of the last event it took. No event is dropped
+/// from a subscription that goes on. A subscription whose handle was
+/// dropped is stopped too.
+fn deliver(
+    inner: &mut MultiplexInner,
+    out_tx: &tokio::sync::mpsc::UnboundedSender<WsOut>,
+    sub_id: &str,
+    event: SubscriptionEvent,
+) -> bool {
+    let Some(sub) = inner.subs.get(sub_id) else {
+        return false;
+    };
+    if !sub.tx.is_closed() && sub.tx.capacity() > 1 {
+        return sub.tx.try_send(Ok(event)).is_ok();
+    }
+    let Some(sub) = inner.subs.remove(sub_id) else {
+        return false;
+    };
+    let _ = out_tx.send(WsOut::Text(unsub_frame(sub_id)));
+    let _ = sub.tx.try_send(Err(SDKError::request(format!(
+        "subscription {sub_id} fell behind: {} events were not taken (slow_consumer); subscribe again from cursor {:?}",
+        sub.tx.max_capacity() - 1,
+        sub.cursor
+    ))));
+    false
+}
+
 async fn handle_multiplex_frame(
     shared: &Arc<MultiplexShared>,
-    out_tx: &tokio::sync::mpsc::UnboundedSender<String>,
+    out_tx: &tokio::sync::mpsc::UnboundedSender<WsOut>,
     raw: &str,
 ) {
     let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
@@ -1086,56 +1241,51 @@ async fn handle_multiplex_frame(
         .unwrap_or("")
         .to_string();
     let mut inner = shared.state.lock().await;
-    let Some(sub) = inner.subs.get_mut(&sub_id) else {
+    if !inner.subs.contains_key(&sub_id) {
         return;
-    };
-    if !cur.is_empty() && matches!(ftype, "item" | "snapshot" | "gone" | "eose") {
-        sub.cursor = cur.clone();
     }
-    match ftype {
-        "item" => {
-            let _ = sub.tx.try_send(Ok(SubscriptionEvent::Item {
-                sub_id,
-                cursor: cur,
-                data: parsed.get("data").cloned().unwrap_or(Value::Null),
-            }));
-        }
-        "snapshot" => {
-            let _ = sub.tx.try_send(Ok(SubscriptionEvent::Snapshot {
-                sub_id,
-                cursor: cur,
-                data: parsed.get("data").cloned().unwrap_or(Value::Null),
-            }));
-        }
-        "gone" => {
-            let _ = sub.tx.try_send(Ok(SubscriptionEvent::Gone(SubscriptionGoneEvent {
-                sub_id,
-                cursor: cur,
-                id: parsed
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-            })));
-        }
-        "eose" => {
-            let _ = sub.tx.try_send(Ok(SubscriptionEvent::Eose(SubscriptionEoseEvent {
-                sub_id,
-                cursor: cur,
-            })));
-        }
+    let event = match ftype {
+        "item" => SubscriptionEvent::Item {
+            sub_id: sub_id.clone(),
+            cursor: cur.clone(),
+            data: parsed.get("data").cloned().unwrap_or(Value::Null),
+        },
+        "snapshot" => SubscriptionEvent::Snapshot {
+            sub_id: sub_id.clone(),
+            cursor: cur.clone(),
+            data: parsed.get("data").cloned().unwrap_or(Value::Null),
+        },
+        "gone" => SubscriptionEvent::Gone(SubscriptionGoneEvent {
+            sub_id: sub_id.clone(),
+            cursor: cur.clone(),
+            id: parsed
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        }),
+        "eose" => SubscriptionEvent::Eose(SubscriptionEoseEvent {
+            sub_id: sub_id.clone(),
+            cursor: cur.clone(),
+        }),
         "reset" => {
             // After a reset the server sends the rows again on this
             // subscription; a second SUB would replace it and close it.
-            sub.cursor.clear();
-            let _ = sub.tx.try_send(Ok(SubscriptionEvent::Reset(SubscriptionResetEvent {
-                sub_id,
-                reason: parsed
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("cursor_expired")
-                    .to_string(),
-            })));
+            if let Some(sub) = inner.subs.get_mut(&sub_id) {
+                sub.cursor.clear();
+            }
+            let reason = parsed
+                .get("reason")
+                .and_then(Value::as_str)
+                .unwrap_or("cursor_expired")
+                .to_string();
+            deliver(
+                &mut inner,
+                out_tx,
+                &sub_id,
+                SubscriptionEvent::Reset(SubscriptionResetEvent { sub_id: sub_id.clone(), reason }),
+            );
+            return;
         }
         "closed" => {
             let code = parsed
@@ -1152,32 +1302,43 @@ async fn handle_multiplex_frame(
                 .and_then(Value::as_str)
                 .map(str::to_string);
             if code == "server_draining" || code == "max_lifetime" {
-                let resub = (code == "max_lifetime")
-                    .then(|| build_sub_frame(&sub.sub_id, &sub.op, &sub.params, &sub.cursor));
-                let _ = sub.tx.try_send(Ok(SubscriptionEvent::Closed(
-                    SubscriptionClosedEvent {
-                        sub_id,
+                let resub = inner.subs.get(&sub_id).and_then(|sub| {
+                    (code == "max_lifetime")
+                        .then(|| build_sub_frame(&sub.sub_id, &sub.op, &sub.params, &sub.cursor))
+                });
+                let took = deliver(
+                    &mut inner,
+                    out_tx,
+                    &sub_id,
+                    SubscriptionEvent::Closed(SubscriptionClosedEvent {
+                        sub_id: sub_id.clone(),
                         code,
                         status,
                         message,
-                    },
-                )));
-                if let Some(frame) = resub {
-                    let _ = out_tx.send(frame);
+                    }),
+                );
+                if let (true, Some(frame)) = (took, resub) {
+                    let _ = out_tx.send(WsOut::Text(frame));
                 }
-            } else {
+            } else if let Some(sub) = inner.subs.remove(&sub_id) {
                 let err_status = status.unwrap_or(match code.as_str() {
                     "unauthorized" => 401,
                     "forbidden" => 403,
                     _ => 500,
                 });
+                // The last slot of the buffer is kept for this error.
                 let _ = sub
                     .tx
                     .try_send(Err(SDKError::api(err_status, &HeaderMap::new(), raw)));
-                inner.subs.remove(&sub_id);
             }
+            return;
         }
-        _ => {}
+        _ => return,
+    };
+    if deliver(&mut inner, out_tx, &sub_id, event) && !cur.is_empty() {
+        if let Some(sub) = inner.subs.get_mut(&sub_id) {
+            sub.cursor = cur;
+        }
     }
 }
 
@@ -1209,11 +1370,72 @@ fn b64_encode(input: &[u8]) -> String {
     out
 }
 
-fn encode_masked_text_frame(payload: &[u8]) -> Vec<u8> {
+/// SHA-1 of `data` (FIPS 180-4), for the WebSocket handshake's accept key
+/// alone: RFC 6455 fixes the hash, and it protects nothing here.
+fn sha1(data: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0];
+    let mut message = data.to_vec();
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend_from_slice(&bit_len.to_be_bytes());
+    for block in message.chunks(64) {
+        let mut w = [0u32; 80];
+        for (i, word) in block.chunks(4).enumerate() {
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, wi) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | (!b & d), 0x5A82_7999),
+                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
+                _ => (b ^ c ^ d, 0xCA62_C1D6),
+            };
+            let temp = a
+                .rotate_left(5)
+                .wrapping_add(f)
+                .wrapping_add(e)
+                .wrapping_add(k)
+                .wrapping_add(*wi);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = temp;
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+    }
+    let mut out = [0u8; 20];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+/// The `Sec-WebSocket-Accept` a server answers a `Sec-WebSocket-Key` with
+/// (RFC 6455): base64 of the SHA-1 of the key and the protocol's GUID.
+pub fn websocket_accept(key: &str) -> String {
+    let mut input = key.trim().as_bytes().to_vec();
+    input.extend_from_slice(WS_GUID.as_bytes());
+    b64_encode(&sha1(&input))
+}
+
+/// One masked client frame (RFC 6455): a text frame, a pong or a close.
+fn encode_masked_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
     let mask = ws_random_key();
     let m = [mask[0], mask[1], mask[2], mask[3]];
     let mut out = Vec::with_capacity(payload.len() + 14);
-    out.push(0x81);
+    out.push(0x80 | opcode);
     let len = payload.len();
     if len <= 125 {
         out.push(0x80 | (len as u8));
@@ -1231,41 +1453,105 @@ fn encode_masked_text_frame(payload: &[u8]) -> Vec<u8> {
     out
 }
 
-async fn read_ws_text_frame(rd: &mut tokio::net::tcp::OwnedReadHalf) -> Option<String> {
-    use tokio::io::AsyncReadExt;
-    loop {
-        let mut hdr = [0u8; 2];
-        rd.read_exact(&mut hdr).await.ok()?;
-        let opcode = hdr[0] & 0x0f;
-        let masked = (hdr[1] & 0x80) != 0;
-        let mut len = u64::from(hdr[1] & 0x7f);
-        if len == 126 {
-            let mut ext = [0u8; 2];
-            rd.read_exact(&mut ext).await.ok()?;
-            len = u64::from(u16::from_be_bytes(ext));
-        } else if len == 127 {
-            let mut ext = [0u8; 8];
-            rd.read_exact(&mut ext).await.ok()?;
-            len = u64::from_be_bytes(ext);
-        }
-        let mut mask = [0u8; 4];
-        if masked {
-            rd.read_exact(&mut mask).await.ok()?;
-        }
-        let mut payload = vec![0u8; usize::try_from(len).ok()?];
-        if !payload.is_empty() {
-            rd.read_exact(&mut payload).await.ok()?;
-        }
-        if masked {
-            for (i, b) in payload.iter_mut().enumerate() {
-                *b ^= mask[i % 4];
+/// What the server sent that the client acts on.
+enum WsIn {
+    Text(String),
+    Ping(Vec<u8>),
+}
+
+/// Reads the server's frames, joining a fragmented message.
+#[derive(Default)]
+struct WsReader {
+    buffer: Vec<u8>,
+    message: Option<Vec<u8>>,
+}
+
+impl WsReader {
+    /// The next text message or ping; `None` once the server closed the
+    /// socket or it ended. A read cancelled before it finishes loses no
+    /// byte.
+    async fn next<R: tokio::io::AsyncRead + Unpin>(&mut self, rd: &mut R) -> Option<WsIn> {
+        use tokio::io::AsyncReadExt;
+        loop {
+            while let Some((fin, opcode, payload, used)) = decode_frame(&self.buffer) {
+                self.buffer.drain(..used);
+                match opcode {
+                    0x1 | 0x2 if fin => {
+                        if let Ok(text) = String::from_utf8(payload) {
+                            return Some(WsIn::Text(text));
+                        }
+                    }
+                    0x1 | 0x2 => self.message = Some(payload),
+                    0x0 => {
+                        if let Some(mut joined) = self.message.take() {
+                            joined.extend_from_slice(&payload);
+                            if !fin {
+                                self.message = Some(joined);
+                            } else if let Ok(text) = String::from_utf8(joined) {
+                                return Some(WsIn::Text(text));
+                            }
+                        }
+                    }
+                    0x8 => return None,
+                    0x9 => return Some(WsIn::Ping(payload)),
+                    _ => {}
+                }
+            }
+            let mut chunk = [0u8; 8192];
+            match rd.read(&mut chunk).await {
+                Ok(0) | Err(_) => return None,
+                Ok(read) => self.buffer.extend_from_slice(&chunk[..read]),
             }
         }
-        match opcode {
-            0x1 | 0x2 => return String::from_utf8(payload).ok(),
-            0x8 => return None,
-            _ => continue,
+    }
+}
+
+/// Decodes one frame of `buf`: `(fin, opcode, payload, bytes used)`, or
+/// `None` while it is incomplete.
+fn decode_frame(buf: &[u8]) -> Option<(bool, u8, Vec<u8>, usize)> {
+    if buf.len() < 2 {
+        return None;
+    }
+    let fin = buf[0] & 0x80 != 0;
+    let opcode = buf[0] & 0x0f;
+    let masked = buf[1] & 0x80 != 0;
+    let mut len = u64::from(buf[1] & 0x7f);
+    let mut offset = 2usize;
+    if len == 126 {
+        if buf.len() < 4 {
+            return None;
+        }
+        len = u64::from(u16::from_be_bytes([buf[2], buf[3]]));
+        offset = 4;
+    } else if len == 127 {
+        if buf.len() < 10 {
+            return None;
+        }
+        let mut ext = [0u8; 8];
+        ext.copy_from_slice(&buf[2..10]);
+        len = u64::from_be_bytes(ext);
+        offset = 10;
+    }
+    let mask = if masked {
+        if buf.len() < offset + 4 {
+            return None;
+        }
+        let m = [buf[offset], buf[offset + 1], buf[offset + 2], buf[offset + 3]];
+        offset += 4;
+        Some(m)
+    } else {
+        None
+    };
+    let end = offset.checked_add(usize::try_from(len).ok()?)?;
+    if buf.len() < end {
+        return None;
+    }
+    let mut payload = buf[offset..end].to_vec();
+    if let Some(m) = mask {
+        for (i, b) in payload.iter_mut().enumerate() {
+            *b ^= m[i % 4];
         }
     }
+    Some((fin, opcode, payload, end))
 }
 {{- end}}

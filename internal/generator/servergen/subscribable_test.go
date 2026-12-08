@@ -63,10 +63,37 @@ func TestTypeScriptServerWiresSQLiteSubscriptions(t *testing.T) {
 	}
 }
 
+// An API with a multiplexed socket: main.ts mounts the runtime's
+// multiplexWebSockets, which upgrades its path, gives each connection a
+// session whose base context is the upgrade request's, with the peer's
+// address, and ends the session when the socket closes (#927, #696).
+func TestTypeScriptServerMountsTheMultiplexedSocket(t *testing.T) {
+	srv, mainTS := planSubscribableTypeScriptServer(t, "", &apigen.SubscriptionsConfig{SSE: true, MultiplexWebSocket: "/api/subscriptions"})
+	if !srv.HasMultiplexWebSocket() {
+		t.Fatal("expected HasMultiplexWebSocket() == true")
+	}
+	for _, want := range []string{
+		"multiplexWebSockets, type MultiplexServerSocket, type MultiplexSocketData",
+		"const multiplex = multiplexWebSockets([",
+		"path: shopApiApi.multiplexWebSocketPath,",
+		"operations: shopApiApi.createMultiplexOperations(",
+		"const upgraded = multiplex.upgrade(request, srv);",
+		"websocket: multiplex.websocket,",
+		"requestIP?(request: Request): { readonly address: string } | null;",
+	} {
+		if !strings.Contains(mainTS, want) {
+			t.Errorf("main.ts missing %q:\n%s", want, mainTS)
+		}
+	}
+	if strings.Contains(mainTS, "handleClose()") {
+		t.Errorf("main.ts calls the session's handleClose, which it does not have:\n%s", mainTS)
+	}
+}
+
 // planSubscribableTypeScriptServer plans and writes a Bun server of an API
 // with a @subscribable list over shop-db, whose first dialect is dialect
 // (Postgres when empty), and returns the plan and its main.ts.
-func planSubscribableTypeScriptServer(t *testing.T, dialect string) (*servergen.TypeScriptServer, string) {
+func planSubscribableTypeScriptServer(t *testing.T, dialect string, subscriptions ...*apigen.SubscriptionsConfig) (*servergen.TypeScriptServer, string) {
 	t.Helper()
 	schema := ir.NewSchema("shop-api", ir.SchemaKindAPI)
 	schema.Dependencies = []ir.ServiceRef{{Name: "shop-db", Kind: ir.SchemaKindDB}}
@@ -98,11 +125,15 @@ func planSubscribableTypeScriptServer(t *testing.T, dialect string) (*servergen.
 		},
 	}
 
-	routes, err := apigen.Generate(schema, apigen.Options{SchemaName: "shop-api", Provider: sessionauth.Provider{}})
+	var subs *apigen.SubscriptionsConfig
+	if len(subscriptions) > 0 {
+		subs = subscriptions[0]
+	}
+	routes, err := apigen.Generate(schema, apigen.Options{SchemaName: "shop-api", Provider: sessionauth.Provider{}, Subscriptions: subs})
 	if err != nil {
 		t.Fatalf("apigen.Generate: %v", err)
 	}
-	tsAPI, err := tsrestgen.Generate(schema, routes, tsrestgen.Options{SchemaName: "shop-api"})
+	tsAPI, err := tsrestgen.Generate(schema, routes, tsrestgen.Options{SchemaName: "shop-api", Subscriptions: subs})
 	if err != nil {
 		t.Fatalf("tsrestgen.Generate: %v", err)
 	}

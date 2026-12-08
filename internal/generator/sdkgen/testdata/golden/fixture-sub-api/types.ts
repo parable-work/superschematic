@@ -395,6 +395,61 @@ export interface SubscribeOptions extends RequestOptions {
   onReset?: (event: SubscriptionResetEvent) => void;
   /** Invoked when the server emits a `closed` frame (#927). */
   onClosed?: (event: SubscriptionClosedEvent) => void;
+  /**
+   * The socket the subscription shares with others (#698): a
+   * SubscriptionClient. The method then sends the subscription over it, not
+   * over a stream of its own, and the socket's credentials and backoff are
+   * the subscription's; forward, lastEventId (but as the cursor) and the
+   * retry options are left out.
+   */
+  multiplex?: MultiplexTransport;
+}
+
+/**
+ * What carries a subscribe method's subscription over a shared socket
+ * (#698): SubscriptionClient.stream, which yields what the method yields
+ * and calls its callbacks.
+ */
+export interface MultiplexTransport {
+  stream<T>(
+    op: string,
+    params: Record<string, unknown>,
+    options: SubscribeOptions,
+    decode: (raw: any) => T
+  ): AsyncIterable<T>;
+}
+
+/** Minimal WebSocket interface accepted by SubscriptionClient (#927). */
+export interface SubscriptionWebSocketLike {
+  readonly readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: string, listener: (event: any) => void): void;
+  removeEventListener?(type: string, listener: (event: any) => void): void;
+}
+
+/** Configuration for the single-socket multiplexed SubscriptionClient (#927). */
+export interface SubscriptionClientOptions {
+  /** Override the multiplex WebSocket path (defaults to /api/subscriptions). */
+  path?: string;
+  /** Base reconnect backoff delay in milliseconds (default: 250). */
+  retryDelayMs?: number;
+  /** Maximum reconnect backoff delay in milliseconds (default: 10000). */
+  maxRetryDelayMs?: number;
+  /** Cap on consecutive connection failures before failing active subscriptions (default: 0 = unlimited). */
+  maxConsecutiveFailures?: number;
+  /** Optional custom WebSocket factory (e.g., to attach Authorization headers in Node/Bun/tests). */
+  webSocketFactory?: (url: string, headers: Record<string, string>) => SubscriptionWebSocketLike;
+}
+
+/** Per-subscription options on SubscriptionClient.subscribe (#927). */
+export interface MultiplexSubscribeOptions<T = unknown> {
+  /** Initial catch-up cursor. */
+  cursor?: string;
+  /** Optional caller AbortSignal to unsubscribe cleanly. */
+  signal?: AbortSignal;
+  /** Optional value decoder for `item` and `snapshot` frames. */
+  decode?: (raw: any) => T;
 }
 
 /**

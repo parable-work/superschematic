@@ -2217,6 +2217,8 @@ dependencies = [
  "futures-core",
  "http",
  "http-body-util",
+ "hyper",
+ "hyper-util",
  "jiff",
  "opentelemetry",
  "opentelemetry-appender-tracing",

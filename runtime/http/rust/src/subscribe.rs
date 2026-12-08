@@ -414,6 +414,21 @@ impl SubscriptionCaller {
     }
 }
 
+/// The client address an anonymous caller's streams are counted by
+/// against `maxStreamsPerCaller` ([`SubscriptionCaller::from_request`]'s
+/// fallback): the [`crate::ClientIp`] a service's own layer set from the
+/// header of a proxy it trusts, else the peer address axum records, as a
+/// rate limit's key ([`crate::client_key`]). Empty when the request has
+/// neither, which counts every such caller as one.
+pub fn subscription_client_address(extensions: &http::Extensions) -> String {
+    let key = crate::client_key(extensions);
+    if key == "unknown" {
+        String::new()
+    } else {
+        key
+    }
+}
+
 /// Wire payload for terminal `event: error` frames.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubscriptionErrorEvent {
@@ -1148,17 +1163,18 @@ mod server_impl {
     use http::header::{HeaderName, CACHE_CONTROL};
     use http::{HeaderMap, HeaderValue};
     use serde_json::{json, Value};
-    use tokio::sync::{mpsc, Notify};
+    use tokio::sync::Notify;
     use tokio::time::Instant;
 
     use super::{
         extract_delta_items, hash_result, is_delta_cursor_expired, matches_watch, now_unix_millis,
         parse_last_event_id, parse_subscription_notice, CloseGuard, OperationSubscribable,
         PublishGuard, SlotGuard, SubscribableMode, SubscriptionCaller, SubscriptionErrorEvent,
-        SubscriptionGuard, SubscriptionHub, DEFAULT_MAX_QUEUE_FRAMES,
+        SubscriptionGuard, SubscriptionHub, DEFAULT_MAX_QUEUE_BYTES, DEFAULT_MAX_QUEUE_FRAMES,
         DEFAULT_MAX_TRACKED_VISIBLE_IDS,
     };
     use crate::memorystore::{MemoryStore, Ref, Subscription};
+    use crate::subscribe_outbound::{outbound_queue, OutboundReceiver, OutboundSender, PushError};
     use crate::{error_response, ApiError};
 
     /// Boxed async re-auth callback run before every refresh tick.
@@ -1191,11 +1207,18 @@ mod server_impl {
     }
 
     /// Additional runtime options for [`serve_subscription_with_options`] (#927).
+    ///
+    /// A stream holds at most `max_queue_frames` frames and
+    /// `max_queue_bytes` bytes its client has not read yet, as the
+    /// TypeScript and Go runtimes' do. A stream past either ends with
+    /// `closed("slow_consumer")`, sent after the frames still queued are
+    /// dropped.
     #[derive(Clone)]
     pub struct ServeSubscriptionOptions {
         pub sub_id: Option<String>,
         pub scope_id: String,
         pub max_queue_frames: usize,
+        pub max_queue_bytes: usize,
         pub now_ms: Option<Arc<dyn Fn() -> i64 + Send + Sync>>,
     }
 
@@ -1205,21 +1228,34 @@ mod server_impl {
                 sub_id: None,
                 scope_id: String::new(),
                 max_queue_frames: DEFAULT_MAX_QUEUE_FRAMES,
+                max_queue_bytes: DEFAULT_MAX_QUEUE_BYTES,
                 now_ms: None,
             }
         }
     }
 
-    struct MpscEventStream {
-        rx: mpsc::Receiver<Result<Event, Infallible>>,
+    /// The SSE body: the frames of the stream's queue.
+    struct QueuedEventStream {
+        rx: OutboundReceiver<Event>,
     }
 
-    impl Stream for MpscEventStream {
+    impl Stream for QueuedEventStream {
         type Item = Result<Event, Infallible>;
 
         fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-            self.rx.poll_recv(cx)
+            self.rx.poll_recv(cx).map(|event| event.map(Ok))
         }
+    }
+
+    /// One SSE frame and the bytes it takes on the wire, near enough for
+    /// the queue's byte limit.
+    fn sse_frame(event: &str, id: Option<String>, data: String) -> (Event, usize) {
+        let size = event.len() + id.as_ref().map_or(0, String::len) + data.len() + 24;
+        let mut frame = Event::default().event(event).data(data);
+        if let Some(id) = id {
+            frame = frame.id(id);
+        }
+        (frame, size)
     }
 
     /// Bridges a [`MemoryStore`] pub/sub channel into `hub` with local-echo deduplication (#927).
@@ -1300,11 +1336,13 @@ mod server_impl {
             .into_response();
         };
 
-        let queue_cap = options.max_queue_frames.max(1);
-        let (tx, rx) = mpsc::channel::<Result<Event, Infallible>>(queue_cap);
+        let (tx, rx) = outbound_queue::<Event>(
+            options.max_queue_frames.max(1),
+            options.max_queue_bytes.max(256),
+        );
         tokio::spawn(run_stream_loop(params, options, slot_guard, tx));
 
-        let mut response = Sse::new(MpscEventStream { rx }).into_response();
+        let mut response = Sse::new(QueuedEventStream { rx }).into_response();
         let headers: &mut HeaderMap = response.headers_mut();
         headers.insert(
             CACHE_CONTROL,
@@ -1324,7 +1362,7 @@ mod server_impl {
         recheck_auth: Option<RecheckAuthFn>,
         run: RunReadFn,
         caller: Arc<std::sync::Mutex<SubscriptionCaller>>,
-        tx: mpsc::Sender<Result<Event, Infallible>>,
+        tx: OutboundSender<Event>,
         seq: u64,
         last_hash: Option<String>,
         current_cursor: String,
@@ -1333,18 +1371,29 @@ mod server_impl {
     }
 
     impl StreamRuntime {
-        fn try_send_event(&self, event: Event) -> bool {
-            match self.tx.try_send(Ok(event)) {
+        /// Queues one frame. A client that fell behind gets
+        /// `closed("slow_consumer")` in place of the frames it had not
+        /// read, and the stream ends (#927).
+        fn send(&self, event: &str, id: Option<String>, data: String) -> bool {
+            let (frame, size) = sse_frame(event, id, data);
+            match self.tx.push(frame, size) {
                 Ok(()) => true,
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    // Stalled consumer: best-effort slow_consumer close (#927).
-                    let _ = self.tx.try_send(Ok(Event::default()
-                        .event("closed")
-                        .data(json!({"subId": self.sub_id, "code": "slow_consumer"}).to_string())));
+                Err(PushError::Full) => {
+                    self.tx.close_with([sse_frame(
+                        "closed",
+                        None,
+                        json!({"subId": self.sub_id, "code": "slow_consumer"}).to_string(),
+                    )]);
                     false
                 }
-                Err(mpsc::error::TrySendError::Closed(_)) => false,
+                Err(PushError::Closed) => false,
             }
+        }
+
+        /// Queues the frame that ends the stream, past the queue's limits.
+        fn send_terminal(&self, event: &str, data: String) {
+            let (frame, size) = sse_frame(event, None, data);
+            let _ = self.tx.push_terminal(frame, size);
         }
 
         async fn execute_tick(&mut self, is_initial: bool) -> bool {
@@ -1366,16 +1415,15 @@ mod server_impl {
                             }
                         }
                         Err(err) => {
-                            let _ = self.try_send_event(
-                                Event::default().event("closed").data(
-                                    json!({
-                                        "subId": self.sub_id,
-                                        "code": err.code,
-                                        "status": err.status,
-                                        "message": err.message
-                                    })
-                                    .to_string(),
-                                ),
+                            self.send_terminal(
+                                "closed",
+                                json!({
+                                    "subId": self.sub_id,
+                                    "code": err.code,
+                                    "status": err.status,
+                                    "message": err.message
+                                })
+                                .to_string(),
                             );
                             return false;
                         }
@@ -1396,10 +1444,11 @@ mod server_impl {
                         self.config.retention_window_seconds,
                         (self.now_ms)(),
                     ) {
-                        let reset_ev = Event::default().event("reset").data(
+                        if !self.send(
+                            "reset",
+                            None,
                             json!({"subId": self.sub_id, "reason": "cursor_expired"}).to_string(),
-                        );
-                        if !self.try_send_event(reset_ev) {
+                        ) {
                             return false;
                         }
                         self.visible_rows.clear();
@@ -1425,25 +1474,23 @@ mod server_impl {
                             } else {
                                 self.current_cursor.clone()
                             };
-                            let ev = Event::default().id(cur.clone()).event("gone").data(
-                                json!({"subId": self.sub_id, "cursor": cur, "id": id}).to_string(),
-                            );
-                            if !self.try_send_event(ev) {
+                            let data =
+                                json!({"subId": self.sub_id, "cursor": cur, "id": id}).to_string();
+                            if !self.send("gone", Some(cur), data) {
                                 return false;
                             }
                         }
                         return true;
                     }
-                    let _ = self.try_send_event(
-                        Event::default().event("closed").data(
-                            json!({
-                                "subId": self.sub_id,
-                                "code": err.code,
-                                "status": err.status,
-                                "message": err.message
-                            })
-                            .to_string(),
-                        ),
+                    self.send_terminal(
+                        "closed",
+                        json!({
+                            "subId": self.sub_id,
+                            "code": err.code,
+                            "status": err.status,
+                            "message": err.message
+                        })
+                        .to_string(),
                     );
                     return false;
                 }
@@ -1483,19 +1530,17 @@ mod server_impl {
                             continue;
                         }
                     }
-                    let ev = Event::default().id(item.cursor.clone()).event("item").data(
+                    let data =
                         json!({"subId": self.sub_id, "cursor": item.cursor, "data": item.data})
-                            .to_string(),
-                    );
-                    if !self.try_send_event(ev) {
+                            .to_string();
+                    if !self.send("item", Some(item.cursor), data) {
                         return false;
                     }
                 } else if prev_hash.as_deref() != Some(item.hash.as_str()) {
-                    let ev = Event::default().id(item.cursor.clone()).event("item").data(
+                    let data =
                         json!({"subId": self.sub_id, "cursor": item.cursor, "data": item.data})
-                            .to_string(),
-                    );
-                    if !self.try_send_event(ev) {
+                            .to_string();
+                    if !self.send("item", Some(item.cursor), data) {
                         return false;
                     }
                 }
@@ -1517,11 +1562,8 @@ mod server_impl {
                         watermark.clone()
                     };
                     // Minimal gone frame with ZERO row fields (#927).
-                    let ev = Event::default()
-                        .id(cur.clone())
-                        .event("gone")
-                        .data(json!({"subId": self.sub_id, "cursor": cur, "id": id}).to_string());
-                    if !self.try_send_event(ev) {
+                    let data = json!({"subId": self.sub_id, "cursor": cur, "id": id}).to_string();
+                    if !self.send("gone", Some(cur), data) {
                         return false;
                     }
                 }
@@ -1534,11 +1576,8 @@ mod server_impl {
                 if self.current_cursor.is_empty() {
                     self.current_cursor = format!("{}|0", (self.now_ms)());
                 }
-                let ev = Event::default()
-                    .id(self.current_cursor.clone())
-                    .event("eose")
-                    .data(json!({"subId": self.sub_id, "cursor": self.current_cursor}).to_string());
-                if !self.try_send_event(ev) {
+                let data = json!({"subId": self.sub_id, "cursor": self.current_cursor}).to_string();
+                if !self.send("eose", Some(self.current_cursor.clone()), data) {
                     return false;
                 }
             }
@@ -1555,7 +1594,7 @@ mod server_impl {
                             }
                         }
                         Err(err) => {
-                            send_error_event(&self.tx, &err);
+                            self.send_error(&err);
                             return false;
                         }
                     }
@@ -1565,7 +1604,7 @@ mod server_impl {
             let result = match (self.run)(current_caller).await {
                 Ok(val) => val,
                 Err(err) => {
-                    send_error_event(&self.tx, &err);
+                    self.send_error(&err);
                     return false;
                 }
             };
@@ -1576,45 +1615,39 @@ mod server_impl {
             self.last_hash = Some(hash.clone());
             self.seq += 1;
             let payload = serde_json::to_string(&result).unwrap_or_else(|_| "null".to_owned());
-            let event = Event::default()
-                .id(format!("{}:{hash}", self.seq))
-                .event("data")
-                .data(payload);
-            self.try_send_event(event)
+            self.send("data", Some(format!("{}:{hash}", self.seq)), payload)
+        }
+
+        /// Queues a snapshot stream's terminal `event: error`.
+        fn send_error(&self, err: &SubscriptionErrorEvent) {
+            let data = serde_json::to_string(err).unwrap_or_else(|_| {
+                r#"{"status":500,"code":"internal_error","message":"An unexpected error occurred"}"#
+                    .to_owned()
+            });
+            self.send_terminal("error", data);
         }
     }
 
-    fn send_error_event(
-        tx: &mpsc::Sender<Result<Event, Infallible>>,
-        err: &SubscriptionErrorEvent,
-    ) {
-        let data = serde_json::to_string(err).unwrap_or_else(|_| {
-            r#"{"status":500,"code":"internal_error","message":"An unexpected error occurred"}"#
-                .to_owned()
-        });
-        let _ = tx.try_send(Ok(Event::default().event("error").data(data)));
-    }
-
-    fn send_close_event(
-        tx: &mpsc::Sender<Result<Event, Infallible>>,
-        is_delta: bool,
-        sub_id: &str,
-        code: &str,
-    ) {
-        if is_delta {
-            let _ = tx.try_send(Ok(Event::default()
-                .event("closed")
-                .data(json!({"subId": sub_id, "code": code}).to_string())));
+    /// Queues the frame that ends a stream the server closes: a delta
+    /// stream's `closed`, a snapshot stream's `reconnect`.
+    fn send_close_event(tx: &OutboundSender<Event>, is_delta: bool, sub_id: &str, code: &str) {
+        let (frame, size) = if is_delta {
+            sse_frame(
+                "closed",
+                None,
+                json!({"subId": sub_id, "code": code}).to_string(),
+            )
         } else {
-            let _ = tx.try_send(Ok(Event::default().event("reconnect").data("{}")));
-        }
+            sse_frame("reconnect", None, "{}".to_owned())
+        };
+        let _ = tx.push_terminal(frame, size);
     }
 
     async fn run_stream_loop(
         params: ServeSubscriptionParams,
         options: ServeSubscriptionOptions,
         _slot_guard: SlotGuard,
-        tx: mpsc::Sender<Result<Event, Infallible>>,
+        tx: OutboundSender<Event>,
     ) {
         let parsed_resume = parse_last_event_id(params.last_event_id.as_deref());
         let (init_seq, init_hash) = match parsed_resume {
@@ -2151,6 +2184,23 @@ mod tests {
         assert_eq!(ev.message, "Missing permission");
     }
 
+    #[test]
+    fn an_anonymous_caller_is_counted_by_its_client_address() {
+        let mut extensions = http::Extensions::new();
+        assert_eq!(subscription_client_address(&extensions), "");
+        assert_eq!(
+            SubscriptionCaller::from_request(None, None, "").id,
+            "anonymous"
+        );
+        extensions.insert(crate::ClientIp(std::net::IpAddr::from([203, 0, 113, 9])));
+        let client = subscription_client_address(&extensions);
+        assert_eq!(client, "203.0.113.9");
+        assert_eq!(
+            SubscriptionCaller::from_request(None, None, &client).id,
+            "ip:203.0.113.9"
+        );
+    }
+
     #[cfg(feature = "server")]
     mod server_tests {
         use super::*;
@@ -2329,6 +2379,96 @@ mod tests {
             hub.close();
             let chunk = read_next_chunk(&mut body).await.expect("reconnect frame");
             assert!(chunk.contains("event: reconnect"), "got: {chunk}");
+        }
+
+        /// A client that reads none of a stream's frames past the queue's
+        /// limit gets `closed("slow_consumer")` in place of the frames it
+        /// had not read, and the stream ends (#927).
+        #[tokio::test]
+        async fn a_stream_past_its_queue_closes_as_a_slow_consumer() {
+            let hub = SubscriptionHub::new();
+            let rows: Vec<Value> = (0..10)
+                .map(|n| json!({"id": format!("ord_{n}"), "updatedAt": n}))
+                .collect();
+            let mut config = test_config(4, 0, 30);
+            config.mode = SubscribableMode::Delta;
+            config.cursor_field = Some("updatedAt");
+            let resp = serve_subscription_with_options(
+                ServeSubscriptionParams {
+                    config,
+                    hub: hub.clone(),
+                    path_params: BTreeMap::new(),
+                    caller: SubscriptionCaller {
+                        id: "user_slow".to_owned(),
+                        ..Default::default()
+                    },
+                    last_event_id: None,
+                    recheck_auth: None,
+                    run: Box::new(move |_| {
+                        let rows = rows.clone();
+                        Box::pin(async move { Ok(Value::Array(rows)) })
+                    }),
+                },
+                ServeSubscriptionOptions {
+                    sub_id: Some("listOrders".to_owned()),
+                    max_queue_frames: 4,
+                    ..ServeSubscriptionOptions::default()
+                },
+            );
+            assert_eq!(resp.status(), StatusCode::OK);
+            // The backfill's ten items and eose outrun a queue of four
+            // while nothing reads the body.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let mut body = resp.into_body();
+            let mut text = String::new();
+            while let Some(chunk) = read_next_chunk(&mut body).await {
+                text.push_str(&chunk);
+            }
+            assert_eq!(text.matches("event: ").count(), 1, "got: {text}");
+            assert!(text.contains("event: closed"), "got: {text}");
+            assert!(text.contains(r#""code":"slow_consumer""#), "got: {text}");
+            assert!(text.contains(r#""subId":"listOrders""#), "got: {text}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert_eq!(hub.active_streams(Some("user_slow")), 0);
+        }
+
+        /// A byte limit ends a stream as the frame limit does.
+        #[tokio::test]
+        async fn a_stream_past_its_queued_bytes_closes_as_a_slow_consumer() {
+            let hub = SubscriptionHub::new();
+            let rows: Vec<Value> = (0..2)
+                .map(|n| json!({"id": format!("ord_{n}"), "updatedAt": n, "note": "x".repeat(200)}))
+                .collect();
+            let mut config = test_config(4, 0, 30);
+            config.mode = SubscribableMode::Delta;
+            config.cursor_field = Some("updatedAt");
+            let resp = serve_subscription_with_options(
+                ServeSubscriptionParams {
+                    config,
+                    hub: hub.clone(),
+                    path_params: BTreeMap::new(),
+                    caller: SubscriptionCaller::default(),
+                    last_event_id: None,
+                    recheck_auth: None,
+                    run: Box::new(move |_| {
+                        let rows = rows.clone();
+                        Box::pin(async move { Ok(Value::Array(rows)) })
+                    }),
+                },
+                ServeSubscriptionOptions {
+                    max_queue_bytes: 256,
+                    ..ServeSubscriptionOptions::default()
+                },
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let mut body = resp.into_body();
+            let mut text = String::new();
+            while let Some(chunk) = read_next_chunk(&mut body).await {
+                text.push_str(&chunk);
+            }
+            assert_eq!(text.matches("event: ").count(), 1, "got: {text}");
+            assert!(text.contains("event: closed"), "got: {text}");
+            assert!(text.contains("slow_consumer"), "got: {text}");
         }
 
         // A stream with a rerun interval runs again on the clock (#1053):

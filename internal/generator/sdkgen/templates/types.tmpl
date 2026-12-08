@@ -410,8 +410,32 @@ export interface SubscribeOptions extends RequestOptions {
   onReset?: (event: SubscriptionResetEvent) => void;
   /** Invoked when the server emits a `closed` frame (#927). */
   onClosed?: (event: SubscriptionClosedEvent) => void;
+{{- if .MultiplexWebSocketPath}}
+  /**
+   * The socket the subscription shares with others (#698): a
+   * SubscriptionClient. The method then sends the subscription over it, not
+   * over a stream of its own, and the socket's credentials and backoff are
+   * the subscription's; forward, lastEventId (but as the cursor) and the
+   * retry options are left out.
+   */
+  multiplex?: MultiplexTransport;
+{{- end}}
 }
 {{- if .MultiplexWebSocketPath}}
+
+/**
+ * What carries a subscribe method's subscription over a shared socket
+ * (#698): SubscriptionClient.stream, which yields what the method yields
+ * and calls its callbacks.
+ */
+export interface MultiplexTransport {
+  stream<T>(
+    op: string,
+    params: Record<string, unknown>,
+    options: SubscribeOptions,
+    decode: (raw: any) => T
+  ): AsyncIterable<T>;
+}
 
 /** Minimal WebSocket interface accepted by SubscriptionClient (#927). */
 export interface SubscriptionWebSocketLike {

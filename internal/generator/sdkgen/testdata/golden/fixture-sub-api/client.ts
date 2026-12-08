@@ -30,6 +30,10 @@ import type {
   SubscriptionEvent,
   SubscriptionGoneEvent,
   SubscriptionResetEvent,
+  MultiplexSubscribeOptions,
+  MultiplexTransport,
+  SubscriptionClientOptions,
+  SubscriptionWebSocketLike,
 } from './types';
 
 export interface EncryptedPayloadEnvelope {
@@ -125,7 +129,28 @@ export function toSubscribeOptions(
     onEose: value.onEose,
     onReset: value.onReset,
     onClosed: value.onClosed,
+    multiplex: value.multiplex,
   };
+}
+
+/**
+ * A subscription's parameters as a SUB frame carries them (#698): each as
+ * the query string writes it, a list joined with commas, and none that is
+ * absent or an empty list. The server reads them as the route's path and
+ * query parameters.
+ */
+export function toMultiplexParams(params: Record<string, unknown> | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(params ?? {})) {
+    if (Array.isArray(value)) {
+      if (value.length > 0) {
+        out[key] = value.map((v) => String(v)).join(',');
+      }
+    } else if (value !== undefined && value !== null) {
+      out[key] = String(value);
+    }
+  }
+  return out;
 }
 
 /** A key for one call to an @idempotent operation (D140): a UUID v4. */
@@ -1452,6 +1477,32 @@ export class HttpClient {
     }
   }
 
+  /** Builds a ws:// or wss:// URL for the multiplexed WebSocket endpoint (#927). */
+  public buildWebSocketUrl(path: string): string {
+    const httpUrl = this.buildUrl(path);
+    if (httpUrl.startsWith('https://')) {
+      return `wss://${httpUrl.slice('https://'.length)}`;
+    }
+    if (httpUrl.startsWith('http://')) {
+      return `ws://${httpUrl.slice('http://'.length)}`;
+    }
+    return httpUrl;
+  }
+
+  /** Resolves headers (Authorization, service credential, X-Client-Version) for WebSocket upgrade (#927). */
+  public async resolveWebSocketHeaders(): Promise<Record<string, string>> {
+    const headers: Record<string, string> = {};
+    if (this.clientVersion !== undefined) {
+      headers['X-Client-Version'] = this.clientVersion;
+    }
+    const token = await this.getToken();
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    await this.applyServiceCredential(headers, false);
+    return headers;
+  }
+
   /**
    * Make a POST request with multipart/form-data
    * Used for file uploads. Content-Type is left to the transport so it can set
@@ -1686,5 +1737,562 @@ export class HttpClient {
       throw new Error('AbortController is not available in this runtime');
     }
     return new AbortController();
+  }
+}
+
+interface MultiplexActiveSub<T> {
+  readonly subId: string;
+  readonly op: string;
+  readonly params: Record<string, unknown>;
+  readonly decode: (raw: any) => T;
+  cursor: string;
+  queue: SubscriptionEvent<T>[];
+  waiters: Array<(result: IteratorResult<SubscriptionEvent<T>>) => void>;
+  rejecters: Array<(err: Error) => void>;
+  terminalError?: Error;
+  closed: boolean;
+  /** Whether the subscription ends with MultiplexUnavailableError when the socket never opens (stream). */
+  readonly fallsBack: boolean;
+}
+
+/**
+ * The error a SubscriptionClient's stream ends with when its socket has not
+ * opened once (#698): the server mounts no socket at the path, refuses the
+ * upgrade, or cannot be reached. A subscribe method then reads the
+ * subscription over a stream of its own, and the client's later streams
+ * end with it at once.
+ */
+export class MultiplexUnavailableError extends NetworkError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'MultiplexUnavailableError';
+    Object.setPrototypeOf(this, MultiplexUnavailableError.prototype);
+  }
+}
+
+/**
+ * Shared single-socket multiplexed WebSocket client pooling multiple
+ * `@subscribable` streams over one connection (#927).
+ *
+ * Tracks independent cursors per subscription, handles `item`, `snapshot`,
+ * `gone`, `eose`, `reset`, and `closed` frames, and reconnects with
+ * full-jitter exponential backoff while terminating cleanly on persistent
+ * `unauthorized` / `forbidden` errors.
+ *
+ * The socket opens with the first subscription and closes when the last one
+ * ends (#698); a subscription after that opens a new one. A reconnect sends
+ * every open subscription again, each from its cursor. A subscription's
+ * `closed` frame ends that subscription alone.
+ */
+export class SubscriptionClient implements MultiplexTransport {
+  private readonly client: HttpClient;
+  private readonly path: string;
+  private readonly baseRetryMs: number;
+  private readonly maxRetryMs: number;
+  private readonly maxConsecutiveFailures: number;
+  private readonly webSocketFactory?: (url: string, headers: Record<string, string>) => SubscriptionWebSocketLike;
+  private readonly subs = new Map<string, MultiplexActiveSub<any>>();
+  private ws: SubscriptionWebSocketLike | undefined;
+  private connecting = false;
+  /** Counts the connection attempts, so an attempt that a later one or an idle close overtook drops its socket. */
+  private connectSeq = 0;
+  private closed = false;
+  /** Whether a socket has opened once: until one has, a failed attempt ends the streams (stream). */
+  private everOpened = false;
+  /** The error that ended the streams when the first socket failed to open; later streams end with it. */
+  private unavailable: MultiplexUnavailableError | undefined;
+  private nextSubSeq = 0;
+  private reconnectAttempt = 0;
+  private consecutiveFailures = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(client: HttpClient, options: SubscriptionClientOptions = {}) {
+    this.client = client;
+    this.path = options.path ?? '/api/subscriptions';
+    this.baseRetryMs = Math.max(10, options.retryDelayMs ?? 250);
+    this.maxRetryMs = Math.max(this.baseRetryMs, options.maxRetryDelayMs ?? 10000);
+    this.maxConsecutiveFailures = Math.max(0, options.maxConsecutiveFailures ?? 0);
+    this.webSocketFactory = options.webSocketFactory;
+  }
+
+  /** Opens a typed multiplexed subscription over the shared WebSocket (#927). */
+  public subscribe<T = unknown>(
+    op: string,
+    params: Record<string, unknown> = {},
+    options: MultiplexSubscribeOptions<T> = {}
+  ): AsyncGenerator<SubscriptionEvent<T>, void, undefined> {
+    return this.open(op, params, options, false);
+  }
+
+  private async *open<T>(
+    op: string,
+    params: Record<string, unknown>,
+    options: MultiplexSubscribeOptions<T>,
+    fallsBack: boolean
+  ): AsyncGenerator<SubscriptionEvent<T>, void, undefined> {
+    if (this.closed) {
+      throw new NetworkError('SubscriptionClient is closed');
+    }
+    if (fallsBack && this.unavailable) {
+      throw this.unavailable;
+    }
+    const subId = `sub-${++this.nextSubSeq}`;
+    const sub: MultiplexActiveSub<T> = {
+      subId,
+      op,
+      params: { ...params },
+      decode: options.decode ?? ((raw: any) => raw as T),
+      cursor: options.cursor ?? '',
+      queue: [],
+      waiters: [],
+      rejecters: [],
+      closed: false,
+      fallsBack,
+    };
+    this.subs.set(subId, sub);
+
+    const onAbort = (): void => {
+      this.unsubscribe(subId);
+    };
+    if (options.signal) {
+      if (options.signal.aborted) {
+        this.unsubscribe(subId);
+        return;
+      }
+      options.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    if (this.ws && this.ws.readyState === 1) {
+      this.sendSub(sub);
+    } else {
+      void this.ensureConnected();
+    }
+
+    try {
+      while (true) {
+        if (sub.queue.length > 0) {
+          yield sub.queue.shift()!;
+          continue;
+        }
+        if (sub.terminalError) {
+          throw sub.terminalError;
+        }
+        if (sub.closed || options.signal?.aborted) {
+          return;
+        }
+        const next = await new Promise<IteratorResult<SubscriptionEvent<T>>>((resolve, reject) => {
+          sub.waiters.push(resolve);
+          sub.rejecters.push(reject);
+        });
+        if (next.done) {
+          return;
+        }
+        yield next.value;
+      }
+    } finally {
+      options.signal?.removeEventListener('abort', onAbort);
+      this.unsubscribe(subId);
+    }
+  }
+
+  /**
+   * A subscribe method's subscription carried over the shared socket
+   * (#698): it yields what the method's own stream yields, the decoded data
+   * of each `item` and `snapshot`, and calls options' onGone, onEose,
+   * onReset and onClosed. op names the operation as the server's socket
+   * does (`<namespace>.<operation>`), and params are its path and query
+   * parameters (toMultiplexParams). It resumes from options.cursor, or
+   * options.lastEventId, and ends when options.signal aborts. It ends with
+   * MultiplexUnavailableError when the client's first socket fails to open,
+   * before it yields anything.
+   */
+  public async *stream<T>(
+    op: string,
+    params: Record<string, unknown>,
+    options: SubscribeOptions,
+    decode: (raw: any) => T
+  ): AsyncGenerator<T, void, undefined> {
+    const cursor = options.cursor ?? options.lastEventId;
+    const events = this.open<T>(
+      op,
+      params,
+      {
+        decode,
+        ...(cursor !== undefined && cursor !== '' ? { cursor } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+      },
+      true
+    );
+    for await (const event of events) {
+      switch (event.type) {
+        case 'item':
+        case 'snapshot':
+          yield event.data;
+          break;
+        case 'gone':
+          options.onGone?.(event);
+          break;
+        case 'eose':
+          options.onEose?.(event);
+          break;
+        case 'reset':
+          options.onReset?.(event);
+          break;
+        case 'closed':
+          options.onClosed?.(event);
+          break;
+      }
+    }
+  }
+
+  /** The number of subscriptions open over the socket, which a test reads. */
+  public get openSubscriptions(): number {
+    return this.subs.size;
+  }
+
+  /** Closes the shared WebSocket and ends all active subscriptions. */
+  public close(): void {
+    this.closed = true;
+    if (this.reconnectTimer !== undefined) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
+    for (const sub of this.subs.values()) {
+      this.finishSub(sub);
+    }
+    this.subs.clear();
+    this.connectSeq++;
+    this.connecting = false;
+    if (this.ws) {
+      try {
+        this.ws.close(1000, 'client_closed');
+      } catch {
+        // Ignore close errors.
+      }
+      this.ws = undefined;
+    }
+  }
+
+  private unsubscribe(subId: string): void {
+    const sub = this.subs.get(subId);
+    if (!sub) return;
+    this.subs.delete(subId);
+    if (this.ws && this.ws.readyState === 1) {
+      try {
+        this.ws.send(JSON.stringify(['UNSUB', subId]));
+      } catch {
+        // Ignore send errors during teardown.
+      }
+    }
+    this.finishSub(sub);
+    this.closeIfIdle();
+  }
+
+  /**
+   * Closes the socket once no subscription is open (#698): the client stays
+   * usable, and its next subscription opens a socket again.
+   */
+  private closeIfIdle(): void {
+    if (this.subs.size > 0) return;
+    if (this.reconnectTimer !== undefined) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = undefined;
+    }
+    this.connectSeq++;
+    this.connecting = false;
+    this.reconnectAttempt = 0;
+    this.consecutiveFailures = 0;
+    const ws = this.ws;
+    this.ws = undefined;
+    if (ws) {
+      try {
+        ws.close(1000, 'idle');
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+
+  private sendSub(sub: MultiplexActiveSub<any>): void {
+    if (!this.ws || this.ws.readyState !== 1) return;
+    const frame: unknown[] =
+      sub.cursor !== ''
+        ? ['SUB', sub.subId, sub.op, sub.params, sub.cursor]
+        : ['SUB', sub.subId, sub.op, sub.params];
+    try {
+      this.ws.send(JSON.stringify(frame));
+    } catch {
+      // Socket close handler will trigger reconnect.
+    }
+  }
+
+  private async ensureConnected(): Promise<void> {
+    if (this.closed || this.connecting || (this.ws && this.ws.readyState <= 1)) {
+      return;
+    }
+    this.connecting = true;
+    const seq = ++this.connectSeq;
+    try {
+      const url = this.client.buildWebSocketUrl(this.path);
+      const headers = await this.client.resolveWebSocketHeaders();
+      if (seq !== this.connectSeq || this.closed || this.subs.size === 0) {
+        // Every subscription ended, or the client closed, while the headers resolved.
+        if (seq === this.connectSeq) {
+          this.connecting = false;
+        }
+        return;
+      }
+      let ws: SubscriptionWebSocketLike;
+      if (this.webSocketFactory) {
+        ws = this.webSocketFactory(url, headers);
+      } else {
+        const GlobalWS = (globalThis as any).WebSocket;
+        if (typeof GlobalWS !== 'function') {
+          throw new NetworkError('WebSocket is unavailable in this runtime; pass webSocketFactory');
+        }
+        if (Object.keys(headers).length > 0) {
+          try {
+            ws = new GlobalWS(url, { headers });
+          } catch (error) {
+            // A browser's WebSocket takes no headers, and refuses the object
+            // as a protocol. Its cookies carry a cookie session; a socket
+            // that needs a credential header cannot open there.
+            if (Object.keys(headers).some((name) => name !== 'X-Client-Version')) {
+              throw new NetworkError(
+                `this runtime's WebSocket sends no headers, and the socket needs ${Object.keys(headers).join(', ')}: ${error instanceof Error ? error.message : String(error)}`
+              );
+            }
+            ws = new GlobalWS(url);
+          }
+        } else {
+          ws = new GlobalWS(url);
+        }
+      }
+      this.ws = ws;
+      let opened = false;
+      ws.addEventListener('open', () => {
+        if (this.ws !== ws) return;
+        opened = true;
+        this.everOpened = true;
+        this.connecting = false;
+        this.reconnectAttempt = 0;
+        this.consecutiveFailures = 0;
+        for (const sub of this.subs.values()) {
+          this.sendSub(sub);
+        }
+      });
+      ws.addEventListener('message', (event: any) => {
+        if (this.ws !== ws) return;
+        const raw = typeof event?.data === 'string' ? event.data : String(event?.data ?? '');
+        this.handleFrame(raw);
+      });
+      ws.addEventListener('close', () => {
+        if (this.ws !== ws) {
+          // A socket the client closed itself, or one a newer socket replaced.
+          return;
+        }
+        this.ws = undefined;
+        this.connecting = false;
+        if (this.closed || this.subs.size === 0) {
+          return;
+        }
+        if (!opened && this.endUnopened('the socket closed before it opened')) {
+          return;
+        }
+        if (!opened) {
+          this.consecutiveFailures += 1;
+          if (this.maxConsecutiveFailures > 0 && this.consecutiveFailures >= this.maxConsecutiveFailures) {
+            const err = new NetworkError(`WebSocket connection failed after ${this.consecutiveFailures} consecutive attempts`);
+            for (const sub of Array.from(this.subs.values())) {
+              this.failSub(sub, err);
+            }
+            this.subs.clear();
+            return;
+          }
+        }
+        this.scheduleReconnect();
+      });
+      ws.addEventListener('error', () => {
+        // The close event handles reconnect/failure accounting.
+      });
+    } catch (error) {
+      if (seq !== this.connectSeq) {
+        return;
+      }
+      this.connecting = false;
+      if (this.endUnopened(error instanceof Error ? error.message : String(error))) {
+        return;
+      }
+      this.consecutiveFailures += 1;
+      if (this.maxConsecutiveFailures > 0 && this.consecutiveFailures >= this.maxConsecutiveFailures) {
+        const message = error instanceof Error ? error.message : String(error);
+        const err = new NetworkError(`WebSocket connection failed: ${message}`);
+        for (const sub of Array.from(this.subs.values())) {
+          this.failSub(sub, err);
+        }
+        this.subs.clear();
+        return;
+      }
+      this.scheduleReconnect();
+    }
+  }
+
+  /**
+   * When no socket has opened yet, ends each stream with
+   * MultiplexUnavailableError, for its method to read it over a stream of
+   * its own, and remembers the error for the client's later streams. It
+   * reports whether no subscription is left to reconnect for.
+   */
+  private endUnopened(reason: string): boolean {
+    if (this.everOpened) {
+      return false;
+    }
+    const error = new MultiplexUnavailableError(`The subscription socket at ${this.path} did not open: ${reason}`);
+    let ended = false;
+    for (const sub of Array.from(this.subs.values())) {
+      if (sub.fallsBack) {
+        this.unavailable = error;
+        this.subs.delete(sub.subId);
+        this.failSub(sub, error);
+        ended = true;
+      }
+    }
+    if (ended && this.subs.size === 0) {
+      this.closeIfIdle();
+      return true;
+    }
+    return false;
+  }
+
+  private scheduleReconnect(): void {
+    if (this.closed || this.reconnectTimer !== undefined || this.subs.size === 0) {
+      return;
+    }
+    const cap = Math.min(this.maxRetryMs, this.baseRetryMs * Math.pow(2, Math.min(this.reconnectAttempt, 20)));
+    const delayMs = Math.max(1, Math.floor(Math.random() * Math.max(1, cap)));
+    this.reconnectAttempt += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined;
+      void this.ensureConnected();
+    }, delayMs);
+  }
+
+  private handleFrame(raw: string): void {
+    let parsed: any;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (!parsed || typeof parsed !== 'object' || typeof parsed.type !== 'string') {
+      return;
+    }
+    if (parsed.type === 'pong') {
+      return;
+    }
+    const subId = typeof parsed.subId === 'string' ? parsed.subId : '';
+    const sub = this.subs.get(subId);
+    if (!sub) {
+      return;
+    }
+    if (parsed.type === 'item' || parsed.type === 'snapshot') {
+      const cur = typeof parsed.cursor === 'string' ? parsed.cursor : '';
+      if (cur) sub.cursor = cur;
+      this.pushEvent(sub, {
+        type: parsed.type,
+        subId,
+        cursor: cur,
+        data: sub.decode(parsed.data),
+      });
+      return;
+    }
+    if (parsed.type === 'gone') {
+      const cur = typeof parsed.cursor === 'string' ? parsed.cursor : '';
+      if (cur) sub.cursor = cur;
+      this.pushEvent(sub, {
+        type: 'gone',
+        subId,
+        cursor: cur,
+        id: typeof parsed.id === 'string' ? parsed.id : '',
+      });
+      return;
+    }
+    if (parsed.type === 'eose') {
+      const cur = typeof parsed.cursor === 'string' ? parsed.cursor : '';
+      if (cur) sub.cursor = cur;
+      this.pushEvent(sub, { type: 'eose', subId, cursor: cur });
+      return;
+    }
+    if (parsed.type === 'reset') {
+      sub.cursor = '';
+      this.pushEvent(sub, {
+        type: 'reset',
+        subId,
+        reason: typeof parsed.reason === 'string' ? parsed.reason : 'cursor_expired',
+      });
+      // The server sends the rows again on this subscription after a reset;
+      // a second SUB would replace it and close it.
+      return;
+    }
+    if (parsed.type === 'closed') {
+      const code = typeof parsed.code === 'string' ? parsed.code : 'closed';
+      const status = typeof parsed.status === 'number' ? parsed.status : undefined;
+      const message = typeof parsed.message === 'string' ? parsed.message : code;
+      const ev: SubscriptionClosedEvent = {
+        type: 'closed',
+        subId,
+        code,
+        ...(status !== undefined ? { status } : {}),
+        ...(parsed.message !== undefined ? { message: parsed.message } : {}),
+      };
+      if (code === 'server_draining' || code === 'max_lifetime') {
+        this.pushEvent(sub, ev);
+        if (code === 'max_lifetime') {
+          this.sendSub(sub);
+        }
+        return;
+      }
+      this.subs.delete(subId);
+      const errStatus = status ?? (code === 'unauthorized' ? 401 : code === 'forbidden' ? 403 : 500);
+      if (errStatus === 401) {
+        this.failSub(sub, new AuthenticationError(message, ev));
+      } else if (errStatus === 403) {
+        this.failSub(sub, new AuthorizationError(message, ev));
+      } else if (errStatus === 429) {
+        this.failSub(sub, new RateLimitError(message, null, ev));
+      } else {
+        this.failSub(sub, new ApiError(message, errStatus, ev));
+      }
+      this.closeIfIdle();
+    }
+  }
+
+  private pushEvent<T>(sub: MultiplexActiveSub<T>, event: SubscriptionEvent<T>): void {
+    const waiter = sub.waiters.shift();
+    sub.rejecters.shift();
+    if (waiter) {
+      waiter({ value: event, done: false });
+    } else {
+      sub.queue.push(event);
+    }
+  }
+
+  private finishSub(sub: MultiplexActiveSub<any>): void {
+    sub.closed = true;
+    while (sub.waiters.length > 0) {
+      const waiter = sub.waiters.shift()!;
+      sub.rejecters.shift();
+      waiter({ value: undefined as any, done: true });
+    }
+  }
+
+  private failSub(sub: MultiplexActiveSub<any>, err: Error): void {
+    sub.closed = true;
+    sub.terminalError = err;
+    while (sub.rejecters.length > 0) {
+      sub.waiters.shift();
+      const rejecter = sub.rejecters.shift()!;
+      rejecter(err);
+    }
   }
 }

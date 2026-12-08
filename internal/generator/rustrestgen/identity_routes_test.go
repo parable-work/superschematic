@@ -735,6 +735,8 @@ fn key(name: &str, permissions: Option<&[&str]>) -> types::CreateApiKeyInput {
         name: name.to_string(),
         expires_in_seconds: None,
         permissions: permissions.map(|list| list.iter().map(|permission| permission.to_string()).collect()),
+        allowed_origins: None,
+        allowed_addresses: None,
     }
 }
 

@@ -93,22 +93,14 @@ const READINESS_TIMEOUT_MS = 2_000;
  * What main.ts uses of Bun's server. It declares it rather than depend on
  * Bun's types, which only this file would read.
  */
-{{- if .HasMultiplexWebSocket }}
-interface BunWebSocketData {
-  readonly session: MultiplexSubscriptionSession;
-  readonly bindSocket: (ws: MultiplexSocket) => void;
-}
-
-interface BunServerWebSocket extends MultiplexSocket {
-  readonly data: BunWebSocketData;
-}
-{{- end }}
 interface BunServer {
   readonly port: number;
   /** The requests the server has taken and not yet answered in full. */
   readonly pendingRequests: number;
 {{- if .HasMultiplexWebSocket }}
-  upgrade(request: Request, options?: { data: BunWebSocketData }): boolean;
+  upgrade(request: Request, options: { data: MultiplexSocketData }): boolean;
+  /** The peer's address, the multiplexed socket's client when no proxy names one. */
+  requestIP?(request: Request): { readonly address: string } | null;
 {{- end }}
   stop(closeActiveConnections?: boolean): Promise<void>;
 }
@@ -122,9 +114,9 @@ interface BunRuntime {
     fetch: (request: Request, server: BunServer) => Response | Promise<Response>{{ if .HasMultiplexWebSocket }} | undefined{{ end }};
 {{- if .HasMultiplexWebSocket }}
     websocket?: {
-      open?(ws: BunServerWebSocket): void;
-      message(ws: BunServerWebSocket, message: string | Uint8Array): void;
-      close?(ws: BunServerWebSocket): void;
+      open?(ws: MultiplexServerSocket): void;
+      message(ws: MultiplexServerSocket, message: string | Uint8Array): void;
+      close?(ws: MultiplexServerSocket): void;
     };
 {{- end }}
   }): BunServer;
@@ -401,8 +393,10 @@ async function main(): Promise<void> {
 
   const bun = (globalThis as unknown as { Bun: BunRuntime }).Bun;
 {{- if .HasMultiplexWebSocket }}
-  // Single-socket multiplexed WebSocket subscription endpoints (#927).
-  const multiplexRoutes = [
+  // Single-socket multiplexed WebSocket subscription endpoints (#927): the
+  // runtime upgrades each socket's path, gives each connection a session
+  // over the API's router, and ends the session when the socket closes.
+  const multiplex = multiplexWebSockets([
 {{- range .MultiplexWebSocketAPIs }}
     {
       path: {{ .Module }}.multiplexWebSocketPath,
@@ -411,59 +405,7 @@ async function main(): Promise<void> {
       maxSubsPerConnection: {{ .Module }}.multiplexMaxSubsPerConnection,
     },
 {{- end }}
-  ];
-  const tryUpgradeMultiplex = (request: Request, srv: BunServer): { handled: boolean; response?: Response } => {
-    if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return { handled: false };
-    const url = new URL(request.url);
-    const route = multiplexRoutes.find(r => r.path === url.pathname);
-    if (!route) return { handled: false };
-    let socketRef: MultiplexSocket | undefined;
-    const proxySocket: MultiplexSocket = {
-      send(data) {
-        return socketRef ? socketRef.send(data) : false;
-      },
-      get bufferedAmount() {
-        return socketRef?.bufferedAmount;
-      },
-      close(code, reason) {
-        socketRef?.close(code, reason);
-      },
-    };
-    const session = new MultiplexSubscriptionSession({
-      socket: proxySocket,
-      hub: route.hub,
-      operations: route.operations,
-      maxSubsPerConnection: route.maxSubsPerConnection,
-      baseContext: {
-        requestId: request.headers.get('x-request-id') ?? crypto.randomUUID(),
-        headers: request.headers,
-        query: url.searchParams,
-        logger,
-      },
-    });
-    const data: BunWebSocketData = {
-      session,
-      bindSocket: ws => {
-        socketRef = ws;
-      },
-    };
-    if (srv.upgrade(request, { data })) {
-      return { handled: true };
-    }
-    return { handled: true, response: new Response('WebSocket upgrade failed', { status: 400 }) };
-  };
-  const multiplexWebSocket = {
-    open(ws: BunServerWebSocket): void {
-      ws.data.bindSocket(ws);
-    },
-    message(ws: BunServerWebSocket, message: string | Uint8Array): void {
-      const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
-      void ws.data.session.handleMessage(text);
-    },
-    close(ws: BunServerWebSocket): void {
-      ws.data.session.handleClose();
-    },
-  };
+  ]);
 {{- end }}
   let server: BunServer;
   try {
@@ -475,11 +417,11 @@ async function main(): Promise<void> {
       development: false,
       idleTimeout: IDLE_TIMEOUT_SECONDS,
       fetch: (request, srv) => {
-        const upgraded = tryUpgradeMultiplex(request, srv);
-        if (upgraded.handled) return upgraded.response;
+        const upgraded = multiplex.upgrade(request, srv);
+        if (upgraded !== null) return upgraded;
         return {{ if .AnyCORS }}handle(request, srv){{ else }}app.fetch(request, srv){{ end }};
       },
-      websocket: multiplexWebSocket,
+      websocket: multiplex.websocket,
     });
 {{- else if .AnyCORS }}
     server = bun.serve({ port, development: false, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: (request, srv) => handle(request, srv) });

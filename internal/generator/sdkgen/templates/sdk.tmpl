@@ -47,6 +47,7 @@ import { HttpClient{{if .MultiplexWebSocketPath}}, SubscriptionClient{{end}} } f
 import type { PayloadEncryptionKey, {{if .HasPushDevices}}RequestOptions, {{end}}SDKConfig{{if .MultiplexWebSocketPath}}, SubscriptionClientOptions{{end}} } from './types';
 {{- if .MultiplexWebSocketPath}}
 export { SubscriptionClient };
+export { MultiplexUnavailableError } from './client';
 {{- end}}
 
 // Import namespace classes

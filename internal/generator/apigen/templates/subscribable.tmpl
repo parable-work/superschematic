@@ -9,6 +9,7 @@ import (
 	"context"
 {{- if .HasMultiplexWebSocket }}
 	"encoding/json"
+	"errors"
 	"fmt"
 {{- end }}
 	gohttp "net/http"
@@ -166,6 +167,7 @@ func registerMultiplexSubscriptions(r chi.Router, cfg Config) {
 			Run: func(ctx context.Context, baseReq *gohttp.Request, params map[string]any) (any, error) {
 				return runMultiplexRoute(ctx, r, baseReq, {{ printf "%q" (printf "/api%s" .RoutePath) }}, params)
 			},
+			MapError: mapMultiplexRouteError,
 		}
 		addOp({{ printf "%q" .Name }}, {{ printf "%q" (printf "%s.%s" .Namespace .Name) }}, op)
 	}
@@ -234,4 +236,15 @@ type multiplexRouteError struct {
 
 func (e *multiplexRouteError) Error() string { return e.ev.Message }
 func (e *multiplexRouteError) HTTPStatus() int { return e.ev.Status }
+
+// mapMultiplexRouteError keeps the status and code a route answered a
+// subscription's run with, so a 401 or 403 closes the socket as it closes a
+// per-route stream.
+func mapMultiplexRouteError(err error) runtimesubscribe.ErrorEvent {
+	var routeErr *multiplexRouteError
+	if errors.As(err, &routeErr) {
+		return routeErr.ev
+	}
+	return runtimesubscribe.ErrorEventFromError(err)
+}
 {{- end }}

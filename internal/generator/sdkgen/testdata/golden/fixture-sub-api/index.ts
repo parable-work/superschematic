@@ -33,8 +33,10 @@
  * ```
  */
 
-import { HttpClient } from './client';
-import type { PayloadEncryptionKey, SDKConfig } from './types';
+import { HttpClient, SubscriptionClient } from './client';
+import type { PayloadEncryptionKey, SDKConfig, SubscriptionClientOptions } from './types';
+export { SubscriptionClient };
+export { MultiplexUnavailableError } from './client';
 
 // Import namespace classes
 import { OrdersNamespace } from './namespaces/orders';
@@ -127,6 +129,14 @@ export class FixtureSubApiSDK {
    */
   public createAbortController(): AbortController {
     return this.client.createAbortController();
+  }
+
+  /**
+   * Creates a shared single-socket multiplexed WebSocket SubscriptionClient
+   * connected to /api/subscriptions (#927).
+   */
+  public subscriptions(options?: SubscriptionClientOptions): SubscriptionClient {
+    return new SubscriptionClient(this.client, options);
   }
 }
 
