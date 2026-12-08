@@ -157,7 +157,10 @@ service of a kind, by a generator, check, decorator, document or scalar
 catalog that kind admits, or a task section with a `Verify` or a CI
 renderer of a Tasks service, the input holds the keys the extension
 lists too. An extension that does not implement `NamingReader` may read
-any key, and every such input holds the whole file.
+any key, and every such input holds the whole file. The build cache keys
+a service on the same keys, so the same holds for what `build-all`
+restores. A kind an extension registers bounds its own reads with
+`KindSpec.NamingKeys`; with none, it holds the whole file.
 
 Import the public packages only: `registry`, `cli` and `ir`, plus
 `loader` and `schemadeps` when a command needs them. Nothing under

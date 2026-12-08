@@ -1879,7 +1879,9 @@ file sets one. The hooks run last, whether or not any service was built
 A service's cache key, which is also its stamp, hashes the service's
 schema tree, its `authDb`'s tree, the files its documents imported from
 elsewhere under the schemas root, the keys of its dependencies, the
-resolved naming without `[deps]`, the `[cache] inputs` files, the schemas
+resolved naming's keys a build of its kind reads (`Registry.NamingKeys`,
+D203; all of it but `[deps]` for a kind the registry cannot bound), the
+`[cache] inputs` files, the schemas
 workspace's `package.json` and `bun.lock`, the `go`, `bun`, `rustc` and
 `cargo` versions on the `PATH`, and the tool digest.
 

@@ -529,7 +529,9 @@ edit's stamp checks need, and restores a service that names others.
 A service's input hash covers its directory, the hashes of its
 `dependencies` and its `authDb`, and each API it `calls` without that
 API's own calls, so two APIs that call each other hash without a cycle.
-It also covers the naming file's resolved values except `[deps]`, the
+It also covers the naming file's resolved values that a build of the
+service's kind reads
+([which keys](/superschematic/guides/tasks/#inputs-and-resolvers)), the
 files `[cache] inputs` lists, the schemas root's `package.json` and
 `bun.lock`, and the `go`, `bun`, `rustc` and `cargo` versions on the
 `PATH`.

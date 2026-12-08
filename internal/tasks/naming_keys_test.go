@@ -126,15 +126,26 @@ region = "eu"
 	require.Equal(t, value, value2)
 	require.Equal(t, digest, digest2, "an edit to a key a Tasks build does not read changes no key of a task that builds it")
 
-	// shop names no kind its build's reads the registry bounds, and
-	// shop-db's config names no kind at all: each holds the whole file,
-	// and the edit moves both.
+	// shop is a General service, whose build reads go_module_root, and
+	// shop-db's config names no kind at all, so it holds the whole file:
+	// the edit moves both.
 	for _, service := range []string{"shop", "shop-db"} {
 		whole, wholeDigest := namingValue(t, reg, namingFiles(tasksNamingFile), service)
 		require.Contains(t, whole, `"go_module_root":"example.com/shop"`, service)
 		whole2, wholeDigest2 := namingValue(t, reg, edited, service)
 		require.NotEqual(t, whole, whole2, service)
 		require.NotEqual(t, wholeDigest, wholeDigest2, service)
+	}
+	// An edit to a key a General build does not read, an API's own,
+	// leaves shop's input as it was and moves shop-db's.
+	apiOnly := namingFiles(tasksNamingFile + `
+[go_api]
+validation_error_code = "invalid"
+`)
+	for service, moves := range map[string]bool{"shop": false, "shop-db": true} {
+		_, before := namingValue(t, reg, namingFiles(tasksNamingFile), service)
+		_, after := namingValue(t, reg, apiOnly, service)
+		require.Equal(t, moves, before != after, service)
 	}
 
 	// An edit to a key every build reads moves it.

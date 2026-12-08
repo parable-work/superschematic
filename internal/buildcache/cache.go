@@ -19,6 +19,7 @@ import (
 	"github.com/parable-work/superschematic/internal/buildplan"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	ir "github.com/parable-work/superschematic/ir"
+	"github.com/parable-work/superschematic/registry"
 )
 
 const (
@@ -256,6 +257,14 @@ type InputHasher struct {
 	cacheRoot string
 	// cachedDepfiles are the depfiles read from the cache, by service.
 	cachedDepfiles map[string]map[string][]byte
+
+	// names is the resolved naming the build runs under, wholeNaming the
+	// digest of all of it, and namingDigests the digest of what a build of
+	// each kind reads of it, by kind, which WithRegistry fills before any
+	// hash is computed.
+	names         naming.Naming
+	wholeNaming   string
+	namingDigests map[ir.SchemaKind]string
 }
 
 // NewInputHasher digests the shared inputs for the given services. names is
@@ -267,7 +276,8 @@ type InputHasher struct {
 // tree, such as a permissions file) are hashed by path in the order
 // declared. [deps] is left out: it says where build-all copies the
 // dependency graph after every service has built, not what a service
-// generates.
+// generates. Each service's key covers every key of the naming file
+// unless WithRegistry bounds what a build of its kind reads.
 func NewInputHasher(services []buildplan.Service, repoRoot string, names naming.Naming) *InputHasher {
 	names = names.OrDefault()
 	names.Deps = naming.DepsConfig{}
@@ -278,8 +288,7 @@ func NewInputHasher(services []buildplan.Service, repoRoot string, names naming.
 	}
 	workspace := fileHashOrMissing(filepath.Join(repoRoot, SchemasDir, "package.json"))
 	lock := fileHashOrMissing(filepath.Join(repoRoot, SchemasDir, "bun.lock"))
-	namesSum := sha256.Sum256([]byte(fmt.Sprintf("%+v", names)))
-	base := fmt.Sprintf("%s|%s|%s|%s|%s|%s|%s", CacheVersion, tool, extra.String(), workspace, lock, hex.EncodeToString(namesSum[:]), ToolchainFingerprint())
+	base := fmt.Sprintf("%s|%s|%s|%s|%s|%s", CacheVersion, tool, extra.String(), workspace, lock, ToolchainFingerprint())
 
 	serviceDigests := make(map[string]string, len(services))
 	serviceDirs := make(map[string]string, len(services))
@@ -289,7 +298,54 @@ func NewInputHasher(services []buildplan.Service, repoRoot string, names naming.
 		serviceDirs[service.Name] = service.Dir
 		byName[service.Name] = service
 	}
-	return &InputHasher{base: base, repoRoot: repoRoot, serviceDigests: serviceDigests, serviceDirs: serviceDirs, services: byName, cachedDepfiles: map[string]map[string][]byte{}}
+	return &InputHasher{base: base, repoRoot: repoRoot, serviceDigests: serviceDigests, serviceDirs: serviceDirs, services: byName, cachedDepfiles: map[string]map[string][]byte{}, names: names, wholeNaming: namingDigest(names)}
+}
+
+// WithRegistry bounds each service's key to the keys of the naming file a
+// build of its kind reads, as reg says (Registry.NamingKeys, D203): an
+// edit to another key leaves the key, and the entry it names, as they
+// were. A service of a kind reg cannot bound, or of no kind reg holds,
+// keys on the whole naming. nil bounds no kind.
+func (ih *InputHasher) WithRegistry(reg *registry.Registry) *InputHasher {
+	ih.namingDigests = map[ir.SchemaKind]string{}
+	if reg == nil {
+		return ih
+	}
+	for _, service := range ih.services {
+		if service.Config == nil {
+			continue
+		}
+		kind := service.Config.Kind
+		if _, done := ih.namingDigests[kind]; done {
+			continue
+		}
+		keys, ok := reg.NamingKeys(string(kind))
+		if !ok {
+			ih.namingDigests[kind] = ih.wholeNaming
+			continue
+		}
+		// The digest names the keys it covers, so two kinds that read
+		// different keys of one naming never share it by accident.
+		ih.namingDigests[kind] = namingDigest(registry.NamingWithKeys(ih.names, keys)) + ":" + strings.Join(keys, ",")
+	}
+	return ih
+}
+
+// namingDigest is the digest of a resolved naming's values.
+func namingDigest(names naming.Naming) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%+v", names)))
+	return hex.EncodeToString(sum[:])
+}
+
+// namingOf is the digest of the naming a service's key covers: what a build
+// of its kind reads of it when WithRegistry bounds that, else all of it.
+func (ih *InputHasher) namingOf(service buildplan.Service) string {
+	if service.Config != nil {
+		if digest, ok := ih.namingDigests[service.Config.Kind]; ok {
+			return digest
+		}
+	}
+	return ih.wholeNaming
 }
 
 // WithCache lets HashAll read the depfiles of a service that dist holds no
@@ -368,6 +424,7 @@ func (ih *InputHasher) surface(service buildplan.Service, fromCache bool) string
 func (ih *InputHasher) surfaceWithTree(service buildplan.Service, tree string, fromCache bool) string {
 	h := sha256.New()
 	_, _ = h.Write([]byte(ih.base))
+	_, _ = h.Write([]byte("|naming:" + ih.namingOf(service)))
 	_, _ = h.Write([]byte("|service:" + tree))
 	if providers := providersDigest(service); providers != "" {
 		// The manifests of the runtime provider packages its config lists,

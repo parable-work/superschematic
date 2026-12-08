@@ -69,9 +69,8 @@ func TestTasksReachMeasuresAHistory(t *testing.T) {
 	// A comment in the naming file says nothing new: no input changes.
 	editFile(t, filepath.Join(schemas, "superschematic.toml"), "[tasks.sections.forge]", "# the forge's section\n[tasks.sections.forge]")
 	commitAll(t, root, "a comment")
-	// A key a build of a Tasks service does not read: the Buckets'
-	// inputs hold the whole naming file, and repo-tasks' the keys a Tasks
-	// build reads alone (D203).
+	// A key neither a Tasks build nor a Bucket build reads: each input
+	// holds the keys its kind's build reads alone (D203), so none changes.
 	editFile(t, filepath.Join(schemas, "superschematic.toml"), "# the forge's section\n", "package_author = \"Acme\"\n\n# the forge's section\n")
 	commitAll(t, root, "naming")
 	// A key every build reads is every service's.
@@ -85,10 +84,10 @@ func TestTasksReachMeasuresAHistory(t *testing.T) {
 	require.NoError(t, err, out)
 	require.Contains(t, out, "schemas: 4 commits that changed it, back from HEAD (1 more left out: no parent, or the root begins there)")
 	require.Regexp(t, `changed every schema input's digest\s+1\s+25%`, out)
-	require.Regexp(t, `changed some\s+2\s+50%`, out)
-	require.Regexp(t, `changed none\s+1\s+25%`, out)
+	require.Regexp(t, `changed some\s+1\s+25%`, out)
+	require.Regexp(t, `changed none\s+2\s+50%`, out)
 	require.Regexp(t, `changed a file that belongs to no service\s+2\s+50%`, out)
-	require.Regexp(t, `median schema inputs changed\s+1 of 3`, out)
+	require.Regexp(t, `median schema inputs changed\s+0 of 3`, out)
 
 	out, err = runTasks(t, "tasks", "reach", schemas, "--json", "--commits", "1")
 	require.NoError(t, err, out)

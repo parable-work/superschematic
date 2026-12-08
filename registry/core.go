@@ -1,6 +1,8 @@
 package registry
 
 import (
+	"slices"
+
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -15,6 +17,11 @@ import (
 // declaring package through Naming.DeclaringPackage before the lookup, so a
 // distribution that re-exports the core packages under other names needs
 // only the [package_aliases] table, not a second key here.
+//
+// NamingKeys bounds what a build of each kind reads of the naming file
+// (D203). cli's TestACoreKindsBuildReadsOnlyTheNamingKeysItDeclares holds
+// each to a build of a service of the kind under each key it leaves out
+// changed.
 func coreKinds(r *Registry) []KindSpec {
 	return []KindSpec{
 		{
@@ -27,6 +34,10 @@ func coreKinds(r *Registry) []KindSpec {
 				string(ir.SchemaKindGeneral): true,
 			},
 			Pipeline: []string{"sql", "orm", "types"},
+			// Its DDL, ORM and types read nearly every key, and the General
+			// services it references are loaded as their own builds load
+			// them; none of it is an API's own code.
+			NamingKeys: namingKeysBut(slices.Concat(buildAllNamingKeys, apiNamingKeys)...),
 		},
 		{
 			Name:                 string(ir.SchemaKindAPI),
@@ -45,6 +56,8 @@ func coreKinds(r *Registry) []KindSpec {
 				string(ir.SchemaKindGeneral): true,
 			},
 			Pipeline: []string{"types", "api", "sdks"},
+			// Its types, servers and SDKs read every key a build reads.
+			NamingKeys: namingKeysBut(buildAllNamingKeys...),
 		},
 		{
 			Name:                 string(ir.SchemaKindGeneral),
@@ -59,6 +72,9 @@ func coreKinds(r *Registry) []KindSpec {
 				string(ir.SchemaKindDB):  true,
 			},
 			Pipeline: []string{"types", "envConfig"},
+			// Its types and env-var loaders read nearly every key, and they
+			// are no API's own code.
+			NamingKeys: namingKeysBut(slices.Concat(buildAllNamingKeys, apiNamingKeys)...),
 		},
 		stackKind(),
 		siteKind(),
