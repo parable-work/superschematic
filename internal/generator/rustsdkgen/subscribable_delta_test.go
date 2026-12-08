@@ -29,6 +29,27 @@ fn read_request_line(stream: &TcpStream) -> String {
     line.trim_end().to_string()
 }
 
+/// The request line of a WebSocket upgrade and its Sec-WebSocket-Key.
+fn read_upgrade(stream: &TcpStream) -> (String, String) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let mut key = String::new();
+    loop {
+        let mut h = String::new();
+        reader.read_line(&mut h).unwrap();
+        if h.trim_end().is_empty() {
+            break;
+        }
+        if let Some((name, value)) = h.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("sec-websocket-key") {
+                key = value.trim().to_string();
+            }
+        }
+    }
+    (line.trim_end().to_string(), key)
+}
+
 fn send_stream(stream: &mut TcpStream, body: &str) {
     write!(
         stream,
@@ -193,11 +214,12 @@ async fn multiplexed_reset_keeps_the_subscription() {
     let subs_server = Arc::clone(&subs);
     let handle = thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        let line = read_request_line(&stream);
+        let (line, key) = read_upgrade(&stream);
         assert_eq!(line, "GET /api/subscriptions HTTP/1.1");
         write!(
             stream,
-            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: unchecked\r\n\r\n"
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
+            SDK_CRATE::subscribe::websocket_accept(&key)
         )
         .unwrap();
         stream.set_read_timeout(Some(Duration::from_millis(300))).unwrap();

@@ -209,6 +209,7 @@ tokio = { version = "1", features = ["macros", "rt", "time"] }
 		t.Errorf("subscribe_list_orders does not yield OrderView rows:\n%s", nsBytes)
 	}
 	writeFile(t, filepath.Join(sdkDir, "tests", "subscribable_delta.rs"), strings.ReplaceAll(subscribableRustSDKDeltaTest, "SDK_CRATE", crate))
+	writeFile(t, filepath.Join(sdkDir, "tests", "subscribable_multiplex.rs"), strings.ReplaceAll(subscribableRustSDKMultiplexTest, "SDK_CRATE", crate))
 
 	cargoClippyAndTest(t, cargoPath, sdkDir)
 }
@@ -460,6 +461,12 @@ func TestRustSDKMultiplexGeneration(t *testing.T) {
 		"pub struct MultiplexSubscription",
 		"max_consecutive_failures",
 		"/api/subscriptions",
+		// TLS, the accept key, pongs, close and a bounded buffer (#927).
+		"tokio_native_tls::TlsConnector::from(connector)",
+		"accept != websocket_accept(&ws_key)",
+		"WsOut::Pong(payload)",
+		"let _ = out_tx.send(WsOut::Close);",
+		"pub buffer: Option<usize>,",
 	} {
 		if !strings.Contains(subSrc, want) {
 			t.Errorf("src/subscribe.rs missing %q", want)
