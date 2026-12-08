@@ -483,8 +483,10 @@ func (o *APIOutput) BehaviorUses() []string {
 
 // bracedUse is the use declaration of items of path in their order, as
 // rustfmt lays it out: one item bare; a braced list on the use's line up to
-// 98 columns; else each row of items, indented, up to 100 columns, on lines
-// of their own.
+// 98 columns; else, on lines of their own and indented, every item on one
+// row when that row fits in 100 columns, or rows of items up to 99 columns
+// (rustfmt keeps a column for the separator of a row that is not the list's
+// only one).
 func bracedUse(path string, items []string) string {
 	if len(items) == 1 {
 		return "use " + path + "::" + items[0] + ";"
@@ -494,10 +496,14 @@ func bracedUse(path string, items []string) string {
 	}
 	var b strings.Builder
 	b.WriteString("use " + path + "::{\n")
+	if one := strings.Join(items, ", ") + ","; 4+len(one) <= 100 {
+		b.WriteString("    " + one + "\n};")
+		return b.String()
+	}
 	row := ""
 	for _, item := range items {
 		next := item + ","
-		if row != "" && 4+len(row)+1+len(next) > 100 {
+		if row != "" && 4+len(row)+1+len(next) > 99 {
 			b.WriteString("    " + row + "\n")
 			row = ""
 		}
