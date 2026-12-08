@@ -17,6 +17,7 @@ import (
 	"sort"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -296,13 +297,19 @@ func (g *graph) addReleased(member *ir.TypeDef) {
 			indexes = append(indexes, copied)
 		}
 	}
-	g.addType(&ir.TypeDef{
+	released := &ir.TypeDef{
 		Name:       member.Name + ReleasedSuffix,
 		Comment:    "The released rows of " + member.Name + ": what each root's release of the " + g.name + " version graph holds of it. A release rewrites them.",
 		ReleasedOf: member.Name,
 		Fields:     fields,
 		Indexes:    indexes,
-	})
+	}
+	if member.SQLName != "" {
+		// A member @table names keeps its released rows in a table named
+		// after that name, as graphdesc names it (D85).
+		released.SQLName = sqlutil.ReleasedTableName(member)
+	}
+	g.addType(released)
 }
 
 // addEnums adds <Name>EntityKind, one value per member type, and

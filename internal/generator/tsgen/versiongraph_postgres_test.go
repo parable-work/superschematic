@@ -295,12 +295,12 @@ test("the facade arranges a kind ordered by a string key", async () => {
   await expect(g.arrange(main.id, main.version, "part", null, [])).rejects.toMatchObject({ code: "primary_merge_only" });
 
   // Part keeps its released rows (D139): a release writes them into
-  // part_released, in its transaction.
+  // recipe_part_released, in its transaction.
   await g.commit(draft.id, arranged.ref.version, { message: "parts" });
   const merged = await g.merge(draft.id, main.id, main.version, [], { message: "parts", tag: true });
   const releasedParts = () =>
     pool.query(
-      "SELECT heading, rank, sequence::text AS sequence, commit_id::text AS commit FROM part_released WHERE recipe_id = $1::uuid ORDER BY rank",
+      "SELECT heading, rank, sequence::text AS sequence, commit_id::text AS commit FROM recipe_part_released WHERE recipe_id = $1::uuid ORDER BY rank",
       [root],
     );
   expect((await releasedParts()).rows).toEqual([]);

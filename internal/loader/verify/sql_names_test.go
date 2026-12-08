@@ -45,6 +45,20 @@ func postedQueue(s *ir.Schema) {
 	}}
 }
 
+// graphEntries makes Category a version graph's root and adds Entry, a
+// member of it whose released rows are kept and whose @table names its
+// table ledger_entry.
+func graphEntries(s *ir.Schema) {
+	str := ir.TypeRef{Name: "string"}
+	s.Types["Category"].VersionGraph = &ir.VersionGraphConfig{}
+	s.Types["Entry"] = &ir.TypeDef{Name: "Entry", Role: ir.RoleDBTable, SQLName: "ledger_entry", Versioned: true,
+		GraphMember: &ir.GraphMemberConfig{Graph: "Category", Released: true}, Fields: []*ir.FieldDef{
+			{Name: "id", TypeRef: str, Required: true, Key: true},
+			{Name: "note", TypeRef: str, Required: true},
+			{Name: "category", TypeRef: ir.TypeRef{Name: "Category"}, Required: true},
+		}}
+}
+
 // TestJoinTableNames: the join table of a @manyToMany list, which sqlgen
 // names after the two tables it joins, is refused when a declared table
 // has its name, as an explicit join table beside the list does, and when
@@ -81,13 +95,21 @@ func TestJoinTableNames(t *testing.T) {
 }
 
 // TestSQLNamesLoad: @table on a table and @column on its fields, a
-// relation's foreign key among them, load, as they do on a queue (D85).
+// relation's foreign key among them, load, as they do on a queue, and
+// @table on a version graph's root and on its member (D85).
 func TestSQLNamesLoad(t *testing.T) {
 	if errs := namingErrors(namingSchema(nil)); len(errs) != 0 {
 		t.Fatalf("errors = %v", errs)
 	}
 	if errs := namingErrors(namingSchema(postedQueue)); len(errs) != 0 {
 		t.Fatalf("a queue: errors = %v", errs)
+	}
+	graph := namingSchema(func(s *ir.Schema) {
+		graphEntries(s)
+		s.Types["Category"].SQLName = "ledger_category"
+	})
+	if errs := namingErrors(graph); len(errs) != 0 {
+		t.Fatalf("a version graph's root and member: errors = %v", errs)
 	}
 	aliased := namingSchema(func(s *ir.Schema) { s.Types["LineItem"].Fields[1].ProjectedFrom = "base.memo" })
 	if errs := namingErrors(aliased); !slices.ContainsFunc(errs, func(e string) bool {
@@ -135,11 +157,30 @@ func TestSQLNamesRefusals(t *testing.T) {
 			postedQueue(s)
 			s.Types["Posted"].Fields = append(s.Types["Posted"].Fields, &ir.FieldDef{Name: "line_id", TypeRef: ir.TypeRef{Name: "string"}, SQLName: "lineId"})
 		}, "queue Posted field line_id is the column lineId, the column of its field lineId; give one of them another name with @column"},
-		{"a version graph", func(s *ir.Schema) {
+		{"a version graph root's column", func(s *ir.Schema) {
 			s.Types["Category"].VersionGraph = &ir.VersionGraphConfig{}
-			s.Types["Category"].SQLName = "cat"
-		},
-			"a version graph's runtimes name its tables themselves (support follows)"},
+			s.Types["Category"].Fields[1].SQLName = "labelText"
+		}, "Category.label: @column names a column the ORMs keep, and Category: a version graph's runtimes name its columns themselves (support follows)"},
+		{"a graph member's column", func(s *ir.Schema) {
+			graphEntries(s)
+			s.Types["Entry"].Fields[1].SQLName = "noteText"
+		}, "Entry.note: @column names a column the ORMs keep, and Entry: a version graph's runtimes name its columns themselves (support follows)"},
+		{"a table the graph adds", func(s *ir.Schema) {
+			graphEntries(s)
+			s.Types["LineItem"].SQLName = "category_commit"
+		}, `LineItem: its table is category_commit, a table version graph "Category" adds; give it another name with @table`},
+		{"the history table of the graph's ref", func(s *ir.Schema) {
+			graphEntries(s)
+			s.Types["LineItem"].SQLName = "category_ref_history"
+		}, `LineItem: its table is category_ref_history, a table version graph "Category" adds; give it another name with @table`},
+		{"a member's released table", func(s *ir.Schema) {
+			graphEntries(s)
+			s.Types["LineItem"].SQLName = "ledger_entry_released"
+		}, "Entry: its released rows are kept in ledger_entry_released, the table of LineItem; give one of them another name with @table"},
+		{"a member's history table", func(s *ir.Schema) {
+			graphEntries(s)
+			s.Types["LineItem"].SQLName = "ledger_entry_history"
+		}, "LineItem: its table is ledger_entry_history, the history table of Entry; give it another name with @table"},
 		{"a @jsonField type", func(s *ir.Schema) {
 			s.Types["Address"] = &ir.TypeDef{Name: "Address", Role: ir.RoleDBTable, JsonField: true, SQLName: "address", Fields: []*ir.FieldDef{{Name: "line", TypeRef: str}}}
 		}, "Address: @table names a table, and Address is none"},

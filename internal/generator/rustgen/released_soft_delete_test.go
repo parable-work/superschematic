@@ -17,9 +17,9 @@ import (
 	"github.com/parable-work/superschematic/loader"
 )
 
-// releasedLiveRoot is the live condition of part_released when the Recipe
+// releasedLiveRoot is the live condition of recipe_part_released when the Recipe
 // graph's root is soft-deletable: the row's root is a live row of recipe.
-const releasedLiveRoot = "EXISTS (SELECT 1 FROM recipe AS live_root WHERE live_root.id = part_released.recipe_id AND live_root.deleted_at IS NULL)"
+const releasedLiveRoot = "EXISTS (SELECT 1 FROM recipe AS live_root WHERE live_root.id = recipe_part_released.recipe_id AND live_root.deleted_at IS NULL)"
 
 // softDeletableRoot is fixture-version-graph-db with a deletedAt and a
 // deletedBy on its Recipe graph's root, as a project's root that is
@@ -256,7 +256,7 @@ async fn released(sql: &tokio_postgres::Client, title: &str, headings: &[&str]) 
     for (i, heading) in headings.iter().enumerate() {
         let rank = char::from(b'F' + i as u8).to_string();
         sql.execute(
-            "INSERT INTO part_released (recipe_id, entity_key, rank, heading, commit_id, \"sequence\") VALUES ($1::text::uuid, gen_random_uuid(), $2, $3, $4::text::uuid, 1)",
+            "INSERT INTO recipe_part_released (recipe_id, entity_key, rank, heading, commit_id, \"sequence\") VALUES ($1::text::uuid, gen_random_uuid(), $2, $3, $4::text::uuid, 1)",
             &[&root, &rank, heading, &commit],
         )
         .await
@@ -314,7 +314,7 @@ async fn released_rows_of_a_soft_deleted_root() {
         .await
         .expect("soft-delete Bread");
     let kept: i64 = sql
-        .query_one("SELECT count(*) FROM part_released WHERE recipe_id = $1::text::uuid", &[&bread_text])
+        .query_one("SELECT count(*) FROM recipe_part_released WHERE recipe_id = $1::text::uuid", &[&bread_text])
         .await
         .expect("count Bread's rows")
         .get(0);

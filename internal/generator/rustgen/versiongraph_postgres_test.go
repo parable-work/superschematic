@@ -39,7 +39,7 @@ import (
 // without it.
 //
 // The crate is built with its postgres feature, so the test that arranges
-// parts, which releases them, reads part_released through the generated
+// parts, which releases them, reads recipe_part_released through the generated
 // repository of PartReleased too, which only reads (D139).
 func TestVersionGraphFacadeOnPostgres(t *testing.T) {
 	if testing.Short() {
@@ -354,7 +354,7 @@ async fn facade_arranges_a_kind_ordered_by_a_string_key() {
     assert_eq!(primary.code(), Some("primary_merge_only"), "{primary}");
 
     // Part keeps its released rows (D139): a release writes them into
-    // part_released, in its transaction.
+    // recipe_part_released, in its transaction.
     let tagged = CommitOptions { message: "parts".to_owned(), tag: true, ..CommitOptions::default() };
     graph
         .commit(&cook(), &uuid(&draft.id), arranged.ref_.version, &CommitOptions::default())
@@ -365,9 +365,9 @@ async fn facade_arranges_a_kind_ordered_by_a_string_key() {
         .await
         .expect("merge");
     let commit = merged.commit.expect("a tagged merge commit");
-    let released = "SELECT heading, rank, sequence::text, commit_id::text FROM part_released WHERE recipe_id = $1::text::uuid ORDER BY rank";
+    let released = "SELECT heading, rank, sequence::text, commit_id::text FROM recipe_part_released WHERE recipe_id = $1::text::uuid ORDER BY rank";
     let root_text = root.to_uuid().to_string();
-    assert!(sql.query(released, &[&root_text]).await.expect("read part_released").is_empty());
+    assert!(sql.query(released, &[&root_text]).await.expect("read recipe_part_released").is_empty());
     graph.release(&cook(), &root, &uuid(&commit.id), 0).await.expect("release");
     // An entity's history is the primary line's commits that changed it
     // (D138): the merge added Bake.
@@ -375,7 +375,7 @@ async fn facade_arranges_a_kind_ordered_by_a_string_key() {
     assert_eq!(history.len(), 1, "{history:?}");
     assert_eq!((history[0].commit.id.as_str(), history[0].operation.clone()), (commit.id.as_str(), RecipePatchOperation::Add));
     assert!(graph.entity_history(&root, &RecipeEntityKind::Step, &bake).await.expect("another kind's history").is_empty());
-    let rows = sql.query(released, &[&root_text]).await.expect("read part_released");
+    let rows = sql.query(released, &[&root_text]).await.expect("read recipe_part_released");
     let got: Vec<(String, String, String, String)> = rows.iter().map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))).collect();
     let commit_text = uuid(&commit.id).to_uuid().to_string();
     let want: Vec<(String, String, String, String)> = [("Bake", "7"), ("Mix", "F"), ("Knead", "V")]

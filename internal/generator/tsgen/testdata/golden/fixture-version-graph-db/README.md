@@ -151,7 +151,9 @@ Validation errors follow a standardized format (see `validation_errors.md`):
 - **Part** - A part of the recipe's write-up, nested under another part. Its rank is
 a string order key, so Arrange places it among its siblings, and the
 parts a recipe has released are kept in a table of their own, with the
-index a reader of them uses.
+index a reader of them uses. @table names its table recipe_part, so its
+history and released tables are recipe_part_history and
+recipe_part_released.
 
 - **PartReleased** - The released rows of Part: what each root's release of the Recipe version graph holds of it. A release rewrites them.
 

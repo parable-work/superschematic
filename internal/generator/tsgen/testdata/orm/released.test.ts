@@ -31,7 +31,7 @@ async function released(title: string, ...headings: string[]): Promise<IdentityU
     await db.pool.query("INSERT INTO recipe_commit (root_id, ref_id, schema_epoch, content_hash, \"sequence\", created_by) VALUES ($1, $2, 1, 'hash', 1, $3) RETURNING id", [root, ref, aliceHyphenated])
   ).rows[0].id;
   for (const [i, heading] of headings.entries()) {
-    await db.pool.query('INSERT INTO part_released (recipe_id, entity_key, rank, heading, commit_id, "sequence") VALUES ($1, gen_random_uuid(), $2, $3, $4, 1)', [
+    await db.pool.query('INSERT INTO recipe_part_released (recipe_id, entity_key, rank, heading, commit_id, "sequence") VALUES ($1, gen_random_uuid(), $2, $3, $4, 1)', [
       root,
       String.fromCharCode('F'.charCodeAt(0) + i),
       heading,
@@ -70,7 +70,7 @@ describe.skipIf(dsn === '')('released rows', () => {
     // Bread is soft-deleted through its repository: the rows stay in the
     // table, and every read leaves them out; Soup's stay.
     await orm.recipe.deleteOne(bread);
-    expect((await db.pool.query('SELECT count(*)::int AS n FROM part_released WHERE recipe_id = $1', [uuidToDb(bread)])).rows[0].n).toBe(3);
+    expect((await db.pool.query('SELECT count(*)::int AS n FROM recipe_part_released WHERE recipe_id = $1', [uuidToDb(bread)])).rows[0].n).toBe(3);
     const after = await orm.partReleased.findMany(null);
     expect([after.total, headings(after.rows)]).toEqual([1, ['Boil']]);
     expect((await orm.partReleased.findMany(ofBread)).total).toBe(0);

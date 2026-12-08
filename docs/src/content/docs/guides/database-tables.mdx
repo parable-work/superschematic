@@ -233,9 +233,16 @@ export abstract class Account implements User<{
 ```
 
 The identity descriptor, DDL, migrations and Go, TypeScript and Rust
-identity stores all follow those names. A table a version graph or a
-projection view names itself takes no override, and neither does a list
-relation, whose foreign key is a column of the other table. Adding,
+identity stores all follow those names. A version graph's root and its
+members take `@table`: the graph's descriptor names the table, and a
+member's history and released tables follow it (`@table("recipe_part")`
+keeps a member's released rows in `recipe_part_released`). The tables the
+graph adds itself, such as `recipe_ref`, keep the graph's name, and a
+column of a graph's table takes no `@column`
+([Version graphs](/superschematic/reference/version-graphs/#table-names)).
+A projection view, which `@projection` names, takes no override, and
+neither does a list relation, whose foreign key is a column of the other
+table. Adding,
 changing or removing an override of a table that holds rows is a rename
 to the migration planner
 ([Renames](/superschematic/reference/migrations/#renames)).

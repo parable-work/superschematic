@@ -114,7 +114,7 @@ var PartSQL = struct {
 	Table   string
 	Columns string
 }{
-	Table:   `part`,
+	Table:   `recipe_part`,
 	Columns: `"id", "recipe_id", "parent_key", "rank", "heading", "entity_key", "ref_id", "deleted_on_ref", "_version"`,
 }
 
@@ -127,11 +127,11 @@ var partSortColumns = map[PartSortField]struct {
 	sql, key string
 	nulls    bool
 }{
-	PartSortById:        {`part.id`, `page_key.id`, false},
-	PartSortByParentKey: {`part.parent_key`, `page_key.parent_key`, true},
-	PartSortByRank:      {`part.rank`, `page_key.rank`, false},
-	PartSortByHeading:   {`part.heading`, `page_key.heading`, false},
-	PartSortByEntityKey: {`part.entity_key`, `page_key.entity_key`, false},
+	PartSortById:        {`recipe_part.id`, `page_key.id`, false},
+	PartSortByParentKey: {`recipe_part.parent_key`, `page_key.parent_key`, true},
+	PartSortByRank:      {`recipe_part.rank`, `page_key.rank`, false},
+	PartSortByHeading:   {`recipe_part.heading`, `page_key.heading`, false},
+	PartSortByEntityKey: {`recipe_part.entity_key`, `page_key.entity_key`, false},
 }
 
 // resolvePartOrderBy resolves a single PartOrderBy term
@@ -221,7 +221,7 @@ func partUUIDPtr(value types.IdentityUUID) *types.IdentityUUID {
 // GetVersion retrieves a historical Part value by version. A delete
 // tombstone's version is not a value of the row, so it reads as ErrNotFound.
 func (r *PartRepository) GetVersion(ctx context.Context, id types.IdentityUUID, version int64) (*types.Part, error) {
-	query := `SELECT data FROM part_history WHERE id = $1 AND _version = $2 AND operation <> 'DELETE'`
+	query := `SELECT data FROM recipe_part_history WHERE id = $1 AND _version = $2 AND operation <> 'DELETE'`
 
 	var data []byte
 	var row pgx.Row
@@ -257,7 +257,7 @@ func (r *PartRepository) GetVersions(ctx context.Context, keys []VersionKey[type
 	ids, versions := partVersionKeyArrays(keys)
 	// One parameter per column whatever the key count: the keys join as
 	// arrays, and WITH ORDINALITY says which key each history row answers.
-	query := `SELECT k.position, h.data FROM unnest($1::UUID[], $2::BIGINT[]) WITH ORDINALITY AS k(key_value, key_version, position) JOIN part_history h ON h.id = k.key_value AND h._version = k.key_version WHERE h.operation <> 'DELETE'`
+	query := `SELECT k.position, h.data FROM unnest($1::UUID[], $2::BIGINT[]) WITH ORDINALITY AS k(key_value, key_version, position) JOIN recipe_part_history h ON h.id = k.key_value AND h._version = k.key_version WHERE h.operation <> 'DELETE'`
 	if err := r.readVersions(ctx, query, values, ids, versions); err != nil {
 		return nil, err
 	}
@@ -287,7 +287,7 @@ func (r *PartRepository) GetVersionsWithFields(ctx context.Context, keys []Versi
 	ids, versions := partVersionKeyArrays(keys)
 	// The image keeps only the selected columns, so the decoder of a whole
 	// image reads them and leaves every other field zero.
-	query := `SELECT k.position, (SELECT coalesce(jsonb_object_agg(e.key, e.value), '{}'::jsonb) FROM jsonb_each(h.data) AS e WHERE e.key = ANY($3::TEXT[])) FROM unnest($1::UUID[], $2::BIGINT[]) WITH ORDINALITY AS k(key_value, key_version, position) JOIN part_history h ON h.id = k.key_value AND h._version = k.key_version WHERE h.operation <> 'DELETE'`
+	query := `SELECT k.position, (SELECT coalesce(jsonb_object_agg(e.key, e.value), '{}'::jsonb) FROM jsonb_each(h.data) AS e WHERE e.key = ANY($3::TEXT[])) FROM unnest($1::UUID[], $2::BIGINT[]) WITH ORDINALITY AS k(key_value, key_version, position) JOIN recipe_part_history h ON h.id = k.key_value AND h._version = k.key_version WHERE h.operation <> 'DELETE'`
 	if err := r.readVersions(ctx, query, values, ids, versions, columns); err != nil {
 		return nil, err
 	}
@@ -345,7 +345,7 @@ func (r *PartRepository) ListVersions(ctx context.Context, id types.IdentityUUID
 	if opts == nil {
 		opts = &PartHistoryOptions{}
 	}
-	query := `SELECT _version, operation, recorded_at, data FROM part_history WHERE id = $1 ORDER BY _version ASC`
+	query := `SELECT _version, operation, recorded_at, data FROM recipe_part_history WHERE id = $1 ORDER BY _version ASC`
 	query += buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	var rows pgx.Rows
@@ -388,7 +388,7 @@ func (r *PartRepository) GetAsOf(ctx context.Context, id types.IdentityUUID, ts 
 	query := `SELECT data
 FROM (
   SELECT operation, data
-  FROM part_history
+  FROM recipe_part_history
   WHERE id = $1 AND recorded_at <= $2
   ORDER BY recorded_at DESC, _version DESC
   LIMIT 1
@@ -425,7 +425,7 @@ func (r *PartRepository) ListAsOfByRecipeID(ctx context.Context, recipeID types.
 	}
 	query := `WITH latest AS (
   SELECT DISTINCT ON (id) _version, operation, recorded_at, data
-  FROM part_history
+  FROM recipe_part_history
   WHERE recorded_at <= $1
   ORDER BY id, recorded_at DESC, _version DESC
 )
@@ -476,7 +476,7 @@ func (r *PartRepository) ListAsOfByRefID(ctx context.Context, refID types.Identi
 	}
 	query := `WITH latest AS (
   SELECT DISTINCT ON (id) _version, operation, recorded_at, data
-  FROM part_history
+  FROM recipe_part_history
   WHERE recorded_at <= $1
   ORDER BY id, recorded_at DESC, _version DESC
 )
@@ -736,11 +736,11 @@ func (r *PartRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts
 		if err := validateFields(fieldStrings, PartAllowedFields); err != nil {
 			return nil, err
 		}
-		selectFields := buildSelectFieldsTyped(fieldStrings, "part")
-		query = fmt.Sprintf(`SELECT %s FROM part WHERE id = $1`, selectFields)
+		selectFields := buildSelectFieldsTyped(fieldStrings, "recipe_part")
+		query = fmt.Sprintf(`SELECT %s FROM recipe_part WHERE id = $1`, selectFields)
 	} else {
 		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
-		query = `SELECT "id", "recipe_id", "parent_key", "rank", "heading", "entity_key", "ref_id", "deleted_on_ref", "_version" FROM part WHERE id = $1`
+		query = `SELECT "id", "recipe_id", "parent_key", "rank", "heading", "entity_key", "ref_id", "deleted_on_ref", "_version" FROM recipe_part WHERE id = $1`
 	}
 
 	// Execute query
@@ -960,7 +960,7 @@ func (r *PartRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Ide
 	}
 
 	// Build query with explicit column order
-	query := fmt.Sprintf(`SELECT "id", "recipe_id", "parent_key", "rank", "heading", "entity_key", "ref_id", "deleted_on_ref", "_version" FROM part WHERE id IN (%s)`, strings.Join(placeholders, ", "))
+	query := fmt.Sprintf(`SELECT "id", "recipe_id", "parent_key", "rank", "heading", "entity_key", "ref_id", "deleted_on_ref", "_version" FROM recipe_part WHERE id IN (%s)`, strings.Join(placeholders, ", "))
 
 	// Execute query
 	var rows pgx.Rows
@@ -1080,7 +1080,7 @@ func (r *PartRepository) FindOne(ctx context.Context, filter *PartFilter, opts *
 		if err := validateFields(fieldStrings, PartAllowedFields); err != nil {
 			return nil, err
 		}
-		selectFields = buildSelectFieldsTyped(fieldStrings, "part")
+		selectFields = buildSelectFieldsTyped(fieldStrings, "recipe_part")
 	} else {
 		// Select all fields in explicit order matching scan order (using OrderedMembers for schema order)
 		selectFields = `"id", "recipe_id", "parent_key", "rank", "heading", "entity_key", "ref_id", "deleted_on_ref", "_version"`
@@ -1094,13 +1094,13 @@ func (r *PartRepository) FindOne(ctx context.Context, filter *PartFilter, opts *
 	whereClause := filter.buildWhereClause(&args, 0)
 
 	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
-	orderJoins, orderByClause := buildPartOrderByPlan(opts.OrderBy, `part`)
+	orderJoins, orderByClause := buildPartOrderByPlan(opts.OrderBy, `recipe_part`)
 	if orderJoins != "" && !usePartialFields {
-		selectFields = `"part"."id", "part"."recipe_id", "part"."parent_key", "part"."rank", "part"."heading", "part"."entity_key", "part"."ref_id", "part"."deleted_on_ref", "part"."_version"`
+		selectFields = `"recipe_part"."id", "recipe_part"."recipe_id", "recipe_part"."parent_key", "recipe_part"."rank", "recipe_part"."heading", "recipe_part"."entity_key", "recipe_part"."ref_id", "recipe_part"."deleted_on_ref", "recipe_part"."_version"`
 	}
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM part%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
+	query := fmt.Sprintf(`SELECT %s FROM recipe_part%s%s LIMIT 1`, selectFields, orderJoins+whereClause, orderByClause)
 
 	// Execute query
 	var row pgx.Row
@@ -1298,7 +1298,7 @@ func (r *PartRepository) FindMany(ctx context.Context, filter *PartFilter, opts 
 	}
 
 	// Build SELECT clause
-	selectFields := buildSelectFieldsTyped(fieldStrings, "part")
+	selectFields := buildSelectFieldsTyped(fieldStrings, "recipe_part")
 	if selectFields == "" {
 		return nil, 0, fmt.Errorf("no valid fields specified")
 	}
@@ -1308,18 +1308,18 @@ func (r *PartRepository) FindMany(ctx context.Context, filter *PartFilter, opts 
 	whereClause := filter.buildWhereClause(&args, 0)
 
 	// Build ORDER BY clause and any relation sort LEFT JOINs (#664)
-	orderJoins, orderByClause := buildPartOrderByPlan(opts.OrderBy, `part`)
+	orderJoins, orderByClause := buildPartOrderByPlan(opts.OrderBy, `recipe_part`)
 
 	// Build LIMIT/OFFSET clause
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
 
 	// Build query
-	query := fmt.Sprintf(`SELECT %s FROM part%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM recipe_part%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 
 	// Get total count, unless the options skip it (D89)
 	totalCount := -1
 	if !opts.SkipCount {
-		countQuery := fmt.Sprintf(`SELECT COUNT(*) FROM part%s`, whereClause)
+		countQuery := fmt.Sprintf(`SELECT COUNT(*) FROM recipe_part%s`, whereClause)
 
 		var countRow pgx.Row
 		if r.tx != nil {
@@ -1351,15 +1351,15 @@ func (r *PartRepository) findRelated(ctx context.Context, filter *PartFilter, op
 	if err := validateFields(fieldStrings, PartAllowedFields); err != nil {
 		return nil, err
 	}
-	selectFields := buildSelectFieldsTyped(fieldStrings, "part")
+	selectFields := buildSelectFieldsTyped(fieldStrings, "recipe_part")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildPartOrderByPlan(opts.OrderBy, `part`)
+	orderJoins, orderByClause := buildPartOrderByPlan(opts.OrderBy, `recipe_part`)
 	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM part%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
+	query := fmt.Sprintf(`SELECT %s FROM recipe_part%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
 	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
 }
 
@@ -1381,18 +1381,18 @@ func (r *PartRepository) findRelatedPerParent(ctx context.Context, partitionBy s
 	if err := validateFields(fieldStrings, PartAllowedFields); err != nil {
 		return nil, err
 	}
-	selectFields := buildSelectFieldsTyped(fieldStrings, "part")
+	selectFields := buildSelectFieldsTyped(fieldStrings, "recipe_part")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildPartOrderByPlan(opts.OrderBy, `part`)
+	orderJoins, orderByClause := buildPartOrderByPlan(opts.OrderBy, `recipe_part`)
 	if orderByClause == "" {
-		orderByClause = " ORDER BY " + `part.id` + " ASC"
+		orderByClause = " ORDER BY " + `recipe_part.id` + " ASC"
 	}
 	innerSelect := selectFields + ", ROW_NUMBER() OVER (PARTITION BY " + partitionBy + orderByClause + ") AS _rn"
-	innerQuery := fmt.Sprintf(`SELECT %s FROM part%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
+	innerQuery := fmt.Sprintf(`SELECT %s FROM recipe_part%s%s%s`, innerSelect, orderJoins+whereClause, "", "")
 	outerCols := make([]string, len(fieldStrings))
 	for i, col := range fieldStrings {
 		outerCols[i] = `_w."` + col + `"`
@@ -1689,7 +1689,7 @@ func (r *PartRepository) FindPage(ctx context.Context, filter *PartFilter, opts 
 	if err := validateFields(fieldStrings, PartAllowedFields); err != nil {
 		return nil, err
 	}
-	selectFields := buildSelectFieldsTyped(fieldStrings, "part")
+	selectFields := buildSelectFieldsTyped(fieldStrings, "recipe_part")
 	// The filter's conditions, each qualified by the table, then the
 	// keyset's.
 	var args []interface{}
@@ -1710,7 +1710,7 @@ func (r *PartRepository) FindPage(ctx context.Context, filter *PartFilter, opts 
 		}
 		args = append(args, key)
 		placeholder := fmt.Sprintf("$%d", len(args))
-		afterKey := fmt.Sprintf(`part.id %s %s`, comparison, placeholder)
+		afterKey := fmt.Sprintf(`recipe_part.id %s %s`, comparison, placeholder)
 		if firstIsKey {
 			conditions = append(conditions, afterKey)
 		} else if len(terms) == 1 {
@@ -1725,12 +1725,12 @@ func (r *PartRepository) FindPage(ctx context.Context, filter *PartFilter, opts 
 				// The key's row gives the sort field's value: no deleted_at
 				// condition and no filter, so a row soft-deleted or changed
 				// since the page before still places this one.
-				after := fmt.Sprintf(`(%s, part.id) %s ((SELECT %s FROM part AS page_key WHERE page_key.id = %s), %s)`,
+				after := fmt.Sprintf(`(%s, recipe_part.id) %s ((SELECT %s FROM recipe_part AS page_key WHERE page_key.id = %s), %s)`,
 					terms[0].sql, comparison, terms[0].key, placeholder, placeholder)
 				conditions = append(conditions, after)
 			}
 		} else {
-			conditions = append(conditions, pageMultiAfter(`part`, `page_key.id`, placeholder, keysetTerms))
+			conditions = append(conditions, pageMultiAfter(`recipe_part`, `page_key.id`, placeholder, keysetTerms))
 		}
 	}
 	var orderByClause string
@@ -1740,10 +1740,10 @@ func (r *PartRepository) FindPage(ctx context.Context, filter *PartFilter, opts 
 			orderByClause = fmt.Sprintf(" ORDER BY %s %s NULLS LAST", terms[0].sql, direction)
 		}
 		if !firstIsKey {
-			orderByClause += fmt.Sprintf(`, part.id %s`, direction)
+			orderByClause += fmt.Sprintf(`, recipe_part.id %s`, direction)
 		}
 	} else {
-		orderByClause = pageMultiOrder(terms, hasKey, `part.id`)
+		orderByClause = pageMultiOrder(terms, hasKey, `recipe_part.id`)
 	}
 	var query string
 	if useNullsUnion {
@@ -1751,13 +1751,13 @@ func (r *PartRepository) FindPage(ctx context.Context, filter *PartFilter, opts 
 		if len(conditions) > 0 {
 			baseAnd = " AND " + strings.Join(conditions, " AND ")
 		}
-		query = fillPageAfterNulls(`WITH _pk AS (SELECT %s AS _v FROM part AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, part.id AS _page_key FROM part WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, part.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, part.id AS _page_key FROM part WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, part.id AS _page_key FROM part WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS part`, terms[0].key, afterPlaceholder, pageKeyTenant, selectFields, terms[0].sql, comparison, afterKeyClause, baseAnd, orderByClause, direction, limit+1)
+		query = fillPageAfterNulls(`WITH _pk AS (SELECT %s AS _v FROM recipe_part AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, recipe_part.id AS _page_key FROM recipe_part WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, recipe_part.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, recipe_part.id AS _page_key FROM recipe_part WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, recipe_part.id AS _page_key FROM recipe_part WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS recipe_part`, terms[0].key, afterPlaceholder, pageKeyTenant, selectFields, terms[0].sql, comparison, afterKeyClause, baseAnd, orderByClause, direction, limit+1)
 	} else {
 		whereClause := ""
 		if len(conditions) > 0 {
 			whereClause = " WHERE " + strings.Join(conditions, " AND ")
 		}
-		query = fmt.Sprintf(`SELECT %s FROM part%s%s LIMIT %d`, selectFields, whereClause, orderByClause, limit+1)
+		query = fmt.Sprintf(`SELECT %s FROM recipe_part%s%s LIMIT %d`, selectFields, whereClause, orderByClause, limit+1)
 	}
 
 	rows, err := r.findRows(ctx, "FindPage", query, args, fieldStrings, opts.Fields)
@@ -1783,7 +1783,7 @@ func (r *PartRepository) FindPage(ctx context.Context, filter *PartFilter, opts 
 // pageKeyExists is nil when the table holds a row whose primary key is key,
 // soft-deleted or not, and ErrPageKey when it holds none.
 func (r *PartRepository) pageKeyExists(ctx context.Context, key any) error {
-	query := `SELECT EXISTS (SELECT 1 FROM part WHERE part.id = $1)`
+	query := `SELECT EXISTS (SELECT 1 FROM recipe_part WHERE recipe_part.id = $1)`
 	var row pgx.Row
 	if r.tx != nil {
 		row = r.tx.QueryRow(ctx, query, key)
@@ -1879,7 +1879,7 @@ func (r *PartRepository) CreateOne(ctx context.Context, input *types.Part) (*typ
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	returningClause := `"id", "recipe_id", "parent_key", "rank", "heading", "entity_key", "ref_id", "deleted_on_ref", "_version"`
 	query := fmt.Sprintf(
-		`INSERT INTO part (%s) VALUES (%s) RETURNING %s`,
+		`INSERT INTO recipe_part (%s) VALUES (%s) RETURNING %s`,
 		strings.Join(fields, ", "),
 		strings.Join(placeholders, ", "),
 		returningClause,
@@ -1956,8 +1956,8 @@ var partUniqueKeys = map[PartUniqueKey]struct {
 	conflict, keep, rows, held string
 	columns                    []string
 }{
-	PartUniqueById:           {`(id)`, `id = part.id`, `SELECT "id", "recipe_id", "parent_key", "rank", "heading", "entity_key", "ref_id", "deleted_on_ref", "_version" FROM part WHERE (id) IN (%s)`, ``, []string{`id`}},
-	PartUniqueByEntityKeyRef: {`(entity_key, ref_id)`, `entity_key = part.entity_key`, `SELECT "id", "recipe_id", "parent_key", "rank", "heading", "entity_key", "ref_id", "deleted_on_ref", "_version" FROM part WHERE (entity_key, ref_id) IN (%s)`, ``, []string{`entity_key`, `ref_id`}},
+	PartUniqueById:           {`(id)`, `id = recipe_part.id`, `SELECT "id", "recipe_id", "parent_key", "rank", "heading", "entity_key", "ref_id", "deleted_on_ref", "_version" FROM recipe_part WHERE (id) IN (%s)`, ``, []string{`id`}},
+	PartUniqueByEntityKeyRef: {`(entity_key, ref_id)`, `entity_key = recipe_part.entity_key`, `SELECT "id", "recipe_id", "parent_key", "rank", "heading", "entity_key", "ref_id", "deleted_on_ref", "_version" FROM recipe_part WHERE (entity_key, ref_id) IN (%s)`, ``, []string{`entity_key`, `ref_id`}},
 }
 
 // partKeyOf is the text of row's values of the unique key on, as
@@ -2211,40 +2211,40 @@ func (r *PartRepository) upsertRow(ctx context.Context, input *types.Part, on Pa
 	}
 	if update.ParentKeySetNull {
 		setClauses = append(setClauses, `parent_key = NULL`)
-		compareCurrent = append(compareCurrent, `part.parent_key`)
+		compareCurrent = append(compareCurrent, `recipe_part.parent_key`)
 		compareNext = append(compareNext, `NULL`)
 	} else if update.ParentKey != nil {
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`parent_key = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `part.parent_key`)
+		compareCurrent = append(compareCurrent, `recipe_part.parent_key`)
 		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
 		values = append(values, (*update.ParentKey).ToUUID())
 	}
 	if update.Rank != nil {
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`rank = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `part.rank`)
+		compareCurrent = append(compareCurrent, `recipe_part.rank`)
 		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
 		values = append(values, *update.Rank)
 	}
 	if update.Heading != nil {
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`heading = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `part.heading`)
+		compareCurrent = append(compareCurrent, `recipe_part.heading`)
 		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
 		values = append(values, *update.Heading)
 	}
 	if update.EntityKey != nil {
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`entity_key = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `part.entity_key`)
+		compareCurrent = append(compareCurrent, `recipe_part.entity_key`)
 		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
 		values = append(values, (*update.EntityKey).ToUUID())
 	}
 	if update.DeletedOnRef != nil {
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf(`deleted_on_ref = $%d`, paramNum))
-		compareCurrent = append(compareCurrent, `part.deleted_on_ref`)
+		compareCurrent = append(compareCurrent, `recipe_part.deleted_on_ref`)
 		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
 		values = append(values, *update.DeletedOnRef)
 	}
@@ -2252,7 +2252,7 @@ func (r *PartRepository) upsertRow(ctx context.Context, input *types.Part, on Pa
 	if update.RecipeID != nil {
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf("recipe_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `part.recipe_id`)
+		compareCurrent = append(compareCurrent, `recipe_part.recipe_id`)
 		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
 		values = append(values, update.RecipeID.ToUUID())
 	}
@@ -2260,7 +2260,7 @@ func (r *PartRepository) upsertRow(ctx context.Context, input *types.Part, on Pa
 	if update.RefID != nil {
 		paramNum++
 		setClauses = append(setClauses, fmt.Sprintf("ref_id = $%d", paramNum))
-		compareCurrent = append(compareCurrent, `part.ref_id`)
+		compareCurrent = append(compareCurrent, `recipe_part.ref_id`)
 		compareNext = append(compareNext, fmt.Sprintf(`$%d`, paramNum))
 		values = append(values, update.RefID.ToUUID())
 	}
@@ -2279,7 +2279,7 @@ func (r *PartRepository) upsertRow(ctx context.Context, input *types.Part, on Pa
 	}
 
 	query := fmt.Sprintf(
-		`INSERT INTO part (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "recipe_id", "parent_key", "rank", "heading", "entity_key", "ref_id", "deleted_on_ref", "_version", (xmax = 0) AS _inserted`,
+		`INSERT INTO recipe_part (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "recipe_id", "parent_key", "rank", "heading", "entity_key", "ref_id", "deleted_on_ref", "_version", (xmax = 0) AS _inserted`,
 		strings.Join(fields, ", "),
 		"("+strings.Join(placeholders, ", ")+")",
 		key.conflict,
@@ -2383,37 +2383,37 @@ func (r *PartRepository) upsertBatches(ctx context.Context, inputs []*types.Part
 	var setClauses, compareCurrent, compareNext []string
 	if update.ParentKey {
 		setClauses = append(setClauses, `parent_key = EXCLUDED.parent_key`)
-		compareCurrent = append(compareCurrent, `part.parent_key`)
+		compareCurrent = append(compareCurrent, `recipe_part.parent_key`)
 		compareNext = append(compareNext, `EXCLUDED.parent_key`)
 	}
 	if update.Rank {
 		setClauses = append(setClauses, `rank = EXCLUDED.rank`)
-		compareCurrent = append(compareCurrent, `part.rank`)
+		compareCurrent = append(compareCurrent, `recipe_part.rank`)
 		compareNext = append(compareNext, `EXCLUDED.rank`)
 	}
 	if update.Heading {
 		setClauses = append(setClauses, `heading = EXCLUDED.heading`)
-		compareCurrent = append(compareCurrent, `part.heading`)
+		compareCurrent = append(compareCurrent, `recipe_part.heading`)
 		compareNext = append(compareNext, `EXCLUDED.heading`)
 	}
 	if update.EntityKey {
 		setClauses = append(setClauses, `entity_key = EXCLUDED.entity_key`)
-		compareCurrent = append(compareCurrent, `part.entity_key`)
+		compareCurrent = append(compareCurrent, `recipe_part.entity_key`)
 		compareNext = append(compareNext, `EXCLUDED.entity_key`)
 	}
 	if update.DeletedOnRef {
 		setClauses = append(setClauses, `deleted_on_ref = EXCLUDED.deleted_on_ref`)
-		compareCurrent = append(compareCurrent, `part.deleted_on_ref`)
+		compareCurrent = append(compareCurrent, `recipe_part.deleted_on_ref`)
 		compareNext = append(compareNext, `EXCLUDED.deleted_on_ref`)
 	}
 	if update.Recipe {
 		setClauses = append(setClauses, `recipe_id = EXCLUDED.recipe_id`)
-		compareCurrent = append(compareCurrent, `part.recipe_id`)
+		compareCurrent = append(compareCurrent, `recipe_part.recipe_id`)
 		compareNext = append(compareNext, `EXCLUDED.recipe_id`)
 	}
 	if update.Ref {
 		setClauses = append(setClauses, `ref_id = EXCLUDED.ref_id`)
-		compareCurrent = append(compareCurrent, `part.ref_id`)
+		compareCurrent = append(compareCurrent, `recipe_part.ref_id`)
 		compareNext = append(compareNext, `EXCLUDED.ref_id`)
 	}
 
@@ -2504,7 +2504,7 @@ func (r *PartRepository) upsertBatches(ctx context.Context, inputs []*types.Part
 		} else {
 		}
 		query := fmt.Sprintf(
-			`INSERT INTO part (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "recipe_id", "parent_key", "rank", "heading", "entity_key", "ref_id", "deleted_on_ref", "_version", (xmax = 0) AS _inserted`,
+			`INSERT INTO recipe_part (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "recipe_id", "parent_key", "rank", "heading", "entity_key", "ref_id", "deleted_on_ref", "_version", (xmax = 0) AS _inserted`,
 			strings.Join(fieldNames, ", "),
 			strings.Join(valuePlaceholders, ", "),
 			key.conflict,
@@ -2797,7 +2797,7 @@ func (r *PartRepository) createBatches(ctx context.Context, batch [][]batchInser
 func (r *PartRepository) createBatch(ctx context.Context, batch [][]batchInsertCell) ([]*types.Part, error) {
 	fieldNames, valuePlaceholders, values := buildBatchInsert(batch)
 	query := fmt.Sprintf(
-		`INSERT INTO part (%s) VALUES %s RETURNING %s`,
+		`INSERT INTO recipe_part (%s) VALUES %s RETURNING %s`,
 		strings.Join(fieldNames, ", "),
 		strings.Join(valuePlaceholders, ", "),
 		`"id", "recipe_id", "parent_key", "rank", "heading", "entity_key", "ref_id", "deleted_on_ref", "_version"`,
@@ -2843,7 +2843,7 @@ func (r *PartRepository) UpdateOneIfVersion(ctx context.Context, id types.Identi
 // ErrVersionConflict when the row exists at another version, ErrNotFound when
 // it does not exist.
 func (r *PartRepository) versionMiss(ctx context.Context, id types.IdentityUUID) error {
-	query := `SELECT _version FROM part WHERE id = $1`
+	query := `SELECT _version FROM recipe_part WHERE id = $1`
 
 	var version int64
 	var row pgx.Row
@@ -2924,7 +2924,7 @@ func (r *PartRepository) updateOne(ctx context.Context, id types.IdentityUUID, u
 	values = append(values, id.ToUUID())
 
 	query := fmt.Sprintf(
-		`UPDATE part SET %s WHERE id = $%d`,
+		`UPDATE recipe_part SET %s WHERE id = $%d`,
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
@@ -3064,7 +3064,7 @@ func (r *PartRepository) UpdateMany(ctx context.Context, filter *PartFilter, upd
 	whereClause := filter.buildWhereClause(&values, paramNum)
 
 	query := fmt.Sprintf(
-		`UPDATE part SET %s%s`,
+		`UPDATE recipe_part SET %s%s`,
 		strings.Join(setClauses, ", "),
 		whereClause,
 	)
@@ -3086,7 +3086,7 @@ func (r *PartRepository) UpdateMany(ctx context.Context, filter *PartFilter, upd
 
 // DeleteOne permanently deletes a single Part record by ID
 func (r *PartRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
-	query := `DELETE FROM part WHERE id = $1`
+	query := `DELETE FROM recipe_part WHERE id = $1`
 
 	var result pgconn.CommandTag
 	var err error
@@ -3110,7 +3110,7 @@ func (r *PartRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) e
 // current _version matches expectedVersion. It returns ErrVersionConflict when
 // the row exists at another version and ErrNotFound when it does not exist.
 func (r *PartRepository) DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error {
-	query := `DELETE FROM part WHERE id = $1 AND _version = $2`
+	query := `DELETE FROM recipe_part WHERE id = $1 AND _version = $2`
 	queryArgs := []interface{}{id.ToUUID(), expectedVersion}
 
 	var result pgconn.CommandTag
@@ -3137,7 +3137,7 @@ func (r *PartRepository) DeleteMany(ctx context.Context, filter *PartFilter) (in
 	var values []interface{}
 	whereClause := filter.buildWhereClause(&values, 0)
 
-	query := fmt.Sprintf(`DELETE FROM part%s`, whereClause)
+	query := fmt.Sprintf(`DELETE FROM recipe_part%s`, whereClause)
 
 	var result pgconn.CommandTag
 	var err error

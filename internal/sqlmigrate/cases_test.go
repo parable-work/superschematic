@@ -8,6 +8,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/loader/behaviorfields"
 	"github.com/parable-work/superschematic/internal/loader/notifications"
 	ir "github.com/parable-work/superschematic/ir"
@@ -980,11 +981,19 @@ var planCases = []planCase{
 		addField(s, "Cover", &ir.FieldDef{Name: "caption", TypeRef: stringRef})
 	}},
 	// The order key moves to another string field: its column, and its
-	// copy in part_released, take COLLATE "C" in place, and the former
+	// copy in recipe_part_released, take COLLATE "C" in place, and the former
 	// key's lose it (D137).
 	{name: "graph-order-key-collation", noSQLite: "the version graph fixture is @versioned", base: filepath.Join(sqlgenFixtures, "fixture-version-graph-db"), after: func(s *ir.Schema) {
 		typeNamed(s, "Part").GraphMember.Order = "heading"
 		typeNamed(s, "Recipe").VersionGraph.SchemaEpoch = 2
+	}},
+	// A changed @table on a graph member renames its table, its history
+	// table and, for a member with released: true, its released table, with
+	// what is named after them (D85).
+	{name: "graph-member-rename-table-by-override", noSQLite: "the version graph fixture is @versioned", base: filepath.Join(sqlgenFixtures, "fixture-version-graph-db"), after: func(s *ir.Schema) {
+		typeNamed(s, "Cover").SQLName = "recipe_cover"
+		typeNamed(s, "Part").SQLName = "recipe_section"
+		typeNamed(s, "PartReleased").SQLName = sqlutil.ReleasedTableName(typeNamed(s, "Part"))
 	}},
 	// A field leaves the content and no column changes: a step with no SQL.
 	{name: "graph-content-exclude", noSQLite: "the version graph fixture is @versioned", base: filepath.Join(sqlgenFixtures, "fixture-version-graph-db"), after: func(s *ir.Schema) {

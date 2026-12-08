@@ -129,9 +129,9 @@ const RecipeGraphDescriptor = `{
     },
     {
       "kind": "part",
-      "table": "part",
-      "historyTable": "part_history",
-      "releasedTable": "part_released",
+      "table": "recipe_part",
+      "historyTable": "recipe_part_history",
+      "releasedTable": "recipe_part_released",
       "key": "entity_key",
       "id": "id",
       "ref": "ref_id",

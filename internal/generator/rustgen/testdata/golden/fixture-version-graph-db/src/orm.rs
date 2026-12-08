@@ -1301,7 +1301,9 @@ impl Serialize for NoteFilter {
 /// A part of the recipe's write-up, nested under another part. Its rank is
 /// a string order key, so Arrange places it among its siblings, and the
 /// parts a recipe has released are kept in a table of their own, with the
-/// index a reader of them uses.
+/// index a reader of them uses. @table names its table recipe_part, so its
+/// history and released tables are recipe_part_history and
+/// recipe_part_released.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PartRow {
     pub id: IdentityUUID,
@@ -7045,14 +7047,14 @@ pub const POSTGRES: &str = r#"{
     },
     {
       "name": "Part",
-      "table": "part",
+      "table": "recipe_part",
       "key": "id",
       "columns": [
         {
           "name": "id",
           "column": "id",
           "field": "id",
-          "qualified": "part.id",
+          "qualified": "recipe_part.id",
           "uuid": true,
           "key": true,
           "auto": true,
@@ -7070,7 +7072,7 @@ pub const POSTGRES: &str = r#"{
           "name": "recipeId",
           "column": "recipe_id",
           "field": "recipe",
-          "qualified": "part.recipe_id",
+          "qualified": "recipe_part.recipe_id",
           "uuid": true,
           "required": true,
           "relation": "Recipe",
@@ -7086,7 +7088,7 @@ pub const POSTGRES: &str = r#"{
           "name": "parentKey",
           "column": "parent_key",
           "field": "parentKey",
-          "qualified": "part.parent_key",
+          "qualified": "recipe_part.parent_key",
           "uuid": true,
           "filter": [
             "eq",
@@ -7101,7 +7103,7 @@ pub const POSTGRES: &str = r#"{
           "name": "rank",
           "column": "rank",
           "field": "rank",
-          "qualified": "part.rank",
+          "qualified": "recipe_part.rank",
           "required": true,
           "filter": [
             "eq",
@@ -7117,7 +7119,7 @@ pub const POSTGRES: &str = r#"{
           "name": "heading",
           "column": "heading",
           "field": "heading",
-          "qualified": "part.heading",
+          "qualified": "recipe_part.heading",
           "required": true,
           "filter": [
             "eq",
@@ -7133,7 +7135,7 @@ pub const POSTGRES: &str = r#"{
           "name": "entityKey",
           "column": "entity_key",
           "field": "entityKey",
-          "qualified": "part.entity_key",
+          "qualified": "recipe_part.entity_key",
           "uuid": true,
           "auto": true,
           "required": true,
@@ -7150,7 +7152,7 @@ pub const POSTGRES: &str = r#"{
           "name": "refId",
           "column": "ref_id",
           "field": "ref",
-          "qualified": "part.ref_id",
+          "qualified": "recipe_part.ref_id",
           "uuid": true,
           "required": true,
           "relation": "RecipeRef",
@@ -7166,7 +7168,7 @@ pub const POSTGRES: &str = r#"{
           "name": "deletedOnRef",
           "column": "deleted_on_ref",
           "field": "deletedOnRef",
-          "qualified": "part.deleted_on_ref",
+          "qualified": "recipe_part.deleted_on_ref",
           "boolean": true,
           "auto": true,
           "required": true,
@@ -7182,7 +7184,7 @@ pub const POSTGRES: &str = r#"{
           "name": "_version",
           "column": "_version",
           "field": "_version",
-          "qualified": "part._version",
+          "qualified": "recipe_part._version",
           "auto": true,
           "required": true,
           "internal": true,
@@ -7202,72 +7204,72 @@ pub const POSTGRES: &str = r#"{
       ],
       "statements": {
         "columns": "\"id\", \"recipe_id\", \"parent_key\", \"rank\", \"heading\", \"entity_key\", \"ref_id\", \"deleted_on_ref\", \"_version\"",
-        "qualifiedColumns": "\"part\".\"id\", \"part\".\"recipe_id\", \"part\".\"parent_key\", \"part\".\"rank\", \"part\".\"heading\", \"part\".\"entity_key\", \"part\".\"ref_id\", \"part\".\"deleted_on_ref\", \"part\".\"_version\"",
-        "getOne": "SELECT \"id\", \"recipe_id\", \"parent_key\", \"rank\", \"heading\", \"entity_key\", \"ref_id\", \"deleted_on_ref\", \"_version\" FROM part WHERE id = $1",
+        "qualifiedColumns": "\"recipe_part\".\"id\", \"recipe_part\".\"recipe_id\", \"recipe_part\".\"parent_key\", \"recipe_part\".\"rank\", \"recipe_part\".\"heading\", \"recipe_part\".\"entity_key\", \"recipe_part\".\"ref_id\", \"recipe_part\".\"deleted_on_ref\", \"recipe_part\".\"_version\"",
+        "getOne": "SELECT \"id\", \"recipe_id\", \"parent_key\", \"rank\", \"heading\", \"entity_key\", \"ref_id\", \"deleted_on_ref\", \"_version\" FROM recipe_part WHERE id = $1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
-        "findOne": "SELECT %s FROM part%s%s LIMIT 1",
-        "findMany": "SELECT %s FROM part%s%s%s",
-        "count": "SELECT COUNT(*) FROM part%s",
-        "page": "SELECT %s FROM part%s%s LIMIT %d",
-        "pageAfterKey": "part.id %s %s",
-        "pageAfter": "(%s, part.id) %s ((SELECT %s FROM part AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM part AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, part.id AS _page_key FROM part WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, part.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, part.id AS _page_key FROM part WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, part.id AS _page_key FROM part WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS part",
+        "findOne": "SELECT %s FROM recipe_part%s%s LIMIT 1",
+        "findMany": "SELECT %s FROM recipe_part%s%s%s",
+        "count": "SELECT COUNT(*) FROM recipe_part%s",
+        "page": "SELECT %s FROM recipe_part%s%s LIMIT %d",
+        "pageAfterKey": "recipe_part.id %s %s",
+        "pageAfter": "(%s, recipe_part.id) %s ((SELECT %s FROM recipe_part AS page_key WHERE page_key.id = %s), %s)",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM recipe_part AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, recipe_part.id AS _page_key FROM recipe_part WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, recipe_part.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, recipe_part.id AS _page_key FROM recipe_part WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, recipe_part.id AS _page_key FROM recipe_part WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS recipe_part",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
-        "pageTiebreak": ", part.id %s",
-        "pageKeyExists": "SELECT EXISTS (SELECT 1 FROM part WHERE part.id = $1)",
-        "insert": "INSERT INTO part (%s) VALUES (%s) RETURNING %s",
-        "insertMany": "INSERT INTO part (%s) VALUES %s RETURNING %s",
-        "update": "UPDATE part SET %s WHERE id = $%d",
+        "pageTiebreak": ", recipe_part.id %s",
+        "pageKeyExists": "SELECT EXISTS (SELECT 1 FROM recipe_part WHERE recipe_part.id = $1)",
+        "insert": "INSERT INTO recipe_part (%s) VALUES (%s) RETURNING %s",
+        "insertMany": "INSERT INTO recipe_part (%s) VALUES %s RETURNING %s",
+        "update": "UPDATE recipe_part SET %s WHERE id = $%d",
         "versionFence": " AND _version = $%d",
         "returning": " RETURNING \"id\", \"recipe_id\", \"parent_key\", \"rank\", \"heading\", \"entity_key\", \"ref_id\", \"deleted_on_ref\", \"_version\"",
-        "updateMany": "UPDATE part SET %s%s",
+        "updateMany": "UPDATE recipe_part SET %s%s",
         "updatedAt": "updated_at = statement_timestamp()",
         "updatedBy": "updated_by = $%d",
-        "upsert": "INSERT INTO part (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"recipe_id\", \"parent_key\", \"rank\", \"heading\", \"entity_key\", \"ref_id\", \"deleted_on_ref\", \"_version\", (xmax = 0) AS _inserted",
+        "upsert": "INSERT INTO recipe_part (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"recipe_id\", \"parent_key\", \"rank\", \"heading\", \"entity_key\", \"ref_id\", \"deleted_on_ref\", \"_version\", (xmax = 0) AS _inserted",
         "softDelete": "",
         "softDeleteIfVersion": "",
-        "delete": "DELETE FROM part WHERE id = $1",
-        "deleteIfVersion": "DELETE FROM part WHERE id = $1 AND _version = $2",
-        "version": "SELECT _version FROM part WHERE id = $1"
+        "delete": "DELETE FROM recipe_part WHERE id = $1",
+        "deleteIfVersion": "DELETE FROM recipe_part WHERE id = $1 AND _version = $2",
+        "version": "SELECT _version FROM recipe_part WHERE id = $1"
       },
       "uniqueKeys": {
         "entityKey,ref": {
           "conflict": "(entity_key, ref_id)",
-          "keep": "entity_key = part.entity_key",
-          "rows": "SELECT \"id\", \"recipe_id\", \"parent_key\", \"rank\", \"heading\", \"entity_key\", \"ref_id\", \"deleted_on_ref\", \"_version\" FROM part WHERE (entity_key, ref_id) IN (%s)"
+          "keep": "entity_key = recipe_part.entity_key",
+          "rows": "SELECT \"id\", \"recipe_id\", \"parent_key\", \"rank\", \"heading\", \"entity_key\", \"ref_id\", \"deleted_on_ref\", \"_version\" FROM recipe_part WHERE (entity_key, ref_id) IN (%s)"
         },
         "id": {
           "conflict": "(id)",
-          "keep": "id = part.id",
-          "rows": "SELECT \"id\", \"recipe_id\", \"parent_key\", \"rank\", \"heading\", \"entity_key\", \"ref_id\", \"deleted_on_ref\", \"_version\" FROM part WHERE (id) IN (%s)"
+          "keep": "id = recipe_part.id",
+          "rows": "SELECT \"id\", \"recipe_id\", \"parent_key\", \"rank\", \"heading\", \"entity_key\", \"ref_id\", \"deleted_on_ref\", \"_version\" FROM recipe_part WHERE (id) IN (%s)"
         }
       },
       "relations": [
         {
           "field": "recipe",
           "target": "Recipe",
-          "probe": "part.recipe_id IN (SELECT recipe.id FROM recipe%s)"
+          "probe": "recipe_part.recipe_id IN (SELECT recipe.id FROM recipe%s)"
         },
         {
           "field": "ref",
           "target": "RecipeRef",
-          "probe": "part.ref_id IN (SELECT recipe_ref.id FROM recipe_ref%s)"
+          "probe": "recipe_part.ref_id IN (SELECT recipe_ref.id FROM recipe_ref%s)"
         }
       ]
     },
     {
       "name": "PartReleased",
-      "table": "part_released",
+      "table": "recipe_part_released",
       "key": "id",
       "columns": [
         {
           "name": "id",
           "column": "id",
           "field": "id",
-          "qualified": "part_released.id",
+          "qualified": "recipe_part_released.id",
           "uuid": true,
           "key": true,
           "auto": true,
@@ -7285,7 +7287,7 @@ pub const POSTGRES: &str = r#"{
           "name": "recipeId",
           "column": "recipe_id",
           "field": "recipe",
-          "qualified": "part_released.recipe_id",
+          "qualified": "recipe_part_released.recipe_id",
           "uuid": true,
           "required": true,
           "relation": "Recipe",
@@ -7301,7 +7303,7 @@ pub const POSTGRES: &str = r#"{
           "name": "entityKey",
           "column": "entity_key",
           "field": "entityKey",
-          "qualified": "part_released.entity_key",
+          "qualified": "recipe_part_released.entity_key",
           "uuid": true,
           "required": true,
           "filter": [
@@ -7317,7 +7319,7 @@ pub const POSTGRES: &str = r#"{
           "name": "parentKey",
           "column": "parent_key",
           "field": "parentKey",
-          "qualified": "part_released.parent_key",
+          "qualified": "recipe_part_released.parent_key",
           "uuid": true,
           "filter": [
             "eq",
@@ -7332,7 +7334,7 @@ pub const POSTGRES: &str = r#"{
           "name": "rank",
           "column": "rank",
           "field": "rank",
-          "qualified": "part_released.rank",
+          "qualified": "recipe_part_released.rank",
           "required": true,
           "filter": [
             "eq",
@@ -7348,7 +7350,7 @@ pub const POSTGRES: &str = r#"{
           "name": "heading",
           "column": "heading",
           "field": "heading",
-          "qualified": "part_released.heading",
+          "qualified": "recipe_part_released.heading",
           "required": true,
           "filter": [
             "eq",
@@ -7364,7 +7366,7 @@ pub const POSTGRES: &str = r#"{
           "name": "commitId",
           "column": "commit_id",
           "field": "commit",
-          "qualified": "part_released.commit_id",
+          "qualified": "recipe_part_released.commit_id",
           "uuid": true,
           "required": true,
           "relation": "RecipeCommit",
@@ -7380,7 +7382,7 @@ pub const POSTGRES: &str = r#"{
           "name": "sequence",
           "column": "\"sequence\"",
           "field": "sequence",
-          "qualified": "part_released.\"sequence\"",
+          "qualified": "recipe_part_released.\"sequence\"",
           "required": true,
           "filter": [
             "eq",
@@ -7399,59 +7401,59 @@ pub const POSTGRES: &str = r#"{
       ],
       "statements": {
         "columns": "\"id\", \"recipe_id\", \"entity_key\", \"parent_key\", \"rank\", \"heading\", \"commit_id\", \"sequence\"",
-        "qualifiedColumns": "\"part_released\".\"id\", \"part_released\".\"recipe_id\", \"part_released\".\"entity_key\", \"part_released\".\"parent_key\", \"part_released\".\"rank\", \"part_released\".\"heading\", \"part_released\".\"commit_id\", \"part_released\".\"sequence\"",
-        "getOne": "SELECT \"id\", \"recipe_id\", \"entity_key\", \"parent_key\", \"rank\", \"heading\", \"commit_id\", \"sequence\" FROM part_released WHERE id = $1",
+        "qualifiedColumns": "\"recipe_part_released\".\"id\", \"recipe_part_released\".\"recipe_id\", \"recipe_part_released\".\"entity_key\", \"recipe_part_released\".\"parent_key\", \"recipe_part_released\".\"rank\", \"recipe_part_released\".\"heading\", \"recipe_part_released\".\"commit_id\", \"recipe_part_released\".\"sequence\"",
+        "getOne": "SELECT \"id\", \"recipe_id\", \"entity_key\", \"parent_key\", \"rank\", \"heading\", \"commit_id\", \"sequence\" FROM recipe_part_released WHERE id = $1",
         "live": "",
         "liveWhere": "",
         "liveCondition": "",
-        "findOne": "SELECT %s FROM part_released%s%s LIMIT 1",
-        "findMany": "SELECT %s FROM part_released%s%s%s",
-        "count": "SELECT COUNT(*) FROM part_released%s",
-        "page": "SELECT %s FROM part_released%s%s LIMIT %d",
-        "pageAfterKey": "part_released.id %s %s",
-        "pageAfter": "(%s, part_released.id) %s ((SELECT %s FROM part_released AS page_key WHERE page_key.id = %s), %s)",
-        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM part_released AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, part_released.id AS _page_key FROM part_released WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, part_released.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, part_released.id AS _page_key FROM part_released WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, part_released.id AS _page_key FROM part_released WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS part_released",
+        "findOne": "SELECT %s FROM recipe_part_released%s%s LIMIT 1",
+        "findMany": "SELECT %s FROM recipe_part_released%s%s%s",
+        "count": "SELECT COUNT(*) FROM recipe_part_released%s",
+        "page": "SELECT %s FROM recipe_part_released%s%s LIMIT %d",
+        "pageAfterKey": "recipe_part_released.id %s %s",
+        "pageAfter": "(%s, recipe_part_released.id) %s ((SELECT %s FROM recipe_part_released AS page_key WHERE page_key.id = %s), %s)",
+        "pageAfterNulls": "WITH _pk AS (SELECT %s AS _v FROM recipe_part_released AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, recipe_part_released.id AS _page_key FROM recipe_part_released WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, recipe_part_released.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, recipe_part_released.id AS _page_key FROM recipe_part_released WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, recipe_part_released.id AS _page_key FROM recipe_part_released WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS recipe_part_released",
         "pageOrder": " ORDER BY %s %s",
         "pageOrderNulls": " ORDER BY %s %s NULLS LAST",
-        "pageTiebreak": ", part_released.id %s",
-        "pageKeyExists": "SELECT EXISTS (SELECT 1 FROM part_released WHERE part_released.id = $1)",
-        "insert": "INSERT INTO part_released (%s) VALUES (%s) RETURNING %s",
-        "insertMany": "INSERT INTO part_released (%s) VALUES %s RETURNING %s",
-        "update": "UPDATE part_released SET %s WHERE id = $%d",
+        "pageTiebreak": ", recipe_part_released.id %s",
+        "pageKeyExists": "SELECT EXISTS (SELECT 1 FROM recipe_part_released WHERE recipe_part_released.id = $1)",
+        "insert": "INSERT INTO recipe_part_released (%s) VALUES (%s) RETURNING %s",
+        "insertMany": "INSERT INTO recipe_part_released (%s) VALUES %s RETURNING %s",
+        "update": "UPDATE recipe_part_released SET %s WHERE id = $%d",
         "versionFence": " AND _version = $%d",
         "returning": " RETURNING \"id\", \"recipe_id\", \"entity_key\", \"parent_key\", \"rank\", \"heading\", \"commit_id\", \"sequence\"",
-        "updateMany": "UPDATE part_released SET %s%s",
+        "updateMany": "UPDATE recipe_part_released SET %s%s",
         "updatedAt": "updated_at = statement_timestamp()",
         "updatedBy": "updated_by = $%d",
-        "upsert": "INSERT INTO part_released (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"recipe_id\", \"entity_key\", \"parent_key\", \"rank\", \"heading\", \"commit_id\", \"sequence\", (xmax = 0) AS _inserted",
+        "upsert": "INSERT INTO recipe_part_released (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING \"id\", \"recipe_id\", \"entity_key\", \"parent_key\", \"rank\", \"heading\", \"commit_id\", \"sequence\", (xmax = 0) AS _inserted",
         "softDelete": "",
         "softDeleteIfVersion": "",
-        "delete": "DELETE FROM part_released WHERE id = $1",
-        "deleteIfVersion": "DELETE FROM part_released WHERE id = $1 AND _version = $2",
-        "version": "SELECT _version FROM part_released WHERE id = $1"
+        "delete": "DELETE FROM recipe_part_released WHERE id = $1",
+        "deleteIfVersion": "DELETE FROM recipe_part_released WHERE id = $1 AND _version = $2",
+        "version": "SELECT _version FROM recipe_part_released WHERE id = $1"
       },
       "uniqueKeys": {
         "id": {
           "conflict": "(id)",
-          "keep": "id = part_released.id",
-          "rows": "SELECT \"id\", \"recipe_id\", \"entity_key\", \"parent_key\", \"rank\", \"heading\", \"commit_id\", \"sequence\" FROM part_released WHERE (id) IN (%s)"
+          "keep": "id = recipe_part_released.id",
+          "rows": "SELECT \"id\", \"recipe_id\", \"entity_key\", \"parent_key\", \"rank\", \"heading\", \"commit_id\", \"sequence\" FROM recipe_part_released WHERE (id) IN (%s)"
         },
         "recipe,entityKey": {
           "conflict": "(recipe_id, entity_key)",
-          "keep": "recipe_id = part_released.recipe_id",
-          "rows": "SELECT \"id\", \"recipe_id\", \"entity_key\", \"parent_key\", \"rank\", \"heading\", \"commit_id\", \"sequence\" FROM part_released WHERE (recipe_id, entity_key) IN (%s)"
+          "keep": "recipe_id = recipe_part_released.recipe_id",
+          "rows": "SELECT \"id\", \"recipe_id\", \"entity_key\", \"parent_key\", \"rank\", \"heading\", \"commit_id\", \"sequence\" FROM recipe_part_released WHERE (recipe_id, entity_key) IN (%s)"
         }
       },
       "relations": [
         {
           "field": "recipe",
           "target": "Recipe",
-          "probe": "part_released.recipe_id IN (SELECT recipe.id FROM recipe%s)"
+          "probe": "recipe_part_released.recipe_id IN (SELECT recipe.id FROM recipe%s)"
         },
         {
           "field": "commit",
           "target": "RecipeCommit",
-          "probe": "part_released.commit_id IN (SELECT recipe_commit.id FROM recipe_commit%s)"
+          "probe": "recipe_part_released.commit_id IN (SELECT recipe_commit.id FROM recipe_commit%s)"
         }
       ]
     },
@@ -7588,11 +7590,11 @@ pub const POSTGRES: &str = r#"{
         },
         {
           "filter": "referencedByPartRecipe",
-          "probe": "SELECT 1 FROM part WHERE part.recipe_id = recipe.id"
+          "probe": "SELECT 1 FROM recipe_part WHERE recipe_part.recipe_id = recipe.id"
         },
         {
           "filter": "referencedByPartReleasedRecipe",
-          "probe": "SELECT 1 FROM part_released WHERE part_released.recipe_id = recipe.id"
+          "probe": "SELECT 1 FROM recipe_part_released WHERE recipe_part_released.recipe_id = recipe.id"
         },
         {
           "filter": "referencedByRecipeCommitRoot",
@@ -7905,7 +7907,7 @@ pub const POSTGRES: &str = r#"{
       "referencedBy": [
         {
           "filter": "referencedByPartReleasedCommit",
-          "probe": "SELECT 1 FROM part_released WHERE part_released.commit_id = recipe_commit.id"
+          "probe": "SELECT 1 FROM recipe_part_released WHERE recipe_part_released.commit_id = recipe_commit.id"
         },
         {
           "filter": "referencedByRecipeCommitParentCommit",
@@ -8472,7 +8474,7 @@ pub const POSTGRES: &str = r#"{
         },
         {
           "filter": "referencedByPartRef",
-          "probe": "SELECT 1 FROM part WHERE part.ref_id = recipe_ref.id"
+          "probe": "SELECT 1 FROM recipe_part WHERE recipe_part.ref_id = recipe_ref.id"
         },
         {
           "filter": "referencedByRecipeCommitRef",

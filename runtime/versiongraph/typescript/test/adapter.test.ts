@@ -327,7 +327,7 @@ test.skipIf(dsn === "")("writeReleased rewrites a root's released rows of a kind
   const rows = async (): Promise<unknown[][]> => {
     const result = await pool.query(
       "SELECT recipe_id::text AS root, entity_key::text AS key, parent_key::text AS parent, rank, heading, commit_id::text AS commit, sequence::text AS sequence " +
-        "FROM part_released ORDER BY recipe_id, heading",
+        "FROM recipe_part_released ORDER BY recipe_id, heading",
     );
     return result.rows.map((r) => [
       uuidCanonical(r.root),
@@ -354,7 +354,7 @@ test.skipIf(dsn === "")("writeReleased rewrites a root's released rows of a kind
     ...soupRows,
   ]);
   // Each row has an id of its own, which an upsert keeps.
-  const ids = async () => (await pool.query("SELECT id::text AS id FROM part_released WHERE heading LIKE 'Mix%' AND recipe_id = $1::uuid", [root])).rows[0].id;
+  const ids = async () => (await pool.query("SELECT id::text AS id FROM recipe_part_released WHERE heading LIKE 'Mix%' AND recipe_id = $1::uuid", [root])).rows[0].id;
   const mixID = await ids();
 
   // A later release: an upsert of a row the root has takes the new commit,

@@ -1,119 +1,119 @@
 {
   "dialect": "postgres",
-  "from": "87f72050496721dbae1ae63482b2d32e9a13d7b83baebdceae526affd09f92d6",
-  "hash": "2adbbe54c0368a3901d4de92f6f80972fc8944a2d9b06fa2f837eae4f143b374",
+  "from": "1b510a6457da00acde6df9c2933c99e73a52dfc89e5828049d21abf40e9adc3e",
+  "hash": "9835f4242a66c481471c358915c332064d63420dc13364d3c1283c65ea25c66f",
   "service": "fixture-version-graph-db",
   "steps": [
     {
       "hazards": [
         {
           "class": "blocking",
-          "id": "blocking:table/part/column/heading",
-          "reason": "The change rewrites part and rebuilds its indexes under an ACCESS EXCLUSIVE lock.",
-          "subject": "table/part/column/heading"
+          "id": "blocking:table/recipe_part/column/heading",
+          "reason": "The change rewrites recipe_part and rebuilds its indexes under an ACCESS EXCLUSIVE lock.",
+          "subject": "table/recipe_part/column/heading"
         },
         {
           "class": "compat",
-          "id": "compat:table/part/column/heading",
+          "id": "compat:table/recipe_part/column/heading",
           "reason": "Part.heading changes from TEXT to TEXT COLLATE \"C\": servers built from the previous version still read and write TEXT.",
-          "subject": "table/part/column/heading"
+          "subject": "table/recipe_part/column/heading"
         },
         {
           "class": "history",
-          "id": "history:table/part/column/heading",
-          "reason": "part is versioned: images recorded before this change keep Part.heading as TEXT, which the history readers read as TEXT COLLATE \"C\". Part.heading is content of version graph Recipe: commits made before this change hash and merge rows of the old shape. The graph's schemaEpoch rose from 1 to 2.",
-          "subject": "table/part/column/heading"
+          "id": "history:table/recipe_part/column/heading",
+          "reason": "recipe_part is versioned: images recorded before this change keep Part.heading as TEXT, which the history readers read as TEXT COLLATE \"C\". Part.heading is content of version graph Recipe: commits made before this change hash and merge rows of the old shape. The graph's schemaEpoch rose from 1 to 2.",
+          "subject": "table/recipe_part/column/heading"
         }
       ],
       "index": 1,
       "op": "alterColumnType",
       "phase": "expand",
       "statements": [
-        "ALTER TABLE part\n  ALTER COLUMN heading TYPE TEXT COLLATE \"C\" USING heading::TEXT COLLATE \"C\""
+        "ALTER TABLE recipe_part\n  ALTER COLUMN heading TYPE TEXT COLLATE \"C\" USING heading::TEXT COLLATE \"C\""
       ],
-      "subject": "table/part/column/heading",
+      "subject": "table/recipe_part/column/heading",
       "transactional": true
     },
     {
       "hazards": [
         {
           "class": "blocking",
-          "id": "blocking:table/part/column/rank",
-          "reason": "The change rewrites part and rebuilds its indexes under an ACCESS EXCLUSIVE lock.",
-          "subject": "table/part/column/rank"
+          "id": "blocking:table/recipe_part/column/rank",
+          "reason": "The change rewrites recipe_part and rebuilds its indexes under an ACCESS EXCLUSIVE lock.",
+          "subject": "table/recipe_part/column/rank"
         },
         {
           "class": "compat",
-          "id": "compat:table/part/column/rank",
+          "id": "compat:table/recipe_part/column/rank",
           "reason": "Part.rank changes from TEXT COLLATE \"C\" to TEXT: servers built from the previous version still read and write TEXT COLLATE \"C\".",
-          "subject": "table/part/column/rank"
+          "subject": "table/recipe_part/column/rank"
         },
         {
           "class": "history",
-          "id": "history:table/part/column/rank",
-          "reason": "part is versioned: images recorded before this change keep Part.rank as TEXT COLLATE \"C\", which the history readers read as TEXT. Part.rank is content of version graph Recipe: commits made before this change hash and merge rows of the old shape. The graph's schemaEpoch rose from 1 to 2.",
-          "subject": "table/part/column/rank"
+          "id": "history:table/recipe_part/column/rank",
+          "reason": "recipe_part is versioned: images recorded before this change keep Part.rank as TEXT COLLATE \"C\", which the history readers read as TEXT. Part.rank is content of version graph Recipe: commits made before this change hash and merge rows of the old shape. The graph's schemaEpoch rose from 1 to 2.",
+          "subject": "table/recipe_part/column/rank"
         }
       ],
       "index": 2,
       "op": "alterColumnType",
       "phase": "expand",
       "statements": [
-        "ALTER TABLE part\n  ALTER COLUMN rank TYPE TEXT USING rank::TEXT"
+        "ALTER TABLE recipe_part\n  ALTER COLUMN rank TYPE TEXT USING rank::TEXT"
       ],
-      "subject": "table/part/column/rank",
+      "subject": "table/recipe_part/column/rank",
       "transactional": true
     },
     {
       "hazards": [
         {
           "class": "blocking",
-          "id": "blocking:table/part_released/column/heading",
-          "reason": "The change rewrites part_released and rebuilds its indexes under an ACCESS EXCLUSIVE lock.",
-          "subject": "table/part_released/column/heading"
+          "id": "blocking:table/recipe_part_released/column/heading",
+          "reason": "The change rewrites recipe_part_released and rebuilds its indexes under an ACCESS EXCLUSIVE lock.",
+          "subject": "table/recipe_part_released/column/heading"
         },
         {
           "class": "compat",
-          "id": "compat:table/part_released/column/heading",
+          "id": "compat:table/recipe_part_released/column/heading",
           "reason": "PartReleased.heading changes from TEXT to TEXT COLLATE \"C\": servers built from the previous version still read and write TEXT.",
-          "subject": "table/part_released/column/heading"
+          "subject": "table/recipe_part_released/column/heading"
         }
       ],
       "index": 3,
       "op": "alterColumnType",
       "phase": "expand",
       "statements": [
-        "ALTER TABLE part_released\n  ALTER COLUMN heading TYPE TEXT COLLATE \"C\" USING heading::TEXT COLLATE \"C\""
+        "ALTER TABLE recipe_part_released\n  ALTER COLUMN heading TYPE TEXT COLLATE \"C\" USING heading::TEXT COLLATE \"C\""
       ],
-      "subject": "table/part_released/column/heading",
+      "subject": "table/recipe_part_released/column/heading",
       "transactional": true
     },
     {
       "hazards": [
         {
           "class": "blocking",
-          "id": "blocking:table/part_released/column/rank",
-          "reason": "The change rewrites part_released and rebuilds its indexes under an ACCESS EXCLUSIVE lock.",
-          "subject": "table/part_released/column/rank"
+          "id": "blocking:table/recipe_part_released/column/rank",
+          "reason": "The change rewrites recipe_part_released and rebuilds its indexes under an ACCESS EXCLUSIVE lock.",
+          "subject": "table/recipe_part_released/column/rank"
         },
         {
           "class": "compat",
-          "id": "compat:table/part_released/column/rank",
+          "id": "compat:table/recipe_part_released/column/rank",
           "reason": "PartReleased.rank changes from TEXT COLLATE \"C\" to TEXT: servers built from the previous version still read and write TEXT COLLATE \"C\".",
-          "subject": "table/part_released/column/rank"
+          "subject": "table/recipe_part_released/column/rank"
         }
       ],
       "index": 4,
       "op": "alterColumnType",
       "phase": "expand",
       "statements": [
-        "ALTER TABLE part_released\n  ALTER COLUMN rank TYPE TEXT USING rank::TEXT"
+        "ALTER TABLE recipe_part_released\n  ALTER COLUMN rank TYPE TEXT USING rank::TEXT"
       ],
-      "subject": "table/part_released/column/rank",
+      "subject": "table/recipe_part_released/column/rank",
       "transactional": true
     }
   ],
-  "to": "1684a6bff8b14049bf0e2c23f04f90d294cc9c1d1b3b7702b5a9c3876f01eef7",
+  "to": "a5f904cb69c342619d06be6343a85f4c3135c5408db4f8b0b0611b723f9e1d27",
   "toModel": null,
   "version": 1
 }

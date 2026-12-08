@@ -68,6 +68,12 @@ func sqlAllowsClass(sqlType, class string) bool {
 // stored as.
 func TestDescriptorNamesTheGeneratedTables(t *testing.T) {
 	t.Run("fixture", func(t *testing.T) { checkAgainstDDL(t, loadFixture(t)) })
+	// @table on the root names the table the descriptor's root reads (D85).
+	t.Run("root @table", func(t *testing.T) {
+		schema := loadFixture(t)
+		schema.Types["Recipe"].SQLName = "cookbook_recipe"
+		checkAgainstDDL(t, schema)
+	})
 	// A list relation has no column of its own: a join table holds it.
 	t.Run("list relation", func(t *testing.T) {
 		schema := loadFixture(t)
@@ -326,6 +332,34 @@ func checkReleasedTable(t *testing.T, kind graphdesc.Kind, tables map[string]sql
 	}
 	if !unique {
 		t.Errorf("kind %s: released table %s has no unique index on (%s, %s), the slot a release writes", kind.Kind, kind.ReleasedTable, kind.Root, kind.Key)
+	}
+}
+
+// TestATableNamedByTableNamesItsKind: @table on a member names the table
+// its kind reads, and its history and released tables are named after it,
+// as they are after a member's default name (D85). The fixture's Part is
+// @table("recipe_part"); every other member keeps its name in snake case.
+func TestATableNamedByTableNamesItsKind(t *testing.T) {
+	schema := loadFixture(t)
+	graphs, err := graphdesc.Graphs(schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := schema.Types["PartReleased"].SQLName; got != "recipe_part_released" {
+		t.Errorf("PartReleased's table is %q, want recipe_part_released", got)
+	}
+	for _, kind := range graphs[0].Descriptor.Kinds {
+		want := [3]string{kind.Kind, kind.Kind + "_history", ""}
+		switch kind.Kind {
+		case "part":
+			want = [3]string{"recipe_part", "recipe_part_history", "recipe_part_released"}
+		case "step", "ingredient", "note", "cover", "utensil", "tasting":
+		default:
+			t.Fatalf("kind %s: the fixture has no such member", kind.Kind)
+		}
+		if got := [3]string{kind.Table, kind.HistoryTable, kind.ReleasedTable}; got != want {
+			t.Errorf("kind %s: table, history table and released table %q, want %q", kind.Kind, got, want)
+		}
 	}
 }
 
