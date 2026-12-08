@@ -227,7 +227,7 @@ func imageValue(raw json.RawMessage, column Column, dialect Dialect) (any, error
 // request.After when it is set: each row as a row read gives it, with its
 // key as the key column reads, and whether more follow. A field the layout
 // gives the table no own column of refuses the command as internal.
-func readLinked(ctx context.Context, store Store, table *Table, request ReadRequest) (*LinkedRows, error) {
+func readLinked(ctx context.Context, store Store, table *Table, request ReadRequest, readFilter func(context.Context, string, *[]any, int) ([]string, error)) (*LinkedRows, error) {
 	var column *Column
 	for i := range table.Own {
 		if table.Own[i].Field == request.Field {
@@ -241,7 +241,7 @@ func readLinked(ctx context.Context, store Store, table *Table, request ReadRequ
 	if err != nil {
 		return nil, fmt.Errorf("rules: encode the key %q: %w", request.Key, err)
 	}
-	return readPage(ctx, store, table, *column, encoded, request)
+	return readPage(ctx, store, table, *column, encoded, request, readFilter)
 }
 
 // readHolding is one page of the rows of table whose use request.UseID's
@@ -258,7 +258,7 @@ func readHolding(ctx context.Context, store Store, table *Table, request ReadReq
 	if field == nil {
 		return nil, Internal("%s's use %s (%s) has no field %s in the behaviors' layout", table.Type, request.UseID, use.Behavior, request.Field)
 	}
-	return readPage(ctx, store, table, field.Column, json.RawMessage(request.Value), request)
+	return readPage(ctx, store, table, field.Column, json.RawMessage(request.Value), request, nil)
 }
 
 // readPage is one page of the rows of table whose column holds the core's
@@ -267,7 +267,7 @@ func readHolding(ctx context.Context, store Store, table *Table, request ReadReq
 // request.Limit, after the key request.After when it is set, each row as a
 // row read gives it, with its key as the key column reads, and whether
 // more follow.
-func readPage(ctx context.Context, store Store, table *Table, column Column, raw json.RawMessage, request ReadRequest) (*LinkedRows, error) {
+func readPage(ctx context.Context, store Store, table *Table, column Column, raw json.RawMessage, request ReadRequest, readFilter func(context.Context, string, *[]any, int) ([]string, error)) (*LinkedRows, error) {
 	dialect := store.Dialect()
 	value, err := toColumn(raw, column, table, dialect)
 	if err != nil {
@@ -282,6 +282,15 @@ func readPage(ctx context.Context, store Store, table *Table, column Column, raw
 		}
 		values = append(values, after)
 		where += fmt.Sprintf(" AND %s > %s", quote(table.Key.Column), placeholder(dialect, 2))
+	}
+	if request.AsCaller && readFilter != nil {
+		extra, err := readFilter(ctx, table.Type, &values, len(values))
+		if err != nil {
+			return nil, err
+		}
+		for _, condition := range extra {
+			where += " AND (" + condition + ")"
+		}
 	}
 	limit := max(request.Limit, 0)
 	selected := append([]string{quote(table.Key.Column) + " AS k"}, rowSelect(table)...)

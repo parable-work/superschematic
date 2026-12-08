@@ -67,6 +67,7 @@ impl Source for Tables {
                 key,
                 after,
                 limit,
+                ..
             } => Ok(Answer::Linked(self.page(
                 type_name,
                 after.as_deref(),

@@ -1798,6 +1798,7 @@ impl Source for Memory {
                 key,
                 after,
                 limit,
+                ..
             } => {
                 self.log.push(format!(
                     "linked {type_name} {field} {key} after {}",

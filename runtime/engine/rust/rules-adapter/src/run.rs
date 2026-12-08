@@ -26,6 +26,7 @@ use crate::host::Host;
 use crate::layout::{
     Changes, Column, Deadlines, Events, Fence, Layout, SharedTable, SubTable, Table,
 };
+use crate::tenant::TenantStore;
 use crate::{busy_refusal, CreateOptions, Error, ExecuteOptions, Executed, Owned};
 use crate::{ChangeRun, Claim, Deadline, DeadlineRun, EventRun, QueuedEvent, TableChange};
 use crate::{MAX_ATTEMPTS, MAX_ROUNDS, VETOED_RETRY_SECONDS};
@@ -139,7 +140,8 @@ pub(crate) async fn execute<S: Store>(
     command: Command,
     options: &ExecuteOptions,
 ) -> Result<Executed, Error> {
-    match attempts(host, store, type_name, command, options, Spent::Nothing).await? {
+    let store = TenantStore::new(store, host);
+    match attempts(host, &store, type_name, command, options, Spent::Nothing).await? {
         DeadlineRun::Ran(executed) => Ok(*executed),
         // A command with no claim that spends nothing on a refusal comes
         // to neither.
@@ -192,9 +194,10 @@ pub(crate) async fn run_deadline<S: Store>(
     };
     let now = host.now().max(deadline.at);
     let command = Command::new(caller, now, action).with_request(host.request());
+    let store = TenantStore::new(store, host);
     attempts(
         host,
-        store,
+        &store,
         type_name,
         command,
         &ExecuteOptions::default(),
@@ -235,7 +238,8 @@ pub(crate) async fn run_change<S: Store>(
         None => Spent::Nothing,
     };
     let options = ExecuteOptions::default();
-    match attempts(host, store, type_name, command, &options, spent).await? {
+    let store = TenantStore::new(store, host);
+    match attempts(host, &store, type_name, command, &options, spent).await? {
         DeadlineRun::Ran(executed) => Ok(ChangeRun::Ran(executed)),
         DeadlineRun::ClaimLost => Ok(ChangeRun::ClaimLost),
         DeadlineRun::Gone(_) | DeadlineRun::Vetoed(_) => Err(internal(format!(
@@ -967,9 +971,10 @@ pub(crate) async fn prepare_create<S: Store>(
     let mut command = command_of(host, caller, action);
     present(&mut command, &options.execute);
     refuse_owned_writes(table, &command.action)?;
-    let (changes, answers, captures) = settle(host, store, &table.spec, &command)
+    let store = TenantStore::new(store, host);
+    let (changes, answers, captures) = settle(host, &store, &table.spec, &command)
         .await
-        .map_err(|error| busy_or(store, error, type_name, &command, 1))?;
+        .map_err(|error| busy_or(&store, error, type_name, &command, 1))?;
     let alone = changes.sub_rows.is_empty()
         && changes.shared_rows.is_empty()
         && changes.events.is_empty()
@@ -987,7 +992,7 @@ pub(crate) async fn prepare_create<S: Store>(
             .into())
         }
     };
-    if !fences_of(host, store, &answers, &captures)?.is_empty() {
+    if !fences_of(host, &store, &answers, &captures)?.is_empty() {
         return Err(internal(format!(
             "an upsert of {type_name} binds what a create of the core gives the row, and that create reads under a lock this store holds only in a unit of its own; create the row with a create of its own"
         ))
@@ -1004,7 +1009,8 @@ pub(crate) async fn read_row<S: Store>(
     type_name: &str,
     key: &str,
 ) -> Result<Option<Row>, Error> {
-    read_row_of(store, table_of(host.layout, type_name)?, key).await
+    let store = TenantStore::new(store, host);
+    read_row_of(&store, table_of(host.layout, type_name)?, key).await
 }
 
 /// Reads the rows of one sub-table of a use on a row of a type, as the core
@@ -1021,7 +1027,8 @@ pub(crate) async fn read_sub_rows_of<S: Store>(
     let Some(of) = host.layout.table(type_name) else {
         return Ok(Vec::new());
     };
-    read_sub_rows(store, of, sub_table_of(of, use_id, table)?, key)
+    let store = TenantStore::new(store, host);
+    read_sub_rows(&store, of, sub_table_of(of, use_id, table)?, key)
         .await
         .map(|(rows, _)| rows)
 }
@@ -1206,7 +1213,7 @@ async fn settle<S: Store>(
             Step::Done(Outcome::Changed(changes)) => return Ok((*changes, answers, captures)),
             Step::Read(requests) => {
                 for request in requests {
-                    let (answer, capture) = answer_of(host.layout, store, &request).await?;
+                    let (answer, capture) = answer_of(host, store, &request).await?;
                     if let Some(capture) = capture {
                         if let Some((_, existing)) =
                             captures.iter_mut().find(|(known, _)| *known == request)
@@ -1240,10 +1247,11 @@ async fn settle<S: Store>(
 /// The answer to one of the core's reads, through the store; a kind of
 /// read the adapter does not take refuses the command as internal.
 async fn answer_of<S: Store>(
-    layout: &Layout,
+    host: &Host<'_>,
     store: &S,
     request: &ReadRequest,
 ) -> Result<(Answer, Option<RawSubRowsCapture>), Error> {
+    let layout = host.layout;
     match request {
         ReadRequest::Row { type_name, key } => Ok((
             Answer::Row(match layout.table(type_name) {
@@ -1304,13 +1312,24 @@ async fn answer_of<S: Store>(
             key,
             after,
             limit,
+            as_caller,
         } => {
             let Some(table) = layout.table(type_name) else {
                 return Ok((Answer::Linked(LinkedRows::default()), None));
             };
             Ok((
                 Answer::Linked(
-                    read_linked(store, table, field, key, after.as_deref(), *limit).await?,
+                    read_linked(
+                        host,
+                        store,
+                        table,
+                        field,
+                        key,
+                        after.as_deref(),
+                        *limit,
+                        *as_caller,
+                    )
+                    .await?,
                 ),
                 None,
             ))
@@ -1330,7 +1349,17 @@ async fn answer_of<S: Store>(
             let value = to_column(value, column, table)?;
             Ok((
                 Answer::Linked(
-                    read_page(store, table, column, value, after.as_deref(), *limit).await?,
+                    read_page(
+                        host,
+                        store,
+                        table,
+                        column,
+                        value,
+                        after.as_deref(),
+                        *limit,
+                        false,
+                    )
+                    .await?,
                 ),
                 None,
             ))
@@ -1472,13 +1501,16 @@ fn row_of(mut cells: impl Iterator<Item = Cell>, table: &Table, key: &str) -> Re
 /// One page of the rows of a table whose own field `field` holds `key`
 /// (D103), as [`read_page`] reads it. A field the table has no own column
 /// for is internal.
+#[allow(clippy::too_many_arguments)]
 async fn read_linked<S: Store>(
+    host: &Host<'_>,
     store: &S,
     table: &Table,
     field: &str,
     key: &str,
     after: Option<&str>,
     limit: usize,
+    as_caller: bool,
 ) -> Result<LinkedRows, Error> {
     let Some(column) = table.own.iter().find(|column| column.field == field) else {
         return Err(internal(format!(
@@ -1488,7 +1520,7 @@ async fn read_linked<S: Store>(
         .into());
     };
     let value = to_column(&Value::String(key.to_owned()), column, table)?;
-    read_page(store, table, column, value, after, limit).await
+    read_page(host, store, table, column, value, after, limit, as_caller).await
 }
 
 /// The column of a use's owned field by the use's id and the field's
@@ -1519,13 +1551,16 @@ fn owned_column_of<'t>(table: &'t Table, use_id: &str, field: &str) -> Result<&'
 /// row read reads it, and whether more follow. What a linked read (an own
 /// field holding a row's key, D103) and a holding read (a use's owned
 /// field holding a value, D104) each read.
+#[allow(clippy::too_many_arguments)]
 async fn read_page<S: Store>(
+    host: &Host<'_>,
     store: &S,
     table: &Table,
     column: &Column,
     value: Bind,
     after: Option<&str>,
     limit: usize,
+    as_caller: bool,
 ) -> Result<LinkedRows, Error> {
     let dialect = store.dialect();
     let mut values = vec![value];
@@ -1545,6 +1580,17 @@ async fn read_page<S: Store>(
             quote(&table.key.column),
             placeholder(dialect, 2)
         ));
+    }
+    if as_caller {
+        let (conditions, extra) = host
+            .read_filter(&table.type_name, values.len())
+            .map_err(internal)?;
+        for condition in conditions {
+            text.push_str(&format!(" AND ({condition})"));
+        }
+        for v in extra {
+            values.push(Bind::of_json(&v));
+        }
     }
     text.push_str(&format!(
         " ORDER BY {} LIMIT {}",
@@ -2765,6 +2811,7 @@ pub(crate) async fn spend_event<S: Store>(
     let Some(claim) = claim else {
         return Ok(EventRun::Spent);
     };
+    let store = TenantStore::new(store, host);
     let spend = Statement::write(
         format!(
             "DELETE FROM {} WHERE {}",
@@ -2815,6 +2862,7 @@ pub(crate) async fn read_queued_events<S: Store>(
         Dialect::Postgres => "\"id\"",
         Dialect::Sqlite => "rowid",
     };
+    let store = TenantStore::new(store, host);
     let text = format!(
         "SELECT {list} FROM {} ORDER BY \"created_at\", {tie}",
         quote(&queue.table)

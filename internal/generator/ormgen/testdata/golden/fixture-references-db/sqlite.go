@@ -56,7 +56,14 @@ import (
 // Postgres. tx begins IMMEDIATE (SQLiteDSN), so two commands on one file
 // run one after the other.
 func sqliteRulesHost(tx *sql.Tx) rules.Host {
-	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewStore(tx), Wake: wakeQueue}
+	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewStore(tx), Wake: wakeQueue, ReadFilter: sqliteRulesReadFilter}
+}
+
+// sqliteRulesReadFilter restricts caller-scoped linked reads (such as Rollups'
+// view) on SQLite to rows ctx's caller may read by the linked table's
+// @audience and row access grants (D156, D182).
+func sqliteRulesReadFilter(ctx context.Context, typeName string, args *[]any, _ int) ([]string, error) {
+	return sqliteAccessConditions(ctx, typeName, args, false), nil
 }
 
 // sqliteBehaviorError maps an error from the behaviors' core on SQLite: a

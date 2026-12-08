@@ -351,7 +351,8 @@
         "field": "projectId",
         "key": "p1",
         "after": "t1",
-        "limit": 500
+        "limit": 500,
+        "asCaller": true
       },
       {
         "kind": "holding",

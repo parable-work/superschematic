@@ -95,6 +95,7 @@ impl Source for Memory {
                 key,
                 after,
                 limit,
+                ..
             } => {
                 let rows: Vec<KeyedRow> = self
                     .others

@@ -580,8 +580,10 @@ enum Computed {
 // linked reads the rows of a rollup's table that point at the view's row
 // through its link, a page at a time: none when no spec names the table or
 // its relation does not point at this table, over when there are more than
-// MAX_ROLLUP_READ.
-fn linked<C>(view: &View<'_, C>, spec: &RollupSpec) -> Hook<Linked> {
+// MAX_ROLLUP_READ. When `as_caller` is true (a caller-facing read view), the
+// host filters linked rows by the caller's read access (`@audience` and row
+// access rules); when false (a guard or core rule), every live row is read.
+fn linked<C>(view: &View<'_, C>, spec: &RollupSpec, as_caller: bool) -> Hook<Linked> {
     let none = Linked::Read {
         rows: Vec::new(),
         flow: None,
@@ -605,7 +607,11 @@ fn linked<C>(view: &View<'_, C>, spec: &RollupSpec) -> Hook<Linked> {
     let mut rows: Vec<KeyedRow> = Vec::new();
     let mut after: Option<String> = None;
     loop {
-        let page = view.read_linked(&spec.schema, &field, &key, after.as_deref())?;
+        let page = if as_caller {
+            view.read_linked_as_caller(&spec.schema, &field, &key, after.as_deref())?
+        } else {
+            view.read_linked(&spec.schema, &field, &key, after.as_deref())?
+        };
         rows.extend(page.rows.iter().cloned());
         if rows.len() > MAX_ROLLUP_READ {
             return Ok(Linked::Over);
@@ -739,7 +745,11 @@ fn utf16(text: &str) -> Vec<u16> {
 
 // evaluate computes the named rollups of the view's row, reading each table
 // and link they name once.
-fn evaluate(view: &View<'_, RollupsConfig>, names: &[&str]) -> Hook<Vec<(String, Computed)>> {
+fn evaluate(
+    view: &View<'_, RollupsConfig>,
+    names: &[&str],
+    as_caller: bool,
+) -> Hook<Vec<(String, Computed)>> {
     let config = view.config();
     let mut groups: Vec<((String, String), Linked)> = Vec::new();
     let mut out = Vec::new();
@@ -751,7 +761,7 @@ fn evaluate(view: &View<'_, RollupsConfig>, names: &[&str]) -> Hook<Vec<(String,
         let index = match groups.iter().position(|(known, _)| *known == at) {
             Some(index) => index,
             None => {
-                groups.push((at, linked(view, spec)?));
+                groups.push((at, linked(view, spec, as_caller)?));
                 groups.len() - 1
             }
         };
@@ -900,7 +910,7 @@ impl Behavior for Rollups {
         if gating.is_empty() {
             return Ok(None);
         }
-        for (name, result) in evaluate(view, &gating)? {
+        for (name, result) in evaluate(view, &gating, false)? {
             let holds = matches!(
                 result,
                 Computed::Value {
@@ -931,7 +941,7 @@ impl Behavior for Rollups {
             .map(|(name, _)| name.as_str())
             .collect();
         let mut values = Map::new();
-        for (name, result) in evaluate(view, &names)? {
+        for (name, result) in evaluate(view, &names, true)? {
             match result {
                 Computed::Over => {
                     let mut over = Map::new();
@@ -1254,5 +1264,180 @@ mod tests {
     fn the_patterns_match_as_the_schemas_do() {
         assert!(is_name("byStatus") && !is_name("ByStatus") && !is_name("by-status"));
         assert!(is_schema("Task") && is_schema("work_items-2") && !is_schema("2tasks"));
+    }
+
+    #[test]
+    fn read_view_requests_linked_rows_as_caller_while_guard_reads_every_row() {
+        use superschematic_rules::{
+            Action, Answer, Answers, Caller, Command, FieldSpec, KeyedRow, LinkedRows, Outcome,
+            ReadRequest, RelationSpec, Row, Step, TypeSpec, UseSpec,
+        };
+
+        let core = crate::core();
+        let card_spec = TypeSpec {
+            name: "Card".to_owned(),
+            uses: vec![UseSpec {
+                behavior: workflow::NAME.to_owned(),
+                config: Some(json!({
+                    "states": ["backlog", "done"],
+                    "transitions": [{ "from": "backlog", "to": "done" }],
+                    "outcomes": { "done": "success" }
+                })),
+                anchor: superschematic_rules::Anchor::Field("status".to_owned()),
+            }],
+            fields: vec![FieldSpec {
+                name: "boardId".to_owned(),
+                type_name: "string".to_owned(),
+                date_time: false,
+                relation: Some(RelationSpec {
+                    name: "board".to_owned(),
+                    type_name: "Board".to_owned(),
+                }),
+                schema: None,
+            }],
+            validated_by: Vec::new(),
+        };
+        let board_spec = TypeSpec {
+            name: "Board".to_owned(),
+            uses: vec![
+                UseSpec {
+                    behavior: workflow::NAME.to_owned(),
+                    config: Some(json!({
+                        "states": ["open", "closed"],
+                        "transitions": [{ "from": "open", "to": "closed" }],
+                        "outcomes": { "closed": "success" }
+                    })),
+                    anchor: superschematic_rules::Anchor::Field("status".to_owned()),
+                },
+                UseSpec {
+                    behavior: NAME.to_owned(),
+                    config: Some(json!({
+                        "rollups": {
+                            "cards": { "schema": "Card", "link": "board", "function": "count" },
+                            "byStatus": { "schema": "Card", "link": "board", "function": "countBy", "field": "status" },
+                            "allDone": { "schema": "Card", "link": "board", "function": "all", "gatedStates": ["closed"] }
+                        }
+                    })),
+                    anchor: superschematic_rules::Anchor::Type,
+                },
+            ],
+            fields: Vec::new(),
+            validated_by: Vec::new(),
+        };
+
+        let mut board_row = Row {
+            version: 1,
+            ..Row::default()
+        };
+        board_row.owned.insert(
+            "status".to_owned(),
+            [("status".to_owned(), json!("open"))].into_iter().collect(),
+        );
+
+        let visible_card = {
+            let mut r = Row {
+                version: 1,
+                ..Row::default()
+            };
+            r.own.insert("boardId".to_owned(), json!("b1"));
+            r.owned.insert(
+                "status".to_owned(),
+                [("status".to_owned(), json!("done"))].into_iter().collect(),
+            );
+            KeyedRow::new("c1", r)
+        };
+        let hidden_card = {
+            let mut r = Row {
+                version: 1,
+                ..Row::default()
+            };
+            r.own.insert("boardId".to_owned(), json!("b1"));
+            r.owned.insert(
+                "status".to_owned(),
+                [("status".to_owned(), json!("backlog"))]
+                    .into_iter()
+                    .collect(),
+            );
+            KeyedRow::new("c2", r)
+        };
+
+        // Helper running a command and recording whether Linked reads had as_caller = true.
+        let drive = |command: Command| -> (Outcome, Vec<bool>) {
+            let mut answers = Answers::new();
+            let mut linked_as_caller = Vec::new();
+            loop {
+                match core.run(&board_spec, &command, &answers) {
+                    Step::Done(outcome) => return (outcome, linked_as_caller),
+                    Step::Read(reqs) => {
+                        for req in reqs {
+                            let answer = match &req {
+                                ReadRequest::Row { key, .. } if key == "b1" => {
+                                    Answer::Row(Some(board_row.clone()))
+                                }
+                                ReadRequest::Spec { type_name } if type_name == "Card" => {
+                                    Answer::Spec(Some(card_spec.clone()))
+                                }
+                                ReadRequest::Linked { as_caller, .. } => {
+                                    linked_as_caller.push(*as_caller);
+                                    let rows = if *as_caller {
+                                        vec![visible_card.clone()]
+                                    } else {
+                                        vec![visible_card.clone(), hidden_card.clone()]
+                                    };
+                                    Answer::Linked(LinkedRows { rows, more: false })
+                                }
+                                other => panic!("unexpected read request: {other:?}"),
+                            };
+                            answers.answer(req, answer);
+                        }
+                    }
+                    Step::Lock(_) => panic!("unexpected lock"),
+                }
+            }
+        };
+
+        // 1. Caller-facing read_view asks for linked rows with as_caller = true
+        // and counts only the visible card (1 done, not the hidden backlog card).
+        let (read_outcome, read_flags) = drive(Command::new(
+            Caller::new("outsider", Vec::<String>::new()),
+            1000,
+            Action::Read {
+                key: "b1".to_owned(),
+            },
+        ));
+        assert_eq!(read_flags, vec![true]);
+        let Outcome::Changed(changes) = read_outcome else {
+            panic!("expected read result, got {read_outcome:?}");
+        };
+        assert_eq!(
+            changes.result,
+            json!({
+                "Rollups": {
+                    "values": {
+                        "cards": 1,
+                        "byStatus": { "done": 1 },
+                        "allDone": true
+                    }
+                }
+            })
+        );
+
+        // 2. Workflow guard asks for linked rows with as_caller = false and
+        // still sees the hidden backlog card, so the transition to "closed" is vetoed!
+        let (guard_outcome, guard_flags) = drive(Command::new(
+            Caller::new("outsider", Vec::<String>::new()),
+            2000,
+            Action::Operation {
+                key: "b1".to_owned(),
+                use_id: "status".to_owned(),
+                operation: "transition".to_owned(),
+                params: json!({ "to": "closed" }),
+            },
+        ));
+        assert_eq!(guard_flags, vec![false]);
+        let Outcome::Refused(refusal) = guard_outcome else {
+            panic!("expected guard veto because hidden card is not done, got {guard_outcome:?}");
+        };
+        assert_eq!(refusal.code, superschematic_rules::Code::Vetoed);
     }
 }

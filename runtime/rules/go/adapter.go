@@ -121,6 +121,12 @@ type Host struct {
 	// most once in five seconds. It returns at once and fails nothing. Nil
 	// wakes nothing.
 	Wake func(queue string)
+	// ReadFilter, when set, returns additional SQL WHERE conditions (and appends
+	// their bound values to args, with placeholders numbered from offset+1) that
+	// restrict a caller-scoped linked read (ReadRequest.AsCaller, e.g., Rollups'
+	// view) of typeName to rows ctx's caller may read by the linked table's
+	// @audience and row access rules. Nil applies no extra filter.
+	ReadFilter func(ctx context.Context, typeName string, args *[]any, offset int) ([]string, error)
 	// PersistReceipt persists an accepted governance decision receipt inside
 	// the caller's transaction right after the change set applies (#925).
 	PersistReceipt func(ctx context.Context, receipt DecisionReceiptRecord) error
@@ -1120,7 +1126,7 @@ func answerOf(ctx context.Context, host Host, request ReadRequest) (Answer, *raw
 		if table == nil {
 			return Answer{Kind: ReadKindLinked, Linked: &LinkedRows{Rows: []KeyedRow{}}}, nil, nil
 		}
-		linked, err := readLinked(ctx, host.Store, table, request)
+		linked, err := readLinked(ctx, host.Store, table, request, host.ReadFilter)
 		if err != nil {
 			return Answer{}, nil, err
 		}

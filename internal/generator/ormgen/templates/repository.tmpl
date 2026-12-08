@@ -1602,10 +1602,35 @@ func (r *{{ .Name }}) requireReach(ctx context.Context, key any, write bool) err
 	if !accessHeld(ctx, {{ printf "%q" .TypeName }}) {
 		return nil
 	}
+	{{- if .TenantScoped }}
+	ctx, tenantID, hasTenant, tenantErr := r.requireTenant(ctx, false)
+	if tenantErr != nil {
+		return tenantErr
+	}
+	{{- end }}
 	args := []any{key}
 	paramNum := 1
 	conditions := append([]string{ {{- goRawString .QualifiedKey }} + " = $1"}, accessConditions(ctx, {{ printf "%q" .TypeName }}, &args, &paramNum, write)...)
+	{{- if .TenantScoped }}
+	if hasTenant {
+		paramNum++
+		args = append(args, tenantID)
+		conditions = append(conditions, fmt.Sprintf({{ goRawString .QuotedTableName }}+".\"tenant_id\" = $%d::uuid", paramNum))
+	}
+	{{- end }}
 	query := "SELECT EXISTS (SELECT 1 FROM " + {{ goRawString .QuotedTableName }} + " WHERE " + strings.Join(conditions, " AND ") + ")"
+	{{- if .TenantScoped }}
+	found, err := inTransaction(ctx, r.database(), r.tx, func(tx pgx.Tx) (bool, error) {
+		var ok bool
+		if err := tx.QueryRow(ctx, query, args...).Scan(&ok); err != nil {
+			return false, fmt.Errorf("failed to read the access of {{ .TypeName }}: %w", err)
+		}
+		return ok, nil
+	})
+	if err != nil {
+		return err
+	}
+	{{- else }}
 	var row pgx.Row
 	if r.tx != nil {
 		row = r.tx.QueryRow(ctx, query, args...)
@@ -1616,6 +1641,7 @@ func (r *{{ .Name }}) requireReach(ctx context.Context, key any, write bool) err
 	if err := row.Scan(&found); err != nil {
 		return fmt.Errorf("failed to read the access of {{ .TypeName }}: %w", err)
 	}
+	{{- end }}
 	if !found {
 		return ErrNotFound
 	}

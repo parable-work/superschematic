@@ -442,7 +442,7 @@ func (o *APIOutput) BehaviorUses() []string {
 		// transaction of the pool (D156, D181).
 		postgresItems = append(postgresItems, "deadpool_postgres")
 		runtime = append(runtime, "orm")
-	} else if o.HasTenancy && o.HasBehaviorOperations() {
+	} else if o.HasTenancy && (o.HasBehaviorOperations() || len(o.BehaviorWorkers) > 0) {
 		// apply_tenant_local sets Postgres transaction-local tenant settings (#923).
 		runtime = append(runtime, "orm")
 	}

@@ -471,6 +471,7 @@ export {
   runUpdate,
   spendEvent,
   sqliteRulesStore,
+  tenantRulesStore,
   VETOED_RETRY_SECONDS,
   withRulesCore,
 } from './rules.js';

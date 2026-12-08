@@ -548,9 +548,10 @@ type ReadRequest struct {
 	// Tables are the sub-tables a read across a table takes with each row,
 	// each by its use's id and declared name (D104); nil for every other
 	// kind.
-	Tables []TableRef `json:"tables,omitempty"`
-	After  string     `json:"after,omitempty"`
-	Limit  int        `json:"limit,omitempty"`
+	Tables   []TableRef `json:"tables,omitempty"`
+	After    string     `json:"after,omitempty"`
+	Limit    int        `json:"limit,omitempty"`
+	AsCaller bool       `json:"asCaller,omitempty"`
 	// Behavior is a composing read's behavior (D77's primitive 3); "" for
 	// every other kind.
 	Behavior string `json:"behavior,omitempty"`
@@ -580,13 +581,14 @@ func (r ReadRequest) MarshalJSON() ([]byte, error) {
 	switch r.Kind {
 	case ReadKindLinked:
 		return json.Marshal(struct {
-			Kind  ReadKind `json:"kind"`
-			Type  string   `json:"type"`
-			Field string   `json:"field"`
-			Key   string   `json:"key"`
-			After *string  `json:"after,omitempty"`
-			Limit int      `json:"limit"`
-		}{r.Kind, r.Type, r.Field, r.Key, after, r.Limit})
+			Kind     ReadKind `json:"kind"`
+			Type     string   `json:"type"`
+			Field    string   `json:"field"`
+			Key      string   `json:"key"`
+			After    *string  `json:"after,omitempty"`
+			Limit    int      `json:"limit"`
+			AsCaller bool     `json:"asCaller,omitempty"`
+		}{r.Kind, r.Type, r.Field, r.Key, after, r.Limit, r.AsCaller})
 	case ReadKindHolding:
 		value := json.RawMessage(r.Value)
 		if isNull(value) {

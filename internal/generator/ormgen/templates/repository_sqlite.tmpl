@@ -1074,7 +1074,16 @@ func (r *{{ $repo }}) accessWhere(ctx context.Context, filter *{{ .TypeName }}Fi
 // requireReach returns ErrNotFound unless the row whose key binds as key
 // is one the operation's caller sees, or with write may write (D156).
 func (r *{{ $repo }}) requireReach(ctx context.Context, key any, write bool) error {
+	{{- if .TenantScoped }}
+	ctx = r.db.tenantCtx(ctx)
+	tenantID, hasTenant, err := {{ $v }}.requireTenant(ctx, false)
+	if err != nil {
+		return err
+	}
+	return sqliteRequireReachTenant(ctx, r.q(), {{ printf "%q" .TypeName }}, {{ $v }}.quoted, key, write, tenantID, hasTenant)
+	{{- else }}
 	return sqliteRequireReach(ctx, r.q(), {{ printf "%q" .TypeName }}, {{ $v }}.quoted, key, write)
+	{{- end }}
 }
 {{- if .Versioned }}
 

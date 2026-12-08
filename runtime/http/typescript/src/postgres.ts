@@ -903,6 +903,7 @@ export {
   execute,
   lazyCore,
   postgresRulesStore,
+  tenantRulesStore,
   prepareCreate,
   readArmedDeadlines,
   readHolding,

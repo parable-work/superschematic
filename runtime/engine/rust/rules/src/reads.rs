@@ -71,7 +71,11 @@ pub enum ReadRequest {
     /// The rows of a type whose own field holds a key ([`Answer::Linked`]),
     /// in the key column's order, at most `limit`, after the key `after`
     /// when given: what a rule over the rows that link to a row reads
-    /// (Reactions' allTerminal). A soft-deletable table's live rows alone.
+    /// (Reactions' allTerminal, Rollups). A soft-deletable table's live rows
+    /// alone. When `as_caller` is true (a caller-facing read such as
+    /// Rollups' view), the host keeps the rows to those the command's caller
+    /// may read by the linked table's `@audience` and row access rules; when
+    /// false (a guard or Reaction), every live row is returned.
     Linked {
         #[serde(rename = "type")]
         type_name: String,
@@ -80,6 +84,8 @@ pub enum ReadRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         after: Option<String>,
         limit: usize,
+        #[serde(default, skip_serializing_if = "is_false")]
+        as_caller: bool,
     },
     /// The rows of a type whose use's owned field holds a value
     /// ([`Answer::Linked`]), in the key column's order, at most `limit`,
@@ -170,6 +176,10 @@ impl TableRef {
             table: table.into(),
         }
     }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// How many rows a linked read asks for at a time: Links' page (500).
@@ -263,6 +273,26 @@ impl ReadRequest {
             key: key.into(),
             after: after.map(str::to_owned),
             limit: LINKED_PAGE,
+            as_caller: false,
+        }
+    }
+
+    /// One page of the rows of a type whose own field holds a key that the
+    /// command's caller may read (by the linked table's `@audience` and row
+    /// access rules): [`LINKED_PAGE`] at most, after a key when given.
+    pub fn linked_as_caller(
+        type_name: impl Into<String>,
+        field: impl Into<String>,
+        key: impl Into<String>,
+        after: Option<&str>,
+    ) -> Self {
+        ReadRequest::Linked {
+            type_name: type_name.into(),
+            field: field.into(),
+            key: key.into(),
+            after: after.map(str::to_owned),
+            limit: LINKED_PAGE,
+            as_caller: true,
         }
     }
 

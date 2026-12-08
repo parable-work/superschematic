@@ -220,6 +220,7 @@ fn read_requests() -> Vec<ReadRequest> {
             key: "p1".to_owned(),
             after: Some("t1".to_owned()),
             limit: 500,
+            as_caller: true,
         },
         ReadRequest::Holding {
             type_name: "Job".to_owned(),

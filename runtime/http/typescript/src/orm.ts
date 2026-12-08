@@ -26,7 +26,7 @@ import { canonicalJson as fieldCanonicalJson, isFieldKeyring, parseWebFieldKeys,
 import { columnKey, decodeRow, decodeValue, encodeParam, type RowField } from './pgcodec.js';
 import { queriesOf, type QueryDefinition, type QueryTenantScope } from './queries.js';
 import { HOLDS, SEAT, type SeatFilter } from './row-rule.js';
-import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, runChange, runCreate, runDeadline, runDelete, runTableOperation, runUpdate, spendEvent, RulesRefusal, RulesVersionConflictError, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type RuleListOp, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions } from './rules.js';
+import { execute, postgresRulesStore, prepareCreate, sqliteRulesStore, tenantRulesStore, runChange, runCreate, runDeadline, runDelete, runTableOperation, runUpdate, spendEvent, RulesRefusal, RulesVersionConflictError, type ChangeRun, type CoreCaller, type DeadlineRun, type EventRun, type RuleListOp, type RulesCallOptions, type RulesCore, type RulesColumn, type RulesHost, type RulesLayout, type RulesTable, type RulesTableCallOptions, type RunChangeOptions, type RunDeadlineOptions, type RunEventOptions } from './rules.js';
 import { parseArray } from './pgtext.js';
 import { formatDuration, parseDuration } from './queue-core.js';
 import { queueWakeKey, wakeAfterEnqueue } from './queue-wake.js';
@@ -6220,6 +6220,21 @@ class TableRepository implements PlainRepository<Values> {
       const root = Object.values(this.peers).find(repository => repository.def.name === type);
       return root !== undefined && root.reachesRow(key, false);
     };
+    const tenantTables = new Set<string>(this.orm.rules.tenantTables ?? []);
+    for (const def of Object.values(this.orm.tables)) {
+      if (def.tenantScoped) tenantTables.add(columnKey(def.table));
+    }
+    const wrapTenant = (base: ReturnType<typeof sqliteRulesStore>) =>
+      tenantTables.size === 0
+        ? base
+        : tenantRulesStore(base, tenantTables, () => {
+            const scope = effectiveTenantOf(this.boundTenant, this.systemBypass);
+            return { tenantId: scope.tenant?.tenantId, bypass: scope.bypass };
+          });
+    const readFilter = (type: string, args: unknown[], offset: number): readonly string[] => {
+      const peer = Object.values(this.peers).find(p => p.def.name === type) ?? (this.def.name === type ? this : undefined);
+      return peer ? peer.accessConditions(args, offset, false) : [];
+    };
     if (this.orm.dialect === 'sqlite') {
       const sqlite = this.runner.sqlite;
       if (sqlite === undefined) throw new Error(`orm: ${this.def.name} composes behaviors (D103), and the repositories on SQLite run over no SqlDatabase; open them with sqliteOrm`);
@@ -6227,14 +6242,15 @@ class TableRepository implements PlainRepository<Values> {
       // deadline due before the next one, its events and its writes wake
       // it as on Postgres (D151, #702); a process with no waker, a server
       // over a SQLite file, sends nothing.
-      return { core: this.rules, layout: this.orm.rules, store: sqliteRulesStore(sqlite.db), reaches };
+      return { core: this.rules, layout: this.orm.rules, store: wrapTenant(sqliteRulesStore(sqlite.db)), reaches, readFilter };
     }
     const queryable = this.runner.queryable;
     return {
       core: this.rules,
       layout: this.orm.rules,
-      store: postgresRulesStore({ query: config => queryable.query(this.runner.types === undefined ? config : { ...config, types: this.runner.types }) }),
+      store: wrapTenant(postgresRulesStore({ query: config => queryable.query(this.runner.types === undefined ? config : { ...config, types: this.runner.types }) })),
       reaches,
+      readFilter,
     };
   }
 

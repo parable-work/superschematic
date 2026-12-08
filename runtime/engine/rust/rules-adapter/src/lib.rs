@@ -80,6 +80,8 @@ mod layout;
 mod permissions;
 #[cfg(any(feature = "postgres", feature = "sqlite", test))]
 mod run;
+#[cfg(any(feature = "postgres", feature = "sqlite", test))]
+mod tenant;
 
 #[cfg(feature = "postgres")]
 pub mod postgres;
@@ -94,7 +96,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
-pub use host::{Host, WAKE_HORIZON_MS};
+pub use host::{Host, ReadFilter, TenantScope, WAKE_HORIZON_MS};
 pub use layout::{
     Changes, Column, Convert, Deadlines, Events, Fence, Layout, Live, Operation, OwnedField,
     Permissions, SharedTable, SubTable, Table, Use,

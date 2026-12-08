@@ -328,6 +328,7 @@ impl Bridge<'_> {
                 key,
                 after,
                 limit,
+                ..
             } => {
                 self.check_readable(own, caller, type_name)?;
                 if self.spec_of(own, type_name).is_none() {

@@ -321,22 +321,55 @@ pub mod rules {
                 orm::Error::Definition(format!("the behaviors' layout, RULES_LAYOUT: {err}"))
             })
     }
+    /// Attaches the repository session's tenant scope (#923) and per-caller
+    /// read filter (`@audience` and row access grants) to `host`.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    fn configure_host<'a>(
+        mut host: adapter::Host<'a>,
+        definition: &'static orm::Definition,
+        session: &'a orm::Session<'a>,
+    ) -> adapter::Host<'a> {
+        if let Some(tenant) = &session.tenant {
+            host = host.with_tenant(tenant.tenant_id());
+        } else if session.system_bypass {
+            host = host.with_tenant_bypass();
+        }
+        if session.access.is_some() {
+            host = host.with_read_filter(move |type_name, offset| {
+                orm::access_read_filter(definition, session, type_name, offset)
+                    .map_err(|err| err.to_string())
+            });
+        }
+        host
+    }
 {{- if .ORM.SQLite}}
 
-    /// What a command on SQLite runs with: the core and the layout.
+    /// What a command on SQLite runs with: the core, the layout, and the
+    /// repository session's tenant and access scope.
     #[cfg(feature = "sqlite")]
-    pub(super) fn host() -> Result<adapter::Host<'static>, orm::Error> {
-        Ok(adapter::Host::new(core(), layout()?))
+    pub(super) fn host<'a>(session: &'a orm::Session<'a>) -> Result<adapter::Host<'a>, orm::Error> {
+        Ok(configure_host(
+            adapter::Host::new(core(), layout()?),
+            super::sqlite_definition()?,
+            session,
+        ))
     }
 {{- end}}
 
-    /// What a command on Postgres runs with: the core, the layout and the
-    /// wake of the queues its writes touch (D145, D151).
+    /// What a command on Postgres runs with: the core, the layout, the
+    /// repository session's tenant and access scope, and the wake of the
+    /// queues its writes touch (D145, D151).
     #[cfg(feature = "postgres")]
-    pub(super) fn postgres_host() -> Result<adapter::Host<'static>, orm::Error> {
-        Ok(adapter::Host::new(core(), layout()?).with_wake(|queue| {
-            {{.HTTPRuntimeIdent}}::wake::enqueued(queue, std::time::Duration::ZERO)
-        }))
+    pub(super) fn postgres_host<'a>(
+        session: &'a orm::Session<'a>,
+    ) -> Result<adapter::Host<'a>, orm::Error> {
+        Ok(configure_host(
+            adapter::Host::new(core(), layout()?).with_wake(|queue| {
+                {{.HTTPRuntimeIdent}}::wake::enqueued(queue, std::time::Duration::ZERO)
+            }),
+            super::postgres_definition()?,
+            session,
+        ))
     }
 
     /// The fields of a command on `table` as the core reads them: the
@@ -745,7 +778,7 @@ pub mod postgres {
                     },
                 };
                 let own = rules::own(table, &create.fields)?;
-                let host = rules::postgres_host()?;
+                let host = rules::postgres_host(create.session)?;
                 let caller = rules::caller(create.caller);
                 adapter::postgres::run_create(&host, transaction, &table.name, own, caller, &options)
                     .await
@@ -784,7 +817,7 @@ pub mod postgres {
                     ..Default::default()
                 };
                 let patch = rules::own(table, &update.fields)?;
-                let host = rules::postgres_host()?;
+                let host = rules::postgres_host(update.session)?;
                 let caller = rules::caller(update.caller);
                 adapter::postgres::run_update(
                     &host,
@@ -817,7 +850,7 @@ pub mod postgres {
                     preconditions: delete.preconditions.cloned().unwrap_or_default(),
                     ..Default::default()
                 };
-                let host = rules::postgres_host()?;
+                let host = rules::postgres_host(delete.session)?;
                 let caller = rules::caller(delete.caller);
                 adapter::postgres::run_delete(&host, transaction, &table.name, &delete.key, caller, &options)
                     .await
@@ -841,7 +874,7 @@ pub mod postgres {
                     ..Default::default()
                 };
                 let use_id = rules::use_of(table, operation.member, operation.operation, false)?;
-                let host = rules::postgres_host()?;
+                let host = rules::postgres_host(operation.session)?;
                 let caller = rules::caller(operation.caller);
                 adapter::postgres::run_operation_with(
                     &host,
@@ -868,7 +901,7 @@ pub mod postgres {
                 let table = operation.table;
                 let transaction = orm::postgres::core_transaction(client, table)?;
                 let use_id = rules::use_of(table, operation.member, operation.operation, true)?;
-                let host = rules::postgres_host()?;
+                let host = rules::postgres_host(operation.session)?;
                 let caller = rules::caller(operation.caller);
                 adapter::postgres::run_table_operation(
                     &host,
@@ -895,7 +928,7 @@ pub mod postgres {
                 let table = read.table;
                 let transaction = orm::postgres::core_transaction(client, table)?;
                 let use_id = rules::use_id_of(table, read.member)?;
-                let host = rules::postgres_host()?;
+                let host = rules::postgres_host(read.session)?;
                 let caller = rules::caller(read.caller);
                 adapter::postgres::run_read(&host, transaction, &table.name, &read.key, caller)
                     .await
@@ -914,7 +947,7 @@ pub mod postgres {
             Box::pin(async move {
                 let table = deadline.table;
                 let transaction = orm::postgres::core_transaction(client, table)?;
-                let host = rules::postgres_host()?;
+                let host = rules::postgres_host(deadline.session)?;
                 let caller = rules::caller(deadline.caller);
                 let claim = deadline.claim.map(|claim| adapter::Claim {
                     id: claim.id,
@@ -1455,7 +1488,7 @@ pub mod sqlite {
             };
             let own = rules::own(table, &create.fields)?;
             let caller = rules::caller(create.caller);
-            adapter::sqlite::run_create(&rules::host()?, connection, &table.name, own, caller, &options)
+            adapter::sqlite::run_create(&rules::host(create.session)?, connection, &table.name, own, caller, &options)
                 .map_err(|err| failed(table, err))
         }
 
@@ -1489,7 +1522,7 @@ pub mod sqlite {
             let patch = rules::own(table, &update.fields)?;
             let caller = rules::caller(update.caller);
             adapter::sqlite::run_update(
-                &rules::host()?,
+                &rules::host(update.session)?,
                 connection,
                 &table.name,
                 &update.key,
@@ -1516,7 +1549,7 @@ pub mod sqlite {
                 ..Default::default()
             };
             let caller = rules::caller(delete.caller);
-            adapter::sqlite::run_delete(&rules::host()?, connection, &table.name, &delete.key, caller, &options)
+            adapter::sqlite::run_delete(&rules::host(delete.session)?, connection, &table.name, &delete.key, caller, &options)
                 .map_err(|err| failed(table, err))
         }
 
@@ -1535,7 +1568,7 @@ pub mod sqlite {
             let use_id = rules::use_of(table, operation.member, operation.operation, false)?;
             let caller = rules::caller(operation.caller);
             adapter::sqlite::run_operation_with(
-                &rules::host()?,
+                &rules::host(operation.session)?,
                 connection,
                 &table.name,
                 &operation.key,
@@ -1557,7 +1590,7 @@ pub mod sqlite {
             let use_id = rules::use_of(table, operation.member, operation.operation, true)?;
             let caller = rules::caller(operation.caller);
             adapter::sqlite::run_table_operation(
-                &rules::host()?,
+                &rules::host(operation.session)?,
                 connection,
                 &table.name,
                 use_id,
@@ -1578,7 +1611,7 @@ pub mod sqlite {
             let table = read.table;
             let use_id = rules::use_id_of(table, read.member)?;
             let caller = rules::caller(read.caller);
-            adapter::sqlite::run_read(&rules::host()?, connection, &table.name, &read.key, caller)
+            adapter::sqlite::run_read(&rules::host(read.session)?, connection, &table.name, &read.key, caller)
                 .map(|fields| rules::view_of(fields, use_id))
                 .map_err(|err| failed(table, err))
         }
@@ -1604,7 +1637,7 @@ pub mod sqlite {
                 payload: deadline.payload,
             };
             adapter::sqlite::run_deadline(
-                &rules::host()?,
+                &rules::host(deadline.session)?,
                 connection,
                 &table.name,
                 &due,

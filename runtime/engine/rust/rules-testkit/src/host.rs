@@ -613,6 +613,7 @@ impl Store {
                 key,
                 after,
                 limit,
+                ..
             } => Some(Answer::Linked(self.linked(
                 type_name,
                 field,

@@ -63,6 +63,7 @@ impl Source for Memory {
                 key,
                 after,
                 limit,
+                ..
             } => {
                 let mut rows: Vec<KeyedRow> = self
                     .rows

@@ -111,6 +111,32 @@ fn host() -> Host<'static> {
     Host::new(core(), layout()).with_wake(|queue| wake::enqueued(queue, Duration::ZERO))
 }
 {{- if .HasBehaviorOperations }}
+{{- if or .HasTenancy .BehaviorsHeld }}
+
+/// The host a request's behavior command runs with: scoped to the active
+/// tenant (#923) and, when the database holds rows by access, to the caller's
+/// `@audience` and grant read filter.
+fn host_for(ctx: &RequestContext) -> Result<Host<'static>, ApiError> {
+    let mut host = host();
+    {{- if .HasTenancy }}
+    if let Some(tenant) = ctx.tenant() {
+        host = host.with_tenant(tenant.tenant_id());
+    }
+    {{- end }}
+    {{- if .BehaviorsHeld }}
+    let definition = crate::database_types::orm::postgres_definition().map_err(internal)?;
+    let session = orm::Session {
+        access: Some(orm::AccessCaller::of(ctx.principal.as_ref())),
+        ..orm::Session::default()
+    };
+    host = host.with_read_filter(move |type_name, offset| {
+        orm::access_read_filter(definition, &session, type_name, offset)
+            .map_err(|err| err.to_string())
+    });
+    {{- end }}
+    Ok(host)
+}
+{{- end }}
 
 /// The caller the core runs an operation as (D103): the route's principal
 /// with the permissions it holds, each once, its kind and whom it acts for,
@@ -189,7 +215,7 @@ where
     {{- if .BehaviorsHeld }}
     reach(&tx, ctx, type_name, &key, use_id, operation).await?;
     {{- end }}
-    let host = host();
+    let host = {{ if or .HasTenancy .BehaviorsHeld }}host_for(ctx)?{{ else }}host(){{ end }};
     let ran = postgres::run_operation(
         &host,
         &*tx,
@@ -246,7 +272,7 @@ where
     {{- if .BehaviorsHeld }}
     reach_row(&tx, ctx, type_name, &key, false).await?;
     {{- end }}
-    let host = host();
+    let host = {{ if or .HasTenancy .BehaviorsHeld }}host_for(ctx)?{{ else }}host(){{ end }};
     let ran = postgres::run_read(&host, &*tx, type_name, &key, caller(ctx)).await;
     match ran {
         Ok(mut read) => {
@@ -295,7 +321,7 @@ where
             .map_err(internal)?;
     }
     {{- end }}
-    let host = host();
+    let host = {{ if or .HasTenancy .BehaviorsHeld }}host_for(ctx)?{{ else }}host(){{ end }};
     let ran = postgres::run_table_operation(
         &host,
         &*tx,
@@ -409,7 +435,7 @@ where
     {{- if .BehaviorsHeld }}
     reach(&tx, ctx, type_name, &key, use_id, operation).await?;
     {{- end }}
-    let host = host();
+    let host = {{ if or .HasTenancy .BehaviorsHeld }}host_for(ctx)?{{ else }}host(){{ end }};
     let ran = postgres::run_operation_with(
         &host,
         &*tx,
@@ -554,6 +580,9 @@ fn internal(err: impl std::fmt::Display) -> ApiError {
 pub struct EventRun<'a> {
     tx: &'a tokio_postgres::Transaction<'a>,
     caller: Caller,
+    {{- if .HasTenancy }}
+    tenant_id: Option<String>,
+    {{- end }}
 }
 
 impl EventRun<'_> {
@@ -592,7 +621,14 @@ impl EventRun<'_> {
             other => other.to_string(),
         };
         let params = serde_json::to_value(params).map_err(unconverted)?;
+        {{- if .HasTenancy }}
+        let mut host = host();
+        if let Some(tenant_id) = &self.tenant_id {
+            host = host.with_tenant(tenant_id.clone());
+        }
+        {{- else }}
         let host = host();
+        {{- end }}
         let result = postgres::run_operation(
             &host,
             self.tx,
@@ -663,7 +699,17 @@ fn {{ $w.CallerFunc }}() -> Caller {
     };
     let mut client = pool.get().await?;
     let tx = client.transaction().await?;
+    {{- if $.HasTenancy }}
+    let mut host = host();
+    let tenant = claimed.tenant_context()?;
+    if let Some(tenant) = &tenant {
+        let session = orm::Session::default().with_tenant(tenant.clone());
+        orm::postgres::apply_tenant_local(&tx, &session).await?;
+        host = host.with_tenant(tenant.tenant_id());
+    }
+    {{- else }}
     let host = host();
+    {{- end }}
 {{ $w.SpendEventCall }}
     if !spent.ran() {
         tracing::info!(
@@ -677,6 +723,9 @@ fn {{ $w.CallerFunc }}() -> Caller {
     let run = EventRun {
         tx: &tx,
         caller: {{ $w.CallerFunc }}(),
+        {{- if $.HasTenancy }}
+        tenant_id: tenant.map(|t| t.tenant_id().to_owned()),
+        {{- end }}
     };
     {{ $w.EventDispatchFunc }}(workers, {{ if $w.Notifies }}notifier, {{ end }}&run, &claimed.message).await?;
 {{- else }}
@@ -767,7 +816,16 @@ async fn {{ $w.EventDispatchFunc }}(
     };
     let mut client = pool.get().await?;
     let tx = client.transaction().await?;
+    {{- if $.HasTenancy }}
+    let mut host = host();
+    if let Some(tenant) = claimed.tenant_context()? {
+        let session = orm::Session::default().with_tenant(tenant.clone());
+        orm::postgres::apply_tenant_local(&tx, &session).await?;
+        host = host.with_tenant(tenant.tenant_id());
+    }
+    {{- else }}
     let host = host();
+    {{- end }}
 {{ $w.RunChangeCall }}
     tx.commit().await?;
     if !run.ran() {
@@ -807,7 +865,16 @@ async fn {{ $w.EventDispatchFunc }}(
     };
     let mut client = pool.get().await?;
     let tx = client.transaction().await?;
+    {{- if $.HasTenancy }}
+    let mut host = host();
+    if let Some(tenant) = claimed.tenant_context()? {
+        let session = orm::Session::default().with_tenant(tenant.clone());
+        orm::postgres::apply_tenant_local(&tx, &session).await?;
+        host = host.with_tenant(tenant.tenant_id());
+    }
+    {{- else }}
     let host = host();
+    {{- end }}
 {{ $w.RunDeadlineCall }}
     tx.commit().await?;
     if !matches!(run, DeadlineRun::Ran(_)) {

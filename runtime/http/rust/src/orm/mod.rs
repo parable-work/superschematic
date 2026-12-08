@@ -84,7 +84,7 @@ pub use audience_resolve::resolve_audience;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub use audience_resolve::{AudienceResolving, AUDIENCE_RESOLVE_BATCH};
 pub use fieldcrypt::FieldKeyring;
-pub use plan::fill;
+pub use plan::{access_read_filter, fill};
 // A value in its wire form, as a member of [`Values`] holds one, for a
 // types crate's `orm` module to name without a serde_json of its own.
 pub use serde_json::Value;
@@ -1974,6 +1974,8 @@ pub struct CoreCreate<'a> {
     /// Each use's create parameters, by use id (#729); none when the create
     /// gives none.
     pub params: Values,
+    /// The repository session (active tenant, system bypass, access caller).
+    pub session: &'a Session<'a>,
 }
 
 /// A concurrent-safe set-like delta on a `UUID[]` field (#814): deduplicated
@@ -2013,6 +2015,8 @@ pub struct CoreUpdate<'a> {
     pub preconditions: Option<&'a Values>,
     /// Who the command runs as.
     pub caller: Caller,
+    /// The repository session (active tenant, system bypass, access caller).
+    pub session: &'a Session<'a>,
 }
 
 /// A delete of a row through the core (D103).
@@ -2030,6 +2034,8 @@ pub struct CoreDelete<'a> {
     pub preconditions: Option<&'a Values>,
     /// Who the command runs as.
     pub caller: Caller,
+    /// The repository session (active tenant, system bypass, access caller).
+    pub session: &'a Session<'a>,
 }
 
 /// A field of a table as the behaviors' layout names it (D103): the name
@@ -2101,6 +2107,8 @@ pub struct CoreOperation<'a> {
     pub preconditions: Option<&'a Values>,
     /// Who the command runs as.
     pub caller: Caller,
+    /// The repository session (active tenant, system bypass, access caller).
+    pub session: &'a Session<'a>,
 }
 
 /// An operation of one of a table's behaviors on the table as a whole
@@ -2118,6 +2126,8 @@ pub struct CoreTableOperation<'a> {
     pub params: Value,
     /// Who the command runs as.
     pub caller: Caller,
+    /// The repository session (active tenant, system bypass, access caller).
+    pub session: &'a Session<'a>,
 }
 
 /// A read of a row through the core as the caller (the core's read, #713):
@@ -2133,6 +2143,8 @@ pub struct CoreRead<'a> {
     pub member: &'a str,
     /// Who the read runs as.
     pub caller: Caller,
+    /// The repository session (active tenant, system bypass, access caller).
+    pub session: &'a Session<'a>,
 }
 
 /// A worker's claim of a deadline message: its queue message id and claim
@@ -2165,6 +2177,8 @@ pub struct CoreDeadline<'a> {
     pub caller: Caller,
     /// The worker's claim of the deadline queue message, if claimed.
     pub claim: Option<DeadlineClaim>,
+    /// The repository session (active tenant, system bypass, access caller).
+    pub session: &'a Session<'a>,
 }
 
 /// What running a due deadline came to (D103, #622).

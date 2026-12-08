@@ -196,11 +196,23 @@ func sqliteAccessKey(def accessTable, text string) (any, bool) {
 // write (D156): requireReach on SQLite. Outside an operation, and for the
 // system actor, every row is.
 func sqliteRequireReach(ctx context.Context, q sqliteQuerier, table, quoted string, key any, write bool) error {
+{{- if .HasTenancy }}
+	return sqliteRequireReachTenant(ctx, q, table, quoted, key, write, "", false)
+}
+
+func sqliteRequireReachTenant(ctx context.Context, q sqliteQuerier, table, quoted string, key any, write bool, tenantID string, hasTenant bool) error {
+{{- end }}
 	if !accessHeld(ctx, table) {
 		return nil
 	}
 	args := []any{key}
 	conditions := append([]string{accessTables[table].key + " = ?1"}, sqliteAccessConditions(ctx, table, &args, write)...)
+{{- if .HasTenancy }}
+	if hasTenant {
+		args = append(args, tenantID)
+		conditions = append(conditions, fmt.Sprintf("%s.\"tenant_id\" = ?%d", quoted, len(args)))
+	}
+{{- end }}
 	found, err := sqliteExists(ctx, q, "SELECT EXISTS (SELECT 1 FROM "+quoted+" WHERE "+strings.Join(conditions, " AND ")+")", args...)
 	if err != nil {
 		return fmt.Errorf("failed to read the access of %s: %w", table, err)

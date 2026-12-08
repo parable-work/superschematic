@@ -763,7 +763,54 @@ impl<'a> Plan<'a> {
         });
         Ok(out)
     }
+}
 
+/// Computes the SQL `WHERE` conditions and bound values (with placeholders
+/// numbered from `offset + 1`) that restrict a read of `type_name` to rows the
+/// session's caller may read (`@audience` and row access grants). Returns empty
+/// vectors when the session carries no caller or `type_name` is not in
+/// `definition`.
+pub fn access_read_filter(
+    definition: &Definition,
+    session: &Session<'_>,
+    type_name: &str,
+    offset: usize,
+) -> Result<(Vec<String>, Vec<Value>), Error> {
+    if session.access.is_none() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let Some(table) = definition.tables.iter().find(|t| t.name == type_name) else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let plan = Plan {
+        definition,
+        table,
+        session,
+    };
+    let mut args = vec![
+        Bound {
+            value: Value::Null,
+            marks: Marks::TEXT,
+        };
+        offset
+    ];
+    let conditions = plan.access_conditions(table, &mut args, false)?;
+    let mut values = Vec::with_capacity(args.len().saturating_sub(offset));
+    for bound in args.into_iter().skip(offset) {
+        let value = match bound.value {
+            Value::String(ref text) if bound.marks.uuid => Value::String(
+                crate::uuid62::parse_uuid(text)
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|| text.clone()),
+            ),
+            other => other,
+        };
+        values.push(value);
+    }
+    Ok((conditions, values))
+}
+
+impl<'a> Plan<'a> {
     /// The filter of a role's path from `table` to a grant's target (D156):
     /// `unit.contract` is `{"unit": {"contract": {<key>: {"eq": target}}}}`,
     /// each step a to-one or a one-to-many relation of the table it is on.
@@ -4573,6 +4620,7 @@ impl<'a> Plan<'a> {
             columns,
             caller: self.session.caller(),
             params: Values::new(),
+            session: self.session,
         })
     }
 
@@ -4680,6 +4728,7 @@ impl<'a> Plan<'a> {
             now: self.now_columns(),
             preconditions: options.preconditions.as_ref(),
             caller: self.session.caller(),
+            session: self.session,
         })
     }
 
@@ -4726,6 +4775,7 @@ impl<'a> Plan<'a> {
             soft_delete,
             preconditions: options.preconditions.as_ref(),
             caller: self.session.caller(),
+            session: self.session,
         })
     }
 
@@ -4773,6 +4823,7 @@ impl<'a> Plan<'a> {
             now: self.now_columns(),
             preconditions: options.preconditions.as_ref(),
             caller: self.session.caller(),
+            session: self.session,
         })
     }
 
@@ -4804,6 +4855,7 @@ impl<'a> Plan<'a> {
             key: self.wire_key(key)?,
             member,
             caller: self.session.caller(),
+            session: self.session,
         })
     }
 
@@ -4835,6 +4887,7 @@ impl<'a> Plan<'a> {
                 params => params.clone(),
             },
             caller: self.session.caller(),
+            session: self.session,
         })
     }
 
@@ -4894,6 +4947,7 @@ impl<'a> Plan<'a> {
             payload,
             caller: self.session.caller(),
             claim,
+            session: self.session,
         })
     }
 

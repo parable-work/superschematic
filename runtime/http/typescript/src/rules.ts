@@ -274,7 +274,7 @@ export type CoreReadRequest =
   | { readonly kind: 'spec'; readonly type: string }
   | { readonly kind: 'subRows'; readonly type: string; readonly key: string; readonly useId: string; readonly table: string }
   /** The rows of a type whose own field holds a key, in its key column's order, at most limit, after the key after when given (D103). */
-  | { readonly kind: 'linked'; readonly type: string; readonly field: string; readonly key: string; readonly after?: string; readonly limit: number }
+  | { readonly kind: 'linked'; readonly type: string; readonly field: string; readonly key: string; readonly after?: string; readonly limit: number; readonly asCaller?: boolean }
   /** The rows of a type whose use's owned field holds a value, in its key column's order, at most limit, after the key after when given (D104), answered as a linked read is. */
   | { readonly kind: 'holding'; readonly type: string; readonly useId: string; readonly field: string; readonly value: unknown; readonly after?: string; readonly limit: number }
   /**
@@ -767,6 +767,8 @@ export interface RulesLayout {
   readonly permissions?: RulesPermissions;
   /** The members of the database's version graphs, by type name, which a row read answers by entity key (#1037, readMember); absent for a database with no graph, or whose tables compose no Comments. */
   readonly members?: Readonly<Record<string, RulesMember>>;
+  /** Every @tenantScoped SQL table and queue in the schema, so the behaviors store scopes every statement to the active tenant (#923). */
+  readonly tenantTables?: readonly string[];
 }
 
 /**
@@ -870,6 +872,8 @@ export interface RulesStore {
   /** Takes a lock: one the caller's transaction holds until it ends, or none on a store whose locks are 'fenced'. */
   lock(key: string): Promise<void>;
 }
+
+export { tenantRulesStore, type RulesTenantResolution, type RulesTenantResolver } from './rules-tenant.js';
 
 /**
  * A store over a Postgres connection in a transaction, the ORM's (OrmTx's
@@ -1026,6 +1030,14 @@ export interface RulesHost {
   readonly now?: () => number;
   /** The request id of a command the wrappers build, unique per command; crypto.randomUUID() unless set. */
   readonly request?: () => string;
+  /**
+   * Optional per-caller SQL WHERE filter restricting caller-scoped linked reads
+   * (`ReadRequest.asCaller`, e.g., Rollups' read view) of `type` to rows the
+   * caller may read by the linked table's `@audience` and row access rules.
+   * Appends any bound parameters to `args` (with placeholders numbered from
+   * `offset + 1`) and returns SQL boolean expressions to AND into `WHERE`.
+   */
+  readonly readFilter?: (type: string, args: unknown[], offset: number) => readonly string[];
   /**
    * False sends no wake after a command (wakeQueues), for a host whose
    * queues no worker drains. The generated repositories set none, on
@@ -1695,12 +1707,12 @@ function rowFrom(table: RulesTable, row: Readonly<Record<string, unknown>>, dial
  * has none; a field that is no own column of the type refuses the command
  * as internal.
  */
-export async function readLinked(host: RulesHost, type: string, field: string, key: string, after: string | undefined, limit: number): Promise<CoreLinkedRows> {
+export async function readLinked(host: RulesHost, type: string, field: string, key: string, after: string | undefined, limit: number, asCaller = false): Promise<CoreLinkedRows> {
   const table = host.layout.types[type];
   if (table === undefined) return { rows: [], more: false };
   const column = table.own.find(c => c.field === field);
   if (column === undefined) throw internal(`${type} has no own field ${field} in the behaviors' layout`);
-  return rowsHolding(host, table, column, key, after, limit, 'a linked read');
+  return rowsHolding(host, table, column, key, after, limit, 'a linked read', asCaller);
 }
 
 /**
@@ -1849,7 +1861,7 @@ async function readRowsWithRaw(
 }
 
 /** The rows of a table whose column holds a value, a linked read's and a holding read's page: the value bound as the column binds it, at most limit of them after the key after, and whether more follow. */
-async function rowsHolding(host: RulesHost, table: RulesTable, column: RulesColumn, value: unknown, after: string | undefined, limit: number, what: string): Promise<CoreLinkedRows> {
+async function rowsHolding(host: RulesHost, table: RulesTable, column: RulesColumn, value: unknown, after: string | undefined, limit: number, what: string, asCaller = false): Promise<CoreLinkedRows> {
   if (!Number.isSafeInteger(limit) || limit < 0) throw internal(`${what} of ${table.type} asks for ${JSON.stringify(limit)} rows`);
   const dialect = host.store.dialect;
   const values: unknown[] = [toColumn(value, column, table, dialect)];
@@ -1857,6 +1869,12 @@ async function rowsHolding(host: RulesHost, table: RulesTable, column: RulesColu
   if (after !== undefined) {
     values.push(keyValue(table, after));
     where += ` AND ${quote(table.key.column)} > ${placeholder(dialect, 2)}`;
+  }
+  if (asCaller && host.readFilter !== undefined) {
+    const extra = host.readFilter(table.type, values, values.length);
+    for (const condition of extra) {
+      where += ` AND (${condition})`;
+    }
   }
   const text = `SELECT ${quote(table.key.column)} AS k, ${rowList(table)} FROM ${quote(table.table)} WHERE ${where} ORDER BY ${quote(table.key.column)} LIMIT ${limit + 1}`;
   const found = await host.store.query(text, values);
@@ -2149,7 +2167,7 @@ async function answerOf(host: RulesHost, request: CoreReadRequest, ownType?: str
       return { answer: { subRows: rows }, capture: { kind: 'subRows', rows: raw } };
     }
     case 'linked':
-      return { answer: { linked: await readLinked(host, request.type, request.field, request.key, request.after, request.limit) } };
+      return { answer: { linked: await readLinked(host, request.type, request.field, request.key, request.after, request.limit, request.asCaller === true) } };
     case 'holding':
       return { answer: { linked: await readHolding(host, request.type, request.useId, request.field, request.value, request.after, request.limit) } };
     case 'rows': {

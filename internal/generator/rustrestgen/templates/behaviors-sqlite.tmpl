@@ -199,6 +199,25 @@ where
     let tenant = ctx.tenant().cloned();
     {{- end }}
     {{- end }}
+    {{- if or .HasTenancy .BehaviorsHeld }}
+    let mut host = Host::new(core(), layout());
+    {{- if .HasTenancy }}
+    if let Some(tenant) = ctx.tenant() {
+        host = host.with_tenant(tenant.tenant_id());
+    }
+    {{- end }}
+    {{- if .BehaviorsHeld }}
+    let definition = crate::database_types::orm::sqlite_definition().map_err(internal)?;
+    let session = orm::Session {
+        access: Some(access.clone()),
+        ..orm::Session::default()
+    };
+    host = host.with_read_filter(move |type_name, offset| {
+        orm::access_read_filter(definition, &session, type_name, offset)
+            .map_err(|err| err.to_string())
+    });
+    {{- end }}
+    {{- end }}
     let (type_name, use_id, operation) = (
         type_name.to_owned(),
         use_id.to_owned(),
@@ -216,7 +235,9 @@ where
             reach(connection, access, &type_name, &key, &use_id, &operation)?;
             {{- end }}
             {{- end }}
+            {{- if not (or .HasTenancy .BehaviorsHeld) }}
             let host = Host::new(core(), layout());
+            {{- end }}
             sqlite::run_operation(
                 &host, connection, &type_name, &key, &use_id, &operation, params, caller,
             )
@@ -255,6 +276,25 @@ where
     let tenant = ctx.tenant().cloned();
     {{- end }}
     {{- end }}
+    {{- if or .HasTenancy .BehaviorsHeld }}
+    let mut host = Host::new(core(), layout());
+    {{- if .HasTenancy }}
+    if let Some(tenant) = ctx.tenant() {
+        host = host.with_tenant(tenant.tenant_id());
+    }
+    {{- end }}
+    {{- if .BehaviorsHeld }}
+    let definition = crate::database_types::orm::sqlite_definition().map_err(internal)?;
+    let session = orm::Session {
+        access: Some(access.clone()),
+        ..orm::Session::default()
+    };
+    host = host.with_read_filter(move |type_name, offset| {
+        orm::access_read_filter(definition, &session, type_name, offset)
+            .map_err(|err| err.to_string())
+    });
+    {{- end }}
+    {{- end }}
     let (type_name, use_id) = (type_name.to_owned(), use_id.to_owned());
     let ran = behaviors
         .db
@@ -262,7 +302,9 @@ where
             {{- if .BehaviorsHeld }}
             reach_row(connection, access, {{ if .HasTenancy }}tenant, {{ end }}&type_name, &key, false)?;
             {{- end }}
+            {{- if not (or .HasTenancy .BehaviorsHeld) }}
             let host = Host::new(core(), layout());
+            {{- end }}
             let mut read = sqlite::run_read(&host, connection, &type_name, &key, caller)
                 .map_err(Failure::Rules)?;
             Ok::<Value, Failure>(
@@ -305,6 +347,25 @@ where
     let tenant = ctx.tenant().cloned();
     {{- end }}
     {{- end }}
+    {{- if or .HasTenancy .BehaviorsHeld }}
+    let mut host = Host::new(core(), layout());
+    {{- if .HasTenancy }}
+    if let Some(tenant) = ctx.tenant() {
+        host = host.with_tenant(tenant.tenant_id());
+    }
+    {{- end }}
+    {{- if .BehaviorsHeld }}
+    let definition = crate::database_types::orm::sqlite_definition().map_err(internal)?;
+    let session = orm::Session {
+        access: Some(access.clone()),
+        ..orm::Session::default()
+    };
+    host = host.with_read_filter(move |type_name, offset| {
+        orm::access_read_filter(definition, &session, type_name, offset)
+            .map_err(|err| err.to_string())
+    });
+    {{- end }}
+    {{- end }}
     let (type_name, use_id, operation) = (
         type_name.to_owned(),
         use_id.to_owned(),
@@ -313,7 +374,9 @@ where
     let ran = behaviors
         .db
         .write_async(move |connection| {
+            {{- if not (or .HasTenancy .BehaviorsHeld) }}
             let host = Host::new(core(), layout());
+            {{- end }}
             {{- if .BehaviorsHeld }}
             let mut result = sqlite::run_table_operation(
                 &host,
@@ -438,6 +501,25 @@ where
     let tenant = ctx.tenant().cloned();
     {{- end }}
     {{- end }}
+    {{- if or .HasTenancy .BehaviorsHeld }}
+    let mut host = Host::new(core(), layout());
+    {{- if .HasTenancy }}
+    if let Some(tenant) = ctx.tenant() {
+        host = host.with_tenant(tenant.tenant_id());
+    }
+    {{- end }}
+    {{- if .BehaviorsHeld }}
+    let definition = crate::database_types::orm::sqlite_definition().map_err(internal)?;
+    let session = orm::Session {
+        access: Some(access.clone()),
+        ..orm::Session::default()
+    };
+    host = host.with_read_filter(move |type_name, offset| {
+        orm::access_read_filter(definition, &session, type_name, offset)
+            .map_err(|err| err.to_string())
+    });
+    {{- end }}
+    {{- end }}
     let (type_name, use_id, operation) = (
         type_name.to_owned(),
         use_id.to_owned(),
@@ -455,7 +537,9 @@ where
             reach(connection, access, &type_name, &key, &use_id, &operation)?;
             {{- end }}
             {{- end }}
+            {{- if not (or .HasTenancy .BehaviorsHeld) }}
             let host = Host::new(core(), layout());
+            {{- end }}
             sqlite::run_operation_with(
                 &host, connection, &type_name, &key, &use_id, &operation, params, caller, &options,
             )
@@ -625,6 +709,9 @@ pub struct EventRun<'a> {
     unit: Unit<'a>,
     caller: Caller,
     now: SystemTime,
+    {{- if .HasTenancy }}
+    tenant_id: Option<String>,
+    {{- end }}
 }
 
 impl EventRun<'_> {
@@ -663,7 +750,14 @@ impl EventRun<'_> {
             other => other.to_string(),
         };
         let params = serde_json::to_value(params).map_err(unconverted)?;
+        {{- if .HasTenancy }}
+        let mut host = host_at(self.now);
+        if let Some(tenant_id) = &self.tenant_id {
+            host = host.with_tenant(tenant_id.clone());
+        }
+        {{- else }}
         let host = host_at(self.now);
+        {{- end }}
         let result = self.unit.with(|connection| {
             sqlite::run_operation(
                 &host,
@@ -743,7 +837,15 @@ fn {{ $w.CallerFunc }}() -> Caller {
         id: claimed.id.clone(),
         token: claimed.token.clone(),
     };
+    {{- if $.HasTenancy }}
+    let mut host = host_at(now);
+    let tenant = claimed.tenant_context()?;
+    if let Some(tenant) = &tenant {
+        host = host.with_tenant(tenant.tenant_id());
+    }
+    {{- else }}
     let host = host_at(now);
+    {{- end }}
 {{ $w.SQLiteSpendEventCall }}
     if !spent.ran() {
         tracing::info!(
@@ -758,6 +860,9 @@ fn {{ $w.CallerFunc }}() -> Caller {
         unit: *unit,
         caller: {{ $w.CallerFunc }}(),
         now,
+        {{- if $.HasTenancy }}
+        tenant_id: tenant.map(|t| t.tenant_id().to_owned()),
+        {{- end }}
     };
 {{ $w.SQLiteEventDispatchCall }}
 {{- else }}
@@ -834,7 +939,14 @@ fn {{ $w.CallerFunc }}() -> Caller {
         id: claimed.id.clone(),
         token: claimed.token.clone(),
     };
+    {{- if $.HasTenancy }}
+    let mut host = host_at(now);
+    if let Some(tenant) = claimed.tenant_context()? {
+        host = host.with_tenant(tenant.tenant_id());
+    }
+    {{- else }}
     let host = host_at(now);
+    {{- end }}
 {{ $w.SQLiteRunChangeCall }}
     if !run.ran() {
         tracing::info!(
@@ -861,7 +973,14 @@ fn {{ $w.CallerFunc }}() -> Caller {
         id: claimed.id.clone(),
         token: claimed.token.clone(),
     };
+    {{- if $.HasTenancy }}
+    let mut host = host_at(now);
+    if let Some(tenant) = claimed.tenant_context()? {
+        host = host.with_tenant(tenant.tenant_id());
+    }
+    {{- else }}
     let host = host_at(now);
+    {{- end }}
 {{ $w.SQLiteRunDeadlineCall }}
     if !matches!(run, DeadlineRun::Ran(_)) {
         tracing::info!(

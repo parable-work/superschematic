@@ -66,11 +66,20 @@ import (
 // run one after the other.
 func sqliteRulesHost(tx *sql.Tx) rules.Host {
 {{- if and .HasTenancy .Rules.TenantTables }}
-	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewTenantStore(tx, rulesTenantTables, rulesTenantResolver){{ if .Queues }}, Wake: wakeQueue{{ end }}}
+	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewTenantStore(tx, rulesTenantTables, rulesTenantResolver){{ if .Queues }}, Wake: wakeQueue{{ end }}{{ if .HeldByAccess }}, ReadFilter: sqliteRulesReadFilter{{ end }}}
 {{- else }}
-	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewStore(tx){{ if .Queues }}, Wake: wakeQueue{{ end }}}
+	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewStore(tx){{ if .Queues }}, Wake: wakeQueue{{ end }}{{ if .HeldByAccess }}, ReadFilter: sqliteRulesReadFilter{{ end }}}
 {{- end }}
 }
+{{- if .HeldByAccess }}
+
+// sqliteRulesReadFilter restricts caller-scoped linked reads (such as Rollups'
+// view) on SQLite to rows ctx's caller may read by the linked table's
+// @audience and row access grants (D156, D182).
+func sqliteRulesReadFilter(ctx context.Context, typeName string, args *[]any, _ int) ([]string, error) {
+	return sqliteAccessConditions(ctx, typeName, args, false), nil
+}
+{{- end }}
 
 // sqliteBehaviorError maps an error from the behaviors' core on SQLite: a
 // not_found refusal wraps ErrNotFound, a SQLite constraint or fence trigger

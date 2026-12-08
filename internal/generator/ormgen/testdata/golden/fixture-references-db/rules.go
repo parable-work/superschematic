@@ -662,7 +662,14 @@ func behaviorCaller(ctx context.Context) rules.Caller {
 // each behavior queue a command gives a message (rules.Host.Wake, D145,
 // D151) through what OnEnqueue was given.
 func rulesHost(tx pgx.Tx) rules.Host {
-	return rules.Host{Layout: RulesLayout, Store: rulespostgres.NewStore(tx), Wake: wakeQueue}
+	return rules.Host{Layout: RulesLayout, Store: rulespostgres.NewStore(tx), Wake: wakeQueue, ReadFilter: rulesReadFilter}
+}
+
+// rulesReadFilter restricts caller-scoped linked reads (such as Rollups' view)
+// to rows ctx's caller may read by the linked table's @audience and row access
+// grants (D156, D180).
+func rulesReadFilter(ctx context.Context, typeName string, args *[]any, offset int) ([]string, error) {
+	return AccessConditions(ctx, typeName, args, offset, false), nil
 }
 
 // viewOf is the fields of the use useID of a typeName row the core's read

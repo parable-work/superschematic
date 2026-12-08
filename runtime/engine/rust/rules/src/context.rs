@@ -229,6 +229,23 @@ impl<'r, C> View<'r, C> {
             .read_linked(&ReadRequest::linked(type_name, field, key, after))
     }
 
+    /// One page of the rows of a type whose own field holds a key that the
+    /// command's caller may read (by the linked table's `@audience` and row
+    /// access rules), in key order: [`crate::LINKED_PAGE`] at most, after
+    /// the key `after` when given. Used by caller-facing views such as
+    /// Rollups' `read_view`; core rules (guards, Reactions) use
+    /// [`Self::read_linked`] so their outcome never depends on the caller.
+    pub fn read_linked_as_caller(
+        &self,
+        type_name: &str,
+        field: &str,
+        key: &str,
+        after: Option<&str>,
+    ) -> Hook<&'r LinkedRows> {
+        self.run
+            .read_linked(&ReadRequest::linked_as_caller(type_name, field, key, after))
+    }
+
     /// One page of the rows of a type whose use's owned field holds a value,
     /// as the host read them, in key order: [`crate::LINKED_PAGE`] at most,
     /// after the key `after` when given. A rule over the rows a principal

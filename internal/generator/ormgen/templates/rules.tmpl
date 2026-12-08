@@ -130,11 +130,20 @@ func behaviorPreconditions(ctx context.Context) rules.Preconditions {
 // D151) through what OnEnqueue was given{{ end }}.
 func rulesHost(tx pgx.Tx) rules.Host {
 {{- if and .HasTenancy .Rules.TenantTables }}
-	return rules.Host{Layout: RulesLayout, Store: rulespostgres.NewTenantStore(tx, rulesTenantTables, rulesTenantResolver){{ if .Queues }}, Wake: wakeQueue{{ end }}}
+	return rules.Host{Layout: RulesLayout, Store: rulespostgres.NewTenantStore(tx, rulesTenantTables, rulesTenantResolver){{ if .Queues }}, Wake: wakeQueue{{ end }}{{ if .HeldByAccess }}, ReadFilter: rulesReadFilter{{ end }}}
 {{- else }}
-	return rules.Host{Layout: RulesLayout, Store: rulespostgres.NewStore(tx){{ if .Queues }}, Wake: wakeQueue{{ end }}}
+	return rules.Host{Layout: RulesLayout, Store: rulespostgres.NewStore(tx){{ if .Queues }}, Wake: wakeQueue{{ end }}{{ if .HeldByAccess }}, ReadFilter: rulesReadFilter{{ end }}}
 {{- end }}
 }
+{{- if .HeldByAccess }}
+
+// rulesReadFilter restricts caller-scoped linked reads (such as Rollups' view)
+// to rows ctx's caller may read by the linked table's @audience and row access
+// grants (D156, D180).
+func rulesReadFilter(ctx context.Context, typeName string, args *[]any, offset int) ([]string, error) {
+	return AccessConditions(ctx, typeName, args, offset, false), nil
+}
+{{- end }}
 {{- if and .HasTenancy .Rules.TenantTables }}
 
 // rulesTenantTables lists every @tenantScoped table, behavior sub-table, shared

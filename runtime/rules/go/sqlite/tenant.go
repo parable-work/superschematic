@@ -252,24 +252,28 @@ func rewriteTenantUpdate(
 		return text, values, nil
 	}
 	table, afterTable, ok := readQuotedIdent(text, prefixIdx+len("UPDATE "))
-	if !ok || !tables[table] {
+	if !ok {
 		return text, values, nil
 	}
-	tid, scoped, err := needTenant(false)
-	if err != nil {
-		return "", nil, err
+	out := text
+	if tables[table] {
+		tid, scoped, err := needTenant(false)
+		if err != nil {
+			return "", nil, err
+		}
+		if scoped {
+			whereIdx := findTopLevelOutsideQuotes(out, " WHERE ", afterTable, len(out))
+			values = append(values, tid)
+			p := placeholder(len(values))
+			if whereIdx < 0 {
+				out = out + ` WHERE "tenant_id" = ` + p
+			} else {
+				insertAt := whereIdx + len(" WHERE ")
+				out = prependWhereCondition(out, insertAt, findWhereInsertPos(out, insertAt, len(out)), `"tenant_id" = `+p)
+			}
+		}
 	}
-	if !scoped {
-		return text, values, nil
-	}
-	whereIdx := findOutsideQuotes(text, " WHERE ", afterTable)
-	values = append(values, tid)
-	p := placeholder(len(values))
-	if whereIdx < 0 {
-		return text + ` WHERE "tenant_id" = ` + p, values, nil
-	}
-	insertAt := whereIdx + len(" WHERE ")
-	return text[:insertAt] + `"tenant_id" = ` + p + " AND " + text[insertAt:], values, nil
+	return rewriteTenantSelectFrom(out, values, tables, needTenant, placeholder, afterTable)
 }
 
 func rewriteTenantDelete(
@@ -284,24 +288,28 @@ func rewriteTenantDelete(
 		return text, values, nil
 	}
 	table, afterTable, ok := readQuotedIdent(text, prefixIdx+len("DELETE FROM "))
-	if !ok || !tables[table] {
+	if !ok {
 		return text, values, nil
 	}
-	tid, scoped, err := needTenant(false)
-	if err != nil {
-		return "", nil, err
+	out := text
+	if tables[table] {
+		tid, scoped, err := needTenant(false)
+		if err != nil {
+			return "", nil, err
+		}
+		if scoped {
+			whereIdx := findTopLevelOutsideQuotes(out, " WHERE ", afterTable, len(out))
+			values = append(values, tid)
+			p := placeholder(len(values))
+			if whereIdx < 0 {
+				out = out + ` WHERE "tenant_id" = ` + p
+			} else {
+				insertAt := whereIdx + len(" WHERE ")
+				out = prependWhereCondition(out, insertAt, findWhereInsertPos(out, insertAt, len(out)), `"tenant_id" = `+p)
+			}
+		}
 	}
-	if !scoped {
-		return text, values, nil
-	}
-	whereIdx := findOutsideQuotes(text, " WHERE ", afterTable)
-	values = append(values, tid)
-	p := placeholder(len(values))
-	if whereIdx < 0 {
-		return text + ` WHERE "tenant_id" = ` + p, values, nil
-	}
-	insertAt := whereIdx + len(" WHERE ")
-	return text[:insertAt] + `"tenant_id" = ` + p + " AND " + text[insertAt:], values, nil
+	return rewriteTenantSelectFrom(out, values, tables, needTenant, placeholder, afterTable)
 }
 
 func rewriteTenantSelect(
@@ -311,10 +319,21 @@ func rewriteTenantSelect(
 	needTenant func(forInsert bool) (string, bool, error),
 	placeholder func(int) string,
 ) (string, []any, error) {
+	return rewriteTenantSelectFrom(text, values, tables, needTenant, placeholder, 0)
+}
+
+func rewriteTenantSelectFrom(
+	text string,
+	values []any,
+	tables map[string]bool,
+	needTenant func(forInsert bool) (string, bool, error),
+	placeholder func(int) string,
+	startAt int,
+) (string, []any, error) {
 	out := text
 
 	// Scope LEFT JOIN / JOIN "<tenant_table>" AS <alias> ON ...
-	searchFrom := 0
+	searchFrom := startAt
 	for {
 		idx := findOutsideQuotes(out, " JOIN ", searchFrom)
 		if idx < 0 {
@@ -359,13 +378,13 @@ func rewriteTenantSelect(
 	}
 
 	// Scope FROM "<tenant_table>" [AS <alias>] ...
-	searchFrom = 0
+	searchFrom = startAt
 	for {
 		idx := findOutsideQuotes(out, " FROM ", searchFrom)
 		if idx < 0 {
 			break
 		}
-		table, afterTable, ok := readQuotedIdent(out, idx+len(" FROM "))
+		table, afterTable, ok := readTableIdent(out, idx+len(" FROM "))
 		if !ok || !tables[table] {
 			searchFrom = idx + len(" FROM ")
 			continue
@@ -394,12 +413,13 @@ func rewriteTenantSelect(
 		}
 
 		clauseEnd := findClauseEnd(out, pos)
-		whereIdx := findOutsideQuotes(out[:clauseEnd], " WHERE ", pos)
+		whereIdx := findTopLevelOutsideQuotes(out, " WHERE ", pos, clauseEnd)
 		if whereIdx >= 0 {
 			insertAt := whereIdx + len(" WHERE ")
-			addition := qual + " = " + p + " AND "
-			out = out[:insertAt] + addition + out[insertAt:]
-			searchFrom = insertAt + len(addition)
+			condEnd := findWhereInsertPos(out, insertAt, clauseEnd)
+			prevLen := len(out)
+			out = prependWhereCondition(out, insertAt, condEnd, qual+" = "+p)
+			searchFrom = insertAt + (len(out) - prevLen)
 		} else {
 			insertAt := findWhereInsertPos(out, pos, clauseEnd)
 			addition := " WHERE " + qual + " = " + p
@@ -408,6 +428,57 @@ func rewriteTenantSelect(
 		}
 	}
 	return out, values, nil
+}
+
+func readTableIdent(s string, pos int) (name string, end int, ok bool) {
+	if name, end, ok := readQuotedIdent(s, pos); ok {
+		return name, end, true
+	}
+	return readPlainIdent(s, pos)
+}
+
+func findTopLevelOutsideQuotes(s, needle string, start, end int) int {
+	upperS := strings.ToUpper(s)
+	upperN := strings.ToUpper(needle)
+	depth := 0
+	inSingle := false
+	inDouble := false
+	for i := start; i <= end-len(needle); i++ {
+		c := s[i]
+		if c == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if c == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if inSingle || inDouble {
+			continue
+		}
+		switch c {
+		case '(':
+			depth++
+			continue
+		case ')':
+			if depth == 0 {
+				return -1
+			}
+			depth--
+			continue
+		}
+		if depth == 0 && upperS[i:i+len(needle)] == upperN {
+			return i
+		}
+	}
+	return -1
+}
+
+func prependWhereCondition(s string, condStart, condEnd int, cond string) string {
+	if findTopLevelOutsideQuotes(s, " OR ", condStart, condEnd) >= 0 {
+		return s[:condStart] + cond + " AND (" + s[condStart:condEnd] + ")" + s[condEnd:]
+	}
+	return s[:condStart] + cond + " AND " + s[condStart:]
 }
 
 func findClauseEnd(s string, start int) int {

@@ -184,6 +184,12 @@ type Layout struct {
 	// composes behaviors is in both. Absent for a schema with no version
 	// graph, or whose tables compose no Comments.
 	Members map[string]*Member `json:"members,omitempty"`
+	// TenantTables lists every @tenantScoped SQL table and queue in the schema
+	// (main tables, behavior sub-tables, shared behavior tables such as
+	// Numbering counts, behavior queues, and tenant-scoped identity tables)
+	// in sorted order so every language's behaviors store enforces tenant
+	// isolation even under Postgres superusers or SQLite (#923).
+	TenantTables []string `json:"tenantTables,omitempty"`
 }
 
 // Table is the layout of one table that composes behaviors: where the core's
@@ -768,7 +774,35 @@ func Of(schema *ir.Schema, reg *registry.Registry) (*Layout, error) {
 	// Mark tables targeted by an Approvals gate's requirementsFrom so the core
 	// validates requirement rows at write time (#625).
 	attachRequirementValidators(schema, layout)
+	layout.TenantTables = tenantTablesOf(schema)
 	return layout, nil
+}
+
+// tenantTablesOf returns the sorted, deduplicated SQL table names of every
+// @tenantScoped table and queue in schema when tenancy is enabled.
+func tenantTablesOf(schema *ir.Schema) []string {
+	if schema == nil || !schema.HasTenancy() {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, td := range schema.Types {
+		if td == nil || !td.TenantScoped {
+			continue
+		}
+		var tbl string
+		if td.Queue != nil {
+			tbl = sqlutil.QueueTableName(td)
+		} else if td.Role == ir.RoleDBTable {
+			tbl = sqlutil.TableName(td)
+		}
+		if tbl != "" && !seen[tbl] {
+			seen[tbl] = true
+			out = append(out, tbl)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // derivedReadTables returns every target table reached by dotted to-one

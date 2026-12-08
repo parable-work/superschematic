@@ -155,12 +155,20 @@ pub async fn core_columns<C: GenericClient + Sync>(
         return Ok(out);
     }
     let quoted = |column: &String| {
-        table
+        if let Some(candidate) = table
             .columns
             .iter()
             .find(|candidate| candidate.unquoted() == column)
-            .map(|candidate| candidate.column.clone())
-            .ok_or_else(|| Error::Definition(format!("{} has no column {column}", table.name)))
+        {
+            return Ok(candidate.column.clone());
+        }
+        if table.tenant_scoped && column == table.tenant_column_name() {
+            return Ok(format!("\"{}\"", column.replace('"', "\"\"")));
+        }
+        Err(Error::Definition(format!(
+            "{} has no column {column}",
+            table.name
+        )))
     };
     let names = columns
         .iter()

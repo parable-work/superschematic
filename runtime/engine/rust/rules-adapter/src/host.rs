@@ -4,9 +4,27 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde_json::Value;
 use superschematic_rules::Core;
 
 use crate::layout::Layout;
+
+/// Active tenant scope for a behaviors host over a `@tenantScoped` schema (#923).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TenantScope {
+    /// Scope every statement touching a tenant-scoped table to this tenant id.
+    Tenant(String),
+    /// System bypass without an active tenant: allows unscoped reads/updates/deletes,
+    /// while inserts into tenant-scoped tables still fail closed.
+    Bypass,
+}
+
+/// Callback returning extra SQL `WHERE` conditions and bound values (with
+/// placeholders numbered from `offset + 1`) restricting a caller-scoped read
+/// (`ReadRequest::Linked { as_caller: true }`) of `type_name` to rows the
+/// caller may read (by `@audience` and row access rules).
+pub type ReadFilter<'a> =
+    Box<dyn Fn(&str, usize) -> Result<(Vec<String>, Vec<Value>), String> + Send + Sync + 'a>;
 
 /// What a command runs with: the core a server built with the behaviors
 /// its project composes, the layout its generator wrote, the time a
@@ -20,6 +38,8 @@ pub struct Host<'a> {
     clock: Box<dyn Fn() -> i64 + Send + Sync + 'a>,
     requests: Box<dyn Fn() -> String + Send + Sync + 'a>,
     wake: Option<Wake<'a>>,
+    tenant: Option<TenantScope>,
+    read_filter: Option<ReadFilter<'a>>,
 }
 
 impl<'a> Host<'a> {
@@ -32,6 +52,8 @@ impl<'a> Host<'a> {
             clock: Box::new(system_millis),
             requests: Box::new(|| uuid::Uuid::new_v4().to_string()),
             wake: None,
+            tenant: None,
+            read_filter: None,
         }
     }
 
@@ -61,6 +83,62 @@ impl<'a> Host<'a> {
     pub fn with_wake(mut self, wake: impl Fn(&str) + Send + Sync + 'a) -> Self {
         self.wake = Some(Box::new(wake));
         self
+    }
+
+    /// Scopes every statement touching a table in `layout.tenant_tables` to
+    /// `tenant_id` (#923).
+    pub fn with_tenant(mut self, tenant_id: impl Into<String>) -> Self {
+        self.tenant = Some(TenantScope::Tenant(tenant_id.into()));
+        self
+    }
+
+    /// Activates system bypass for reads/updates/deletes on tenant-scoped
+    /// tables without an active tenant (#923). Inserts still fail closed.
+    pub fn with_tenant_bypass(mut self) -> Self {
+        self.tenant = Some(TenantScope::Bypass);
+        self
+    }
+
+    /// Sets the active tenant scope directly (or `None` to fail closed on any
+    /// tenant-scoped table).
+    pub fn with_tenant_scope(mut self, scope: Option<TenantScope>) -> Self {
+        self.tenant = scope;
+        self
+    }
+
+    /// Attaches a per-caller read filter restricting caller-scoped linked reads
+    /// (`ReadRequest::Linked { as_caller: true }`, e.g., Rollups' read view)
+    /// to rows the caller may read by the linked table's `@audience` and row
+    /// access rules.
+    pub fn with_read_filter(
+        mut self,
+        filter: impl Fn(&str, usize) -> Result<(Vec<String>, Vec<Value>), String> + Send + Sync + 'a,
+    ) -> Self {
+        self.read_filter = Some(Box::new(filter));
+        self
+    }
+
+    #[cfg_attr(
+        not(any(feature = "postgres", feature = "sqlite", test)),
+        allow(dead_code)
+    )]
+    pub(crate) fn tenant_scope(&self) -> Option<&TenantScope> {
+        self.tenant.as_ref()
+    }
+
+    #[cfg_attr(
+        not(any(feature = "postgres", feature = "sqlite", test)),
+        allow(dead_code)
+    )]
+    pub(crate) fn read_filter(
+        &self,
+        type_name: &str,
+        offset: usize,
+    ) -> Result<(Vec<String>, Vec<Value>), String> {
+        match &self.read_filter {
+            Some(filter) => filter(type_name, offset),
+            None => Ok((Vec::new(), Vec::new())),
+        }
     }
 
     /// Wakes the worker of `queue`, when the host has a wake: the run loop

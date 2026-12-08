@@ -125,4 +125,44 @@ func TestRewriteTenantSQL(t *testing.T) {
 			t.Fatalf("expected insert without tenant to fail even under bypass")
 		}
 	})
+
+	t.Run("OR precedence in WHERE and subqueries inside DELETE are scoped", func(t *testing.T) {
+		sql, args, err := rewriteTenantSQL(
+			context.Background(),
+			`SELECT "id" FROM "invoice" WHERE "id" = $1 OR "id" = $2 ORDER BY "id"`,
+			[]any{"a", "b"},
+			tables,
+			active,
+			ph,
+		)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		want := `SELECT "id" FROM "invoice" WHERE "tenant_id" = $3::uuid AND ("id" = $1 OR "id" = $2) ORDER BY "id"`
+		if sql != want {
+			t.Fatalf("got:\n  %s\nwant:\n  %s", sql, want)
+		}
+		if len(args) != 3 {
+			t.Fatalf("unexpected args: %v", args)
+		}
+
+		dsql, dargs, err := rewriteTenantSQL(
+			context.Background(),
+			`DELETE FROM "invoice_number_counts" WHERE "scope" = $1 AND NOT EXISTS (SELECT 1 FROM "invoice" WHERE "id" = $2)`,
+			[]any{"2026", "inv1"},
+			tables,
+			active,
+			ph,
+		)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		wantD := `DELETE FROM "invoice_number_counts" WHERE "tenant_id" = $3::uuid AND "scope" = $1 AND NOT EXISTS (SELECT 1 FROM "invoice" WHERE "tenant_id" = $4::uuid AND "id" = $2)`
+		if dsql != wantD {
+			t.Fatalf("got:\n  %s\nwant:\n  %s", dsql, wantD)
+		}
+		if len(dargs) != 4 {
+			t.Fatalf("unexpected delete args: %v", dargs)
+		}
+	})
 }

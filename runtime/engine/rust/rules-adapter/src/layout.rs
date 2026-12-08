@@ -42,6 +42,14 @@ pub struct Layout {
     /// whose reads answer no subject.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permissions: Option<Permissions>,
+    /// Every `@tenantScoped` SQL table and queue in the schema so the
+    /// behaviors store enforces row-level tenant isolation (#923).
+    #[serde(
+        default,
+        rename = "tenantTables",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub tenant_tables: Vec<String>,
     // Read by the host loop, which a build with no store leaves out.
     #[serde(skip)]
     #[cfg_attr(
@@ -91,6 +99,7 @@ impl Layout {
                 .collect(),
             declarations: Vec::new(),
             permissions: None,
+            tenant_tables: Vec::new(),
             checked: Checks::default(),
         }
     }
