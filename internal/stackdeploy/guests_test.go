@@ -277,6 +277,119 @@ func TestDeployDrivesEachProvidersSeams(t *testing.T) {
 	})
 }
 
+// TestDeployPublishesAGuestsSite deploys GuestSiteShop's Staging, whose
+// site shop-web is on the guest provider's site platform: the deploy
+// builds it as any site, and publishes its files and its config, shop-api's
+// public address on the fake target, through the guest target's publisher,
+// with the guest's token; it fetches them back from there to place beside
+// the program, and the fake target's publisher sees none of it. A build
+// uploads the site's files through the guest target too.
+func TestDeployPublishesAGuestsSite(t *testing.T) {
+	f := newGuestFixture(t)
+	s, services := stacktest.GuestSiteShop()
+	env := f.resolve(t, s, services, "Staging")
+	if i := slices.IndexFunc(env.Edges, func(e *ir.Edge) bool { return e.ID == "site:shop-web->shop-api" }); i < 0 || env.Edges[i].Connector != stack.GenericSiteConnector {
+		t.Fatalf("shop-web's edge to shop-api: %s", mustJSON(t, env.Edges))
+	}
+	if !slices.Contains(env.Guests[0].Deployables, "shop-web") {
+		t.Fatalf("the guest's deployables are %v", env.Guests[0].Deployables)
+	}
+	f.ready(t, env)
+	bundles := f.publishBundles(t, env)
+	src := newSiteSources(t)
+	program := t.TempDir()
+	from := len(f.ext.Provisioner.Calls())
+	o := f.options(t, env, nil)
+	o.Dir = program
+	m, err := stackdeploy.Deploy(context.Background(), stackdeploy.DeployOptions{
+		Options: o, Images: images(1), Bundles: bundles, Sources: src.sources(), Planner: guestPlanner(1), Now: fixedNow,
+	})
+	if err != nil {
+		t.Fatalf("deploy: %v\n%s", err, f.log)
+	}
+	digest := m.Sites["shop-web"]
+	if !strings.HasPrefix(digest, "sha256:") {
+		t.Fatalf("the manifest records the site's files as %q", digest)
+	}
+	guest := strings.Join(f.guest.Log.Calls(), "\n")
+	publish := `publish site shop-web: ` + digest + `, upload 2 files, config {"apis":{"shop-api":{"url":"https://shop-api.staging.acme.dev"}}}`
+	if !strings.Contains(guest, publish) {
+		t.Errorf("the guest target did not publish the site:\n%s", guest)
+	}
+	if home := strings.Join(f.calls(from), "\n"); strings.Contains(home, "site shop-web") {
+		t.Errorf("the fake target's publisher was handed the guest's site:\n%s", home)
+	}
+	if !slices.Contains(f.guest.Tokens(), "publish site shop-web: "+guestToken) {
+		t.Errorf("the guest's publish did not carry its token: %v", f.guest.Tokens())
+	}
+	if got := strings.Join(f.guest.Sites.Files("shop-web", digest), ","); got != "assets/app.js,index.html" {
+		t.Errorf("the guest holds files %s", got)
+	}
+	site := f.ext.Provisioner.Rendered().Resources.Resource("shop-web.site")
+	if want := "/" + strings.TrimPrefix(digest, "sha256:") + "/"; site == nil || site.Properties["prefix"] != want {
+		t.Errorf("the rendered site = %s, want it to serve from %s", mustJSON(t, site), want)
+	}
+	if data, err := os.ReadFile(filepath.Join(program, ir.ArtifactsDir, "shop-web", strings.TrimPrefix(digest, "sha256:"), "index.html")); err != nil || string(data) != "<main>v1</main>" {
+		t.Errorf("the placed index.html holds %q, %v", data, err)
+	}
+
+	// A rollback with --site fetches the files from the guest's store.
+	again, err := stackdeploy.Deploy(context.Background(), stackdeploy.DeployOptions{
+		Options: o, Images: images(1), Bundles: bundles, Sites: map[string]string{"shop-web": digest}, Planner: guestPlanner(1), Now: fixedNow,
+	})
+	if err != nil || again.Sites["shop-web"] != digest {
+		t.Fatalf("a deploy with --site: %v\n%s", err, f.log)
+	}
+	if !slices.Contains(f.guest.Tokens(), "fetch site shop-web: "+guestToken) {
+		t.Errorf("the deploy did not fetch the site from the guest's store: %v", f.guest.Tokens())
+	}
+
+	src.page = "<main>v2</main>"
+	result, err := stackdeploy.Build(context.Background(), stackdeploy.BuildOptions{Options: f.options(t, env, nil), Sources: *src.sources(), Deployables: []string{"shop-web"}})
+	if err != nil {
+		t.Fatalf("build: %v\n%s", err, f.log)
+	}
+	built := result.Sites["shop-web"]
+	if built == "" || built == digest {
+		t.Fatalf("the build made site files %q", built)
+	}
+	if guest := strings.Join(f.guest.Log.Calls(), "\n"); !strings.Contains(guest, "publish site shop-web: "+built+", upload 2 files") {
+		t.Errorf("the build did not upload the site through the guest target:\n%s", guest)
+	}
+}
+
+// TestRunQueueReachesAGuestsDatabase: `stack queue` on pricing-db, the
+// guest provider's database, runs through the guest target's queue runner
+// with the guest's token, and the fake target's runner sees nothing.
+func TestRunQueueReachesAGuestsDatabase(t *testing.T) {
+	f := newGuestFixture(t)
+	env := f.guestEnv(t, "Staging")
+	f.ready(t, env)
+	ctx := context.Background()
+	if _, err := stackdeploy.Deploy(ctx, stackdeploy.DeployOptions{
+		Options: f.options(t, env, nil), Images: images(1), Bundles: f.publishBundles(t, env), Planner: guestPlanner(1), Now: fixedNow,
+	}); err != nil {
+		t.Fatalf("deploy: %v\n%s", err, f.log)
+	}
+	doc := []byte(`{"version": 1, "service": "pricing-db", "queue": "PriceChanged", "operation": "dead", "limit": 10}`)
+	out, err := stackdeploy.RunQueue(ctx, stackdeploy.RunQueueOptions{Options: f.options(t, env, nil), Database: "pricing-db", Service: "pricing-db", Document: doc})
+	if err != nil {
+		t.Fatalf("stack queue: %v\n%s", err, f.log)
+	}
+	if !strings.Contains(string(out), `"total": 0`) {
+		t.Errorf("the result is %s", out)
+	}
+	if docs := f.guest.Queues.Documents(); len(docs) != 1 || string(docs[0]) != string(doc) {
+		t.Errorf("the guest's runner was handed %q", docs)
+	}
+	if len(f.ext.Queues.Documents()) != 0 {
+		t.Errorf("the fake target's runner was handed %q", f.ext.Queues.Documents())
+	}
+	if !slices.Contains(f.guest.Tokens(), "queue pricing-db: "+guestToken) {
+		t.Errorf("the guest's runner did not see its token: %v", f.guest.Tokens())
+	}
+}
+
 // TestSetSecretsStoresInEachReadersTarget: `stack secrets set` stores an
 // application secret in the store of each target its readers are on, and
 // the guest's token, a credential, in the environment's target's store

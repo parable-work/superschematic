@@ -362,9 +362,9 @@ type RunQueueOptions struct {
 }
 
 // RunQueue runs a queue document on the database of a deployed run
-// through its target's queue runner (`superschematic stack queue`,
-// docs/stack-model.md, section 8.8, D68, amended), and returns the
-// runner's result. It refuses a target with no queue runner and a run
+// through the queue runner of its target, a guest provider's for a
+// guest's database (`superschematic stack queue`, docs/stack-model.md,
+// section 8.8, D68, amended), and returns the runner's result. It refuses a target with no queue runner and a run
 // that was never deployed. It writes nothing of the result to the log:
 // a listing holds the dead messages' bodies.
 func RunQueue(ctx context.Context, o RunQueueOptions) ([]byte, error) {
@@ -372,7 +372,15 @@ func RunQueue(ctx context.Context, o RunQueueOptions) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if s.target.Queues == nil {
+	// A database of a guest provider is reached through its guest target's
+	// queue runner, with the guest provider's credentials in the run (D63,
+	// issue #643): a D1 database beside Cloud SQL through the cloudflare
+	// target's.
+	queues := s.targetOf(o.Database)
+	if queues.Queues == nil {
+		if g := s.guestOf(o.Database); g != nil {
+			return nil, fmt.Errorf("database %s of environment %s is on guest provider %s, and its target %s runs no queue operation, so `stack queue` does not reach it", o.Database, s.env.Environment, g.Provider, queues.Name)
+		}
 		return nil, fmt.Errorf("target %s runs no queue operation, so `stack queue` does not reach the databases of environment %s", s.target.Name, s.env.Environment)
 	}
 	if err := s.requireDeploy(); err != nil {
@@ -385,10 +393,11 @@ func RunQueue(ctx context.Context, o RunQueueOptions) ([]byte, error) {
 	if prev == nil {
 		return nil, fmt.Errorf("%s was never deployed, so its database %s holds no queue yet; deploy it first", s.run.Name(), o.Database)
 	}
-	if g := s.guestOf(o.Database); g != nil {
-		return nil, fmt.Errorf("database %s of %s is on guest provider %s, and `stack queue` reaches only the databases of target %s (#643)", o.Database, s.run.Name(), g.Provider, s.target.Name)
+	run, err := s.runOf(ctx, o.Database)
+	if err != nil {
+		return nil, err
 	}
-	req := registry.QueueRequest{Run: s.run, Database: o.Database, Service: o.Service, Document: o.Document, Log: s.log}
+	req := registry.QueueRequest{Run: run, Database: o.Database, Service: o.Service, Document: o.Document, Log: s.log}
 	if err := req.Check(); err != nil {
 		return nil, err
 	}
@@ -407,7 +416,7 @@ func RunQueue(ctx context.Context, o RunQueueOptions) ([]byte, error) {
 		return outputs, nil
 	}
 	s.logf("run a queue operation on %s, in database %s of %s", o.Service, o.Database, s.run.Name())
-	return s.target.Queues.RunQueue(ctx, req)
+	return queues.Queues.RunQueue(ctx, req)
 }
 
 // deployedRequest is the provisioner's request over the environment with

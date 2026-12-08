@@ -23,10 +23,12 @@ const (
 	GuestProvider = "fake-guest"
 
 	// GuestServerPlatform runs TypeScript servers as bundles, as Workers
-	// do; GuestDatabasePlatform keeps SQLite databases, as D1 does; and
-	// GuestSQLConnector connects the one to the other with a binding.
+	// do; GuestDatabasePlatform keeps SQLite databases, as D1 does;
+	// GuestSitePlatform serves sites' files, as Workers static assets do;
+	// and GuestSQLConnector connects a server to a database with a binding.
 	GuestServerPlatform   = "fake-guest.bundle"
 	GuestDatabasePlatform = "fake-guest.lite"
+	GuestSitePlatform     = "fake-guest.pages"
 	GuestSQLConnector     = "fake-guest.bundle-lite"
 
 	// GuestTokenEnv is the variable the guest provider reads its API token
@@ -60,6 +62,8 @@ type GuestExtension struct {
 	Migrations *FakeMigrations
 	Bundles    *FakeBundles
 	Jobs       *FakeJobs
+	Sites      *FakeSites
+	Queues     *FakeQueues
 
 	mu     sync.Mutex
 	tokens []string
@@ -104,9 +108,17 @@ func (e *GuestExtension) Register(r *registry.Registry) error {
 	if e.Jobs == nil {
 		e.Jobs = &FakeJobs{}
 	}
+	if e.Sites == nil {
+		e.Sites = &FakeSites{}
+	}
+	if e.Queues == nil {
+		e.Queues = &FakeQueues{}
+	}
 	e.Migrations.log = e.Log
 	e.Bundles.log = e.Log
 	e.Jobs.log = e.Log
+	e.Sites.log = e.Log
+	e.Queues.log = e.Log
 	credentials := func(ctx registry.PlatformContext) []ir.PlatformCredential {
 		return []ir.PlatformCredential{{
 			Secret:      GuestTokenSecret(ctx.Environment),
@@ -141,6 +153,16 @@ func (e *GuestExtension) Register(r *registry.Registry) error {
 			},
 			Lower: lowerDatabase,
 		},
+		{
+			Name:      GuestSitePlatform,
+			Kind:      ir.DeployableSite,
+			NameOf:    serverName,
+			AddressOf: func(registry.PlatformContext) any { return nil },
+			PublicAddressOf: func(ctx registry.PlatformContext) any {
+				return publicAddress(ctx, ctx.Deployable.Name+".site")
+			},
+			Lower: lowerSite,
+		},
 	} {
 		spec.Extension, spec.Provider, spec.Credentials = GuestName, GuestProvider, credentials
 		if err := r.RegisterPlatform(spec); err != nil {
@@ -159,6 +181,7 @@ func (e *GuestExtension) Register(r *registry.Registry) error {
 		Platforms: map[ir.DeployableKind]string{
 			ir.DeployableServer:   GuestServerPlatform,
 			ir.DeployableDatabase: GuestDatabasePlatform,
+			ir.DeployableSite:     GuestSitePlatform,
 		},
 		Values:      json.RawMessage(`{"type": "object"}`),
 		Provisioner: Provisioner,
@@ -173,6 +196,8 @@ func (e *GuestExtension) Register(r *registry.Registry) error {
 		Migrations: guestMigrations{e},
 		Bundles:    guestBundles{e},
 		Jobs:       guestJobs{e},
+		Sites:      guestSites{e},
+		Queues:     guestQueues{e},
 	})
 }
 
@@ -258,6 +283,36 @@ func (j guestJobs) RunJob(ctx context.Context, req registry.JobRunRequest) error
 	return j.e.Jobs.RunJob(ctx, req)
 }
 
+// guestSites is the guest's site publisher: the fake publisher, and the
+// token each call saw.
+type guestSites struct{ e *GuestExtension }
+
+var (
+	_ registry.SitePublisher   = guestSites{}
+	_ registry.ArtifactFetcher = guestSites{}
+)
+
+func (s guestSites) Publish(ctx context.Context, req registry.SitePublishRequest) error {
+	s.e.saw("publish site "+req.Site, req.Run)
+	return s.e.Sites.Publish(ctx, req)
+}
+
+func (s guestSites) Fetch(ctx context.Context, run registry.Run, site, digest, dest string) error {
+	s.e.saw("fetch site "+site, run)
+	return s.e.Sites.Fetch(ctx, run, site, digest, dest)
+}
+
+// guestQueues is the guest's queue runner: the fake runner, and the token
+// each call saw.
+type guestQueues struct{ e *GuestExtension }
+
+var _ registry.QueueRunner = guestQueues{}
+
+func (q guestQueues) RunQueue(ctx context.Context, req registry.QueueRequest) ([]byte, error) {
+	q.e.saw("queue "+req.Database, req.Run)
+	return q.e.Queues.RunQueue(ctx, req)
+}
+
 // PricingDB is the SQLite DB service of GuestShop's shop-pricing.
 var PricingDB = ir.ServiceRef{Name: "pricing-db", Kind: ir.SchemaKindDB}
 
@@ -293,5 +348,27 @@ func GuestShop() (*ir.Stack, []stack.Service) {
 		Kind:     ir.SchemaKindDB,
 		Dialects: []string{registry.SQLDialectSQLite},
 	})
+	return s, services
+}
+
+// GuestSiteShop is GuestShop with SiteShop's site shop-web placed on the
+// guest provider's site platform (D63, issue #643): the guest target
+// publishes its files, and the generic site connector gives it shop-api's
+// public address on the fake target.
+func GuestSiteShop() (*ir.Stack, []stack.Service) {
+	s, services := GuestShop()
+	s.Name = "GuestSiteShop"
+	s = WithSite(s)
+	for _, env := range s.Environments {
+		if env.Extends != "" {
+			continue
+		}
+		env.Settings = append(env.Settings, &ir.DeployableSettings{Of: Of(ShopWeb), Platform: GuestSitePlatform})
+	}
+	for _, svc := range SiteShop() {
+		if svc.Name == ShopWeb.Name {
+			services = append(services, svc)
+		}
+	}
 	return s, services
 }

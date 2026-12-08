@@ -430,7 +430,9 @@ a job on every deploy; with no `Queues`, `stack queue` refuses them, and
 the generated queue workflow gives them no job (`CIEnvironment.Queues`); with
 no `Sites` or `Bundles`, an
 environment with a site, or with a deployable that runs a bundle, does not
-deploy.
+deploy. In an environment that mixes providers, a guest's deployables go
+through its own target's seams: its images, bundles, sites, migrations,
+jobs and `stack queue` on its databases (#643).
 
 A `StateStore` should also be a `registry.StateLocker`, which keeps a
 deploy lock per run beside its manifest (D46, amended): `Lock(ctx, run,

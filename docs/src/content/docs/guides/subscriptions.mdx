@@ -517,7 +517,9 @@ lists has no live query yet: its frames do not address the result's rows.
 `examples/acme-shop`'s site `shop-web` reads `shop-api`'s `listProducts`,
 which is `@subscribable` over `shop-db`'s `@notifyChanges` `Product`
 table, through the live client with no UI library, and adds a product
-with an optimistic change.
+with an optimistic change. A new site's scaffold opens the live client of
+each API it calls that has one
+([Static sites](/superschematic/guides/static-sites/#the-sites-code)).
 
 ## Where it runs
 

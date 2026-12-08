@@ -207,6 +207,18 @@ func ServerPort(env registry.StackEnvironment, d ir.ResolvedDeployable) int {
 	return hashPort(serverPortBase, checkoutOf(env), env.Stack, env.Name, d.Name)
 }
 
+// ConsolePort returns the port `stack dev` serves the console on when
+// --console-port names none (#700): one derived from the stack, the
+// environment and the checkout of schemasRoot, in the servers' range, as a
+// site's dev server's is, so two checkouts serve their consoles side by
+// side. schemasRoot is the canonical root resolution reads
+// (stack.CanonicalSchemasRoot). The console is no node of the environment,
+// so local-distinct-ports does not check it; a server that holds its port
+// leaves the environment running without it.
+func ConsolePort(schemasRoot, stack, environment string) int {
+	return hashPort(serverPortBase, Checkout(schemasRoot, stack, environment), stack, environment, "", "console")
+}
+
 // PostgresPort returns the host port the environment's Postgres container
 // publishes: the `postgresPort` value, or one derived from the stack, the
 // environment and the checkout.

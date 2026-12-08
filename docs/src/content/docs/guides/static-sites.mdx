@@ -28,7 +28,7 @@ and D55, D82 and D91 in the [decision log](https://github.com/parable-work/super
 
 | Built | Not built yet |
 | --- | --- |
-| the `Site` kind, its config and its sentinel; the typed browser config, with a client of each API's SDK, and the scaffold | |
+| the `Site` kind, its config and its sentinel; the typed browser config, with a client of each API's SDK, and the scaffold, which reads an API with a `@subscribable` operation through its live client | |
 | the `site` deployable and edge, `publicAddress` on platforms, the CORS field and the Go, TypeScript and Rust runtimes' CORS | |
 | `stack dev`: each site built once and served with its config and its fallback, or its dev server run behind a proxy that serves the site and its APIs on one origin, hot reload and all | |
 | the deploy: a build after a frozen install, the files' digest, a publish through the target's `Sites` seam, the digest pinned and recorded, `--site` to serve earlier files | |
@@ -96,7 +96,25 @@ const products = await shopApi.client({ auth: { token } }).product.listProducts(
 
 `client` takes the SDK's options but `baseUrl`: `auth`, `credentials` for
 a cookie session, `fetch`, a timeout. The scaffold's `package.json`
-depends on each SDK with `workspace:*`. An API whose config generates no
+depends on each SDK with `workspace:*`.
+
+An API with a `@subscribable` operation has a
+[live client](/superschematic/guides/subscriptions/#the-typescript-live-client-and-react-hooks)
+beside its SDK (#698), and the scaffold's `src/main.ts` reads it through
+that client: it opens one per such API over the API's `client()`, and
+names in a comment the operations it reads, with a read to start from:
+
+```ts
+import { ShopApiLive } from "@acme/shop-api-sdk/live";
+
+const live = { shopApi: new ShopApiLive(apis.shopApi.client()) };
+const query = live.shopApi.product.listProducts({ filter: { inStock: true } });
+const stop = query.subscribe(() => show(query.getSnapshot()));
+```
+
+The scaffold reads each API's schema once for this, when it writes the
+package; an API it cannot read, or one with no `@subscribable` operation,
+is listed by its address alone. An API whose config generates no
 TypeScript SDK has its `baseUrl` alone; enable `outputs.sdk.typescript`
 in its config for a client, or call it with `fetch`.
 

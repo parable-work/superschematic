@@ -246,22 +246,41 @@ func (p *sitePlan) cleanup() {
 	}
 }
 
-// placesSites reports whether the target's site publisher fetches a site's
-// files, so the deploy places them beside the program (D64).
-func (s *session) placesSites() bool {
-	_, ok := s.target.Sites.(registry.ArtifactFetcher)
+// sitesOf returns the site publisher of site's target: the environment's
+// target's, or for a site of a guest provider that provider's target's
+// (D63, issue #643), so a Workers site beside Cloud Run publishes through
+// the cloudflare target. It is nil for a target that publishes none.
+func (s *session) sitesOf(site string) registry.SitePublisher {
+	return s.targetOf(site).Sites
+}
+
+// publishesSites reports whether the environment's target, or the target
+// of one of its guest providers, publishes sites.
+func (s *session) publishesSites() bool {
+	if s.target.Sites != nil {
+		return true
+	}
+	for _, g := range s.guests {
+		if g.target.Sites != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// placesSite reports whether the site publisher of site's target fetches
+// its files, so the deploy places them beside the program (D64).
+func (s *session) placesSite(site string) bool {
+	_, ok := s.sitesOf(site).(registry.ArtifactFetcher)
 	return ok
 }
 
-// fetchSites fetches, when the target places sites' files, the files of
-// each site the plan gives a digest and holds no files of, and checks them
+// fetchSites fetches the files of each site the plan gives a digest and
+// holds no files of, whose target places sites' files, and checks them
 // against the digest.
 func (s *session) fetchSites(ctx context.Context, p *sitePlan) error {
-	if !s.placesSites() {
-		return nil
-	}
 	for _, site := range slices.Sorted(maps.Keys(p.digests)) {
-		if p.files[site] != nil {
+		if p.files[site] != nil || !s.placesSite(site) {
 			continue
 		}
 		if p.dir == "" {
@@ -275,7 +294,7 @@ func (s *session) fetchSites(ctx context.Context, p *sitePlan) error {
 		if err := os.MkdirAll(dest, 0o755); err != nil {
 			return err
 		}
-		files, err := s.fetchArtifact(ctx, s.target, s.target.Sites, "site", site, p.digests[site], dest)
+		files, err := s.fetchArtifact(ctx, s.targetOf(site), s.sitesOf(site), "site", site, p.digests[site], dest)
 		if err != nil {
 			return err
 		}
@@ -285,12 +304,12 @@ func (s *session) fetchSites(ctx context.Context, p *sitePlan) error {
 }
 
 // placed returns the files of each site the deploy places beside the
-// program, when the target places them, and of each bundle, by deployable.
+// program, when its target places them, and of each bundle, by deployable.
 func (s *session) placed(sites *sitePlan, bundles *bundlePlan) map[string]*ArtifactFiles {
 	out := map[string]*ArtifactFiles{}
-	if sites != nil && s.placesSites() {
+	if sites != nil {
 		for site, digest := range sites.digests {
-			if files := sites.files[site]; files != nil && files.Digest == digest {
+			if files := sites.files[site]; files != nil && files.Digest == digest && s.placesSite(site) {
 				out[site] = files
 			}
 		}
@@ -306,18 +325,12 @@ func (s *session) placed(sites *sitePlan, bundles *bundlePlan) map[string]*Artif
 }
 
 // planSites decides the files of each site: given, by --site, first; then,
-// when src is set and the target publishes sites, a build of each site in
-// only (every site when only is empty); then the manifest's digest. A site
+// when src is set, a build of each site in only (every site when only is
+// empty) whose target publishes sites; then the manifest's digest. A site
 // is built on every deploy, which is quick, and its files uploaded only
-// when their digest is new.
+// when their digest is new. A site of a guest provider builds as any
+// other, and publishes through its guest target (D63, issue #643).
 func (s *session) planSites(ctx context.Context, prev *Manifest, given map[string]string, src *Sources, only []string) (*sitePlan, error) {
-	for _, d := range s.env.Deployables {
-		if g := s.guestOf(d.Name); g != nil && d.Kind == ir.DeployableSite {
-			// A guest's site would publish through its target's site
-			// publisher, which no operation calls yet.
-			return nil, fmt.Errorf("site %s of environment %s is on guest provider %s, and only the sites of target %s publish (#643)", d.Name, s.env.Environment, g.Provider, s.target.Name)
-		}
-	}
 	p := &sitePlan{digests: map[string]string{}, files: map[string]*ArtifactFiles{}}
 	var sites []*ir.ResolvedDeployable
 	for _, d := range s.env.Deployables {
@@ -338,11 +351,11 @@ func (s *session) planSites(ctx context.Context, prev *Manifest, given map[strin
 		}
 	}
 	maps.Copy(p.digests, given)
-	if src == nil || s.target.Sites == nil || len(sites) == 0 {
+	if src == nil || len(sites) == 0 {
 		return p, nil
 	}
 	for _, d := range sites {
-		if _, ok := given[d.Name]; ok || (len(only) > 0 && !slices.Contains(only, d.Name)) {
+		if _, ok := given[d.Name]; ok || (len(only) > 0 && !slices.Contains(only, d.Name)) || s.sitesOf(d.Name) == nil {
 			continue
 		}
 		var files *ArtifactFiles
@@ -431,12 +444,17 @@ func BuildSite(ctx context.Context, src *Sources, d *ir.ResolvedDeployable, log 
 	return DigestSite(dir)
 }
 
-// planSitesFor plans the sites of a deploy: it refuses an environment
-// with a site on a target that publishes none, and a site the plan gives
-// no files.
+// planSitesFor plans the sites of a deploy: it refuses a site on a target
+// that publishes none, the environment's or its guest provider's, and a
+// site the plan gives no files.
 func (s *session) planSitesFor(ctx context.Context, prev *Manifest, given map[string]string, src *Sources) (*sitePlan, error) {
-	hasSites := slices.ContainsFunc(s.env.Deployables, func(d *ir.ResolvedDeployable) bool { return d.Kind == ir.DeployableSite })
-	if hasSites && s.target.Sites == nil {
+	for _, d := range s.env.Deployables {
+		if d.Kind != ir.DeployableSite || s.sitesOf(d.Name) != nil {
+			continue
+		}
+		if g := s.guestOf(d.Name); g != nil {
+			return nil, fmt.Errorf("site %s of environment %s is on guest provider %s, and its target %s publishes no sites", d.Name, s.env.Environment, g.Provider, s.targetOf(d.Name).Name)
+		}
 		return nil, fmt.Errorf("environment %s has sites, and target %s publishes none", s.env.Environment, s.target.Name)
 	}
 	p, err := s.planSites(ctx, prev, given, src, nil)
@@ -622,7 +640,9 @@ func resolveString(v any, parameters map[string]string, outputs map[string]map[s
 }
 
 // publishSite publishes one site's files and its config for the run,
-// whose servers it calls rolled out before it.
+// whose servers it calls rolled out before it, through its target's site
+// publisher: a guest's site through its guest target's, with the guest
+// provider's credentials in the run (D63, issue #643).
 func (d *deploy) publishSite(ctx context.Context, site string) error {
 	digest := d.sites.digests[site]
 	outputs, err := d.prov.Outputs(ctx, d.req)
@@ -633,7 +653,11 @@ func (d *deploy) publishSite(ctx context.Context, site string) error {
 	if err != nil {
 		return err
 	}
-	req := registry.SitePublishRequest{Run: d.run, Site: site, Digest: digest, Config: config, Log: d.log}
+	run, err := d.runOf(ctx, site)
+	if err != nil {
+		return err
+	}
+	req := registry.SitePublishRequest{Run: run, Site: site, Digest: digest, Config: config, Log: d.log}
 	if files := d.sites.files[site]; files != nil && slices.Contains(d.sites.built, site) {
 		// Files the site does not serve yet go up; the ones it serves, or
 		// an earlier deploy's that --site names, are there.
@@ -643,7 +667,7 @@ func (d *deploy) publishSite(ctx context.Context, site string) error {
 		return err
 	}
 	d.logf("  publish site %s: files %s", site, shortDigest(digest))
-	if err := d.target.Sites.Publish(ctx, req); err != nil {
+	if err := d.sitesOf(site).Publish(ctx, req); err != nil {
 		return fmt.Errorf("publish site %s: %w", site, err)
 	}
 	return nil

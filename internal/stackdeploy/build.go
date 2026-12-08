@@ -371,7 +371,7 @@ func Build(ctx context.Context, o BuildOptions) (*BuildResult, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !s.buildsImages() && s.target.Sites == nil && !s.keepsBundles() {
+	if !s.buildsImages() && !s.publishesSites() && !s.keepsBundles() {
 		return nil, fmt.Errorf("target %s builds no images; give each server's and job's image with --image", s.target.Name)
 	}
 	if s.target.State == nil {
@@ -406,7 +406,7 @@ func Build(ctx context.Context, o BuildOptions) (*BuildResult, error) {
 			out.Images[server] = p.images[server]
 		}
 	}
-	if s.target.Sites != nil {
+	if s.publishesSites() {
 		// A site's files go up under their digest and serve nothing until
 		// a deploy takes the digest with --site, or builds the same files
 		// and finds them there (D55).
@@ -420,12 +420,18 @@ func Build(ctx context.Context, o BuildOptions) (*BuildResult, error) {
 			upload = append(upload, sites.unchanged...)
 		}
 		for _, site := range upload {
-			req := registry.SitePublishRequest{Run: s.run, Site: site, Digest: sites.digests[site], Dir: sites.files[site].Dir, Log: s.log}
+			// A guest's site goes up through its guest target, with the
+			// guest provider's credentials (D63, issue #643).
+			run, err := s.runOf(ctx, site)
+			if err != nil {
+				return nil, err
+			}
+			req := registry.SitePublishRequest{Run: run, Site: site, Digest: sites.digests[site], Dir: sites.files[site].Dir, Log: s.log}
 			if err := req.Check(); err != nil {
 				return nil, err
 			}
 			s.logf("upload site %s: files %s", site, shortDigest(req.Digest))
-			if err := s.target.Sites.Publish(ctx, req); err != nil {
+			if err := s.sitesOf(site).Publish(ctx, req); err != nil {
 				return nil, fmt.Errorf("upload site %s: %w", site, err)
 			}
 		}

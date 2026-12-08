@@ -1000,6 +1000,16 @@ the manifest. What is a provider's own follows the provider.
   through its guest target's seams: its image through that target's
   builder, its bundle through that target's bundle store. Pins are the
   environment's, as before.
+- **Sites.** A guest's site builds as any site does, and its files and its
+  config go up through its guest target's site publisher: a deploy
+  publishes them before the site's wave, `stack build` uploads them, and a
+  deploy that places sites' files beside the program fetches them from
+  there. A site's target, not the environment's, says whether its files
+  are placed.
+- **Queues.** `stack queue` on a guest's database runs its document
+  through the guest target's queue runner, so a D1 database's dead
+  messages are read through the cloudflare target beside a Cloud SQL
+  one's through gcp's.
 - **Secrets.** A `Secret<T>` field's value goes to the store of each target
   its readers are on: `stack secrets set`, the deploy's prompt and its
   check that every secret has a value all reach each store. A credential's
@@ -1020,8 +1030,11 @@ the manifest. What is a provider's own follows the provider.
 target of its own, and `GuestShop` is MixedShop's shape on the fake target:
 shop-storefront and shop-pricing on the guest's bundle platform, and
 shop-pricing's SQLite database on its database platform.
-`internal/stackdeploy`'s `TestDeployDrivesEachProvidersSeams` deploys it
-through both targets' fakes.
+`GuestSiteShop` adds shop-web on the guest's site platform.
+`internal/stackdeploy`'s `TestDeployDrivesEachProvidersSeams` deploys
+GuestShop through both targets' fakes, `TestDeployPublishesAGuestsSite`
+publishes GuestSiteShop's site through the guest's, and
+`TestRunQueueReachesAGuestsDatabase` runs `stack queue` on pricing-db.
 
 Not built yet, each refused or left as it was:
 
@@ -1031,9 +1044,6 @@ Not built yet, each refused or left as it was:
 - a guest's bootstrap, which a guest target whose seams need cloud storage
   first, as the cloudflare target's bundle store does, would run beside
   the environment's target's;
-- a guest's site, which a deploy refuses rather than publish through the
-  environment's target's site publisher, and `stack queue` on a guest's
-  database, which it refuses;
 - a guest's `PreDestroy`, and its CI identity in the generated workflow,
   which signs in to the environment's target alone;
 - reading `Run.Env` in the cloudflare target's seams, which read the

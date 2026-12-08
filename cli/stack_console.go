@@ -11,13 +11,16 @@ import (
 	"time"
 
 	"github.com/parable-work/superschematic/internal/console"
+	"github.com/parable-work/superschematic/internal/stack"
 	"github.com/parable-work/superschematic/internal/stack/local"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
 
-// `superschematic stack dev --console-port <port>` serves the console over
-// the environment it runs (#700): its pages and their API. It shows what
+// `superschematic stack dev` serves the console over the environment it
+// runs (#700), on --console-port or a port derived for the checkout
+// (local.ConsolePort), unless --console-port is 0: its pages and their
+// API. It shows what
 // the environment places, read from the environment the build resolved;
 // what its databases hold, read with the migration runner, as stack queue
 // reads a queue: each database's migration status, each table's rows, a
@@ -107,7 +110,7 @@ func serveConsole(ctx context.Context, out io.Writer, port int, env *ir.Resolved
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
-		return nil, fmt.Errorf("--console-port %d: %w", port, err)
+		return nil, fmt.Errorf("listen on %s: %w", addr, err)
 	}
 	server := &http.Server{
 		Handler: console.Serve(console.Config{
@@ -138,4 +141,31 @@ func serveConsole(ctx context.Context, out io.Writer, port int, env *ir.Resolved
 		_ = server.Shutdown(sctx)
 		<-done
 	}, nil
+}
+
+// startConsole serves the console as serveConsole does and returns its
+// stop. The console is not the environment: when it cannot start, as when
+// another process holds its port, stack dev says so and the environment
+// runs on without it (#700).
+func startConsole(ctx context.Context, out io.Writer, port int, env *ir.ResolvedEnvironment, hosted map[string]console.Service, prov registry.Provisioner, req registry.ProvisionRequest, output *console.OutputLog) func() {
+	stop, err := serveConsole(ctx, out, port, env, hosted, prov, req, output)
+	if err != nil {
+		_, _ = fmt.Fprintf(out, "\nConsole: not served (%v); the environment runs without it. --console-port <port> serves it on another port, and --console-port 0 serves none\n", err)
+		return func() {}
+	}
+	return stop
+}
+
+// consolePort returns the port stack dev serves the console on: the
+// --console-port given, where 0 serves none, or the port derived for the
+// checkout of schemasRoot (local.ConsolePort).
+func consolePort(flags *stackDevFlags, schemasRoot string, env *ir.ResolvedEnvironment) (int, error) {
+	if flags.consoleSet {
+		return flags.consolePort, nil
+	}
+	root, err := stack.CanonicalSchemasRoot(schemasRoot)
+	if err != nil {
+		return 0, err
+	}
+	return local.ConsolePort(root, env.Stack, env.Environment), nil
 }
