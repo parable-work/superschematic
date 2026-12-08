@@ -1210,8 +1210,9 @@ none, connects to its port, and a TCP liveness probe on its port, so a
 readiness path that answers 503 while the database is down never
 restarts an instance; one not exposed is internal-only, and no one
 reaches it. cloudflare runs it in a container,
-`cloudflare.container-app`, ready once `/healthz` answers below 500; it
-asks no declared readiness path yet.
+`cloudflare.container-app`, whose proxy waits for a GET of the readiness
+path to answer 200 before it forwards a request, or, with none, for
+`/healthz` to answer below 500.
 
 ## Static sites
 

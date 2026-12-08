@@ -70,6 +70,11 @@ const (
 	ContainerKeepAliveBind  = "CONTAINER_KEEP_ALIVE"
 	ContainerModeBinding    = "CONTAINER_MODE"
 	ContainerEnvKeysBinding = "CONTAINER_ENV_KEYS"
+	// ContainerReadinessBinding is the readiness path an app's `@app`
+	// declares (ir.ResolvedApp.Readiness), which the proxy waits to answer
+	// 200 before it forwards a request; a container without it is ready
+	// once /healthz answers below 500 (#654).
+	ContainerReadinessBinding = "CONTAINER_READINESS"
 
 	bindingDurableObject = "durable_object_namespace"
 
@@ -417,6 +422,9 @@ func containerVersion(ctx registry.PlatformContext, v accountValues, mode string
 		map[string]any{"type": bindingPlainText, "name": ContainerKeepAliveBind, "text": strconv.FormatBool(keepAlive)},
 		map[string]any{"type": bindingPlainText, "name": ContainerModeBinding, "text": mode},
 		map[string]any{"type": bindingPlainText, "name": ContainerEnvKeysBinding, "text": string(envKeysJSON)},
+	}
+	if d.App != nil && d.App.Readiness != "" {
+		metaBindings = append(metaBindings, map[string]any{"type": bindingPlainText, "name": ContainerReadinessBinding, "text": d.App.Readiness})
 	}
 	bindings = append(bindings, metaBindings...)
 	slices.SortStableFunc(bindings, func(a, b any) int {
