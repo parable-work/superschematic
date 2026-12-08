@@ -57,6 +57,20 @@ type Extension struct{}
 // Name implements registry.Extension.
 func (Extension) Name() string { return "topcoat" }
 
+// NamingKeys implements registry.NamingReader: the keys of the naming file
+// the crate is written from (D203). NamingReads are they.
+func (Extension) NamingKeys() []string { return slices.Clone(NamingReads) }
+
+// NamingReads are the top-level keys and tables of the naming file the
+// topcoat generator reads, beside its own [extension.topcoat] table:
+// rust_crate_prefix names the crate, scalar_rust_crate the scalar crate it
+// depends on, and [paths] (Options.Paths) where that crate sits. The Rust
+// API crate it calls, generator.RustAPIOf and RustAPIOfService, is read
+// as the API's own build reads it, under the API kind's keys. So a binary
+// that links the extension still bounds what a build of each kind reads,
+// and a Tasks service's schema input is the same with it as without it.
+var NamingReads = []string{"paths", "rust_crate_prefix", "scalar_rust_crate"}
+
 // Register implements registry.Extension.
 func (Extension) Register(r *registry.Registry) error {
 	table, err := decodeTable(r.ExtensionConfig("topcoat"))

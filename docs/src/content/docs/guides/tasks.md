@@ -299,7 +299,10 @@ service:
   section with a `Verify`, adds the keys it says it reads
   ([`NamingKeys`](/superschematic/extending/write-an-extension/#the-extension-type)).
   One that says nothing may read any key, and the input holds the whole
-  file.
+  file. The Topcoat extension says it reads `[paths]`,
+  `rust_crate_prefix` and `scalar_rust_crate`, which a build of an API
+  reads already, so a binary that links it bounds every kind as the core
+  binary does.
 
 The kind is read from the service config's text, as a literal:
 `kind: SchemaKind.Tasks`, `kind: "Tasks"`, or in YAML `kind: Tasks`. A
