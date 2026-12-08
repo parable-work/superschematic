@@ -707,7 +707,10 @@ func (s *multiplexSession) executeSub(ctx context.Context, sub *activeMuxSub, is
 
 	if !isBackfill {
 		if s.recheckConnAuth != nil {
-			refreshed, errEv := s.recheckConnAuth(req)
+			s.mu.Lock()
+			base := s.baseReq
+			s.mu.Unlock()
+			refreshed, errEv := s.recheckConnAuth(base)
 			if errEv != nil {
 				if errEv.Status == http.StatusUnauthorized || errEv.Status == http.StatusForbidden {
 					code := "unauthorized"
@@ -721,11 +724,15 @@ func (s *multiplexSession) executeSub(ctx context.Context, sub *activeMuxSub, is
 				return false
 			}
 			if refreshed != nil {
-				req = refreshed
 				s.mu.Lock()
 				s.baseReq = refreshed
 				s.caller = CallerFromRequest(refreshed)
 				s.mu.Unlock()
+				// Without a route check of its own, the subscription runs
+				// as the connection's caller.
+				if sub.op.RecheckAuth == nil {
+					req = refreshed
+				}
 			}
 		}
 		if sub.op.RecheckAuth != nil {
